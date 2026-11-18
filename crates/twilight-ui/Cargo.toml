@@ -1,0 +1,16 @@
+[package]
+name = "twilight-ui"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Reusable GPUI component library and material primitives for Twilight Echo"
+
+[lints]
+workspace = true
+
+[dependencies]
+gpui.workspace = true
+twilight-gpu-fx.workspace = true
+twilight-theme.workspace = true

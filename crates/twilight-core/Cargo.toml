@@ -1,0 +1,19 @@
+[package]
+name = "twilight-core"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Core playback, queue, library, DSP orchestration, settings, and domain state"
+
+[lints]
+workspace = true
+
+[dependencies]
+tae.workspace = true
+twilight-bridge.workspace = true
+twilight-db.workspace = true
+twilight-media.workspace = true
+twilight-network.workspace = true
+twilight-plugins.workspace = true

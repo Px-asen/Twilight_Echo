@@ -1,0 +1,15 @@
+[package]
+name = "twilight-network"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Subsonic/Navidrome, WebDAV, SMB, Jellyfin/Plex, and remote streaming sources"
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+url.workspace = true

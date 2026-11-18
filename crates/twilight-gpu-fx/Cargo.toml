@@ -1,0 +1,16 @@
+[package]
+name = "twilight-gpu-fx"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Custom GPU shaders and visual materials for Twilight Echo GPUI"
+
+[lints]
+workspace = true
+
+[dependencies]
+bytemuck.workspace = true
+gpui.workspace = true
+serde.workspace = true

@@ -1,0 +1,18 @@
+[package]
+name = "gpui_tokio"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+
+
+[lib]
+path = "src/gpui_tokio.rs"
+doctest = false
+test = false
+
+[dependencies]
+anyhow = { version = "1.0.86" }
+gpui = { path = "../gpui", default-features = false }
+gpui_util = { path = "../gpui_util" }
+tokio = { version = "1", features = ["rt-multi-thread"] }

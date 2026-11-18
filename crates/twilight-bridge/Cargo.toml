@@ -1,0 +1,14 @@
+[package]
+name = "twilight-bridge"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "LAN Audio Bridge, mDNS discovery, clock-synced multi-room playback, and remote control"
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true

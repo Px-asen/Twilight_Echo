@@ -1,0 +1,25 @@
+[package]
+name = "twilight-app"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Twilight Echo native Windows desktop binary powered by GPUI"
+
+[[bin]]
+name = "twilight-echo-gpui"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+gpui.workspace = true
+gpui_platform.workspace = true
+gpui_tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+twilight-core.workspace = true
+twilight-pages.workspace = true
+twilight-windows.workspace = true

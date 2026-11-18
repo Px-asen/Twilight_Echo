@@ -1,0 +1,17 @@
+[package]
+name = "twilight-pages"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Feature pages and dialogs: Library, PlayingMusic, DSP Rack, Settings, Theme Studio"
+
+[lints]
+workspace = true
+
+[dependencies]
+gpui.workspace = true
+twilight-core.workspace = true
+twilight-shell.workspace = true
+twilight-ui.workspace = true
