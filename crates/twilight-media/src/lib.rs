@@ -1,6 +1,20 @@
-//! Local library scanning, tag parsing/writing, CUE virtualization, and lyric formats.
+//! Twilight Echo media, tagging, CUE, duplicate detection, lyrics,
+//! external playlist, and personal backup engine.
+
+pub mod atomic_json;
+pub mod audio_formats;
+pub mod backup;
+pub mod cue;
+pub mod duplicates;
+pub mod error;
+pub mod lyrics;
+pub mod playlists;
+pub mod tag_writer;
+pub mod tags;
 
 use serde::{Deserialize, Serialize};
+
+pub use error::{MediaError, Result};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MediaTrackSummary {

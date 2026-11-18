@@ -13,3 +13,10 @@ workspace = true
 [dependencies]
 tae-sys.workspace = true
 thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+crossbeam-channel = "0.5"
+parking_lot = "0.12"
+sha2 = "0.10"
+base64 = "0.22"

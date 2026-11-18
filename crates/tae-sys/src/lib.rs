@@ -1,4 +1,5 @@
-//! Raw C ABI bindings to `twilight-audio-engine` (`audio-engine/include/twilight_audio_engine.h`).
+//! Raw C ABI bindings to `twilight-audio-engine` (`audio-engine/include/twilight_audio_engine.h`)
+//! and native DSP plugins (`audio-engine/include/twilight_audio_dsp_plugin.h`).
 //!
 //! Uses Windows x64 `raw-dylib` linking so downstream crates can build without an `.lib` import
 //! archive while resolving `twilight-audio-engine.dll` at runtime.
@@ -7,9 +8,20 @@
 
 use core::ffi::{c_char, c_double, c_float, c_int, c_uint, c_void};
 
+// ============================================================================
+// Core Engine Opaque Handles, Wire Constants & Bridge Structs
+// ============================================================================
+
 pub type TAE_EngineHandle = *mut c_void;
 pub type TAE_BridgeReceiverHandle = *mut c_void;
 pub type TAE_AutoMixCancel = *mut c_void;
+
+/// Bridge v2 wire format codes (`TAE_BridgeAudioInfo::wire_format`).
+pub const TAE_BRIDGE_WIRE_FLOAT32_LE: u32 = 1;
+pub const TAE_BRIDGE_WIRE_DOP_INT24_LE: u32 = 2;
+pub const TAE_BRIDGE_WIRE_DSD_LSB: u32 = 3;
+pub const TAE_BRIDGE_WIRE_DSD_MSB: u32 = 4;
+pub const TAE_BRIDGE_WIRE_DSD_NER8: u32 = 5;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -47,6 +59,10 @@ pub type TAE_EventCallback = Option<
         user_data: *mut c_void,
     ),
 >;
+
+// ============================================================================
+// Host Seekable Input & Android USB Direct Callbacks
+// ============================================================================
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -113,6 +129,166 @@ pub struct TAE_UsbDirectCallbacks {
     pub restore: Option<unsafe extern "C" fn(user_data: *mut c_void) -> *const c_char>,
     pub release: Option<unsafe extern "C" fn(user_data: *mut c_void)>,
 }
+
+// ============================================================================
+// Native DSP Plugin C ABI v1 & v2 (`twilight_audio_dsp_plugin.h`)
+// ============================================================================
+
+pub const TAE_DSP_PLUGIN_ABI_VERSION: u32 = 1;
+pub const TAE_DSP_PLUGIN_ABI_VERSION_V2: u32 = 2;
+
+pub type tae_dsp_plugin_handle = *mut c_void;
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum tae_dsp_result {
+    TAE_DSP_RESULT_OK = 0,
+    TAE_DSP_RESULT_BYPASS = 1,
+    TAE_DSP_RESULT_ERROR = 2,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum tae_dsp_sample_format {
+    TAE_DSP_SAMPLE_FLOAT32_INTERLEAVED = 1,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum tae_dsp_parameter_type {
+    TAE_DSP_PARAMETER_BOOL = 1,
+    TAE_DSP_PARAMETER_INT = 2,
+    TAE_DSP_PARAMETER_FLOAT = 3,
+    TAE_DSP_PARAMETER_ENUM = 4,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct tae_dsp_audio_format {
+    pub sample_rate: u32,
+    pub channels: u32,
+    pub sample_format: tae_dsp_sample_format,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct tae_dsp_parameter_info {
+    pub id: *const c_char,
+    pub name: *const c_char,
+    pub r#type: tae_dsp_parameter_type,
+    pub default_value: c_double,
+    pub min_value: c_double,
+    pub max_value: c_double,
+    pub step: c_double,
+    pub unit: *const c_char,
+    pub enum_values_json: *const c_char,
+}
+
+pub type tae_dsp_create_fn =
+    Option<unsafe extern "C" fn(out_handle: *mut tae_dsp_plugin_handle) -> tae_dsp_result>;
+pub type tae_dsp_destroy_fn = Option<unsafe extern "C" fn(handle: tae_dsp_plugin_handle)>;
+pub type tae_dsp_prepare_fn = Option<
+    unsafe extern "C" fn(
+        handle: tae_dsp_plugin_handle,
+        format: *const tae_dsp_audio_format,
+    ) -> tae_dsp_result,
+>;
+pub type tae_dsp_process_fn = Option<
+    unsafe extern "C" fn(
+        handle: tae_dsp_plugin_handle,
+        interleaved: *mut c_float,
+        frames: u32,
+    ) -> tae_dsp_result,
+>;
+pub type tae_dsp_set_param_fn = Option<
+    unsafe extern "C" fn(
+        handle: tae_dsp_plugin_handle,
+        id: *const c_char,
+        value: c_double,
+    ) -> tae_dsp_result,
+>;
+pub type tae_dsp_reset_fn =
+    Option<unsafe extern "C" fn(handle: tae_dsp_plugin_handle) -> tae_dsp_result>;
+pub type tae_dsp_flush_fn = Option<
+    unsafe extern "C" fn(
+        handle: tae_dsp_plugin_handle,
+        interleaved: *mut c_float,
+        inout_frames: *mut u32,
+    ) -> tae_dsp_result,
+>;
+
+pub const TAE_DSP_CHANNEL_LAYOUT_MONO: u32 = 1 << 0;
+pub const TAE_DSP_CHANNEL_LAYOUT_STEREO: u32 = 1 << 1;
+pub const TAE_DSP_CHANNEL_LAYOUT_5_1: u32 = 1 << 2;
+pub const TAE_DSP_CHANNEL_LAYOUT_7_1: u32 = 1 << 3;
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum tae_dsp_channel_layout_mask {
+    TAE_DSP_CHANNEL_LAYOUT_MONO = 1 << 0,
+    TAE_DSP_CHANNEL_LAYOUT_STEREO = 1 << 1,
+    TAE_DSP_CHANNEL_LAYOUT_5_1 = 1 << 2,
+    TAE_DSP_CHANNEL_LAYOUT_7_1 = 1 << 3,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct tae_dsp_plugin_info {
+    pub struct_size: u32,
+    pub tae_plugin_abi_version: u32,
+    pub id: *const c_char,
+    pub name: *const c_char,
+    pub version: *const c_char,
+    pub parameter_count: u32,
+    pub parameters: *const tae_dsp_parameter_info,
+    pub create: tae_dsp_create_fn,
+    pub destroy: tae_dsp_destroy_fn,
+    pub prepare: tae_dsp_prepare_fn,
+    pub process: tae_dsp_process_fn,
+    pub set_param: tae_dsp_set_param_fn,
+    pub reset: tae_dsp_reset_fn,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct tae_dsp_plugin_info_v2 {
+    pub struct_size: u32,
+    pub tae_plugin_abi_version: u32,
+    pub id: *const c_char,
+    pub name: *const c_char,
+    pub version: *const c_char,
+    pub parameter_count: u32,
+    pub parameters: *const tae_dsp_parameter_info,
+    pub create: tae_dsp_create_fn,
+    pub destroy: tae_dsp_destroy_fn,
+    pub prepare: tae_dsp_prepare_fn,
+    pub process: tae_dsp_process_fn,
+    pub set_param: tae_dsp_set_param_fn,
+    pub reset: tae_dsp_reset_fn,
+    pub supported_channel_layouts: u32,
+    pub minimum_sample_rate: u32,
+    pub maximum_sample_rate: u32,
+    pub latency_frames: u32,
+    pub tail_frames: u32,
+    pub flush: tae_dsp_flush_fn,
+}
+
+pub type tae_plugin_get_info_fn = Option<unsafe extern "C" fn() -> *const tae_dsp_plugin_info>;
+
+const _: () = {
+    assert!(
+        core::mem::size_of::<tae_dsp_plugin_info_v2>()
+            > core::mem::size_of::<tae_dsp_plugin_info>()
+    );
+    assert!(
+        core::mem::offset_of!(tae_dsp_plugin_info_v2, supported_channel_layouts)
+            == core::mem::size_of::<tae_dsp_plugin_info>()
+    );
+};
+
+// ============================================================================
+// Exported `twilight-audio-engine.dll` Functions (`twilight_audio_engine.h`)
+// ============================================================================
 
 #[cfg_attr(
     all(target_os = "windows", target_arch = "x86_64"),
@@ -496,6 +672,7 @@ unsafe extern "C" {
 mod tests {
     use super::*;
     use std::ffi::CStr;
+    use std::ptr;
 
     #[test]
     fn loads_tae_get_version_from_native_dll() {
@@ -509,5 +686,33 @@ mod tests {
             "TAE_GetVersion() returned empty string"
         );
         println!("twilight-audio-engine version: {version}");
+    }
+
+    #[test]
+    fn creates_and_destroys_native_engine_and_cancel_token() {
+        let mut engine: TAE_EngineHandle = ptr::null_mut();
+        let res = unsafe { TAE_CreateEngine(&mut engine) };
+        assert_eq!(res, TAE_Result::TAE_RESULT_OK);
+        assert!(!engine.is_null());
+
+        let cancel = unsafe { TAE_CreateAutoMixCancel(5000) };
+        assert!(!cancel.is_null());
+        unsafe {
+            TAE_CancelAutoMixAnalysis(cancel);
+            TAE_DestroyAutoMixCancel(cancel);
+            TAE_DestroyEngine(engine);
+        }
+    }
+
+    #[test]
+    fn dsp_plugin_v2_abi_layout_matches_c_header() {
+        assert_eq!(TAE_DSP_PLUGIN_ABI_VERSION, 1);
+        assert_eq!(TAE_DSP_PLUGIN_ABI_VERSION_V2, 2);
+        assert_eq!(
+            core::mem::offset_of!(tae_dsp_plugin_info_v2, supported_channel_layouts),
+            core::mem::size_of::<tae_dsp_plugin_info>()
+        );
+        assert_eq!(TAE_BRIDGE_WIRE_FLOAT32_LE, 1);
+        assert_eq!(TAE_BRIDGE_WIRE_DSD_NER8, 5);
     }
 }

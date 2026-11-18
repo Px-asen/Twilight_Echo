@@ -11,7 +11,8 @@ use crate::{
 };
 use smallvec::SmallVec;
 use std::{
-    collections::VecDeque, fmt::Debug, iter::Peekable, ops::Range, rc::Rc, slice, time::Duration,
+    collections::VecDeque, ffi::c_void, fmt::Debug, iter::Peekable, ops::Range, rc::Rc, slice,
+    sync::Arc, time::Duration,
 };
 
 #[expect(missing_docs)]
@@ -1041,6 +1042,139 @@ impl From<PolychromeSprite> for Primitive {
     }
 }
 
+/// Color matrix standard used when converting dual-plane `NV12` video frames to RGB.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SurfaceColorSpace {
+    /// ITU-R BT.709 limited range (standard for HD/FHD/4K video).
+    #[default]
+    Bt709,
+    /// ITU-R BT.601 limited range (legacy SD video).
+    Bt601,
+}
+
+/// CPU-uploaded RGBA8 or BGRA8 frame backing a GPU surface.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SurfaceRgbaFrame {
+    /// Frame width in pixels.
+    pub width: u32,
+    /// Frame height in pixels.
+    pub height: u32,
+    /// Row-major `width * height * 4` pixel payload.
+    pub pixels: Arc<[u8]>,
+    /// True when bytes are ordered `BGRA`, false for `RGBA`.
+    pub is_bgra: bool,
+    /// Scalar alpha multiplier in `[0.0, 1.0]`.
+    pub opacity: f32,
+    /// Normalized top-left texture coordinate after object-fit cropping.
+    pub uv_origin: [f32; 2],
+    /// Normalized texture coordinate span after object-fit cropping.
+    pub uv_size: [f32; 2],
+}
+
+impl SurfaceRgbaFrame {
+    /// Creates an opaque `RGBA8` frame covering `[0..1] x [0..1]`.
+    pub fn from_rgba(width: u32, height: u32, pixels: Arc<[u8]>) -> Self {
+        Self {
+            width,
+            height,
+            pixels,
+            is_bgra: false,
+            opacity: 1.0,
+            uv_origin: [0.0, 0.0],
+            uv_size: [1.0, 1.0],
+        }
+    }
+}
+
+/// CPU-uploaded dual-plane `NV12` (`Y` + interleaved `UV`) video frame.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SurfaceNv12Frame {
+    /// Frame luma width in pixels.
+    pub width: u32,
+    /// Frame luma height in pixels.
+    pub height: u32,
+    /// Stride in bytes of each row in `y_plane`.
+    pub y_stride: u32,
+    /// Stride in bytes of each row in `uv_plane`.
+    pub uv_stride: u32,
+    /// 8-bit luma plane (`R8_UNORM`).
+    pub y_plane: Arc<[u8]>,
+    /// 8-bit interleaved chroma plane (`R8G8_UNORM`).
+    pub uv_plane: Arc<[u8]>,
+    /// Scalar alpha multiplier in `[0.0, 1.0]`.
+    pub opacity: f32,
+    /// YCbCr-to-RGB matrix standard.
+    pub color_space: SurfaceColorSpace,
+    /// Normalized top-left texture coordinate after object-fit cropping.
+    pub uv_origin: [f32; 2],
+    /// Normalized texture coordinate span after object-fit cropping.
+    pub uv_size: [f32; 2],
+}
+
+/// Raw Direct3D 11 rendering state handed to [`CustomGpuSurface::paint_dx11`]
+/// during Windows scene compositing.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct Dx11SurfaceContext {
+    /// Borrowed `ID3D11Device*` pointer (never null).
+    pub device: *mut c_void,
+    /// Borrowed `ID3D11DeviceContext*` pointer (never null).
+    pub device_context: *mut c_void,
+    /// Borrowed `ID3D11RenderTargetView*` for the active scene target.
+    pub render_target_view: *mut c_void,
+    /// Borrowed `ID3D11DepthStencilView*` for the active scene depth target (nullable).
+    pub depth_stencil_view: *mut c_void,
+    /// Borrowed `ID3D11ShaderResourceView*` containing a copy of the scene
+    /// rendered below this surface (`DXGI_FORMAT_B8G8R8A8_UNORM`), populated
+    /// when `needs_backdrop()` returns `true`.
+    pub backdrop_srv: *mut c_void,
+    /// Borrowed `ID3D11Texture2D*` backing `backdrop_srv` (nullable).
+    pub backdrop_texture: *mut c_void,
+    /// Render target width in physical pixels.
+    pub viewport_width: u32,
+    /// Render target height in physical pixels.
+    pub viewport_height: u32,
+    /// Surface bounds in physical device pixels.
+    pub bounds: Bounds<ScaledPixels>,
+    /// Active scissor/clip rectangle in physical device pixels.
+    pub content_mask: ContentMask<ScaledPixels>,
+    /// Clamped corner radii in physical device pixels.
+    pub corner_radii: Corners<ScaledPixels>,
+    /// Active GPUI draw-cursor depth in `[0.0, 1.0]`.
+    pub depth: f32,
+}
+
+// SAFETY: Dx11SurfaceContext is a transient synchronous draw-time descriptor passed
+// strictly on the DirectX renderer thread; it never escapes `paint_dx11`.
+unsafe impl Send for Dx11SurfaceContext {}
+
+/// Custom GPU shader / effect hook invoked inline during Windows DX11 scene rendering.
+pub trait CustomGpuSurface: Send + Sync + Debug {
+    /// Returns `true` when the surface reads pixels rendered beneath it (e.g.
+    /// Liquid Glass refraction or backdrop blur).
+    fn needs_backdrop(&self) -> bool {
+        false
+    }
+
+    /// Executes custom DX11 passes and composites the result onto `ctx.render_target_view`.
+    fn paint_dx11(&self, ctx: &Dx11SurfaceContext) -> anyhow::Result<()>;
+}
+
+/// Content backing a Windows [`PaintSurface`] primitive.
+#[cfg(target_os = "windows")]
+#[derive(Clone, Debug, Default)]
+pub enum WindowsSurfaceSource {
+    /// No-op surface.
+    #[default]
+    Empty,
+    /// Uploaded `RGBA8`/`BGRA8` image frame rendered through the rounded-rect shader.
+    RgbaFrame(SurfaceRgbaFrame),
+    /// Uploaded `NV12` video frame converted and clipped on the GPU.
+    Nv12Frame(SurfaceNv12Frame),
+    /// Custom DX11 multi-pass / shader hook executed in scene order.
+    Custom(Arc<dyn CustomGpuSurface>),
+}
+
 #[derive(Clone, Debug)]
 #[allow(missing_docs)]
 pub struct PaintSurface {
@@ -1049,6 +1183,10 @@ pub struct PaintSurface {
     pub content_mask: ContentMask<ScaledPixels>,
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     pub image_buffer: objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>,
+    #[cfg(target_os = "windows")]
+    pub corner_radii: Corners<ScaledPixels>,
+    #[cfg(target_os = "windows")]
+    pub source: WindowsSurfaceSource,
 }
 
 impl From<PaintSurface> for Primitive {

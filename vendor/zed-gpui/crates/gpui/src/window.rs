@@ -5611,6 +5611,67 @@ impl Window {
         });
     }
 
+    /// Paint a GPU surface into the scene for the next frame at the current z-index.
+    ///
+    /// This method should only be called as part of the paint phase of element drawing.
+    #[cfg(target_os = "windows")]
+    pub fn paint_surface(&mut self, bounds: Bounds<Pixels>, source: crate::WindowsSurfaceSource) {
+        self.paint_surface_with_corners(bounds, Corners::default(), source);
+    }
+
+    /// Paint a rounded GPU surface into the scene for the next frame at the current z-index.
+    #[cfg(target_os = "windows")]
+    pub fn paint_surface_with_corners(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        mut source: crate::WindowsSurfaceSource,
+    ) {
+        use crate::{PaintSurface, WindowsSurfaceSource};
+
+        self.invalidator.debug_assert_paint();
+
+        if bounds.size.width <= Pixels::ZERO || bounds.size.height <= Pixels::ZERO {
+            return;
+        }
+
+        let opacity = self.element_opacity();
+        match &mut source {
+            WindowsSurfaceSource::Empty => return,
+            WindowsSurfaceSource::RgbaFrame(frame) => frame.opacity *= opacity,
+            WindowsSurfaceSource::Nv12Frame(frame) => frame.opacity *= opacity,
+            WindowsSurfaceSource::Custom(_) => {}
+        }
+
+        let corner_radii = corner_radii
+            .clamp_radii_for_quad_size(bounds.size)
+            .scale(self.scale_factor());
+        let bounds = self.snap_bounds(bounds);
+        let content_mask = self.snapped_content_mask();
+        self.next_frame.scene.insert_primitive(PaintSurface {
+            order: 0,
+            bounds,
+            content_mask,
+            corner_radii,
+            source,
+        });
+    }
+
+    /// Paint a custom DX11 shader surface into the scene at the current z-index.
+    #[cfg(target_os = "windows")]
+    pub fn paint_custom_surface(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        surface: std::sync::Arc<dyn crate::CustomGpuSurface>,
+    ) {
+        self.paint_surface_with_corners(
+            bounds,
+            corner_radii,
+            crate::WindowsSurfaceSource::Custom(surface),
+        );
+    }
+
     /// Removes an image from the sprite atlas.
     pub fn drop_image(&mut self, data: Arc<RenderImage>) -> Result<()> {
         for frame_index in 0..data.frame_count() {

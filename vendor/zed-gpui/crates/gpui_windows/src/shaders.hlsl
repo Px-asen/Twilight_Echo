@@ -1370,3 +1370,85 @@ float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Targe
     color.a *= input.opacity * saturate(0.5 - distance);
     return color;
 }
+
+/*
+**
+**              Surfaces (RGBA/BGRA frames & NV12 dual-plane hardware video)
+**
+*/
+
+struct SurfaceInstance {
+    uint order;
+    uint mode; // 0 = RGBA/BGRA, 1 = NV12 BT.709, 2 = NV12 BT.601
+    float opacity;
+    uint pad;
+    Bounds bounds;
+    Bounds content_mask;
+    Corners corner_radii;
+    float2 uv_origin;
+    float2 uv_size;
+};
+
+struct SurfaceFragmentInput {
+    nointerpolation uint surface_id: TEXCOORD0;
+    float4 position: SV_Position;
+    float2 uv: TEXCOORD1;
+    nointerpolation uint mode: TEXCOORD2;
+    nointerpolation float opacity: TEXCOORD3;
+};
+
+StructuredBuffer<SurfaceInstance> surface_instances: register(t1);
+Texture2D<float4> t_surface_uv: register(t4);
+SamplerState s_surface: register(s1);
+
+SurfaceFragmentInput surface_vertex(uint vertex_id: SV_VertexID, uint instance_id: SV_InstanceID) {
+    float2 unit_vertex = float2(float(vertex_id & 1u), 0.5 * float(vertex_id & 2u));
+    uint surface_id = batch_start_index + instance_id;
+    SurfaceInstance inst = surface_instances[surface_id];
+    ClippedVertex vertex = clip_to_mask(unit_vertex, inst.bounds, inst.content_mask);
+    float4 device_position = to_device_position_impl(vertex.position);
+
+    SurfaceFragmentInput output;
+    output.position = device_position;
+    output.uv = inst.uv_origin + vertex.unit_vertex * inst.uv_size;
+    output.surface_id = surface_id;
+    output.mode = inst.mode;
+    output.opacity = inst.opacity;
+    return output;
+}
+
+float4 surface_fragment(SurfaceFragmentInput input): SV_Target {
+    float4 color;
+    if (input.mode == 0u) {
+        color = t_sprite.Sample(s_surface, input.uv);
+    } else {
+        float y = t_sprite.Sample(s_surface, input.uv).r;
+        float2 uv = t_surface_uv.Sample(s_surface, input.uv).rg;
+        float y_n = (y - 16.0 / 255.0) * (255.0 / 219.0);
+        float cb = (uv.x - 0.5) * (255.0 / 224.0);
+        float cr = (uv.y - 0.5) * (255.0 / 224.0);
+        float3 rgb;
+        if (input.mode == 1u) {
+            rgb = float3(
+                y_n + 1.5748 * cr,
+                y_n - 0.187324 * cb - 0.468124 * cr,
+                y_n + 1.8556 * cb
+            );
+        } else {
+            rgb = float3(
+                y_n + 1.402 * cr,
+                y_n - 0.344136 * cb - 0.714136 * cr,
+                y_n + 1.772 * cb
+            );
+        }
+        color = float4(saturate(rgb), 1.0);
+    }
+
+    SurfaceInstance inst = surface_instances[input.surface_id];
+    if (has_rounded_corners(inst.corner_radii)) {
+        float distance = quad_sdf(input.position.xy, inst.bounds, inst.corner_radii);
+        color.a *= saturate(0.5 - distance);
+    }
+    color.a *= input.opacity;
+    return color;
+}

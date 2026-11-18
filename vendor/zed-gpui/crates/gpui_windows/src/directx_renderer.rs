@@ -42,6 +42,7 @@ pub(crate) struct DirectXRenderer {
     resources: Option<DirectXResources>,
     globals: DirectXGlobalElements,
     pipelines: DirectXRenderPipelines,
+    surface_scratch: SurfaceScratchResources,
     direct_composition: Option<DirectComposition>,
     font_info: &'static FontInfo,
 
@@ -53,6 +54,78 @@ pub(crate) struct DirectXRenderer {
     /// In that case we want to discard the first frame that we draw as we got reset in the middle of a frame
     /// meaning we lost all the allocated gpu textures and scene resources.
     skip_draws: bool,
+}
+
+#[derive(Default)]
+struct SurfaceScratchResources {
+    backdrop_texture: Option<ID3D11Texture2D>,
+    backdrop_srv: Option<ID3D11ShaderResourceView>,
+    backdrop_size: (u32, u32),
+    upload_y: Option<ScratchTexture>,
+    upload_uv: Option<ScratchTexture>,
+}
+
+struct ScratchTexture {
+    width: u32,
+    height: u32,
+    format: DXGI_FORMAT,
+    texture: ID3D11Texture2D,
+    srv: Option<ID3D11ShaderResourceView>,
+}
+
+impl ScratchTexture {
+    fn upload(
+        slot: &mut Option<Self>,
+        device: &ID3D11Device,
+        context: &ID3D11DeviceContext,
+        width: u32,
+        height: u32,
+        format: DXGI_FORMAT,
+        bytes: &[u8],
+        row_pitch: u32,
+    ) -> Result<Option<ID3D11ShaderResourceView>> {
+        let needs_recreate = match slot.as_ref() {
+            Some(existing) => {
+                existing.width != width || existing.height != height || existing.format != format
+            }
+            None => true,
+        };
+        if needs_recreate {
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: width,
+                Height: height,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: format,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                CPUAccessFlags: 0,
+                MiscFlags: 0,
+            };
+            let mut texture: Option<ID3D11Texture2D> = None;
+            unsafe { device.CreateTexture2D(&desc, None, Some(&mut texture)) }?;
+            let texture = texture.context("creating surface scratch texture")?;
+            let mut srv: Option<ID3D11ShaderResourceView> = None;
+            unsafe { device.CreateShaderResourceView(&texture, None, Some(&mut srv)) }?;
+            *slot = Some(Self {
+                width,
+                height,
+                format,
+                texture,
+                srv,
+            });
+        }
+
+        let tex = slot.as_ref().expect("scratch texture initialized");
+        unsafe {
+            context.UpdateSubresource(&tex.texture, 0, None, bytes.as_ptr().cast(), row_pitch, 0);
+        }
+        Ok(tex.srv.clone())
+    }
 }
 
 /// Direct3D objects
@@ -74,6 +147,7 @@ struct DirectXResources {
     render_target_view: Option<ID3D11RenderTargetView>,
     depth_stencil_texture: ID3D11Texture2D,
     depth_stencil_view: Option<ID3D11DepthStencilView>,
+    rasterizer_state: ID3D11RasterizerState,
 
     // Cached viewport
     viewport: D3D11_VIEWPORT,
@@ -90,12 +164,28 @@ struct DirectXRenderPipelines {
     mono_sprites: PipelineState<MonochromeSprite>,
     subpixel_sprites: PipelineState<SubpixelSprite>,
     poly_sprites: PipelineState<PolychromeSprite>,
+    surface_pipeline: PipelineState<SurfaceInstance>,
+}
+
+#[derive(Clone, Copy, Debug)]
+#[repr(C)]
+struct SurfaceInstance {
+    order: DrawOrder,
+    mode: u32,
+    opacity: f32,
+    pad: u32,
+    bounds: Bounds<ScaledPixels>,
+    content_mask: Bounds<ScaledPixels>,
+    corner_radii: Corners<ScaledPixels>,
+    uv_origin: [f32; 2],
+    uv_size: [f32; 2],
 }
 
 struct DirectXGlobalElements {
     global_params_buffer: Option<ID3D11Buffer>,
     batch_params_buffer: Option<ID3D11Buffer>,
     sampler: Option<ID3D11SamplerState>,
+    surface_sampler: Option<ID3D11SamplerState>,
 }
 
 struct Annotation<'a>(&'a ID3DUserDefinedAnnotation);
@@ -189,6 +279,7 @@ impl DirectXRenderer {
             resources: Some(resources),
             globals,
             pipelines,
+            surface_scratch: SurfaceScratchResources::default(),
             direct_composition,
             font_info: Self::get_font_info(),
             width: 1,
@@ -291,6 +382,7 @@ impl DirectXRenderer {
             }
 
             self.resources.take();
+            self.surface_scratch = SurfaceScratchResources::default();
             if let Some(devices) = &self.devices {
                 devices.device_context.OMSetRenderTargets(None, None);
                 devices.device_context.ClearState();
@@ -406,11 +498,11 @@ impl DirectXRenderer {
 
             // Quad shaders assign each quad its own depth.
             // In every other batch type, the depth is fixed to the position of the quad cursor.
+            let batch_depth = quad_depth(quad_cursor, depth_scale);
             if matches!(&batch, PrimitiveBatch::Quads(_)) {
                 self.set_viewport_depth_range(0.0, 1.0)?;
             } else {
-                let depth = quad_depth(quad_cursor, depth_scale);
-                self.set_viewport_depth_range(depth, depth)?;
+                self.set_viewport_depth_range(batch_depth, batch_depth)?;
             }
 
             match batch {
@@ -437,7 +529,11 @@ impl DirectXRenderer {
                 PrimitiveBatch::PolychromeSprites { texture_id, range } => {
                     self.draw_polychrome_sprites(texture_id, range.start, range.len())
                 }
-                PrimitiveBatch::Surfaces(range) => self.draw_surfaces(&scene.surfaces[range]),
+                PrimitiveBatch::Surfaces(range) => self.draw_surfaces(
+                    &scene.surfaces[range],
+                    batch_depth,
+                    !scene.paths.is_empty(),
+                ),
             }
             .with_context(|| {
                 format!(
@@ -599,6 +695,9 @@ impl DirectXRenderer {
                 .context("Failed to resize swap chain")?;
         }
 
+        self.surface_scratch.backdrop_texture = None;
+        self.surface_scratch.backdrop_srv = None;
+        self.surface_scratch.backdrop_size = (0, 0);
         resources.recreate_resources(devices, width, height)?;
 
         unsafe {
@@ -840,9 +939,318 @@ impl DirectXRenderer {
         )
     }
 
-    fn draw_surfaces(&mut self, surfaces: &[PaintSurface]) -> Result<()> {
+    fn draw_surfaces(
+        &mut self,
+        surfaces: &[PaintSurface],
+        current_depth: f32,
+        has_paths: bool,
+    ) -> Result<()> {
         if surfaces.is_empty() {
             return Ok(());
+        }
+        let devices = self.devices.as_ref().context("devices missing")?.clone();
+        let batch_params_buffer = self
+            .globals
+            .batch_params_buffer
+            .as_ref()
+            .context("batch params buffer missing")?
+            .clone();
+
+        for surface in surfaces {
+            match &surface.source {
+                WindowsSurfaceSource::Empty => {}
+                WindowsSurfaceSource::RgbaFrame(frame) => {
+                    let expected_len = (frame.width as usize)
+                        .saturating_mul(frame.height as usize)
+                        .saturating_mul(4);
+                    if frame.width == 0 || frame.height == 0 || frame.pixels.len() < expected_len {
+                        continue;
+                    }
+                    let format = if frame.is_bgra {
+                        DXGI_FORMAT_B8G8R8A8_UNORM
+                    } else {
+                        DXGI_FORMAT_R8G8B8A8_UNORM
+                    };
+                    let y_srv = ScratchTexture::upload(
+                        &mut self.surface_scratch.upload_y,
+                        &devices.device,
+                        &devices.device_context,
+                        frame.width,
+                        frame.height,
+                        format,
+                        &frame.pixels,
+                        frame.width * 4,
+                    )?;
+                    let instance = SurfaceInstance {
+                        order: surface.order,
+                        mode: 0,
+                        opacity: frame.opacity,
+                        pad: 0,
+                        bounds: surface.bounds,
+                        content_mask: surface.content_mask.bounds,
+                        corner_radii: surface.corner_radii,
+                        uv_origin: frame.uv_origin,
+                        uv_size: frame.uv_size,
+                    };
+                    self.pipelines.surface_pipeline.update_buffer(
+                        &devices.device,
+                        &devices.device_context,
+                        slice::from_ref(&instance),
+                    )?;
+                    unsafe {
+                        devices
+                            .device_context
+                            .PSSetSamplers(1, Some(slice::from_ref(&self.globals.surface_sampler)));
+                        devices
+                            .device_context
+                            .PSSetShaderResources(0, Some(slice::from_ref(&y_srv)));
+                    }
+                    self.pipelines.surface_pipeline.draw_range(
+                        &devices.device_context,
+                        &batch_params_buffer,
+                        0,
+                        1,
+                    )?;
+                }
+                WindowsSurfaceSource::Nv12Frame(frame) => {
+                    if frame.width == 0 || frame.height == 0 {
+                        continue;
+                    }
+                    let y_stride = frame.y_stride.max(frame.width);
+                    let uv_width = frame.width.div_ceil(2);
+                    let uv_height = frame.height.div_ceil(2);
+                    let uv_stride = frame.uv_stride.max(uv_width * 2);
+                    let required_y = (y_stride as usize).saturating_mul(frame.height as usize);
+                    let required_uv = (uv_stride as usize).saturating_mul(uv_height as usize);
+                    if frame.y_plane.len() < required_y || frame.uv_plane.len() < required_uv {
+                        continue;
+                    }
+                    let y_srv = ScratchTexture::upload(
+                        &mut self.surface_scratch.upload_y,
+                        &devices.device,
+                        &devices.device_context,
+                        frame.width,
+                        frame.height,
+                        DXGI_FORMAT_R8_UNORM,
+                        &frame.y_plane,
+                        y_stride,
+                    )?;
+                    let uv_srv = ScratchTexture::upload(
+                        &mut self.surface_scratch.upload_uv,
+                        &devices.device,
+                        &devices.device_context,
+                        uv_width,
+                        uv_height,
+                        DXGI_FORMAT_R8G8_UNORM,
+                        &frame.uv_plane,
+                        uv_stride,
+                    )?;
+                    let mode = match frame.color_space {
+                        SurfaceColorSpace::Bt709 => 1,
+                        SurfaceColorSpace::Bt601 => 2,
+                    };
+                    let instance = SurfaceInstance {
+                        order: surface.order,
+                        mode,
+                        opacity: frame.opacity,
+                        pad: 0,
+                        bounds: surface.bounds,
+                        content_mask: surface.content_mask.bounds,
+                        corner_radii: surface.corner_radii,
+                        uv_origin: frame.uv_origin,
+                        uv_size: frame.uv_size,
+                    };
+                    self.pipelines.surface_pipeline.update_buffer(
+                        &devices.device,
+                        &devices.device_context,
+                        slice::from_ref(&instance),
+                    )?;
+                    unsafe {
+                        devices
+                            .device_context
+                            .PSSetSamplers(1, Some(slice::from_ref(&self.globals.surface_sampler)));
+                        devices
+                            .device_context
+                            .PSSetShaderResources(0, Some(slice::from_ref(&y_srv)));
+                        devices
+                            .device_context
+                            .PSSetShaderResources(4, Some(slice::from_ref(&uv_srv)));
+                    }
+                    self.pipelines.surface_pipeline.draw_range(
+                        &devices.device_context,
+                        &batch_params_buffer,
+                        0,
+                        1,
+                    )?;
+                    unsafe {
+                        let empty: [Option<ID3D11ShaderResourceView>; 1] = [None];
+                        devices.device_context.PSSetShaderResources(4, Some(&empty));
+                    }
+                }
+                WindowsSurfaceSource::Custom(custom) => {
+                    let (backdrop_srv, backdrop_texture) = if custom.needs_backdrop() {
+                        self.capture_backdrop_snapshot(&devices)?
+                    } else {
+                        (std::ptr::null_mut(), std::ptr::null_mut())
+                    };
+                    let (rtv_ptr, dsv_ptr) = {
+                        let resources = self.resources.as_ref().context("resources missing")?;
+                        (
+                            resources
+                                .render_target_view
+                                .as_ref()
+                                .map_or(std::ptr::null_mut(), |rtv| rtv.as_raw()),
+                            resources
+                                .depth_stencil_view
+                                .as_ref()
+                                .map_or(std::ptr::null_mut(), |dsv| dsv.as_raw()),
+                        )
+                    };
+                    let ctx = Dx11SurfaceContext {
+                        device: devices.device.as_raw(),
+                        device_context: devices.device_context.as_raw(),
+                        render_target_view: rtv_ptr,
+                        depth_stencil_view: dsv_ptr,
+                        backdrop_srv,
+                        backdrop_texture,
+                        viewport_width: self.width,
+                        viewport_height: self.height,
+                        bounds: surface.bounds,
+                        content_mask: surface.content_mask,
+                        corner_radii: surface.corner_radii,
+                        depth: current_depth,
+                    };
+                    let result = custom.paint_dx11(&ctx);
+                    self.restore_gpui_pipeline_state(&devices, current_depth, has_paths)?;
+                    result?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn capture_backdrop_snapshot(
+        &mut self,
+        devices: &DirectXRendererDevices,
+    ) -> Result<(*mut std::ffi::c_void, *mut std::ffi::c_void)> {
+        let width = self.width.max(1);
+        let height = self.height.max(1);
+        if self.surface_scratch.backdrop_texture.is_none()
+            || self.surface_scratch.backdrop_size != (width, height)
+        {
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: width,
+                Height: height,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: RENDER_TARGET_FORMAT,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32,
+                CPUAccessFlags: 0,
+                MiscFlags: 0,
+            };
+            let mut tex: Option<ID3D11Texture2D> = None;
+            unsafe { devices.device.CreateTexture2D(&desc, None, Some(&mut tex)) }?;
+            let tex = tex.context("creating backdrop snapshot texture")?;
+            let mut srv: Option<ID3D11ShaderResourceView> = None;
+            unsafe {
+                devices
+                    .device
+                    .CreateShaderResourceView(&tex, None, Some(&mut srv))
+            }?;
+            self.surface_scratch.backdrop_texture = Some(tex);
+            self.surface_scratch.backdrop_srv = srv;
+            self.surface_scratch.backdrop_size = (width, height);
+        }
+
+        let empty_srvs: [Option<ID3D11ShaderResourceView>; 5] = Default::default();
+        unsafe {
+            devices
+                .device_context
+                .PSSetShaderResources(0, Some(&empty_srvs));
+        }
+
+        let resources = self.resources.as_ref().context("resources missing")?;
+        let render_target = resources
+            .render_target
+            .as_ref()
+            .context("render target missing")?;
+        let backdrop_tex = self
+            .surface_scratch
+            .backdrop_texture
+            .as_ref()
+            .context("backdrop texture missing")?;
+        unsafe {
+            devices
+                .device_context
+                .CopyResource(backdrop_tex, render_target);
+        }
+        let srv_ptr = self
+            .surface_scratch
+            .backdrop_srv
+            .as_ref()
+            .map_or(std::ptr::null_mut(), |srv| srv.as_raw());
+        Ok((srv_ptr, backdrop_tex.as_raw()))
+    }
+
+    fn restore_gpui_pipeline_state(
+        &self,
+        devices: &DirectXRendererDevices,
+        current_depth: f32,
+        has_paths: bool,
+    ) -> Result<()> {
+        let resources = self.resources.as_ref().context("resources missing")?;
+        let empty_srvs: [Option<ID3D11ShaderResourceView>; 5] = Default::default();
+        let viewport = D3D11_VIEWPORT {
+            MinDepth: current_depth,
+            MaxDepth: current_depth,
+            ..resources.viewport
+        };
+        unsafe {
+            devices
+                .device_context
+                .PSSetShaderResources(0, Some(&empty_srvs));
+            devices
+                .device_context
+                .VSSetShaderResources(0, Some(&empty_srvs));
+            devices.device_context.OMSetRenderTargets(
+                Some(slice::from_ref(&resources.render_target_view)),
+                resources.depth_stencil_view.as_ref(),
+            );
+            devices
+                .device_context
+                .RSSetState(&resources.rasterizer_state);
+            devices
+                .device_context
+                .RSSetViewports(Some(slice::from_ref(&viewport)));
+            devices
+                .device_context
+                .VSSetConstantBuffers(0, Some(slice::from_ref(&self.globals.global_params_buffer)));
+            devices
+                .device_context
+                .VSSetConstantBuffers(1, Some(slice::from_ref(&self.globals.batch_params_buffer)));
+            devices
+                .device_context
+                .PSSetConstantBuffers(0, Some(slice::from_ref(&self.globals.global_params_buffer)));
+            devices
+                .device_context
+                .PSSetSamplers(0, Some(slice::from_ref(&self.globals.sampler)));
+            if has_paths {
+                let path_buffers = [
+                    self.pipelines.path_curves.view.clone(),
+                    self.pipelines.path_paints.view.clone(),
+                ];
+                devices
+                    .device_context
+                    .VSSetShaderResources(2, Some(&path_buffers));
+                devices
+                    .device_context
+                    .PSSetShaderResources(2, Some(&path_buffers));
+            }
         }
         Ok(())
     }
@@ -923,7 +1331,7 @@ impl DirectXResources {
             depth_stencil_view,
             viewport,
         ) = create_resources(devices, &swap_chain, width, height)?;
-        set_rasterizer_state(&devices.device, &devices.device_context)?;
+        let rasterizer_state = set_rasterizer_state(&devices.device, &devices.device_context)?;
 
         Ok(Self {
             swap_chain,
@@ -931,6 +1339,7 @@ impl DirectXResources {
             render_target_view,
             depth_stencil_texture,
             depth_stencil_view,
+            rasterizer_state,
             viewport,
         })
     }
@@ -1011,6 +1420,13 @@ impl DirectXRenderPipelines {
             16,
             create_blend_state(device)?,
         )?;
+        let surface_pipeline = PipelineState::new(
+            device,
+            "surface_pipeline",
+            ShaderModule::Surface,
+            8,
+            create_blend_state(device)?,
+        )?;
         let opaque_quad_pipeline = OpaqueQuadPipeline::new(device)?;
 
         Ok(Self {
@@ -1024,6 +1440,7 @@ impl DirectXRenderPipelines {
             mono_sprites,
             subpixel_sprites,
             poly_sprites,
+            surface_pipeline,
         })
     }
 }
@@ -1074,10 +1491,29 @@ impl DirectXGlobalElements {
             output
         };
 
+        let surface_sampler = unsafe {
+            let desc = D3D11_SAMPLER_DESC {
+                Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+                AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
+                AddressV: D3D11_TEXTURE_ADDRESS_CLAMP,
+                AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
+                MipLODBias: 0.0,
+                MaxAnisotropy: 1,
+                ComparisonFunc: D3D11_COMPARISON_ALWAYS,
+                BorderColor: [0.0; 4],
+                MinLOD: 0.0,
+                MaxLOD: D3D11_FLOAT32_MAX,
+            };
+            let mut output = None;
+            device.CreateSamplerState(&desc, Some(&mut output))?;
+            output
+        };
+
         Ok(Self {
             global_params_buffer,
             batch_params_buffer,
             sampler,
+            surface_sampler,
         })
     }
 }
@@ -1478,7 +1914,10 @@ fn create_depth_stencil_texture_and_view(
 }
 
 #[inline]
-fn set_rasterizer_state(device: &ID3D11Device, device_context: &ID3D11DeviceContext) -> Result<()> {
+fn set_rasterizer_state(
+    device: &ID3D11Device,
+    device_context: &ID3D11DeviceContext,
+) -> Result<ID3D11RasterizerState> {
     let desc = D3D11_RASTERIZER_DESC {
         FillMode: D3D11_FILL_SOLID,
         CullMode: D3D11_CULL_NONE,
@@ -1497,7 +1936,7 @@ fn set_rasterizer_state(device: &ID3D11Device, device_context: &ID3D11DeviceCont
         state.unwrap()
     };
     unsafe { device_context.RSSetState(&rasterizer_state) };
-    Ok(())
+    Ok(rasterizer_state)
 }
 
 // https://learn.microsoft.com/en-us/windows/win32/api/d3d11/ns-d3d11-d3d11_blend_desc
@@ -1739,6 +2178,7 @@ pub(crate) mod shader_resources {
         MonochromeSprite,
         SubpixelSprite,
         PolychromeSprite,
+        Surface,
     }
 
     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -1811,6 +2251,10 @@ pub(crate) mod shader_resources {
                 ShaderModule::PolychromeSprite => match target {
                     ShaderTarget::Vertex => POLYCHROME_SPRITE_VERTEX_BYTES,
                     ShaderTarget::Fragment => POLYCHROME_SPRITE_FRAGMENT_BYTES,
+                },
+                ShaderModule::Surface => match target {
+                    ShaderTarget::Vertex => SURFACE_VERTEX_BYTES,
+                    ShaderTarget::Fragment => SURFACE_FRAGMENT_BYTES,
                 },
             };
             Self { inner: bytes }
@@ -1892,6 +2336,7 @@ pub(crate) mod shader_resources {
                 ShaderModule::MonochromeSprite => "monochrome_sprite",
                 ShaderModule::SubpixelSprite => "subpixel_sprite",
                 ShaderModule::PolychromeSprite => "polychrome_sprite",
+                ShaderModule::Surface => "surface",
             }
         }
     }

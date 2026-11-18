@@ -1,32 +1,60 @@
-//! Custom GPU effects and material descriptors for Twilight Echo GPUI
-//! (Apple Music fluid cover backdrop, Liquid Glass refraction/specular, AMLL lyric blur).
+//! Custom Direct3D 11 GPU shaders, optical materials, cover mastering, AMLL lyric
+//! physics/effects, and Media Foundation video decoding for Twilight Echo GPUI.
 
-use bytemuck::{Pod, Zeroable};
-use gpui::Hsla;
-use serde::{Deserialize, Serialize};
+pub mod color;
+pub mod dx11;
+pub mod fluid_backdrop;
+pub mod liquid_glass;
+pub mod lyric_fx;
+pub mod lyric_spring;
+pub mod mv_video;
 
-#[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable, Serialize, Deserialize)]
-pub struct LiquidGlassProfile {
-    pub refraction_strength: f32,
-    pub chromatic_aberration: f32,
-    pub blur_radius_px: f32,
-    pub specular_intensity: f32,
-    pub saturation: f32,
-}
-
-impl Default for LiquidGlassProfile {
-    fn default() -> Self {
-        Self {
-            refraction_strength: 0.35,
-            chromatic_aberration: 0.015,
-            blur_radius_px: 24.0,
-            specular_intensity: 0.4,
-            saturation: 1.2,
-        }
-    }
-}
-
-pub fn default_fluid_tint() -> Hsla {
-    gpui::hsla(0.62, 0.45, 0.14, 1.0)
-}
+pub use color::{
+    ADAPTIVE_TONE_LUMINANCE_THRESHOLD, LiquidGlassContext, LiquidGlassEnvironment, MaterialTone,
+    OkLab, analyze_liquid_glass_pixels, analyze_liquid_glass_rgb,
+    fallback_liquid_glass_environment, linear_channel_to_srgb, oklab_distance, oklab_to_gamut_srgb,
+    oklab_to_linear_rgb, relative_luminance, resolve_adaptive_glass_tone, srgb_channel_to_linear,
+    srgb_to_oklab,
+};
+pub use dx11::{Dx11Context, create_rgba_texture};
+pub use fluid_backdrop::{
+    DEFAULT_TRANSITION_DURATION_MS, Dx11FluidBackdropRenderer, FLUID_COVER_SIZE, FLUID_FBO_SIZE,
+    FluidBackdropState, FluidBackdropSurface, FluidCoverTransition, FluidPhaseIntegrator,
+    FluidPhaseState, FluidPhaseStepInput, MasteredFluidCover, clear_fluid_cover_cache,
+    create_fallback_fluid_cover, extract_low_frequency_energy, master_fluid_cover_cached,
+    master_fluid_cover_from_rgba_image, master_fluid_cover_pixels,
+};
+pub use liquid_glass::{
+    DEFAULT_SPECULAR_ANGLE_DEG, DisplacementGeometry, Dx11LiquidGlassRenderer, GlassRaster,
+    LIQUID_GLASS_SPECULAR_MAP_CEILING, LiquidGlassChannelScales, LiquidGlassCoverage,
+    LiquidGlassPointerState, LiquidGlassProfile, LiquidGlassSettings, LiquidGlassSurface,
+    LiquidGlassSurfaceParams, LiquidGlassTheme, LiquidGlassTransmission, MAX_DISPLACEMENT_MAP_AXIS,
+    MAX_ELASTIC_SHIFT_PX, MAX_GLASS_RASTER_AXIS, MAX_GLASS_RASTER_PIXELS, NEUTRAL_BYTE,
+    ResolvedRasterGeometry, ResolvedRasterSampling, RoundedRectShape, SurfaceMaterial,
+    bayer_offset, build_displacement_pixels, build_specular_pixels, clear_glass_raster_caches,
+    default_fluid_tint, displacement_scale_for_radius, get_or_build_displacement_map,
+    get_or_build_specular_map, glass_raster_density, light_vector_from_angle, liquid_rel,
+    refraction_distance, refraction_offset, resolve_aberration_blur, resolve_channel_scales,
+    resolve_raster_geometry, resolve_raster_sampling, resolve_specular_map_strength,
+    rounded_rect_sdf, screen_combine, sdf_normal, specular_intensity,
+};
+pub use lyric_fx::{
+    DEFAULT_WORD_FADE_WIDTH, Dx11LyricFxRenderer, EMPHASIS_FRAME_COUNT, EMPHASIS_MIN_DURATION_MS,
+    EmphasisKeyframe, EmphasisStrength, KaraokeMaskKeyframe, KaraokeMaskPlan, KaraokeWordTiming,
+    LYRIC_BLUR_MAX, LYRIC_BLUR_PER_INDEX, LYRIC_CASCADE_BASE_DELAY, LYRIC_CASCADE_DECAY,
+    LYRIC_CASCADE_MAX_DELAY, LYRIC_OPACITY_FUTURE, LYRIC_OPACITY_HIDDEN, LYRIC_OPACITY_PAST,
+    LYRIC_OPACITY_PRESENTED, LYRIC_OPACITY_SINGING, LYRIC_SCALE_ACTIVE, LYRIC_SCALE_BACKGROUND,
+    LYRIC_SCALE_INACTIVE, LYRIC_SCALE_PRESENTED, LyricAlignAnchor, LyricDirection, LyricLayoutLine,
+    LyricLayoutOptions, LyricLayoutResult, LyricLineTarget, LyricVoiceRole, blur_px_for_distance,
+    build_emphasis_keyframes, build_karaoke_mask_plan, compute_emphasis_strength,
+    compute_lyric_layout, cubic_bezier, emphasis_easing, mask_alpha_for_scale,
+    resolve_cascade_speed_factor, should_emphasize_word,
+};
+pub use lyric_spring::{
+    LYRIC_BG_SCALE_SPRING, LYRIC_POS_Y_SPRING, LYRIC_SCALE_SPRING, LyricSpring, LyricSpringParams,
+};
+pub use mv_video::{
+    Dx11MvRenderer, MvDecodedFrame, MvDecodedPixels, MvDisplayMode, MvSyncController,
+    MvSyncDecision, MvVideoDecoder, MvVideoSurface, ensure_media_foundation_started,
+    synthesize_test_nv12_frame,
+};
