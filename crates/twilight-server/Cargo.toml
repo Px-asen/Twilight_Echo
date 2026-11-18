@@ -5,7 +5,7 @@ edition.workspace = true
 publish.workspace = true
 license.workspace = true
 authors.workspace = true
-description = "Headless Twilight Echo media & bridge server CLI"
+description = "Headless Twilight Echo media, bridge, admin CLI & Windows SCM service"
 
 [[bin]]
 name = "twilight-server"
@@ -15,9 +15,35 @@ path = "src/main.rs"
 workspace = true
 
 [dependencies]
-anyhow.workspace = true
 clap.workspace = true
+parking_lot = "0.12"
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+hex = "0.4"
+subtle = "2.6"
+getrandom = "0.4"
+thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+uuid = { version = "1", features = ["v4"] }
+
+tae.workspace = true
+twilight-bridge.workspace = true
 twilight-core.workspace = true
+twilight-db.workspace = true
+twilight-plugins.workspace = true
+twilight-win32.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security_Cryptography",
+    "Win32_System_Console",
+    "Win32_System_Services",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+tempfile = "3.27"

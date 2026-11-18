@@ -5622,7 +5622,11 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "twilight-core",
+ "twilight-gpu-fx",
  "twilight-pages",
+ "twilight-shell",
+ "twilight-theme",
+ "twilight-ui",
  "twilight-windows",
 ]
 
@@ -5782,8 +5786,12 @@ name = "twilight-pages"
 version = "0.1.0"
 dependencies = [
  "gpui",
+ "serde",
+ "serde_json",
  "twilight-core",
+ "twilight-gpu-fx",
  "twilight-shell",
+ "twilight-theme",
  "twilight-ui",
 ]
 
@@ -5838,12 +5846,27 @@ dependencies = [
 name = "twilight-server"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "clap",
+ "getrandom 0.4.3",
+ "hex",
+ "parking_lot",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "subtle",
+ "tae",
+ "tempfile",
+ "thiserror 2.0.21",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "twilight-bridge",
  "twilight-core",
+ "twilight-db",
+ "twilight-plugins",
+ "twilight-win32",
+ "uuid",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -5883,6 +5906,8 @@ dependencies = [
  "gpui",
  "indexmap",
  "parking_lot",
+ "serde",
+ "serde_json",
  "twilight-gpu-fx",
  "twilight-theme",
  "windows 0.62.2",
@@ -5914,9 +5939,17 @@ name = "twilight-windows"
 version = "0.1.0"
 dependencies = [
  "gpui",
+ "parking_lot",
+ "raw-window-handle",
+ "serde",
+ "serde_json",
+ "tracing",
  "twilight-core",
+ "twilight-gpu-fx",
+ "twilight-theme",
  "twilight-ui",
  "twilight-win32",
+ "windows 0.62.2",
 ]
 
 [[package]]

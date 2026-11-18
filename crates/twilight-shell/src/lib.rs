@@ -1,6 +1,7 @@
 //! Twilight Echo primary window shell (`TitleBar`, `SideMenu`, floating `PlayerBar`, Drawers, and `ShellGrid`).
 
 pub mod drawers;
+pub mod hub_pages;
 pub mod metrics;
 pub mod player_bar;
 pub mod shell_grid;

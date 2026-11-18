@@ -1,5 +1,9 @@
 //! Application navigation pages, AMLL PlayingMusic view, DSP Rack, and modal dialogs.
 
+pub mod dialogs;
+pub mod local_pages;
+pub mod playing_music;
+
 use gpui::{SharedString, px};
 use twilight_core::CoreRuntimeInfo;
 use twilight_shell::AppShellView;

@@ -1,22 +1,11 @@
-//! Headless async media & Subsonic/Bridge server CLI (`twilight-server`).
+//! Single-binary entrypoint for `twilight-server.exe` supporting headless daemon,
+//! NDJSON Named-Pipe administration, backup/migration/upgrade, and Windows SCM hosting.
 
 use clap::Parser;
-use twilight_core::CoreRuntimeInfo;
-
-#[derive(Debug, Parser)]
-#[command(
-    name = "twilight-server",
-    version,
-    about = "Twilight Echo Headless Media Server"
-)]
-struct ServerCli {
-    /// Bind address for the HTTP/Bridge listener
-    #[arg(long, default_value = "127.0.0.1:4533")]
-    bind: String,
-}
+use twilight_server::{ServerCli, run_cli};
 
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -24,13 +13,9 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
-    let args = ServerCli::parse();
-    let runtime = CoreRuntimeInfo::default();
-    tracing::info!(
-        bind = %args.bind,
-        app_version = runtime.app_version,
-        tae_version = runtime.audio_engine_version,
-        "Twilight Server initialized"
-    );
-    Ok(())
+    let cli = ServerCli::parse();
+    if let Err(err) = run_cli(cli).await {
+        eprintln!("{err}");
+        std::process::exit(1);
+    }
 }

@@ -10,7 +10,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use parking_lot::{Mutex, RwLock};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use tae::Engine;
 use tae::analysis::{AnalysisPoolConfig, AudioAnalysisPool, VisualizationLease, VisualizationTap};
 use tae::automix::{AutoMixPipelineOutcome, TwilightAutoMixCoordinator};
 use tae::dsp::{AuditionBranch, AuditionStatus, DspAuditionManager, DspOrchestrator};
@@ -21,11 +20,12 @@ use tae::types::{
     VisualizationData, VisualizationOptions,
 };
 use tae::vst3::Vst3CatalogService;
+use tae::{Engine, InputProvider};
 use twilight_db::TwilightDb;
 use twilight_db::queue::{
     LibraryNativeQueueMaintainer, LibraryQueueEdit, QueueEntryView, QueueInsertItem, QueueOrder,
     QueuePlayMode, QueuePlaybackWindow, clone_library_queue, create_library_queue,
-    edit_library_queue,
+    edit_library_queue, read_queue_page,
 };
 use twilight_media::atomic_json::{
     JsonFileLoadResult, JsonFileOptions, load_json_file_with_backup, write_json_value_atomic,
@@ -1655,6 +1655,237 @@ impl PlaybackCoordinator {
         self.workspace.lock().sessions.clone()
     }
 
+    /// Exposes the attached [`NativeAudioStack`] when connected to `tae::Engine`.
+    pub fn native(&self) -> Option<&NativeAudioStack> {
+        self.native.as_ref()
+    }
+
+    /// Registers or clears a custom `tae::InputProvider` on the connected `tae::Engine`.
+    pub fn set_input_provider(&self, provider: Option<Arc<dyn InputProvider>>) -> CoreResult<()> {
+        if let Some(ref stack) = self.native {
+            stack.engine.set_input_provider(provider)?;
+        }
+        Ok(())
+    }
+
+    /// Appends `items` to the active queue (creating a manual queue if none is bound),
+    /// optionally starting playback on the first inserted item when `play_first` is true.
+    pub fn enqueue_items(
+        &self,
+        items: &[QueueInsertItem],
+        play_first: bool,
+    ) -> CoreResult<PlaybackCoordinatorState> {
+        if items.is_empty() {
+            return Ok(self.snapshot());
+        }
+        let play_mode = *self.play_mode.read();
+        let has_queue = self.maintainer.lock().is_some();
+        if !has_queue {
+            return self.load_tracks(items, 0, play_mode, "manual", play_first);
+        }
+
+        let (win, inserted_first_track) = {
+            let mut guard = self.maintainer.lock();
+            let maint = guard
+                .as_mut()
+                .ok_or_else(|| CoreError::NotFound("no active queue bound".to_string()))?;
+            let q_id = maint.queue_id().to_string();
+            let cur_snap = maint.rebind_window(&self.db)?.queue.clone();
+            let old_total = cur_snap.total;
+            let res = edit_library_queue(
+                &self.db,
+                &q_id,
+                cur_snap.revision,
+                LibraryQueueEdit::Insert {
+                    items: items.to_vec(),
+                    before_entry_id: None,
+                    after_entry_id: None,
+                    preserve_duplicates: true,
+                    is_extension: false,
+                },
+            )?;
+            let mut next_win = maint.rebind_window(&self.db)?.clone();
+            let mut jump_entry = None;
+            if play_first
+                && let Ok(page) = read_queue_page(&self.db, &q_id, old_total, 1)
+                && let Some(first_inserted) = page.items.first()
+            {
+                let _ = edit_library_queue(
+                    &self.db,
+                    &q_id,
+                    res.queue.revision,
+                    LibraryQueueEdit::Select {
+                        entry_id: first_inserted.entry_id.clone(),
+                    },
+                )?;
+                next_win = maint.rebind_window(&self.db)?.clone();
+                jump_entry = next_win.current.clone();
+            }
+            (next_win, jump_entry)
+        };
+
+        if let Some(ref cur) = inserted_first_track {
+            let now = now_epoch_ms();
+            let dur = entry_duration_seconds(cur);
+            self.clock.lock().begin(
+                PlaybackClockTransition {
+                    track_id: cur.track_id.clone(),
+                    position: 0.0,
+                    duration: Some(dur),
+                    rate: Some(1.0),
+                    state: Some(PlaybackTransportState::Playing),
+                },
+                now,
+            );
+            self.record_played_entry(cur, play_mode, now);
+            self.sync_native_window(&win, play_mode, true, 0.0)?;
+        } else if let Some(ref stack) = self.native
+            && let Some(ref nxt) = win.next
+            && let Ok(ps) = stack.engine.queue_state()
+            && ps.size <= 1
+        {
+            let _ = stack
+                .engine
+                .append_queue_items(&[build_tae_queue_item(&self.db, nxt)]);
+        }
+
+        Ok(self.state_with_window(Some(win)))
+    }
+
+    /// Selects queue item at `index` (optionally verifying `expected_revision`) and syncs native playback.
+    pub fn jump_to_queue_index(
+        &self,
+        index: usize,
+        expected_revision: Option<i64>,
+        auto_play: bool,
+    ) -> CoreResult<PlaybackCoordinatorState> {
+        let mode = *self.play_mode.read();
+        let now = now_epoch_ms();
+        let win = {
+            let mut guard = self.maintainer.lock();
+            let maint = guard
+                .as_mut()
+                .ok_or_else(|| CoreError::NotFound("no active queue bound".to_string()))?;
+            let q_id = maint.queue_id().to_string();
+            let page = read_queue_page(&self.db, &q_id, index, 1)?;
+            if let Some(rev) = expected_revision
+                && page.queue.revision != rev
+            {
+                return Err(CoreError::Conflict(format!(
+                    "queue revision mismatch: expected {rev}, got {}",
+                    page.queue.revision
+                )));
+            }
+            let target = page
+                .items
+                .first()
+                .ok_or_else(|| CoreError::NotFound(format!("queue index {index} out of bounds")))?;
+            let _ = edit_library_queue(
+                &self.db,
+                &q_id,
+                page.queue.revision,
+                LibraryQueueEdit::Select {
+                    entry_id: target.entry_id.clone(),
+                },
+            )?;
+            maint.rebind_window(&self.db)?.clone()
+        };
+
+        if let Some(ref cur) = win.current {
+            let dur = entry_duration_seconds(cur);
+            let next_state = if auto_play {
+                PlaybackTransportState::Playing
+            } else {
+                PlaybackTransportState::Paused
+            };
+            self.clock.lock().begin(
+                PlaybackClockTransition {
+                    track_id: cur.track_id.clone(),
+                    position: 0.0,
+                    duration: Some(dur),
+                    rate: Some(1.0),
+                    state: Some(next_state),
+                },
+                now,
+            );
+            self.record_played_entry(cur, mode, now);
+            self.sync_native_window(&win, mode, auto_play, 0.0)?;
+        }
+        Ok(self.state_with_window(Some(win)))
+    }
+
+    /// Removes queue item at `index` (optionally verifying `expected_revision`).
+    pub fn remove_queue_index(
+        &self,
+        index: usize,
+        expected_revision: Option<i64>,
+    ) -> CoreResult<PlaybackCoordinatorState> {
+        let mode = *self.play_mode.read();
+        let now = now_epoch_ms();
+        let (prev_entry_id, win) = {
+            let mut guard = self.maintainer.lock();
+            let maint = guard
+                .as_mut()
+                .ok_or_else(|| CoreError::NotFound("no active queue bound".to_string()))?;
+            let q_id = maint.queue_id().to_string();
+            let prev_id = maint
+                .current_window()
+                .and_then(|w| w.current.as_ref())
+                .map(|c| c.entry_id.clone());
+            let page = read_queue_page(&self.db, &q_id, index, 1)?;
+            if let Some(rev) = expected_revision
+                && page.queue.revision != rev
+            {
+                return Err(CoreError::Conflict(format!(
+                    "queue revision mismatch: expected {rev}, got {}",
+                    page.queue.revision
+                )));
+            }
+            let target = page
+                .items
+                .first()
+                .ok_or_else(|| CoreError::NotFound(format!("queue index {index} out of bounds")))?;
+            let _ = edit_library_queue(
+                &self.db,
+                &q_id,
+                page.queue.revision,
+                LibraryQueueEdit::Remove {
+                    entry_ids: vec![target.entry_id.clone()],
+                },
+            )?;
+            (prev_id, maint.rebind_window(&self.db)?.clone())
+        };
+
+        let next_id = win.current.as_ref().map(|c| c.entry_id.clone());
+        if next_id != prev_entry_id {
+            if let Some(ref cur) = win.current {
+                let dur = entry_duration_seconds(cur);
+                let playing = self.clock.lock().snapshot().state == PlaybackTransportState::Playing;
+                self.clock.lock().begin(
+                    PlaybackClockTransition {
+                        track_id: cur.track_id.clone(),
+                        position: 0.0,
+                        duration: Some(dur),
+                        rate: Some(1.0),
+                        state: Some(if playing {
+                            PlaybackTransportState::Playing
+                        } else {
+                            PlaybackTransportState::Paused
+                        }),
+                    },
+                    now,
+                );
+                self.sync_native_window(&win, mode, playing, 0.0)?;
+            } else {
+                self.clock.lock().reset(now);
+                if let Some(ref stack) = self.native {
+                    let _ = stack.engine.stop();
+                }
+            }
+        }
+        Ok(self.state_with_window(Some(win)))
+    }
+
     /// Exposes the underlying `AudioAnalysisPool` when `NativeAudioStack` is wired.
     pub fn analysis_pool(&self) -> Option<&Arc<AudioAnalysisPool>> {
         self.native.as_ref().map(|n| &n.analysis_pool)
@@ -1814,11 +2045,51 @@ fn to_native_play_mode_str(mode: PlaybackOrderMode) -> &'static str {
     }
 }
 
+fn entry_duration_seconds(entry: &QueueEntryView) -> f64 {
+    if let Some(ref tr) = entry.track {
+        return tr.duration;
+    }
+    if let Some(ref raw_snap) = entry.snapshot_json
+        && let Ok(val) = serde_json::from_str::<serde_json::Value>(raw_snap)
+    {
+        if let Some(s) = val
+            .get("duration")
+            .or_else(|| val.get("durationSeconds"))
+            .and_then(serde_json::Value::as_f64)
+            .filter(|v| v.is_finite() && *v >= 0.0)
+        {
+            return s;
+        }
+        if let Some(ms) = val
+            .get("durationMs")
+            .and_then(serde_json::Value::as_f64)
+            .filter(|v| v.is_finite() && *v >= 0.0)
+        {
+            return ms / 1_000.0;
+        }
+    }
+    0.0
+}
+
 fn resolve_entry_source(entry: &QueueEntryView) -> String {
     if let Some(ref tr) = entry.track
         && !tr.portable_path.is_empty()
     {
         return tr.portable_path.clone();
+    }
+    if let Some(ref raw_snap) = entry.snapshot_json
+        && let Ok(val) = serde_json::from_str::<serde_json::Value>(raw_snap)
+    {
+        for key in ["source", "streamUrl", "url", "portablePath"] {
+            if let Some(s) = val
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return s.to_string();
+            }
+        }
     }
     entry.track_id.clone()
 }
@@ -2045,9 +2316,28 @@ pub fn build_tae_queue_item(db: &TwilightDb, entry: &QueueEntryView) -> TaeQueue
                     )
                 })
                 .unwrap_or((None, None, None, None));
+            let snap_val = entry
+                .snapshot_json
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok());
+            let snap_str = |key: &str| -> Option<String> {
+                snap_val
+                    .as_ref()
+                    .and_then(|v| v.get(key))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+            };
+            let dur_sec = entry_duration_seconds(entry);
             TaeQueueItem {
                 id: entry.entry_id.clone(),
                 source: ext.sacd_source.unwrap_or(base_source),
+                title: snap_str("title"),
+                artist: snap_str("artist"),
+                album: snap_str("album"),
+                duration_ms: (dur_sec > 0.0).then_some((dur_sec * 1_000.0).round() as u64),
+                duration_seconds: (dur_sec > 0.0).then_some(dur_sec),
                 replay_gain: ext.replay_gain,
                 replay_gain_track_db: rg_track,
                 replay_gain_album_db: rg_album,

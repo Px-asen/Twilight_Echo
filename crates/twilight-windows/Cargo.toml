@@ -12,6 +12,19 @@ workspace = true
 
 [dependencies]
 gpui.workspace = true
+parking_lot = "0.12.5"
+raw-window-handle = "0.6.2"
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
 twilight-core.workspace = true
+twilight-gpu-fx.workspace = true
+twilight-theme.workspace = true
 twilight-ui.workspace = true
 twilight-win32.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+] }

@@ -14,6 +14,10 @@ path = "src/main.rs"
 [lints]
 workspace = true
 
+[features]
+default = ["full"]
+full = ["dep:twilight-pages", "dep:twilight-windows"]
+
 [dependencies]
 gpui.workspace = true
 gpui_platform.workspace = true
@@ -21,5 +25,9 @@ gpui_tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 twilight-core.workspace = true
-twilight-pages.workspace = true
-twilight-windows.workspace = true
+twilight-gpu-fx.workspace = true
+twilight-pages = { workspace = true, optional = true }
+twilight-shell.workspace = true
+twilight-theme.workspace = true
+twilight-ui.workspace = true
+twilight-windows = { workspace = true, optional = true }

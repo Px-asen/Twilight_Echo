@@ -3,6 +3,7 @@
 pub mod analytics;
 pub mod app_core;
 pub mod error;
+pub mod hub;
 pub mod i18n;
 pub mod navigation;
 pub mod playback;
@@ -18,6 +19,13 @@ pub use analytics::{
 };
 pub use app_core::{AppCore, AppCorePaths};
 pub use error::{CoreError, CoreResult};
+pub use hub::{
+    ActiveAudioZone, CoreNetworkInputProvider, DeclarativeExperienceHost, RecordedHostEvent,
+    RecordedOverlayNotification, StoredExperienceSchema, TWILIGHT_NETWORK_URI_SCHEME,
+    TwilightRuntime, TwilightRuntimeConfig, UnifiedPodcastSearchHit, UnifiedProviderSearchHit,
+    UnifiedSearchOptions, UnifiedSearchResults, ZoneRuntimeManager, build_network_entry_uri,
+    parse_network_entry_uri,
+};
 pub use i18n::{
     AppLocale, LanguagePreference, MessageArg, Translator, format_message, has_message,
     match_system_locale, message_keys, resolve_locale, translate, translate_or_default,

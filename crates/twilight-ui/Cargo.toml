@@ -16,6 +16,8 @@ base64 = "0.22"
 gpui.workspace = true
 indexmap.workspace = true
 parking_lot = "0.12.1"
+serde.workspace = true
+serde_json.workspace = true
 twilight-gpu-fx.workspace = true
 twilight-theme.workspace = true
 

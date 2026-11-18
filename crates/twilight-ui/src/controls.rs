@@ -1142,10 +1142,15 @@ impl RenderOnce for EditableRangeValue {
         let focus_col = theme
             .map(|t| t.palette.primary)
             .unwrap_or_else(|| hsla_from_rgb_u8(37, 99, 235, 1.0));
-        let is_focused = self
-            .focus_handle
-            .as_ref()
-            .is_some_and(|fh| fh.is_focused(window));
+        let focus_key = ElementId::Name(SharedString::from(format!("{}-focus", self.id)));
+        let fh = match self.focus_handle {
+            Some(ref fh) => fh.clone(),
+            None => window
+                .use_keyed_state(focus_key, cx, |_, cx| cx.focus_handle())
+                .read(cx)
+                .clone(),
+        };
+        let is_focused = fh.is_focused(window);
 
         let label = SharedString::from(self.format_display());
         let mut pill = div()
@@ -1164,14 +1169,12 @@ impl RenderOnce for EditableRangeValue {
             .text_color(fg)
             .child(label);
 
-        if let Some(ref fh) = self.focus_handle {
-            pill = pill.track_focus(fh);
-            if !self.disabled {
-                let fh_click = fh.clone();
-                pill = pill.on_mouse_down(MouseButton::Left, move |_, win, app| {
-                    win.focus(&fh_click, app);
-                });
-            }
+        pill = pill.track_focus(&fh);
+        if !self.disabled {
+            let fh_click = fh;
+            pill = pill.on_mouse_down(MouseButton::Left, move |_, win, app| {
+                win.focus(&fh_click, app);
+            });
         }
 
         if self.disabled {
@@ -1208,6 +1211,7 @@ pub struct BohrInput {
     placeholder: SharedString,
     prefix_icon: Option<ThemeIconSlot>,
     clearable: bool,
+    masked: bool,
     disabled: bool,
     focus_handle: Option<FocusHandle>,
     on_change: Option<Rc<dyn Fn(String, &mut Window, &mut App)>>,
@@ -1224,6 +1228,7 @@ impl BohrInput {
             placeholder: SharedString::default(),
             prefix_icon: None,
             clearable: false,
+            masked: false,
             disabled: false,
             focus_handle: None,
             on_change: None,
@@ -1246,6 +1251,22 @@ impl BohrInput {
     pub fn clearable(mut self, clearable: bool) -> Self {
         self.clearable = clearable;
         self
+    }
+
+    pub fn masked(mut self, masked: bool) -> Self {
+        self.masked = masked;
+        self
+    }
+
+    /// Computes rendered text (`•` bullets when masked and non-empty, or placeholder when empty).
+    pub fn format_display_text(value: &str, placeholder: &str, masked: bool) -> SharedString {
+        if value.is_empty() {
+            SharedString::from(placeholder.to_string())
+        } else if masked {
+            SharedString::from("•".repeat(value.chars().count()))
+        } else {
+            SharedString::from(value.to_string())
+        }
     }
 
     pub fn disabled(mut self, disabled: bool) -> Self {
@@ -1303,16 +1324,18 @@ impl RenderOnce for BohrInput {
             .map(|t| t.palette.search_radius)
             .unwrap_or_else(|| px(10.0));
 
-        let is_focused = self
-            .focus_handle
-            .as_ref()
-            .is_some_and(|fh| fh.is_focused(window));
-        let show_placeholder = self.value.is_empty();
-        let display_text = if show_placeholder {
-            self.placeholder
-        } else {
-            self.value.clone()
+        let focus_key = ElementId::Name(SharedString::from(format!("{}-focus", self.id)));
+        let fh = match self.focus_handle {
+            Some(ref fh) => fh.clone(),
+            None => window
+                .use_keyed_state(focus_key, cx, |_, cx| cx.focus_handle())
+                .read(cx)
+                .clone(),
         };
+        let is_focused = fh.is_focused(window);
+        let show_placeholder = self.value.is_empty();
+        let display_text =
+            Self::format_display_text(self.value.as_ref(), self.placeholder.as_ref(), self.masked);
 
         let mut field = div().id(self.id.clone());
         *field.style() = self.style;
@@ -1326,16 +1349,14 @@ impl RenderOnce for BohrInput {
             .bg(bg)
             .border_1()
             .border_color(if is_focused { focus_col } else { border })
-            .text_size(px(14.0));
+            .text_size(px(14.0))
+            .track_focus(&fh);
 
-        if let Some(ref fh) = self.focus_handle {
-            field = field.track_focus(fh);
-            if !self.disabled {
-                let fh_click = fh.clone();
-                field = field.on_mouse_down(MouseButton::Left, move |_, win, app| {
-                    win.focus(&fh_click, app);
-                });
-            }
+        if !self.disabled {
+            let fh_click = fh;
+            field = field.on_mouse_down(MouseButton::Left, move |_, win, app| {
+                win.focus(&fh_click, app);
+            });
         }
         if is_focused {
             field = field.shadow(vec![gpui::BoxShadow {

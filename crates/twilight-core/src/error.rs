@@ -20,6 +20,18 @@ pub enum CoreError {
     #[error("audio engine error: {0}")]
     Audio(#[from] tae::TaeError),
 
+    /// Remote network sources, radio, or podcast failure.
+    #[error("network source error: {0}")]
+    Network(#[from] twilight_network::NetworkError),
+
+    /// Sandboxed plugin runtime or NCM gateway failure.
+    #[error("plugin error: {0}")]
+    Plugin(#[from] twilight_plugins::PluginError),
+
+    /// Audio Bridge, SyncGroup, cast, or LAN remote failure.
+    #[error("bridge error: {0}")]
+    Bridge(#[from] twilight_bridge::BridgeError),
+
     /// Theme / appearance engine failure.
     #[error("theme error: {0}")]
     Theme(#[from] twilight_theme::ThemeError),

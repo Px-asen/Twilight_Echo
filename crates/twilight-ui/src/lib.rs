@@ -7,6 +7,7 @@ pub mod icons;
 pub mod overlays;
 pub mod theme_cx;
 pub mod virtual_list;
+pub mod workspaces;
 
 pub use twilight_gpu_fx::LiquidGlassProfile;
 pub use twilight_theme::{ThemeMode, ThemeTokenOverrides};
