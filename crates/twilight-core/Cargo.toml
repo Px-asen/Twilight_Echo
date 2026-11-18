@@ -11,9 +11,26 @@ description = "Core playback, queue, library, DSP orchestration, settings, and d
 workspace = true
 
 [dependencies]
+crossbeam-channel = "0.5.17"
+notify = "8.2.2"
+parking_lot = "0.12.5"
+rayon = "1.12.0"
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10.9"
 tae.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
 twilight-bridge.workspace = true
 twilight-db.workspace = true
 twilight-media.workspace = true
 twilight-network.workspace = true
 twilight-plugins.workspace = true
+twilight-theme.workspace = true
+uuid = { version = "1.29.3", features = ["v4"] }
+walkdir = "2.5.0"
+
+[dev-dependencies]
+tempfile = "3.27.0"

@@ -12,4 +12,34 @@ workspace = true
 
 [dependencies]
 serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+twilight-media.workspace = true
 url.workspace = true
+
+aes-gcm = "0.11"
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+futures-util = "0.3"
+getrandom = "0.4"
+lofty = "0.25"
+quick-xml = "0.41"
+regex = "1.13"
+reqwest = { version = "0.13", features = ["json", "stream"] }
+russh = "0.50"
+russh-sftp = "3.0"
+rustls = { version = "0.23", features = ["aws_lc_rs"] }
+rustls-platform-verifier = "0.7"
+scrypt = { version = "0.11", default-features = false }
+sha2 = "0.10"
+suppaftp = { version = "13.0", features = ["tokio", "tokio-rustls-aws-lc-rs"] }
+tokio-rustls = "0.26"
+tokio-util = { version = "0.7", features = ["io"] }
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = ["Win32_Security_Cryptography", "Win32_NetworkManagement_WNet", "Win32_System_SystemInformation"] }
+
+[dev-dependencies]
+tempfile = "3.27"

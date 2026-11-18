@@ -11,4 +11,34 @@ description = "Windows native integrations: SMTC, Taskbar, Tray, Global Hotkeys,
 workspace = true
 
 [dependencies]
-windows.workspace = true
+crossbeam-channel = "0.5"
+hex = "0.4.3"
+parking_lot = "0.12.1"
+reqwest = "0.13"
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+windows-core = "0.62"
+windows-registry = "0.6.0"
+
+[dependencies.windows]
+workspace = true
+features = [
+    "Foundation",
+    "Media",
+    "Storage_Streams",
+    "UI_ViewManagement",
+    "Wdk_System_SystemServices",
+    "Win32_Graphics_Dwm",
+    "Win32_Storage_EnhancedStorage",
+    "Win32_System_Pipes",
+    "Win32_System_Power",
+    "Win32_System_SystemInformation",
+    "Win32_System_WinRT",
+    "Win32_UI_Controls",
+    "Win32_UI_Input_KeyboardAndMouse",
+]

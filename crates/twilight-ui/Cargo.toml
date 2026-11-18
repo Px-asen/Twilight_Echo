@@ -11,6 +11,17 @@ description = "Reusable GPUI component library and material primitives for Twili
 workspace = true
 
 [dependencies]
+anyhow.workspace = true
+base64 = "0.22"
 gpui.workspace = true
+indexmap.workspace = true
+parking_lot = "0.12.1"
 twilight-gpu-fx.workspace = true
 twilight-theme.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi_Common",
+] }
+windows-core = "0.62"

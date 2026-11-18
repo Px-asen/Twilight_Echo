@@ -1,0 +1,396 @@
+//! Filesystem watcher (`notify`) for local music folders with extension filtering,
+//! exclusion & active-tag-write suppression, burst coalescing (> 256 events -> root reconcile),
+//! and debounced callback dispatch.
+
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use crossbeam_channel::{Receiver, Sender, unbounded};
+use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use parking_lot::Mutex;
+use tracing::{debug, warn};
+use twilight_db::identity::normalize_portable_library_path;
+
+use crate::error::CoreResult;
+use crate::scanner::{is_cue_sheet_path, is_supported_audio_path};
+
+/// Coalescing burst threshold before collapsing folder churn to a full root reconcile.
+pub const MAX_BATCHED_WATCH_EVENTS_PER_ROOT: usize = 256;
+/// Default debounce interval matching main-process library watcher behavior.
+pub const DEFAULT_WATCH_DEBOUNCE: Duration = Duration::from_millis(600);
+
+/// Kind of filesystem mutation emitted after filtering and debouncing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WatchChangeKind {
+    /// New or modified audio/CUE file.
+    Upsert,
+    /// Deleted audio/CUE file or removed directory.
+    Remove,
+    /// Directory churn or overflow requiring a scoped folder reconcile.
+    Reconcile,
+}
+
+/// Coalesced change event queued for the library scanner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibraryWatchChange {
+    /// Root folder under which the event occurred.
+    pub root: PathBuf,
+    /// Affected file or directory path.
+    pub path: PathBuf,
+    /// Change classification.
+    pub kind: WatchChangeKind,
+}
+
+/// Per-root runtime state exposed to UI/diagnostics.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderWatchStatus {
+    /// Watched folder path.
+    pub root: PathBuf,
+    /// `true` when `notify` is actively watching this root.
+    pub active: bool,
+    /// Optional last watcher initialization/runtime error.
+    pub last_error: Option<String>,
+    /// Total coalesced batches emitted for this root.
+    pub batches_emitted: u64,
+}
+
+/// Returns `true` if `path` has an audio or `.cue` extension watched by the library monitor.
+pub fn is_watchable_library_path(path: &Path) -> bool {
+    is_supported_audio_path(path) || is_cue_sheet_path(path)
+}
+
+/// Returns `true` when an event without a watchable audio/CUE extension likely represents
+/// directory creation/rename/deletion so the parent directory reconciles cleanly.
+pub fn looks_like_directory_event(path: &Path) -> bool {
+    if is_watchable_library_path(path) {
+        return false;
+    }
+    if path.extension().is_none() {
+        return true;
+    }
+    path.is_dir()
+}
+
+type WatchCallback = Arc<dyn Fn(Vec<LibraryWatchChange>) + Send + Sync>;
+
+/// Thread-safe filesystem watcher service coordinating `notify::RecommendedWatcher`
+/// handles, debounce coalescing, exclusion filtering, and active write suppression.
+pub struct LibraryWatcherService {
+    debounce: Duration,
+    roots: Arc<Mutex<Vec<PathBuf>>>,
+    statuses: Arc<Mutex<BTreeMap<PathBuf, FolderWatchStatus>>>,
+    exclusions: Arc<Mutex<Vec<String>>>,
+    suppressed_paths: Arc<Mutex<HashSet<String>>>,
+    pending_out: Arc<Mutex<Vec<LibraryWatchChange>>>,
+    watcher: Mutex<Option<RecommendedWatcher>>,
+    raw_tx: Sender<notify::Result<Event>>,
+    stop_flag: Arc<AtomicBool>,
+    worker_handle: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl LibraryWatcherService {
+    /// Starts a new [`LibraryWatcherService`] with custom debounce duration and optional
+    /// settled batch callback.
+    pub fn start(debounce: Duration, on_batch: Option<WatchCallback>) -> CoreResult<Self> {
+        let debounce = debounce.max(Duration::from_millis(50));
+        let (raw_tx, raw_rx) = unbounded::<notify::Result<Event>>();
+        let roots = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
+        let statuses = Arc::new(Mutex::new(BTreeMap::<PathBuf, FolderWatchStatus>::new()));
+        let exclusions = Arc::new(Mutex::new(Vec::<String>::new()));
+        let suppressed_paths = Arc::new(Mutex::new(HashSet::<String>::new()));
+        let pending_out = Arc::new(Mutex::new(Vec::<LibraryWatchChange>::new()));
+        let stop_flag = Arc::new(AtomicBool::new(false));
+
+        let tx_clone = raw_tx.clone();
+        let watcher = notify::recommended_watcher(move |res| {
+            let _ = tx_clone.send(res);
+        })?;
+
+        let handle = spawn_debounce_worker(DebounceWorkerCtx {
+            debounce,
+            rx: raw_rx,
+            roots: Arc::clone(&roots),
+            statuses: Arc::clone(&statuses),
+            exclusions: Arc::clone(&exclusions),
+            suppressed: Arc::clone(&suppressed_paths),
+            pending_out: Arc::clone(&pending_out),
+            stop: Arc::clone(&stop_flag),
+            on_batch,
+        })?;
+
+        Ok(Self {
+            debounce,
+            roots,
+            statuses,
+            exclusions,
+            suppressed_paths,
+            pending_out,
+            watcher: Mutex::new(Some(watcher)),
+            raw_tx,
+            stop_flag,
+            worker_handle: Mutex::new(Some(handle)),
+        })
+    }
+
+    /// Replaces the set of actively watched root directories.
+    pub fn apply_roots(&self, next_roots: &[PathBuf]) -> CoreResult<()> {
+        let mut watcher_guard = self.watcher.lock();
+        let Some(watcher) = watcher_guard.as_mut() else {
+            return Ok(());
+        };
+
+        let mut prev_roots = self.roots.lock();
+        let next_set: HashSet<PathBuf> = next_roots.iter().cloned().collect();
+        for old in prev_roots.iter() {
+            if !next_set.contains(old) {
+                let _ = watcher.unwatch(old);
+            }
+        }
+
+        let mut st_guard = self.statuses.lock();
+        st_guard.retain(|k, _| next_set.contains(k));
+
+        let mut active_list = Vec::new();
+        for root in next_roots {
+            let already = prev_roots.contains(root);
+            if !already {
+                match watcher.watch(root, RecursiveMode::Recursive) {
+                    Ok(()) => {
+                        debug!(path = %root.display(), "watching music library root");
+                        st_guard.insert(
+                            root.clone(),
+                            FolderWatchStatus {
+                                root: root.clone(),
+                                active: true,
+                                last_error: None,
+                                batches_emitted: 0,
+                            },
+                        );
+                    }
+                    Err(err) => {
+                        warn!(path = %root.display(), error = %err, "failed to watch library root");
+                        st_guard.insert(
+                            root.clone(),
+                            FolderWatchStatus {
+                                root: root.clone(),
+                                active: false,
+                                last_error: Some(err.to_string()),
+                                batches_emitted: 0,
+                            },
+                        );
+                    }
+                }
+            }
+            active_list.push(root.clone());
+        }
+        *prev_roots = active_list;
+        Ok(())
+    }
+
+    /// Updates excluded path prefixes ignored by the watcher.
+    pub fn set_exclusions(&self, paths: Vec<String>) {
+        *self.exclusions.lock() = paths
+            .into_iter()
+            .map(|p| normalize_portable_library_path(&p))
+            .filter(|p| !p.is_empty())
+            .collect();
+    }
+
+    /// Marks `path` as undergoing an internal metadata/tag write so watcher events on it are suppressed.
+    pub fn suppress_path(&self, path: &Path) {
+        let norm = normalize_portable_library_path(&path.to_string_lossy()).to_lowercase();
+        self.suppressed_paths.lock().insert(norm);
+    }
+
+    /// Releases internal write suppression for `path`.
+    pub fn unsuppress_path(&self, path: &Path) {
+        let norm = normalize_portable_library_path(&path.to_string_lossy()).to_lowercase();
+        self.suppressed_paths.lock().remove(&norm);
+    }
+
+    /// Injects a synthetic `notify::Event` into the debounce pipeline (used for deterministic tests).
+    pub fn push_synthetic_event(&self, event: Event) {
+        let _ = self.raw_tx.send(Ok(event));
+    }
+
+    /// Drains all settled batches accumulated when no callback was configured (or alongside it).
+    pub fn drain_settled_changes(&self) -> Vec<LibraryWatchChange> {
+        let mut guard = self.pending_out.lock();
+        std::mem::take(&mut *guard)
+    }
+
+    /// Returns per-root watcher status snapshots.
+    pub fn status(&self) -> Vec<FolderWatchStatus> {
+        self.statuses.lock().values().cloned().collect()
+    }
+
+    /// Returns the configured debounce duration.
+    pub fn debounce_duration(&self) -> Duration {
+        self.debounce
+    }
+}
+
+impl Drop for LibraryWatcherService {
+    fn drop(&mut self) {
+        self.stop_flag.store(true, Ordering::SeqCst);
+        let _ = self.watcher.lock().take();
+        if let Some(handle) = self.worker_handle.lock().take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+struct DebounceWorkerCtx {
+    debounce: Duration,
+    rx: Receiver<notify::Result<Event>>,
+    roots: Arc<Mutex<Vec<PathBuf>>>,
+    statuses: Arc<Mutex<BTreeMap<PathBuf, FolderWatchStatus>>>,
+    exclusions: Arc<Mutex<Vec<String>>>,
+    suppressed: Arc<Mutex<HashSet<String>>>,
+    pending_out: Arc<Mutex<Vec<LibraryWatchChange>>>,
+    stop: Arc<AtomicBool>,
+    on_batch: Option<WatchCallback>,
+}
+
+fn spawn_debounce_worker(ctx: DebounceWorkerCtx) -> CoreResult<JoinHandle<()>> {
+    thread::Builder::new()
+        .name("twilight-library-watcher".to_string())
+        .spawn(move || {
+            let mut staged: BTreeMap<(PathBuf, PathBuf), WatchChangeKind> = BTreeMap::new();
+            let mut last_event: Option<Instant> = None;
+
+            loop {
+                if ctx.stop.load(Ordering::SeqCst) {
+                    break;
+                }
+
+                let wait = if staged.is_empty() {
+                    Duration::from_millis(100)
+                } else {
+                    let elapsed = last_event.map(|t| t.elapsed()).unwrap_or(Duration::ZERO);
+                    ctx.debounce
+                        .saturating_sub(elapsed)
+                        .min(Duration::from_millis(50))
+                };
+
+                match ctx.rx.recv_timeout(wait) {
+                    Ok(Ok(event)) => {
+                        ingest_raw_event(
+                            &event,
+                            &ctx.roots.lock(),
+                            &ctx.exclusions.lock(),
+                            &ctx.suppressed.lock(),
+                            &mut staged,
+                        );
+                        if !staged.is_empty() {
+                            last_event = Some(Instant::now());
+                        }
+                    }
+                    Ok(Err(err)) => {
+                        warn!(error = %err, "notify watcher error");
+                    }
+                    Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
+                    Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+                }
+
+                if let Some(t) = last_event
+                    && t.elapsed() >= ctx.debounce
+                    && !staged.is_empty()
+                {
+                    flush_staged_changes(&mut staged, &ctx);
+                    last_event = None;
+                }
+            }
+        })
+        .map_err(Into::into)
+}
+
+fn ingest_raw_event(
+    event: &Event,
+    roots: &[PathBuf],
+    exclusions: &[String],
+    suppressed: &HashSet<String>,
+    staged: &mut BTreeMap<(PathBuf, PathBuf), WatchChangeKind>,
+) {
+    let base_kind = match event.kind {
+        EventKind::Remove(_) => WatchChangeKind::Remove,
+        EventKind::Create(_) | EventKind::Modify(_) => WatchChangeKind::Upsert,
+        _ => return,
+    };
+
+    for path in &event.paths {
+        let port = normalize_portable_library_path(&path.to_string_lossy()).to_lowercase();
+        if suppressed.contains(&port)
+            || exclusions.iter().any(|ex| {
+                let ex_l = ex.to_lowercase();
+                port == ex_l || port.starts_with(&format!("{ex_l}/"))
+            })
+        {
+            continue;
+        }
+
+        let Some(root) = roots.iter().find(|r| {
+            let r_port = normalize_portable_library_path(&r.to_string_lossy()).to_lowercase();
+            port == r_port || port.starts_with(&format!("{r_port}/"))
+        }) else {
+            continue;
+        };
+
+        let effective = if is_watchable_library_path(path) {
+            Some((path.clone(), base_kind))
+        } else if looks_like_directory_event(path) {
+            Some((
+                path.parent().unwrap_or(root).to_path_buf(),
+                WatchChangeKind::Reconcile,
+            ))
+        } else {
+            None
+        };
+
+        if let Some((target_path, kind)) = effective {
+            let root_key = (root.clone(), root.clone());
+            let already_collapsed =
+                staged.get(&root_key).copied() == Some(WatchChangeKind::Reconcile);
+            let root_events = staged.keys().filter(|(r, _)| r == root).count();
+            if already_collapsed || root_events >= MAX_BATCHED_WATCH_EVENTS_PER_ROOT {
+                staged.retain(|(r, _), _| r != root);
+                staged.insert(root_key, WatchChangeKind::Reconcile);
+            } else {
+                staged.insert((root.clone(), target_path), kind);
+            }
+        }
+    }
+}
+
+fn flush_staged_changes(
+    staged: &mut BTreeMap<(PathBuf, PathBuf), WatchChangeKind>,
+    ctx: &DebounceWorkerCtx,
+) {
+    let drained = std::mem::take(staged);
+    let mut batch = Vec::with_capacity(drained.len());
+    let mut touched_roots = HashSet::new();
+    for ((root, path), kind) in drained {
+        touched_roots.insert(root.clone());
+        batch.push(LibraryWatchChange { root, path, kind });
+    }
+    if batch.is_empty() {
+        return;
+    }
+
+    {
+        let mut st = ctx.statuses.lock();
+        for r in touched_roots {
+            if let Some(entry) = st.get_mut(&r) {
+                entry.batches_emitted += 1;
+            }
+        }
+    }
+    ctx.pending_out.lock().extend(batch.clone());
+    if let Some(ref cb) = ctx.on_batch {
+        cb(batch);
+    }
+}
