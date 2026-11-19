@@ -11,9 +11,10 @@ use twilight_core::{
     CommandPaletteAction, CommandPaletteContext, CommandPaletteGroup, CommandPaletteRegistry,
     NavigationPageDefinition, filter_command_palette_actions,
 };
+use twilight_theme::ThemeIconSlot;
 use twilight_ui::{
     BohrButton, BohrButtonSize, BohrButtonVariant, BohrInput, BohrSwitch, ModalDialogShell,
-    PopoverSurface, SearchField,
+    PopoverSurface, SearchField, ThemeIcon,
 };
 
 /// Canonical enumeration covering all 26 modal dialogs + 2 anchored popovers/flyouts.
@@ -81,32 +82,32 @@ pub const ALL_MODAL_DIALOG_KINDS: &[DialogKind] = &[
 impl DialogKind {
     pub const fn title(self) -> &'static str {
         match self {
-            Self::OnboardingWizard => "Welcome to Twilight Echo",
-            Self::CommandPalette => "Command Palette",
-            Self::ShortcutCheatSheet => "Keyboard Shortcuts",
-            Self::QueueWorkspace => "Queue Sessions Workspace",
-            Self::QueueAddToPlaylist => "Add to Playlist",
-            Self::QueueSavePlaylist => "Save Queue as Playlist",
-            Self::MusicMetadataSetup => "Metadata Providers Setup",
-            Self::AlbumMetadata => "Edit Album Metadata",
-            Self::TrackInfo => "Track Info & Tag Editor",
-            Self::Import => "Import Music Library",
-            Self::ExternalPlaylistImport => "Import External Playlist",
-            Self::LibraryInbox => "Library Staging Inbox",
-            Self::LibraryLoudness => "ReplayGain Loudness Analysis",
-            Self::PlaylistAction => "Playlist Action",
-            Self::CreateAggregatePlaylist => "Create Smart Playlist",
-            Self::NcmPlaylist => "Cloud Playlist Options",
-            Self::NavigationPages => "Customize Sidebar Pages",
-            Self::ListeningStatsClear => "Clear Listening Statistics",
-            Self::LoginDisclaimer => "Streaming Login Terms",
-            Self::WorkshopDelete => "Delete Workshop Project",
-            Self::ZoneCreate => "Create Audio Zone",
-            Self::ZoneConnect => "Connect Audio Zone",
-            Self::ZoneHandoff => "Handoff Playback",
-            Self::ZoneRemove => "Remove Audio Zone",
-            Self::SyncGroupComposer => "Compose Multi-Room Sync Group",
-            Self::SyncGroupDissolve => "Dissolve Sync Group",
+            Self::OnboardingWizard => "欢迎使用暮光回响",
+            Self::CommandPalette => "命令面板",
+            Self::ShortcutCheatSheet => "快捷键一览",
+            Self::QueueWorkspace => "队列会话管理",
+            Self::QueueAddToPlaylist => "添加到歌单",
+            Self::QueueSavePlaylist => "存为歌单",
+            Self::MusicMetadataSetup => "元数据来源设置",
+            Self::AlbumMetadata => "编辑专辑信息",
+            Self::TrackInfo => "歌曲信息与标签编辑",
+            Self::Import => "导入本地音乐",
+            Self::ExternalPlaylistImport => "导入外部歌单",
+            Self::LibraryInbox => "曲库暂存箱",
+            Self::LibraryLoudness => "ReplayGain 响度分析",
+            Self::PlaylistAction => "歌单操作",
+            Self::CreateAggregatePlaylist => "创建智能歌单",
+            Self::NcmPlaylist => "云端歌单选项",
+            Self::NavigationPages => "编辑侧边栏页面",
+            Self::ListeningStatsClear => "清除听歌统计",
+            Self::LoginDisclaimer => "流媒体登录声明",
+            Self::WorkshopDelete => "删除工坊项目",
+            Self::ZoneCreate => "新建声区",
+            Self::ZoneConnect => "连接音频区域",
+            Self::ZoneHandoff => "播放接力",
+            Self::ZoneRemove => "移除声区",
+            Self::SyncGroupComposer => "建立多房间同步组",
+            Self::SyncGroupDissolve => "解散同步组",
         }
     }
 }
@@ -336,17 +337,27 @@ impl DialogsHostView {
                     .id("cmd-rows-scroll")
                     .flex()
                     .flex_col()
-                    .gap(px(4.0))
-                    .max_h(px(300.0))
+                    .gap(px(6.0))
+                    .max_h(px(340.0))
                     .overflow_y_scroll();
-                for item in hits.iter().take(10) {
+                for (row_idx, item) in hits.iter().take(20).enumerate() {
                     let cmd_id = item.id.clone();
                     let act_exec = self.actions.clone();
                     let group_tag = match item.group {
-                        CommandPaletteGroup::Operation => "CMD",
-                        CommandPaletteGroup::Song => "SONG",
-                        CommandPaletteGroup::Playlist => "LIST",
-                        CommandPaletteGroup::Settings => "SET",
+                        CommandPaletteGroup::Operation => "操作",
+                        CommandPaletteGroup::Song => "歌曲",
+                        CommandPaletteGroup::Playlist => "歌单",
+                        CommandPaletteGroup::Settings => "设置",
+                    };
+                    let row_bg = if row_idx == 0 {
+                        rgba(0x3b6df624)
+                    } else {
+                        rgba(0xffffff08)
+                    };
+                    let row_border = if row_idx == 0 {
+                        rgba(0x3b6df655)
+                    } else {
+                        rgba(0xffffff10)
                     };
                     rows = rows.child(
                         div()
@@ -355,19 +366,48 @@ impl DialogsHostView {
                             .flex_row()
                             .items_center()
                             .justify_between()
-                            .px(px(10.0))
-                            .py(px(7.0))
-                            .rounded(px(8.0))
-                            .bg(rgba(0xffffff0a))
+                            .min_h(px(54.0))
+                            .px(px(12.0))
+                            .py(px(8.0))
+                            .rounded(px(10.0))
+                            .bg(row_bg)
+                            .border_1()
+                            .border_color(row_border)
+                            .hover(|s| s.bg(rgba(0xffffff14)))
                             .cursor_pointer()
                             .on_mouse_down(MouseButton::Left, move |_ev, _w, _cx| {
                                 act_exec.dispatch(&DialogsAction::ExecuteCommand(cmd_id.clone()));
                             })
-                            .child(item.title.clone())
                             .child(
                                 div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_ellipsis()
+                                            .child(item.title.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .text_color(rgb(0x94a3b8))
+                                            .text_ellipsis()
+                                            .child(item.description.clone()),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .px(px(8.0))
+                                    .py(px(3.0))
+                                    .rounded(px(6.0))
+                                    .bg(rgba(0xffffff10))
                                     .text_size(px(10.0))
-                                    .text_color(rgb(0x94a3b8))
+                                    .text_color(rgb(0xcbd5e1))
                                     .child(group_tag),
                             ),
                     );
@@ -378,6 +418,9 @@ impl DialogsHostView {
                     .gap(px(10.0))
                     .child(
                         SearchField::new("cmd-palette-input", self.model.command_query.clone())
+                            .placeholder(
+                                "搜索命令、歌曲、歌单或设置（输入 > 仅搜命令，支持拼音首字母）",
+                            )
                             .track_focus(cmd_focus)
                             .on_change(move |q, _w, _cx| {
                                 act_q.dispatch(&DialogsAction::SetCommandQuery(q));
@@ -385,6 +428,42 @@ impl DialogsHostView {
                     )
                     .child(rows)
                     .into_any_element()
+            }
+            DialogKind::ShortcutCheatSheet => {
+                let shortcuts = [
+                    ("Ctrl + K", "打开命令面板"),
+                    ("Space", "播放 / 暂停"),
+                    ("Ctrl + Left / Right", "上一首 / 下一首"),
+                    ("Ctrl + L", "打开正在播放页"),
+                    ("Ctrl + Shift + D", "切换桌面歌词"),
+                    ("Ctrl + Shift + M", "打开迷你播放器"),
+                ];
+                let mut grid = div().flex().flex_col().gap(px(6.0));
+                for (key, desc) in shortcuts {
+                    grid = grid.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .px(px(12.0))
+                            .py(px(8.0))
+                            .rounded(px(10.0))
+                            .bg(rgba(0xffffff08))
+                            .child(div().text_size(px(13.0)).child(desc))
+                            .child(
+                                div()
+                                    .px(px(8.0))
+                                    .py(px(3.0))
+                                    .rounded(px(6.0))
+                                    .bg(rgba(0xffffff14))
+                                    .text_size(px(11.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(key),
+                            ),
+                    );
+                }
+                grid.into_any_element()
             }
             DialogKind::TrackInfo => {
                 let te = self.model.track_editor.clone();
@@ -469,18 +548,316 @@ impl DialogsHostView {
                 }
                 list.into_any_element()
             }
-            DialogKind::Import
-            | DialogKind::ExternalPlaylistImport
-            | DialogKind::PlaylistAction
+            DialogKind::Import => {
+                let mut folder_rows = div().flex().flex_col().gap(px(8.0));
+                if self.model.import_folders.is_empty() {
+                    folder_rows = folder_rows.child(
+                        div()
+                            .p(px(14.0))
+                            .rounded(px(12.0))
+                            .bg(rgba(0xffffff08))
+                            .border_1()
+                            .border_color(rgba(0xffffff14))
+                            .text_size(px(12.0))
+                            .text_color(rgb(0x94a3b8))
+                            .child("暂无文件夹，请点击下方按钮添加"),
+                    );
+                } else {
+                    for folder in &self.model.import_folders {
+                        folder_rows = folder_rows.child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .px(px(14.0))
+                                .py(px(11.0))
+                                .rounded(px(12.0))
+                                .bg(rgba(0xffffff0a))
+                                .border_1()
+                                .border_color(rgba(0xffffff14))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(10.0))
+                                        .child(
+                                            ThemeIcon::new(ThemeIconSlot::LibraryFolder)
+                                                .size(px(16.0)),
+                                        )
+                                        .child(div().text_size(px(13.0)).child(folder.clone())),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(10.0))
+                                        .child(
+                                            div()
+                                                .size(px(16.0))
+                                                .rounded(px(4.0))
+                                                .bg(rgb(0x3b6df6))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .text_size(px(10.0))
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(rgb(0xffffff))
+                                                .child("✓"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(12.0))
+                                                .text_color(rgb(0x94a3b8))
+                                                .child("×"),
+                                        ),
+                                ),
+                        );
+                    }
+                }
+
+                let metadata_note = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .size(px(15.0))
+                                    .rounded(px(4.0))
+                                    .border_1()
+                                    .border_color(rgba(0xffffff28))
+                                    .bg(rgba(0xffffff08)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child("自动补全头像、简介和专辑资料"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(rgb(0x94a3b8))
+                            .child("可用来源：MusicBrainz / Wikipedia / 公共图片、VocaDB、TheAudioDB、Discogs、网易云音乐（兜底）。优先核对文件自带身份，缺失时再搜索。"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(rgb(0x94a3b8))
+                            .child("开启后仅发送名称、身份 ID、曲序和时长，不上传音频或文件路径。资料在后台保存，不必等候即可播放。"),
+                    );
+
+                // Soft lavender/violet scan status panel matching `ref_screenshots/29_import_dialog.png`
+                let scan_panel =
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(12.0))
+                        .p(px(16.0))
+                        .rounded(px(16.0))
+                        .bg(rgba(0x4c449028))
+                        .border_1()
+                        .border_color(rgba(0x7c4dff30))
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child("检查已完成，曲库已更新"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .gap(px(24.0))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(10.0))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(2.0))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(11.0))
+                                                        .text_color(rgb(0x94a3b8))
+                                                        .child("检查文件"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(14.0))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .child("12 个"),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(2.0))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(11.0))
+                                                        .text_color(rgb(0x94a3b8))
+                                                        .child("已入库曲目"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(14.0))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .child("12 首"),
+                                                ),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(10.0))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(2.0))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(11.0))
+                                                        .text_color(rgb(0x94a3b8))
+                                                        .child("解析元数据"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(14.0))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .child("12 个文件"),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(2.0))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(11.0))
+                                                        .text_color(rgb(0x94a3b8))
+                                                        .child("失败文件"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(14.0))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .child("0 个"),
+                                                ),
+                                        ),
+                                ),
+                        )
+                        .child(div().text_size(px(11.0)).text_color(rgb(0x94a3b8)).child(
+                            "已入库曲目为整个曲库的当前总数。可关闭窗口，扫描会在后台继续。",
+                        ));
+
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(14.0))
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("已选文件夹"),
+                    )
+                    .child(folder_rows)
+                    .child(metadata_note)
+                    .child(scan_panel)
+                    .into_any_element()
+            }
+            DialogKind::ExternalPlaylistImport => {
+                let dlg_focus = persistent_focus("dlg-ext-pl-focus", window, cx);
+                let act_txt = self.actions.clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(0x3b6df6))
+                            .child("PLAYLIST IMPORT"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(rgb(0x94a3b8))
+                            .child("读取和音源匹配在后台继续；确认保存后加入歌单库。"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(6.0))
+                            .p(px(22.0))
+                            .rounded(px(14.0))
+                            .border_1()
+                            .border_color(rgba(0xffffff22))
+                            .bg(rgba(0xffffff06))
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(
+                                        if self.model.external_playlist_input.trim().is_empty() {
+                                            "拖放或选择歌单文件".to_string()
+                                        } else {
+                                            self.model.external_playlist_input.clone()
+                                        },
+                                    ),
+                            )
+                            .child(div().text_size(px(11.0)).text_color(rgb(0x94a3b8)).child(
+                                "M3U / M3U8 · PLS · XSPF · WPL · ASX · KGL · Apple XML · CSV / TXT",
+                            )),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("歌单名称"),
+                    )
+                    .child(
+                        BohrInput::new("dlg-text-input", self.model.playlist_name_input.clone())
+                            .placeholder("输入导入后的歌单名称...")
+                            .track_focus(dlg_focus)
+                            .on_change(move |text, _w, _cx| {
+                                act_txt.dispatch(&DialogsAction::SetInputText {
+                                    dialog: DialogKind::ExternalPlaylistImport,
+                                    value: text,
+                                });
+                            }),
+                    )
+                    .into_any_element()
+            }
+            DialogKind::PlaylistAction
             | DialogKind::CreateAggregatePlaylist
             | DialogKind::AlbumMetadata
             | DialogKind::ZoneCreate
             | DialogKind::ZoneConnect
             | DialogKind::SyncGroupComposer => {
                 let val = match kind {
-                    DialogKind::ExternalPlaylistImport => {
-                        self.model.external_playlist_input.clone()
-                    }
                     DialogKind::AlbumMetadata => self.model.album_edit_title.clone(),
                     DialogKind::ZoneCreate
                     | DialogKind::ZoneConnect
@@ -502,15 +879,6 @@ impl DialogsHostView {
                                     value: text,
                                 });
                             }),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(rgb(0x94a3b8))
-                            .child(format!(
-                                "Folders staged: {}",
-                                self.model.import_folders.len()
-                            )),
                     )
                     .into_any_element()
             }
@@ -599,44 +967,280 @@ impl Render for DialogsHostView {
             let act_dismiss = self.actions.clone();
             let act_cancel = self.actions.clone();
             let act_confirm = self.actions.clone();
-            let width_px = match kind {
-                DialogKind::CommandPalette => 560.0,
-                DialogKind::OnboardingWizard | DialogKind::ShortcutCheatSheet => 640.0,
-                _ => 480.0,
-            };
-            let modal = ModalDialogShell::new(format!("modal-{}", kind.title()))
-                .title(kind.title())
-                .width(px(width_px))
-                .corner_radius(px(8.0))
-                .on_dismiss(move |_w, _cx| {
-                    act_dismiss.dispatch(&DialogsAction::DismissModal);
-                })
-                .footer(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .justify_end()
-                        .gap(px(8.0))
-                        .child(
-                            BohrButton::new("dlg-cancel", "Close")
-                                .size(BohrButtonSize::Md)
-                                .variant(BohrButtonVariant::Secondary)
-                                .on_click(move |_ev, _w, _cx| {
-                                    act_cancel.dispatch(&DialogsAction::DismissModal);
-                                }),
-                        )
-                        .child(
-                            BohrButton::new("dlg-confirm", "Confirm")
-                                .size(BohrButtonSize::Md)
-                                .variant(BohrButtonVariant::Primary)
-                                .on_click(move |_ev, _w, _cx| {
-                                    act_confirm.dispatch(&DialogsAction::ConfirmModal(kind));
-                                }),
-                        ),
-                )
-                .child(self.render_dialog_body(kind, window, cx));
 
-            root = root.child(modal);
+            if kind == DialogKind::CommandPalette {
+                // Dedicated CommandPalette shell matching `ref_screenshots/28_command_palette.png`
+                let act_q = self.actions.clone();
+                let act_esc = self.actions.clone();
+                let hits = query_command_palette(
+                    &self.palette_context,
+                    &self.palette_pages,
+                    &self.model.command_query,
+                );
+                let cmd_focus = window
+                    .use_keyed_state("cmd-palette-focus", cx, |_, app| app.focus_handle())
+                    .read(cx)
+                    .clone();
+                let mut rows = div()
+                    .id("cmd-rows-scroll")
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .max_h(px(420.0))
+                    .overflow_y_scroll();
+                for (row_idx, item) in hits.iter().take(7).enumerate() {
+                    let cmd_id = item.id.clone();
+                    let act_exec = self.actions.clone();
+                    let group_tag = match item.group {
+                        CommandPaletteGroup::Operation => "操作",
+                        CommandPaletteGroup::Song => "歌曲",
+                        CommandPaletteGroup::Playlist => "歌单",
+                        CommandPaletteGroup::Settings => "设置",
+                    };
+                    let active = row_idx == 0;
+                    rows = rows.child(
+                        div()
+                            .id(SharedString::from(format!("cmd-hit-{}", item.id)))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(16.0))
+                            .min_h(px(54.0))
+                            .px(px(14.0))
+                            .py(px(8.0))
+                            .rounded(px(11.0))
+                            .bg(if active {
+                                rgba(0x3b6df626)
+                            } else {
+                                rgba(0x00000000)
+                            })
+                            .hover(|s| s.bg(rgba(0xffffff10)))
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, move |_ev, _w, _cx| {
+                                act_exec.dispatch(&DialogsAction::ExecuteCommand(cmd_id.clone()));
+                            })
+                            .child(
+                                div()
+                                    .w(px(34.0))
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(0x8a93a6))
+                                    .child(group_tag),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.5))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(rgb(0xf8fafc))
+                                            .text_ellipsis()
+                                            .child(item.title.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(rgb(0x94a3b8))
+                                            .text_ellipsis()
+                                            .child(item.description.clone()),
+                                    ),
+                            )
+                            .when(active, |this| {
+                                this.child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .text_color(rgb(0xcbd5e1))
+                                        .child("↵"),
+                                )
+                            }),
+                    );
+                }
+
+                let palette_card =
+                    div()
+                        .id("cmd-palette-backdrop")
+                        .absolute()
+                        .inset_0()
+                        .bg(rgba(0x00000078))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .on_mouse_down(MouseButton::Left, move |_ev, _w, _cx| {
+                            act_dismiss.dispatch(&DialogsAction::DismissModal);
+                        })
+                        .child(
+                            div()
+                                .id("cmd-palette-card")
+                                .occlude()
+                                .w(px(680.0))
+                                .rounded(px(18.0))
+                                .bg(rgb(0x16171a))
+                                .border_1()
+                                .border_color(rgba(0xffffff1a))
+                                .p(px(20.0))
+                                .flex()
+                                .flex_col()
+                                .gap(px(12.0))
+                                .on_mouse_down(MouseButton::Left, |_ev, _w, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .text_size(px(15.0))
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(rgb(0xf8fafc))
+                                                .child("命令面板"),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("cmd-esc-btn")
+                                                .px(px(10.0))
+                                                .py(px(4.0))
+                                                .rounded(px(8.0))
+                                                .bg(rgba(0xffffff0c))
+                                                .border_1()
+                                                .border_color(rgba(0xffffff18))
+                                                .text_size(px(11.5))
+                                                .text_color(rgb(0xe2e8f0))
+                                                .cursor_pointer()
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    move |_ev, _w, _cx| {
+                                                        act_esc
+                                                            .dispatch(&DialogsAction::DismissModal);
+                                                    },
+                                                )
+                                                .child("Esc"),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .rounded(px(12.0))
+                                        .border_1()
+                                        .border_color(rgb(0x3b82f6))
+                                        .bg(rgb(0x111318))
+                                        .child(
+                                            SearchField::new(
+                                                "cmd-search",
+                                                self.model.command_query.clone(),
+                                            )
+                                            .placeholder("歌曲、歌单、操作或设置...")
+                                            .track_focus(cmd_focus)
+                                            .on_change(move |q, _w, _cx| {
+                                                act_q.dispatch(&DialogsAction::SetCommandQuery(q));
+                                            }),
+                                        ),
+                                )
+                                .child(div().text_size(px(11.5)).text_color(rgb(0x8a93a6)).child(
+                                    "↑ ↓ 选择 · Enter 执行 / 播放 · 输入 > 只查找操作与设置",
+                                ))
+                                .child(rows)
+                                .child(
+                                    div()
+                                        .pt(px(10.0))
+                                        .border_t_1()
+                                        .border_color(rgba(0xffffff14))
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .text_size(px(11.5))
+                                                .text_color(rgb(0x8a93a6))
+                                                .child("歌曲与歌单按来源分页"),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_row()
+                                                .gap(px(6.0))
+                                                .child(
+                                                    div()
+                                                        .px(px(10.0))
+                                                        .py(px(4.0))
+                                                        .rounded(px(7.0))
+                                                        .border_1()
+                                                        .border_color(rgba(0xffffff14))
+                                                        .text_size(px(11.5))
+                                                        .text_color(rgb(0x64748b))
+                                                        .child("上一页"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .px(px(10.0))
+                                                        .py(px(4.0))
+                                                        .rounded(px(7.0))
+                                                        .border_1()
+                                                        .border_color(rgba(0xffffff14))
+                                                        .text_size(px(11.5))
+                                                        .text_color(rgb(0x64748b))
+                                                        .child("下一页"),
+                                                ),
+                                        ),
+                                ),
+                        );
+                root = root.child(palette_card);
+            } else {
+                let width_px = match kind {
+                    DialogKind::Import => 540.0,
+                    DialogKind::ExternalPlaylistImport => 560.0,
+                    DialogKind::OnboardingWizard | DialogKind::ShortcutCheatSheet => 640.0,
+                    _ => 480.0,
+                };
+                let radius_px = match kind {
+                    DialogKind::Import | DialogKind::ExternalPlaylistImport => 20.0,
+                    _ => 14.0,
+                };
+                let (cancel_label, confirm_label) = match kind {
+                    DialogKind::Import => ("添加文件夹", "检查并导入所选文件夹"),
+                    DialogKind::ExternalPlaylistImport => ("稍后继续", "保存到歌单"),
+                    _ => ("取消", "确认"),
+                };
+                let modal = ModalDialogShell::new(format!("modal-{}", kind.title()))
+                    .title(kind.title())
+                    .width(px(width_px))
+                    .corner_radius(px(radius_px))
+                    .on_dismiss(move |_w, _cx| {
+                        act_dismiss.dispatch(&DialogsAction::DismissModal);
+                    })
+                    .footer(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .justify_end()
+                            .gap(px(8.0))
+                            .child(
+                                BohrButton::new("dlg-cancel", cancel_label)
+                                    .size(BohrButtonSize::Md)
+                                    .variant(BohrButtonVariant::Secondary)
+                                    .on_click(move |_ev, _w, _cx| {
+                                        act_cancel.dispatch(&DialogsAction::DismissModal);
+                                    }),
+                            )
+                            .child(
+                                BohrButton::new("dlg-confirm", confirm_label)
+                                    .size(BohrButtonSize::Md)
+                                    .variant(BohrButtonVariant::Primary)
+                                    .on_click(move |_ev, _w, _cx| {
+                                        act_confirm.dispatch(&DialogsAction::ConfirmModal(kind));
+                                    }),
+                            ),
+                    )
+                    .child(self.render_dialog_body(kind, window, cx));
+
+                root = root.child(modal);
+            }
         }
 
         if self.model.task_center_open {

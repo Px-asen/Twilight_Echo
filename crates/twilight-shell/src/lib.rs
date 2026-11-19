@@ -28,7 +28,8 @@ use crate::title_bar::{TitleBarLayout, compute_title_bar_layout, render_title_ba
 use crate::view_model::{ShellAction, ShellActions, ShellInteractionState, ShellViewModel};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Context, IntoElement, MouseButton, Render, SharedString, Window, div, px, rgb, rgba,
+    AnyElement, Background, Context, IntoElement, MouseButton, Render, SharedString, Window, div,
+    linear_color_stop, linear_gradient, px, rgb, rgba,
 };
 use std::sync::Arc;
 use twilight_core::CoreRuntimeInfo;
@@ -36,7 +37,8 @@ use twilight_gpu_fx::{
     LiquidGlassSettings, LiquidGlassSurface, LiquidGlassSurfaceParams, MaterialTone,
 };
 use twilight_theme::ThemeMode;
-use twilight_ui::ShellMetrics;
+use twilight_theme::presets::BuiltInThemePresetId;
+use twilight_ui::{ActiveThemeState, ShellMetrics};
 
 /// Optional page-content injection hook used by M3 `twilight-app` to mount the routed page view inside the shell content area.
 pub type ShellContentRenderer =
@@ -236,7 +238,7 @@ impl AppShellView {
 }
 
 impl Render for AppShellView {
-    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let bounds = window.viewport_size();
         let vw: f32 = bounds.width.into();
         let vh: f32 = bounds.height.into();
@@ -256,12 +258,99 @@ impl Render for AppShellView {
         let dark = self.model.theme_mode == ThemeMode::Dark || self.model.window.immersive;
         let page_ink = if dark { rgb(0xf4f4f8) } else { rgb(0x111827) };
         let page_muted = if dark { rgb(0x94a3b8) } else { rgb(0x64748b) };
-        let content_surface_bg = if self.model.window.immersive {
-            rgba(0x00000000)
-        } else if dark {
-            rgba(0x181b22f0)
+
+        // Resolve true preset backdrop & content surface from ActiveThemeState when available.
+        let theme_backdrop: Background = cx
+            .try_global::<ActiveThemeState>()
+            .map(|theme| {
+                let tokens = &theme.tokens;
+                match self.model.preset_id {
+                    BuiltInThemePresetId::NeonGradient => {
+                        let start =
+                            tokens
+                                .color_opt("background.gradientStart")
+                                .unwrap_or_else(|| {
+                                    if dark {
+                                        rgb(0x4c0a6f).into()
+                                    } else {
+                                        rgb(0xffbfe6).into()
+                                    }
+                                });
+                        let end = tokens
+                            .color_opt("background.gradientEnd")
+                            .unwrap_or_else(|| {
+                                if dark {
+                                    rgb(0x043c54).into()
+                                } else {
+                                    rgb(0xaaefff).into()
+                                }
+                            });
+                        let angle = tokens.number("background.gradientAngle");
+                        let deg = if angle > 0.0 { angle } else { 128.0 };
+                        linear_gradient(
+                            deg,
+                            linear_color_stop(start, 0.0),
+                            linear_color_stop(end, 1.0),
+                        )
+                    }
+                    BuiltInThemePresetId::PaperLight => {
+                        if dark {
+                            rgb(0x171918).into()
+                        } else {
+                            rgb(0xf5f4ef).into()
+                        }
+                    }
+                    BuiltInThemePresetId::ZenMinimal => {
+                        if dark {
+                            rgb(0x17191b).into()
+                        } else {
+                            rgb(0xf6f5f0).into()
+                        }
+                    }
+                    BuiltInThemePresetId::StudioSplit => {
+                        if dark {
+                            rgb(0x101214).into()
+                        } else {
+                            rgb(0xe9ebec).into()
+                        }
+                    }
+                    BuiltInThemePresetId::ObsidianGlass => {
+                        if dark {
+                            rgb(0x151917).into()
+                        } else {
+                            rgb(0xf8f9f7).into()
+                        }
+                    }
+                    BuiltInThemePresetId::AuroraReference => {
+                        if dark {
+                            rgb(0x16171f).into()
+                        } else {
+                            rgb(0xfbfaf8).into()
+                        }
+                    }
+                    BuiltInThemePresetId::TwilightEchoDefault => {
+                        if dark {
+                            rgb(0x121418).into()
+                        } else {
+                            rgb(0xf6f7fb).into()
+                        }
+                    }
+                }
+            })
+            .unwrap_or_else(|| {
+                if dark {
+                    rgb(0x121418).into()
+                } else {
+                    rgb(0xf6f7fb).into()
+                }
+            });
+
+        let content_surface_bg: Background = if self.model.window.immersive {
+            rgba(0x00000000).into()
+        } else if self.model.preset_id == BuiltInThemePresetId::NeonGradient {
+            rgba(0x00000000).into()
         } else {
-            rgba(0xffffffe8)
+            theme_backdrop
         };
 
         let page_content: AnyElement = if let Some(renderer) = &self.content_renderer {
@@ -318,7 +407,7 @@ impl Render for AppShellView {
             .id("app-shell")
             .relative()
             .size_full()
-            .bg(twilight_ui::surface_backdrop_color())
+            .bg(theme_backdrop)
             .text_color(page_ink)
             .overflow_hidden()
             .on_mouse_move(move |ev, _w, _cx| {
@@ -422,24 +511,6 @@ impl Render for AppShellView {
             );
         }
 
-        // Right-anchored drag-resizable HiFi signal panel.
-        if let Some(hifi_rect) = geom.hifi_panel_rect {
-            root = root.child(
-                div()
-                    .absolute()
-                    .left(px(hifi_rect.x))
-                    .top(px(hifi_rect.y))
-                    .w(px(hifi_rect.width))
-                    .h(px(hifi_rect.height))
-                    .child(render_hifi_panel_interactive(
-                        &self.model,
-                        hifi_rect,
-                        &self.actions,
-                        &self.interaction,
-                    )),
-            );
-        }
-
         // Floating/attached/mini PlayerBar + anchored upward VolumeDrawer.
         if !geom.player_bar.presentation.hidden && self.model.window.has_player_bar {
             let pb_rect = geom.player_bar.bounds;
@@ -480,6 +551,24 @@ impl Render for AppShellView {
                         )),
                 );
             }
+        }
+
+        // Right-anchored drag-resizable HiFi signal panel (sits above PlayerBar matching Electron).
+        if let Some(hifi_rect) = geom.hifi_panel_rect {
+            root = root.child(
+                div()
+                    .absolute()
+                    .left(px(hifi_rect.x))
+                    .top(px(hifi_rect.y))
+                    .w(px(hifi_rect.width))
+                    .h(px(hifi_rect.height))
+                    .child(render_hifi_panel_interactive(
+                        &self.model,
+                        hifi_rect,
+                        &self.actions,
+                        &self.interaction,
+                    )),
+            );
         }
 
         root

@@ -4,25 +4,24 @@
 
 use crate::common::{
     FrameRefreshGate, LogicalRect, MiniPlayerCommand, MiniPlayerCommandCallback,
-    MiniPlayerStateSnapshot, companion_popup_window_options, css_to_hsla, format_remaining_mm_ss,
-    format_time_mm_ss, is_six_digit_hex, normalize_hex_color, schedule_gpui_refresh_tick,
+    MiniPlayerStateSnapshot, ThemedScrubBar, companion_popup_window_options, css_to_hsla,
+    format_remaining_mm_ss, format_time_mm_ss, is_six_digit_hex, normalize_hex_color,
+    schedule_gpui_refresh_tick,
 };
 use gpui::prelude::*;
 use gpui::{
-    Context, FontWeight, Hsla, MouseButton, Window, WindowOptions, div, linear_color_stop,
-    linear_gradient, px,
+    BoxShadow, Context, FontWeight, Hsla, MouseButton, Window, WindowOptions, div,
+    linear_color_stop, linear_gradient, point, px,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use twilight_theme::ThemeIconSlot;
-use twilight_ui::{
-    BohrIconButton, CoverImg, CubicBezier, ProgressScrubBar, SmoothedValue, hsla_from_rgb_u8,
-};
+use twilight_ui::{CoverImg, CubicBezier, SmoothedValue, ThemeIcon, hsla_from_rgb_u8};
 use twilight_win32::window_ops::DynamicIslandShapeTransition;
 
 #[cfg(target_os = "windows")]
-use crate::common::{apply_win32_topmost_and_taskbar, extract_win32_hwnd, move_win32_window};
+use crate::common::{apply_win32_topmost_and_taskbar, extract_win32_hwnd};
 #[cfg(target_os = "windows")]
 use twilight_win32::window_ops::apply_dynamic_island_window_region;
 
@@ -703,7 +702,8 @@ impl DynamicIslandWindow {
         }
     }
 
-    /// Synchronizes Win32 `SetWindowRgn` (with 520ms square-AA guard) and topmost tool style.
+    /// Synchronizes Win32 `SetWindowRgn` (DPI-scaled physical pixels, with 520ms square-AA guard)
+    /// and topmost tool style without triggering re-entrant `WM_SIZE` during GPUI `render()`.
     #[cfg(target_os = "windows")]
     pub fn sync_native_win32(&mut self, window: &Window) {
         let Some(hwnd) = extract_win32_hwnd(window) else {
@@ -711,9 +711,9 @@ impl DynamicIslandWindow {
         };
         if !self.win32_styled {
             let _ = apply_win32_topmost_and_taskbar(hwnd, true, false);
-            let _ = move_win32_window(hwnd, self.window_bounds());
             self.win32_styled = true;
         }
+        let scale = window.scale_factor().max(0.5);
         let layout = self.current_layout();
         let square = self.shape_transition.should_use_square_corners();
         let (x_off, w, h, r) = if self.expanded || self.morph_started_at.is_some() {
@@ -726,30 +726,51 @@ impl DynamicIslandWindow {
                 layout.collapsed.radius,
             )
         };
-        let key = (x_off, w, h, r, square);
+        let px_x = (x_off as f32 * scale).round() as i32;
+        let px_w = (w as f32 * scale).round().max(1.0) as i32;
+        let px_h = (h as f32 * scale).round().max(1.0) as i32;
+        let px_r = (r as f32 * scale).round().max(0.0) as i32;
+        let key = (px_x, px_w, px_h, px_r, square);
         if self.last_applied_rgn != Some(key) {
-            let _ = apply_dynamic_island_window_region(hwnd, x_off, w, h, r, square);
+            let _ = apply_dynamic_island_window_region(hwnd, px_x, px_w, px_h, px_r, square);
             self.last_applied_rgn = Some(key);
         }
     }
 
-    fn render_wave_bars(&self, width: f32, height: f32, color: Hsla) -> gpui::Div {
+    fn render_wave_bars(
+        &self,
+        width: f32,
+        height: f32,
+        top_color: Hsla,
+        bottom_color: Hsla,
+    ) -> gpui::Div {
+        let gap = if width >= 40.0 { 3.5 } else { 2.5 };
         let mut row = div()
             .w(px(width))
             .h(px(height))
             .flex()
             .items_center()
             .justify_center()
-            .gap(px(2.0));
+            .gap(px(gap));
         for &raw in &self.bars {
             let (level, opacity) = island_visualizer_bar(raw);
-            let bar_h = (height * (0.18 + level * 0.82)).clamp(3.0, height);
+            let bar_h = (height * (0.12 + level * 0.88)).clamp(3.0, height);
+            let top_alpha = if self.state.is_playing {
+                opacity.clamp(0.45, 1.0)
+            } else {
+                0.35
+            };
+            let bot_alpha = (top_alpha * 0.58).clamp(0.20, 0.72);
             row = row.child(
                 div()
                     .w(px(2.5))
                     .h(px(bar_h))
                     .rounded_full()
-                    .bg(color.opacity(opacity)),
+                    .bg(linear_gradient(
+                        180.0,
+                        linear_color_stop(top_color.opacity(top_alpha), 0.0),
+                        linear_color_stop(bottom_color.opacity(bot_alpha), 1.0),
+                    )),
             );
         }
         row
@@ -836,6 +857,12 @@ impl Render for DynamicIslandWindow {
             .as_ref()
             .and_then(|t| t.cover.clone().or_else(|| t.cover_source.clone()));
 
+        let glow_alpha = if self.state.is_playing {
+            (0.11 + energy * 0.09).clamp(0.10, 0.22)
+        } else {
+            0.07
+        };
+
         let mut surface = div()
             .id("dynamic-island-surface")
             .absolute()
@@ -850,9 +877,29 @@ impl Render for DynamicIslandWindow {
                 linear_color_stop(bg_end, 1.0),
             ))
             .border_1()
-            .border_color(text_col.opacity(0.08))
+            .border_color(text_col.opacity(0.09))
+            .shadow(vec![BoxShadow {
+                color: text_col.opacity(0.07),
+                offset: point(px(0.0), px(1.0)),
+                blur_radius: px(0.0),
+                spread_radius: px(0.0),
+                inset: true,
+            }])
             .overflow_hidden()
             .text_color(text_col)
+            .child(
+                div()
+                    .absolute()
+                    .left(px(0.0))
+                    .top(px(0.0))
+                    .w(px(card_w * 0.65))
+                    .h(px(card_h * 0.72))
+                    .bg(linear_gradient(
+                        135.0,
+                        linear_color_stop(accent_col.opacity(glow_alpha), 0.0),
+                        linear_color_stop(Hsla::transparent_black(), 0.78),
+                    )),
+            )
             .on_hover(cx.listener(|this, hovered, _, cx| {
                 this.on_pointer_hover(*hovered, Instant::now());
                 cx.notify();
@@ -920,7 +967,7 @@ impl Render for DynamicIslandWindow {
                             ),
                     )
                     .when(self.config.components.visualizer, |d| {
-                        d.child(self.render_wave_bars(38.0, 20.0, vis_col))
+                        d.child(self.render_wave_bars(38.0, 20.0, vis_col, accent_col))
                     }),
             );
         } else {
@@ -984,7 +1031,7 @@ impl Render for DynamicIslandWindow {
                         ),
                 )
                 .when(self.config.components.visualizer, |d| {
-                    d.child(self.render_wave_bars(wave_w, wave_h, vis_col))
+                    d.child(self.render_wave_bars(wave_w, wave_h, vis_col, accent_col))
                 });
 
             let mut deck = div()
@@ -998,20 +1045,26 @@ impl Render for DynamicIslandWindow {
 
             if self.config.components.progress {
                 let weak_island_scrub = cx.entity().downgrade();
-                let mut bar_col = div().w_full().flex().flex_col().gap(px(2.0)).child(
-                    ProgressScrubBar::new("island-scrub", pct)
-                        .with_smoother(&self.progress_smoother)
-                        .disabled(self.state.track.is_none() || duration <= 0.0)
-                        .on_scrub(move |next_pct, committed, _, app| {
-                            let _ = weak_island_scrub.update(app, |this, cx| {
-                                let secs = (next_pct / 100.0) * duration;
-                                this.state.current_time = secs;
-                                if committed {
-                                    this.emit_command(MiniPlayerCommand::Seek { value: secs });
-                                }
-                                cx.notify();
-                            });
-                        }),
+                let rail_h = (1.8 * cqw).clamp(5.0, 7.0) as f32;
+                let mut bar_col = div().w_full().flex().flex_col().gap(px(4.0)).child(
+                    ThemedScrubBar::new(
+                        "island-scrub",
+                        pct,
+                        text_col.opacity(0.18),
+                        hsla_from_rgb_u8(232, 232, 238, 0.96),
+                    )
+                    .heights(rail_h, (rail_h + 1.5).min(8.0), 16.0)
+                    .disabled(self.state.track.is_none() || duration <= 0.0)
+                    .on_scrub(move |next_pct, committed, _, app| {
+                        let _ = weak_island_scrub.update(app, |this, cx| {
+                            let secs = (next_pct / 100.0) * duration;
+                            this.state.current_time = secs;
+                            if committed {
+                                this.emit_command(MiniPlayerCommand::Seek { value: secs });
+                            }
+                            cx.notify();
+                        });
+                    }),
                 );
                 if self.config.components.time {
                     bar_col = bar_col.child(
@@ -1019,14 +1072,42 @@ impl Render for DynamicIslandWindow {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .text_size(px((3.0 * cqw) as f32 * font_scale))
-                            .text_color(text_col.opacity(0.62))
+                            .text_size(px((2.8 * cqw) as f32 * font_scale))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(text_col.opacity(0.56))
                             .child(format_time_mm_ss(pos_s))
                             .child(format_remaining_mm_ss(pos_s, duration)),
                     );
                 }
                 deck = deck.child(bar_col);
             }
+
+            let action_sz = ((10.0 * cqw) as f32).clamp(36.0, 44.0);
+            let pill_bg = text_col.opacity(0.08);
+            let pill_hover_bg = text_col.opacity(0.15);
+            let island_pill = |id: &'static str, slot: ThemeIconSlot, fg: Hsla, active: bool| {
+                div()
+                    .id(id)
+                    .size(px(action_sz))
+                    .rounded_full()
+                    .bg(if active {
+                        accent_col.opacity(0.22)
+                    } else {
+                        pill_bg
+                    })
+                    .border_1()
+                    .border_color(if active {
+                        accent_col.opacity(0.36)
+                    } else {
+                        text_col.opacity(0.05)
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(pill_hover_bg))
+                    .child(ThemeIcon::new(slot).size(px(17.0)).color(fg))
+            };
 
             let mut actions = div()
                 .w_full()
@@ -1035,14 +1116,13 @@ impl Render for DynamicIslandWindow {
                 .justify_around()
                 .gap(px(6.0));
             if self.config.components.favorite {
+                let fav_fg = if self.state.favorite_liked {
+                    accent_col
+                } else {
+                    text_col.opacity(0.72)
+                };
                 actions = actions.child(
-                    BohrIconButton::new("island-fav", fav_icon)
-                        .size(px(32.0), px(16.0))
-                        .color(if self.state.favorite_liked {
-                            accent_col
-                        } else {
-                            text_col.opacity(0.84)
-                        })
+                    island_pill("island-fav", fav_icon, fav_fg, self.state.favorite_liked)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.emit_command(MiniPlayerCommand::ToggleFavorite);
                             cx.notify();
@@ -1051,29 +1131,51 @@ impl Render for DynamicIslandWindow {
             }
             if self.config.components.skip {
                 actions = actions.child(
-                    BohrIconButton::new("island-prev", ThemeIconSlot::PlaybackPrevious)
-                        .size(px(32.0), px(17.0))
-                        .color(text_col)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.emit_command(MiniPlayerCommand::Previous);
-                            cx.notify();
-                        })),
+                    island_pill(
+                        "island-prev",
+                        ThemeIconSlot::PlaybackPrevious,
+                        text_col,
+                        false,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.emit_command(MiniPlayerCommand::Previous);
+                        cx.notify();
+                    })),
                 );
             }
             actions = actions.child(
-                BohrIconButton::new("island-play", play_icon)
-                    .size(px(play_sz), px(play_sz * 0.45))
-                    .color(text_col)
+                div()
+                    .id("island-play")
+                    .size(px(play_sz))
+                    .rounded_full()
+                    .bg(hsla_from_rgb_u8(74, 48, 56, 0.92))
+                    .border_1()
+                    .border_color(hsla_from_rgb_u8(255, 180, 200, 0.14))
+                    .shadow(vec![BoxShadow {
+                        color: hsla_from_rgb_u8(168, 92, 118, 0.24),
+                        offset: point(px(0.0), px(4.0)),
+                        blur_radius: px(16.0),
+                        spread_radius: px(0.0),
+                        inset: false,
+                    }])
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(hsla_from_rgb_u8(94, 62, 72, 0.96)))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.emit_command(MiniPlayerCommand::TogglePlay);
                         cx.notify();
-                    })),
+                    }))
+                    .child(
+                        ThemeIcon::new(play_icon)
+                            .size(px((play_sz * 0.44).clamp(18.0, 24.0)))
+                            .color(text_col),
+                    ),
             );
             if self.config.components.skip {
                 actions = actions.child(
-                    BohrIconButton::new("island-next", ThemeIconSlot::PlaybackNext)
-                        .size(px(32.0), px(17.0))
-                        .color(text_col)
+                    island_pill("island-next", ThemeIconSlot::PlaybackNext, text_col, false)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.emit_command(MiniPlayerCommand::Next);
                             cx.notify();
@@ -1082,14 +1184,17 @@ impl Render for DynamicIslandWindow {
             }
             if self.config.components.volume {
                 actions = actions.child(
-                    BohrIconButton::new("island-vol", vol_icon)
-                        .size(px(32.0), px(16.0))
-                        .active(self.volume_menu_open)
-                        .color(text_col.opacity(0.84))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.volume_menu_open = !this.volume_menu_open;
-                            cx.notify();
-                        })),
+                    island_pill(
+                        "island-vol",
+                        ThemeIconSlot::NavigationZones,
+                        text_col.opacity(0.76),
+                        self.volume_menu_open,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let _ = vol_icon;
+                        this.volume_menu_open = !this.volume_menu_open;
+                        cx.notify();
+                    })),
                 );
             }
             deck = deck.child(actions);
@@ -1114,10 +1219,13 @@ impl Render for DynamicIslandWindow {
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(
                             div().flex_1().child(
-                                ProgressScrubBar::new(
+                                ThemedScrubBar::new(
                                     "island-vol-scrub",
                                     self.state.volume * 100.0,
+                                    text_col.opacity(0.16),
+                                    accent_col,
                                 )
+                                .heights(3.5, 5.0, 14.0)
                                 .on_scrub(
                                     move |pct, committed, _, app| {
                                         let _ = weak_island_vol.update(app, |this, cx| {

@@ -13,11 +13,16 @@ use super::{
     section_heading, workspace_card, workspace_palette,
 };
 use crate::controls::{
-    BohrButton, BohrButtonSize, BohrButtonVariant, BohrInput, BohrSelect, SearchField, SelectOption,
+    BohrButton, BohrButtonSize, BohrButtonVariant, BohrInput, BohrSelect, BohrSwitch,
+    BohrSwitchSize, SearchField, SelectOption,
 };
+use crate::hsla_from_rgb_u8;
+use crate::icons::ThemeIcon;
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement, RenderOnce,
-    StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div, px,
+    AnyElement, App, ElementId, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement as _, StyleRefinement,
+    Styled, Window, div, px, rgb, rgba,
 };
 use serde::{Deserialize, Serialize};
 use std::rc::Rc;
@@ -472,18 +477,22 @@ impl RenderOnce for SettingsQuickSetup {
             for (target, title, sub, icon) in cards {
                 let on_nav = self.actions.on_navigate.clone();
                 row = row.child(
-                    BohrButton::new(
-                        format!("{}-q-{target}", self.id),
-                        format!("{title} · {sub}"),
-                    )
-                    .variant(BohrButtonVariant::Secondary)
-                    .size(BohrButtonSize::Sm)
-                    .icon(icon)
-                    .on_click(move |_, w, a| {
-                        if let Some(cb) = &on_nav {
-                            cb(target, w, a);
-                        }
-                    }),
+                    div().flex_1().min_w(px(200.0)).child(
+                        BohrButton::new(
+                            format!("{}-q-{target}", self.id),
+                            format!("{title} · {sub}"),
+                        )
+                        .variant(BohrButtonVariant::Secondary)
+                        .size(BohrButtonSize::Sm)
+                        .icon(icon)
+                        .full_width(true)
+                        .justify_start(true)
+                        .on_click(move |_, w, a| {
+                            if let Some(cb) = &on_nav {
+                                cb(target, w, a);
+                            }
+                        }),
+                    ),
                 );
             }
             card = card.child(row);
@@ -1507,43 +1516,488 @@ impl SettingsPageView {
         }
 
         let sec_info = m.active_section.info();
-        let mut pane = div().flex().flex_col().gap(px(12.0)).child(section_heading(
-            sec_info.label,
-            sec_info.description,
-            pal,
-        ));
+        let dark = pal.is_dark;
+        let border_c = if dark {
+            rgba(0xffffff12)
+        } else {
+            rgba(0x0f172a12)
+        };
+        let card_bg = if dark {
+            rgba(0xffffff05)
+        } else {
+            rgba(0xffffffe8)
+        };
+        let inner_bg = if dark {
+            rgba(0xffffff04)
+        } else {
+            rgba(0x0f172a04)
+        };
+        let ink = if dark { rgb(0xf8fafc) } else { rgb(0x0f172a) };
+        let muted = if dark { rgb(0x8e98ab) } else { rgb(0x64748b) };
+
+        let mut pane = div().flex().flex_col().gap(px(16.0)).child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(5.0))
+                .child(
+                    div()
+                        .text_size(px(28.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(ink)
+                        .child(sec_info.label),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(muted)
+                        .child(sec_info.description),
+                ),
+        );
 
         match m.active_section {
             SettingsSectionKey::Overview => {
-                pane = pane
-                    .child(
-                        SettingsQuickSetup::new(format!("{}-qs", self.id), m.quick_setup.clone())
-                            .actions(self.actions.quick_setup.clone()),
-                    )
-                    .child(
-                        workspace_card(format!("{}-ov-card", self.id), pal)
-                            .child(self.bool_toggle(
-                                pal,
-                                "useCoverTheme",
-                                "专辑封面随动主色调",
-                                "播放切歌时平滑推导全界面主题色与安全对比度",
-                                m.use_cover_theme,
-                            ))
-                            .child(self.bool_toggle(
-                                pal,
-                                "desktopLyrics",
-                                "桌面歌词悬浮窗",
-                                "开启独立透明桌面歌词窗口",
-                                m.desktop_lyrics_enabled,
-                            ))
-                            .child(self.bool_toggle(
-                                pal,
-                                "wasapiExclusive",
-                                "WASAPI 硬件独占直通",
-                                "绕过系统混音器以匹配曲目原始采样率",
-                                m.wasapi_exclusive,
-                            )),
-                    );
+                let summary_tile = |id: String,
+                                    slot: ThemeIconSlot,
+                                    tint_bg: gpui::Rgba,
+                                    tint_fg: gpui::Rgba,
+                                    eyebrow: &'static str,
+                                    title: String,
+                                    sub: String,
+                                    target_sec: SettingsSectionKey,
+                                    on_nav: Option<
+                    Rc<dyn Fn(SettingsSectionKey, Option<String>, &mut Window, &mut App)>,
+                >| {
+                    div()
+                        .id(ElementId::Name(SharedString::from(id)))
+                        .flex_1()
+                        .px(px(18.0))
+                        .py(px(16.0))
+                        .rounded(px(14.0))
+                        .bg(inner_bg)
+                        .border_1()
+                        .border_color(border_c)
+                        .flex()
+                        .flex_row()
+                        .items_start()
+                        .justify_between()
+                        .gap(px(12.0))
+                        .cursor_pointer()
+                        .hover(|s| s.border_color(rgba(0x3b82f655)))
+                        .on_mouse_down(MouseButton::Left, move |_, w, a| {
+                            if let Some(cb) = &on_nav {
+                                cb(target_sec, None, w, a);
+                            }
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_start()
+                                .gap(px(14.0))
+                                .child(
+                                    div()
+                                        .size(px(34.0))
+                                        .rounded(px(10.0))
+                                        .bg(tint_bg)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(ThemeIcon::new(slot).size(px(16.0)).color(tint_fg)),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(3.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(11.0))
+                                                .text_color(muted)
+                                                .child(eyebrow),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(14.0))
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(ink)
+                                                .child(title),
+                                        )
+                                        .child(
+                                            div().text_size(px(11.5)).text_color(muted).child(sub),
+                                        ),
+                                ),
+                        )
+                        .child(div().text_size(px(13.0)).text_color(muted).child("›"))
+                };
+
+                let on_sel1 = self.actions.on_select_section.clone();
+                let on_sel2 = self.actions.on_select_section.clone();
+                let on_sel3 = self.actions.on_select_section.clone();
+                let on_sel4 = self.actions.on_select_section.clone();
+                let on_sel_gen = self.actions.on_select_section.clone();
+                let on_tog_lyr = self.actions.on_toggle_bool.clone();
+                let on_tog_dsp = self.actions.on_toggle_bool.clone();
+                let on_tog_tray = self.actions.on_toggle_bool.clone();
+                let on_open_dsp = self.actions.on_open_dsp_rack.clone();
+                let close_tray_next = !m.close_to_tray;
+
+                let mode_str = if dark { "深色" } else { "浅色" };
+                let folder_cnt = m.quick_setup.folder_count.max(1);
+                let control_row = |title: &'static str, sub: &'static str, right: AnyElement| {
+                    div()
+                        .w_full()
+                        .py(px(15.0))
+                        .border_b_1()
+                        .border_color(border_c)
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(16.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(3.0))
+                                .child(
+                                    div()
+                                        .text_size(px(13.5))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(ink)
+                                        .child(title),
+                                )
+                                .child(div().text_size(px(11.5)).text_color(muted).child(sub)),
+                        )
+                        .child(right)
+                };
+
+                pane = pane.child(
+                    div()
+                        .w_full()
+                        .p(px(22.0))
+                        .rounded(px(18.0))
+                        .bg(card_bg)
+                        .border_1()
+                        .border_color(border_c)
+                        .flex()
+                        .flex_col()
+                        .gap(px(22.0))
+                        // 2x2 Summary Cards
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(12.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .gap(px(12.0))
+                                        .child(summary_tile(
+                                            format!("{}-ov-app", self.id),
+                                            ThemeIconSlot::NavigationAppearance,
+                                            rgba(0xf9731624),
+                                            rgb(0xfb923c),
+                                            "外观与主题",
+                                            format!("默认主题 · {mode_str}"),
+                                            format!(
+                                                "封面取色{} · {}",
+                                                if m.use_cover_theme { "已开启" } else { "已关闭" },
+                                                if m.compact_density { "紧凑密度" } else { "标准密度" }
+                                            ),
+                                            SettingsSectionKey::Appearance,
+                                            on_sel1,
+                                        ))
+                                        .child(summary_tile(
+                                            format!("{}-ov-snd", self.id),
+                                            ThemeIconSlot::PlaybackVolume,
+                                            rgba(0xef444424),
+                                            rgb(0xf87171),
+                                            "声音与输出",
+                                            "系统默认".into(),
+                                            "系统音频输出 · DSP 直通".into(),
+                                            SettingsSectionKey::Playback,
+                                            on_sel2,
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .gap(px(12.0))
+                                        .child(summary_tile(
+                                            format!("{}-ov-lib", self.id),
+                                            ThemeIconSlot::LibraryFolder,
+                                            rgba(0x3b82f624),
+                                            rgb(0x60a5fa),
+                                            "媒体库与缓存",
+                                            format!("已添加 {folder_cnt} 个音乐文件夹"),
+                                            "实时监控已开启 · 缓存 24.6 KB".into(),
+                                            SettingsSectionKey::Library,
+                                            on_sel3,
+                                        ))
+                                        .child(summary_tile(
+                                            format!("{}-ov-ver", self.id),
+                                            ThemeIconSlot::NavigationNotification,
+                                            rgba(0x0ea5e924),
+                                            rgb(0x38bdf8),
+                                            "版本与控制",
+                                            format!("Twilight Echo v{}", m.app_version),
+                                            format!(
+                                                "全局快捷键已关闭 · 系统媒体控制{}",
+                                                if m.smtc_enabled { "已开启" } else { "已关闭" }
+                                            ),
+                                            SettingsSectionKey::Updates,
+                                            on_sel4,
+                                        )),
+                                ),
+                        )
+                        // 常用控制
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .pb(px(4.0))
+                                        .text_size(px(13.5))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(ink)
+                                        .child("常用控制"),
+                                )
+                                .child(control_row(
+                                    "色彩模式",
+                                    "快速切换浅色、深色或跟随系统外观。",
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .p(px(3.0))
+                                        .rounded(px(9.0))
+                                        .bg(inner_bg)
+                                        .border_1()
+                                        .border_color(border_c)
+                                        .child(
+                                            div()
+                                                .px(px(12.0))
+                                                .py(px(5.0))
+                                                .text_size(px(11.5))
+                                                .text_color(muted)
+                                                .child("系统"),
+                                        )
+                                        .child(
+                                            div()
+                                                .px(px(12.0))
+                                                .py(px(5.0))
+                                                .rounded(px(6.0))
+                                                .bg(if !dark {
+                                                    rgba(0x0f172a14)
+                                                } else {
+                                                    rgba(0x00000000)
+                                                })
+                                                .text_size(px(11.5))
+                                                .text_color(if !dark { ink } else { muted })
+                                                .child("浅色"),
+                                        )
+                                        .child(
+                                            div()
+                                                .px(px(12.0))
+                                                .py(px(5.0))
+                                                .rounded(px(6.0))
+                                                .bg(if dark {
+                                                    rgba(0xffffff12)
+                                                } else {
+                                                    rgba(0x00000000)
+                                                })
+                                                .text_size(px(11.5))
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(if dark { ink } else { muted })
+                                                .child("深色"),
+                                        )
+                                        .into_any_element(),
+                                ))
+                                .child(control_row(
+                                    "桌面歌词",
+                                    "在桌面悬浮显示当前播放歌曲的同步歌词。",
+                                    div()
+                                        .child(
+                                            BohrSwitch::new(
+                                                format!("{}-ov-dlyr", self.id),
+                                                m.desktop_lyrics_enabled,
+                                            )
+                                            .size(BohrSwitchSize::Md)
+                                            .on_toggle(move |v, w, a| {
+                                                if let Some(cb) = &on_tog_lyr {
+                                                    cb("desktopLyrics", v, w, a);
+                                                }
+                                            }),
+                                        )
+                                        .into_any_element(),
+                                ))
+                                .child(control_row(
+                                    "DSP 声音处理",
+                                    "启用均衡器、响度归一化、交叉馈送与脉冲响应卷积。",
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(10.0))
+                                        .child(
+                                            div()
+                                                .id(ElementId::Name(SharedString::from(format!(
+                                                    "{}-ov-open-eq",
+                                                    self.id
+                                                ))))
+                                                .px(px(14.0))
+                                                .py(px(6.0))
+                                                .rounded_full()
+                                                .bg(rgba(0xffffff0c))
+                                                .border_1()
+                                                .border_color(border_c)
+                                                .text_size(px(11.5))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(ink)
+                                                .cursor_pointer()
+                                                .on_mouse_down(MouseButton::Left, move |_, w, a| {
+                                                    if let Some(cb) = &on_open_dsp {
+                                                        cb(w, a);
+                                                    }
+                                                })
+                                                .child("打开均衡器"),
+                                        )
+                                        .child(
+                                            BohrSwitch::new(
+                                                format!("{}-ov-dsp", self.id),
+                                                m.wasapi_exclusive,
+                                            )
+                                            .size(BohrSwitchSize::Md)
+                                            .on_toggle(move |v, w, a| {
+                                                if let Some(cb) = &on_tog_dsp {
+                                                    cb("wasapiExclusive", v, w, a);
+                                                }
+                                            }),
+                                        )
+                                        .into_any_element(),
+                                ))
+                                .child(control_row(
+                                    "关闭主窗口时",
+                                    "选择点击窗口关闭按钮后的默认行为。",
+                                    div()
+                                        .id(ElementId::Name(SharedString::from(format!(
+                                            "{}-ov-close-act",
+                                            self.id
+                                        ))))
+                                        .w(px(184.0))
+                                        .px(px(12.0))
+                                        .py(px(7.0))
+                                        .rounded(px(9.0))
+                                        .bg(inner_bg)
+                                        .border_1()
+                                        .border_color(border_c)
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .text_size(px(12.0))
+                                        .text_color(ink)
+                                        .cursor_pointer()
+                                        .on_mouse_down(MouseButton::Left, move |_, w, a| {
+                                            if let Some(cb) = &on_tog_tray {
+                                                cb("closeToTray", close_tray_next, w, a);
+                                            }
+                                        })
+                                        .child(if m.close_to_tray {
+                                            "最小化到系统托盘"
+                                        } else {
+                                            "直接退出应用"
+                                        })
+                                        .child(div().text_size(px(11.0)).text_color(muted).child("⌄"))
+                                        .into_any_element(),
+                                )),
+                        )
+                        // 全部设置
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(10.0))
+                                .child(
+                                    div()
+                                        .text_size(px(13.5))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(ink)
+                                        .child("全部设置"),
+                                )
+                                .child(div().text_size(px(11.5)).text_color(muted).child("常规"))
+                                .child(
+                                    div()
+                                        .id(ElementId::Name(SharedString::from(format!(
+                                            "{}-ov-all-gen",
+                                            self.id
+                                        ))))
+                                        .w(px(360.0))
+                                        .px(px(16.0))
+                                        .py(px(14.0))
+                                        .rounded(px(12.0))
+                                        .bg(inner_bg)
+                                        .border_1()
+                                        .border_color(border_c)
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .cursor_pointer()
+                                        .on_mouse_down(MouseButton::Left, move |_, w, a| {
+                                            if let Some(cb) = &on_sel_gen {
+                                                cb(SettingsSectionKey::General, None, w, a);
+                                            }
+                                        })
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap(px(12.0))
+                                                .child(
+                                                    div()
+                                                        .size(px(32.0))
+                                                        .rounded(px(8.0))
+                                                        .bg(rgba(0xffffff0a))
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .child(
+                                                            ThemeIcon::new(
+                                                                ThemeIconSlot::NavigationSettings,
+                                                            )
+                                                            .size(px(15.0))
+                                                            .color(muted),
+                                                        ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .gap(px(2.0))
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(13.0))
+                                                                .font_weight(FontWeight::BOLD)
+                                                                .text_color(ink)
+                                                                .child("通用"),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(11.0))
+                                                                .text_color(muted)
+                                                                .child("语言、启动方式、关闭窗口行为与日常操作习惯。"),
+                                                        ),
+                                                ),
+                                        )
+                                        .child(div().text_size(px(13.0)).text_color(muted).child("›")),
+                                ),
+                        ),
+                );
             }
             SettingsSectionKey::General => {
                 pane = pane.child(
@@ -1808,22 +2262,31 @@ impl Styled for SettingsPageView {
 impl RenderOnce for SettingsPageView {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let pal = workspace_palette(cx);
+        let dark = pal.is_dark;
+        let ink = if dark { rgb(0xf8fafc) } else { rgb(0x0f172a) };
+        let muted = if dark { rgb(0x8e98ab) } else { rgb(0x64748b) };
         let on_search = self.actions.on_search_change.clone();
 
-        let mut sidebar = workspace_card(format!("{}-sidebar", self.id), &pal)
-            .w(px(230.0))
+        let mut sidebar = div()
+            .w(px(210.0))
             .flex_shrink_0()
+            .pt(px(28.0))
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
             .child(
-                SearchField::new(
-                    format!("{}-search", self.id),
-                    self.model.search_query.clone(),
-                )
-                .placeholder("搜索设置项 (12 分区)...")
-                .on_change(move |q, w, a| {
-                    if let Some(cb) = &on_search {
-                        cb(q, w, a);
-                    }
-                }),
+                div().mb(px(14.0)).w_full().child(
+                    SearchField::new(
+                        format!("{}-search", self.id),
+                        self.model.search_query.clone(),
+                    )
+                    .placeholder("搜索设置")
+                    .on_change(move |q, w, a| {
+                        if let Some(cb) = &on_search {
+                            cb(q, w, a);
+                        }
+                    }),
+                ),
             );
 
         for sec in ALL_SETTINGS_SECTIONS {
@@ -1832,20 +2295,62 @@ impl RenderOnce for SettingsPageView {
             let key = sec.key;
             let on_sel = self.actions.on_select_section.clone();
             sidebar = sidebar.child(
-                BohrButton::new(format!("{}-nav-{}", self.id, sec.id_str), sec.label)
-                    .variant(if active {
-                        BohrButtonVariant::Primary
+                div()
+                    .id(ElementId::Name(SharedString::from(format!(
+                        "{}-nav-{}",
+                        self.id, sec.id_str
+                    ))))
+                    .w_full()
+                    .h(px(38.0))
+                    .px(px(12.0))
+                    .rounded(px(11.0))
+                    .bg(if active {
+                        rgba(0x2563eb16)
                     } else {
-                        BohrButtonVariant::Ghost
+                        rgba(0x00000000)
                     })
-                    .size(BohrButtonSize::Sm)
-                    .icon(sec.icon)
-                    .full_width(true)
-                    .on_click(move |_, w, a| {
+                    .border_1()
+                    .border_color(if active {
+                        rgba(0x3b82f638)
+                    } else {
+                        rgba(0x00000000)
+                    })
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(10.0))
+                    .cursor_pointer()
+                    .hover(|s| if active { s } else { s.bg(rgba(0xffffff08)) })
+                    .on_mouse_down(MouseButton::Left, move |_, w, a| {
                         if let Some(cb) = &on_sel {
                             cb(key, None, w, a);
                         }
-                    }),
+                    })
+                    .when(active, |this| {
+                        this.child(
+                            div()
+                                .w(px(3.0))
+                                .h(px(16.0))
+                                .rounded_full()
+                                .bg(rgb(0x3b82f6)),
+                        )
+                    })
+                    .child(ThemeIcon::new(sec.icon).size(px(14.0)).color(if active {
+                        rgb(0x60a5fa)
+                    } else {
+                        muted
+                    }))
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(if active {
+                                FontWeight::BOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
+                            .text_color(if active { ink } else { muted })
+                            .child(sec.label),
+                    ),
             );
         }
 
@@ -1857,17 +2362,32 @@ impl RenderOnce for SettingsPageView {
             .min_w(px(360.0))
             .child(active_pane);
 
+        let container = div()
+            .w_full()
+            .max_w(px(1100.0))
+            .mx_auto()
+            .flex()
+            .flex_row()
+            .items_start()
+            .gap(px(72.0))
+            .pb(px(48.0))
+            .child(sidebar)
+            .child(content);
+
         let mut root = div()
             .id(self.id)
             .flex()
-            .flex_wrap()
-            .items_start()
-            .gap(px(16.0))
-            .p(px(16.0))
+            .flex_col()
+            .px(px(48.0))
+            .pt(px(20.0))
             .size_full()
             .overflow_y_scroll()
-            .bg(pal.bg);
+            .bg(if dark {
+                hsla_from_rgb_u8(16, 18, 22, 1.0)
+            } else {
+                pal.bg
+            });
         *root.style() = self.style;
-        root.child(sidebar).child(content)
+        root.child(container)
     }
 }

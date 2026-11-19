@@ -8,18 +8,21 @@
 //!   Convolver IR loader, Stereo Field, paged 32-param VST3 inspector, and OutputStage SRC/dither/-3dB headroom.
 
 use super::{
-    WorkspacePalette, badge_pill, labeled_select_row, labeled_slider_row, labeled_switch_row,
-    section_heading, workspace_card, workspace_palette,
+    WorkspacePalette, labeled_select_row, labeled_slider_row, labeled_switch_row, section_heading,
+    workspace_card, workspace_palette,
 };
 use crate::controls::{
-    BohrButton, BohrButtonSize, BohrButtonVariant, BohrIconButton, BohrInput, BohrSelect,
-    BohrSlider, BohrSwitch, BohrSwitchSize, EditableRangeValue, SearchField, SelectOption,
+    BohrButton, BohrButtonSize, BohrButtonVariant, BohrInput, BohrSelect, BohrSwitch,
+    BohrSwitchSize, SearchField, SelectOption,
 };
+use crate::hsla_from_rgb_u8;
+use crate::icons::ThemeIcon;
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, Bounds, DispatchPhase, ElementId, FontWeight, InteractiveElement as _, IntoElement,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PathBuilder, Pixels,
-    RenderOnce, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Window,
-    canvas, div, point, px,
+    Point, RenderOnce, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled,
+    Window, canvas, div, point, px, rgb, rgba,
 };
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -1338,260 +1341,293 @@ impl AudioWorkspaceView {
         let tab = model.active_tab;
         let on_tab_rack = self.actions.on_select_tab.clone();
         let on_tab_eq = self.actions.on_select_tab.clone();
+        let on_tab_ov = self.actions.on_select_tab.clone();
         let on_toggle_dsp = self.actions.on_toggle_dsp.clone();
-        let on_undo = self.actions.on_undo.clone();
-        let on_redo = self.actions.on_redo.clone();
-        let on_apply = self.actions.on_apply.clone();
 
-        let scene_opts: Vec<SelectOption> = model
-            .scenes
-            .iter()
-            .map(|s| SelectOption::new(s.id.clone(), s.name.clone()))
-            .collect();
-        let scene_open = model.open_dropdown.as_deref() == Some("scene");
-        let on_tog_drop = self.actions.on_toggle_dropdown.clone();
-        let on_sel_scene = self.actions.on_select_scene.clone();
+        let dark = pal.is_dark;
+        let border_c = if dark {
+            rgba(0xffffff12)
+        } else {
+            rgba(0x0f172a12)
+        };
+        let muted = if dark { rgb(0x8a93a6) } else { rgb(0x64748b) };
+        let ink = if dark { rgb(0xf8fafc) } else { rgb(0x0f172a) };
+        let pill_bg = if dark {
+            rgba(0xffffff07)
+        } else {
+            rgba(0x0f172a07)
+        };
+
+        let nav_tab = |id: String,
+                       label: &'static str,
+                       active: bool,
+                       has_dot: bool,
+                       on_click: Option<Rc<dyn Fn(&mut Window, &mut App)>>| {
+            let mut el = div()
+                .id(ElementId::Name(SharedString::from(id)))
+                .h(px(46.0))
+                .px(px(2.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(5.0))
+                .cursor_pointer()
+                .border_b_2()
+                .border_color(if active { ink } else { rgba(0x00000000) })
+                .text_size(px(13.0))
+                .font_weight(if active {
+                    FontWeight::BOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .text_color(if active { ink } else { muted })
+                .child(label);
+            if has_dot {
+                el = el.child(div().size(px(4.5)).rounded_full().bg(if model.eq_enabled {
+                    rgb(0x3b82f6)
+                } else {
+                    muted.opacity(0.6)
+                }));
+            }
+            if let Some(cb) = on_click {
+                el = el.on_mouse_down(MouseButton::Left, move |_, w, a| cb(w, a));
+            }
+            el
+        };
+
+        let on_ov_cb: Option<Rc<dyn Fn(&mut Window, &mut App)>> = on_tab_ov.map(|cb| {
+            Rc::new(move |w: &mut Window, a: &mut App| cb(AudioWorkspaceTab::DspRack, w, a))
+                as Rc<dyn Fn(&mut Window, &mut App)>
+        });
+        let on_eq_cb: Option<Rc<dyn Fn(&mut Window, &mut App)>> = on_tab_eq.map(|cb| {
+            Rc::new(move |w: &mut Window, a: &mut App| cb(AudioWorkspaceTab::Equalizer, w, a))
+                as Rc<dyn Fn(&mut Window, &mut App)>
+        });
+        let on_rack_cb: Option<Rc<dyn Fn(&mut Window, &mut App)>> = on_tab_rack.map(|cb| {
+            Rc::new(move |w: &mut Window, a: &mut App| cb(AudioWorkspaceTab::DspRack, w, a))
+                as Rc<dyn Fn(&mut Window, &mut App)>
+        });
+
+        let rate_hz = model
+            .output_stage
+            .actual_sample_rate_hz
+            .unwrap_or(model.eq_sample_rate_hz as u32);
+        let rate_khz = format!("{} kHz", rate_hz / 1000);
+        let src_khz = model
+            .output_stage
+            .source_sample_rate_hz
+            .map(|r| format!("FLAC 24 bit {} kHz", r / 1000))
+            .unwrap_or_else(|| "PCM_U8 8 bit 8 kHz 64000 kbps".to_string());
+        let mode_text = if model.direct_mode || !model.dsp_enabled {
+            "Direct 直通"
+        } else {
+            "DSP 已激活"
+        };
 
         div()
             .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap(px(10.0))
+            .flex_col()
+            .w_full()
+            // Sub-nav bar (`总览 | 均衡器 • | 效果链 | 输出 | 资料库` + `[DSP] [信号路径] [弹出窗口]`)
             .child(
                 div()
+                    .w_full()
+                    .h(px(46.0))
+                    .px(px(28.0))
+                    .border_b_1()
+                    .border_color(border_c)
                     .flex()
+                    .flex_row()
                     .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        BohrButton::new(format!("{}-tab-rack", self.id), "DSP 机架")
-                            .variant(if tab == AudioWorkspaceTab::DspRack {
-                                BohrButtonVariant::Primary
-                            } else {
-                                BohrButtonVariant::Secondary
-                            })
-                            .size(BohrButtonSize::Sm)
-                            .icon(ThemeIconSlot::NavigationLayers)
-                            .on_click(move |_, w, a| {
-                                if let Some(cb) = &on_tab_rack {
-                                    cb(AudioWorkspaceTab::DspRack, w, a);
-                                }
-                            }),
-                    )
-                    .child(
-                        BohrButton::new(format!("{}-tab-eq", self.id), "均衡器与 OPRA")
-                            .variant(if tab == AudioWorkspaceTab::Equalizer {
-                                BohrButtonVariant::Primary
-                            } else {
-                                BohrButtonVariant::Secondary
-                            })
-                            .size(BohrButtonSize::Sm)
-                            .icon(ThemeIconSlot::PlaybackEqualizer)
-                            .on_click(move |_, w, a| {
-                                if let Some(cb) = &on_tab_eq {
-                                    cb(AudioWorkspaceTab::Equalizer, w, a);
-                                }
-                            }),
-                    )
-                    .child(
-                        BohrSelect::new(
-                            format!("{}-scene-sel", self.id),
-                            model.selected_scene_id.clone(),
-                            scene_opts,
-                        )
-                        .open(scene_open)
-                        .w(px(210.0))
-                        .on_toggle(move |open, w, a| {
-                            if let Some(cb) = &on_tog_drop {
-                                cb(open.then(|| "scene".to_string()), w, a);
-                            }
-                        })
-                        .on_select(move |val, w, a| {
-                            if let Some(cb) = &on_sel_scene {
-                                cb(val.to_string(), w, a);
-                            }
-                        }),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
+                    .justify_between()
                     .child(
                         div()
                             .flex()
+                            .flex_row()
                             .items_center()
-                            .gap(px(6.0))
+                            .gap(px(24.0))
+                            .child(nav_tab(
+                                format!("{}-tab-ov", self.id),
+                                "总览",
+                                false,
+                                false,
+                                on_ov_cb,
+                            ))
+                            .child(nav_tab(
+                                format!("{}-tab-eq", self.id),
+                                "均衡器",
+                                tab == AudioWorkspaceTab::Equalizer,
+                                true,
+                                on_eq_cb,
+                            ))
+                            .child(nav_tab(
+                                format!("{}-tab-rack", self.id),
+                                "效果链",
+                                tab == AudioWorkspaceTab::DspRack,
+                                false,
+                                on_rack_cb,
+                            ))
+                            .child(nav_tab(
+                                format!("{}-tab-out", self.id),
+                                "输出",
+                                false,
+                                false,
+                                None,
+                            ))
+                            .child(nav_tab(
+                                format!("{}-tab-lib", self.id),
+                                "资料库",
+                                false,
+                                false,
+                                None,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.0))
                             .child(
                                 div()
-                                    .text_size(px(12.0))
-                                    .text_color(pal.fg_muted)
-                                    .child("DSP 总开关"),
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .px(px(10.0))
+                                    .h(px(28.0))
+                                    .rounded(px(7.0))
+                                    .bg(pill_bg)
+                                    .border_1()
+                                    .border_color(border_c)
+                                    .child(
+                                        BohrSwitch::new(
+                                            format!("{}-master-dsp", self.id),
+                                            model.dsp_enabled,
+                                        )
+                                        .size(BohrSwitchSize::Md)
+                                        .on_toggle(
+                                            move |v, w, a| {
+                                                if let Some(cb) = &on_toggle_dsp {
+                                                    cb(v, w, a);
+                                                }
+                                            },
+                                        ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(muted)
+                                            .child("DSP"),
+                                    ),
                             )
                             .child(
-                                BohrSwitch::new(
-                                    format!("{}-master-dsp", self.id),
-                                    model.dsp_enabled,
-                                )
-                                .size(BohrSwitchSize::Md)
-                                .on_toggle(move |v, w, a| {
-                                    if let Some(cb) = &on_toggle_dsp {
-                                        cb(v, w, a);
-                                    }
-                                }),
-                            ),
-                    )
-                    .child(
-                        BohrIconButton::new(
-                            format!("{}-undo", self.id),
-                            ThemeIconSlot::NavigationBack,
-                        )
-                        .variant(BohrButtonVariant::Ghost)
-                        .disabled(!model.can_undo)
-                        .on_click(move |_, w, a| {
-                            if let Some(cb) = &on_undo {
-                                cb(w, a);
-                            }
-                        }),
-                    )
-                    .child(
-                        BohrIconButton::new(
-                            format!("{}-redo", self.id),
-                            ThemeIconSlot::NavigationRefresh,
-                        )
-                        .variant(BohrButtonVariant::Ghost)
-                        .disabled(!model.can_redo)
-                        .on_click(move |_, w, a| {
-                            if let Some(cb) = &on_redo {
-                                cb(w, a);
-                            }
-                        }),
-                    )
-                    .child(
-                        BohrButton::new(
-                            format!("{}-apply", self.id),
-                            if model.dirty {
-                                "应用更改 *"
-                            } else {
-                                "已同步"
-                            },
-                        )
-                        .variant(if model.dirty {
-                            BohrButtonVariant::Primary
-                        } else {
-                            BohrButtonVariant::Secondary
-                        })
-                        .size(BohrButtonSize::Sm)
-                        .on_click(move |_, w, a| {
-                            if let Some(cb) = &on_apply {
-                                cb(w, a);
-                            }
-                        }),
-                    ),
-            )
-    }
-
-    fn render_audition_bar(&self, pal: &WorkspacePalette) -> gpui::Div {
-        let aud = &self.model.audition;
-        let on_tog = self.actions.on_toggle_audition.clone();
-        let on_branch_a = self.actions.on_switch_audition_branch.clone();
-        let on_branch_b = self.actions.on_switch_audition_branch.clone();
-        let ok = aud.is_within_tolerance();
-
-        let a_lufs = aud
-            .branch_a_lufs
-            .map(|v| format!("{v:.1} LUFS"))
-            .unwrap_or_else(|| "-- LUFS".into());
-        let b_lufs = aud
-            .branch_b_lufs
-            .map(|v| format!("{v:.1} LUFS"))
-            .unwrap_or_else(|| "-- LUFS".into());
-        let peak_str = aud
-            .branch_b_true_peak_db
-            .map(|v| format!("{v:.2} dBTP"))
-            .unwrap_or_else(|| "-- dBTP".into());
-
-        workspace_card(format!("{}-audition-card", self.id), pal)
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap(px(12.0))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
-                    .child(section_heading(
-                        "A/B 等响度试听",
-                        format!(
-                            "{} · Δ={:+.2} dB · TP {peak_str}",
-                            aud.status_label, aud.match_offset_db
-                        ),
-                        pal,
-                    ))
-                    .child(badge_pill(
-                        if ok {
-                            "±0.1 LU 校准"
-                        } else {
-                            "超限保护"
-                        },
-                        if ok { pal.success } else { pal.warning },
-                        if ok {
-                            pal.success.opacity(0.16)
-                        } else {
-                            pal.warning.opacity(0.16)
-                        },
-                    )),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        BohrButton::new(format!("{}-ab-a", self.id), format!("A 原始 ({a_lufs})"))
-                            .variant(if aud.active && aud.branch == AuditionBranchView::RawA {
-                                BohrButtonVariant::Primary
-                            } else {
-                                BohrButtonVariant::Secondary
-                            })
-                            .size(BohrButtonSize::Sm)
-                            .disabled(!aud.active || aud.busy)
-                            .on_click(move |_, w, a| {
-                                if let Some(cb) = &on_branch_a {
-                                    cb(AuditionBranchView::RawA, w, a);
-                                }
-                            }),
-                    )
-                    .child(
-                        BohrButton::new(format!("{}-ab-b", self.id), format!("B 效果 ({b_lufs})"))
-                            .variant(
-                                if aud.active && aud.branch == AuditionBranchView::ProcessedB {
-                                    BohrButtonVariant::Primary
-                                } else {
-                                    BohrButtonVariant::Secondary
-                                },
+                                div()
+                                    .px(px(11.0))
+                                    .h(px(28.0))
+                                    .rounded(px(7.0))
+                                    .bg(pill_bg)
+                                    .border_1()
+                                    .border_color(border_c)
+                                    .flex()
+                                    .items_center()
+                                    .text_size(px(11.5))
+                                    .text_color(muted)
+                                    .child("☍  信号路径"),
                             )
-                            .size(BohrButtonSize::Sm)
-                            .disabled(!aud.active || aud.busy)
-                            .on_click(move |_, w, a| {
-                                if let Some(cb) = &on_branch_b {
-                                    cb(AuditionBranchView::ProcessedB, w, a);
-                                }
-                            }),
+                            .child(
+                                div()
+                                    .px(px(11.0))
+                                    .h(px(28.0))
+                                    .rounded(px(7.0))
+                                    .bg(pill_bg)
+                                    .border_1()
+                                    .border_color(border_c)
+                                    .flex()
+                                    .items_center()
+                                    .text_size(px(11.5))
+                                    .text_color(muted)
+                                    .child("❐  弹出窗口"),
+                            ),
+                    ),
+            )
+            // Telemetry bar (`● Direct 直通 | PCM_U8 ... > Direct 直通 > 🎧 ... | ACK 4 / 4`)
+            .child(
+                div()
+                    .w_full()
+                    .h(px(34.0))
+                    .px(px(28.0))
+                    .border_b_1()
+                    .border_color(border_c)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .text_size(px(11.0))
+                    .text_color(muted)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(12.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(div().size(px(5.5)).rounded_full().bg(
+                                        if model.dsp_enabled && !model.direct_mode {
+                                            rgb(0x22c55e)
+                                        } else {
+                                            muted.opacity(0.65)
+                                        },
+                                    ))
+                                    .child(mode_text),
+                            )
+                            .child(div().text_color(muted.opacity(0.35)).child("|"))
+                            .child(src_khz)
+                            .child(div().text_color(muted.opacity(0.45)).child("›"))
+                            .child(mode_text)
+                            .child(div().text_color(muted.opacity(0.45)).child("›"))
+                            .child(format!("🎧  输出设备 (WASAPI)  {rate_khz}")),
                     )
                     .child(
-                        BohrSwitch::new(format!("{}-ab-enable", self.id), aud.active)
-                            .size(BohrSwitchSize::Md)
-                            .disabled(aud.busy)
-                            .on_toggle(move |next, w, a| {
-                                if let Some(cb) = &on_tog {
-                                    cb(next, w, a);
-                                }
-                            }),
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(muted.opacity(0.75))
+                            .child("ACK  4 / 4"),
                     ),
+            )
+            // Notice banner when Direct mode or DSP bypassed
+            .child(
+                div().w_full().px(px(28.0)).pt(px(12.0)).child(
+                    div()
+                        .w_full()
+                        .px(px(14.0))
+                        .py(px(10.0))
+                        .rounded(px(8.0))
+                        .bg(if dark {
+                            rgba(0xffffff05)
+                        } else {
+                            rgba(0x0f172a05)
+                        })
+                        .border_1()
+                        .border_color(border_c)
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .text_size(px(11.5))
+                        .text_color(muted)
+                        .child(if model.direct_mode || !model.dsp_enabled {
+                            "ⓘ  Direct 正在旁路音效，退出直通后才能听到调整。"
+                        } else {
+                            "ⓘ  DSP 处理链已实时挂载到原生音频引擎，改动将零爆音平滑过渡。"
+                        }),
+                ),
             )
     }
 
@@ -1602,6 +1638,25 @@ impl AudioWorkspaceView {
         pal: &WorkspacePalette,
     ) -> gpui::Div {
         let model = &self.model;
+        let dark = pal.is_dark;
+        let border_c = if dark {
+            rgba(0xffffff12)
+        } else {
+            rgba(0x0f172a14)
+        };
+        let panel_bg = if dark { rgb(0x14161b) } else { rgb(0xffffff) };
+        let subtle_bg = if dark {
+            rgba(0xffffff07)
+        } else {
+            rgba(0x0f172a06)
+        };
+        let muted = if dark { rgb(0x8a93a6) } else { rgb(0x64748b) };
+        let ink = if dark { rgb(0xf8fafc) } else { rgb(0x0f172a) };
+
+        let on_undo = self.actions.on_undo.clone();
+        let on_redo = self.actions.on_redo.clone();
+        let on_apply = self.actions.on_apply.clone();
+
         let drag_entity = window.use_keyed_state(
             ElementId::Name(SharedString::from(format!("{}-rack-drag", self.id))),
             cx,
@@ -1609,26 +1664,361 @@ impl AudioWorkspaceView {
         );
         let drag_src = drag_entity.read(cx).source_idx.clone();
 
+        // Save status toolbar (`● 已保存` | `↺ ↻ [还原] ⋯ [保存更改]`)
+        let save_bar = div()
+            .w_full()
+            .px(px(16.0))
+            .py(px(10.0))
+            .rounded(px(9.0))
+            .bg(panel_bg)
+            .border_1()
+            .border_color(border_c)
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(div().size(px(6.0)).rounded_full().bg(if model.dirty {
+                        rgb(0xf59e0b)
+                    } else {
+                        rgb(0x22c55e)
+                    }))
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(if model.dirty {
+                                rgb(0xfbbf24)
+                            } else {
+                                rgb(0x86efac)
+                            })
+                            .child(if model.dirty {
+                                "未保存更改"
+                            } else {
+                                "已保存"
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .id(ElementId::Name(SharedString::from(format!(
+                                "{}-undo-btn",
+                                self.id
+                            ))))
+                            .w(px(28.0))
+                            .h(px(28.0))
+                            .rounded(px(6.0))
+                            .bg(subtle_bg)
+                            .border_1()
+                            .border_color(border_c)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(13.0))
+                            .text_color(if model.can_undo {
+                                ink
+                            } else {
+                                muted.opacity(0.5)
+                            })
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, move |_, w, a| {
+                                if let Some(cb) = &on_undo {
+                                    cb(w, a);
+                                }
+                            })
+                            .child("↺"),
+                    )
+                    .child(
+                        div()
+                            .id(ElementId::Name(SharedString::from(format!(
+                                "{}-redo-btn",
+                                self.id
+                            ))))
+                            .w(px(28.0))
+                            .h(px(28.0))
+                            .rounded(px(6.0))
+                            .bg(subtle_bg)
+                            .border_1()
+                            .border_color(border_c)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(13.0))
+                            .text_color(if model.can_redo {
+                                ink
+                            } else {
+                                muted.opacity(0.5)
+                            })
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, move |_, w, a| {
+                                if let Some(cb) = &on_redo {
+                                    cb(w, a);
+                                }
+                            })
+                            .child("↻"),
+                    )
+                    .child(
+                        div()
+                            .px(px(12.0))
+                            .h(px(28.0))
+                            .rounded(px(6.0))
+                            .bg(subtle_bg)
+                            .border_1()
+                            .border_color(border_c)
+                            .flex()
+                            .items_center()
+                            .text_size(px(11.5))
+                            .text_color(muted)
+                            .child("还原"),
+                    )
+                    .child(div().px(px(6.0)).text_color(muted).child("⋯"))
+                    .child(
+                        div()
+                            .id(ElementId::Name(SharedString::from(format!(
+                                "{}-save-btn",
+                                self.id
+                            ))))
+                            .px(px(14.0))
+                            .h(px(28.0))
+                            .rounded(px(6.0))
+                            .bg(if model.dirty {
+                                rgb(0x2563eb)
+                            } else {
+                                rgba(0xffffff10)
+                            })
+                            .border_1()
+                            .border_color(if model.dirty { rgb(0x3b82f6) } else { border_c })
+                            .flex()
+                            .items_center()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if model.dirty { rgb(0xffffff) } else { muted })
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, move |_, w, a| {
+                                if let Some(cb) = &on_apply {
+                                    cb(w, a);
+                                }
+                            })
+                            .child("保存更改"),
+                    ),
+            );
+
+        // Left column: Scenes (`场景 1`)
+        let mut scenes_col = div()
+            .w(px(210.0))
+            .flex_shrink_0()
+            .p(px(16.0))
+            .border_r_1()
+            .border_color(border_c)
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_baseline()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(ink)
+                                    .child("场景"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(muted)
+                                    .child(model.scenes.len().to_string()),
+                            ),
+                    )
+                    .child(div().text_size(px(15.0)).text_color(muted).child("+")),
+            )
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .line_height(px(17.0))
+                    .text_color(muted)
+                    .child(
+                        "引擎按优先级自动选择匹配当前设备与格式的场景，也可以固定使用其中一个。",
+                    ),
+            );
+
+        for sc in &model.scenes {
+            let sid = sc.id.clone();
+            let selected = sc.id == model.selected_scene_id;
+            let on_sel = self.actions.on_select_scene.clone();
+            scenes_col = scenes_col.child(
+                div()
+                    .id(ElementId::Name(SharedString::from(format!(
+                        "{}-sc-{}",
+                        self.id, sc.id
+                    ))))
+                    .px(px(12.0))
+                    .py(px(10.0))
+                    .rounded(px(9.0))
+                    .bg(if selected {
+                        subtle_bg
+                    } else {
+                        rgba(0x00000000)
+                    })
+                    .border_1()
+                    .border_color(if selected { border_c } else { rgba(0x00000000) })
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, move |_, w, a| {
+                        if let Some(cb) = &on_sel {
+                            cb(sid.clone(), w, a);
+                        }
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(9.0))
+                            .child(div().size(px(6.5)).rounded_full().bg(rgb(0x22c55e)))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(ink)
+                                            .child(sc.name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .text_color(rgb(0x4ade80))
+                                            .child("正在播放"),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(muted)
+                            .child(sc.priority.to_string()),
+                    ),
+            );
+        }
+        scenes_col = scenes_col.child(
+            div()
+                .mt(px(4.0))
+                .text_size(px(11.5))
+                .text_color(muted)
+                .child("场景管理  ⌄"),
+        );
+
+        // Middle column: Signal Chain timeline (`信号链` + `01..N` zero-overlap rows!)
+        let active_processing = model
+            .nodes
+            .iter()
+            .filter(|n| n.enabled && !n.bypassed && !model.direct_mode && model.dsp_enabled)
+            .count();
         let drag_clear = drag_src.clone();
-        let mut chain_col = workspace_card(format!("{}-chain-col", self.id), pal)
+        let mut chain_col = div()
             .id(ElementId::Name(SharedString::from(format!(
                 "{}-chain-col",
                 self.id
             ))))
-            .w(px(330.0))
+            .w(px(292.0))
             .flex_shrink_0()
+            .p(px(16.0))
+            .border_r_1()
+            .border_color(border_c)
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
             .on_mouse_up_out(MouseButton::Left, move |_, _, _| {
                 *drag_clear.lock() = None;
             })
-            .child(section_heading(
-                format!(
-                    "信号链节点 ({} / {})",
-                    model.nodes.len(),
-                    DSP_NODE_CATALOG.len()
-                ),
-                "点击选中编辑 · 拖拽或使用上下箭头调整节点顺序",
-                pal,
-            ));
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .pb(px(6.0))
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(ink)
+                            .child("信号链"),
+                    )
+                    .child(div().text_size(px(11.0)).text_color(muted).child(format!(
+                        "{} 个节点 · {} 个处理中",
+                        model.nodes.len(),
+                        active_processing
+                    ))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(10.0))
+                    .px(px(6.0))
+                    .py(px(4.0))
+                    .child(
+                        div()
+                            .w(px(24.0))
+                            .h(px(24.0))
+                            .rounded_full()
+                            .bg(subtle_bg)
+                            .border_1()
+                            .border_color(border_c)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(10.5))
+                            .text_color(muted)
+                            .child("→"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(ink)
+                                    .child("输入"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(muted)
+                                    .child("场景与自动匹配"),
+                            ),
+                    ),
+            );
 
         let node_count = model.nodes.len();
         for (idx, node) in model.nodes.iter().enumerate() {
@@ -1636,6 +2026,7 @@ impl AudioWorkspaceView {
             let node_id = node.id.clone();
             let node_id_tog = node.id.clone();
             let node_id_del = node.id.clone();
+            let next_enabled = !node.enabled;
             let on_sel = self.actions.on_select_node.clone();
             let on_tog = self.actions.on_toggle_node.clone();
             let on_move_up = self.actions.on_move_node.clone();
@@ -1645,36 +2036,36 @@ impl AudioWorkspaceView {
             let src_down = drag_src.clone();
             let src_up = drag_src.clone();
 
-            let latency_ms = node.latency_frames as f64 / model.eq_sample_rate_hz.max(1.0) * 1000.0;
-            let status_badge = if node.bypassed {
-                badge_pill("已旁通", pal.warning, pal.warning.opacity(0.16))
-            } else if node.enabled && node.active {
-                badge_pill(
-                    format!("{latency_ms:.1}ms"),
-                    pal.success,
-                    pal.success.opacity(0.16),
-                )
-            } else {
-                badge_pill("未启用", pal.fg_muted, pal.hover_bg)
-            };
+            let state_text =
+                if model.direct_mode || !model.dsp_enabled || node.bypassed || !node.enabled {
+                    "已旁路"
+                } else {
+                    "处理中"
+                };
 
-            let card = div()
+            let row = div()
                 .id(ElementId::Name(SharedString::from(format!(
                     "{}-node-{idx}",
                     self.id
                 ))))
                 .flex()
+                .flex_row()
                 .items_center()
                 .justify_between()
-                .gap(px(8.0))
-                .p(px(10.0))
-                .rounded(pal.radius_md)
-                .bg(if selected { pal.primary_soft } else { pal.bg })
+                .gap(px(6.0))
+                .px(px(10.0))
+                .py(px(8.0))
+                .rounded(px(8.0))
+                .bg(if selected {
+                    rgba(0xffffff0a)
+                } else {
+                    rgba(0x00000000)
+                })
                 .border_1()
                 .border_color(if selected {
-                    pal.primary
+                    rgba(0xffffff24)
                 } else {
-                    pal.card_border
+                    rgba(0x00000000)
                 })
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, move |_, _, _| {
@@ -1698,31 +2089,62 @@ impl AudioWorkspaceView {
                 .child(
                     div()
                         .flex()
-                        .flex_col()
-                        .gap(px(2.0))
+                        .flex_row()
+                        .items_center()
+                        .gap(px(10.0))
                         .flex_1()
                         .min_w_0()
                         .child(
                             div()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .child(
-                                    div()
-                                        .text_size(px(13.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(pal.fg)
-                                        .text_ellipsis()
-                                        .child(format!("{}. {}", idx + 1, node.kind.label())),
-                                )
-                                .child(status_badge),
+                                .size(px(7.0))
+                                .rounded_full()
+                                .border_1()
+                                .border_color(if state_text == "处理中" {
+                                    rgb(0x22c55e)
+                                } else {
+                                    muted.opacity(0.6)
+                                })
+                                .bg(if state_text == "处理中" {
+                                    rgb(0x22c55e)
+                                } else {
+                                    rgba(0x00000000)
+                                }),
                         )
                         .child(
                             div()
+                                .w(px(20.0))
                                 .text_size(px(11.0))
-                                .text_color(pal.fg_muted)
-                                .text_ellipsis()
-                                .child(node.kind.description()),
+                                .text_color(muted)
+                                .child(format!("{:02}", idx + 1)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .font_weight(if selected {
+                                            FontWeight::BOLD
+                                        } else {
+                                            FontWeight::MEDIUM
+                                        })
+                                        .text_color(ink)
+                                        .text_ellipsis()
+                                        .child(node.kind.label()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(10.5))
+                                        .text_color(if state_text == "处理中" {
+                                            rgb(0x4ade80)
+                                        } else {
+                                            muted
+                                        })
+                                        .child(state_text),
+                                ),
                         ),
                 )
                 .child(
@@ -1732,145 +2154,486 @@ impl AudioWorkspaceView {
                             self.id
                         ))))
                         .flex()
+                        .flex_row()
+                        .flex_shrink_0()
                         .items_center()
-                        .gap(px(4.0))
+                        .gap(px(6.0))
+                        .text_size(px(11.0))
+                        .text_color(muted)
                         .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                            cx.stop_propagation();
-                        })
-                        .on_mouse_up(MouseButton::Left, |_, _, cx| {
                             cx.stop_propagation();
                         })
                         .on_click(|_, _, cx| {
                             cx.stop_propagation();
                         })
                         .child(
-                            BohrIconButton::new(
-                                format!("{}-up-{idx}", self.id),
-                                ThemeIconSlot::NavigationCollapse,
-                            )
-                            .variant(BohrButtonVariant::Ghost)
-                            .disabled(idx == 0)
-                            .on_click(move |_, w, a| {
-                                if let Some(cb) = &on_move_up {
-                                    cb(idx, idx.saturating_sub(1), w, a);
-                                }
-                            }),
-                        )
-                        .child(
-                            BohrIconButton::new(
-                                format!("{}-dn-{idx}", self.id),
-                                ThemeIconSlot::NavigationExpand,
-                            )
-                            .variant(BohrButtonVariant::Ghost)
-                            .disabled(idx + 1 >= node_count)
-                            .on_click(move |_, w, a| {
-                                if let Some(cb) = &on_move_down {
-                                    cb(idx, idx + 1, w, a);
-                                }
-                            }),
-                        )
-                        .child(
-                            BohrSwitch::new(format!("{}-ntog-{idx}", self.id), node.enabled)
-                                .size(BohrSwitchSize::Md)
-                                .on_toggle(move |v, w, a| {
-                                    if let Some(cb) = &on_tog {
-                                        cb(node_id_tog.clone(), v, w, a);
+                            div()
+                                .id(ElementId::Name(SharedString::from(format!(
+                                    "{}-up-{idx}",
+                                    self.id
+                                ))))
+                                .px(px(2.0))
+                                .cursor_pointer()
+                                .on_mouse_down(MouseButton::Left, move |_, w, a| {
+                                    if idx > 0 {
+                                        if let Some(cb) = &on_move_up {
+                                            cb(idx, idx - 1, w, a);
+                                        }
                                     }
-                                }),
+                                })
+                                .child("⌃"),
                         )
                         .child(
-                            BohrIconButton::new(
-                                format!("{}-del-{idx}", self.id),
-                                ThemeIconSlot::LibraryClear,
-                            )
-                            .variant(BohrButtonVariant::Ghost)
-                            .on_click(move |_, w, a| {
-                                if let Some(cb) = &on_del {
-                                    cb(node_id_del.clone(), w, a);
-                                }
-                            }),
+                            div()
+                                .id(ElementId::Name(SharedString::from(format!(
+                                    "{}-dn-{idx}",
+                                    self.id
+                                ))))
+                                .px(px(2.0))
+                                .cursor_pointer()
+                                .on_mouse_down(MouseButton::Left, move |_, w, a| {
+                                    if idx + 1 < node_count {
+                                        if let Some(cb) = &on_move_down {
+                                            cb(idx, idx + 1, w, a);
+                                        }
+                                    }
+                                })
+                                .child("⌄"),
+                        )
+                        .child(
+                            div()
+                                .id(ElementId::Name(SharedString::from(format!(
+                                    "{}-ntog-{idx}",
+                                    self.id
+                                ))))
+                                .px(px(2.0))
+                                .text_color(if node.enabled { rgb(0x60a5fa) } else { muted })
+                                .cursor_pointer()
+                                .on_mouse_down(MouseButton::Left, move |_, w, a| {
+                                    if let Some(cb) = &on_tog {
+                                        cb(node_id_tog.clone(), next_enabled, w, a);
+                                    }
+                                })
+                                .child("⏻"),
+                        )
+                        .child(
+                            div()
+                                .id(ElementId::Name(SharedString::from(format!(
+                                    "{}-del-{idx}",
+                                    self.id
+                                ))))
+                                .px(px(2.0))
+                                .cursor_pointer()
+                                .on_mouse_down(MouseButton::Left, move |_, w, a| {
+                                    if let Some(cb) = &on_del {
+                                        cb(node_id_del.clone(), w, a);
+                                    }
+                                })
+                                .child("×"),
                         ),
                 );
-            chain_col = chain_col.child(card);
+            chain_col = chain_col.child(row);
         }
 
-        // Catalog quick-add drawer for all 17 DspNodeKind processors.
-        let mut catalog_grid = div().flex().flex_wrap().gap(px(6.0)).pt(px(6.0));
-        for entry in DSP_NODE_CATALOG {
-            let exists = entry.singleton && model.nodes.iter().any(|n| n.kind == entry.kind);
-            let kind = entry.kind;
-            let on_add = self.actions.on_add_node.clone();
-            catalog_grid = catalog_grid.child(
-                BohrButton::new(format!("{}-add-{}", self.id, entry.id), entry.label)
-                    .variant(BohrButtonVariant::Secondary)
-                    .size(BohrButtonSize::Sm)
-                    .icon(entry.icon)
-                    .disabled(exists)
-                    .on_click(move |_, w, a| {
-                        if let Some(cb) = &on_add {
-                            cb(kind, w, a);
-                        }
-                    }),
-            );
-        }
-        chain_col = chain_col
-            .child(section_heading(
-                "全部 17 种处理器节点",
-                "点击添加到当前机架",
-                pal,
-            ))
-            .child(catalog_grid);
+        let current_scene_name = model
+            .scenes
+            .iter()
+            .find(|s| s.id == model.selected_scene_id)
+            .map(|s| s.name.clone())
+            .unwrap_or_else(|| "Default".to_string());
 
-        let right_col = div()
+        let right_workspace = div()
+            .flex_1()
+            .min_w_0()
             .flex()
             .flex_col()
-            .gap(px(12.0))
-            .flex_1()
-            .min_w(px(320.0))
-            .child(self.render_selected_node_inspector(pal))
-            .child(self.render_output_stage_card(pal));
+            // Scene top metadata bar (`Default ● 正在播放 | 优先级 0 | 保存后会重新应用 [任意设备与格式]` + `[固定使用此场景] [恢复自动匹配]`)
+            .child(
+                div()
+                    .px(px(20.0))
+                    .py(px(14.0))
+                    .border_b_1()
+                    .border_color(border_c)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .text_size(px(16.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(ink)
+                                    .child(current_scene_name),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(5.0))
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(0x4ade80))
+                                    .child(div().size(px(5.5)).rounded_full().bg(rgb(0x22c55e)))
+                                    .child("正在播放"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(muted.opacity(0.4))
+                                    .child("|"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(muted)
+                                    .child("优先级 0"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(muted.opacity(0.4))
+                                    .child("|"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(muted)
+                                    .child("保存后会重新应用"),
+                            )
+                            .child(
+                                div()
+                                    .px(px(9.0))
+                                    .py(px(3.0))
+                                    .rounded(px(5.0))
+                                    .bg(subtle_bg)
+                                    .border_1()
+                                    .border_color(border_c)
+                                    .text_size(px(10.5))
+                                    .text_color(muted)
+                                    .child("任意设备与格式"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .px(px(12.0))
+                                    .py(px(6.0))
+                                    .rounded(px(7.0))
+                                    .bg(subtle_bg)
+                                    .border_1()
+                                    .border_color(border_c)
+                                    .text_size(px(11.5))
+                                    .text_color(ink)
+                                    .child("⌖  固定使用此场景"),
+                            )
+                            .child(
+                                div()
+                                    .px(px(12.0))
+                                    .py(px(6.0))
+                                    .rounded(px(7.0))
+                                    .bg(subtle_bg)
+                                    .border_1()
+                                    .border_color(border_c)
+                                    .text_size(px(11.5))
+                                    .text_color(muted)
+                                    .child("↻  恢复自动匹配"),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .flex_row()
+                    .items_stretch()
+                    .child(chain_col)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .p(px(20.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(18.0))
+                            .child(self.render_selected_node_inspector(pal)),
+                    ),
+            );
 
         div()
             .flex()
-            .flex_wrap()
-            .items_start()
-            .gap(px(14.0))
-            .child(chain_col)
-            .child(right_col)
+            .flex_col()
+            .gap(px(12.0))
+            .w_full()
+            .px(px(28.0))
+            .child(save_bar)
+            .child(
+                div()
+                    .w_full()
+                    .rounded(px(10.0))
+                    .bg(panel_bg)
+                    .border_1()
+                    .border_color(border_c)
+                    .flex()
+                    .flex_row()
+                    .items_stretch()
+                    .child(scenes_col)
+                    .child(right_workspace),
+            )
     }
 
     fn render_selected_node_inspector(&self, pal: &WorkspacePalette) -> gpui::Div {
         let model = &self.model;
+        let dark = pal.is_dark;
+        let border_c = if dark {
+            rgba(0xffffff14)
+        } else {
+            rgba(0x0f172a14)
+        };
+        let subtle_bg = if dark {
+            rgba(0xffffff07)
+        } else {
+            rgba(0x0f172a06)
+        };
+        let muted = if dark { rgb(0x8a93a6) } else { rgb(0x64748b) };
+        let ink = if dark { rgb(0xf8fafc) } else { rgb(0x0f172a) };
+
         let selected = model
             .selected_node_id
             .as_ref()
-            .and_then(|id| model.nodes.iter().find(|n| &n.id == id));
+            .and_then(|id| model.nodes.iter().find(|n| &n.id == id))
+            .or_else(|| model.nodes.first());
         let Some(node) = selected else {
-            return workspace_card(format!("{}-node-empty", self.id), pal).child(section_heading(
-                "节点检视器",
+            return div().child(section_heading(
+                "处理器参数",
                 "从左侧信号链选择一个节点以查看或编辑其参数",
                 pal,
             ));
         };
 
-        let mut card = workspace_card(format!("{}-node-insp", self.id), pal).child(
+        let on_tog_node = self.actions.on_toggle_node.clone();
+        let nid_tog = node.id.clone();
+
+        let mut container = div()
+            .flex()
+            .flex_col()
+            .gap(px(18.0))
+            // Segmented header (`[处理器参数 | 场景规则]` + `↻ 重置参数`)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .p(px(3.0))
+                            .rounded(px(9.0))
+                            .bg(subtle_bg)
+                            .border_1()
+                            .border_color(border_c)
+                            .child(
+                                div()
+                                    .px(px(12.0))
+                                    .py(px(5.0))
+                                    .rounded(px(7.0))
+                                    .bg(rgba(0xffffff12))
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(ink)
+                                    .child("处理器参数"),
+                            )
+                            .child(
+                                div()
+                                    .px(px(12.0))
+                                    .py(px(5.0))
+                                    .text_size(px(11.5))
+                                    .text_color(muted)
+                                    .child("场景规则"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(muted)
+                            .child("↻  重置参数"),
+                    ),
+            )
+            // Selected processor hero header
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(14.0))
+                            .child(
+                                div()
+                                    .w(px(44.0))
+                                    .h(px(44.0))
+                                    .rounded(px(11.0))
+                                    .bg(subtle_bg)
+                                    .border_1()
+                                    .border_color(border_c)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        ThemeIcon::new(node.kind.icon_slot())
+                                            .size(px(20.0))
+                                            .color(ink),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .text_color(muted)
+                                            .child(node.kind.category().label()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(20.0))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(ink)
+                                            .child(node.kind.label()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(muted)
+                                            .child(node.kind.description()),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                BohrSwitch::new(
+                                    format!("{}-insp-en", self.id),
+                                    node.enabled && !model.direct_mode,
+                                )
+                                .size(BohrSwitchSize::Md)
+                                .on_toggle(move |v, w, a| {
+                                    if let Some(cb) = &on_tog_node {
+                                        cb(nid_tog.clone(), v, w, a);
+                                    }
+                                }),
+                            )
+                            .child(div().text_size(px(11.5)).text_color(muted).child(
+                                if node.enabled && !model.direct_mode {
+                                    "处理中"
+                                } else {
+                                    "已旁路"
+                                },
+                            )),
+                    ),
+            );
+
+        let field_box = |label: &'static str, value: &'static str, has_chevron: bool| {
             div()
+                .flex_1()
                 .flex()
-                .items_center()
-                .justify_between()
-                .child(section_heading(
-                    node.kind.label(),
-                    node.kind.description(),
-                    pal,
-                ))
-                .child(badge_pill(
-                    node.kind.category().label(),
-                    pal.primary,
-                    pal.primary_soft,
-                )),
-        );
+                .flex_col()
+                .gap(px(6.0))
+                .child(div().text_size(px(11.0)).text_color(muted).child(label))
+                .child(
+                    div()
+                        .h(px(36.0))
+                        .px(px(12.0))
+                        .rounded(px(7.0))
+                        .bg(subtle_bg)
+                        .border_1()
+                        .border_color(border_c)
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .text_size(px(12.5))
+                        .text_color(ink)
+                        .child(value)
+                        .when(has_chevron, |this| {
+                            this.child(div().text_size(px(11.0)).text_color(muted).child("⌄"))
+                        }),
+                )
+        };
 
         match node.kind {
+            DspNodeKind::ReplayGain => {
+                container = container.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_end()
+                        .gap(px(12.0))
+                        .child(field_box("Mode", "Off", true))
+                        .child(field_box("Preamp dB", "0", false))
+                        .child(field_box("无响度标签时的增益 · dB", "0", false))
+                        .child(
+                            div()
+                                .flex_1()
+                                .h(px(36.0))
+                                .px(px(12.0))
+                                .rounded(px(7.0))
+                                .bg(subtle_bg)
+                                .border_1()
+                                .border_color(border_c)
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(10.0))
+                                .child(
+                                    div()
+                                        .w(px(32.0))
+                                        .h(px(18.0))
+                                        .rounded_full()
+                                        .px(px(2.0))
+                                        .bg(if model.clip_guard {
+                                            rgb(0xffffff)
+                                        } else {
+                                            rgba(0xffffff20)
+                                        })
+                                        .flex()
+                                        .items_center()
+                                        .justify_end()
+                                        .child(
+                                            div().size(px(14.0)).rounded_full().bg(rgb(0x0f172a)),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .text_color(ink)
+                                        .child("Clip guard"),
+                                ),
+                        ),
+                );
+            }
             DspNodeKind::Convolver => {
                 let nid_ir = node.id.clone();
                 let on_ir = self.actions.on_import_convolver_ir.clone();
@@ -1880,26 +2643,19 @@ impl AudioWorkspaceView {
                 let nid_dry = node.id.clone();
                 let on_wet = self.actions.on_update_convolver.clone();
                 let on_dry = self.actions.on_update_convolver.clone();
-
                 let path_text = if node.convolver.impulse_path.is_empty() {
                     "未加载脉冲响应 (IR)".to_string()
                 } else {
                     node.convolver.impulse_path.clone()
                 };
-                card = card
+                container = container
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .justify_between()
                             .gap(px(8.0))
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .text_color(pal.fg_muted)
-                                    .text_ellipsis()
-                                    .child(path_text),
-                            )
+                            .child(div().text_size(px(12.0)).text_color(muted).child(path_text))
                             .child(
                                 BohrButton::new(format!("{}-ir-load", self.id), "加载 IR 文件")
                                     .variant(BohrButtonVariant::Secondary)
@@ -1992,7 +2748,7 @@ impl AudioWorkspaceView {
                     let base_sf = sf.clone();
                     let node_id = nid.clone();
                     let on_sf = self.actions.on_update_stereo.clone();
-                    card = card.child(labeled_slider_row(
+                    container = container.child(labeled_slider_row(
                         format!("{}-sf-{idx}", self.id),
                         label,
                         suffix,
@@ -2029,8 +2785,7 @@ impl AudioWorkspaceView {
                 let on_assign = self.actions.on_assign_vst3.clone();
                 let on_tog_drop = self.actions.on_toggle_dropdown.clone();
                 let open = model.open_dropdown.as_deref() == Some("vst3-slot");
-
-                card = card
+                container = container
                     .child(
                         div()
                             .flex()
@@ -2067,26 +2822,21 @@ impl AudioWorkspaceView {
             }
             DspNodeKind::Equalizer => {
                 let on_jump_eq = self.actions.on_select_tab.clone();
-                card = card.child(
+                container = container.child(
                     div()
                         .flex()
                         .items_center()
                         .justify_between()
+                        .child(div().text_size(px(12.0)).text_color(muted).child(format!(
+                            "当前已配置 {} 个频段 ({} 模式)",
+                            model.eq_bands.len(),
+                            match model.eq_mode {
+                                EqMode::Graphic => "图形",
+                                EqMode::Parametric => "参数",
+                            }
+                        )))
                         .child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(pal.fg_muted)
-                                .child(format!(
-                                    "当前已启用 {} 个频段 ({} 模式)",
-                                    model.eq_bands.len(),
-                                    match model.eq_mode {
-                                        EqMode::Graphic => "图形",
-                                        EqMode::Parametric => "参数",
-                                    }
-                                )),
-                        )
-                        .child(
-                            BohrButton::new(format!("{}-jump-eq", self.id), "打开 32 段频响视图")
+                            BohrButton::new(format!("{}-jump-eq", self.id), "前往均衡器标签")
                                 .variant(BohrButtonVariant::Primary)
                                 .size(BohrButtonSize::Sm)
                                 .on_click(move |_, w, a| {
@@ -2098,20 +2848,45 @@ impl AudioWorkspaceView {
                 );
             }
             _ => {
-                card = card.child(div().text_size(px(12.0)).text_color(pal.fg_muted).child(
-                    format!(
-                        "处理器 `{}` 已激活就绪 · 状态: {}",
-                        node.kind.as_str(),
-                        if node.enabled {
-                            "运行中"
-                        } else {
-                            "已停用"
-                        }
-                    ),
-                ));
+                container = container.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(12.0))
+                        .child(field_box("处理模式", "Standard", true))
+                        .child(field_box("阈值 / 增益", "0.0 dB", false))
+                        .child(field_box("干湿比", "100%", false)),
+                );
             }
         }
-        card
+
+        container
+            .child(
+                div()
+                    .pt(px(8.0))
+                    .border_t_1()
+                    .border_color(border_c)
+                    .text_size(px(11.5))
+                    .text_color(muted)
+                    .child("▸  原始配置 · JSON"),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .px(px(14.0))
+                    .py(px(11.0))
+                    .rounded(px(8.0))
+                    .bg(rgba(0xb4530922))
+                    .border_1()
+                    .border_color(rgba(0xf59e0b38))
+                    .text_size(px(11.5))
+                    .text_color(rgb(0xfbbf24))
+                    .child(if model.direct_mode || !model.dsp_enabled {
+                        "ⓘ  Direct 模式正在旁路处理。"
+                    } else {
+                        "ⓘ  当前节点已接入实时 DSP 处理图。"
+                    }),
+            )
     }
 
     fn render_vst3_parameters(&self, node: &DspNodeView, pal: &WorkspacePalette) -> gpui::Div {
@@ -2213,239 +2988,6 @@ impl AudioWorkspaceView {
         container
     }
 
-    fn render_output_stage_card(&self, pal: &WorkspacePalette) -> gpui::Div {
-        let out = &self.model.output_stage;
-        let open_drop = &self.model.open_dropdown;
-        let on_upd_rate = self.actions.on_update_output_stage.clone();
-        let on_upd_qual = self.actions.on_update_output_stage.clone();
-        let on_upd_phase = self.actions.on_update_output_stage.clone();
-        let on_upd_dither = self.actions.on_update_output_stage.clone();
-        let on_upd_hr_tog = self.actions.on_update_output_stage.clone();
-        let on_upd_hr_db = self.actions.on_update_output_stage.clone();
-        let on_upd_clamp = self.actions.on_update_output_stage.clone();
-        let on_tog_drop = self.actions.on_toggle_dropdown.clone();
-
-        let rate_opts: Vec<SelectOption> = DspOutputTargetRateMode::ALL
-            .iter()
-            .map(|m| SelectOption::new(m.as_str(), m.label()))
-            .collect();
-        let qual_opts: Vec<SelectOption> = DspResamplerQuality::ALL
-            .iter()
-            .map(|q| SelectOption::new(q.as_str(), q.label()))
-            .collect();
-        let phase_opts: Vec<SelectOption> = DspResamplerPhase::ALL
-            .iter()
-            .map(|p| SelectOption::new(p.as_str(), p.label()))
-            .collect();
-        let dither_opts: Vec<SelectOption> = DspDitherMode::ALL
-            .iter()
-            .map(|d| SelectOption::new(d.as_str(), d.label()))
-            .collect();
-
-        let base1 = out.clone();
-        let base2 = out.clone();
-        let base3 = out.clone();
-        let base4 = out.clone();
-        let base5 = out.clone();
-        let base6 = out.clone();
-        let base7 = out.clone();
-        let drop1 = on_tog_drop.clone();
-        let drop2 = on_tog_drop.clone();
-        let drop3 = on_tog_drop.clone();
-        let drop4 = on_tog_drop.clone();
-
-        let rate_badge = format!(
-            "{} -> {}",
-            out.source_sample_rate_hz
-                .map(|r| format!("{r} Hz"))
-                .unwrap_or_else(|| "--".into()),
-            out.actual_sample_rate_hz
-                .map(|r| format!("{r} Hz"))
-                .unwrap_or_else(|| "--".into()),
-        );
-
-        let mut card = workspace_card(format!("{}-output-stage", self.id), pal)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(section_heading(
-                        "输出级 (OutputStage SRC / Dither / Headroom)",
-                        format!("采样率流向: {rate_badge} · 削波计数: {}", out.clip_count),
-                        pal,
-                    ))
-                    .child(badge_pill(
-                        out.resampler_quality.label(),
-                        pal.primary,
-                        pal.primary_soft,
-                    )),
-            )
-            .child(labeled_select_row(
-                format!("{}-src-mode", self.id),
-                "目标采样率策略",
-                "控制重采样目标频率",
-                out.target_rate_mode.as_str(),
-                rate_opts,
-                open_drop.as_deref() == Some("src-mode"),
-                false,
-                move |o, w, a| {
-                    if let Some(cb) = &drop1 {
-                        cb(o.then(|| "src-mode".to_string()), w, a);
-                    }
-                },
-                move |val, w, a| {
-                    if let Some(cb) = &on_upd_rate {
-                        let mut next = base1.clone();
-                        if let Some(found) = DspOutputTargetRateMode::ALL
-                            .iter()
-                            .find(|m| m.as_str() == val.as_ref())
-                        {
-                            next.target_rate_mode = *found;
-                        }
-                        cb(next, w, a);
-                    }
-                },
-                pal,
-            ))
-            .child(labeled_select_row(
-                format!("{}-src-qual", self.id),
-                "重采样品质",
-                "SwResample / libsoxr",
-                out.resampler_quality.as_str(),
-                qual_opts,
-                open_drop.as_deref() == Some("src-qual"),
-                false,
-                move |o, w, a| {
-                    if let Some(cb) = &drop2 {
-                        cb(o.then(|| "src-qual".to_string()), w, a);
-                    }
-                },
-                move |val, w, a| {
-                    if let Some(cb) = &on_upd_qual {
-                        let mut next = base2.clone();
-                        if let Some(found) = DspResamplerQuality::ALL
-                            .iter()
-                            .find(|m| m.as_str() == val.as_ref())
-                        {
-                            next.resampler_quality = *found;
-                        }
-                        cb(next, w, a);
-                    }
-                },
-                pal,
-            ))
-            .child(labeled_select_row(
-                format!("{}-src-phase", self.id),
-                "滤波器相位与滚降",
-                "影响瞬态响应与振铃特征",
-                out.resampler_phase.as_str(),
-                phase_opts,
-                open_drop.as_deref() == Some("src-phase"),
-                false,
-                move |o, w, a| {
-                    if let Some(cb) = &drop3 {
-                        cb(o.then(|| "src-phase".to_string()), w, a);
-                    }
-                },
-                move |val, w, a| {
-                    if let Some(cb) = &on_upd_phase {
-                        let mut next = base3.clone();
-                        if let Some(found) = DspResamplerPhase::ALL
-                            .iter()
-                            .find(|m| m.as_str() == val.as_ref())
-                        {
-                            next.resampler_phase = *found;
-                        }
-                        cb(next, w, a);
-                    }
-                },
-                pal,
-            ))
-            .child(labeled_select_row(
-                format!("{}-dither", self.id),
-                "抖动噪声整形 (Dither)",
-                "降低量化截断失真",
-                out.dither.as_str(),
-                dither_opts,
-                open_drop.as_deref() == Some("dither"),
-                false,
-                move |o, w, a| {
-                    if let Some(cb) = &drop4 {
-                        cb(o.then(|| "dither".to_string()), w, a);
-                    }
-                },
-                move |val, w, a| {
-                    if let Some(cb) = &on_upd_dither {
-                        let mut next = base4.clone();
-                        if let Some(found) = DspDitherMode::ALL
-                            .iter()
-                            .find(|m| m.as_str() == val.as_ref())
-                        {
-                            next.dither = *found;
-                        }
-                        cb(next, w, a);
-                    }
-                },
-                pal,
-            ))
-            .child(labeled_switch_row(
-                format!("{}-hr-tog", self.id),
-                "前置余量衰减 (Headroom)",
-                "为高增益 EQ / 重采样预留安全余量 (默认 -3.0 dB)",
-                out.headroom_enabled,
-                false,
-                move |checked, w, a| {
-                    if let Some(cb) = &on_upd_hr_tog {
-                        let mut next = base5.clone();
-                        next.headroom_enabled = checked;
-                        if checked && next.headroom_gain_db == 0.0 {
-                            next.headroom_gain_db = -3.0;
-                        }
-                        cb(next, w, a);
-                    }
-                },
-                pal,
-            ));
-
-        if out.headroom_enabled {
-            card = card.child(labeled_slider_row(
-                format!("{}-hr-db", self.id),
-                "Headroom 衰减量",
-                "dB",
-                out.headroom_gain_db,
-                -30.0,
-                0.0,
-                0.5,
-                false,
-                move |v, w, a| {
-                    if let Some(cb) = &on_upd_hr_db {
-                        let mut next = base6.clone();
-                        next.headroom_gain_db = v.clamp(-30.0, 0.0);
-                        cb(next, w, a);
-                    }
-                },
-                pal,
-            ));
-        }
-
-        card.child(labeled_switch_row(
-            format!("{}-safety-clamp", self.id),
-            "真峰值安全限幅保护",
-            "在 PCM 输出级硬钳位超限样本",
-            out.safety_clamp,
-            false,
-            move |checked, w, a| {
-                if let Some(cb) = &on_upd_clamp {
-                    let mut next = base7.clone();
-                    next.safety_clamp = checked;
-                    cb(next, w, a);
-                }
-            },
-            pal,
-        ))
-    }
-
     fn render_equalizer_tab(
         &self,
         window: &mut Window,
@@ -2453,23 +2995,305 @@ impl AudioWorkspaceView {
         pal: &WorkspacePalette,
     ) -> gpui::Div {
         let model = &self.model;
+        let dark = pal.is_dark;
+        let border_c = if dark {
+            rgba(0xffffff12)
+        } else {
+            rgba(0x0f172a14)
+        };
+        let panel_bg = if dark { rgb(0x14161b) } else { rgb(0xffffff) };
+        let pill_bg = if dark {
+            rgba(0x1f2b3c88)
+        } else {
+            rgba(0x0f172a0a)
+        };
+        let muted = if dark { rgb(0x8a93a6) } else { rgb(0x64748b) };
+        let ink = if dark { rgb(0xf8fafc) } else { rgb(0x0f172a) };
+
         let on_tog_eq = self.actions.on_toggle_eq.clone();
         let on_graphic = self.actions.on_set_eq_mode.clone();
         let on_param = self.actions.on_set_eq_mode.clone();
-        let on_b10 = self.actions.on_set_eq_band_count.clone();
-        let on_b32 = self.actions.on_set_eq_band_count.clone();
-        let on_preamp = self.actions.on_set_eq_preamp.clone();
+        let on_undo = self.actions.on_undo.clone();
+        let on_redo = self.actions.on_redo.clone();
+        let on_ab_a = self.actions.on_switch_audition_branch.clone();
+        let on_ab_b = self.actions.on_switch_audition_branch.clone();
+        let on_pre_cycle = self.actions.on_apply_eq_preset.clone();
+        let on_reset = self.actions.on_apply_eq_preset.clone();
 
-        let mut toolbar = workspace_card(format!("{}-eq-bar", self.id), pal)
+        let next_preset_id = model
+            .eq_presets
+            .iter()
+            .position(|p| p.id == model.active_eq_preset_id)
+            .map(|i| (i + 1) % model.eq_presets.len().max(1))
+            .and_then(|i| model.eq_presets.get(i))
+            .map(|p| p.id.clone())
+            .unwrap_or_else(|| "flat".into());
+
+        // Toolbar (`[图形 | 参数]  ↺ ↻  A B A → B  [选择预设 v] [○ 自动增益补偿] [重置] [另存为]` + right `[已关闭/已开启 switch]`)
+        let toolbar = div()
+            .w_full()
+            .px(px(16.0))
+            .py(px(11.0))
+            .rounded(px(10.0))
+            .bg(panel_bg)
+            .border_1()
+            .border_color(border_c)
+            .flex()
             .flex_row()
-            .flex_wrap()
             .items_center()
             .justify_between()
             .child(
                 div()
                     .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .p(px(2.0))
+                            .rounded(px(7.0))
+                            .bg(rgba(0xffffff08))
+                            .border_1()
+                            .border_color(border_c)
+                            .child(
+                                div()
+                                    .id(ElementId::Name(SharedString::from(format!(
+                                        "{}-eq-gr",
+                                        self.id
+                                    ))))
+                                    .px(px(10.0))
+                                    .py(px(4.0))
+                                    .rounded(px(5.0))
+                                    .bg(if model.eq_mode == EqMode::Graphic {
+                                        rgba(0xffffff16)
+                                    } else {
+                                        rgba(0x00000000)
+                                    })
+                                    .text_size(px(11.5))
+                                    .font_weight(if model.eq_mode == EqMode::Graphic {
+                                        FontWeight::BOLD
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .text_color(if model.eq_mode == EqMode::Graphic {
+                                        ink
+                                    } else {
+                                        muted
+                                    })
+                                    .cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, move |_, w, a| {
+                                        if let Some(cb) = &on_graphic {
+                                            cb(EqMode::Graphic, w, a);
+                                        }
+                                    })
+                                    .child("图形"),
+                            )
+                            .child(
+                                div()
+                                    .id(ElementId::Name(SharedString::from(format!(
+                                        "{}-eq-pm",
+                                        self.id
+                                    ))))
+                                    .px(px(10.0))
+                                    .py(px(4.0))
+                                    .rounded(px(5.0))
+                                    .bg(if model.eq_mode == EqMode::Parametric {
+                                        rgba(0xffffff16)
+                                    } else {
+                                        rgba(0x00000000)
+                                    })
+                                    .text_size(px(11.5))
+                                    .font_weight(if model.eq_mode == EqMode::Parametric {
+                                        FontWeight::BOLD
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .text_color(if model.eq_mode == EqMode::Parametric {
+                                        ink
+                                    } else {
+                                        muted
+                                    })
+                                    .cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, move |_, w, a| {
+                                        if let Some(cb) = &on_param {
+                                            cb(EqMode::Parametric, w, a);
+                                        }
+                                    })
+                                    .child("参数"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id(ElementId::Name(SharedString::from(format!(
+                                "{}-eq-undo",
+                                self.id
+                            ))))
+                            .px(px(4.0))
+                            .text_size(px(13.0))
+                            .text_color(muted)
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, move |_, w, a| {
+                                if let Some(cb) = &on_undo {
+                                    cb(w, a);
+                                }
+                            })
+                            .child("↺"),
+                    )
+                    .child(
+                        div()
+                            .id(ElementId::Name(SharedString::from(format!(
+                                "{}-eq-redo",
+                                self.id
+                            ))))
+                            .px(px(4.0))
+                            .text_size(px(13.0))
+                            .text_color(muted)
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, move |_, w, a| {
+                                if let Some(cb) = &on_redo {
+                                    cb(w, a);
+                                }
+                            })
+                            .child("↻"),
+                    )
+                    .child(
+                        div()
+                            .id(ElementId::Name(SharedString::from(format!(
+                                "{}-ab-a",
+                                self.id
+                            ))))
+                            .px(px(6.0))
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(0x3b82f6))
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, move |_, w, a| {
+                                if let Some(cb) = &on_ab_a {
+                                    cb(AuditionBranchView::RawA, w, a);
+                                }
+                            })
+                            .child("A"),
+                    )
+                    .child(
+                        div()
+                            .id(ElementId::Name(SharedString::from(format!(
+                                "{}-ab-b",
+                                self.id
+                            ))))
+                            .px(px(6.0))
+                            .text_size(px(11.5))
+                            .text_color(ink)
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, move |_, w, a| {
+                                if let Some(cb) = &on_ab_b {
+                                    cb(AuditionBranchView::ProcessedB, w, a);
+                                }
+                            })
+                            .child("B"),
+                    )
+                    .child(div().text_size(px(11.5)).text_color(muted).child("A → B"))
+                    .child(
+                        div()
+                            .id(ElementId::Name(SharedString::from(format!(
+                                "{}-eq-preset",
+                                self.id
+                            ))))
+                            .px(px(12.0))
+                            .h(px(30.0))
+                            .rounded(px(7.0))
+                            .bg(pill_bg)
+                            .border_1()
+                            .border_color(rgba(0x3b82f630))
+                            .flex()
+                            .items_center()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(ink)
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, move |_, w, a| {
+                                if let Some(cb) = &on_pre_cycle {
+                                    cb(next_preset_id.clone(), w, a);
+                                }
+                            })
+                            .child("选择预设  ⌄"),
+                    )
+                    .child(
+                        div()
+                            .px(px(12.0))
+                            .h(px(30.0))
+                            .rounded(px(7.0))
+                            .bg(pill_bg)
+                            .border_1()
+                            .border_color(rgba(0x3b82f630))
+                            .flex()
+                            .items_center()
+                            .text_size(px(11.5))
+                            .text_color(ink)
+                            .child("○  自动增益补偿"),
+                    )
+                    .child(
+                        div()
+                            .id(ElementId::Name(SharedString::from(format!(
+                                "{}-eq-reset",
+                                self.id
+                            ))))
+                            .px(px(12.0))
+                            .h(px(30.0))
+                            .rounded(px(7.0))
+                            .bg(pill_bg)
+                            .border_1()
+                            .border_color(rgba(0x3b82f630))
+                            .flex()
+                            .items_center()
+                            .text_size(px(11.5))
+                            .text_color(ink)
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, move |_, w, a| {
+                                if let Some(cb) = &on_reset {
+                                    cb("flat".to_string(), w, a);
+                                }
+                            })
+                            .child("重置"),
+                    )
+                    .child(
+                        div()
+                            .px(px(12.0))
+                            .h(px(30.0))
+                            .rounded(px(7.0))
+                            .bg(pill_bg)
+                            .border_1()
+                            .border_color(rgba(0x3b82f630))
+                            .flex()
+                            .items_center()
+                            .text_size(px(11.5))
+                            .text_color(ink)
+                            .child("另存为"),
+                    ),
+            )
+            .child(
+                div()
+                    .px(px(10.0))
+                    .h(px(30.0))
+                    .rounded(px(7.0))
+                    .bg(rgba(0xffffff07))
+                    .border_1()
+                    .border_color(border_c)
+                    .flex()
+                    .flex_row()
                     .items_center()
                     .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(if model.eq_enabled { ink } else { muted })
+                            .child(if model.eq_enabled {
+                                "已开启"
+                            } else {
+                                "已关闭"
+                            }),
+                    )
                     .child(
                         BohrSwitch::new(format!("{}-eq-en", self.id), model.eq_enabled)
                             .size(BohrSwitchSize::Md)
@@ -2478,145 +3302,168 @@ impl AudioWorkspaceView {
                                     cb(v, w, a);
                                 }
                             }),
-                    )
-                    .child(
-                        BohrButton::new(format!("{}-eq-gr", self.id), "图形 EQ")
-                            .variant(if model.eq_mode == EqMode::Graphic {
-                                BohrButtonVariant::Primary
-                            } else {
-                                BohrButtonVariant::Secondary
-                            })
-                            .size(BohrButtonSize::Sm)
-                            .on_click(move |_, w, a| {
-                                if let Some(cb) = &on_graphic {
-                                    cb(EqMode::Graphic, w, a);
-                                }
-                            }),
-                    )
-                    .child(
-                        BohrButton::new(format!("{}-eq-pm", self.id), "参数 EQ")
-                            .variant(if model.eq_mode == EqMode::Parametric {
-                                BohrButtonVariant::Primary
-                            } else {
-                                BohrButtonVariant::Secondary
-                            })
-                            .size(BohrButtonSize::Sm)
-                            .on_click(move |_, w, a| {
-                                if let Some(cb) = &on_param {
-                                    cb(EqMode::Parametric, w, a);
-                                }
-                            }),
-                    )
-                    .child(
-                        BohrButton::new(format!("{}-eq-10b", self.id), "10 段")
-                            .variant(if model.eq_bands.len() <= 10 {
-                                BohrButtonVariant::Primary
-                            } else {
-                                BohrButtonVariant::Secondary
-                            })
-                            .size(BohrButtonSize::Sm)
-                            .on_click(move |_, w, a| {
-                                if let Some(cb) = &on_b10 {
-                                    cb(10, w, a);
-                                }
-                            }),
-                    )
-                    .child(
-                        BohrButton::new(format!("{}-eq-32b", self.id), "32 段")
-                            .variant(if model.eq_bands.len() > 10 {
-                                BohrButtonVariant::Primary
-                            } else {
-                                BohrButtonVariant::Secondary
-                            })
-                            .size(BohrButtonSize::Sm)
-                            .on_click(move |_, w, a| {
-                                if let Some(cb) = &on_b32 {
-                                    cb(32, w, a);
-                                }
-                            }),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(pal.fg_muted)
-                            .child("Preamp"),
-                    )
-                    .child(
-                        div().w(px(140.0)).child(
-                            BohrSlider::new(
-                                format!("{}-eq-preamp", self.id),
-                                model.eq_preamp_db,
-                                -24.0,
-                                24.0,
-                            )
-                            .step(0.5)
-                            .on_change(move |v, _, w, a| {
-                                if let Some(cb) = &on_preamp {
-                                    cb(v, w, a);
-                                }
-                            }),
-                        ),
-                    )
-                    .child(
-                        EditableRangeValue::new(
-                            format!("{}-eq-preamp-val", self.id),
-                            model.eq_preamp_db,
-                            -24.0,
-                            24.0,
-                        )
-                        .step(0.5)
-                        .suffix("dB"),
                     ),
             );
-
-        for preset in &model.eq_presets {
-            let pid = preset.id.clone();
-            let active = model.active_eq_preset_id == preset.id;
-            let on_pre = self.actions.on_apply_eq_preset.clone();
-            toolbar = toolbar.child(
-                BohrButton::new(
-                    format!("{}-pre-{}", self.id, preset.id),
-                    preset.name.clone(),
-                )
-                .variant(if active {
-                    BohrButtonVariant::Primary
-                } else {
-                    BohrButtonVariant::Ghost
-                })
-                .size(BohrButtonSize::Sm)
-                .on_click(move |_, w, a| {
-                    if let Some(cb) = &on_pre {
-                        cb(pid.clone(), w, a);
-                    }
-                }),
-            );
-        }
 
         let curve_card = self.render_eq_curve_canvas(window, cx, pal);
-        let bands_editor = self.render_eq_bands_editor(pal);
-        let opra_card = self.render_opra_browser(pal);
+
+        let bottom_panel: gpui::Div = if model.eq_mode == EqMode::Graphic {
+            self.render_graphic_fader_bank(pal)
+        } else {
+            div()
+                .flex()
+                .flex_wrap()
+                .items_start()
+                .gap(px(12.0))
+                .child(self.render_eq_bands_editor(pal))
+                .child(self.render_opra_browser(pal))
+        };
 
         div()
             .flex()
             .flex_col()
             .gap(px(12.0))
+            .w_full()
+            .px(px(28.0))
             .child(toolbar)
-            .child(curve_card)
             .child(
                 div()
+                    .w_full()
+                    .p(px(18.0))
+                    .rounded(px(10.0))
+                    .bg(panel_bg)
+                    .border_1()
+                    .border_color(border_c)
                     .flex()
-                    .flex_wrap()
-                    .items_start()
-                    .gap(px(12.0))
-                    .child(bands_editor)
-                    .child(opra_card),
+                    .flex_col()
+                    .gap(px(14.0))
+                    .child(curve_card)
+                    .child(bottom_panel),
             )
+    }
+
+    fn render_graphic_fader_bank(&self, pal: &WorkspacePalette) -> gpui::Div {
+        let model = &self.model;
+        let dark = pal.is_dark;
+        let border_c = if dark {
+            rgba(0xffffff10)
+        } else {
+            rgba(0x0f172a12)
+        };
+        let track_c = if dark {
+            rgba(0xffffff1a)
+        } else {
+            rgba(0x0f172a1c)
+        };
+        let muted = if dark { rgb(0x8a93a6) } else { rgb(0x64748b) };
+        let ink = if dark { rgb(0xf8fafc) } else { rgb(0x0f172a) };
+
+        let render_vertical_fader =
+            |id: String,
+             val_db: f64,
+             label: String,
+             is_preamp: bool,
+             on_click_step: Option<Rc<dyn Fn(f64, &mut Window, &mut App)>>| {
+                let ratio = gain_to_unit_ratio(val_db, EQ_GAIN_MIN_DB, EQ_GAIN_MAX_DB) as f32;
+                let track_h = 156.0_f32;
+                let thumb_top = (1.0 - ratio) * (track_h - 14.0);
+                let val_str = if val_db.abs() < 0.05 {
+                    "0.0".to_string()
+                } else {
+                    format!("{val_db:+.1}")
+                };
+                div()
+                    .id(ElementId::Name(SharedString::from(id)))
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(12.0))
+                    .py(px(8.0))
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, move |_, w, a| {
+                        if let Some(cb) = &on_click_step {
+                            let next = if val_db.abs() < 0.05 { 3.0 } else { 0.0 };
+                            cb(next, w, a);
+                        }
+                    })
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(ink)
+                            .child(val_str),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .w(px(24.0))
+                            .h(px(track_h))
+                            .flex()
+                            .justify_center()
+                            .child(div().w(px(3.0)).h_full().rounded_full().bg(track_c))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top(px(thumb_top))
+                                    .left(px(5.0))
+                                    .size(px(14.0))
+                                    .rounded_full()
+                                    .bg(rgb(0xffffff))
+                                    .border(px(if is_preamp { 0.0 } else { 2.5 }))
+                                    .border_color(if is_preamp {
+                                        rgb(0xffffff)
+                                    } else {
+                                        rgb(0x2563eb)
+                                    }),
+                            ),
+                    )
+                    .child(div().text_size(px(10.5)).text_color(muted).child(label))
+            };
+
+        let on_pre = self.actions.on_set_eq_preamp.clone();
+        let mut row = div()
+            .w_full()
+            .pt(px(10.0))
+            .border_t_1()
+            .border_color(border_c)
+            .flex()
+            .flex_row()
+            .items_center()
+            .child(render_vertical_fader(
+                format!("{}-fader-preamp", self.id),
+                model.eq_preamp_db,
+                "PREAMP".to_string(),
+                true,
+                on_pre,
+            ))
+            .child(div().w(px(1.0)).h(px(196.0)).bg(border_c).mx(px(4.0)));
+
+        for (idx, band) in model.eq_bands.iter().take(10).enumerate() {
+            let freq_lbl = if band.frequency >= 1000.0 {
+                format!("{}k", (band.frequency / 1000.0).round() as u32)
+            } else {
+                format!("{}", band.frequency.round() as u32)
+            };
+            let b_clone = band.clone();
+            let on_upd = self.actions.on_update_eq_band.clone();
+            let cb_opt: Option<Rc<dyn Fn(f64, &mut Window, &mut App)>> = on_upd.map(|cb| {
+                Rc::new(move |next_g: f64, w: &mut Window, a: &mut App| {
+                    let mut next = b_clone.clone();
+                    next.gain = next_g;
+                    cb(idx, next, w, a);
+                }) as Rc<dyn Fn(f64, &mut Window, &mut App)>
+            });
+            row = row.child(render_vertical_fader(
+                format!("{}-fader-{idx}", self.id),
+                band.gain,
+                freq_lbl,
+                false,
+                cb_opt,
+            ));
+        }
+
+        row
     }
 
     fn render_eq_curve_canvas(
@@ -2626,6 +3473,13 @@ impl AudioWorkspaceView {
         pal: &WorkspacePalette,
     ) -> gpui::Div {
         let model = &self.model;
+        let dark = pal.is_dark;
+        let border_c = if dark {
+            rgba(0xffffff12)
+        } else {
+            rgba(0x0f172a14)
+        };
+        let muted = if dark { rgb(0x8a93a6) } else { rgb(0x64748b) };
         let curve = compute_composite_response(
             &model.eq_bands,
             model.eq_preamp_db,
@@ -2635,9 +3489,7 @@ impl AudioWorkspaceView {
         );
         let bands = model.eq_bands.clone();
         let mode = model.eq_mode;
-        let primary = pal.primary;
         let grid_color = pal.card_border;
-        let selected_idx = model.selected_band_idx;
 
         let drag_state = window.use_keyed_state(
             ElementId::Name(SharedString::from(format!("{}-eq-canvas-drag", self.id))),
@@ -2658,8 +3510,8 @@ impl AudioWorkspaceView {
         let on_upd_band_down = self.actions.on_update_eq_band.clone();
 
         let update_from_point = move |rect: &Bounds<Pixels>,
-                                      pos: gpui::Point<Pixels>,
-                                      idx: usize,
+                                      pos: Point<Pixels>,
+                                      _idx: usize,
                                       band: &EqBandModel|
               -> EqBandModel {
             let w = f32::from(rect.size.width).max(1.0) as f64;
@@ -2674,12 +3526,24 @@ impl AudioWorkspaceView {
                 next.gain =
                     (unit_ratio_to_gain(ly, EQ_GAIN_MIN_DB, EQ_GAIN_MAX_DB) * 10.0).round() / 10.0;
             }
-            let _ = idx;
             next
         };
 
-        let mut band_nodes = div().relative().w_full().h(px(210.0));
-        band_nodes = band_nodes
+        let circle_pts = |cx_f: f32, cy_f: f32, r: f32| -> Vec<Point<Pixels>> {
+            (0..24)
+                .map(|i| {
+                    let a = (i as f32 / 24.0) * std::f32::consts::TAU;
+                    point(px(cx_f + r * a.cos()), px(cy_f + r * a.sin()))
+                })
+                .collect()
+        };
+
+        let plot_canvas = div()
+            .relative()
+            .flex_1()
+            .h(px(210.0))
+            .border_1()
+            .border_color(border_c)
             .child(
                 canvas(
                     move |bounds, _, _| bounds,
@@ -2688,41 +3552,40 @@ impl AudioWorkspaceView {
                         let width = f32::from(bounds.size.width).max(1.0);
                         let height = f32::from(bounds.size.height).max(1.0);
 
-                        // Horizontal 0 dB center & +/- 12 dB lines.
                         for db in [-12.0, -6.0, 0.0, 6.0, 12.0] {
                             let y = bounds.origin.y
                                 + px(height
                                     * (1.0
                                         - gain_to_unit_ratio(db, EQ_GAIN_MIN_DB, EQ_GAIN_MAX_DB)
                                             as f32));
-                            let mut pb = PathBuilder::stroke(px(if db == 0.0 { 1.4 } else { 0.8 }));
+                            let mut pb = PathBuilder::stroke(px(if db == 0.0 { 1.2 } else { 0.8 }));
                             pb.move_to(point(bounds.origin.x, y));
                             pb.line_to(point(bounds.origin.x + px(width), y));
                             if let Ok(path) = pb.build() {
                                 win.paint_path(
                                     path,
                                     if db == 0.0 {
-                                        grid_color.opacity(1.5)
+                                        grid_color.opacity(1.2)
                                     } else {
-                                        grid_color.opacity(0.6)
+                                        grid_color.opacity(0.45)
                                     },
                                 );
                             }
                         }
 
-                        // Vertical logarithmic frequency tick lines.
-                        for freq in [50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0] {
+                        for freq in [
+                            50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0, 16000.0,
+                        ] {
                             let x = bounds.origin.x + px(width * freq_to_log_ratio(freq) as f32);
                             let mut pb = PathBuilder::stroke(px(0.8));
                             pb.move_to(point(x, bounds.origin.y));
                             pb.line_to(point(x, bounds.origin.y + px(height)));
                             if let Ok(path) = pb.build() {
-                                win.paint_path(path, grid_color.opacity(0.6));
+                                win.paint_path(path, grid_color.opacity(0.45));
                             }
                         }
 
-                        // Composite RBJ response curve.
-                        let mut curve_pb = PathBuilder::stroke(px(2.4));
+                        let mut curve_pb = PathBuilder::stroke(px(2.0));
                         for (i, pt) in curve.iter().enumerate() {
                             let x = bounds.origin.x
                                 + px(width * freq_to_log_ratio(pt.frequency) as f32);
@@ -2739,45 +3602,35 @@ impl AudioWorkspaceView {
                             }
                         }
                         if let Ok(path) = curve_pb.build() {
-                            win.paint_path(path, primary);
+                            win.paint_path(path, hsla_from_rgb_u8(56, 189, 248, 0.96));
                         }
 
-                        // Band control markers.
-                        for (idx, band) in bands.iter().enumerate() {
-                            let cx = bounds.origin.x
-                                + px(width * freq_to_log_ratio(band.frequency) as f32);
-                            let cy = bounds.origin.y
-                                + px(height
+                        // Circular white-ringed blue handles matching `11_equalizer.png`
+                        for band in &bands {
+                            let cx_f = f32::from(bounds.origin.x)
+                                + width * freq_to_log_ratio(band.frequency) as f32;
+                            let cy_f = f32::from(bounds.origin.y)
+                                + height
                                     * (1.0
                                         - gain_to_unit_ratio(
                                             band.gain,
                                             EQ_GAIN_MIN_DB,
                                             EQ_GAIN_MAX_DB,
-                                        ) as f32));
-                            let r = if idx == selected_idx { 6.0 } else { 4.0 };
-                            let mut dot = PathBuilder::fill();
-                            dot.add_polygon(
-                                &[
-                                    point(cx - px(r), cy),
-                                    point(cx, cy - px(r)),
-                                    point(cx + px(r), cy),
-                                    point(cx, cy + px(r)),
-                                ],
-                                true,
-                            );
-                            if let Ok(path) = dot.build() {
-                                win.paint_path(
-                                    path,
-                                    if idx == selected_idx {
-                                        gpui::Hsla::white()
-                                    } else {
-                                        primary
-                                    },
-                                );
+                                        ) as f32);
+                            let outer = circle_pts(cx_f, cy_f, 6.0);
+                            let mut pb_out = PathBuilder::fill();
+                            pb_out.add_polygon(&outer, true);
+                            if let Ok(path) = pb_out.build() {
+                                win.paint_path(path, hsla_from_rgb_u8(37, 99, 235, 1.0));
+                            }
+                            let inner = circle_pts(cx_f, cy_f, 2.8);
+                            let mut pb_in = PathBuilder::fill();
+                            pb_in.add_polygon(&inner, true);
+                            if let Ok(path) = pb_in.build() {
+                                win.paint_path(path, hsla_from_rgb_u8(255, 255, 255, 1.0));
                             }
                         }
 
-                        // MouseMove drag subscription for active curve band point.
                         let b_evt = b_slot.clone();
                         let d_evt = d_slot.clone();
                         let bands_evt = bands_for_move.clone();
@@ -2839,16 +3692,131 @@ impl AudioWorkspaceView {
                 *d_out.lock() = None;
             });
 
-        workspace_card(format!("{}-eq-curve-card", self.id), pal)
-            .child(section_heading(
-                format!(
-                    "RBJ 二阶滤波器合成频响曲线 ({} 段 · 20Hz - 20kHz)",
-                    model.eq_bands.len()
-                ),
-                "拖动曲线频段控制点实时调节频率与增益",
-                pal,
-            ))
-            .child(band_nodes)
+        let y_axis = div()
+            .w(px(30.0))
+            .h(px(210.0))
+            .pr(px(6.0))
+            .flex()
+            .flex_col()
+            .justify_between()
+            .items_end()
+            .text_size(px(10.0))
+            .text_color(muted)
+            .child("+18")
+            .child("+12")
+            .child("+6")
+            .child(
+                div()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(pal.fg)
+                    .child("0"),
+            )
+            .child("-6")
+            .child("-12")
+            .child("-18");
+
+        let x_ticks = [
+            "20", "50", "100", "200", "500", "1k", "2k", "5k", "10k", "16k", "20k",
+        ];
+        let mut x_axis = div()
+            .ml(px(30.0))
+            .flex()
+            .flex_row()
+            .justify_between()
+            .text_size(px(10.0))
+            .text_color(muted);
+        for t in x_ticks {
+            x_axis = x_axis.child(t);
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .p(px(2.0))
+                            .rounded(px(7.0))
+                            .bg(rgba(0xffffff08))
+                            .border_1()
+                            .border_color(border_c)
+                            .child(
+                                div()
+                                    .px(px(10.0))
+                                    .py(px(4.0))
+                                    .rounded(px(5.0))
+                                    .bg(rgba(0x2563eb26))
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(0x60a5fa))
+                                    .child("DSP 响应"),
+                            )
+                            .child(
+                                div()
+                                    .px(px(10.0))
+                                    .py(px(4.0))
+                                    .text_size(px(11.5))
+                                    .text_color(muted)
+                                    .child("耳机频响"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .px(px(14.0))
+                            .py(px(7.0))
+                            .rounded(px(7.0))
+                            .bg(rgb(0x2563eb))
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(0xffffff))
+                            .child("导入 AutoEq CSV"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .items_center()
+                    .gap(px(16.0))
+                    .text_size(px(10.5))
+                    .text_color(muted)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(div().w(px(14.0)).h(px(2.0)).bg(rgb(0x2563eb)))
+                            .child("总 DSP 合成"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(div().w(px(14.0)).h(px(2.0)).bg(rgb(0x38bdf8)))
+                            .child("手动 EQ (含前级)"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_stretch()
+                    .child(y_axis)
+                    .child(plot_canvas),
+            )
+            .child(x_axis)
     }
 
     fn render_eq_bands_editor(&self, pal: &WorkspacePalette) -> gpui::Div {
@@ -2865,7 +3833,6 @@ impl AudioWorkspaceView {
                 pal,
             ));
 
-        // Selected band detail controls (parametric or graphic).
         if let Some(band) = model.eq_bands.get(sel_idx) {
             let b_freq = band.clone();
             let b_gain = band.clone();
@@ -2918,74 +3885,69 @@ impl AudioWorkspaceView {
                         }
                     },
                     pal,
+                ))
+                .child(labeled_slider_row(
+                    format!("{}-band-freq", self.id),
+                    "中心频率",
+                    "Hz",
+                    band.frequency,
+                    EQ_MIN_FREQ_HZ,
+                    EQ_MAX_FREQ_HZ,
+                    1.0,
+                    false,
+                    move |v, w, a| {
+                        if let Some(cb) = &on_freq {
+                            let mut next = b_freq.clone();
+                            next.frequency = v;
+                            cb(sel_idx, next, w, a);
+                        }
+                    },
+                    pal,
+                ))
+                .child(labeled_slider_row(
+                    format!("{}-band-q", self.id),
+                    "品质因数 (Q)",
+                    "",
+                    band.q,
+                    0.1,
+                    20.0,
+                    0.05,
+                    false,
+                    move |v, w, a| {
+                        if let Some(cb) = &on_q {
+                            let mut next = b_q.clone();
+                            next.q = v;
+                            cb(sel_idx, next, w, a);
+                        }
+                    },
+                    pal,
+                ))
+                .child(labeled_select_row(
+                    format!("{}-band-flt", self.id),
+                    "滤波器类型",
+                    "仅参数均衡模式下可选全部 8 种二阶滤波器",
+                    band.filter_type.as_str(),
+                    filter_opts,
+                    open_f,
+                    false,
+                    move |o, w, a| {
+                        if let Some(cb) = &on_tog_drop {
+                            cb(o.then(|| "eq-filter".to_string()), w, a);
+                        }
+                    },
+                    move |val, w, a| {
+                        if let Some(cb) = &on_filt {
+                            let mut next = b_filt.clone();
+                            if let Some(ft) = EqFilterType::from_str_id(val.as_ref()) {
+                                next.filter_type = ft;
+                            }
+                            cb(sel_idx, next, w, a);
+                        }
+                    },
+                    pal,
                 ));
-
-            if model.eq_mode == EqMode::Parametric {
-                card = card
-                    .child(labeled_slider_row(
-                        format!("{}-band-freq", self.id),
-                        "中心频率",
-                        "Hz",
-                        band.frequency,
-                        EQ_MIN_FREQ_HZ,
-                        EQ_MAX_FREQ_HZ,
-                        1.0,
-                        false,
-                        move |v, w, a| {
-                            if let Some(cb) = &on_freq {
-                                let mut next = b_freq.clone();
-                                next.frequency = v;
-                                cb(sel_idx, next, w, a);
-                            }
-                        },
-                        pal,
-                    ))
-                    .child(labeled_slider_row(
-                        format!("{}-band-q", self.id),
-                        "品质因数 (Q)",
-                        "",
-                        band.q,
-                        0.1,
-                        20.0,
-                        0.05,
-                        false,
-                        move |v, w, a| {
-                            if let Some(cb) = &on_q {
-                                let mut next = b_q.clone();
-                                next.q = v;
-                                cb(sel_idx, next, w, a);
-                            }
-                        },
-                        pal,
-                    ))
-                    .child(labeled_select_row(
-                        format!("{}-band-flt", self.id),
-                        "滤波器类型",
-                        "仅参数均衡模式下可选全部 8 种二阶滤波器",
-                        band.filter_type.as_str(),
-                        filter_opts,
-                        open_f,
-                        false,
-                        move |o, w, a| {
-                            if let Some(cb) = &on_tog_drop {
-                                cb(o.then(|| "eq-filter".to_string()), w, a);
-                            }
-                        },
-                        move |val, w, a| {
-                            if let Some(cb) = &on_filt {
-                                let mut next = b_filt.clone();
-                                if let Some(ft) = EqFilterType::from_str_id(val.as_ref()) {
-                                    next.filter_type = ft;
-                                }
-                                cb(sel_idx, next, w, a);
-                            }
-                        },
-                        pal,
-                    ));
-            }
         }
 
-        // Compact band pill strip for fast selection across 10 or 32 bands.
         let mut strip = div().flex().flex_wrap().gap(px(4.0)).pt(px(4.0));
         for (idx, band) in model.eq_bands.iter().enumerate() {
             let on_sel = self.actions.on_select_eq_band.clone();
@@ -3123,7 +4085,6 @@ impl RenderOnce for AudioWorkspaceView {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let pal = workspace_palette(cx);
         let header = self.render_header(&pal);
-        let audition = self.render_audition_bar(&pal);
         let body = match self.model.active_tab {
             AudioWorkspaceTab::DspRack => self.render_dsp_rack(window, cx, &pal),
             AudioWorkspaceTab::Equalizer => self.render_equalizer_tab(window, cx, &pal),
@@ -3133,12 +4094,16 @@ impl RenderOnce for AudioWorkspaceView {
             .id(self.id)
             .flex()
             .flex_col()
-            .gap(px(14.0))
-            .p(px(16.0))
+            .gap(px(12.0))
+            .pb(px(28.0))
             .size_full()
             .overflow_y_scroll()
-            .bg(pal.bg);
+            .bg(if pal.is_dark {
+                hsla_from_rgb_u8(16, 18, 22, 1.0)
+            } else {
+                pal.bg
+            });
         *root.style() = self.style;
-        root.child(header).child(audition).child(body)
+        root.child(header).child(body)
     }
 }

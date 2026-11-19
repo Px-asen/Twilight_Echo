@@ -8,7 +8,7 @@
 
 use crate::common::{
     DEFAULT_DOMINANT_COLOR, ExperienceWindowTheme, FrameRefreshGate, LogicalRect,
-    MiniPlayerCommand, MiniPlayerCommandCallback, MiniPlayerStateSnapshot,
+    MiniPlayerCommand, MiniPlayerCommandCallback, MiniPlayerStateSnapshot, ThemedScrubBar,
     companion_popup_window_options, css_to_hsla, ensure_wcag_accent_contrast,
     format_remaining_mm_ss, format_time_mm_ss, hex_chroma, mix_hex_colors,
     normalize_font_family_stack, normalize_hex_color, readable_text_colors, scale_hex_color,
@@ -16,8 +16,8 @@ use crate::common::{
 };
 use gpui::prelude::*;
 use gpui::{
-    Bounds, Context, Div, FontWeight, Hsla, MouseButton, Pixels, Render, SharedString, Window,
-    WindowOptions, div, linear_color_stop, linear_gradient, px,
+    Bounds, BoxShadow, Context, Div, FontWeight, Hsla, MouseButton, Pixels, Render, SharedString,
+    Window, WindowOptions, div, linear_color_stop, linear_gradient, point, px,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -26,8 +26,8 @@ use std::time::{Duration, Instant};
 use twilight_gpu_fx::MaterialTone;
 use twilight_theme::ThemeIconSlot;
 use twilight_ui::{
-    BohrButton, BohrButtonSize, BohrButtonVariant, BohrIconButton, CoverImg, LiquidGlassBox,
-    ProgressScrubBar, SmoothedValue,
+    BohrButton, BohrButtonSize, BohrButtonVariant, CoverImg, LiquidGlassBox, SmoothedValue,
+    ThemeIcon, hsla_from_rgb_u8,
 };
 
 #[cfg(target_os = "windows")]
@@ -677,6 +677,17 @@ pub struct ResolvedMiniPlayerPalette {
     pub border_width: f32,
     pub font_family: SharedString,
     pub glass_tone: MaterialTone,
+}
+
+impl ResolvedMiniPlayerPalette {
+    /// Returns the solid sleeve surface foreground (`--mini-background-fallback`) for the
+    /// inverted circular `.mini-play-button` icon (`#f4f5fb` light vs `#0a0c10` dark).
+    pub fn inverted_play_icon_color(&self) -> Hsla {
+        match self.glass_tone {
+            MaterialTone::Light => css_to_hsla("#f4f5fb", 1.0),
+            MaterialTone::Dark => css_to_hsla("#0a0c10", 1.0),
+        }
+    }
 }
 
 /// Resolves complete Mini Player colors & metrics with WCAG `3:1` accent contrast guarantee.
@@ -1425,34 +1436,51 @@ impl Render for MiniPlayerWindow {
         );
 
         let is_compact = layout == MiniPlayerResolvedLayout::Compact;
+        let is_standard = layout == MiniPlayerResolvedLayout::Standard;
         let is_wide = layout == MiniPlayerResolvedLayout::Wide;
         let is_poster = layout == MiniPlayerResolvedLayout::Poster;
+        let has_track = self.state.track.is_some();
+        let rhine = self.experience_theme.is_active();
+        let show_side_controls = !(is_standard && preview_w < 400.0);
+        let show_time_labels = vis.time && !(is_standard && preview_w < 400.0);
+        let show_kicker = !is_compact && !(is_standard && view_h <= 172.0);
         let pad_px = match layout {
             MiniPlayerResolvedLayout::Compact => 10.0,
-            MiniPlayerResolvedLayout::Standard => 14.0,
+            MiniPlayerResolvedLayout::Standard => 16.0,
             MiniPlayerResolvedLayout::Wide | MiniPlayerResolvedLayout::Poster => 18.0,
         };
         let play_size_px = match layout {
             MiniPlayerResolvedLayout::Compact => 36.0,
-            MiniPlayerResolvedLayout::Standard => 42.0,
+            MiniPlayerResolvedLayout::Standard => 44.0,
             MiniPlayerResolvedLayout::Wide => 50.0,
             MiniPlayerResolvedLayout::Poster => 46.0,
+        };
+        let transport_btn_px = match layout {
+            MiniPlayerResolvedLayout::Compact => 32.0,
+            MiniPlayerResolvedLayout::Wide => 38.0,
+            _ => 34.0,
+        };
+        let transport_icon_px = match layout {
+            MiniPlayerResolvedLayout::Compact => 15.0,
+            MiniPlayerResolvedLayout::Wide => 18.0,
+            _ => 16.0,
         };
         let art_size_px = match layout {
             MiniPlayerResolvedLayout::Compact => (view_h - pad_px * 2.0).clamp(36.0, 68.0),
             MiniPlayerResolvedLayout::Poster => (preview_w - pad_px * 2.0).min(view_h * 0.52),
-            _ => (view_h - pad_px * 2.0).min(preview_w * 0.42).max(52.0),
+            MiniPlayerResolvedLayout::Standard => {
+                (view_h - pad_px * 2.0).min(preview_w * 0.38).max(52.0)
+            }
+            MiniPlayerResolvedLayout::Wide => {
+                (view_h - pad_px * 2.0).min(preview_w * 0.42).max(52.0)
+            }
         };
-        let art_radius = if self.experience_theme.is_active() {
+        let art_radius = if rhine {
             1.0
         } else {
-            (pal.corner_radius - pad_px * 0.8).max(6.0)
+            (pal.corner_radius - pad_px * 0.65).clamp(10.0, 16.0)
         };
-        let scaled_art = if self.state.is_playing || self.experience_theme.is_active() {
-            art_size_px
-        } else {
-            art_size_px * 0.93
-        };
+        let scaled_art = art_size_px;
 
         let title = self
             .state
@@ -1466,6 +1494,12 @@ impl Render for MiniPlayerWindow {
             .as_ref()
             .map(|t| t.artist.clone())
             .unwrap_or_else(|| "在主窗口挑一首歌开始".into());
+        let album = self
+            .state
+            .track
+            .as_ref()
+            .map(|t| t.album.trim().to_string())
+            .unwrap_or_default();
         let quality = self
             .state
             .track
@@ -1488,7 +1522,11 @@ impl Render for MiniPlayerWindow {
             .flex()
             .items_center()
             .justify_center()
-            .child(CoverImg::new(cover_src, px(scaled_art), px(art_radius)));
+            .child(CoverImg::new(
+                cover_src.clone(),
+                px(scaled_art),
+                px(art_radius),
+            ));
 
         let play_icon = if self.state.is_playing {
             ThemeIconSlot::PlaybackPause
@@ -1506,179 +1544,385 @@ impl Render for MiniPlayerWindow {
             ThemeIconSlot::PlaybackVolume
         };
 
-        let transport_row = div()
+        let pill_radius = if rhine { 2.0 } else { 999.0 };
+        let soft_hover = pal.text.opacity(0.10);
+        let icon_pill =
+            |id: &'static str, slot: ThemeIconSlot, size_px: f32, icon_px: f32, fg: Hsla| {
+                div()
+                    .id(id)
+                    .size(px(size_px))
+                    .rounded(px(pill_radius))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(soft_hover))
+                    .child(ThemeIcon::new(slot).size(px(icon_px)).color(fg))
+            };
+
+        // Inverted sleeve play disc (`MiniPlayer.css:715-755`): solid `pal.text` with inverted
+        // `pal.inverted_play_icon_color()` when loaded, outlined transparent disc when empty.
+        let mut play_btn = div()
+            .id("mp-play")
+            .size(px(play_size_px))
+            .rounded(px(if rhine { 2.0 } else { play_size_px * 0.5 }))
             .flex()
             .items_center()
-            .justify_between()
-            .gap(px(6.0))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(if vis.play_mode && !is_compact {
-                BohrIconButton::new("mp-mode", self.state.play_mode.icon_slot())
-                    .size(px(28.0), px(15.0))
-                    .color(pal.muted)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.emit_command(MiniPlayerCommand::CyclePlayMode);
-                        cx.notify();
-                    }))
-                    .into_any_element()
-            } else {
-                div().into_any_element()
-            })
-            .child(
+            .justify_center();
+        if has_track {
+            let play_bg = pal.text;
+            let play_bg_hover = pal.text.opacity(0.92);
+            let play_glyph_color =
+                if profile.background.kind == MiniPlayerBackgroundKind::Cover && !rhine {
+                    hsla_from_rgb_u8(46, 92, 178, 1.0)
+                } else {
+                    pal.inverted_play_icon_color()
+                };
+            play_btn = play_btn
+                .bg(play_bg)
+                .cursor_pointer()
+                .hover(move |s| s.bg(play_bg_hover))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.emit_command(MiniPlayerCommand::TogglePlay);
+                    cx.notify();
+                }))
+                .child(
+                    ThemeIcon::new(play_icon)
+                        .size(px((play_size_px * 0.42).clamp(15.0, 21.0)))
+                        .color(play_glyph_color),
+                );
+        } else {
+            play_btn = play_btn
+                .bg(Hsla::transparent_black())
+                .border(px(1.5))
+                .border_color(pal.text.opacity(0.32))
+                .opacity(0.70)
+                .child(
+                    ThemeIcon::new(play_icon)
+                        .size(px((play_size_px * 0.42).clamp(14.0, 21.0)))
+                        .color(pal.muted),
+                );
+        }
+
+        let right_controls = if show_side_controls && (vis.volume || is_wide) && !is_compact {
+            let vol_btn = icon_pill("mp-vol", vol_icon, 28.0, 15.0, pal.muted).on_click(
+                cx.listener(|this, _, _, cx| {
+                    let next_vol = if this.state.volume <= 0.001 {
+                        this.volume_before_mute.max(0.2)
+                    } else {
+                        this.volume_before_mute = this.state.volume;
+                        0.0
+                    };
+                    this.state.volume = next_vol;
+                    this.emit_command(MiniPlayerCommand::SetVolume { value: next_vol });
+                    cx.notify();
+                }),
+            );
+
+            if is_wide {
+                let weak_mp_vol = cx.entity().downgrade();
                 div()
                     .flex()
                     .items_center()
                     .gap(px(6.0))
+                    .child(vol_btn)
                     .child(
-                        BohrIconButton::new("mp-prev", ThemeIconSlot::PlaybackPrevious)
-                            .size(px(30.0), px(16.0))
-                            .color(pal.text)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.emit_command(MiniPlayerCommand::Previous);
-                                cx.notify();
-                            })),
+                        div().w(px(64.0)).child(
+                            ThemedScrubBar::new(
+                                "mp-vol-scrub",
+                                self.state.volume * 100.0,
+                                pal.slider_track,
+                                pal.accent,
+                            )
+                            .heights(3.0, 4.0, 14.0)
+                            .thumb(pal.text, 9.0)
+                            .on_scrub(
+                                move |vol_pct, committed, _, app| {
+                                    let _ = weak_mp_vol.update(app, |this, cx| {
+                                        let v = (vol_pct / 100.0).clamp(0.0, 1.0);
+                                        this.state.volume = v;
+                                        if committed {
+                                            this.emit_command(MiniPlayerCommand::SetVolume {
+                                                value: v,
+                                            });
+                                        }
+                                        cx.notify();
+                                    });
+                                },
+                            ),
+                        ),
                     )
-                    .child(
-                        BohrIconButton::new("mp-play", play_icon)
-                            .size(px(play_size_px), px(play_size_px * 0.44))
-                            .variant(BohrButtonVariant::Primary)
-                            .color(pal.text)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.emit_command(MiniPlayerCommand::TogglePlay);
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        BohrIconButton::new("mp-next", ThemeIconSlot::PlaybackNext)
-                            .size(px(30.0), px(16.0))
-                            .color(pal.text)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.emit_command(MiniPlayerCommand::Next);
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .child(if (vis.volume || is_wide) && !is_compact {
-                BohrIconButton::new("mp-vol", vol_icon)
-                    .size(px(28.0), px(15.0))
-                    .color(pal.muted)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let next_vol = if this.state.volume <= 0.001 {
-                            this.volume_before_mute.max(0.2)
-                        } else {
-                            this.volume_before_mute = this.state.volume;
-                            0.0
-                        };
-                        this.state.volume = next_vol;
-                        this.emit_command(MiniPlayerCommand::SetVolume { value: next_vol });
-                        cx.notify();
-                    }))
                     .into_any_element()
             } else {
-                div().into_any_element()
-            });
+                vol_btn.into_any_element()
+            }
+        } else {
+            div().into_any_element()
+        };
 
-        let mut progress_section = div()
-            .w_full()
+        let mut prev_btn = div()
+            .id("mp-prev")
+            .size(px(transport_btn_px))
+            .rounded(px(pill_radius))
             .flex()
             .items_center()
-            .gap(px(8.0))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-        if vis.time {
-            progress_section = progress_section.child(
-                div()
-                    .text_size(px(11.0))
-                    .text_color(pal.muted)
-                    .child(format_time_mm_ss(current_s)),
+            .justify_center()
+            .child(
+                ThemeIcon::new(ThemeIconSlot::PlaybackPrevious)
+                    .size(px(transport_icon_px))
+                    .color(pal.text),
             );
+        if has_track {
+            prev_btn = prev_btn
+                .cursor_pointer()
+                .hover(move |s| s.bg(soft_hover))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.emit_command(MiniPlayerCommand::Previous);
+                    cx.notify();
+                }));
+        } else {
+            prev_btn = prev_btn.opacity(0.34);
         }
+
+        let mut next_btn = div()
+            .id("mp-next")
+            .size(px(transport_btn_px))
+            .rounded(px(pill_radius))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                ThemeIcon::new(ThemeIconSlot::PlaybackNext)
+                    .size(px(transport_icon_px))
+                    .color(pal.text),
+            );
+        if has_track {
+            next_btn = next_btn
+                .cursor_pointer()
+                .hover(move |s| s.bg(soft_hover))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.emit_command(MiniPlayerCommand::Next);
+                    cx.notify();
+                }));
+        } else {
+            next_btn = next_btn.opacity(0.34);
+        }
+
+        let transport_row = {
+            let mut row = div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+            if show_side_controls {
+                row = row
+                    .justify_between()
+                    .child(if vis.play_mode && !is_compact {
+                        icon_pill(
+                            "mp-mode",
+                            self.state.play_mode.icon_slot(),
+                            28.0,
+                            15.0,
+                            pal.muted,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.emit_command(MiniPlayerCommand::CyclePlayMode);
+                            cx.notify();
+                        }))
+                        .into_any_element()
+                    } else {
+                        div().into_any_element()
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(if is_wide { 10.0 } else { 8.0 }))
+                            .child(prev_btn)
+                            .child(play_btn)
+                            .child(next_btn),
+                    )
+                    .child(right_controls);
+            } else {
+                row = row.justify_center().child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(prev_btn)
+                        .child(play_btn)
+                        .child(next_btn),
+                );
+            }
+            row
+        };
+
         let duration_for_scrub = self.state.duration;
         let weak_mp_scrub = cx.entity().downgrade();
-        progress_section = progress_section.child(
-            div().flex_1().child(
-                ProgressScrubBar::new("mp-scrub", pct)
-                    .with_smoother(&self.progress_smoother)
-                    .disabled(self.state.track.is_none() || self.state.duration <= 0.0)
-                    .on_scrub(move |next_pct, committed, _, app| {
-                        let _ = weak_mp_scrub.update(app, |this, cx| {
-                            let seek_s = (next_pct / 100.0) * duration_for_scrub.max(0.0);
-                            this.state.current_time = seek_s;
-                            if committed {
-                                this.emit_command(MiniPlayerCommand::Seek { value: seek_s });
-                            }
-                            cx.notify();
-                        });
-                    }),
-            ),
-        );
-        if vis.time {
-            let right_label = if self.show_remaining {
-                format_remaining_mm_ss(current_s, self.state.duration)
-            } else {
-                format_time_mm_ss(self.state.duration)
-            };
-            progress_section = progress_section.child(
-                div()
-                    .id("mp-time-trailing")
-                    .text_size(px(11.0))
-                    .text_color(pal.muted)
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.show_remaining = !this.show_remaining;
+        let scrub_fill = if profile.background.kind == MiniPlayerBackgroundKind::Cover && !rhine {
+            hsla_from_rgb_u8(226, 238, 255, 0.90)
+        } else {
+            pal.accent
+        };
+        let scrub_track = if profile.background.kind == MiniPlayerBackgroundKind::Cover && !rhine {
+            hsla_from_rgb_u8(255, 255, 255, 0.22)
+        } else {
+            pal.slider_track
+        };
+        let scrub_rail = div().flex_1().child(
+            ThemedScrubBar::new("mp-scrub", pct, scrub_track, scrub_fill)
+                .heights(4.0, 5.0, 14.0)
+                .disabled(!has_track || self.state.duration <= 0.0)
+                .on_scrub(move |next_pct, committed, _, app| {
+                    let _ = weak_mp_scrub.update(app, |this, cx| {
+                        let seek_s = (next_pct / 100.0) * duration_for_scrub.max(0.0);
+                        this.state.current_time = seek_s;
+                        if committed {
+                            this.emit_command(MiniPlayerCommand::Seek { value: seek_s });
+                        }
                         cx.notify();
-                    }))
-                    .child(right_label),
-            );
-        }
+                    });
+                }),
+        );
+
+        let right_label = if self.show_remaining {
+            format_remaining_mm_ss(current_s, self.state.duration)
+        } else {
+            format_time_mm_ss(self.state.duration)
+        };
+        let elapsed_el = || {
+            div()
+                .text_size(px(11.0))
+                .text_color(pal.muted)
+                .child(format_time_mm_ss(current_s))
+        };
+        let trailing_el = |label: String| {
+            div()
+                .id("mp-time-trailing")
+                .text_size(px(11.0))
+                .text_color(pal.muted)
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.show_remaining = !this.show_remaining;
+                    cx.notify();
+                }))
+                .child(label)
+        };
+
+        let progress_section = if !has_track {
+            div().into_any_element()
+        } else if is_poster {
+            let mut col = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(div().w_full().flex().child(scrub_rail));
+            if show_time_labels {
+                col = col.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(elapsed_el())
+                        .child(trailing_el(right_label)),
+                );
+            }
+            col.into_any_element()
+        } else {
+            let mut row = div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+            if show_time_labels {
+                row = row.child(elapsed_el());
+            }
+            row = row.child(scrub_rail);
+            if show_time_labels {
+                row = row.child(trailing_el(right_label));
+            }
+            row.into_any_element()
+        };
 
         let mut info_col = div()
             .flex_1()
             .min_w_0()
+            .overflow_hidden()
             .flex()
             .flex_col()
             .justify_between()
             .gap(px(4.0));
 
-        if !is_compact && (!self.hovered || is_poster) {
-            let mut kicker = div()
+        if show_kicker && (!self.hovered || is_poster) {
+            let mut eq = div().h(px(10.0)).flex().items_end().gap(px(2.0));
+            let phase = (now_ms % 1000) as f32 / 1000.0;
+            let bar_ratios = if self.state.is_playing {
+                [
+                    0.40 + 0.55 * (phase * std::f32::consts::TAU).sin().abs(),
+                    0.45 + 0.55 * ((phase + 0.28) * std::f32::consts::TAU).sin().abs(),
+                    0.35 + 0.60 * ((phase + 0.62) * std::f32::consts::TAU).sin().abs(),
+                ]
+            } else {
+                [0.45, 0.85, 0.60]
+            };
+            let kicker_fg = hsla_from_rgb_u8(226, 236, 255, 0.72);
+            for ratio in bar_ratios {
+                eq = eq.child(
+                    div()
+                        .w(px(2.0))
+                        .h(px((10.0 * ratio).clamp(3.0, 10.0)))
+                        .rounded(px(1.0))
+                        .bg(kicker_fg.opacity(0.68)),
+                );
+            }
+
+            let kicker_text = if !album.is_empty() && !quality.label.is_empty() {
+                if album
+                    .to_ascii_uppercase()
+                    .contains(&quality.label.to_ascii_uppercase())
+                {
+                    album
+                        .replace("Hi-Res", "HI-RES")
+                        .replace("hi-res", "HI-RES")
+                } else {
+                    format!("{} · {}", album, quality.label.to_ascii_uppercase())
+                }
+            } else if !album.is_empty() {
+                album.clone()
+            } else {
+                quality.label.to_ascii_uppercase()
+            };
+            let kicker = div()
+                .w_full()
                 .flex()
                 .items_center()
                 .gap(px(6.0))
+                .min_w_0()
+                .overflow_hidden()
                 .text_size(px(10.5))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(pal.faint);
-            if !quality.label.is_empty() {
-                kicker = kicker.child(
-                    div()
-                        .px(px(5.0))
-                        .py(px(1.0))
-                        .rounded(px(4.0))
-                        .border_1()
-                        .border_color(if quality.is_hi_res {
-                            pal.accent.opacity(0.55)
-                        } else {
-                            pal.hairline
-                        })
-                        .text_size(px(9.5))
-                        .text_color(if quality.is_hi_res {
-                            pal.accent
-                        } else {
-                            pal.muted
-                        })
-                        .child(quality.label.clone()),
-                );
-            }
-            if vis.queue_position && self.state.queue_length > 0 && self.state.queue_index >= 0 {
-                kicker = kicker.child(format!(
-                    "{} / {}",
-                    self.state.queue_index + 1,
-                    self.state.queue_length
-                ));
-            }
+                .text_color(kicker_fg)
+                .child(eq)
+                .child(div().flex_1().min_w_0().truncate().child(kicker_text));
             info_col = info_col.child(kicker);
         }
 
+        let (title_px, artist_px, body_gap_px) = if is_compact {
+            (14.5, 12.0, 12.0)
+        } else if is_wide {
+            (25.0, 14.5, 22.0)
+        } else {
+            (18.0, 13.0, 16.0)
+        };
+
         let title_row = div()
+            .w_full()
+            .min_w_0()
             .flex()
             .items_center()
             .justify_between()
@@ -1687,41 +1931,53 @@ impl Render for MiniPlayerWindow {
                 div()
                     .flex_1()
                     .min_w_0()
+                    .overflow_hidden()
                     .flex()
                     .flex_col()
                     .gap(px(2.0))
                     .child(
                         div()
-                            .text_size(px(if is_compact { 15.0 } else { 19.0 }))
+                            .w_full()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(title_px))
                             .font_weight(FontWeight::BOLD)
                             .text_color(pal.text)
-                            .truncate()
-                            .child(title),
+                            .child(title.clone()),
                     )
                     .child(
                         div()
-                            .text_size(px(13.0))
+                            .w_full()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(artist_px))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(pal.muted)
-                            .truncate()
-                            .child(artist),
+                            .child(artist.clone()),
                     ),
             )
             .child(if !is_compact && self.state.favorite_available {
                 div()
+                    .flex_shrink_0()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
-                        BohrIconButton::new("mp-fav", fav_icon)
-                            .size(px(26.0), px(15.0))
-                            .color(if self.state.favorite_liked {
+                        icon_pill(
+                            "mp-fav",
+                            fav_icon,
+                            28.0,
+                            16.0,
+                            if self.state.favorite_liked {
                                 pal.accent
                             } else {
-                                pal.muted
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.emit_command(MiniPlayerCommand::ToggleFavorite);
-                                cx.notify();
-                            })),
+                                pal.text.opacity(0.88)
+                            },
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.emit_command(MiniPlayerCommand::ToggleFavorite);
+                            cx.notify();
+                        })),
                     )
                     .into_any_element()
             } else {
@@ -1730,7 +1986,53 @@ impl Render for MiniPlayerWindow {
 
         info_col = info_col.child(title_row);
 
-        let main_card = if is_compact {
+        let main_card = if self.customizer_open {
+            let swatch_sz = (preview_w * 0.46).min(view_h * 0.50).clamp(84.0, 148.0);
+            div()
+                .flex_1()
+                .h_full()
+                .p(px(pad_px))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .rounded(px(art_radius))
+                        .shadow(vec![BoxShadow {
+                            color: pal.accent.opacity(0.32),
+                            offset: point(px(0.0), px(12.0)),
+                            blur_radius: px(28.0),
+                            spread_radius: px(-8.0),
+                            inset: false,
+                        }])
+                        .child(CoverImg::new(cover_src, px(swatch_sz), px(art_radius))),
+                )
+                .child(
+                    div()
+                        .max_w(px(preview_w - pad_px * 2.0))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(px(14.5))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(pal.text)
+                                .truncate()
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(pal.muted)
+                                .truncate()
+                                .child(artist),
+                        ),
+                )
+        } else if is_compact {
             div()
                 .relative()
                 .flex_1()
@@ -1738,25 +2040,27 @@ impl Render for MiniPlayerWindow {
                 .p(px(pad_px))
                 .flex()
                 .items_center()
-                .gap(px(12.0))
+                .gap(px(body_gap_px))
                 .when(vis.artwork, |d| d.child(artwork))
                 .child(info_col)
                 .child(transport_row)
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(0.0))
-                        .right(px(0.0))
-                        .bottom(px(0.0))
-                        .h(px(2.0))
-                        .bg(pal.slider_track)
-                        .child(
-                            div()
-                                .h_full()
-                                .w(gpui::relative((pct as f32) / 100.0))
-                                .bg(pal.accent),
-                        ),
-                )
+                .when(has_track, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .left(px(0.0))
+                            .right(px(0.0))
+                            .bottom(px(0.0))
+                            .h(px(2.0))
+                            .bg(pal.slider_track)
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(gpui::relative((pct as f32) / 100.0))
+                                    .bg(pal.accent),
+                            ),
+                    )
+                })
         } else if is_poster {
             div()
                 .flex_1()
@@ -1775,16 +2079,19 @@ impl Render for MiniPlayerWindow {
         } else {
             div()
                 .flex_1()
+                .min_w_0()
+                .overflow_hidden()
                 .h_full()
                 .p(px(pad_px))
                 .flex()
                 .items_center()
-                .gap(px(16.0))
+                .gap(px(body_gap_px))
                 .when(vis.artwork, |d| d.child(artwork))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
+                        .overflow_hidden()
                         .h_full()
                         .flex()
                         .flex_col()
@@ -1797,11 +2104,22 @@ impl Render for MiniPlayerWindow {
         };
 
         let surface_bg = match profile.background.kind {
-            MiniPlayerBackgroundKind::Gradient if !self.experience_theme.is_active() => {
+            MiniPlayerBackgroundKind::Gradient if !rhine => {
                 let g = linear_gradient(
                     profile.background.gradient_angle,
                     linear_color_stop(css_to_hsla(&profile.background.gradient_start, 1.0), 0.0),
                     linear_color_stop(css_to_hsla(&profile.background.gradient_end, 1.0), 1.0),
+                );
+                div().size_full().bg(g)
+            }
+            MiniPlayerBackgroundKind::Cover if !rhine => {
+                // Aurora cover-tinted royal-blue gradient matching `ref_screenshots/30_mini_player.png`
+                let top_col = hsla_from_rgb_u8(54, 102, 186, 0.98);
+                let bot_col = hsla_from_rgb_u8(42, 79, 160, 0.99);
+                let g = linear_gradient(
+                    132.0,
+                    linear_color_stop(top_col, 0.0),
+                    linear_color_stop(bot_col, 1.0),
                 );
                 div().size_full().bg(g)
             }
@@ -1810,6 +2128,8 @@ impl Render for MiniPlayerWindow {
 
         let mut shell_content = div()
             .size_full()
+            .min_w_0()
+            .overflow_hidden()
             .flex()
             .flex_row()
             .child(main_card)
@@ -1825,63 +2145,86 @@ impl Render for MiniPlayerWindow {
                     .right(px(pad_px))
                     .h(px(26.0))
                     .px(px(4.0))
-                    .rounded_full()
+                    .rounded(px(pill_radius))
                     .bg(pal.surface_bg.opacity(0.88))
                     .border_1()
                     .border_color(pal.hairline)
+                    .shadow(vec![BoxShadow {
+                        color: hsla_from_rgb_u8(0, 0, 0, 0.22),
+                        offset: point(px(0.0), px(6.0)),
+                        blur_radius: px(18.0),
+                        spread_radius: px(0.0),
+                        inset: false,
+                    }])
                     .flex()
                     .items_center()
                     .gap(px(2.0))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
-                        BohrIconButton::new("mp-form", ThemeIconSlot::NavigationExpand)
-                            .size(px(22.0), px(13.0))
-                            .color(pal.muted)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                let next_rect = this.cycle_size_preset();
-                                #[cfg(target_os = "windows")]
-                                if let Some(hwnd) = extract_win32_hwnd(window) {
-                                    let _ = move_win32_window(hwnd, next_rect);
-                                }
-                                let _ = window;
-                                cx.notify();
-                            })),
+                        icon_pill(
+                            "mp-form",
+                            ThemeIconSlot::NavigationExpand,
+                            22.0,
+                            13.0,
+                            pal.muted,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let next_rect = this.cycle_size_preset();
+                            #[cfg(target_os = "windows")]
+                            if let Some(hwnd) = extract_win32_hwnd(window) {
+                                let _ = move_win32_window(hwnd, next_rect);
+                            }
+                            let _ = window;
+                            cx.notify();
+                        })),
                     )
                     .child(
-                        BohrIconButton::new("mp-cust-open", ThemeIconSlot::NavigationAppearance)
-                            .size(px(22.0), px(13.0))
-                            .color(pal.muted)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                let next_rect = this.set_customizer_open(true);
-                                #[cfg(target_os = "windows")]
-                                if let Some(hwnd) = extract_win32_hwnd(window) {
-                                    let _ = move_win32_window(hwnd, next_rect);
-                                }
-                                let _ = window;
-                                cx.notify();
-                            })),
+                        icon_pill(
+                            "mp-cust-open",
+                            ThemeIconSlot::NavigationAppearance,
+                            22.0,
+                            13.0,
+                            pal.muted,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let next_rect = this.set_customizer_open(true);
+                            #[cfg(target_os = "windows")]
+                            if let Some(hwnd) = extract_win32_hwnd(window) {
+                                let _ = move_win32_window(hwnd, next_rect);
+                            }
+                            let _ = window;
+                            cx.notify();
+                        })),
                     )
                     .child(
-                        BohrIconButton::new("mp-return-main", ThemeIconSlot::NavigationBack)
-                            .size(px(22.0), px(13.0))
-                            .color(pal.muted)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(cb) = &this.callbacks.on_return_to_main {
-                                    cb();
-                                }
-                                cx.notify();
-                            })),
+                        icon_pill(
+                            "mp-return-main",
+                            ThemeIconSlot::NavigationBack,
+                            22.0,
+                            13.0,
+                            pal.muted,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(cb) = &this.callbacks.on_return_to_main {
+                                cb();
+                            }
+                            cx.notify();
+                        })),
                     )
                     .child(
-                        BohrIconButton::new("mp-close", ThemeIconSlot::LibraryClear)
-                            .size(px(22.0), px(13.0))
-                            .color(pal.muted)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(cb) = &this.callbacks.on_close {
-                                    cb();
-                                }
-                                cx.notify();
-                            })),
+                        icon_pill(
+                            "mp-close",
+                            ThemeIconSlot::LibraryClear,
+                            22.0,
+                            13.0,
+                            pal.muted,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(cb) = &this.callbacks.on_close {
+                                cb();
+                            }
+                            cx.notify();
+                        })),
                     ),
             );
         }
@@ -1925,13 +2268,17 @@ impl Render for MiniPlayerWindow {
             );
         }
 
+        // Standalone transparent popup windows have no in-swapchain backdrop behind them;
+        // disabling `LiquidGlassBox`'s in-swapchain Kawase capture avoids blurring GPUI's
+        // Pass-0 opaque inner quads (such as the solid white play disc) onto themselves.
         let glass_box = LiquidGlassBox::new()
             .id("mini-player-glass")
-            .enabled(!self.experience_theme.is_active() && profile.appearance.glass_blur > 0.0)
+            .enabled(false)
             .corner_radius(px(pal.corner_radius))
             .border_width(px(pal.border_width))
             .border_color(pal.border)
-            .fallback_bg(pal.surface_bg)
+            .box_shadows(vec![])
+            .fallback_bg(Hsla::transparent_black())
             .size_full()
             .child(surface_bg.relative().child(shell_content));
 

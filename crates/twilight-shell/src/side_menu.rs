@@ -9,8 +9,9 @@ use crate::view_model::{NavigationPageEntry, ShellAction, ShellActions, ShellVie
 use gpui::prelude::*;
 use gpui::{AnyElement, FontWeight, Hsla, MouseButton, div, px, rgb, rgba};
 use serde::{Deserialize, Serialize};
-use twilight_theme::ThemeMode;
 use twilight_theme::presets::BuiltInThemePresetId;
+use twilight_theme::{ThemeIconSlot, ThemeMode};
+use twilight_ui::ThemeIcon;
 
 /// Gap maintained above an overlapping painted `PlayerBar` (`SIDE_MENU_OVERLAP_GAP = 10`).
 pub const SIDE_MENU_OVERLAP_GAP_PX: f32 = 10.0;
@@ -358,51 +359,106 @@ fn nav_palette(model: &ShellViewModel) -> (Hsla, Hsla, Hsla, Hsla, Hsla, Hsla) {
     let dark = model.theme_mode == ThemeMode::Dark;
     let bg = if model.preset_id == BuiltInThemePresetId::ZenMinimal {
         rgba(0x00000000).into()
-    } else if model.liquid_glass_chrome {
-        if dark {
-            rgba(0x16181db8).into()
-        } else {
-            rgba(0xffffffb8).into()
-        }
     } else if dark {
-        rgba(0x191b22eb).into()
+        rgb(0x13151a).into()
     } else {
-        rgba(0xf9fafceb).into()
+        rgb(0xf8f9fc).into()
     };
     let text: Hsla = if dark {
-        rgb(0xe2e8f0).into()
+        rgb(0xd8dde8).into()
     } else {
         rgb(0x334155).into()
     };
     let active_bg: Hsla = if model.preset_id == BuiltInThemePresetId::ZenMinimal {
         rgba(0x00000000).into()
     } else if dark {
-        rgba(0xffffff1a).into()
+        rgba(0x3b82f624).into()
     } else {
-        rgba(0x7c4dff1a).into()
+        rgba(0x2563eb18).into()
     };
     let hover_bg: Hsla = if dark {
-        rgba(0xffffff10).into()
+        rgba(0xffffff0e).into()
     } else {
-        rgba(0x0f172a0d).into()
+        rgba(0x0f172a0b).into()
     };
     let accent: Hsla = if dark {
-        rgb(0xa885f7).into()
+        rgb(0x60a5fa).into()
     } else {
-        rgb(0x7c4dff).into()
+        rgb(0x2563eb).into()
     };
     let hairline: Hsla = if dark {
-        rgba(0xffffff1a).into()
+        rgba(0xffffff14).into()
     } else {
-        rgba(0x0f172a18).into()
+        rgba(0x0f172a14).into()
     };
     (bg, text, active_bg, hover_bg, accent, hairline)
+}
+
+fn slot_for_nav_entry(icon: &str, id: &str) -> ThemeIconSlot {
+    let icon_lower = icon.trim().to_ascii_lowercase();
+    match icon_lower.as_str() {
+        "navigation.home" => return ThemeIconSlot::NavigationHome,
+        "navigation.songs" => return ThemeIconSlot::NavigationSongs,
+        "navigation.artists" => return ThemeIconSlot::NavigationArtists,
+        "navigation.albums" => return ThemeIconSlot::NavigationAlbums,
+        "navigation.genres" => return ThemeIconSlot::NavigationGenres,
+        "navigation.playlists" => return ThemeIconSlot::NavigationPlaylists,
+        "navigation.folders" => return ThemeIconSlot::NavigationFolders,
+        "navigation.recent" => return ThemeIconSlot::NavigationRecent,
+        "navigation.analytics" => return ThemeIconSlot::NavigationAnalytics,
+        "navigation.streaming" => return ThemeIconSlot::NavigationStreaming,
+        "navigation.radio" => return ThemeIconSlot::NavigationRadio,
+        "navigation.network" => return ThemeIconSlot::NavigationNetwork,
+        "navigation.zones" => return ThemeIconSlot::NavigationZones,
+        "navigation.plugin" => return ThemeIconSlot::NavigationPlugin,
+        "navigation.cloud" => return ThemeIconSlot::NavigationCloud,
+        "navigation.favorite" => return ThemeIconSlot::NavigationFavorite,
+        "navigation.import" => return ThemeIconSlot::NavigationImport,
+        _ => {}
+    }
+
+    let id_lower = id.to_ascii_lowercase();
+    if id_lower.contains("home") {
+        ThemeIconSlot::NavigationHome
+    } else if id_lower.contains("search") {
+        ThemeIconSlot::NavigationSearch
+    } else if id_lower.contains("song") || id_lower.contains("library") {
+        ThemeIconSlot::NavigationSongs
+    } else if id_lower.contains("artist") {
+        ThemeIconSlot::NavigationArtists
+    } else if id_lower.contains("album") {
+        ThemeIconSlot::NavigationAlbums
+    } else if id_lower.contains("genre") {
+        ThemeIconSlot::NavigationGenres
+    } else if id_lower.contains("playlist") {
+        ThemeIconSlot::NavigationPlaylists
+    } else if id_lower.contains("folder") {
+        ThemeIconSlot::NavigationFolders
+    } else if id_lower.contains("recent") {
+        ThemeIconSlot::NavigationRecent
+    } else if id_lower.contains("analytic") || id_lower.contains("stat") {
+        ThemeIconSlot::NavigationAnalytics
+    } else if id_lower.contains("stream") || id_lower.contains("online") {
+        ThemeIconSlot::NavigationStreaming
+    } else if id_lower.contains("radio") || id_lower.contains("podcast") {
+        ThemeIconSlot::NavigationRadio
+    } else if id_lower.contains("net") || id_lower.contains("nas") || id_lower.contains("dav") {
+        ThemeIconSlot::NavigationNetwork
+    } else if id_lower.contains("zone") || id_lower.contains("cast") || id_lower.contains("room") {
+        ThemeIconSlot::NavigationZones
+    } else if id_lower.contains("plug") {
+        ThemeIconSlot::NavigationPlugin
+    } else if id_lower.contains("cloud") {
+        ThemeIconSlot::NavigationCloud
+    } else {
+        ThemeIconSlot::NavigationSongs
+    }
 }
 
 fn render_nav_row(
     id: impl Into<gpui::ElementId>,
     title: &str,
-    icon_text: &str,
+    icon_slot: ThemeIconSlot,
     active: bool,
     is_child: bool,
     rail: bool,
@@ -416,6 +472,7 @@ fn render_nav_row(
     on_click_action: ShellAction,
     actions: ShellActions,
 ) -> AnyElement {
+    let fg = if active { accent } else { text_color };
     let mut row = div()
         .id(id.into())
         .relative()
@@ -438,7 +495,7 @@ fn render_nav_row(
         } else {
             rgba(0x00000000).into()
         })
-        .text_color(if active { accent } else { text_color })
+        .text_color(fg)
         .cursor_pointer()
         .hover(move |s| if active { s } else { s.bg(hover_bg) })
         .on_mouse_down(MouseButton::Left, move |_ev, _w, _cx| {
@@ -449,18 +506,7 @@ fn render_nav_row(
         row = row.justify_center();
     }
 
-    if active && !zen_dot {
-        row = row.child(
-            div()
-                .absolute()
-                .left(px(2.0))
-                .top(px(10.0))
-                .bottom(px(10.0))
-                .w(px(2.0))
-                .rounded(px(2.0))
-                .bg(accent),
-        );
-    } else if active && zen_dot {
+    if active && zen_dot {
         row = row.child(
             div()
                 .absolute()
@@ -474,6 +520,7 @@ fn render_nav_row(
     }
 
     if !is_child || rail {
+        let icon_px = if rail { 18.0 } else { 16.5 };
         row = row.child(
             div()
                 .flex()
@@ -482,9 +529,11 @@ fn render_nav_row(
                 .w(px(22.0))
                 .h(px(22.0))
                 .flex_shrink_0()
-                .text_size(px(13.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(icon_text.to_string()),
+                .child(
+                    ThemeIcon::new(icon_slot)
+                        .size(px(icon_px))
+                        .color(if active { accent } else { fg.opacity(0.84) }),
+                ),
         );
     }
 
@@ -492,8 +541,11 @@ fn render_nav_row(
         row = row.child(
             div()
                 .flex_1()
+                .min_w(px(0.0))
+                .whitespace_nowrap()
                 .overflow_hidden()
-                .text_size(px(if is_child { 13.0 } else { 14.0 }))
+                .text_ellipsis()
+                .text_size(px(if is_child { 13.0 } else { 13.5 }))
                 .font_weight(if active {
                     FontWeight::SEMIBOLD
                 } else {
@@ -501,6 +553,100 @@ fn render_nav_row(
                 })
                 .child(title.to_string()),
         );
+    }
+
+    row.into_any_element()
+}
+
+fn render_group_header_row(
+    id: impl Into<gpui::ElementId>,
+    title: &str,
+    group_id: &str,
+    is_expanded: bool,
+    active: bool,
+    rail: bool,
+    row_height: f32,
+    item_radius: f32,
+    text_color: Hsla,
+    active_bg: Hsla,
+    hover_bg: Hsla,
+    accent: Hsla,
+    actions: ShellActions,
+) -> AnyElement {
+    let lead_slot = if group_id == "streaming" {
+        ThemeIconSlot::NavigationStreaming
+    } else if group_id == "connect" {
+        ThemeIconSlot::NavigationNetwork
+    } else {
+        ThemeIconSlot::NavigationSongs
+    };
+    let chevron_slot = if is_expanded {
+        ThemeIconSlot::NavigationCollapse
+    } else {
+        ThemeIconSlot::NavigationExpand
+    };
+    let fg = if active { accent } else { text_color };
+    let gid = group_id.to_string();
+
+    let mut row = div()
+        .id(id.into())
+        .flex()
+        .flex_row()
+        .items_center()
+        .h(px(row_height))
+        .w_full()
+        .rounded(px(item_radius))
+        .gap(px(10.0))
+        .px(px(if rail { 0.0 } else { 12.0 }))
+        .bg(if active {
+            active_bg
+        } else {
+            rgba(0x00000000).into()
+        })
+        .text_color(fg)
+        .cursor_pointer()
+        .hover(move |s| if active { s } else { s.bg(hover_bg) })
+        .on_mouse_down(MouseButton::Left, move |_ev, _w, _cx| {
+            actions.dispatch(&ShellAction::ToggleGroup(gid.clone()));
+        });
+
+    if rail {
+        row = row.justify_center();
+    }
+
+    row = row.child(
+        div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .w(px(22.0))
+            .h(px(22.0))
+            .flex_shrink_0()
+            .child(ThemeIcon::new(lead_slot).size(px(16.5)).color(if active {
+                accent
+            } else {
+                fg.opacity(0.84)
+            })),
+    );
+
+    if !rail {
+        row = row
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .text_size(px(13.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(title.to_string()),
+            )
+            .child(
+                ThemeIcon::new(chevron_slot)
+                    .size(px(13.0))
+                    .color(fg.opacity(0.55)),
+            );
     }
 
     row.into_any_element()
@@ -541,21 +687,19 @@ pub fn render_side_menu(
                 .collect();
             let contains_active = group_children.iter().any(|p| p.id == model.active_page_id);
 
-            let group_btn = render_nav_row(
+            let group_btn = render_group_header_row(
                 gpui::SharedString::from(format!("nav-group-{group_id}")),
                 group_title,
-                if is_expanded { "v" } else { ">" },
+                group_id,
+                is_expanded,
                 !is_expanded && contains_active,
-                false,
                 rail,
-                zen_dot,
                 geometry.row_height_px,
                 profile.navigation.item_radius_px,
                 text_color,
                 active_bg,
                 hover_bg,
                 accent,
-                ShellAction::ToggleGroup(group_id.clone()),
                 actions.clone(),
             );
 
@@ -566,31 +710,14 @@ pub fn render_side_menu(
                     .flex()
                     .flex_col()
                     .gap(px(2.0))
-                    .py(px(4.0))
+                    .py(px(2.0))
                     .pl(px(geometry.child_indent_px));
-
-                // Vertical tree stem line (`left: 23px` / `28px` / `5px`, `top: 8px`, `bottom: 12px`).
-                children_col = children_col.child(
-                    div()
-                        .absolute()
-                        .left(px(geometry.tree_stem_left_px))
-                        .top(px(8.0))
-                        .bottom(px(12.0))
-                        .w(px(SIDE_MENU_TREE_STEM_WIDTH_PX))
-                        .bg(hairline),
-                );
 
                 for child in group_children {
                     children_col = children_col.child(render_nav_row(
                         gpui::SharedString::from(format!("nav-child-{}", child.id)),
                         &child.title,
-                        child
-                            .title
-                            .chars()
-                            .next()
-                            .unwrap_or('*')
-                            .to_string()
-                            .as_str(),
+                        slot_for_nav_entry(&child.icon, &child.id),
                         model.active_page_id == child.id,
                         true,
                         rail,
@@ -609,16 +736,10 @@ pub fn render_side_menu(
             }
             nav_list = nav_list.child(group_wrap);
         } else {
-            let short = entry
-                .title
-                .chars()
-                .next()
-                .map(|c| c.to_string())
-                .unwrap_or_else(|| "*".to_string());
             nav_list = nav_list.child(render_nav_row(
                 gpui::SharedString::from(format!("nav-item-{}", entry.id)),
                 &entry.title,
-                &short,
+                slot_for_nav_entry(&entry.icon, &entry.id),
                 model.active_page_id == entry.id,
                 false,
                 rail,
@@ -651,15 +772,15 @@ pub fn render_side_menu(
         )
         .child(render_nav_row(
             "nav-tool-import",
-            "Import",
-            "+",
+            "导入歌曲",
+            ThemeIconSlot::NavigationImport,
             false,
             false,
             rail,
             false,
             geometry.row_height_px,
             profile.navigation.item_radius_px,
-            text_color.opacity(0.8),
+            text_color.opacity(0.84),
             active_bg,
             hover_bg,
             accent,
@@ -668,15 +789,15 @@ pub fn render_side_menu(
         ))
         .child(render_nav_row(
             "nav-tool-edit-pages",
-            "Edit Pages",
-            "/",
+            "编辑页面",
+            ThemeIconSlot::NavigationLayers,
             false,
             false,
             rail,
             false,
             geometry.row_height_px,
             profile.navigation.item_radius_px,
-            text_color.opacity(0.8),
+            text_color.opacity(0.84),
             active_bg,
             hover_bg,
             accent,
@@ -727,8 +848,22 @@ pub fn render_side_menu(
                 .text_size(px(12.0))
                 .font_weight(FontWeight::BOLD)
                 .text_color(text_color)
-                .child(div().w(px(28.0)).h(px(28.0)).rounded(px(6.0)).bg(accent))
-                .when(!rail, |this| this.child("Twilight Echo")),
+                .child(
+                    div()
+                        .w(px(28.0))
+                        .h(px(28.0))
+                        .rounded(px(8.0))
+                        .bg(accent)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            ThemeIcon::new(ThemeIconSlot::NavigationSongs)
+                                .size(px(15.0))
+                                .color(rgb(0xffffff)),
+                        ),
+                )
+                .when(!rail, |this| this.child("暮光回响")),
         );
     }
 
@@ -739,9 +874,10 @@ pub fn render_side_menu(
                 .flex_col()
                 .flex_1()
                 .min_h(px(0.0))
+                .overflow_hidden()
                 .pt(px(if rail { 12.0 } else { 16.0 }))
                 .px(px(if rail { 8.0 } else { 12.0 }))
-                .child(nav_list),
+                .child(nav_list.overflow_y_scroll().pb(px(8.0))),
         )
         .child(bottom_box);
 

@@ -7,30 +7,27 @@
 //! - [`BackgroundAppearanceCustomizer`]: Floating/embedded backdrop & liquid glass quick customizer.
 
 use super::{
-    WorkspacePalette, badge_pill, labeled_slider_row, labeled_switch_row, section_heading,
-    workspace_card, workspace_palette,
+    WorkspacePalette, labeled_slider_row, section_heading, workspace_card, workspace_palette,
 };
-use crate::controls::{
-    BohrButton, BohrButtonSize, BohrButtonVariant, BohrIconButton, BohrInput, BohrSwitch,
-    BohrSwitchSize, SearchField,
-};
+use crate::controls::{BohrButton, BohrButtonSize, BohrButtonVariant, BohrInput};
+use crate::hsla_from_rgb_u8;
+use crate::icons::ThemeIcon;
 use crate::overlays::ModalDialogShell;
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement, PathBuilder,
-    RenderOnce, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Window,
-    canvas, div, point, px,
+    App, ElementId, FontWeight, InteractiveElement as _, IntoElement, MouseButton, ParentElement,
+    PathBuilder, Pixels, Point, RenderOnce, SharedString, StyleRefinement, Styled, Window, canvas,
+    div, linear_color_stop, linear_gradient, point, px, rgb, rgba,
 };
 use serde::{Deserialize, Serialize};
 use std::rc::Rc;
 use twilight_theme::{
-    APPEARANCE_LAYER_SCOPES, AppBackgroundKind, AppBackgroundPage, AppearanceDraft,
-    AppearanceLayerScope, AppearanceLayersSettings, BUILT_IN_THEME_PRESET_IDS,
-    ComponentMaterialMode, ContrastDiagnostic, ContrastGuardMode, CssDiagnosticSeverity,
+    AppBackgroundKind, AppBackgroundPage, AppearanceDraft, AppearanceLayerScope,
+    AppearanceLayersSettings, ComponentMaterialMode, ContrastDiagnostic, ContrastGuardMode,
     LiquidGlassSettings, ShellSlotPlacement, THEME_SHELL_SLOT_IDS, THEME_SHELL_TRACK_IDS,
-    THEME_TOKEN_DEFINITIONS, ThemeIconSlot, ThemeProfileV2, ThemeShellGrid, ThemeShellGridArea,
-    ThemeShellLayout, ThemeShellNavigationMode, ThemeShellSlotId, ThemeShellTrackId,
-    ThemeTokenDefinition, ThemeTone, WORKSHOP_LAYER_LIMIT, WORKSHOP_SURFACES,
-    WORKSHOP_TEMPLATE_IDS, WorkshopDiagnostic, WorkshopDiagnosticReport, WorkshopLayer,
+    ThemeIconSlot, ThemeProfileV2, ThemeShellGrid, ThemeShellGridArea, ThemeShellLayout,
+    ThemeShellNavigationMode, ThemeShellSlotId, ThemeShellTrackId, ThemeTokenDefinition, ThemeTone,
+    WORKSHOP_LAYER_LIMIT, WorkshopDiagnostic, WorkshopDiagnosticReport, WorkshopLayer,
     WorkshopLayerKind, WorkshopProject, WorkshopSurface, compile_workshop_theme,
     create_workshop_template, diagnose_workshop_project, get_built_in_theme_preset,
     repair_workshop_diagnostic, theme_tokens_to_css_variables,
@@ -716,1302 +713,1416 @@ impl AppearancePageView {
         self
     }
 
-    fn render_top_bar(&self, _pal: &WorkspacePalette) -> gpui::Div {
+    fn render_top_header(&self, pal: &WorkspacePalette) -> gpui::Div {
         let model = &self.model;
-        let on_tab_adj = self.actions.on_select_tab.clone();
-        let on_tab_stu = self.actions.on_select_tab.clone();
-        let on_tab_ws = self.actions.on_select_tab.clone();
-        let on_tone_l = self.actions.on_set_tone.clone();
-        let on_tone_d = self.actions.on_set_tone.clone();
-        let on_undo = self.actions.on_undo.clone();
-        let on_redo = self.actions.on_redo.clone();
-        let on_save = self.actions.on_save.clone();
+        let dark = pal.is_dark;
+        let ink = if dark { rgb(0xf8fafc) } else { rgb(0x0f172a) };
+        let muted = if dark { rgb(0x8e98ab) } else { rgb(0x64748b) };
+        let on_export = self.actions.on_workshop_export_tep.clone();
+        let on_back_adj = self.actions.on_select_tab.clone();
+        let on_go_ws = self.actions.on_select_tab.clone();
+
+        let preset_name = get_built_in_theme_preset(&model.selected_preset_id)
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| "Twilight Default".to_string());
+        let preset_label = match model.active_tab {
+            AppearanceWorkspaceTab::Workshop => format!("{preset_name} 自定义"),
+            _ => preset_name,
+        };
 
         div()
+            .w_full()
+            .px(px(40.0))
+            .pt(px(18.0))
+            .pb(px(12.0))
             .flex()
-            .flex_wrap()
+            .flex_row()
             .items_center()
             .justify_between()
-            .gap(px(10.0))
+            .child(
+                div()
+                    .text_size(px(24.0))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(ink)
+                    .child("自定义主题"),
+            )
             .child(
                 div()
                     .flex()
+                    .flex_row()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(px(18.0))
                     .child(
-                        BohrButton::new(format!("{}-tab-adj", self.id), "实时外观调校")
-                            .variant(if model.active_tab == AppearanceWorkspaceTab::Adjust {
-                                BohrButtonVariant::Primary
-                            } else {
-                                BohrButtonVariant::Secondary
-                            })
-                            .size(BohrButtonSize::Sm)
-                            .icon(ThemeIconSlot::NavigationAppearance)
-                            .on_click(move |_, w, a| {
-                                if let Some(cb) = &on_tab_adj {
-                                    cb(AppearanceWorkspaceTab::Adjust, w, a);
+                        div()
+                            .id(ElementId::Name(SharedString::from(format!(
+                                "{}-export-tep",
+                                self.id
+                            ))))
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(ink)
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, move |_, w, a| {
+                                if let Some(cb) = &on_export {
+                                    cb(w, a);
                                 }
-                            }),
+                            })
+                            .child("↓ 导出 .TEP"),
+                    )
+                    .when(model.active_tab != AppearanceWorkspaceTab::Adjust, |this| {
+                        this.child(
+                            div()
+                                .id(ElementId::Name(SharedString::from(format!(
+                                    "{}-back-adj",
+                                    self.id
+                                ))))
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(ink)
+                                .cursor_pointer()
+                                .on_mouse_down(MouseButton::Left, move |_, w, a| {
+                                    if let Some(cb) = &on_back_adj {
+                                        cb(AppearanceWorkspaceTab::Adjust, w, a);
+                                    }
+                                })
+                                .child("← 常用调整"),
+                        )
+                    })
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(muted)
+                            .child(preset_label),
                     )
                     .child(
-                        BohrButton::new(format!("{}-tab-stu", self.id), "Theme Studio 工作室")
-                            .variant(if model.active_tab == AppearanceWorkspaceTab::Studio {
-                                BohrButtonVariant::Primary
-                            } else {
-                                BohrButtonVariant::Secondary
-                            })
-                            .size(BohrButtonSize::Sm)
-                            .icon(ThemeIconSlot::NavigationLayers)
-                            .on_click(move |_, w, a| {
-                                if let Some(cb) = &on_tab_stu {
-                                    cb(AppearanceWorkspaceTab::Studio, w, a);
-                                }
-                            }),
-                    )
-                    .child(
-                        BohrButton::new(format!("{}-tab-ws", self.id), "Theme Workshop 工坊")
-                            .variant(if model.active_tab == AppearanceWorkspaceTab::Workshop {
-                                BohrButtonVariant::Primary
-                            } else {
-                                BohrButtonVariant::Secondary
-                            })
-                            .size(BohrButtonSize::Sm)
-                            .icon(ThemeIconSlot::NavigationPlugin)
-                            .on_click(move |_, w, a| {
-                                if let Some(cb) = &on_tab_ws {
+                        div()
+                            .id(ElementId::Name(SharedString::from(format!(
+                                "{}-more-ws",
+                                self.id
+                            ))))
+                            .text_size(px(15.0))
+                            .text_color(muted)
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, move |_, w, a| {
+                                if let Some(cb) = &on_go_ws {
                                     cb(AppearanceWorkspaceTab::Workshop, w, a);
                                 }
-                            }),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(
-                        BohrButton::new(format!("{}-tone-light", self.id), "纯白浅色")
-                            .variant(if model.tone == ThemeTone::PureWhite {
-                                BohrButtonVariant::Primary
-                            } else {
-                                BohrButtonVariant::Ghost
                             })
-                            .size(BohrButtonSize::Sm)
-                            .icon(ThemeIconSlot::NavigationDay)
-                            .on_click(move |_, w, a| {
-                                if let Some(cb) = &on_tone_l {
-                                    cb(ThemeTone::PureWhite, w, a);
-                                }
-                            }),
-                    )
-                    .child(
-                        BohrButton::new(format!("{}-tone-dark", self.id), "深邃暗色")
-                            .variant(if model.tone == ThemeTone::Dark {
-                                BohrButtonVariant::Primary
-                            } else {
-                                BohrButtonVariant::Ghost
-                            })
-                            .size(BohrButtonSize::Sm)
-                            .icon(ThemeIconSlot::NavigationNight)
-                            .on_click(move |_, w, a| {
-                                if let Some(cb) = &on_tone_d {
-                                    cb(ThemeTone::Dark, w, a);
-                                }
-                            }),
-                    )
-                    .child(
-                        BohrIconButton::new(
-                            format!("{}-undo", self.id),
-                            ThemeIconSlot::NavigationBack,
-                        )
-                        .variant(BohrButtonVariant::Ghost)
-                        .disabled(!model.can_undo)
-                        .on_click(move |_, w, a| {
-                            if let Some(cb) = &on_undo {
-                                cb(w, a);
-                            }
-                        }),
-                    )
-                    .child(
-                        BohrIconButton::new(
-                            format!("{}-redo", self.id),
-                            ThemeIconSlot::NavigationRefresh,
-                        )
-                        .variant(BohrButtonVariant::Ghost)
-                        .disabled(!model.can_redo)
-                        .on_click(move |_, w, a| {
-                            if let Some(cb) = &on_redo {
-                                cb(w, a);
-                            }
-                        }),
-                    )
-                    .child(
-                        BohrButton::new(
-                            format!("{}-save", self.id),
-                            if model.dirty {
-                                "保存并应用 *"
-                            } else {
-                                "已应用"
-                            },
-                        )
-                        .variant(if model.dirty {
-                            BohrButtonVariant::Primary
-                        } else {
-                            BohrButtonVariant::Secondary
-                        })
-                        .size(BohrButtonSize::Sm)
-                        .on_click(move |_, w, a| {
-                            if let Some(cb) = &on_save {
-                                cb(w, a);
-                            }
-                        }),
+                            .child("⋯"),
                     ),
             )
     }
 
-    fn render_part_selector(&self, pal: &WorkspacePalette) -> gpui::Div {
-        let mut strip = div().flex().flex_wrap().gap(px(6.0));
-        for meta in ALL_APPEARANCE_PARTS {
-            let selected = self.model.active_part == meta.id;
-            let pid = meta.id;
-            let on_sel = self.actions.on_select_part.clone();
-            strip = strip.child(
-                BohrButton::new(format!("{}-part-{}", self.id, meta.key), meta.label)
-                    .variant(if selected {
-                        BohrButtonVariant::Primary
-                    } else {
-                        BohrButtonVariant::Secondary
-                    })
-                    .size(BohrButtonSize::Sm)
-                    .on_click(move |_, w, a| {
-                        if let Some(cb) = &on_sel {
-                            cb(pid, w, a);
-                        }
-                    }),
-            );
-        }
-        let meta = self.model.active_part.meta();
-        workspace_card(format!("{}-parts-strip", self.id), pal)
-            .child(section_heading(
-                format!("12 部件画布选择器 · 当前: {}", meta.label),
-                meta.hint,
-                pal,
-            ))
-            .child(strip)
-    }
+    fn render_mini_vinyl_canvas(show_front_sleeve: bool) -> gpui::Div {
+        let circle_pts = |cx_f: f32, cy_f: f32, r: f32, seg: usize| -> Vec<Point<Pixels>> {
+            (0..seg)
+                .map(|i| {
+                    let a = (i as f32 / seg as f32) * std::f32::consts::TAU;
+                    point(px(cx_f + r * a.cos()), px(cy_f + r * a.sin()))
+                })
+                .collect()
+        };
 
-    fn render_window_preview(&self, pal: &WorkspacePalette) -> gpui::Div {
-        let projections = project_appearance_layers_2d(self.model.camera, self.model.active_part);
-        let cam = self.model.camera;
-        let on_surf = self.actions.on_select_preview_surface.clone();
-
-        let mut surface_row = div().flex().items_center().gap(px(6.0));
-        for &surf in ThemePreviewSurface::ALL {
-            let active = self.model.preview_surface == surf;
-            let cb_s = on_surf.clone();
-            surface_row = surface_row.child(
-                BohrButton::new(format!("{}-prev-s-{:?}", self.id, surf), surf.label())
-                    .variant(if active {
-                        BohrButtonVariant::Primary
-                    } else {
-                        BohrButtonVariant::Ghost
-                    })
-                    .size(BohrButtonSize::Sm)
-                    .on_click(move |_, w, a| {
-                        if let Some(cb) = &cb_s {
-                            cb(surf, w, a);
-                        }
-                    }),
-            );
-        }
-
-        let cam_yaw = cam.clamp();
-        let cam_pitch = cam.clamp();
-        let cam_zoom = cam.clamp();
-        let mut cam_rest = cam.clamp();
-        cam_rest.restore_2d();
-        let on_cam1 = self.actions.on_update_camera.clone();
-        let on_cam2 = self.actions.on_update_camera.clone();
-        let on_cam3 = self.actions.on_update_camera.clone();
-        let on_cam4 = self.actions.on_update_camera.clone();
-        let on_cam5 = self.actions.on_update_camera.clone();
-
-        // Draw curved ViewAngle ruler arcs with GPUI PathBuilder + stacked projected cards.
-        let arc_color = pal.primary;
-        let guide_color = pal.card_border;
-        let angle_canvas = canvas(
+        let vinyl_layer = canvas(
             |bounds, _, _| bounds,
             move |bounds, _, win, _| {
-                let w = f32::from(bounds.size.width).max(1.0);
-                let h = f32::from(bounds.size.height).max(1.0);
-                let mut yaw_arc = PathBuilder::stroke(px(1.6));
-                yaw_arc.move_to(point(
-                    bounds.origin.x + px(12.0),
-                    bounds.origin.y + px(h - 10.0),
-                ));
-                yaw_arc.curve_to(
-                    point(
-                        bounds.origin.x + px(w - 12.0),
-                        bounds.origin.y + px(h - 10.0),
-                    ),
-                    point(
-                        bounds.origin.x + px(w * 0.5),
-                        bounds.origin.y + px(h - 32.0),
-                    ),
-                );
-                if let Ok(path) = yaw_arc.build() {
-                    win.paint_path(path, guide_color);
+                let cx_f = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.62;
+                let cy_f = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.50;
+                let r = 74.0_f32;
+
+                // Soft shadow
+                let sh_pts = circle_pts(cx_f + 3.0, cy_f + 6.0, r + 3.0, 56);
+                let mut sh_pb = PathBuilder::fill();
+                sh_pb.add_polygon(&sh_pts, true);
+                if let Ok(path) = sh_pb.build() {
+                    win.paint_path(path, hsla_from_rgb_u8(0, 0, 0, 0.35));
                 }
-                let yaw_norm = ((cam.yaw_deg - APPEARANCE_CAMERA_YAW_MIN)
-                    / (APPEARANCE_CAMERA_YAW_MAX - APPEARANCE_CAMERA_YAW_MIN))
-                    as f32;
-                let mx = bounds.origin.x + px(12.0 + (w - 24.0) * yaw_norm);
-                let my = bounds.origin.y + px(h - 20.0);
-                let mut marker = PathBuilder::fill();
-                marker.add_polygon(
-                    &[
-                        point(mx - px(5.0), my),
-                        point(mx, my - px(5.0)),
-                        point(mx + px(5.0), my),
-                        point(mx, my + px(5.0)),
-                    ],
-                    true,
-                );
-                if let Ok(path) = marker.build() {
-                    win.paint_path(path, arc_color);
+
+                // Pure white grooved vinyl body
+                let outer_pts = circle_pts(cx_f, cy_f, r, 64);
+                let mut body_pb = PathBuilder::fill();
+                body_pb.add_polygon(&outer_pts, true);
+                if let Ok(path) = body_pb.build() {
+                    win.paint_path(path, hsla_from_rgb_u8(244, 246, 250, 0.98));
+                }
+
+                for i in 0..8 {
+                    let g_r = r * (0.44 + (i as f32) * 0.068);
+                    let g_pts = circle_pts(cx_f, cy_f, g_r, 56);
+                    let mut g_pb = PathBuilder::stroke(px(0.9));
+                    g_pb.add_polygon(&g_pts, true);
+                    if let Ok(path) = g_pb.build() {
+                        win.paint_path(path, hsla_from_rgb_u8(204, 210, 222, 0.60));
+                    }
+                }
+
+                // Royal-blue center label
+                let lbl_pts = circle_pts(cx_f, cy_f, r * 0.32, 40);
+                let mut lbl_pb = PathBuilder::fill();
+                lbl_pb.add_polygon(&lbl_pts, true);
+                if let Ok(path) = lbl_pb.build() {
+                    win.paint_path(path, hsla_from_rgb_u8(37, 99, 235, 1.0));
+                }
+                let hole_pts = circle_pts(cx_f, cy_f, r * 0.10, 24);
+                let mut hole_pb = PathBuilder::fill();
+                hole_pb.add_polygon(&hole_pts, true);
+                if let Ok(path) = hole_pb.build() {
+                    win.paint_path(path, hsla_from_rgb_u8(18, 24, 38, 0.92));
                 }
             },
         )
-        .h(px(36.0))
-        .w_full();
-
-        let mut layer_stage = div()
-            .relative()
-            .w_full()
-            .h(px(210.0))
-            .overflow_hidden()
-            .rounded(pal.radius_md)
-            .bg(pal.bg)
-            .border_1()
-            .border_color(pal.card_border);
-        for (idx, layer) in projections.iter().enumerate() {
-            let part = layer.part;
-            let on_pick = self.actions.on_select_part.clone();
-            let active = self.model.active_part == part;
-            let pad_base = 24.0 + idx as f32 * 4.0;
-            layer_stage = layer_stage.child(
-                div()
-                    .id(ElementId::Name(SharedString::from(format!(
-                        "{}-lyr-{}",
-                        self.id, layer.layer_id
-                    ))))
-                    .absolute()
-                    .left(px(pad_base + layer.offset_x))
-                    .top(px(22.0 + idx as f32 * 18.0 + layer.offset_y))
-                    .w(px(240.0 * layer.scale.min(1.25)))
-                    .h(px(64.0))
-                    .px(px(10.0))
-                    .py(px(6.0))
-                    .rounded(pal.radius_md)
-                    .bg(if active {
-                        pal.primary_soft
-                    } else {
-                        pal.card_bg
-                    })
-                    .border_1()
-                    .border_color(if active { pal.primary } else { pal.card_border })
-                    .opacity(layer.opacity)
-                    .cursor_pointer()
-                    .on_click(move |_, w, a| {
-                        if let Some(cb) = &on_pick {
-                            cb(part, w, a);
-                        }
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(pal.fg)
-                                    .child(format!("L{} · {}", idx + 1, layer.label)),
-                            )
-                            .child(badge_pill(layer.layer_id, pal.fg_muted, pal.hover_bg)),
-                    ),
-            );
-        }
-
-        workspace_card(format!("{}-preview", self.id), pal)
-            .flex_1()
-            .min_w(px(330.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .child(section_heading(
-                        "2D/3D 分层窗口预览 (AppearanceWindowPreview)",
-                        "点击层卡片定位部件 · 调节俯仰/偏航开启爆炸图",
-                        pal,
-                    ))
-                    .child(surface_row),
-            )
-            .child(layer_stage)
-            .child(angle_canvas)
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(10.0))
-                    .child(div().w(px(160.0)).child(labeled_slider_row(
-                        format!("{}-cam-yaw", self.id),
-                        "左右视角 (Yaw)",
-                        "°",
-                        cam.yaw_deg,
-                        APPEARANCE_CAMERA_YAW_MIN,
-                        APPEARANCE_CAMERA_YAW_MAX,
-                        1.0,
-                        false,
-                        move |v, w, a| {
-                            if let Some(cb) = &on_cam1 {
-                                let mut next = cam_yaw;
-                                next.yaw_deg = v;
-                                next.exploded_3d = true;
-                                cb(next.clamp(), w, a);
-                            }
-                        },
-                        pal,
-                    )))
-                    .child(div().w(px(160.0)).child(labeled_slider_row(
-                        format!("{}-cam-pitch", self.id),
-                        "上下视角 (Pitch)",
-                        "°",
-                        cam.pitch_deg,
-                        APPEARANCE_CAMERA_PITCH_MIN,
-                        APPEARANCE_CAMERA_PITCH_MAX,
-                        1.0,
-                        false,
-                        move |v, w, a| {
-                            if let Some(cb) = &on_cam2 {
-                                let mut next = cam_pitch;
-                                next.pitch_deg = v;
-                                next.exploded_3d = true;
-                                cb(next.clamp(), w, a);
-                            }
-                        },
-                        pal,
-                    )))
-                    .child(div().w(px(160.0)).child(labeled_slider_row(
-                        format!("{}-cam-zoom", self.id),
-                        "相机缩放 (Zoom)",
-                        "x",
-                        cam.zoom,
-                        APPEARANCE_CAMERA_ZOOM_MIN,
-                        APPEARANCE_CAMERA_ZOOM_MAX,
-                        0.05,
-                        false,
-                        move |v, w, a| {
-                            if let Some(cb) = &on_cam3 {
-                                let mut next = cam_zoom;
-                                next.zoom = v;
-                                cb(next.clamp(), w, a);
-                            }
-                        },
-                        pal,
-                    )))
-                    .child(
-                        BohrButton::new(format!("{}-cam-3d", self.id), "切换 3D 爆炸视图")
-                            .variant(if cam.exploded_3d {
-                                BohrButtonVariant::Primary
-                            } else {
-                                BohrButtonVariant::Secondary
-                            })
-                            .size(BohrButtonSize::Sm)
-                            .on_click(move |_, w, a| {
-                                if let Some(cb) = &on_cam4 {
-                                    let mut next = cam;
-                                    next.exploded_3d = !next.exploded_3d;
-                                    if next.exploded_3d && next.yaw_deg == 0.0 {
-                                        next.yaw_deg = 22.0;
-                                        next.pitch_deg = -10.0;
-                                    }
-                                    cb(next.clamp(), w, a);
-                                }
-                            }),
-                    )
-                    .child(
-                        BohrButton::new(format!("{}-cam-reset", self.id), "返回 2D")
-                            .variant(BohrButtonVariant::Ghost)
-                            .size(BohrButtonSize::Sm)
-                            .on_click(move |_, w, a| {
-                                if let Some(cb) = &on_cam5 {
-                                    cb(cam_rest, w, a);
-                                }
-                            }),
-                    ),
-            )
-    }
-
-    fn render_adjust_tab(&self, pal: &WorkspacePalette) -> gpui::Div {
-        let model = &self.model;
-        let preview = self.render_window_preview(pal);
-
-        // Surface Inspector (7 scopes x 2 tones + Liquid Glass tuning)
-        let mut scope_row = div().flex().flex_wrap().gap(px(4.0));
-        for &scope in APPEARANCE_LAYER_SCOPES {
-            let active = model.active_layer_scope == scope;
-            let on_scope = self.actions.on_select_layer_scope.clone();
-            scope_row = scope_row.child(
-                BohrButton::new(format!("{}-sc-{}", self.id, scope.as_str()), scope.as_str())
-                    .variant(if active {
-                        BohrButtonVariant::Primary
-                    } else {
-                        BohrButtonVariant::Secondary
-                    })
-                    .size(BohrButtonSize::Sm)
-                    .on_click(move |_, w, a| {
-                        if let Some(cb) = &on_scope {
-                            cb(scope, w, a);
-                        }
-                    }),
-            );
-        }
-
-        let lg = &model.draft.liquid_glass;
-        let tone_theme = match model.tone {
-            ThemeTone::PureWhite => lg.light,
-            ThemeTone::Dark => lg.dark,
-        };
-        let scope = model.active_layer_scope;
-        let cur_mode = model
-            .layers
-            .scopes
-            .get(&scope)
-            .map(|st| match model.tone {
-                ThemeTone::PureWhite => st.light.material.mode,
-                ThemeTone::Dark => st.dark.material.mode,
-            })
-            .unwrap_or(ComponentMaterialMode::Theme);
-
-        let mat_modes = [
-            (ComponentMaterialMode::Theme, "主题默认"),
-            (ComponentMaterialMode::Solid, "纯色实底"),
-            (ComponentMaterialMode::Frosted, "磨砂模糊"),
-            (ComponentMaterialMode::LiquidGlass, "液态玻璃"),
-        ];
-        let mut mat_row = div().flex().flex_wrap().gap(px(6.0));
-        for (mode_val, label) in mat_modes {
-            let on_mat = self.actions.on_update_material_mode.clone();
-            mat_row = mat_row.child(
-                BohrButton::new(format!("{}-mat-{:?}", self.id, mode_val), label)
-                    .variant(if cur_mode == mode_val {
-                        BohrButtonVariant::Primary
-                    } else {
-                        BohrButtonVariant::Secondary
-                    })
-                    .size(BohrButtonSize::Sm)
-                    .on_click(move |_, w, a| {
-                        if let Some(cb) = &on_mat {
-                            cb(scope, mode_val, w, a);
-                        }
-                    }),
-            );
-        }
-
-        let lg_base1 = *lg;
-        let lg_base2 = *lg;
-        let lg_base3 = *lg;
-        let lg_base4 = *lg;
-        let is_dark = model.tone == ThemeTone::Dark;
-        let on_lg1 = self.actions.on_update_liquid_glass.clone();
-        let on_lg2 = self.actions.on_update_liquid_glass.clone();
-        let on_lg3 = self.actions.on_update_liquid_glass.clone();
-        let on_lg4 = self.actions.on_update_liquid_glass.clone();
-
-        let inspector = workspace_card(format!("{}-inspector", self.id), pal)
-            .w(px(360.0))
-            .flex_shrink_0()
-            .child(section_heading(
-                "外观表面检视器 (7 作用域 × 2 色调)",
-                format!("当前图层域: {} ({:?})", scope.as_str(), model.tone),
-                pal,
-            ))
-            .child(scope_row)
-            .child(mat_row)
-            .child(labeled_slider_row(
-                format!("{}-lg-blur", self.id),
-                "Dual-Kawase 模糊半径",
-                "px",
-                tone_theme.blur_amount,
-                0.0,
-                24.0,
-                0.5,
-                false,
-                move |v, w, a| {
-                    if let Some(cb) = &on_lg1 {
-                        let mut next = lg_base1;
-                        if is_dark {
-                            next.dark.blur_amount = v;
-                        } else {
-                            next.light.blur_amount = v;
-                        }
-                        cb(next, w, a);
-                    }
-                },
-                pal,
-            ))
-            .child(labeled_slider_row(
-                format!("{}-lg-disp", self.id),
-                "液态折射位移强度",
-                "%",
-                tone_theme.displacement_scale,
-                0.0,
-                160.0,
-                1.0,
-                false,
-                move |v, w, a| {
-                    if let Some(cb) = &on_lg2 {
-                        let mut next = lg_base2;
-                        if is_dark {
-                            next.dark.displacement_scale = v;
-                        } else {
-                            next.light.displacement_scale = v;
-                        }
-                        cb(next, w, a);
-                    }
-                },
-                pal,
-            ))
-            .child(labeled_slider_row(
-                format!("{}-lg-sat", self.id),
-                "玻璃饱和度",
-                "%",
-                tone_theme.saturation,
-                80.0,
-                220.0,
-                1.0,
-                false,
-                move |v, w, a| {
-                    if let Some(cb) = &on_lg3 {
-                        let mut next = lg_base3;
-                        if is_dark {
-                            next.dark.saturation = v;
-                        } else {
-                            next.light.saturation = v;
-                        }
-                        cb(next, w, a);
-                    }
-                },
-                pal,
-            ))
-            .child(labeled_slider_row(
-                format!("{}-lg-spec", self.id),
-                "边缘高光不透明度",
-                "%",
-                tone_theme.specular_opacity,
-                0.0,
-                100.0,
-                1.0,
-                false,
-                move |v, w, a| {
-                    if let Some(cb) = &on_lg4 {
-                        let mut next = lg_base4;
-                        if is_dark {
-                            next.dark.specular_opacity = v;
-                        } else {
-                            next.light.specular_opacity = v;
-                        }
-                        cb(next, w, a);
-                    }
-                },
-                pal,
-            ));
+        .absolute()
+        .inset_0();
 
         div()
+            .relative()
+            .w(px(260.0))
+            .h(px(176.0))
+            .flex_shrink_0()
             .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .child(self.render_part_selector(pal))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_start()
-                    .gap(px(12.0))
-                    .child(preview)
-                    .child(inspector),
-            )
+            .items_center()
+            .child(vinyl_layer)
+            .when(show_front_sleeve, |this| {
+                this.child(
+                    div()
+                        .ml(px(18.0))
+                        .w(px(142.0))
+                        .h(px(142.0))
+                        .rounded(px(14.0))
+                        .bg(rgb(0x232730))
+                        .border_1()
+                        .border_color(rgba(0xffffff16))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            ThemeIcon::new(ThemeIconSlot::NavigationSongs)
+                                .size(px(44.0))
+                                .color(rgba(0xffffff88)),
+                        ),
+                )
+            })
     }
 
-    fn render_studio_tab(&self, pal: &WorkspacePalette) -> gpui::Div {
+    fn render_mini_window_stage(&self, _pal: &WorkspacePalette) -> gpui::Div {
         let model = &self.model;
+        let preview_dark = model.tone == ThemeTone::Dark;
+        let is_workshop = model.active_tab == AppearanceWorkspaceTab::Workshop;
+        let stage_bg = if preview_dark {
+            rgb(0x13151b)
+        } else {
+            rgb(0xf6f7fb)
+        };
+        let card_bg = if preview_dark {
+            rgba(0xffffff06)
+        } else {
+            rgba(0xffffffe8)
+        };
+        let border_c = if preview_dark {
+            rgba(0xffffff12)
+        } else {
+            rgba(0x0f172a12)
+        };
+        let ink = if preview_dark {
+            rgb(0xf8fafc)
+        } else {
+            rgb(0x0f172a)
+        };
+        let muted = if preview_dark {
+            rgb(0x8a93a6)
+        } else {
+            rgb(0x64748b)
+        };
 
-        // 10 Studio Domains sidebar
-        let mut domain_sidebar = workspace_card(format!("{}-st-dom", self.id), pal)
-            .w(px(210.0))
-            .flex_shrink_0()
-            .child(section_heading(
-                "Theme Studio 域 (10)",
-                "主题结构分区配置",
-                pal,
-            ));
-        for &dom in ALL_STUDIO_DOMAINS {
-            let active = model.studio_domain == dom;
-            let on_dom = self.actions.on_select_domain.clone();
-            domain_sidebar = domain_sidebar.child(
-                BohrButton::new(format!("{}-dom-{}", self.id, dom.as_str()), dom.label())
-                    .variant(if active {
-                        BohrButtonVariant::Primary
-                    } else {
-                        BohrButtonVariant::Ghost
-                    })
-                    .size(BohrButtonSize::Sm)
-                    .full_width(true)
-                    .on_click(move |_, w, a| {
-                        if let Some(cb) = &on_dom {
-                            cb(dom, w, a);
-                        }
-                    }),
-            );
-        }
-
-        // Right Studio Configurator (7 Built-in Presets + Cover Accent + 168 Token Search + WCAG Contrast Guard)
-        let on_search = self.actions.on_search_tokens.clone();
-        let on_cov = self.actions.on_toggle_cover_accent.clone();
-        let mut preset_grid = div().flex().flex_wrap().gap(px(6.0));
-        for &pid in BUILT_IN_THEME_PRESET_IDS {
-            let id_str = pid.as_str().to_string();
-            let active = model.selected_preset_id == id_str;
-            let name = get_built_in_theme_preset(pid.as_str())
-                .map(|p| p.name.clone())
-                .unwrap_or_else(|| id_str.clone());
-            let on_pre = self.actions.on_select_preset.clone();
-            preset_grid = preset_grid.child(
-                BohrButton::new(format!("{}-pre-{}", self.id, pid.layout_key()), name)
-                    .variant(if active {
-                        BohrButtonVariant::Primary
-                    } else {
-                        BohrButtonVariant::Secondary
-                    })
-                    .size(BohrButtonSize::Sm)
-                    .on_click(move |_, w, a| {
-                        if let Some(cb) = &on_pre {
-                            cb(id_str.clone(), w, a);
-                        }
-                    }),
-            );
-        }
-
-        let needle = model.search_query.trim().to_ascii_lowercase();
-        let matching_tokens: Vec<&ThemeTokenDefinition> = THEME_TOKEN_DEFINITIONS
-            .iter()
-            .filter(|t| {
-                needle.is_empty()
-                    || t.id.to_ascii_lowercase().contains(&needle)
-                    || t.css_variable.to_ascii_lowercase().contains(&needle)
-            })
-            .take(10)
-            .collect();
-
-        let mut token_card = workspace_card(format!("{}-st-toks", self.id), pal)
-            .child(section_heading(
-                format!(
-                    "内置预设 (7) 与设计令牌 ({} 个)",
-                    THEME_TOKEN_DEFINITIONS.len()
-                ),
-                format!("当前域: {}", model.studio_domain.label()),
-                pal,
-            ))
-            .child(preset_grid)
-            .child(labeled_switch_row(
-                format!("{}-cov-acc", self.id),
-                "专辑封面自适应主色调 (adaptive: cover-accent)",
-                "播放切歌时动态重算表面叠加色与 WCAG 安全对比度",
-                model.cover_accent_enabled,
-                false,
-                move |v, w, a| {
-                    if let Some(cb) = &on_cov {
-                        cb(v, w, a);
-                    }
-                },
-                pal,
-            ))
-            .child(
-                SearchField::new(
-                    format!("{}-tok-search", self.id),
-                    model.search_query.clone(),
-                )
-                .placeholder("检索 --te-* 令牌或 ID...")
-                .on_change(move |q, w, a| {
-                    if let Some(cb) = &on_search {
-                        cb(q, w, a);
-                    }
-                }),
-            );
-
-        for tok in matching_tokens {
-            let def_val = match model.tone {
-                ThemeTone::PureWhite => tok.default_pure_white,
-                ThemeTone::Dark => tok.default_dark,
-            };
-            token_card =
-                token_card.child(
+        // Exploded 3D layer preview mode (when user toggles 3D 预览!)
+        if model.camera.exploded_3d {
+            let projections = project_appearance_layers_2d(model.camera, model.active_part);
+            let mut exploded = div()
+                .relative()
+                .w(px(860.0))
+                .h(px(500.0))
+                .rounded(px(16.0))
+                .bg(stage_bg)
+                .border_1()
+                .border_color(border_c)
+                .overflow_hidden();
+            for (idx, layer) in projections.iter().enumerate() {
+                let part = layer.part;
+                let on_pick = self.actions.on_select_part.clone();
+                let active = model.active_part == part;
+                let lx = (220.0 + idx as f32 * 24.0 + layer.offset_x).clamp(24.0, 460.0);
+                let ty = (48.0 + idx as f32 * 52.0 + layer.offset_y).clamp(24.0, 380.0);
+                exploded = exploded.child(
                     div()
+                        .id(ElementId::Name(SharedString::from(format!(
+                            "{}-exp-{}",
+                            self.id, layer.layer_id
+                        ))))
+                        .absolute()
+                        .left(px(lx))
+                        .top(px(ty))
+                        .w(px(360.0))
+                        .h(px(74.0))
+                        .px(px(16.0))
+                        .rounded(px(12.0))
+                        .bg(if active { rgba(0x2563eb33) } else { card_bg })
+                        .border_1()
+                        .border_color(if active { rgb(0x3b82f6) } else { border_c })
+                        .opacity(layer.opacity)
                         .flex()
                         .items_center()
                         .justify_between()
-                        .px(px(8.0))
-                        .py(px(5.0))
-                        .rounded(px(8.0))
-                        .bg(pal.bg)
+                        .cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, move |_, w, a| {
+                            if let Some(cb) = &on_pick {
+                                cb(part, w, a);
+                            }
+                        })
                         .child(
                             div()
-                                .flex()
-                                .flex_col()
-                                .child(
-                                    div()
-                                        .text_size(px(12.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(pal.fg)
-                                        .child(tok.id),
-                                )
-                                .child(div().text_size(px(10.0)).text_color(pal.fg_muted).child(
-                                    format!("{} · surface: {}", tok.css_variable, tok.surface),
-                                )),
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(ink)
+                                .child(format!("L{} · {}", idx + 1, layer.label)),
                         )
-                        .child(badge_pill(def_val, pal.fg, pal.hover_bg)),
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(muted)
+                                .child(layer.layer_id),
+                        ),
                 );
+            }
+            return exploded;
         }
 
-        // WCAG Contrast Guard diagnostics card
-        let mut contrast_card = workspace_card(format!("{}-wcag", self.id), pal).child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(section_heading(
-                    format!(
-                        "WCAG 对比度守卫 ({} 条提醒)",
-                        model.contrast_diagnostics.len()
-                    ),
-                    "自动检测文本与背景叠加后的相对亮度比 (>= 4.5:1)",
-                    pal,
-                ))
-                .child(badge_pill(
-                    format!("{:?}", model.contrast_guard_mode),
-                    pal.primary,
-                    pal.primary_soft,
-                )),
-        );
-        for diag in model.contrast_diagnostics.iter().take(6) {
-            let fg_id = diag.foreground_token_id.clone();
-            let on_fix = self.actions.on_fix_contrast.clone();
-            contrast_card = contrast_card.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .p(px(8.0))
-                    .rounded(px(8.0))
-                    .bg(pal.warning.opacity(0.12))
-                    .child(div().text_size(px(12.0)).text_color(pal.fg).child(format!(
-                        "{} / {} = {:.2}:1 (< {:.1}:1)",
-                        diag.foreground_token_id,
-                        diag.background_token_id,
-                        diag.ratio,
-                        diag.minimum
-                    )))
-                    .child(
-                        BohrButton::new(
-                            format!("{}-fix-{}", self.id, diag.foreground_token_id),
-                            "一键修正",
-                        )
-                        .size(BohrButtonSize::Sm)
-                        .variant(BohrButtonVariant::Primary)
-                        .on_click(move |_, w, a| {
-                            if let Some(cb) = &on_fix {
-                                cb(fg_id.clone(), w, a);
-                            }
-                        }),
-                    ),
-            );
-        }
-
-        let center_and_right = div()
+        // Miniature TitleBar inside preview window
+        let mini_titlebar = div()
+            .w_full()
+            .h(px(30.0))
+            .px(px(14.0))
+            .rounded_t(px(10.0))
+            .bg(if preview_dark {
+                rgb(0x0d0f14)
+            } else {
+                rgb(0xffffff)
+            })
+            .border_b_1()
+            .border_color(border_c)
             .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .flex_1()
-            .min_w(px(340.0))
-            .child(self.render_window_preview(pal))
-            .child(token_card)
-            .child(contrast_card);
-
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .child(self.render_part_selector(pal))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_start()
-                    .gap(px(12.0))
-                    .child(domain_sidebar)
-                    .child(center_and_right),
-            )
-    }
-
-    fn render_workshop_tab(&self, pal: &WorkspacePalette) -> gpui::Div {
-        let ws = &self.model.workshop;
-        let tone = self.model.tone;
-        let on_simp = self.actions.on_workshop_mode.clone();
-        let on_prof = self.actions.on_workshop_mode.clone();
-        let on_imp = self.actions.on_workshop_import.clone();
-        let on_exp = self.actions.on_workshop_export_tep.clone();
-
-        // Top mode & .tep/.teworkshop toolbar
-        let mut bar = workspace_card(format!("{}-ws-bar", self.id), pal)
             .flex_row()
-            .flex_wrap()
             .items_center()
             .justify_between()
             .child(
                 div()
                     .flex()
+                    .flex_row()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(px(12.0))
                     .child(
-                        BohrButton::new(format!("{}-ws-simple", self.id), "简易工坊 (Simple)")
-                            .variant(if ws.mode == WorkshopMode::Simple {
-                                BohrButtonVariant::Primary
-                            } else {
-                                BohrButtonVariant::Secondary
-                            })
-                            .size(BohrButtonSize::Sm)
-                            .on_click(move |_, w, a| {
-                                if let Some(cb) = &on_simp {
-                                    cb(WorkshopMode::Simple, w, a);
-                                }
-                            }),
+                        ThemeIcon::new(ThemeIconSlot::NavigationMenu)
+                            .size(px(12.0))
+                            .color(muted),
                     )
                     .child(
-                        BohrButton::new(format!("{}-ws-pro", self.id), "专业工坊 (Professional)")
-                            .variant(if ws.mode == WorkshopMode::Professional {
-                                BohrButtonVariant::Primary
-                            } else {
-                                BohrButtonVariant::Secondary
-                            })
-                            .size(BohrButtonSize::Sm)
-                            .on_click(move |_, w, a| {
-                                if let Some(cb) = &on_prof {
-                                    cb(WorkshopMode::Professional, w, a);
-                                }
-                            }),
-                    )
-                    .child(badge_pill(
-                        format!(
-                            "{} v{} · {} 个导出变量",
-                            ws.project.name, ws.project.version, ws.compiled_preview_vars
-                        ),
-                        pal.fg,
-                        pal.hover_bg,
-                    )),
+                        ThemeIcon::new(ThemeIconSlot::NavigationArtists)
+                            .size(px(12.0))
+                            .color(muted),
+                    ),
             )
             .child(
                 div()
                     .flex()
+                    .flex_row()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(px(12.0))
                     .child(
-                        BohrButton::new(format!("{}-ws-imp", self.id), "导入 .teworkshop / .tep")
-                            .variant(BohrButtonVariant::Secondary)
-                            .size(BohrButtonSize::Sm)
-                            .on_click(move |_, w, a| {
-                                if let Some(cb) = &on_imp {
-                                    cb(w, a);
-                                }
-                            }),
+                        ThemeIcon::new(ThemeIconSlot::PlaybackEqualizer)
+                            .size(px(11.0))
+                            .color(muted),
                     )
                     .child(
-                        BohrButton::new(format!("{}-ws-exp", self.id), "导出 .tep 插件包")
-                            .variant(BohrButtonVariant::Primary)
-                            .size(BohrButtonSize::Sm)
-                            .on_click(move |_, w, a| {
-                                if let Some(cb) = &on_exp {
-                                    cb(w, a);
-                                }
-                            }),
+                        ThemeIcon::new(ThemeIconSlot::NavigationZones)
+                            .size(px(11.0))
+                            .color(muted),
+                    )
+                    .child(
+                        ThemeIcon::new(ThemeIconSlot::NavigationAppearance)
+                            .size(px(11.0))
+                            .color(muted),
+                    )
+                    .child(
+                        ThemeIcon::new(ThemeIconSlot::NavigationPlugin)
+                            .size(px(11.0))
+                            .color(muted),
+                    )
+                    .child(
+                        ThemeIcon::new(ThemeIconSlot::NavigationSettings)
+                            .size(px(11.0))
+                            .color(muted),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(muted)
+                            .child("—   □   ×"),
                     ),
             );
 
-        // Starter Templates (all 6 templates)
-        let mut tmpl_row = div().flex().flex_wrap().gap(px(6.0)).w_full();
-        for &tid in WORKSHOP_TEMPLATE_IDS {
-            let tmpl_id = tid.to_string();
-            let on_t = self.actions.on_workshop_template.clone();
-            tmpl_row = tmpl_row.child(
-                BohrButton::new(format!("{}-tmpl-{tid}", self.id), format!("模板: {tid}"))
-                    .variant(BohrButtonVariant::Ghost)
-                    .size(BohrButtonSize::Sm)
-                    .on_click(move |_, w, a| {
-                        if let Some(cb) = &on_t {
-                            cb(tmpl_id.clone(), w, a);
-                        }
-                    }),
-            );
-        }
-        bar = bar.child(tmpl_row);
-
-        // 7x8 Surface Decoration Layer Stack
-        let mut surface_tabs = div().flex().flex_wrap().gap(px(4.0));
-        for &surf in WORKSHOP_SURFACES {
-            let active = ws.active_surface == surf;
-            let on_s = self.actions.on_workshop_select_surface.clone();
-            surface_tabs = surface_tabs.child(
-                BohrButton::new(format!("{}-ws-s-{}", self.id, surf.as_str()), surf.as_str())
-                    .variant(if active {
-                        BohrButtonVariant::Primary
+        // Hero card (`夜空中的旋律` + white vinyl)
+        let hero_card = div()
+            .w_full()
+            .px(px(28.0))
+            .py(px(22.0))
+            .rounded(px(18.0))
+            .bg(linear_gradient(
+                135.0,
+                linear_color_stop(
+                    if preview_dark {
+                        rgb(0x181c27)
                     } else {
-                        BohrButtonVariant::Secondary
-                    })
-                    .size(BohrButtonSize::Sm)
-                    .on_click(move |_, w, a| {
-                        if let Some(cb) = &on_s {
-                            cb(surf, w, a);
-                        }
-                    }),
-            );
-        }
-
-        let cur_layers = ws
-            .project
-            .layers
-            .as_ref()
-            .and_then(|map| map.for_tone(tone).get(&ws.active_surface))
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
-        let on_add_img = self.actions.on_workshop_add_layer.clone();
-        let on_add_grad = self.actions.on_workshop_add_layer.clone();
-        let on_up_lyr = self.actions.on_workshop_move_layer.clone();
-        let on_dn_lyr = self.actions.on_workshop_move_layer.clone();
-
-        let mut layers_card = workspace_card(format!("{}-ws-layers", self.id), pal)
-            .flex_1()
-            .min_w(px(340.0))
+                        rgb(0xeef2ff)
+                    },
+                    0.0,
+                ),
+                linear_color_stop(
+                    if preview_dark {
+                        rgb(0x13161f)
+                    } else {
+                        rgb(0xf8fafc)
+                    },
+                    1.0,
+                ),
+            ))
+            .border_1()
+            .border_color(border_c)
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
             .child(
                 div()
                     .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .child(if is_workshop {
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(muted)
+                            .child("上次播放")
+                            .into_any_element()
+                    } else {
+                        div()
+                            .w(px(340.0))
+                            .h(px(6.0))
+                            .rounded_full()
+                            .bg(rgba(0xffffff14))
+                            .into_any_element()
+                    })
+                    .child(
+                        div()
+                            .text_size(px(28.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(ink)
+                            .child("夜空中的旋律"),
+                    )
+                    .child(if is_workshop {
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(muted)
+                            .child("示例歌手")
+                            .into_any_element()
+                    } else {
+                        div()
+                            .w(px(220.0))
+                            .h(px(6.0))
+                            .rounded_full()
+                            .bg(rgba(0xffffff12))
+                            .into_any_element()
+                    })
+                    .child(
+                        div()
+                            .mt(px(4.0))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .px(px(18.0))
+                                    .py(px(8.0))
+                                    .rounded_full()
+                                    .bg(if preview_dark {
+                                        rgb(0xffffff)
+                                    } else {
+                                        rgb(0x0f172a)
+                                    })
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(if preview_dark {
+                                        rgb(0x0f172a)
+                                    } else {
+                                        rgb(0xffffff)
+                                    })
+                                    .child("▶  开始收听"),
+                            )
+                            .when(is_workshop, |this| {
+                                this.child(
+                                    div()
+                                        .px(px(14.0))
+                                        .py(px(8.0))
+                                        .rounded_full()
+                                        .bg(card_bg)
+                                        .border_1()
+                                        .border_color(border_c)
+                                        .text_size(px(11.5))
+                                        .text_color(ink)
+                                        .child("⇄  随机播放"),
+                                )
+                            }),
+                    ),
+            )
+            .child(Self::render_mini_vinyl_canvas(is_workshop));
+
+        // Middle content differs cleanly between Adjust/Studio (`电台与播客` + `最近听过`) vs Workshop (`48 / 2 / 2` stats)
+        let mid_section = if is_workshop {
+            let ws_stat = |val: &'static str, lbl: &'static str, slot: ThemeIconSlot| {
+                div()
+                    .flex_1()
+                    .px(px(16.0))
+                    .py(px(14.0))
+                    .rounded(px(12.0))
+                    .bg(card_bg)
+                    .border_1()
+                    .border_color(border_c)
+                    .flex()
+                    .flex_row()
                     .items_center()
                     .justify_between()
-                    .child(section_heading(
-                        format!(
-                            "装饰图层堆叠 ({} 表面 · {}/{})",
-                            ws.active_surface.as_str(),
-                            cur_layers.len(),
-                            WORKSHOP_LAYER_LIMIT
-                        ),
-                        "支持 7 大页面区域 × 每区最多 8 个图片或渐变层",
-                        pal,
-                    ))
                     .child(
                         div()
                             .flex()
-                            .gap(px(4.0))
+                            .flex_row()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(ThemeIcon::new(slot).size(px(15.0)).color(rgb(0x3b82f6)))
                             .child(
-                                BohrButton::new(format!("{}-add-img", self.id), "+ 图片层")
-                                    .size(BohrButtonSize::Sm)
-                                    .variant(BohrButtonVariant::Secondary)
-                                    .disabled(cur_layers.len() >= WORKSHOP_LAYER_LIMIT)
-                                    .on_click(move |_, w, a| {
-                                        if let Some(cb) = &on_add_img {
-                                            cb(WorkshopLayerKind::Image, w, a);
-                                        }
-                                    }),
-                            )
-                            .child(
-                                BohrButton::new(format!("{}-add-grad", self.id), "+ 渐变层")
-                                    .size(BohrButtonSize::Sm)
-                                    .variant(BohrButtonVariant::Secondary)
-                                    .disabled(cur_layers.len() >= WORKSHOP_LAYER_LIMIT)
-                                    .on_click(move |_, w, a| {
-                                        if let Some(cb) = &on_add_grad {
-                                            cb(WorkshopLayerKind::Gradient, w, a);
-                                        }
-                                    }),
-                            )
-                            .child(
-                                BohrButton::new(format!("{}-lyr-up", self.id), "上移")
-                                    .size(BohrButtonSize::Sm)
-                                    .variant(BohrButtonVariant::Ghost)
-                                    .on_click(move |_, w, a| {
-                                        if let Some(cb) = &on_up_lyr {
-                                            cb(-1, w, a);
-                                        }
-                                    }),
-                            )
-                            .child(
-                                BohrButton::new(format!("{}-lyr-dn", self.id), "下移")
-                                    .size(BohrButtonSize::Sm)
-                                    .variant(BohrButtonVariant::Ghost)
-                                    .on_click(move |_, w, a| {
-                                        if let Some(cb) = &on_dn_lyr {
-                                            cb(1, w, a);
-                                        }
-                                    }),
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .text_size(px(16.0))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(ink)
+                                            .child(val),
+                                    )
+                                    .child(div().text_size(px(10.0)).text_color(muted).child(lbl)),
                             ),
-                    ),
-            )
-            .child(surface_tabs);
-
-        for layer in cur_layers {
-            let lid = layer.id.clone();
-            let on_tog_v = self.actions.on_workshop_toggle_layer.clone();
-            layers_card = layers_card.child(
+                    )
+                    .child(div().text_size(px(10.0)).text_color(muted).child("↗"))
+            };
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(12.0))
+                .child(ws_stat(
+                    "48",
+                    "首歌曲 · 共 3.3 小时",
+                    ThemeIconSlot::NavigationSongs,
+                ))
+                .child(ws_stat("2", "张专辑", ThemeIconSlot::NavigationAlbums))
+                .child(ws_stat("2", "位艺术家", ThemeIconSlot::NavigationArtists))
+        } else {
+            let quick_pill = |label: &'static str, icon_txt: &'static str| {
                 div()
+                    .flex_1()
+                    .px(px(16.0))
+                    .py(px(12.0))
+                    .rounded(px(12.0))
+                    .bg(card_bg)
+                    .border_1()
+                    .border_color(border_c)
                     .flex()
+                    .flex_row()
                     .items_center()
                     .justify_between()
-                    .p(px(8.0))
-                    .rounded(px(8.0))
-                    .bg(pal.bg)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(0x3b82f6))
+                                    .child(icon_txt),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(ink)
+                                    .child(label),
+                            ),
+                    )
+                    .child(div().text_size(px(10.0)).text_color(muted).child("↗"))
+            };
+            let recent_titles = [
+                "夜空中的旋律",
+                "初夏的风",
+                "Twilight Echo",
+                "遥远的星光",
+                "夜空中的旋律",
+                "初夏的风",
+            ];
+            let mut mini_recent = div().grid().grid_cols(3).gap(px(10.0)).w_full();
+            for title in recent_titles {
+                mini_recent = mini_recent.child(
+                    div()
+                        .px(px(10.0))
+                        .py(px(8.0))
+                        .rounded(px(9.0))
+                        .bg(rgba(0xffffff04))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .size(px(26.0))
+                                        .rounded(px(6.0))
+                                        .bg(rgba(0xffffff0a))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_size(px(10.0))
+                                        .text_color(muted)
+                                        .child("🎧"),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(4.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(10.5))
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(ink)
+                                                .child(title),
+                                        )
+                                        .child(
+                                            div()
+                                                .w(px(140.0))
+                                                .h(px(4.0))
+                                                .rounded_full()
+                                                .bg(rgba(0xffffff12)),
+                                        ),
+                                ),
+                        )
+                        .child(div().text_size(px(9.0)).text_color(muted).child("▶")),
+                );
+            }
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(14.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(12.0))
+                        .child(quick_pill("电台与播客", "◎"))
+                        .child(quick_pill("接入更多音源", "⊕")),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_size(px(14.0))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(ink)
+                                        .child("最近听过"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(10.5))
+                                        .text_color(muted)
+                                        .child("全部记录 →"),
+                                ),
+                        )
+                        .child(mini_recent),
+                )
+        };
+
+        // Miniature floating PlayerBar at bottom of preview
+        let mini_player = div()
+            .w(px(740.0))
+            .mx_auto()
+            .h(px(54.0))
+            .px(px(14.0))
+            .rounded(px(14.0))
+            .bg(if preview_dark {
+                rgba(0x161922f2)
+            } else {
+                rgba(0xfffffff2)
+            })
+            .border_1()
+            .border_color(border_c)
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .size(px(34.0))
+                            .rounded(px(8.0))
+                            .bg(rgba(0xffffff0f))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(12.0))
+                            .text_color(muted)
+                            .child("♪"),
+                    )
                     .child(
                         div()
                             .flex()
                             .flex_col()
                             .child(
                                 div()
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(pal.fg)
-                                    .child(format!(
-                                        "{} ({:?} · 不透明度 {:.0}% · 模糊 {:.0}px)",
-                                        layer.name,
-                                        layer.kind,
-                                        layer.opacity * 100.0,
-                                        layer.blur
-                                    )),
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(ink)
+                                    .child("夜空中的旋律"),
                             )
-                            .child(div().text_size(px(10.0)).text_color(pal.fg_muted).child(
-                                format!(
-                                    "触发: {} · 位置 ({:.0}%, {:.0}%)",
-                                    layer.condition.as_str(),
-                                    layer.x,
-                                    layer.y
-                                ),
-                            )),
+                            .child(div().text_size(px(9.5)).text_color(muted).child("示例歌手")),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(5.0))
+                    .w(px(300.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(16.0))
+                            .child(div().text_size(px(10.0)).text_color(muted).child("|◀"))
+                            .child(
+                                div()
+                                    .size(px(26.0))
+                                    .rounded_full()
+                                    .bg(rgba(0xffffff18))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(10.0))
+                                    .text_color(ink)
+                                    .child("▶"),
+                            )
+                            .child(div().text_size(px(10.0)).text_color(muted).child("▶|")),
                     )
                     .child(
-                        BohrSwitch::new(format!("{}-lv-{}", self.id, layer.id), layer.visible)
-                            .size(BohrSwitchSize::Md)
-                            .on_toggle(move |_, w, a| {
-                                if let Some(cb) = &on_tog_v {
-                                    cb(lid.clone(), w, a);
-                                }
-                            }),
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.0))
+                            .text_size(px(9.0))
+                            .text_color(muted)
+                            .child("1:02")
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .h(px(2.5))
+                                    .rounded_full()
+                                    .bg(rgba(0xffffff1c))
+                                    .child(
+                                        div()
+                                            .w(gpui::relative(0.35))
+                                            .h_full()
+                                            .rounded_full()
+                                            .bg(ink),
+                                    ),
+                            )
+                            .child("3:00"),
                     ),
-            );
-        }
-
-        // 4x4 ThemeShellLayout Visual Grid Designer
-        let layout_view = ws
-            .project
-            .layout
-            .as_ref()
-            .and_then(|o| o.as_ref())
-            .cloned()
-            .unwrap_or_else(default_shell_layout);
-        let grid = &layout_view.desktop;
-        let valid_grid = grid.is_valid();
-
-        let brush_slots = [
-            ThemeShellGridArea::Slot(ThemeShellSlotId::TitleBar),
-            ThemeShellGridArea::Slot(ThemeShellSlotId::Navigation),
-            ThemeShellGridArea::Slot(ThemeShellSlotId::Content),
-            ThemeShellGridArea::Slot(ThemeShellSlotId::PlayerBar),
-            ThemeShellGridArea::Empty,
-        ];
-        let mut brush_row = div().flex().flex_wrap().gap(px(4.0));
-        for area in brush_slots {
-            let active = ws.grid_brush == area;
-            let on_br = self.actions.on_workshop_grid_brush.clone();
-            brush_row = brush_row.child(
-                BohrButton::new(format!("{}-br-{}", self.id, area.as_str()), area.as_str())
-                    .variant(if active {
-                        BohrButtonVariant::Primary
-                    } else {
-                        BohrButtonVariant::Secondary
-                    })
-                    .size(BohrButtonSize::Sm)
-                    .on_click(move |_, w, a| {
-                        if let Some(cb) = &on_br {
-                            cb(area, w, a);
-                        }
-                    }),
-            );
-        }
-
-        let mut grid_matrix = div().flex().flex_col().gap(px(4.0));
-        for (r_idx, row) in grid.areas.iter().enumerate() {
-            let mut row_el = div().flex().gap(px(4.0));
-            for (c_idx, cell) in row.iter().enumerate() {
-                let on_cell = self.actions.on_workshop_paint_cell.clone();
-                let filled = *cell != ThemeShellGridArea::Empty;
-                row_el = row_el.child(
-                    BohrButton::new(format!("{}-g-{r_idx}-{c_idx}", self.id), cell.as_str())
-                        .variant(if filled {
-                            BohrButtonVariant::Secondary
-                        } else {
-                            BohrButtonVariant::Ghost
-                        })
-                        .size(BohrButtonSize::Sm)
-                        .on_click(move |_, w, a| {
-                            if let Some(cb) = &on_cell {
-                                cb(r_idx, c_idx, w, a);
-                            }
-                        }),
-                );
-            }
-            grid_matrix = grid_matrix.child(row_el);
-        }
-
-        let mut layout_card = workspace_card(format!("{}-ws-layout", self.id), pal)
-            .w(px(360.0))
-            .flex_shrink_0()
+            )
             .child(
                 div()
                     .flex()
+                    .flex_row()
                     .items_center()
-                    .justify_between()
-                    .child(section_heading(
-                        "4×4 Shell Grid 布局设计器",
-                        "所有占据格子必须构成连续矩形并包含 titleBar 与 content",
-                        pal,
-                    ))
-                    .child(badge_pill(
-                        if valid_grid {
-                            "矩阵有效"
-                        } else {
-                            "非矩形/缺失区域"
-                        },
-                        if valid_grid { pal.success } else { pal.danger },
-                        if valid_grid {
-                            pal.success.opacity(0.16)
-                        } else {
-                            pal.danger.opacity(0.16)
-                        },
-                    )),
-            )
-            .child(brush_row)
-            .child(grid_matrix);
-
-        // Show column track summary + first column track selector example
-        let col_summary: Vec<&str> = grid.columns.iter().map(|c| c.as_str()).collect();
-        layout_card = layout_card.child(div().text_size(px(11.0)).text_color(pal.fg_muted).child(
-            format!(
-                "列轨道: [{}] · 行数: {} · 导航模式: {}",
-                col_summary.join(", "),
-                grid.rows.len(),
-                layout_view.navigation.unwrap_or_default().as_str()
-            ),
-        ));
-
-        // Diagnostics & 1-Click Auto-Repair Panel (lightningcss + semantic)
-        let mut diag_card = workspace_card(format!("{}-ws-diag", self.id), pal).child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(section_heading(
-                    format!(
-                        "lightningcss 与工程预检 ({} 错误 · {} 警告)",
-                        ws.diagnostics.errors, ws.diagnostics.warnings
-                    ),
-                    "自动检测无效 CSS 属性、未引用资源、非矩形布局与低对比度色对",
-                    pal,
-                ))
-                .child(badge_pill(
-                    if ws.diagnostics.errors == 0 {
-                        "可打包发布"
-                    } else {
-                        "存在阻塞错误"
-                    },
-                    if ws.diagnostics.errors == 0 {
-                        pal.success
-                    } else {
-                        pal.danger
-                    },
-                    if ws.diagnostics.errors == 0 {
-                        pal.success.opacity(0.16)
-                    } else {
-                        pal.danger.opacity(0.16)
-                    },
-                )),
-        );
-
-        for diag in ws.diagnostics.diagnostics.iter().take(10) {
-            let d_clone = diag.clone();
-            let on_rep = self.actions.on_workshop_repair.clone();
-            let color = match diag.severity {
-                CssDiagnosticSeverity::Error => pal.danger,
-                CssDiagnosticSeverity::Warning => pal.warning,
-                CssDiagnosticSeverity::Info => pal.primary,
-            };
-            let mut row = div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .p(px(8.0))
-                .rounded(px(8.0))
-                .bg(color.opacity(0.12))
-                .child(
-                    div().flex().flex_col().flex_1().min_w_0().child(
-                        div()
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(pal.fg)
-                            .child(format!("[{}] {}", diag.code, diag.message)),
-                    ),
-                );
-            if diag.repair.is_some() {
-                row = row.child(
-                    BohrButton::new(format!("{}-rep-{}", self.id, diag.id), "一键修复")
-                        .size(BohrButtonSize::Sm)
-                        .variant(BohrButtonVariant::Primary)
-                        .on_click(move |_, w, a| {
-                            if let Some(cb) = &on_rep {
-                                cb(d_clone.clone(), w, a);
-                            }
-                        }),
-                );
-            }
-            diag_card = diag_card.child(row);
-        }
+                    .gap(px(10.0))
+                    .text_size(px(11.0))
+                    .text_color(muted)
+                    .child("→")
+                    .child("♪")
+                    .child("≡")
+                    .child("❐")
+                    .child("词")
+                    .child("⋮"),
+            );
 
         div()
+            .w(px(880.0))
+            .rounded(px(12.0))
+            .bg(stage_bg)
+            .border_1()
+            .border_color(border_c)
+            .overflow_hidden()
             .flex()
             .flex_col()
-            .gap(px(12.0))
-            .child(bar)
+            .child(mini_titlebar)
+            .child(
+                div()
+                    .px(px(62.0))
+                    .pt(px(22.0))
+                    .pb(px(14.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(14.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(20.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(ink)
+                                    .child("夜深了"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(muted)
+                                    .child("⊞  添加本地音乐"),
+                            ),
+                    )
+                    .child(hero_card)
+                    .child(mid_section)
+                    .child(div().mt(px(4.0)).child(mini_player)),
+            )
+    }
+
+    fn render_floating_inspector(&self, pal: &WorkspacePalette) -> Option<gpui::Div> {
+        let model = &self.model;
+        let dark = pal.is_dark;
+        let glass_bg = if dark {
+            rgba(0x1b1f29ee)
+        } else {
+            rgba(0xfffffff2)
+        };
+        let border_c = if dark {
+            rgba(0xffffff1a)
+        } else {
+            rgba(0x0f172a1a)
+        };
+        let ink = if dark { rgb(0xf8fafc) } else { rgb(0x0f172a) };
+        let muted = if dark { rgb(0x8e98ab) } else { rgb(0x64748b) };
+
+        match model.active_tab {
+            AppearanceWorkspaceTab::Adjust => None,
+            AppearanceWorkspaceTab::Studio => {
+                let on_ws = self.actions.on_select_tab.clone();
+                let on_cov = self.actions.on_toggle_cover_accent.clone();
+                let cov_next = !model.cover_accent_enabled;
+                Some(
+                    div()
+                        .px(px(16.0))
+                        .py(px(10.0))
+                        .rounded(px(14.0))
+                        .bg(glass_bg)
+                        .border_1()
+                        .border_color(border_c)
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(12.0))
+                        .child(div().text_size(px(12.0)).text_color(ink).child("自选色"))
+                        .child(
+                            div()
+                                .size(px(30.0))
+                                .p(px(3.0))
+                                .rounded(px(8.0))
+                                .border_1()
+                                .border_color(rgba(0xffffff99))
+                                .child(div().size_full().rounded(px(5.0)).bg(rgb(0x2563eb))),
+                        )
+                        .child(div().text_size(px(12.0)).text_color(muted).child("来源"))
+                        .child(
+                            div()
+                                .id(ElementId::Name(SharedString::from(format!(
+                                    "{}-src-mode",
+                                    self.id
+                                ))))
+                                .px(px(12.0))
+                                .py(px(6.0))
+                                .rounded(px(8.0))
+                                .bg(rgba(0xffffff0a))
+                                .border_1()
+                                .border_color(border_c)
+                                .text_size(px(12.0))
+                                .text_color(ink)
+                                .cursor_pointer()
+                                .on_mouse_down(MouseButton::Left, move |_, w, a| {
+                                    if let Some(cb) = &on_cov {
+                                        cb(cov_next, w, a);
+                                    }
+                                })
+                                .child(if model.cover_accent_enabled {
+                                    "跟随封面  ⌄"
+                                } else {
+                                    "固定颜色  ⌄"
+                                }),
+                        )
+                        .child(
+                            div()
+                                .id(ElementId::Name(SharedString::from(format!(
+                                    "{}-studio-more",
+                                    self.id
+                                ))))
+                                .text_size(px(12.0))
+                                .text_color(ink)
+                                .cursor_pointer()
+                                .on_mouse_down(MouseButton::Left, move |_, w, a| {
+                                    if let Some(cb) = &on_ws {
+                                        cb(AppearanceWorkspaceTab::Workshop, w, a);
+                                    }
+                                })
+                                .child("更多  ⌄"),
+                        ),
+                )
+            }
+            AppearanceWorkspaceTab::Workshop => {
+                let on_add_img = self.actions.on_workshop_add_layer.clone();
+                let on_add_grad = self.actions.on_workshop_add_layer.clone();
+                let on_close = self.actions.on_select_tab.clone();
+                let surface_name = match model.workshop.active_surface {
+                    WorkshopSurface::App => "整个窗口",
+                    _ => model.workshop.active_surface.as_str(),
+                };
+                Some(
+                    div()
+                        .w(px(330.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        // Top accent strip
+                        .child(
+                            div()
+                                .px(px(12.0))
+                                .py(px(8.0))
+                                .rounded(px(12.0))
+                                .bg(glass_bg)
+                                .border_1()
+                                .border_color(border_c)
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.0))
+                                .child(div().size(px(24.0)).rounded(px(6.0)).bg(rgb(0x2563eb)))
+                                .child(
+                                    div()
+                                        .px(px(10.0))
+                                        .py(px(4.0))
+                                        .rounded(px(7.0))
+                                        .bg(rgba(0xffffff0a))
+                                        .border_1()
+                                        .border_color(border_c)
+                                        .text_size(px(11.5))
+                                        .text_color(ink)
+                                        .child("主强调色  ⌄"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(muted)
+                                        .child("无独立材质参数"),
+                                )
+                                .child(
+                                    div()
+                                        .px(px(9.0))
+                                        .py(px(4.0))
+                                        .rounded(px(7.0))
+                                        .bg(rgba(0xffffff10))
+                                        .text_size(px(11.0))
+                                        .text_color(ink)
+                                        .child("更多"),
+                                ),
+                        )
+                        // Floating `图层与蒙版` panel
+                        .child(
+                            div()
+                                .p(px(16.0))
+                                .rounded(px(14.0))
+                                .bg(glass_bg)
+                                .border_1()
+                                .border_color(border_c)
+                                .flex()
+                                .flex_col()
+                                .gap(px(12.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .text_size(px(13.0))
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(ink)
+                                                .child("图层与蒙版"),
+                                        )
+                                        .child(
+                                            div()
+                                                .id(ElementId::Name(SharedString::from(format!(
+                                                    "{}-ws-close",
+                                                    self.id
+                                                ))))
+                                                .px(px(10.0))
+                                                .py(px(4.0))
+                                                .rounded(px(7.0))
+                                                .bg(rgba(0xffffff0a))
+                                                .border_1()
+                                                .border_color(border_c)
+                                                .text_size(px(11.0))
+                                                .text_color(ink)
+                                                .cursor_pointer()
+                                                .on_mouse_down(MouseButton::Left, move |_, w, a| {
+                                                    if let Some(cb) = &on_close {
+                                                        cb(AppearanceWorkspaceTab::Studio, w, a);
+                                                    }
+                                                })
+                                                .child("关闭"),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .gap(px(6.0))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .py(px(7.0))
+                                                .rounded(px(8.0))
+                                                .bg(rgba(0xffffff12))
+                                                .border_1()
+                                                .border_color(rgba(0xffffff55))
+                                                .flex()
+                                                .justify_center()
+                                                .text_size(px(11.5))
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(ink)
+                                                .child("图层"),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .py(px(7.0))
+                                                .rounded(px(8.0))
+                                                .bg(rgba(0xffffff05))
+                                                .border_1()
+                                                .border_color(border_c)
+                                                .flex()
+                                                .justify_center()
+                                                .text_size(px(11.5))
+                                                .text_color(muted)
+                                                .child("图片参数"),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .py(px(7.0))
+                                                .rounded(px(8.0))
+                                                .bg(rgba(0xffffff05))
+                                                .border_1()
+                                                .border_color(border_c)
+                                                .flex()
+                                                .justify_center()
+                                                .text_size(px(11.5))
+                                                .text_color(muted)
+                                                .child("素材库"),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(6.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(11.0))
+                                                .text_color(muted)
+                                                .child("页面区域"),
+                                        )
+                                        .child(
+                                            div()
+                                                .px(px(12.0))
+                                                .py(px(8.0))
+                                                .rounded(px(8.0))
+                                                .bg(rgba(0x0d1017cc))
+                                                .border_1()
+                                                .border_color(border_c)
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .justify_between()
+                                                .text_size(px(12.0))
+                                                .text_color(ink)
+                                                .child(surface_name)
+                                                .child(div().text_color(muted).child("⌄")),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .line_height(px(17.0))
+                                        .text_color(muted)
+                                        .child(
+                                            "图层从下到上排列。人物放在背景层，内容可独立滚动。",
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .gap(px(8.0))
+                                        .child(
+                                            div()
+                                                .id(ElementId::Name(SharedString::from(format!(
+                                                    "{}-add-img",
+                                                    self.id
+                                                ))))
+                                                .px(px(12.0))
+                                                .py(px(7.0))
+                                                .rounded(px(8.0))
+                                                .bg(rgba(0xffffff0a))
+                                                .border_1()
+                                                .border_color(border_c)
+                                                .text_size(px(11.5))
+                                                .text_color(ink)
+                                                .cursor_pointer()
+                                                .on_mouse_down(MouseButton::Left, move |_, w, a| {
+                                                    if let Some(cb) = &on_add_img {
+                                                        cb(WorkshopLayerKind::Image, w, a);
+                                                    }
+                                                })
+                                                .child("+ 图片"),
+                                        )
+                                        .child(
+                                            div()
+                                                .id(ElementId::Name(SharedString::from(format!(
+                                                    "{}-add-grad",
+                                                    self.id
+                                                ))))
+                                                .px(px(12.0))
+                                                .py(px(7.0))
+                                                .rounded(px(8.0))
+                                                .bg(rgba(0xffffff0a))
+                                                .border_1()
+                                                .border_color(border_c)
+                                                .text_size(px(11.5))
+                                                .text_color(ink)
+                                                .cursor_pointer()
+                                                .on_mouse_down(MouseButton::Left, move |_, w, a| {
+                                                    if let Some(cb) = &on_add_grad {
+                                                        cb(WorkshopLayerKind::Gradient, w, a);
+                                                    }
+                                                })
+                                                .child("+ 渐变"),
+                                        ),
+                                ),
+                        ),
+                )
+            }
+        }
+    }
+
+    fn render_bottom_dock(&self, pal: &WorkspacePalette) -> gpui::Div {
+        let model = &self.model;
+        let dark = pal.is_dark;
+        let border_c = if dark {
+            rgba(0xffffff12)
+        } else {
+            rgba(0x0f172a12)
+        };
+        let ink = if dark { rgb(0xf8fafc) } else { rgb(0x0f172a) };
+        let muted = if dark { rgb(0x8e98ab) } else { rgb(0x64748b) };
+        let on_undo = self.actions.on_undo.clone();
+        let on_redo = self.actions.on_redo.clone();
+        let on_save = self.actions.on_save.clone();
+
+        let dock_parts: [(&str, &str, AppearancePartId); 11] = [
+            ("▢", "整窗", AppearancePartId::Overview),
+            ("◻", "内框背景", AppearancePartId::InnerPanel),
+            ("◱", "外框", AppearancePartId::OuterPanel),
+            ("⋮", "控件", AppearancePartId::Controls),
+            ("≡", "侧边栏", AppearancePartId::Navigation),
+            ("▭", "标题栏", AppearancePartId::Background),
+            ("▷", "播放栏", AppearancePartId::PlayerBar),
+            ("♪", "播放页", AppearancePartId::PlayerPage),
+            ("❐", "卡片", AppearancePartId::Card),
+            ("Aa", "文字", AppearancePartId::GlobalFont),
+            ("◐", "配色", AppearancePartId::AppearanceTheme),
+        ];
+
+        let active_part = if model.active_tab == AppearanceWorkspaceTab::Adjust {
+            model.active_part
+        } else {
+            AppearancePartId::AppearanceTheme
+        };
+
+        let mut parts_row = div().flex().flex_row().items_center().gap(px(4.0));
+        for (icon, lbl, pid) in dock_parts {
+            let selected = active_part == pid;
+            let on_sel = self.actions.on_select_part.clone();
+            let on_tab = self.actions.on_select_tab.clone();
+            parts_row = parts_row.child(
+                div()
+                    .id(ElementId::Name(SharedString::from(format!(
+                        "{}-dock-{lbl}",
+                        self.id
+                    ))))
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded(px(8.0))
+                    .bg(if selected {
+                        rgba(0xffffff14)
+                    } else {
+                        rgba(0x00000000)
+                    })
+                    .border_1()
+                    .border_color(if selected {
+                        rgba(0xffffff22)
+                    } else {
+                        rgba(0x00000000)
+                    })
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(5.0))
+                    .text_size(px(11.5))
+                    .font_weight(if selected {
+                        FontWeight::BOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_color(if selected { ink } else { muted })
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, move |_, w, a| {
+                        if let Some(cb) = &on_sel {
+                            cb(pid, w, a);
+                        }
+                        if pid == AppearancePartId::AppearanceTheme {
+                            if let Some(tcb) = &on_tab {
+                                tcb(AppearanceWorkspaceTab::Studio, w, a);
+                            }
+                        }
+                    })
+                    .child(div().text_size(px(11.0)).child(icon))
+                    .child(lbl),
+            );
+        }
+
+        let right_actions = match model.active_tab {
+            AppearanceWorkspaceTab::Adjust => div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(14.0))
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(muted)
+                        .child("当前外观已保存"),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(muted)
+                        .child("放弃调整"),
+                )
+                .child(
+                    div()
+                        .id(ElementId::Name(SharedString::from(format!(
+                            "{}-save-adj",
+                            self.id
+                        ))))
+                        .px(px(14.0))
+                        .py(px(7.0))
+                        .rounded(px(9.0))
+                        .bg(rgba(0xffffff1a))
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(ink)
+                        .cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, move |_, w, a| {
+                            if let Some(cb) = &on_save {
+                                cb(w, a);
+                            }
+                        })
+                        .child("应用外观"),
+                ),
+            AppearanceWorkspaceTab::Studio => div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(14.0))
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(muted)
+                        .child("正在预览"),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(muted)
+                        .child("放弃主题修改"),
+                )
+                .child(
+                    div()
+                        .id(ElementId::Name(SharedString::from(format!(
+                            "{}-save-studio",
+                            self.id
+                        ))))
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(ink)
+                        .cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, move |_, w, a| {
+                            if let Some(cb) = &on_save {
+                                cb(w, a);
+                            }
+                        })
+                        .child("应用主题"),
+                ),
+            AppearanceWorkspaceTab::Workshop => div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(14.0))
+                .child(div().text_size(px(11.5)).text_color(muted).child("已保存"))
+                .child(div().text_size(px(11.5)).text_color(ink).child("保存项目"))
+                .child(div().text_size(px(11.5)).text_color(ink).child("整窗试用"))
+                .child(
+                    div()
+                        .id(ElementId::Name(SharedString::from(format!(
+                            "{}-save-ws",
+                            self.id
+                        ))))
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(ink)
+                        .cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, move |_, w, a| {
+                            if let Some(cb) = &on_save {
+                                cb(w, a);
+                            }
+                        })
+                        .child("应用主题"),
+                ),
+        };
+
+        div()
+            .w_full()
+            .h(px(58.0))
+            .px(px(28.0))
+            .border_t_1()
+            .border_color(border_c)
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
             .child(
                 div()
                     .flex()
-                    .flex_wrap()
-                    .items_start()
+                    .flex_row()
+                    .items_center()
                     .gap(px(12.0))
-                    .child(layers_card)
-                    .child(layout_card),
+                    .child(
+                        div()
+                            .id(ElementId::Name(SharedString::from(format!(
+                                "{}-undo",
+                                self.id
+                            ))))
+                            .text_size(px(13.0))
+                            .text_color(muted)
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, move |_, w, a| {
+                                if let Some(cb) = &on_undo {
+                                    cb(w, a);
+                                }
+                            })
+                            .child("↺"),
+                    )
+                    .child(
+                        div()
+                            .id(ElementId::Name(SharedString::from(format!(
+                                "{}-redo",
+                                self.id
+                            ))))
+                            .text_size(px(13.0))
+                            .text_color(muted)
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, move |_, w, a| {
+                                if let Some(cb) = &on_redo {
+                                    cb(w, a);
+                                }
+                            })
+                            .child("↻"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(ink)
+                            .child(if model.active_tab == AppearanceWorkspaceTab::Adjust {
+                                "⛶  全窗口预览"
+                            } else {
+                                "恢复本分类"
+                            }),
+                    ),
             )
-            .child(diag_card)
+            .child(parts_row)
+            .child(right_actions)
     }
 }
 
@@ -2024,23 +2135,39 @@ impl Styled for AppearancePageView {
 impl RenderOnce for AppearancePageView {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let pal = workspace_palette(cx);
-        let top_bar = self.render_top_bar(&pal);
-        let body = match self.model.active_tab {
-            AppearanceWorkspaceTab::Adjust => self.render_adjust_tab(&pal),
-            AppearanceWorkspaceTab::Studio => self.render_studio_tab(&pal),
-            AppearanceWorkspaceTab::Workshop => self.render_workshop_tab(&pal),
-        };
+        let top_header = self.render_top_header(&pal);
+        let mini_stage = self.render_mini_window_stage(&pal);
+        let floating = self.render_floating_inspector(&pal);
+        let bottom_dock = self.render_bottom_dock(&pal);
+
         let mut root = div()
             .id(self.id)
             .flex()
             .flex_col()
-            .gap(px(14.0))
-            .p(px(16.0))
+            .justify_between()
             .size_full()
-            .overflow_y_scroll()
-            .bg(pal.bg);
+            .bg(if pal.is_dark {
+                hsla_from_rgb_u8(16, 18, 22, 1.0)
+            } else {
+                pal.bg
+            });
         *root.style() = self.style;
-        root.child(top_bar).child(body)
+        root.child(top_header)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .px(px(36.0))
+                    .child(mini_stage)
+                    .when_some(floating, |this, pop| {
+                        this.child(div().absolute().top(px(6.0)).right(px(36.0)).child(pop))
+                    }),
+            )
+            .child(bottom_dock)
     }
 }
 

@@ -3,9 +3,10 @@
 use crate::metrics::{ShellRect, TITLEBAR_HEIGHT_PX};
 use crate::view_model::{ShellAction, ShellActions, ShellViewModel};
 use gpui::prelude::*;
-use gpui::{AnyElement, FontWeight, Hsla, MouseButton, WindowControlArea, div, px, rgb, rgba};
+use gpui::{AnyElement, Hsla, MouseButton, WindowControlArea, div, px, rgb, rgba, svg};
 use serde::{Deserialize, Serialize};
-use twilight_theme::ThemeMode;
+use twilight_theme::{ThemeIconFamily, ThemeIconSlot, ThemeMode};
+use twilight_ui::{ThemeIcon, phosphor_glyph_svg};
 
 /// Hitbox width of each interactive titlebar button (`--te-titlebar-control-width: 46px`).
 pub const TITLEBAR_CONTROL_WIDTH_PX: f32 = 46.0;
@@ -301,16 +302,16 @@ fn titlebar_colors(model: &ShellViewModel) -> (Hsla, Hsla, Hsla, Hsla, Hsla, Hsl
     let dark = model.theme_mode == ThemeMode::Dark || model.window.immersive;
     let bg = if model.window.immersive || model.window.close_only {
         rgba(0x00000000).into()
-    } else if model.liquid_glass_chrome {
+    } else if model.preset_id == twilight_theme::presets::BuiltInThemePresetId::NeonGradient {
         if dark {
-            rgba(0x17181ab8).into()
+            rgba(0x160928cc).into()
         } else {
-            rgba(0xf4f4f7cc).into()
+            rgba(0xfdf2fce6).into()
         }
     } else if dark {
-        rgba(0x16181de0).into()
+        rgb(0x101216).into()
     } else {
-        rgba(0xf4f4f7d8).into()
+        rgb(0xffffff).into()
     };
 
     let ink: Hsla = if dark {
@@ -324,14 +325,14 @@ fn titlebar_colors(model: &ShellViewModel) -> (Hsla, Hsla, Hsla, Hsla, Hsla, Hsl
         rgba(0x11182710).into()
     };
     let active_pill: Hsla = if dark {
-        rgba(0xffffff20).into()
+        rgba(0x3b82f626).into()
     } else {
-        rgba(0x1118271f).into()
+        rgba(0x2563eb1a).into()
     };
     let accent: Hsla = if dark {
-        rgb(0xa885f7).into()
+        rgb(0x60a5fa).into()
     } else {
-        rgb(0x7c4dff).into()
+        rgb(0x2563eb).into()
     };
     let rule_color: Hsla = if dark {
         rgba(0xffffff1f).into()
@@ -341,9 +342,44 @@ fn titlebar_colors(model: &ShellViewModel) -> (Hsla, Hsla, Hsla, Hsla, Hsla, Hsl
     (bg, ink, hover_pill, active_pill, accent, rule_color)
 }
 
+const CAPTION_MINIMIZE_SVG: &[u8] =
+    br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor"><path d="M2.5 7.5h11v1h-11z"/></svg>"#;
+const CAPTION_MAXIMIZE_SVG: &[u8] =
+    br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor"><path d="M2.5 2.5h11v1h-11zM2.5 12.5h11v1h-11zM2.5 3.5h1v9h-1zM12.5 3.5h1v9h-1z"/></svg>"#;
+const CAPTION_RESTORE_SVG: &[u8] =
+    br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor"><path d="M2.5 4.5h9v1h-9zM2.5 12.5h9v1h-9zM2.5 5.5h1v7h-1zM10.5 5.5h1v7h-1zM4.5 2.5h9v1h-9zM12.5 3.5h1v8h-1zM11.5 10.5h1v1h-1zM4.5 3.5h1v1h-1z"/></svg>"#;
+const CAPTION_FULLSCREEN_EXIT_SVG: &[u8] =
+    br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor"><path d="M2 5.2h3.2V2h1v4.2H2V5.2zm7.8-3.2h1v3.2H14v1H9.8V2zM2 9.8h4.2V14h-1v-3.2H2v-1zm7.8 0H14v1h-3.2V14h-1V9.8z"/></svg>"#;
+const CAPTION_CLOSE_SVG: &[u8] =
+    br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 2.5 8 7.3l4.8-4.8.7.7L8.7 8l4.8 4.8-.7.7L8 8.7l-4.8 4.8-.7-.7L7.3 8 2.5 3.2z"/></svg>"#;
+
+fn dock_icon_slot(id: &str) -> ThemeIconSlot {
+    let lower = id.to_ascii_lowercase();
+    if lower.contains("search") {
+        ThemeIconSlot::NavigationSearch
+    } else if lower.contains("refresh") || lower.contains("sync") {
+        ThemeIconSlot::NavigationRefresh
+    } else if lower.contains("cloud") {
+        ThemeIconSlot::NavigationCloud
+    } else if lower.contains("filter") {
+        ThemeIconSlot::LibrarySearch
+    } else {
+        ThemeIconSlot::NavigationLayers
+    }
+}
+
+fn render_svg_icon(bytes: &'static [u8], size_px: f32, color: Hsla) -> AnyElement {
+    svg()
+        .data(bytes)
+        .size(px(size_px))
+        .flex_shrink_0()
+        .text_color(color)
+        .into_any_element()
+}
+
 fn render_pill_button(
     id: impl Into<gpui::ElementId>,
-    glyph: &'static str,
+    icon: AnyElement,
     pressed: bool,
     ink: Hsla,
     hover_pill: Hsla,
@@ -385,9 +421,7 @@ fn render_pill_button(
                 .rounded(px(TITLEBAR_PILL_RADIUS_PX))
                 .bg(pill_bg)
                 .hover(move |style| style.bg(hover_pill))
-                .text_size(px(13.0))
-                .font_weight(FontWeight::MEDIUM)
-                .child(glyph),
+                .child(icon),
         )
         .when_some(overlay_dot, |this, (busy_only, dot_color)| {
             this.child(
@@ -408,9 +442,41 @@ fn render_pill_button(
         .into_any_element()
 }
 
+fn render_slot_pill_button(
+    id: impl Into<gpui::ElementId>,
+    slot: ThemeIconSlot,
+    icon_size_px: f32,
+    pressed: bool,
+    ink: Hsla,
+    hover_pill: Hsla,
+    active_pill: Hsla,
+    accent: Hsla,
+    overlay_dot: Option<(bool, Hsla)>,
+    action: ShellAction,
+    actions: ShellActions,
+) -> AnyElement {
+    let icon_color = if pressed { accent } else { ink };
+    let icon = ThemeIcon::new(slot)
+        .size(px(icon_size_px))
+        .color(icon_color)
+        .into_any_element();
+    render_pill_button(
+        id,
+        icon,
+        pressed,
+        ink,
+        hover_pill,
+        active_pill,
+        accent,
+        overlay_dot,
+        action,
+        actions,
+    )
+}
+
 fn render_win32_caption_button(
     id: &'static str,
-    glyph: &'static str,
+    svg_bytes: &'static [u8],
     control_area: WindowControlArea,
     is_close: bool,
     ink: Hsla,
@@ -429,7 +495,6 @@ fn render_win32_caption_button(
         .flex_shrink_0()
         .cursor_pointer()
         .text_color(ink)
-        .text_size(px(12.0))
         .window_control_area(control_area)
         .hover(move |style| {
             if is_close {
@@ -442,7 +507,13 @@ fn render_win32_caption_button(
             let _ = window;
             actions.dispatch(&action);
         })
-        .child(glyph)
+        .child(
+            svg()
+                .data(svg_bytes)
+                .size(px(TITLEBAR_ICON_SIZE_PX))
+                .flex_shrink_0()
+                .text_color(ink),
+        )
         .into_any_element()
 }
 
@@ -470,9 +541,10 @@ pub fn render_title_bar(model: &ShellViewModel, actions: &ShellActions) -> AnyEl
 
     if !close_only {
         if model.can_go_back {
-            root = root.child(render_pill_button(
+            root = root.child(render_slot_pill_button(
                 "tb-back",
-                "<",
+                ThemeIconSlot::NavigationBack,
+                TITLEBAR_ICON_SIZE_PX,
                 false,
                 ink,
                 hover_pill,
@@ -484,9 +556,11 @@ pub fn render_title_bar(model: &ShellViewModel, actions: &ShellActions) -> AnyEl
             ));
         }
         if model.can_go_forward {
+            let forward_bytes =
+                phosphor_glyph_svg("arrow-right", ThemeIconFamily::Outline).unwrap_or(b"<svg/>");
             root = root.child(render_pill_button(
                 "tb-forward",
-                ">",
+                render_svg_icon(forward_bytes, TITLEBAR_ICON_SIZE_PX, ink),
                 false,
                 ink,
                 hover_pill,
@@ -497,9 +571,10 @@ pub fn render_title_bar(model: &ShellViewModel, actions: &ShellActions) -> AnyEl
                 actions.clone(),
             ));
         }
-        root = root.child(render_pill_button(
+        root = root.child(render_slot_pill_button(
             "tb-menu",
-            "=",
+            ThemeIconSlot::NavigationMenu,
+            TITLEBAR_ICON_SIZE_PX,
             model.menu_open,
             ink,
             hover_pill,
@@ -509,15 +584,17 @@ pub fn render_title_bar(model: &ShellViewModel, actions: &ShellActions) -> AnyEl
             ShellAction::ToggleMenu,
             actions.clone(),
         ));
-        root = root.child(render_pill_button(
+        let login_tint = if model.logged_in_label.is_some() {
+            accent
+        } else {
+            ink
+        };
+        root = root.child(render_slot_pill_button(
             "tb-login",
-            if model.logged_in_label.is_some() {
-                "@"
-            } else {
-                "U"
-            },
+            ThemeIconSlot::NavigationPerson,
+            17.5,
             false,
-            ink,
+            login_tint,
             hover_pill,
             active_pill,
             accent,
@@ -537,10 +614,56 @@ pub fn render_title_bar(model: &ShellViewModel, actions: &ShellActions) -> AnyEl
     );
 
     if !close_only {
+        if !model.title_center_pills.is_empty() {
+            let mut pills_row = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .mr(px(8.0));
+            for pill in &model.title_center_pills {
+                let id_clone = pill.id.clone();
+                let act = actions.clone();
+                let pill_bg: Hsla = if pill.active {
+                    if model.theme_mode == ThemeMode::Dark {
+                        rgba(0xffffff18).into()
+                    } else {
+                        rgba(0x0f172a12).into()
+                    }
+                } else {
+                    rgba(0x00000000).into()
+                };
+                let pill_fg = if pill.active { ink } else { ink.opacity(0.78) };
+                pills_row = pills_row.child(
+                    div()
+                        .id(gpui::SharedString::from(format!("tb-cpill-{}", pill.id)))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(5.0))
+                        .h(px(26.0))
+                        .px(px(10.0))
+                        .rounded(px(8.0))
+                        .bg(pill_bg)
+                        .hover(move |s| s.bg(hover_pill))
+                        .text_size(px(12.0))
+                        .text_color(pill_fg)
+                        .cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, move |_ev, _w, _cx| {
+                            act.dispatch(&ShellAction::TriggerPageDock(id_clone.clone()));
+                        })
+                        .child(pill.title.clone()),
+                );
+            }
+            pills_row = pills_row.child(div().w(px(1.0)).h(px(14.0)).ml(px(4.0)).bg(rule_color));
+            root = root.child(pills_row);
+        }
+
         for dock in &model.page_dock_actions {
-            root = root.child(render_pill_button(
+            root = root.child(render_slot_pill_button(
                 gpui::SharedString::from(format!("tb-dock-{}", dock.id)),
-                "*",
+                dock_icon_slot(&dock.id),
+                TITLEBAR_ICON_SIZE_PX,
                 dock.active,
                 ink,
                 hover_pill,
@@ -553,12 +676,13 @@ pub fn render_title_bar(model: &ShellViewModel, actions: &ShellActions) -> AnyEl
         }
         for plugin in &model.plugin_title_buttons {
             let pid = plugin.plugin_id.clone();
-            root = root.child(render_pill_button(
+            root = root.child(render_slot_pill_button(
                 gpui::SharedString::from(format!(
                     "tb-plug-{}-{}",
                     plugin.plugin_id, plugin.button_id
                 )),
-                "+",
+                ThemeIconSlot::NavigationPlugin,
+                16.5,
                 plugin.active,
                 ink,
                 hover_pill,
@@ -571,16 +695,37 @@ pub fn render_title_bar(model: &ShellViewModel, actions: &ShellActions) -> AnyEl
         }
 
         let tools = [
-            ("tb-dsp", "DSP", TitleBarTool::Dsp),
-            ("tb-zones", "ZN", TitleBarTool::Zones),
-            ("tb-appearance", "TH", TitleBarTool::Appearance),
-            ("tb-plugins", "PL", TitleBarTool::Plugins),
-            ("tb-settings", "ST", TitleBarTool::Settings),
+            (
+                "tb-dsp",
+                ThemeIconSlot::PlaybackEqualizer,
+                TitleBarTool::Dsp,
+            ),
+            (
+                "tb-zones",
+                ThemeIconSlot::NavigationZones,
+                TitleBarTool::Zones,
+            ),
+            (
+                "tb-appearance",
+                ThemeIconSlot::NavigationAppearance,
+                TitleBarTool::Appearance,
+            ),
+            (
+                "tb-plugins",
+                ThemeIconSlot::NavigationPlugin,
+                TitleBarTool::Plugins,
+            ),
+            (
+                "tb-settings",
+                ThemeIconSlot::NavigationSettings,
+                TitleBarTool::Settings,
+            ),
         ];
-        for (id, label, tool) in tools {
-            root = root.child(render_pill_button(
+        for (id, slot, tool) in tools {
+            root = root.child(render_slot_pill_button(
                 id,
-                label,
+                slot,
+                17.0,
                 model.active_tool == Some(tool),
                 ink,
                 hover_pill,
@@ -596,9 +741,15 @@ pub fn render_title_bar(model: &ShellViewModel, actions: &ShellActions) -> AnyEl
             !model.do_not_disturb && (model.unread_notices > 0 || model.active_tasks > 0);
         let dot_payload =
             show_dot.then_some((model.unread_notices == 0 && model.active_tasks > 0, accent));
-        root = root.child(render_pill_button(
+        let notif_slot = if model.do_not_disturb {
+            ThemeIconSlot::NavigationQuiet
+        } else {
+            ThemeIconSlot::NavigationNotification
+        };
+        root = root.child(render_slot_pill_button(
             "tb-notifications",
-            if model.do_not_disturb { "Z" } else { "!" },
+            notif_slot,
+            16.5,
             model.notifications_open,
             ink,
             hover_pill,
@@ -626,7 +777,7 @@ pub fn render_title_bar(model: &ShellViewModel, actions: &ShellActions) -> AnyEl
     if !close_only {
         root = root.child(render_win32_caption_button(
             "tb-min",
-            "_",
+            CAPTION_MINIMIZE_SVG,
             WindowControlArea::Min,
             false,
             ink,
@@ -634,16 +785,16 @@ pub fn render_title_bar(model: &ShellViewModel, actions: &ShellActions) -> AnyEl
             ShellAction::WindowMinimize,
             actions.clone(),
         ));
-        let max_glyph = if model.window.fullscreen {
-            "[]"
+        let max_svg = if model.window.fullscreen {
+            CAPTION_FULLSCREEN_EXIT_SVG
         } else if model.window.maximized {
-            "=="
+            CAPTION_RESTORE_SVG
         } else {
-            "[ ]"
+            CAPTION_MAXIMIZE_SVG
         };
         root = root.child(render_win32_caption_button(
             "tb-max",
-            max_glyph,
+            max_svg,
             WindowControlArea::Max,
             false,
             ink,
@@ -655,7 +806,7 @@ pub fn render_title_bar(model: &ShellViewModel, actions: &ShellActions) -> AnyEl
 
     root = root.child(render_win32_caption_button(
         "tb-close",
-        "X",
+        CAPTION_CLOSE_SVG,
         WindowControlArea::Close,
         true,
         ink,

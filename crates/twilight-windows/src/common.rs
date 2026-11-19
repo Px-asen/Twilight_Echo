@@ -2,11 +2,15 @@
 //! temporary window theme overrides, and Win32 HWND helpers for secondary GPUI windows.
 
 use gpui::{
-    App, AppContext as _, Bounds, Hsla, Pixels, Point, Size, Window, WindowBackgroundAppearance,
-    WindowBounds, WindowKind, WindowOptions, px, size,
+    App, AppContext as _, Bounds, BoxShadow, DispatchPhase, ElementId, Hsla,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement as _, Pixels, Point, RenderOnce, SharedString, Size, Styled as _,
+    Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, canvas, div,
+    point, px, size,
 };
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use twilight_core::PlaybackOrderMode;
 use twilight_theme::{
     ThemeIconSlot, ThemeRgbColor, mix_theme_colors, parse_theme_rgb, theme_contrast_ratio,
@@ -857,6 +861,239 @@ pub fn schedule_gpui_refresh_tick<T: 'static>(
         });
     })
     .detach();
+}
+
+#[derive(Default)]
+struct ThemedScrubDragState {
+    bounds: Arc<Mutex<Bounds<Pixels>>>,
+    dragging: Arc<Mutex<bool>>,
+}
+
+/// Companion-window scrub/slider rail obeying custom per-window accent and track colors.
+#[derive(IntoElement)]
+pub(crate) struct ThemedScrubBar {
+    id: ElementId,
+    percent: f64,
+    track_bg: Hsla,
+    fill_bg: Hsla,
+    idle_height: f32,
+    hover_height: f32,
+    hit_height: f32,
+    thumb: Option<(Hsla, f32)>,
+    disabled: bool,
+    on_scrub: Option<Rc<dyn Fn(f64, bool, &mut Window, &mut App)>>,
+}
+
+impl ThemedScrubBar {
+    pub fn new(id: impl Into<ElementId>, percent: f64, track_bg: Hsla, fill_bg: Hsla) -> Self {
+        Self {
+            id: id.into(),
+            percent: percent.clamp(0.0, 100.0),
+            track_bg,
+            fill_bg,
+            idle_height: 3.0,
+            hover_height: 4.0,
+            hit_height: 16.0,
+            thumb: None,
+            disabled: false,
+            on_scrub: None,
+        }
+    }
+
+    pub fn heights(mut self, idle: f32, hover: f32, hit: f32) -> Self {
+        self.idle_height = idle.max(1.0);
+        self.hover_height = hover.max(self.idle_height);
+        self.hit_height = hit.max(self.hover_height);
+        self
+    }
+
+    pub fn thumb(mut self, color: Hsla, size_px: f32) -> Self {
+        self.thumb = Some((color, size_px));
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn on_scrub(
+        mut self,
+        handler: impl Fn(f64, bool, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_scrub = Some(Rc::new(handler));
+        self
+    }
+}
+
+fn scrub_pointer_percent(bounds: &Bounds<Pixels>, pointer_x: Pixels) -> f64 {
+    if bounds.size.width <= px(0.0) {
+        return 0.0;
+    }
+    let ratio = ((pointer_x - bounds.origin.x) / bounds.size.width).clamp(0.0, 1.0);
+    f64::from(ratio) * 100.0
+}
+
+impl RenderOnce for ThemedScrubBar {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let fill_pct = self.percent.clamp(0.0, 100.0) as f32;
+        let state_key = ElementId::Name(SharedString::from(format!("{}-scrub-state", self.id)));
+        let drag_entity =
+            window.use_keyed_state(state_key, cx, |_, _| ThemedScrubDragState::default());
+        let (bounds_slot, dragging_slot) = {
+            let state = drag_entity.read(cx);
+            (state.bounds.clone(), state.dragging.clone())
+        };
+        let is_scrubbing = dragging_slot.lock().map(|g| *g).unwrap_or(false);
+        let group_name = SharedString::from(format!("themed-scrub-{}", self.id));
+
+        let mut track = div()
+            .relative()
+            .w_full()
+            .h(px(if is_scrubbing {
+                self.hover_height
+            } else {
+                self.idle_height
+            }))
+            .rounded_full()
+            .bg(self.track_bg)
+            .overflow_hidden()
+            .child(
+                div()
+                    .h_full()
+                    .w(gpui::relative(fill_pct * 0.01))
+                    .rounded_full()
+                    .bg(self.fill_bg),
+            );
+
+        if !self.disabled && (self.hover_height - self.idle_height).abs() > 0.1 {
+            let h_px = px(self.hover_height);
+            track = track.group_hover(group_name.clone(), move |s| s.h(h_px));
+        }
+
+        let mut rail = div()
+            .relative()
+            .w_full()
+            .h(px(self.hit_height))
+            .flex()
+            .items_center()
+            .child(track);
+
+        if !self.disabled
+            && let Some((thumb_color, thumb_sz)) = self.thumb
+        {
+            let mut thumb = div()
+                .absolute()
+                .top(px((self.hit_height - thumb_sz) * 0.5))
+                .left(gpui::relative(fill_pct * 0.01))
+                .ml(px(-thumb_sz * 0.5))
+                .size(px(thumb_sz))
+                .rounded_full()
+                .bg(thumb_color)
+                .shadow(vec![BoxShadow {
+                    color: hsla_from_rgb_u8(0, 0, 0, 0.35),
+                    offset: point(px(0.0), px(2.0)),
+                    blur_radius: px(6.0),
+                    spread_radius: px(0.0),
+                    inset: false,
+                }])
+                .opacity(if is_scrubbing { 1.0 } else { 0.0 });
+            if !is_scrubbing {
+                thumb = thumb.group_hover(group_name.clone(), |s| s.opacity(1.0));
+            }
+            rail = rail.child(thumb);
+        }
+
+        let mut wrap = div()
+            .id(self.id)
+            .relative()
+            .w_full()
+            .h(px(self.hit_height))
+            .child(rail);
+
+        if !self.disabled {
+            wrap = wrap.cursor_pointer().group(group_name);
+            let b_canvas = bounds_slot.clone();
+            let d_canvas = dragging_slot.clone();
+            let on_move = self.on_scrub.clone();
+            let b_down = bounds_slot.clone();
+            let d_down = dragging_slot.clone();
+            let on_down = self.on_scrub.clone();
+            let b_up = bounds_slot.clone();
+            let d_up = dragging_slot.clone();
+            let on_up = self.on_scrub.clone();
+            let b_out = bounds_slot;
+            let d_out = dragging_slot;
+            let on_out = self.on_scrub;
+
+            wrap = wrap
+                .child(
+                    canvas(
+                        move |bounds, _, _| bounds,
+                        move |bounds, _, win, _| {
+                            if let Ok(mut guard) = b_canvas.lock() {
+                                *guard = bounds;
+                            }
+                            let b_evt = b_canvas.clone();
+                            let d_evt = d_canvas.clone();
+                            let cb_evt = on_move.clone();
+                            win.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, app| {
+                                let active = d_evt.lock().map(|g| *g).unwrap_or(false);
+                                if phase == DispatchPhase::Bubble && active && ev.dragging() {
+                                    if let (Ok(rect), Some(cb)) = (b_evt.lock(), &cb_evt) {
+                                        cb(
+                                            scrub_pointer_percent(&rect, ev.position.x),
+                                            false,
+                                            window,
+                                            app,
+                                        );
+                                    }
+                                }
+                            });
+                        },
+                    )
+                    .absolute()
+                    .inset_0()
+                    .size_full(),
+                )
+                .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, win, app| {
+                    if let Ok(mut guard) = d_down.lock() {
+                        *guard = true;
+                    }
+                    if let (Ok(rect), Some(cb)) = (b_down.lock(), &on_down) {
+                        cb(scrub_pointer_percent(&rect, ev.position.x), false, win, app);
+                    }
+                })
+                .on_mouse_up(MouseButton::Left, move |ev: &MouseUpEvent, win, app| {
+                    let was_dragging = d_up
+                        .lock()
+                        .map(|mut g| {
+                            let prev = *g;
+                            *g = false;
+                            prev
+                        })
+                        .unwrap_or(false);
+                    if was_dragging && let (Ok(rect), Some(cb)) = (b_up.lock(), &on_up) {
+                        cb(scrub_pointer_percent(&rect, ev.position.x), true, win, app);
+                    }
+                })
+                .on_mouse_up_out(MouseButton::Left, move |ev: &MouseUpEvent, win, app| {
+                    let was_dragging = d_out
+                        .lock()
+                        .map(|mut g| {
+                            let prev = *g;
+                            *g = false;
+                            prev
+                        })
+                        .unwrap_or(false);
+                    if was_dragging && let (Ok(rect), Some(cb)) = (b_out.lock(), &on_out) {
+                        cb(scrub_pointer_percent(&rect, ev.position.x), true, win, app);
+                    }
+                });
+        }
+
+        wrap
+    }
 }
 
 /// Placeholder helper ensuring `App` type stays imported for cross-platform builds.

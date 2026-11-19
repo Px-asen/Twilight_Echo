@@ -194,15 +194,29 @@ pub struct HifiStatusChip {
     pub tooltip: Option<String>,
 }
 
+/// Active section tab inside the right-hand `PlayerHifiPanel` rail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum HifiPanelTab {
+    #[default]
+    SignalPath,
+    Output,
+    Dsp,
+    Tools,
+    Lyrics,
+}
+
 /// Right-hand sliding HiFi signal console state.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HifiPanelState {
     pub open: bool,
     pub width_px: f32,
+    pub active_tab: HifiPanelTab,
     pub exclusive_mode: bool,
     pub output_released: bool,
     pub sample_rate_hz: u32,
     pub bit_depth: u16,
+    pub bitrate_kbps: u32,
     pub codec: String,
     pub output_backend: String,
     pub output_device: String,
@@ -219,10 +233,12 @@ impl Default for HifiPanelState {
         Self {
             open: false,
             width_px: HIFI_DEFAULT_WIDTH_PX,
+            active_tab: HifiPanelTab::SignalPath,
             exclusive_mode: false,
             output_released: false,
             sample_rate_hz: 48_000,
             bit_depth: 24,
+            bitrate_kbps: 1411,
             codec: "PCM".to_string(),
             output_backend: "WASAPI".to_string(),
             output_device: "Default Audio Device".to_string(),
@@ -264,6 +280,7 @@ pub struct ShellViewModel {
     pub do_not_disturb: bool,
     pub notifications_open: bool,
     pub page_dock_actions: Vec<PageDockActionItem>,
+    pub title_center_pills: Vec<PageDockActionItem>,
     pub plugin_title_buttons: Vec<PluginTitleButton>,
     pub player_bar_mode: PlayerBarMode,
     pub playing_page_mode: Option<PlayerBarMode>,
@@ -337,6 +354,7 @@ impl Default for ShellViewModel {
             do_not_disturb: false,
             notifications_open: false,
             page_dock_actions: Vec::new(),
+            title_center_pills: Vec::new(),
             plugin_title_buttons: Vec::new(),
             player_bar_mode: PlayerBarMode::Standard,
             playing_page_mode: None,
@@ -390,9 +408,12 @@ pub enum ShellAction {
     QueuePlayEntry(String),
     QueueRemoveEntry(String),
     QueueClear,
+    QueueRefresh,
+    QueueLocateCurrent,
     QueueSavePlaylist,
     QueueOpenSessions,
     ToggleHifiPanel,
+    SelectHifiTab(HifiPanelTab),
     ResizeHifiPanel(f32),
     ToggleDesktopLyrics,
     OpenEqualizer,

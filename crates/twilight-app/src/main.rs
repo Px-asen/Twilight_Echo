@@ -1,13 +1,59 @@
 //! Twilight Echo GPUI desktop entrypoint (`twilight-echo-gpui`).
 
-use gpui::{App, AppContext as _, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
-use twilight_core::CoreRuntimeInfo;
 #[cfg(feature = "full")]
-use twilight_pages::{NavigationRoute, build_default_shell};
-#[cfg(not(feature = "full"))]
-use twilight_shell::AppShellView;
+fn main() -> anyhow::Result<()> {
+    use gpui::{App, AppContext as _};
+    use twilight_app::app_controller::{TwilightDesktopApp, main_window_options};
+    use twilight_app::screenshot_tour::{AppLaunchMode, parse_launch_mode_from_args};
 
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .init();
+
+    let launch_mode = parse_launch_mode_from_args(std::env::args())?;
+    let tour_out_dir = match launch_mode {
+        AppLaunchMode::InteractiveDesktop => None,
+        AppLaunchMode::ScreenshotTour { out_dir } => Some(out_dir),
+    };
+
+    tracing::info!(
+        tour_mode = tour_out_dir.is_some(),
+        "Starting Twilight Echo GPUI desktop binary"
+    );
+
+    gpui_platform::application().run(move |cx: &mut App| {
+        gpui_tokio::init(cx);
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+
+        let opts = main_window_options(cx);
+        let tour_dir_clone = tour_out_dir.clone();
+        cx.open_window(opts, move |window, cx| {
+            cx.new(|cx| TwilightDesktopApp::new(tour_dir_clone, window, cx))
+        })
+        .expect("failed to open primary Twilight Echo GPUI window");
+
+        cx.activate(true);
+    });
+
+    Ok(())
+}
+
+#[cfg(not(feature = "full"))]
 fn main() {
+    use gpui::{
+        App, AppContext as _, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size,
+    };
+    use twilight_core::CoreRuntimeInfo;
+    use twilight_shell::AppShellView;
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -16,29 +62,8 @@ fn main() {
         .init();
 
     let runtime_info = CoreRuntimeInfo::default();
-    #[cfg(feature = "full")]
-    {
-        let initial_route = NavigationRoute::default();
-        let _win32_cfg = twilight_windows::default_companion_win32_config(&runtime_info);
-        tracing::info!(
-            app_version = runtime_info.app_version,
-            tae_version = runtime_info.audio_engine_version,
-            route = %initial_route.title(),
-            "Starting Twilight Echo GPUI"
-        );
-    }
-    #[cfg(not(feature = "full"))]
-    {
-        tracing::info!(
-            app_version = runtime_info.app_version,
-            tae_version = runtime_info.audio_engine_version,
-            "Starting Twilight Echo GPUI (preview minimal shell)"
-        );
-    }
-
     gpui_platform::application().run(move |cx: &mut App| {
         gpui_tokio::init(cx);
-
         let bounds = Bounds::centered(None, size(px(1280.0), px(820.0)), cx);
         let shell_info = runtime_info.clone();
         cx.open_window(
@@ -51,19 +76,9 @@ fn main() {
                 }),
                 ..Default::default()
             },
-            move |_, cx| {
-                #[cfg(feature = "full")]
-                {
-                    cx.new(|_| build_default_shell(&shell_info))
-                }
-                #[cfg(not(feature = "full"))]
-                {
-                    cx.new(|_| AppShellView::new(&shell_info))
-                }
-            },
+            move |_, cx| cx.new(|_| AppShellView::new(&shell_info)),
         )
         .expect("failed to open primary Twilight Echo GPUI window");
-
         cx.activate(true);
     });
 }

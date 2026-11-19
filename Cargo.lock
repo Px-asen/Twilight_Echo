@@ -5616,9 +5616,16 @@ dependencies = [
 name = "twilight-app"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "gpui",
  "gpui_platform",
  "gpui_tokio",
+ "image",
+ "parking_lot",
+ "raw-window-handle",
+ "serde",
+ "serde_json",
+ "tokio",
  "tracing",
  "tracing-subscriber",
  "twilight-core",
@@ -5627,7 +5634,9 @@ dependencies = [
  "twilight-shell",
  "twilight-theme",
  "twilight-ui",
+ "twilight-win32",
  "twilight-windows",
+ "windows 0.62.2",
 ]
 
 [[package]]

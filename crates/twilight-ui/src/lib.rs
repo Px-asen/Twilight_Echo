@@ -24,7 +24,8 @@ pub use gpu_surfaces::{
     fallback_fluid_cover_for_theme,
 };
 pub use icons::{
-    ThemeIcon, decode_data_uri_asset, phosphor_glyph_svg, resolve_image_source, theme_icon_svg,
+    DesktopLyricsBadge, PlayingBarsIndicator, ThemeIcon, decode_data_uri_asset, phosphor_glyph_svg,
+    resolve_image_source, theme_icon_svg,
 };
 pub use overlays::{
     ContextMenuEntry, ContextMenuOverlay, ModalDialogShell, PopoverSurface, SmoothedValue,

@@ -12,8 +12,8 @@ use crate::common::{
 };
 use gpui::prelude::*;
 use gpui::{
-    Bounds, Context, Div, FontWeight, Hsla, MouseButton, Pixels, Render, SharedString, Window,
-    WindowOptions, div, px,
+    Bounds, BoxShadow, Context, Div, FontWeight, Hsla, MouseButton, Pixels, Render, SharedString,
+    Window, WindowOptions, div, point, px,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use twilight_gpu_fx::lyric_fx;
 use twilight_gpu_fx::{KaraokeMaskPlan, KaraokeWordTiming, build_karaoke_mask_plan};
 use twilight_theme::ThemeIconSlot;
-use twilight_ui::{BohrButtonVariant, BohrIconButton, hsla_from_rgb_u8};
+use twilight_ui::{ThemeIcon, hsla_from_rgb_u8};
 use twilight_win32::window_ops::{
     DESKTOP_LYRICS_HOVER_CHECK_INTERVAL_MS, DesktopLyricsHoverTracker, DesktopLyricsWindowConfig,
     TASKBAR_TOPMOST_GUARD_INTERVAL_MS, constrain_desktop_lyrics_bounds, taskbar_lyrics_bounds,
@@ -538,15 +538,23 @@ pub fn build_line_karaoke_plan(
     )
 }
 
-/// Computes the `30x30px` unlock button hit rectangle in local window coordinates when locked.
-pub fn unlock_button_rect(window_width: i32) -> LogicalRect {
+/// Computes the vertically & horizontally centered `30x30px` unlock button hit rectangle
+/// (`desktopLyrics.css` `.dl-unlock-affordance { top: 50%; left: 50%; transform: translate(-50%, -50%) }`).
+pub fn unlock_button_rect_in(window_width: i32, window_height: i32) -> LogicalRect {
     let x = ((window_width - DESKTOP_LYRICS_UNLOCK_BUTTON_SIZE_PX) / 2).max(0);
+    let y = ((window_height - DESKTOP_LYRICS_UNLOCK_BUTTON_SIZE_PX) / 2)
+        .max(DESKTOP_LYRICS_UNLOCK_BUTTON_TOP_PX);
     LogicalRect::new(
         x,
-        DESKTOP_LYRICS_UNLOCK_BUTTON_TOP_PX,
+        y,
         DESKTOP_LYRICS_UNLOCK_BUTTON_SIZE_PX,
         DESKTOP_LYRICS_UNLOCK_BUTTON_SIZE_PX,
     )
+}
+
+/// Computes the `30x30px` unlock button hit rectangle in local window coordinates for default height.
+pub fn unlock_button_rect(window_width: i32) -> LogicalRect {
+    unlock_button_rect_in(window_width, DEFAULT_DESKTOP_LYRICS_HEIGHT)
 }
 
 /// Callbacks connecting [`DesktopLyricsWindow`] to the host settings / audio controller.
@@ -715,7 +723,7 @@ impl DesktopLyricsWindow {
             && self.unlock_affordance_visible
             && let Some((cx_px, cy_px)) = local_cursor_xy
         {
-            let rect = unlock_button_rect(eff.window_width);
+            let rect = unlock_button_rect_in(eff.window_width, eff.window_height);
             self.interaction_active = cx_px >= rect.x
                 && cx_px < rect.x + rect.width
                 && cy_px >= rect.y
@@ -895,7 +903,10 @@ impl DesktopLyricsWindow {
         ResolvedLyricsVisualPalette {
             active: css_to_hsla(&active_hex, 1.0),
             active_end: css_to_hsla(&active_end_hex, 1.0),
-            inactive: css_to_hsla(&inactive_hex, f32::from(eff.inactive_opacity) / 100.0),
+            inactive: css_to_hsla(
+                &inactive_hex,
+                (f32::from(eff.inactive_opacity) / 100.0).max(0.86),
+            ),
             board_bg: hsla_from_rgb_u8(16, 18, 24, board_alpha),
             board_border,
             toolbar_bg: hsla_from_rgb_u8(20, 22, 28, 0.90),
@@ -930,16 +941,6 @@ impl DesktopLyricsWindow {
         col = match (eff.text_align, align_right) {
             (DesktopLyricsTextAlign::Left, _) => col.items_start(),
             (DesktopLyricsTextAlign::Right, _) => col.items_end(),
-            (DesktopLyricsTextAlign::Center, true)
-                if eff.display_mode == DesktopLyricsDisplayMode::Double =>
-            {
-                col.items_end()
-            }
-            (DesktopLyricsTextAlign::Center, false)
-                if eff.display_mode == DesktopLyricsDisplayMode::Double =>
-            {
-                col.items_start()
-            }
             _ => col.items_center(),
         };
 
@@ -1064,145 +1065,226 @@ impl DesktopLyricsWindow {
         pal: &ResolvedLyricsVisualPalette,
         cx: &mut Context<Self>,
     ) -> Div {
+        let rhine = self.experience_theme.is_active();
+        let is_vertical = eff.writing_mode == DesktopLyricsWritingMode::Vertical;
         let is_playing = self.clock.state == DesktopLyricsTransportState::Playing;
         let play_icon = if is_playing {
             ThemeIconSlot::PlaybackPause
         } else {
             ThemeIconSlot::PlaybackPlay
         };
+        let toolbar_bg = if rhine {
+            pal.toolbar_bg
+        } else {
+            hsla_from_rgb_u8(16, 18, 24, 0.72)
+        };
+        let toolbar_border = if rhine {
+            pal.board_border
+        } else {
+            hsla_from_rgb_u8(255, 255, 255, 0.14)
+        };
+        let pill_radius = if rhine { 2.0 } else { 999.0 };
+        let btn_radius = if rhine { 2.0 } else { 999.0 };
+        let hover_fill = hsla_from_rgb_u8(255, 255, 255, 0.14);
+        let active_fill = hsla_from_rgb_u8(255, 255, 255, 0.18);
+        let icon_fg = pal.toolbar_text;
+
+        let icon_pill = |id: &'static str, slot: ThemeIconSlot, active: bool| {
+            div()
+                .id(id)
+                .size(px(30.0))
+                .rounded(px(btn_radius))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .bg(if active {
+                    active_fill
+                } else {
+                    Hsla::transparent_black()
+                })
+                .hover(move |s| s.bg(hover_fill))
+                .child(ThemeIcon::new(slot).size(px(14.0)).color(icon_fg))
+        };
+
+        let text_pill = |id: &'static str, label: &'static str, active: bool| {
+            div()
+                .id(id)
+                .size(px(30.0))
+                .rounded(px(btn_radius))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(12.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(icon_fg)
+                .cursor_pointer()
+                .bg(if active {
+                    active_fill
+                } else {
+                    Hsla::transparent_black()
+                })
+                .hover(move |s| s.bg(hover_fill))
+                .child(label)
+        };
+
+        let divider = || {
+            if is_vertical {
+                div()
+                    .w(px(18.0))
+                    .h(px(1.0))
+                    .my(px(2.0))
+                    .bg(hsla_from_rgb_u8(255, 255, 255, 0.16))
+            } else {
+                div()
+                    .w(px(1.0))
+                    .h(px(18.0))
+                    .mx(px(2.0))
+                    .bg(hsla_from_rgb_u8(255, 255, 255, 0.16))
+            }
+        };
 
         let mut bar = div()
             .flex()
             .items_center()
-            .gap(px(4.0))
-            .px(px(8.0))
-            .py(px(4.0))
-            .rounded(px(if self.experience_theme.is_active() {
+            .gap(px(3.0))
+            .rounded(px(if rhine {
                 2.0
+            } else if is_vertical {
+                14.0
             } else {
-                999.0
+                pill_radius
             }))
-            .bg(pal.toolbar_bg)
+            .bg(toolbar_bg)
             .border_1()
-            .border_color(pal.board_border)
-            .text_color(pal.toolbar_text)
+            .border_color(toolbar_border)
+            .text_color(icon_fg)
+            .shadow(vec![BoxShadow {
+                color: hsla_from_rgb_u8(0, 0, 0, 0.34),
+                offset: point(px(0.0), px(10.0)),
+                blur_radius: px(28.0),
+                spread_radius: px(0.0),
+                inset: false,
+            }]);
+        bar = if is_vertical {
+            bar.flex_col().px(px(4.0)).py(px(6.0))
+        } else {
+            bar.px(px(6.0)).py(px(4.0))
+        };
+
+        bar = bar
             .child(
-                BohrIconButton::new("dl-prev", ThemeIconSlot::PlaybackPrevious)
-                    .size(px(26.0), px(14.0))
-                    .color(pal.toolbar_text)
-                    .on_click(cx.listener(|this, _, _, cx| {
+                icon_pill("dl-prev", ThemeIconSlot::PlaybackPrevious, false).on_click(cx.listener(
+                    |this, _, _, cx| {
                         this.emit_transport(DesktopLyricsTransportAction::Previous);
                         cx.notify();
-                    })),
+                    },
+                )),
             )
+            .child(icon_pill("dl-play", play_icon, false).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.emit_transport(DesktopLyricsTransportAction::PlayPause);
+                    cx.notify();
+                },
+            )))
             .child(
-                BohrIconButton::new("dl-play", play_icon)
-                    .size(px(28.0), px(15.0))
-                    .color(pal.toolbar_text)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.emit_transport(DesktopLyricsTransportAction::PlayPause);
-                        cx.notify();
-                    })),
-            )
-            .child(
-                BohrIconButton::new("dl-next", ThemeIconSlot::PlaybackNext)
-                    .size(px(26.0), px(14.0))
-                    .color(pal.toolbar_text)
-                    .on_click(cx.listener(|this, _, _, cx| {
+                icon_pill("dl-next", ThemeIconSlot::PlaybackNext, false).on_click(cx.listener(
+                    |this, _, _, cx| {
                         this.emit_transport(DesktopLyricsTransportAction::Next);
                         cx.notify();
-                    })),
+                    },
+                )),
             )
-            .child(div().w(px(1.0)).h(px(14.0)).bg(pal.board_border))
+            .child(divider())
+            .child(
+                text_pill("dl-font-minus", "A-", false).on_click(cx.listener(|this, _, _, cx| {
+                    let mut next = this.settings.clone();
+                    next.font_size = (next.font_size - 2.0).clamp(20.0, 64.0);
+                    this.update_settings(next.clone());
+                    this.emit_patch(next);
+                    cx.notify();
+                })),
+            )
+            .child(text_pill("dl-font-plus", "A+", false).on_click(cx.listener(
+                |this, _, _, cx| {
+                    let mut next = this.settings.clone();
+                    next.font_size = (next.font_size + 2.0).clamp(20.0, 64.0);
+                    this.update_settings(next.clone());
+                    this.emit_patch(next);
+                    cx.notify();
+                },
+            )))
             .child(
                 div()
-                    .id("dl-font-minus")
-                    .px(px(6.0))
-                    .py(px(2.0))
-                    .rounded(px(6.0))
-                    .text_size(px(12.0))
+                    .id("dl-palette-btn")
+                    .size(px(30.0))
+                    .rounded(px(btn_radius))
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let mut next = this.settings.clone();
-                        next.font_size = (next.font_size - 2.0).clamp(20.0, 64.0);
-                        this.update_settings(next.clone());
-                        this.emit_patch(next);
-                        cx.notify();
-                    }))
-                    .child("A−"),
-            )
-            .child(
-                div()
-                    .id("dl-font-plus")
-                    .px(px(6.0))
-                    .py(px(2.0))
-                    .rounded(px(6.0))
-                    .text_size(px(12.0))
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let mut next = this.settings.clone();
-                        next.font_size = (next.font_size + 2.0).clamp(20.0, 64.0);
-                        this.update_settings(next.clone());
-                        this.emit_patch(next);
-                        cx.notify();
-                    }))
-                    .child("A+"),
-            )
-            .child(
-                BohrIconButton::new("dl-palette-btn", ThemeIconSlot::NavigationAppearance)
-                    .size(px(26.0), px(14.0))
-                    .active(self.palette_menu_open)
-                    .color(pal.toolbar_text)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.palette_menu_open = !this.palette_menu_open;
-                        cx.notify();
-                    })),
-            )
-            .child(
-                div()
-                    .id("dl-translate")
-                    .px(px(6.0))
-                    .py(px(2.0))
-                    .rounded(px(6.0))
-                    .text_size(px(12.0))
-                    .cursor_pointer()
-                    .bg(if eff.translation_visible {
-                        pal.active.opacity(0.22)
+                    .bg(if self.palette_menu_open {
+                        active_fill
                     } else {
                         Hsla::transparent_black()
                     })
+                    .hover(move |s| s.bg(hover_fill))
                     .on_click(cx.listener(|this, _, _, cx| {
+                        this.palette_menu_open = !this.palette_menu_open;
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .size(px(14.0))
+                            .rounded_full()
+                            .bg(pal.active)
+                            .border_2()
+                            .border_color(hsla_from_rgb_u8(255, 255, 255, 0.42)),
+                    ),
+            )
+            .child(
+                text_pill("dl-translate", "译", eff.translation_visible).on_click(cx.listener(
+                    |this, _, _, cx| {
                         let mut next = this.settings.clone();
                         next.translation_visible = !next.translation_visible;
                         this.update_settings(next.clone());
                         this.emit_patch(next);
                         cx.notify();
-                    }))
-                    .child("译"),
+                    },
+                )),
             )
             .child(
-                BohrIconButton::new("dl-lock", ThemeIconSlot::NavigationQuiet)
-                    .size(px(26.0), px(14.0))
-                    .color(pal.toolbar_text)
-                    .on_click(cx.listener(|this, _, _, cx| {
+                icon_pill("dl-lock", ThemeIconSlot::NavigationQuiet, false).on_click(cx.listener(
+                    |this, _, _, cx| {
                         let mut next = this.settings.clone();
                         next.locked = true;
                         this.update_settings(next.clone());
                         this.emit_patch(next);
                         cx.notify();
-                    })),
+                    },
+                )),
             )
             .child(
-                BohrIconButton::new("dl-close", ThemeIconSlot::LibraryClear)
-                    .size(px(26.0), px(14.0))
-                    .variant(BohrButtonVariant::Ghost)
-                    .color(pal.toolbar_text)
+                div()
+                    .id("dl-close")
+                    .size(px(30.0))
+                    .rounded(px(btn_radius))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(hsla_from_rgb_u8(255, 107, 107, 0.22)))
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(cb) = &this.callbacks.on_close {
                             cb();
                         }
                         cx.notify();
-                    })),
+                    }))
+                    .child(
+                        ThemeIcon::new(ThemeIconSlot::LibraryClear)
+                            .size(px(14.0))
+                            .color(icon_fg),
+                    ),
             );
 
         if self.palette_menu_open {
@@ -1232,10 +1314,17 @@ impl DesktopLyricsWindow {
             let mut menu = div()
                 .mt(px(4.0))
                 .p(px(6.0))
-                .rounded(px(10.0))
-                .bg(pal.toolbar_bg)
+                .rounded(px(if rhine { 2.0 } else { 12.0 }))
+                .bg(toolbar_bg)
                 .border_1()
-                .border_color(pal.board_border)
+                .border_color(toolbar_border)
+                .shadow(vec![BoxShadow {
+                    color: hsla_from_rgb_u8(0, 0, 0, 0.40),
+                    offset: point(px(0.0), px(12.0)),
+                    blur_radius: px(28.0),
+                    spread_radius: px(0.0),
+                    inset: false,
+                }])
                 .flex()
                 .flex_col()
                 .gap(px(2.0));
@@ -1246,17 +1335,19 @@ impl DesktopLyricsWindow {
                         .id(("dl-pal", idx))
                         .px(px(8.0))
                         .py(px(4.0))
-                        .rounded(px(6.0))
+                        .rounded(px(if rhine { 2.0 } else { 7.0 }))
                         .flex()
                         .items_center()
-                        .gap(px(6.0))
+                        .gap(px(7.0))
                         .text_size(px(12.0))
+                        .text_color(icon_fg)
                         .cursor_pointer()
                         .bg(if selected {
-                            pal.active.opacity(0.20)
+                            active_fill
                         } else {
                             Hsla::transparent_black()
                         })
+                        .hover(move |s| s.bg(hover_fill))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let mut next = this.settings.clone();
                             next.palette = pid;
@@ -1265,11 +1356,18 @@ impl DesktopLyricsWindow {
                             this.emit_patch(next);
                             cx.notify();
                         }))
-                        .child(div().size(px(10.0)).rounded_full().bg(swatch_color))
+                        .child(
+                            div()
+                                .size(px(11.0))
+                                .rounded_full()
+                                .bg(swatch_color)
+                                .border_1()
+                                .border_color(hsla_from_rgb_u8(255, 255, 255, 0.35)),
+                        )
                         .child(label),
                 );
             }
-            bar = div()
+            return div()
                 .flex()
                 .flex_col()
                 .items_center()
@@ -1277,28 +1375,62 @@ impl DesktopLyricsWindow {
                 .child(menu);
         }
 
+        if !is_vertical
+            && let Some(song_label) = self.session.track.as_ref().and_then(|t| {
+                let title = t.title.trim();
+                let artist = t.artist.trim();
+                if title.is_empty() {
+                    None
+                } else if artist.is_empty() {
+                    Some(title.to_string())
+                } else {
+                    Some(format!("{title} · {artist}"))
+                }
+            })
+        {
+            return div().flex().flex_col().items_center().child(bar).child(
+                div()
+                    .mt(px(4.0))
+                    .max_w(px(360.0))
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(hsla_from_rgb_u8(255, 255, 255, 0.55))
+                    .truncate()
+                    .child(song_label),
+            );
+        }
+
         bar
     }
 }
 
 fn render_outlined_text(text: &str, color: Hsla, outline_px: f32, shadow_alpha: f32) -> Div {
-    let mut base = div().relative().text_color(color).child(text.to_string());
-    if outline_px > 0.0 || shadow_alpha > 0.01 {
-        let stroke = hsla_from_rgb_u8(0, 0, 0, (0.72_f32).max(shadow_alpha));
-        // Subtle 1px drop stroke behind main glyphs in GPUI without blurring legibility.
-        base = div()
-            .relative()
-            .child(
-                div()
-                    .absolute()
-                    .left(px(0.0))
-                    .top(px(outline_px.max(1.0)))
-                    .text_color(stroke)
-                    .child(text.to_string()),
-            )
-            .child(div().relative().text_color(color).child(text.to_string()));
+    if outline_px <= 0.0 && shadow_alpha <= 0.01 {
+        return div().relative().text_color(color).child(text.to_string());
     }
-    base
+    let d = outline_px.max(1.0);
+    let stroke = hsla_from_rgb_u8(20, 20, 26, (0.68_f32).max(shadow_alpha));
+    let mut base = div().relative();
+    for (ox, oy) in [
+        (-d, -d),
+        (0.0, -d),
+        (d, -d),
+        (-d, 0.0),
+        (d, 0.0),
+        (-d, d),
+        (0.0, d),
+        (d, d),
+    ] {
+        base = base.child(
+            div()
+                .absolute()
+                .left(px(ox))
+                .top(px(oy))
+                .text_color(stroke)
+                .child(text.to_string()),
+        );
+    }
+    base.child(div().relative().text_color(color).child(text.to_string()))
 }
 
 #[derive(Clone)]
@@ -1362,12 +1494,27 @@ impl Render for DesktopLyricsWindow {
             .justify_center()
             .overflow_hidden();
 
+        if !self.experience_theme.is_active()
+            && !is_taskbar
+            && ((self.hovering && !eff.locked) || eff.background_opacity > 2)
+        {
+            board = board.shadow(vec![BoxShadow {
+                color: hsla_from_rgb_u8(0, 0, 0, 0.28),
+                offset: point(px(0.0), px(16.0)),
+                blur_radius: px(48.0),
+                spread_radius: px(0.0),
+                inset: false,
+            }]);
+        }
+
         board = if is_taskbar {
             board.px(px(10.0)).py(px(2.0))
         } else if is_vertical {
             board.pt(px(16.0)).pr(px(12.0)).pb(px(16.0)).pl(px(54.0))
+        } else if self.toolbar_visible && !eff.locked {
+            board.pt(px(38.0)).px(px(26.0)).pb(px(12.0))
         } else {
-            board.pt(px(38.0)).px(px(30.0)).pb(px(14.0))
+            board.py(px(10.0)).px(px(24.0))
         };
 
         if let Some(placeholder) = self.placeholder_label() {
@@ -1488,7 +1635,15 @@ impl Render for DesktopLyricsWindow {
             .child(board);
 
         if self.toolbar_visible && !eff.locked && !is_taskbar {
-            root = root.child(
+            let toolbar_host = if is_vertical {
+                div()
+                    .absolute()
+                    .left(px(8.0))
+                    .top_0()
+                    .bottom_0()
+                    .flex()
+                    .items_center()
+            } else {
                 div()
                     .absolute()
                     .top(px(7.0))
@@ -1496,13 +1651,17 @@ impl Render for DesktopLyricsWindow {
                     .right_0()
                     .flex()
                     .justify_center()
+            };
+            root = root.child(
+                toolbar_host
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(self.render_toolbar(&eff, &pal, cx)),
             );
         }
 
         if eff.locked && !is_taskbar && self.unlock_affordance_visible {
-            let unlock_rect = unlock_button_rect(eff.window_width);
+            let unlock_rect = unlock_button_rect_in(eff.window_width, eff.window_height);
+            let rhine = self.experience_theme.is_active();
             root = root.child(
                 div()
                     .id("dl-unlock-btn")
@@ -1510,18 +1669,33 @@ impl Render for DesktopLyricsWindow {
                     .left(px(unlock_rect.x as f32))
                     .top(px(unlock_rect.y as f32))
                     .size(px(unlock_rect.width as f32))
-                    .rounded(px(if self.experience_theme.is_active() {
-                        2.0
+                    .rounded(px(if rhine { 2.0 } else { 9.0 }))
+                    .bg(if rhine {
+                        pal.toolbar_bg
                     } else {
-                        999.0
-                    }))
-                    .bg(pal.toolbar_bg)
+                        hsla_from_rgb_u8(16, 18, 24, 0.62)
+                    })
                     .border_1()
-                    .border_color(pal.board_border)
+                    .border_color(if rhine {
+                        pal.board_border
+                    } else {
+                        hsla_from_rgb_u8(255, 255, 255, 0.18)
+                    })
+                    .shadow(vec![BoxShadow {
+                        color: hsla_from_rgb_u8(0, 0, 0, 0.34),
+                        offset: point(px(0.0), px(8.0)),
+                        blur_radius: px(24.0),
+                        spread_radius: px(0.0),
+                        inset: false,
+                    }])
                     .flex()
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
+                    .hover(|s| {
+                        s.bg(hsla_from_rgb_u8(28, 32, 42, 0.84))
+                            .border_color(hsla_from_rgb_u8(255, 255, 255, 0.28))
+                    })
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|this, _, _, cx| {
                         let mut next = this.settings.clone();
@@ -1532,10 +1706,8 @@ impl Render for DesktopLyricsWindow {
                         cx.notify();
                     }))
                     .child(
-                        BohrIconButton::new("dl-unlock-icon", ThemeIconSlot::NavigationQuiet)
-                            .size(px(26.0), px(14.0))
-                            .variant(BohrButtonVariant::Ghost)
-                            .size(px(26.0), px(14.0))
+                        ThemeIcon::new(ThemeIconSlot::NavigationQuiet)
+                            .size(px(14.0))
                             .color(pal.toolbar_text),
                     ),
             );

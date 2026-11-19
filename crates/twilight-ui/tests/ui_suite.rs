@@ -231,6 +231,44 @@ fn all_62_icon_slots_have_valid_vectors_in_all_3_families() {
     let (fmt, raw) = decode_data_uri_asset(svg_data).expect("decode uri svg");
     assert_eq!(fmt, gpui::ImageFormat::Svg);
     assert!(String::from_utf8(raw).unwrap().contains("<svg "));
+
+    // Verify upgraded PlayerBar & QueueDrawer icons differ cleanly from generic defaults.
+    let play_svg = std::str::from_utf8(theme_icon_svg(
+        twilight_theme::ThemeIconSlot::PlaybackPlay,
+        ThemeIconFamily::Outline,
+    ))
+    .unwrap();
+    assert!(play_svg.contains("M266 880"));
+    let hifi_svg = std::str::from_utf8(theme_icon_svg(
+        twilight_theme::ThemeIconSlot::PlaybackEqualizer,
+        ThemeIconFamily::Outline,
+    ))
+    .unwrap();
+    assert!(hifi_svg.contains("fill-rule=\"evenodd\""));
+    let playing_svg = std::str::from_utf8(theme_icon_svg(
+        twilight_theme::ThemeIconSlot::LibraryPlaying,
+        ThemeIconFamily::Outline,
+    ))
+    .unwrap();
+    assert!(playing_svg.contains("M508 144"));
+
+    // Verify local filesystem & file:/// URI resolution routes to Resource::Path instead of Embedded.
+    match resolve_image_source("file:///D:/Music/cover%2001.png") {
+        gpui::ImageSource::Resource(gpui::Resource::Path(p)) => {
+            assert_eq!(p.to_string_lossy(), "D:/Music/cover 01.png");
+        }
+        _ => panic!("expected Resource::Path for file:///"),
+    }
+    match resolve_image_source(r"C:\Users\XOS\cover.png") {
+        gpui::ImageSource::Resource(gpui::Resource::Path(p)) => {
+            assert_eq!(p.to_string_lossy(), r"C:\Users\XOS\cover.png");
+        }
+        _ => panic!("expected Resource::Path for disk path"),
+    }
+    assert!(matches!(
+        resolve_image_source("theme-asset://pkg/icon.png"),
+        gpui::ImageSource::Resource(gpui::Resource::Uri(_))
+    ));
 }
 
 #[test]

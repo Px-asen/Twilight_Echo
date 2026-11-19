@@ -7,22 +7,19 @@
 
 use crate::common::{
     ExperienceWindowTheme, FrameRefreshGate, LogicalRect, MiniPlayerCommand,
-    MiniPlayerCommandCallback, MiniPlayerStateSnapshot, companion_popup_window_options,
-    css_to_hsla, format_time_mm_ss, schedule_gpui_refresh_tick,
+    MiniPlayerCommandCallback, MiniPlayerStateSnapshot, ThemedScrubBar,
+    companion_popup_window_options, css_to_hsla, format_time_mm_ss, schedule_gpui_refresh_tick,
 };
 use gpui::prelude::*;
 use gpui::{
-    Context, FontWeight, KeyDownEvent, Window, WindowOptions, div, linear_color_stop,
-    linear_gradient, px,
+    BoxShadow, Context, FontWeight, Hsla, KeyDownEvent, Window, WindowOptions, div,
+    linear_color_stop, linear_gradient, point, px,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use twilight_theme::ThemeIconSlot;
-use twilight_ui::{
-    BohrButton, BohrButtonSize, BohrButtonVariant, BohrIconButton, ProgressScrubBar, SmoothedValue,
-    hsla_from_rgb_u8,
-};
+use twilight_ui::{SmoothedValue, ThemeIcon, hsla_from_rgb_u8};
 use twilight_win32::tray::{
     TRAY_PLAYER_EDGE_GAP, TRAY_PLAYER_HEIGHT, TRAY_PLAYER_IDLE_UNLOAD_MS, TRAY_PLAYER_WIDTH,
     TrayBounds, tray_player_flyout_bounds,
@@ -357,7 +354,43 @@ impl Render for TrayPlayerWindow {
                 linear_color_stop(grad_start, 0.0),
                 linear_color_stop(grad_end, 1.0),
             ))
+            .shadow(vec![BoxShadow {
+                color: hsla_from_rgb_u8(255, 255, 255, 0.08),
+                offset: point(px(0.0), px(1.0)),
+                blur_radius: px(0.0),
+                spread_radius: px(0.0),
+                inset: true,
+            }])
         };
+
+        let is_rhine = rhine.is_some();
+        let primary_blue = rhine
+            .map(|r| r.accent_hsla())
+            .unwrap_or_else(|| css_to_hsla("#60a5fa", 1.0));
+        let primary_blue_hover = rhine
+            .map(|r| r.accent_hsla().opacity(0.88))
+            .unwrap_or_else(|| css_to_hsla("#93c5fd", 1.0));
+        let play_icon_fg = rhine
+            .map(|r| r.surface_hsla())
+            .unwrap_or_else(|| css_to_hsla("#18181b", 1.0));
+        let slider_track = rhine
+            .map(|r| r.line_hsla())
+            .unwrap_or_else(|| hsla_from_rgb_u8(255, 255, 255, 0.16));
+        let nav_bg = rhine
+            .map(|r| r.surface_hsla())
+            .unwrap_or_else(|| hsla_from_rgb_u8(255, 255, 255, 0.08));
+        let nav_hover_bg = rhine
+            .map(|r| r.line_hsla())
+            .unwrap_or_else(|| hsla_from_rgb_u8(255, 255, 255, 0.15));
+        let small_radius = if is_rhine { 2.0 } else { 9.0 };
+        let close_bg = if is_rhine {
+            Hsla::transparent_black()
+        } else {
+            hsla_from_rgb_u8(255, 255, 255, 0.06)
+        };
+        let close_fg = rhine
+            .map(|r| r.muted_hsla())
+            .unwrap_or_else(|| css_to_hsla("#cbd5e1", 1.0));
 
         // Header: Title/Artist + 28px Close icon.
         card = card.child(
@@ -389,13 +422,25 @@ impl Render for TrayPlayerWindow {
                         ),
                 )
                 .child(
-                    BohrIconButton::new("tray-close", ThemeIconSlot::LibraryClear)
-                        .size(px(28.0), px(14.0))
-                        .color(muted_color)
+                    div()
+                        .id("tray-close")
+                        .size(px(28.0))
+                        .rounded(px(small_radius))
+                        .bg(close_bg)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(nav_hover_bg))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.hide(Instant::now());
                             cx.notify();
-                        })),
+                        }))
+                        .child(
+                            ThemeIcon::new(ThemeIconSlot::LibraryClear)
+                                .size(px(13.0))
+                                .color(close_fg),
+                        ),
                 ),
         );
 
@@ -407,10 +452,9 @@ impl Render for TrayPlayerWindow {
                 .flex_col()
                 .gap(px(4.0))
                 .child(
-                    ProgressScrubBar::new("tray-scrub", pct)
-                        .with_smoother(&self.progress_smoother)
+                    ThemedScrubBar::new("tray-scrub", pct, slider_track, primary_blue)
+                        .heights(3.0, 4.0, 14.0)
                         .disabled(!can_seek)
-                        .scrubbing(self.seeking)
                         .on_scrub(move |next_pct, committed, _, app| {
                             let _ = weak_tray_scrub.update(app, |this, cx| {
                                 let secs = (((next_pct / 100.0) * duration) * 10.0).round() / 10.0;
@@ -436,6 +480,28 @@ impl Render for TrayPlayerWindow {
                 ),
         );
 
+        let play_disabled = self.state.track.is_none() || self.state.is_loading;
+        let mut play_btn = div()
+            .id("tray-play")
+            .size(px(36.0))
+            .rounded(px(if is_rhine { 2.0 } else { 999.0 }))
+            .bg(primary_blue)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(ThemeIcon::new(play_icon).size(px(16.0)).color(play_icon_fg));
+        if play_disabled {
+            play_btn = play_btn.opacity(0.45);
+        } else {
+            play_btn = play_btn
+                .cursor_pointer()
+                .hover(move |s| s.bg(primary_blue_hover))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.emit_command(MiniPlayerCommand::TogglePlay);
+                    cx.notify();
+                }));
+        }
+
         // Action row: quick-jump navigation buttons (30px height) + transport (prev / 36x36 play / next).
         card = card.child(
             div()
@@ -449,26 +515,60 @@ impl Render for TrayPlayerWindow {
                         .items_center()
                         .gap(px(6.0))
                         .child(
-                            BohrButton::new("tray-nav-local", "本地")
-                                .icon(ThemeIconSlot::NavigationHome)
-                                .size(BohrButtonSize::Sm)
-                                .variant(BohrButtonVariant::Secondary)
+                            div()
+                                .id("tray-nav-local")
                                 .h(px(30.0))
+                                .px(px(11.0))
+                                .rounded(px(small_radius))
+                                .bg(nav_bg)
+                                .border_1()
+                                .border_color(border_color)
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(text_color)
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(nav_hover_bg))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.emit_navigate(TrayNavigationTarget::Local);
                                     cx.notify();
-                                })),
+                                }))
+                                .child(
+                                    ThemeIcon::new(ThemeIconSlot::NavigationHome)
+                                        .size(px(14.0))
+                                        .color(text_color),
+                                )
+                                .child("本地"),
                         )
                         .child(
-                            BohrButton::new("tray-nav-streaming", "流媒体")
-                                .icon(ThemeIconSlot::NavigationStreaming)
-                                .size(BohrButtonSize::Sm)
-                                .variant(BohrButtonVariant::Secondary)
+                            div()
+                                .id("tray-nav-streaming")
                                 .h(px(30.0))
+                                .px(px(11.0))
+                                .rounded(px(small_radius))
+                                .bg(nav_bg)
+                                .border_1()
+                                .border_color(border_color)
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(text_color)
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(nav_hover_bg))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.emit_navigate(TrayNavigationTarget::Streaming);
                                     cx.notify();
-                                })),
+                                }))
+                                .child(
+                                    ThemeIcon::new(ThemeIconSlot::NavigationStreaming)
+                                        .size(px(14.0))
+                                        .color(text_color),
+                                )
+                                .child("流媒体"),
                         ),
                 )
                 .child(
@@ -477,32 +577,45 @@ impl Render for TrayPlayerWindow {
                         .items_center()
                         .gap(px(6.0))
                         .child(
-                            BohrIconButton::new("tray-prev", ThemeIconSlot::PlaybackPrevious)
-                                .size(px(30.0), px(15.0))
-                                .color(text_color)
+                            div()
+                                .id("tray-prev")
+                                .size(px(30.0))
+                                .rounded(px(if is_rhine { 2.0 } else { 999.0 }))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(nav_hover_bg))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.emit_command(MiniPlayerCommand::Previous);
                                     cx.notify();
-                                })),
+                                }))
+                                .child(
+                                    ThemeIcon::new(ThemeIconSlot::PlaybackPrevious)
+                                        .size(px(15.0))
+                                        .color(text_color),
+                                ),
                         )
+                        .child(play_btn)
                         .child(
-                            BohrIconButton::new("tray-play", play_icon)
-                                .size(px(36.0), px(16.0))
-                                .variant(BohrButtonVariant::Primary)
-                                .disabled(self.state.track.is_none() || self.state.is_loading)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.emit_command(MiniPlayerCommand::TogglePlay);
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            BohrIconButton::new("tray-next", ThemeIconSlot::PlaybackNext)
-                                .size(px(30.0), px(15.0))
-                                .color(text_color)
+                            div()
+                                .id("tray-next")
+                                .size(px(30.0))
+                                .rounded(px(if is_rhine { 2.0 } else { 999.0 }))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(nav_hover_bg))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.emit_command(MiniPlayerCommand::Next);
                                     cx.notify();
-                                })),
+                                }))
+                                .child(
+                                    ThemeIcon::new(ThemeIconSlot::PlaybackNext)
+                                        .size(px(15.0))
+                                        .color(text_color),
+                                ),
                         ),
                 ),
         );

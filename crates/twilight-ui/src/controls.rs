@@ -195,6 +195,7 @@ pub struct BohrButton {
     active: bool,
     disabled: bool,
     full_width: bool,
+    justify_start: bool,
     focus_handle: Option<FocusHandle>,
     on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     style: StyleRefinement,
@@ -212,6 +213,7 @@ impl BohrButton {
             active: false,
             disabled: false,
             full_width: false,
+            justify_start: false,
             focus_handle: None,
             on_click: None,
             style: StyleRefinement::default(),
@@ -250,6 +252,11 @@ impl BohrButton {
 
     pub fn full_width(mut self, full_width: bool) -> Self {
         self.full_width = full_width;
+        self
+    }
+
+    pub fn justify_start(mut self, justify_start: bool) -> Self {
+        self.justify_start = justify_start;
         self
     }
 
@@ -295,7 +302,6 @@ impl RenderOnce for BohrButton {
         btn = btn
             .flex()
             .items_center()
-            .justify_center()
             .gap(px(8.0))
             .min_h(self.size.height())
             .px(self.size.pad_x())
@@ -311,6 +317,11 @@ impl RenderOnce for BohrButton {
                 }
                 _ => gpui::FontWeight::MEDIUM,
             });
+        btn = if self.justify_start {
+            btn.justify_start()
+        } else {
+            btn.justify_center()
+        };
 
         if self.full_width {
             btn = btn.w_full();
@@ -1637,7 +1648,7 @@ impl RenderOnce for BohrSelect {
             .text_color(fg)
             .child(div().text_ellipsis().child(selected_label))
             .child(
-                ThemeIcon::new(ThemeIconSlot::NavigationExpand)
+                ThemeIcon::new(ThemeIconSlot::NavigationCollapse)
                     .size(px(12.0))
                     .color(muted),
             );
@@ -1845,9 +1856,12 @@ impl RenderOnce for CoverImg {
                     .left(offset)
                     .w(inner_w)
                     .h(inner_h)
+                    .rounded(self.corner_radius)
+                    .overflow_hidden()
                     .child(
                         img(resolve_image_source(&src))
                             .size_full()
+                            .rounded(self.corner_radius)
                             .object_fit(ObjectFit::Cover)
                             .with_fallback(move || {
                                 div()

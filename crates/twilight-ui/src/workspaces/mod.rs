@@ -57,6 +57,7 @@ pub use settings_workspace::{
 /// Resolved palette subset shared cleanly across workspace panels.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct WorkspacePalette {
+    pub is_dark: bool,
     pub bg: Hsla,
     pub card_bg: Hsla,
     pub card_border: Hsla,
@@ -76,6 +77,7 @@ pub(crate) fn workspace_palette(cx: &App) -> WorkspacePalette {
     if let Some(theme) = ActiveThemeState::try_global(cx) {
         let p = &theme.palette;
         WorkspacePalette {
+            is_dark: p.app_bg.l < 0.5,
             bg: p.app_bg,
             card_bg: p.card_bg,
             card_border: p.card_border,
@@ -92,6 +94,7 @@ pub(crate) fn workspace_palette(cx: &App) -> WorkspacePalette {
         }
     } else {
         WorkspacePalette {
+            is_dark: true,
             bg: hsla_from_rgb_u8(20, 22, 27, 1.0),
             card_bg: hsla_from_rgb_u8(30, 33, 40, 0.92),
             card_border: Hsla::white().opacity(0.12),
@@ -127,13 +130,19 @@ pub(crate) fn section_heading(
     pal: &WorkspacePalette,
 ) -> Div {
     let sub: SharedString = subtitle.into();
-    let mut col = div().flex().flex_col().gap(px(2.0)).child(
-        div()
-            .text_size(px(14.0))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(pal.fg)
-            .child(title.into()),
-    );
+    let mut col = div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .gap(px(2.0))
+        .child(
+            div()
+                .text_size(px(14.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(pal.fg)
+                .child(title.into()),
+        );
     if !sub.is_empty() {
         col = col.child(
             div()
@@ -148,6 +157,7 @@ pub(crate) fn section_heading(
 pub(crate) fn badge_pill(label: impl Into<SharedString>, fg: Hsla, bg: Hsla) -> Div {
     div()
         .flex()
+        .flex_shrink_0()
         .items_center()
         .px(px(8.0))
         .py(px(2.0))
@@ -172,8 +182,12 @@ pub(crate) fn labeled_switch_row(
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(12.0))
-        .py(px(4.0))
+        .gap(px(16.0))
+        .min_h(px(54.0))
+        .py(px(10.0))
+        .px(px(4.0))
+        .border_b_1()
+        .border_color(pal.card_border.opacity(0.55))
         .child(
             div()
                 .flex()
@@ -270,8 +284,12 @@ pub(crate) fn labeled_select_row(
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(12.0))
-        .py(px(4.0))
+        .gap(px(16.0))
+        .min_h(px(54.0))
+        .py(px(10.0))
+        .px(px(4.0))
+        .border_b_1()
+        .border_color(pal.card_border.opacity(0.55))
         .child(
             div()
                 .flex()

@@ -26,7 +26,7 @@ use twilight_shell::metrics::BREAKPOINT_STAGE_COMPACT_PX;
 use twilight_theme::ThemeMode;
 use twilight_ui::{
     BohrButton, BohrButtonSize, BohrButtonVariant, BohrSwitch, CoverImg, FluidBackdropView,
-    LyricFxLine, LyricFxLineSurface, LyricLineState, MvVideoView,
+    LyricFxLineSurface, LyricLineState, MvVideoView,
 };
 
 pub const LYRICS_APPEARANCE_SCHEMA_VERSION: u32 = 6;
@@ -1585,10 +1585,15 @@ impl Render for PlayingMusicView {
             }
         }
 
-        // Top controls bar
+        let format_sec = |sec: f64| -> String {
+            let s = sec.max(0.0).floor() as u64;
+            format!("{}:{:02}", s / 60, s % 60)
+        };
+
+        // Top controls bar matching `ref_screenshots/07_playing_music_lyrics.png`:
+        // top-left 36x36 frosted circular visualizer button, top-right frosted `0:07 / 3:00` chip.
         let act_vis = self.actions.clone();
         let act_cust = self.actions.clone();
-        let act_close = self.actions.clone();
         root = root.child(
             div()
                 .relative()
@@ -1597,44 +1602,59 @@ impl Render for PlayingMusicView {
                 .items_center()
                 .justify_between()
                 .px(px(28.0))
-                .pt(px(52.0))
-                .pb(px(12.0))
+                .pt(px(54.0))
+                .pb(px(8.0))
                 .child(
-                    BohrButton::new("pm-close-btn", "Back")
-                        .size(BohrButtonSize::Sm)
-                        .variant(BohrButtonVariant::Secondary)
-                        .on_click(move |_ev, _w, _cx| {
-                            act_close.dispatch(&PlayingMusicAction::Close);
-                        }),
+                    div()
+                        .id("pm-vis-btn")
+                        .w(px(36.0))
+                        .h(px(36.0))
+                        .rounded_full()
+                        .bg(if m.visualizer_open {
+                            rgba(0xffffff28)
+                        } else {
+                            rgba(0xffffff12)
+                        })
+                        .border_1()
+                        .border_color(rgba(0xffffff22))
+                        .hover(|s| s.bg(rgba(0xffffff24)))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, move |_ev, _w, _cx| {
+                            act_vis.dispatch(&PlayingMusicAction::ToggleVisualizer);
+                        })
+                        .child(
+                            twilight_ui::ThemeIcon::new(
+                                twilight_theme::ThemeIconSlot::LibraryPlaying,
+                            )
+                            .size(px(16.0))
+                            .color(rgb(0xf8fafc)),
+                        ),
                 )
                 .child(
                     div()
-                        .flex()
-                        .flex_row()
-                        .gap(px(8.0))
-                        .child(
-                            BohrButton::new(
-                                "pm-vis-btn",
-                                if m.visualizer_open {
-                                    "Lyrics"
-                                } else {
-                                    "Visualizer"
-                                },
-                            )
-                            .size(BohrButtonSize::Sm)
-                            .variant(BohrButtonVariant::Secondary)
-                            .on_click(move |_ev, _w, _cx| {
-                                act_vis.dispatch(&PlayingMusicAction::ToggleVisualizer);
-                            }),
-                        )
-                        .child(
-                            BohrButton::new("pm-cust-btn", "Appearance")
-                                .size(BohrButtonSize::Sm)
-                                .variant(BohrButtonVariant::Secondary)
-                                .on_click(move |_ev, _w, _cx| {
-                                    act_cust.dispatch(&PlayingMusicAction::ToggleCustomizer);
-                                }),
-                        ),
+                        .id("pm-time-chip")
+                        .px(px(14.0))
+                        .py(px(6.0))
+                        .rounded_full()
+                        .bg(rgba(0xffffff12))
+                        .border_1()
+                        .border_color(rgba(0xffffff22))
+                        .hover(|s| s.bg(rgba(0xffffff22)))
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgba(0xf8fafce0))
+                        .cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, move |_ev, _w, _cx| {
+                            act_cust.dispatch(&PlayingMusicAction::ToggleCustomizer);
+                        })
+                        .child(format!(
+                            "{} / {}",
+                            format_sec(m.position_sec),
+                            format_sec(m.duration_sec)
+                        )),
                 ),
         );
 
@@ -1653,51 +1673,69 @@ impl Render for PlayingMusicView {
             let cover_dim = if is_stacked {
                 180.0
             } else {
-                320.0 * (m.appearance.cover_size as f32 / 100.0)
+                348.0 * (m.appearance.cover_size as f32 / 100.0)
             };
+            let cover_r = px((m.appearance.cover_radius as f32).max(20.0));
+
             let cover_block = div()
                 .flex()
                 .flex_col()
-                .items_center()
-                .gap(px(14.0))
-                .w(px(cover_dim))
-                .child(CoverImg::new(
-                    m.cover_url.clone(),
-                    px(cover_dim),
-                    px(m.appearance.cover_radius as f32),
-                ))
+                .items_start()
+                .gap(px(18.0))
+                .w(px(cover_dim.max(300.0)))
+                .flex_shrink_0()
+                .child(
+                    div()
+                        .rounded(cover_r)
+                        .shadow(vec![gpui::BoxShadow {
+                            color: rgba(0x00000099).into(),
+                            offset: gpui::point(px(0.0), px(20.0)),
+                            blur_radius: px(48.0),
+                            spread_radius: px(-8.0),
+                            inset: false,
+                        }])
+                        .child(CoverImg::new(m.cover_url.clone(), px(cover_dim), cover_r)),
+                )
                 .child(
                     div()
                         .flex()
                         .flex_col()
-                        .items_center()
-                        .gap(px(4.0))
+                        .items_start()
+                        .gap(px(5.0))
+                        .w_full()
                         .child(
                             div()
-                                .text_size(px(20.0))
+                                .text_size(px(28.0))
                                 .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(0xffffff))
+                                .text_ellipsis()
                                 .child(m.track_title.clone()),
                         )
                         .child(
                             div()
-                                .text_size(px(14.0))
-                                .text_color(rgb(0xcbd5e1))
+                                .text_size(px(15.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgba(0xf8fafcd8))
+                                .text_ellipsis()
                                 .child(m.track_artist.clone()),
                         )
                         .child(
                             div()
-                                .text_size(px(11.0))
-                                .text_color(rgb(0x94a3b8))
-                                .child(m.quality_badge.clone()),
+                                .text_size(px(13.5))
+                                .text_color(rgba(0xe2e8f099))
+                                .text_ellipsis()
+                                .child(m.track_album.clone()),
                         ),
                 );
 
             let mut lyric_col = div()
                 .flex()
                 .flex_col()
+                .items_center()
+                .justify_center()
                 .flex_1()
-                .gap(px(12.0))
-                .max_w(px(m.appearance.lyrics_max_width as f32))
+                .gap(px(20.0))
+                .max_w(px(m.appearance.lyrics_max_width.max(660.0) as f32))
                 .overflow_hidden();
 
             if self.controller.last_interlude.is_some() {
@@ -1714,51 +1752,14 @@ impl Render for PlayingMusicView {
                 );
             }
 
-            let render_voice_layer =
-                |voice: &LyricVoiceLayerModel, state: LyricLineState, distance: usize| {
-                    let is_bg = matches!(
-                        voice.role,
-                        LyricVoiceRole::Background | LyricVoiceRole::Harmony
-                    );
-                    let font_px = if is_bg {
-                        (m.appearance.styles.harmony.font_size as f32)
-                            .min(m.appearance.styles.active.font_size as f32 * 0.78)
-                    } else {
-                        m.appearance.styles.active.font_size as f32
-                    };
-                    let mut fx_line = LyricFxLine::new(voice.text.clone())
-                        .state(state)
-                        .voice_role(voice.role)
-                        .distance(
-                            distance,
-                            f64::from(m.viewport_width_px),
-                            m.appearance.blur_intensity / 100.0,
-                        )
-                        .font_size(px(font_px));
-                    if m.show_translation {
-                        if let Some(tr) = &voice.translation {
-                            fx_line = fx_line.translation(Some(tr.clone().into()));
-                        }
-                    }
-                    if m.show_romanization {
-                        if let Some(rm) = &voice.romanization {
-                            fx_line = fx_line.romanized(Some(rm.clone().into()));
-                        }
-                    }
-                    let mut container = div().w_full();
-                    if is_bg {
-                        container = container.opacity(0.68);
-                    }
-                    container.child(fx_line)
-                };
-
-            let start_view = active_idx.saturating_sub(4);
-            let end_view = (active_idx + 8).min(m.lines.len());
+            let start_view = active_idx.saturating_sub(2);
+            let end_view = (active_idx + 5).min(m.lines.len());
             for idx in start_view..end_view {
                 let line = &m.lines[idx];
                 let next_start = m.lines.get(idx + 1).and_then(|n| n.start_sec);
-                let voices = resolve_lyric_voices(line, LyricDirection::Ltr, next_start);
-                let state = if hot.contains(&idx) {
+                let _voices = resolve_lyric_voices(line, LyricDirection::Ltr, next_start);
+                let is_active = hot.contains(&idx) || idx == active_idx;
+                let state = if is_active {
                     LyricLineState::Singing
                 } else if buffered.contains(&idx) {
                     LyricLineState::Presented
@@ -1771,46 +1772,84 @@ impl Render for PlayingMusicView {
                 let act_seek = self.actions.clone();
                 let _ = layout_res;
                 let _ = blur_px_for_distance(distance, f64::from(m.viewport_width_px), 1.0);
+                let _ = state;
 
-                let mut row_content = div().flex().flex_col().gap(px(4.0)).w_full();
-                if voices.has_duet || (!voices.start_lane.is_empty() && !voices.end_lane.is_empty())
-                {
-                    let mut left_col = div().flex_1().flex().flex_col().gap(px(3.0));
-                    for v in &voices.start_lane {
-                        left_col = left_col.child(render_voice_layer(v, state, distance));
-                    }
-                    let mut right_col = div().flex_1().flex().flex_col().items_end().gap(px(3.0));
-                    for v in &voices.end_lane {
-                        right_col = right_col.child(render_voice_layer(v, state, distance));
-                    }
-                    row_content = row_content.child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .justify_between()
-                            .items_start()
-                            .gap(px(16.0))
-                            .w_full()
-                            .child(left_col)
-                            .child(right_col),
-                    );
-                    for v in &voices.center_lane {
-                        row_content = row_content.child(render_voice_layer(v, state, distance));
-                    }
+                let opacity = match distance {
+                    0 => 1.0_f32,
+                    1 => 0.38_f32,
+                    2 => 0.22_f32,
+                    _ => 0.12_f32,
+                };
+                let primary_size = if is_active { 23.0_f32 } else { 17.5_f32 };
+                let trans_size = if is_active { 17.5_f32 } else { 15.0_f32 };
+
+                // Active line sweeps karaoke fill smoothly from left to right.
+                let primary_el: AnyElement = if is_active {
+                    let chars: Vec<char> = line.text.chars().collect();
+                    let line_start = line.start_sec.unwrap_or(0.0);
+                    let line_end = line
+                        .end_sec
+                        .unwrap_or(line_start + 5.0)
+                        .max(line_start + 0.5);
+                    let sweep =
+                        ((m.position_sec - line_start) / (line_end - line_start)).clamp(0.18, 0.85);
+                    let split = ((chars.len() as f64) * sweep).round() as usize;
+                    let sung: String = chars.iter().take(split).collect();
+                    let rest: String = chars.iter().skip(split).collect();
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(primary_size))
+                        .font_weight(FontWeight::BOLD)
+                        .child(div().text_color(rgb(0xffffff)).child(sung))
+                        .child(div().text_color(rgba(0xffffff88)).child(rest))
+                        .into_any_element()
                 } else {
-                    for v in voices
-                        .start_lane
-                        .iter()
-                        .chain(voices.center_lane.iter())
-                        .chain(voices.end_lane.iter())
-                    {
-                        row_content = row_content.child(render_voice_layer(v, state, distance));
+                    div()
+                        .text_size(px(primary_size))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(0xe2e8f0))
+                        .child(line.text.clone())
+                        .into_any_element()
+                };
+
+                let mut row_content = div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(if is_active { 10.0 } else { 6.0 }))
+                    .w_full()
+                    .opacity(opacity)
+                    .child(primary_el);
+
+                if m.show_translation {
+                    if let Some(tr) = &line.translation {
+                        row_content = row_content.child(
+                            div()
+                                .text_size(px(trans_size))
+                                .font_weight(if is_active {
+                                    FontWeight::BOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(if is_active {
+                                    rgb(0xf8fafc)
+                                } else {
+                                    rgba(0xe2e8f0cc)
+                                })
+                                .child(tr.clone()),
+                        );
                     }
                 }
 
                 lyric_col = lyric_col.child(
                     div()
                         .id(SharedString::from(format!("pm-lrc-row-{idx}")))
+                        .w_full()
+                        .flex()
+                        .justify_center()
                         .cursor_pointer()
                         .on_mouse_down(MouseButton::Left, move |_ev, _w, _cx| {
                             act_seek.dispatch(&PlayingMusicAction::SeekToLyricLine(idx));
@@ -1824,8 +1863,8 @@ impl Render for PlayingMusicView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .gap(px(m.appearance.cover_gap as f32))
-                .px(px(36.0))
+                .gap(px(92.0))
+                .px(px(72.0))
                 .pb(px(96.0));
             stage = if is_stacked {
                 stage.flex_col()

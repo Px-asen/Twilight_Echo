@@ -4,16 +4,22 @@ use crate::metrics::{
     BREAKPOINT_NARROW_PLAYER_PX, BREAKPOINT_NAVIGATION_DRAWER_PX, BREAKPOINT_SHELL_COMPACT_PX,
     ShellCornerRadii, ShellRect,
 };
-use crate::view_model::{ShellAction, ShellActions, ShellInteractionState, ShellViewModel};
+use crate::view_model::{
+    PlayModeKind, ShellAction, ShellActions, ShellInteractionState, ShellViewModel,
+};
 use gpui::prelude::*;
-use gpui::{AnyElement, Corners, FontWeight, Hsla, MouseButton, canvas, div, px, rgb, rgba};
+use gpui::{
+    AnyElement, Corners, FontWeight, Hsla, MouseButton, canvas, div, linear_color_stop,
+    linear_gradient, px, rgb, rgba,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::sync::Arc;
 use twilight_gpu_fx::{
     LiquidGlassSettings, LiquidGlassSurface, LiquidGlassSurfaceParams, MaterialTone,
 };
-use twilight_theme::ThemeMode;
+use twilight_theme::{ThemeIconSlot, ThemeMode};
+use twilight_ui::{CoverImg, ThemeIcon};
 
 /// Floating `standard` bar bottom distance from viewport bottom (`bottom: 14px`).
 pub const STANDARD_PLAYER_BOTTOM_PX: f32 = 14.0;
@@ -759,9 +765,9 @@ fn bar_palette(model: &ShellViewModel) -> (Hsla, Hsla, Hsla, Hsla, Hsla) {
         }
     } else if model.liquid_glass_chrome {
         if dark {
-            rgba(0x101113b8).into()
+            rgba(0x16181ecc).into()
         } else {
-            rgba(0xf8fafce0).into()
+            rgba(0xf8fafce6).into()
         }
     } else if dark {
         rgb(0x181b20).into()
@@ -779,16 +785,25 @@ fn bar_palette(model: &ShellViewModel) -> (Hsla, Hsla, Hsla, Hsla, Hsla) {
         rgb(0x64748b).into()
     };
     let accent: Hsla = if dark {
-        rgb(0xa885f7).into()
+        rgb(0x3b82f6).into()
     } else {
-        rgb(0x7c4dff).into()
+        rgb(0x2563eb).into()
     };
     let surface_chip: Hsla = if dark {
         rgba(0xffffff16).into()
     } else {
-        rgba(0x0f172a12).into()
+        rgba(0x0f172a10).into()
     };
     (bg, ink, muted, accent, surface_chip)
+}
+
+fn bar_border_color(model: &ShellViewModel) -> Hsla {
+    let dark = model.theme_mode == ThemeMode::Dark || model.window.immersive;
+    if dark {
+        rgba(0xffffff1c).into()
+    } else {
+        rgba(0x0f172a12).into()
+    }
 }
 
 fn format_mm_ss(sec: f64) -> String {
@@ -801,39 +816,142 @@ fn format_mm_ss(sec: f64) -> String {
     format!("{m}:{s:02}")
 }
 
-fn control_short_button(
+fn control_icon_button(
     id: impl Into<gpui::ElementId>,
-    label: &str,
+    slot: ThemeIconSlot,
+    icon_size_px: f32,
+    button_size_px: f32,
     active: bool,
     ink: Hsla,
-    accent: Hsla,
+    active_color: Hsla,
     hover_bg: Hsla,
     action: ShellAction,
     actions: ShellActions,
 ) -> AnyElement {
+    let fg = if active {
+        active_color
+    } else {
+        ink.opacity(0.86)
+    };
     div()
         .id(id.into())
         .flex()
         .items_center()
         .justify_center()
-        .min_w(px(30.0))
-        .h(px(30.0))
-        .px(px(6.0))
-        .rounded(px(9.0))
+        .w(px(button_size_px))
+        .h(px(button_size_px))
+        .flex_shrink_0()
+        .rounded_full()
         .cursor_pointer()
-        .text_size(px(12.0))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(if active { accent } else { ink })
         .bg(if active {
-            accent.opacity(0.14)
+            active_color.opacity(0.14)
         } else {
             rgba(0x00000000).into()
         })
         .hover(move |s| s.bg(hover_bg))
-        .on_mouse_down(MouseButton::Left, move |_ev, _w, _cx| {
+        .on_mouse_down(MouseButton::Left, move |_ev, _w, cx| {
+            cx.stop_propagation();
             actions.dispatch(&action);
         })
-        .child(label.to_string())
+        .child(ThemeIcon::new(slot).size(px(icon_size_px)).color(fg))
+        .into_any_element()
+}
+
+fn play_mode_icon_slot(mode: PlayModeKind) -> ThemeIconSlot {
+    match mode {
+        PlayModeKind::Sequential => ThemeIconSlot::PlaybackSequential,
+        PlayModeKind::ListLoop => ThemeIconSlot::PlaybackListLoop,
+        PlayModeKind::RepeatOne => ThemeIconSlot::PlaybackRepeat,
+        PlayModeKind::Shuffle => ThemeIconSlot::PlaybackShuffle,
+        PlayModeKind::Heart => ThemeIconSlot::PlaybackHeart,
+    }
+}
+
+fn render_play_pill(
+    id: &'static str,
+    mode: PlayerBarMode,
+    is_playing: bool,
+    dark: bool,
+    ink: Hsla,
+    accent: Hsla,
+    actions: ShellActions,
+) -> AnyElement {
+    let play_slot = if is_playing {
+        ThemeIconSlot::PlaybackPause
+    } else {
+        ThemeIconSlot::PlaybackPlay
+    };
+    let (pill_w, pill_h, icon_sz, pill_bg, pill_hover, icon_fg): (f32, f32, f32, Hsla, Hsla, Hsla) =
+        match mode {
+            PlayerBarMode::Compact => (
+                38.0,
+                38.0,
+                16.5,
+                accent,
+                accent.opacity(0.88),
+                rgb(0xffffff).into(),
+            ),
+            PlayerBarMode::Standard => {
+                if dark {
+                    (
+                        38.0,
+                        38.0,
+                        16.5,
+                        rgba(0xffffff20).into(),
+                        rgba(0xffffff30).into(),
+                        rgb(0xffffff).into(),
+                    )
+                } else {
+                    (
+                        38.0,
+                        38.0,
+                        16.5,
+                        rgba(0x0f172a12).into(),
+                        rgba(0x0f172a1f).into(),
+                        ink,
+                    )
+                }
+            }
+            PlayerBarMode::Mini => {
+                if dark {
+                    (
+                        30.0,
+                        30.0,
+                        14.5,
+                        rgba(0xffffff20).into(),
+                        rgba(0xffffff30).into(),
+                        rgb(0xffffff).into(),
+                    )
+                } else {
+                    (
+                        30.0,
+                        30.0,
+                        14.5,
+                        rgba(0x0f172a12).into(),
+                        rgba(0x0f172a1e).into(),
+                        ink,
+                    )
+                }
+            }
+        };
+
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .w(px(pill_w))
+        .h(px(pill_h))
+        .flex_shrink_0()
+        .rounded_full()
+        .cursor_pointer()
+        .bg(pill_bg)
+        .hover(move |s| s.bg(pill_hover))
+        .on_mouse_down(MouseButton::Left, move |_ev, _w, cx| {
+            cx.stop_propagation();
+            actions.dispatch(&ShellAction::TogglePlayPause);
+        })
+        .child(ThemeIcon::new(play_slot).size(px(icon_sz)).color(icon_fg))
         .into_any_element()
 }
 
@@ -848,6 +966,19 @@ fn render_player_control(
     actions: &ShellActions,
 ) -> Option<AnyElement> {
     let pb = &model.playback;
+    let dark = model.theme_mode == ThemeMode::Dark || model.window.immersive;
+    let is_standard = geometry.presentation.mode == PlayerBarMode::Standard;
+    let btn_box = if geometry.presentation.mode == PlayerBarMode::Mini {
+        26.0
+    } else {
+        30.0
+    };
+    let icon_px = if geometry.presentation.mode == PlayerBarMode::Mini {
+        15.0
+    } else {
+        16.5
+    };
+
     match control {
         PlayerBarControlId::Cover => {
             let act = actions.clone();
@@ -857,44 +988,84 @@ fn render_player_control(
                     .w(px(geometry.cover_size_px))
                     .h(px(geometry.cover_size_px))
                     .rounded(px(geometry.cover_radius_px))
-                    .bg(chip_bg)
+                    .overflow_hidden()
                     .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
                     .cursor_pointer()
-                    .text_size(px(12.0))
-                    .text_color(ink)
-                    .on_mouse_down(MouseButton::Left, move |_ev, _w, _cx| {
+                    .on_mouse_down(MouseButton::Left, move |_ev, _w, cx| {
+                        cx.stop_propagation();
                         act.dispatch(&ShellAction::OpenPlayingPage);
                     })
-                    .child("IMG")
+                    .child(
+                        CoverImg::new(
+                            pb.cover_url.clone(),
+                            px(geometry.cover_size_px),
+                            px(geometry.cover_radius_px),
+                        )
+                        .fallback_slot(ThemeIconSlot::NavigationSongs),
+                    )
                     .into_any_element(),
             )
         }
         PlayerBarControlId::TrackInfo => {
-            let subtitle = if pb.is_live {
-                format!("LIVE - {}", pb.artist)
-            } else if pb.is_buffering {
-                format!("Buffering - {}", pb.artist)
-            } else {
-                pb.artist.clone()
-            };
+            let act_title = actions.clone();
+            let subtitle = pb.artist.clone();
+            let mut title_row = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .min_w(px(0.0))
+                .overflow_hidden()
+                .child(
+                    div()
+                        .id("pb-track-title")
+                        .min_w(px(0.0))
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .text_size(px(14.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(ink)
+                        .cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, move |_ev, _w, cx| {
+                            cx.stop_propagation();
+                            act_title.dispatch(&ShellAction::OpenPlayingPage);
+                        })
+                        .child(pb.title.clone()),
+                );
+            if pb.is_live || pb.is_buffering {
+                title_row = title_row.child(
+                    div()
+                        .flex_shrink_0()
+                        .px(px(6.0))
+                        .py(px(1.0))
+                        .rounded_full()
+                        .bg(if pb.is_buffering {
+                            rgb(0xd97706)
+                        } else {
+                            rgb(0xdc2626)
+                        })
+                        .text_size(px(9.5))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(0xffffff))
+                        .child(if pb.is_buffering { "BUF" } else { "LIVE" }),
+                );
+            }
             Some(
                 div()
                     .flex()
                     .flex_col()
+                    .justify_center()
+                    .gap(px(2.0))
                     .min_w(px(0.0))
                     .overflow_hidden()
+                    .child(title_row)
                     .child(
                         div()
-                            .text_size(px(14.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(ink)
-                            .child(pb.title.clone()),
-                    )
-                    .child(
-                        div()
+                            .min_w(px(0.0))
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
                             .text_size(px(12.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(muted)
@@ -904,9 +1075,11 @@ fn render_player_control(
             )
         }
         PlayerBarControlId::Transport => {
-            let prev = control_short_button(
+            let prev = control_icon_button(
                 "pb-prev",
-                "<<",
+                ThemeIconSlot::PlaybackPrevious,
+                16.5,
+                32.0,
                 false,
                 ink,
                 accent,
@@ -914,27 +1087,20 @@ fn render_player_control(
                 ShellAction::PreviousTrack,
                 actions.clone(),
             );
-            let act_play = actions.clone();
-            let play = div()
-                .id("pb-play-pause")
-                .flex()
-                .items_center()
-                .justify_center()
-                .w(px(34.0))
-                .h(px(34.0))
-                .rounded_full()
-                .cursor_pointer()
-                .bg(accent)
-                .text_color(rgb(0xffffff))
-                .text_size(px(12.0))
-                .font_weight(FontWeight::BOLD)
-                .on_mouse_down(MouseButton::Left, move |_ev, _w, _cx| {
-                    act_play.dispatch(&ShellAction::TogglePlayPause);
-                })
-                .child(if pb.is_playing { "||" } else { ">" });
-            let next = control_short_button(
+            let play = render_play_pill(
+                "pb-play-pause",
+                geometry.presentation.mode,
+                pb.is_playing,
+                dark,
+                ink,
+                accent,
+                actions.clone(),
+            );
+            let next = control_icon_button(
                 "pb-next",
-                ">>",
+                ThemeIconSlot::PlaybackNext,
+                16.5,
+                32.0,
                 false,
                 ink,
                 accent,
@@ -947,21 +1113,20 @@ fn render_player_control(
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(px(if is_standard { 10.0 } else { 6.0 }))
                     .child(prev)
                     .child(play)
                     .child(next)
                     .into_any_element(),
             )
         }
-        PlayerBarControlId::PlayPause => Some(control_short_button(
+        PlayerBarControlId::PlayPause => Some(render_play_pill(
             "pb-single-play",
-            if pb.is_playing { "||" } else { ">" },
+            PlayerBarMode::Mini,
             pb.is_playing,
+            dark,
             ink,
             accent,
-            chip_bg,
-            ShellAction::TogglePlayPause,
             actions.clone(),
         )),
         PlayerBarControlId::Time => {
@@ -969,15 +1134,17 @@ fn render_player_control(
                 "LIVE".to_string()
             } else {
                 format!(
-                    "{} / {}",
+                    "{}/{}",
                     format_mm_ss(pb.position_sec),
                     format_mm_ss(pb.duration_sec)
                 )
             };
             Some(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(px(11.5))
                     .text_color(muted)
+                    .whitespace_nowrap()
+                    .mr(px(6.0))
                     .child(text)
                     .into_any_element(),
             )
@@ -986,30 +1153,45 @@ fn render_player_control(
             if !pb.favorite_supported {
                 return None;
             }
-            Some(control_short_button(
+            let slot = if pb.is_favorite {
+                ThemeIconSlot::PlaybackFavoriteActive
+            } else {
+                ThemeIconSlot::PlaybackFavorite
+            };
+            Some(control_icon_button(
                 "pb-fav",
-                "<3",
+                slot,
+                icon_px,
+                btn_box,
                 pb.is_favorite,
                 ink,
-                rgb(0xe84393).into(),
+                rgb(0xf43f5e).into(),
                 chip_bg,
                 ShellAction::ToggleFavorite,
                 actions.clone(),
             ))
         }
-        PlayerBarControlId::PlayMode => Some(control_short_button(
+        PlayerBarControlId::PlayMode => Some(control_icon_button(
             "pb-mode",
-            pb.play_mode.label(),
-            false,
+            play_mode_icon_slot(pb.play_mode),
+            icon_px,
+            btn_box,
+            pb.play_mode == PlayModeKind::Heart,
             ink,
-            accent,
+            rgb(0xf43f5e).into(),
             chip_bg,
             ShellAction::CyclePlayMode,
             actions.clone(),
         )),
-        PlayerBarControlId::Volume => Some(control_short_button(
+        PlayerBarControlId::Volume => Some(control_icon_button(
             "pb-volume",
-            if pb.muted { "Mute" } else { "Vol" },
+            if pb.muted || pb.volume <= 0.001 {
+                ThemeIconSlot::PlaybackMuted
+            } else {
+                ThemeIconSlot::PlaybackVolume
+            },
+            icon_px,
+            btn_box,
             model.volume_drawer_open,
             ink,
             accent,
@@ -1017,9 +1199,11 @@ fn render_player_control(
             ShellAction::ToggleVolumeDrawer,
             actions.clone(),
         )),
-        PlayerBarControlId::Queue => Some(control_short_button(
+        PlayerBarControlId::Queue => Some(control_icon_button(
             "pb-queue",
-            "Queue",
+            ThemeIconSlot::PlaybackQueue,
+            icon_px,
+            btn_box,
             model.queue.open,
             ink,
             accent,
@@ -1027,9 +1211,11 @@ fn render_player_control(
             ShellAction::ToggleQueueDrawer,
             actions.clone(),
         )),
-        PlayerBarControlId::Hifi => Some(control_short_button(
+        PlayerBarControlId::Hifi => Some(control_icon_button(
             "pb-hifi",
-            "HiFi",
+            ThemeIconSlot::PlaybackEqualizer,
+            icon_px,
+            btn_box,
             model.hifi.open,
             ink,
             accent,
@@ -1037,9 +1223,11 @@ fn render_player_control(
             ShellAction::ToggleHifiPanel,
             actions.clone(),
         )),
-        PlayerBarControlId::Equalizer => Some(control_short_button(
+        PlayerBarControlId::Equalizer => Some(control_icon_button(
             "pb-eq",
-            "EQ",
+            ThemeIconSlot::PlaybackEqualizer,
+            icon_px,
+            btn_box,
             false,
             ink,
             accent,
@@ -1047,19 +1235,41 @@ fn render_player_control(
             ShellAction::OpenEqualizer,
             actions.clone(),
         )),
-        PlayerBarControlId::DesktopLyrics => Some(control_short_button(
-            "pb-dlyrics",
-            "LRC",
-            pb.desktop_lyrics_on,
-            ink,
-            accent,
-            chip_bg,
-            ShellAction::ToggleDesktopLyrics,
-            actions.clone(),
-        )),
-        PlayerBarControlId::MiniPlayer => Some(control_short_button(
+        PlayerBarControlId::DesktopLyrics => {
+            let act = actions.clone();
+            let active = pb.desktop_lyrics_on;
+            let badge_color = if active { accent } else { ink.opacity(0.86) };
+            Some(
+                div()
+                    .id("pb-dlyrics")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(px(btn_box))
+                    .h(px(btn_box))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(chip_bg))
+                    .on_mouse_down(MouseButton::Left, move |_ev, _w, cx| {
+                        cx.stop_propagation();
+                        act.dispatch(&ShellAction::ToggleDesktopLyrics);
+                    })
+                    .child(
+                        div()
+                            .text_size(px(13.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(badge_color)
+                            .child("词"),
+                    )
+                    .into_any_element(),
+            )
+        }
+        PlayerBarControlId::MiniPlayer => Some(control_icon_button(
             "pb-mini",
-            "Mini",
+            ThemeIconSlot::PlaybackMiniPlayer,
+            icon_px,
+            btn_box,
             false,
             ink,
             accent,
@@ -1071,9 +1281,11 @@ fn render_player_control(
             if !model.window.immersive {
                 return None;
             }
-            Some(control_short_button(
+            Some(control_icon_button(
                 "pb-exit-playing",
-                "Back",
+                ThemeIconSlot::NavigationBack,
+                icon_px,
+                btn_box,
                 false,
                 ink,
                 accent,
@@ -1124,7 +1336,8 @@ fn render_interactive_seek_rail(
     rounded: bool,
     progress_ratio: f32,
     track_bg: Hsla,
-    accent: Hsla,
+    fill_bg: gpui::Background,
+    thumb_color: Option<Hsla>,
     actions: &ShellActions,
     interaction: &ShellInteractionState,
 ) -> AnyElement {
@@ -1132,8 +1345,9 @@ fn render_interactive_seek_rail(
     let bounds_down = interaction.progress_track_bounds.clone();
     let drag_down = interaction.progress_dragging.clone();
     let act_down = actions.clone();
+    let ratio = progress_ratio.clamp(0.0, 1.0);
 
-    let mut fill = div().h_full().w(gpui::relative(progress_ratio)).bg(accent);
+    let mut fill = div().h_full().w(gpui::relative(ratio)).bg(fill_bg);
     if rounded {
         fill = fill.rounded_full();
     }
@@ -1147,6 +1361,28 @@ fn render_interactive_seek_rail(
     if rounded {
         track = track.rounded_full();
     }
+
+    let track_stage = div()
+        .relative()
+        .w_full()
+        .h(px(visual_height_px))
+        .child(track)
+        .when_some(thumb_color, |this, thumb| {
+            let thumb_w = 10.0_f32;
+            let thumb_h = 4.5_f32;
+            let top_offset = -(thumb_h - visual_height_px) * 0.5;
+            this.child(
+                div()
+                    .absolute()
+                    .top(px(top_offset))
+                    .left(gpui::relative(ratio))
+                    .ml(px(-thumb_w * ratio))
+                    .w(px(thumb_w))
+                    .h(px(thumb_h))
+                    .rounded_full()
+                    .bg(thumb),
+            )
+        });
 
     let mut wrap = div()
         .id(id)
@@ -1180,11 +1416,12 @@ fn render_interactive_seek_rail(
         *drag_down.lock().unwrap_or_else(|e| e.into_inner()) = true;
         if let Some(b) = *bounds_down.lock().unwrap_or_else(|e| e.into_inner()) {
             let width = b.size.width.as_f32().max(1.0);
-            let ratio = ((ev.position.x.as_f32() - b.origin.x.as_f32()) / width).clamp(0.0, 1.0);
-            act_down.dispatch(&ShellAction::SeekRatio(ratio));
+            let click_ratio =
+                ((ev.position.x.as_f32() - b.origin.x.as_f32()) / width).clamp(0.0, 1.0);
+            act_down.dispatch(&ShellAction::SeekRatio(click_ratio));
         }
     })
-    .child(track)
+    .child(track_stage)
     .into_any_element()
 }
 
@@ -1238,13 +1475,20 @@ pub fn render_player_bar_interactive(
         geometry.presentation.mode,
     );
     let (bg, ink, muted, accent, chip_bg) = bar_palette(model);
+    let border_col = bar_border_color(model);
+    let dark = model.theme_mode == ThemeMode::Dark || model.window.immersive;
+    let is_standard = geometry.presentation.mode == PlayerBarMode::Standard;
 
     let mut left_row = div()
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(10.0))
-        .min_w(px(0.0));
+        .gap(px(12.0))
+        .min_w(px(0.0))
+        .overflow_hidden();
+    if is_standard {
+        left_row = left_row.flex_1();
+    }
     for &c in &regions.left {
         if let Some(el) =
             render_player_control(c, geometry, model, ink, muted, accent, chip_bg, actions)
@@ -1258,9 +1502,21 @@ pub fn render_player_bar_interactive(
         .flex_col()
         .items_center()
         .justify_center()
-        .flex_1()
         .min_w(px(0.0))
-        .gap(px(4.0));
+        .gap(px(2.0));
+    if is_standard {
+        let center_w = if geometry.bounds.width >= 980.0 {
+            460.0
+        } else if geometry.bounds.width >= 760.0 {
+            360.0
+        } else {
+            290.0
+        };
+        center_col = center_col.w(px(center_w)).flex_shrink_0();
+    } else {
+        center_col = center_col.flex_1();
+    }
+
     let mut center_btns = div().flex().flex_row().items_center().gap(px(8.0));
     for &c in &regions.center {
         if let Some(el) =
@@ -1277,16 +1533,38 @@ pub fn render_player_bar_interactive(
         0.0
     };
 
-    if geometry.presentation.mode == PlayerBarMode::Standard {
+    let standard_fill: gpui::Background = if dark {
+        linear_gradient(
+            90.0,
+            linear_color_stop(rgb(0x60a5fa), 0.0),
+            linear_color_stop(rgb(0xf8fafc), 1.0),
+        )
+    } else {
+        linear_gradient(
+            90.0,
+            linear_color_stop(rgb(0x2563eb), 0.0),
+            linear_color_stop(rgb(0x0d9488), 1.0),
+        )
+    };
+    let thumb_color: Option<Hsla> = Some(if dark {
+        rgb(0xffffff).into()
+    } else {
+        rgb(0x2563eb).into()
+    });
+
+    if is_standard {
         let mut bar_row = div()
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(8.0))
+            .gap(px(10.0))
             .w_full()
             .max_w(px(460.0))
             .child(
                 div()
+                    .min_w(px(34.0))
+                    .flex()
+                    .justify_center()
                     .text_size(px(11.0))
                     .text_color(muted)
                     .child(format_mm_ss(model.playback.position_sec)),
@@ -1294,17 +1572,25 @@ pub fn render_player_bar_interactive(
             .child(render_interactive_seek_rail(
                 "pb-standard-seek",
                 false,
-                5.0,
-                18.0,
+                3.5,
+                16.0,
                 true,
                 progress_ratio,
-                chip_bg,
-                accent,
+                if dark {
+                    rgba(0xffffff26).into()
+                } else {
+                    rgba(0x2563eb26).into()
+                },
+                standard_fill,
+                thumb_color,
                 actions,
                 interaction,
             ))
             .child(
                 div()
+                    .min_w(px(34.0))
+                    .flex()
+                    .justify_center()
                     .text_size(px(11.0))
                     .text_color(muted)
                     .child(format_mm_ss(model.playback.duration_sec)),
@@ -1313,7 +1599,10 @@ pub fn render_player_bar_interactive(
             if let Some(line) = &model.playback.attached_lyric_line {
                 bar_row = bar_row.child(
                     div()
-                        .ml(px(8.0))
+                        .ml(px(6.0))
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_ellipsis()
                         .text_size(px(11.0))
                         .text_color(ink.opacity(0.85))
                         .child(line.clone()),
@@ -1325,12 +1614,13 @@ pub fn render_player_bar_interactive(
         center_col = center_col.child(render_interactive_seek_rail(
             "pb-mini-seek",
             true,
-            4.0,
-            16.0,
+            3.5,
+            14.0,
             true,
             progress_ratio,
             chip_bg,
-            accent,
+            accent.into(),
+            None,
             actions,
             interaction,
         ));
@@ -1341,8 +1631,11 @@ pub fn render_player_bar_interactive(
         .flex_row()
         .items_center()
         .justify_end()
-        .gap(px(6.0))
+        .gap(px(4.0))
         .min_w(px(0.0));
+    if is_standard {
+        right_row = right_row.flex_1();
+    }
     for &c in &regions.right {
         if let Some(el) =
             render_player_control(c, geometry, model, ink, muted, accent, chip_bg, actions)
@@ -1363,10 +1656,13 @@ pub fn render_player_bar_interactive(
         .w(px(geometry.bounds.width))
         .h(px(geometry.bounds.height))
         .bg(bg);
+    if geometry.presentation.mode != PlayerBarMode::Compact {
+        bar = bar.border_1().border_color(border_col);
+    }
 
     bar.style().corner_radii = geometry.corner_radii.to_gpui_refinement();
 
-    if geometry.presentation.mode == PlayerBarMode::Standard && model.liquid_glass_chrome {
+    if is_standard && model.liquid_glass_chrome {
         bar = bar.child(render_liquid_glass_backdrop(
             model,
             geometry.corner_radii,
@@ -1444,7 +1740,8 @@ pub fn render_player_bar_interactive(
                     false,
                     progress_ratio,
                     accent.opacity(0.22),
-                    accent,
+                    accent.into(),
+                    None,
                     actions,
                     interaction,
                 )),

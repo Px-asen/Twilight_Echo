@@ -408,8 +408,14 @@ impl RenderOnce for VirtualTable {
             }
         }
 
-        let mut root = div().flex().flex_col().size_full().min_h_0();
+        let mut root = div();
         *root.style() = self.style;
+        if root.style().size.width.is_none() {
+            root = root.w_full();
+        }
+        if root.style().size.height.is_none() {
+            root = root.h_full();
+        }
         root = root.flex().flex_col().min_h_0();
         if let Some(header) = self.header {
             root = root.child(
@@ -530,9 +536,15 @@ impl RenderOnce for VirtualGrid {
             list = list.track_scroll(&handle);
         }
 
-        let mut container = div().relative().size_full().min_h_0();
+        let mut container = div();
         *container.style() = self.style;
-        container = container.relative().min_h_0().child(list);
+        if container.style().size.width.is_none() {
+            container = container.w_full();
+        }
+        if container.style().size.height.is_none() {
+            container = container.h_full();
+        }
+        container = container.relative().flex().flex_col().min_h_0().child(list);
 
         if self.show_scrollbar {
             if let Some(sb_handle) = base_scroll {
