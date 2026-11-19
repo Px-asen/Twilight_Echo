@@ -204,9 +204,10 @@ impl ParentElement for ModalDialogShell {
 impl RenderOnce for ModalDialogShell {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = ActiveThemeState::try_global(cx);
-        let backdrop = theme
+        let mut backdrop = theme
             .map(|t| t.palette.dialog_backdrop)
-            .unwrap_or_else(|| hsla_from_rgb_u8(0, 0, 0, 0.35));
+            .unwrap_or_else(|| hsla_from_rgb_u8(0, 0, 0, 0.58));
+        backdrop.a = backdrop.a.max(0.58);
         let card_bg = theme
             .map(|t| t.palette.card_bg)
             .unwrap_or_else(|| hsla_from_rgb_u8(24, 24, 28, 1.0));

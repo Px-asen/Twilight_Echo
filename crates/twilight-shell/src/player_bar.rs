@@ -19,7 +19,7 @@ use twilight_gpu_fx::{
     LiquidGlassSettings, LiquidGlassSurface, LiquidGlassSurfaceParams, MaterialTone,
 };
 use twilight_theme::{ThemeIconSlot, ThemeMode};
-use twilight_ui::{CoverImg, ThemeIcon};
+use twilight_ui::{CoverImg, ThemeIcon, ui_svg_icon, ui_svgs};
 
 /// Floating `standard` bar bottom distance from viewport bottom (`bottom: 14px`).
 pub const STANDARD_PLAYER_BOTTOM_PX: f32 = 14.0;
@@ -831,7 +831,7 @@ fn control_icon_button(
     let fg = if active {
         active_color
     } else {
-        ink.opacity(0.86)
+        ink.opacity(0.76)
     };
     div()
         .id(id.into())
@@ -966,6 +966,7 @@ fn render_player_control(
     actions: &ShellActions,
 ) -> Option<AnyElement> {
     let pb = &model.playback;
+    let is_empty = pb.track_id.is_none();
     let dark = model.theme_mode == ThemeMode::Dark || model.window.immersive;
     let is_standard = geometry.presentation.mode == PlayerBarMode::Standard;
     let btn_box = if geometry.presentation.mode == PlayerBarMode::Mini {
@@ -981,6 +982,36 @@ fn render_player_control(
 
     match control {
         PlayerBarControlId::Cover => {
+            if is_empty {
+                return Some(
+                    div()
+                        .id("pb-cover-empty")
+                        .w(px(geometry.cover_size_px))
+                        .h(px(geometry.cover_size_px))
+                        .rounded(px(geometry.cover_radius_px))
+                        .bg(if dark {
+                            rgba(0x1f2738cc)
+                        } else {
+                            rgba(0xe2e8f0cc)
+                        })
+                        .border_1()
+                        .border_color(if dark {
+                            rgba(0xffffff12)
+                        } else {
+                            rgba(0x0f172a12)
+                        })
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            ThemeIcon::new(ThemeIconSlot::PlaybackQueue)
+                                .size(px(17.0))
+                                .color(if dark { rgb(0x94a3b8) } else { rgb(0x64748b) }),
+                        )
+                        .into_any_element(),
+                );
+            }
             let act = actions.clone();
             Some(
                 div()
@@ -1008,7 +1039,16 @@ fn render_player_control(
         }
         PlayerBarControlId::TrackInfo => {
             let act_title = actions.clone();
-            let subtitle = pb.artist.clone();
+            let title_text = if is_empty {
+                "选择歌曲开始播放".to_string()
+            } else {
+                pb.title.clone()
+            };
+            let subtitle = if is_empty {
+                "本地音乐与流媒体".to_string()
+            } else {
+                pb.artist.clone()
+            };
             let mut title_row = div()
                 .flex()
                 .flex_row()
@@ -1029,9 +1069,11 @@ fn render_player_control(
                         .cursor_pointer()
                         .on_mouse_down(MouseButton::Left, move |_ev, _w, cx| {
                             cx.stop_propagation();
-                            act_title.dispatch(&ShellAction::OpenPlayingPage);
+                            if !is_empty {
+                                act_title.dispatch(&ShellAction::OpenPlayingPage);
+                            }
                         })
-                        .child(pb.title.clone()),
+                        .child(title_text),
                 );
             if pb.is_live || pb.is_buffering {
                 title_row = title_row.child(
@@ -1150,7 +1192,7 @@ fn render_player_control(
             )
         }
         PlayerBarControlId::Favorite => {
-            if !pb.favorite_supported {
+            if is_empty || !pb.favorite_supported {
                 return None;
             }
             let slot = if pb.is_favorite {
@@ -1171,18 +1213,47 @@ fn render_player_control(
                 actions.clone(),
             ))
         }
-        PlayerBarControlId::PlayMode => Some(control_icon_button(
-            "pb-mode",
-            play_mode_icon_slot(pb.play_mode),
-            icon_px,
-            btn_box,
-            pb.play_mode == PlayModeKind::Heart,
-            ink,
-            rgb(0xf43f5e).into(),
-            chip_bg,
-            ShellAction::CyclePlayMode,
-            actions.clone(),
-        )),
+        PlayerBarControlId::PlayMode => {
+            if pb.play_mode == PlayModeKind::Sequential {
+                let act = actions.clone();
+                Some(
+                    div()
+                        .id("pb-mode")
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .w(px(btn_box))
+                        .h(px(btn_box))
+                        .flex_shrink_0()
+                        .rounded_full()
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(chip_bg))
+                        .on_mouse_down(MouseButton::Left, move |_ev, _w, cx| {
+                            cx.stop_propagation();
+                            act.dispatch(&ShellAction::CyclePlayMode);
+                        })
+                        .child(ui_svg_icon(
+                            ui_svgs::SEQUENTIAL_ARROW,
+                            px(icon_px),
+                            ink.opacity(0.76),
+                        ))
+                        .into_any_element(),
+                )
+            } else {
+                Some(control_icon_button(
+                    "pb-mode",
+                    play_mode_icon_slot(pb.play_mode),
+                    icon_px,
+                    btn_box,
+                    pb.play_mode == PlayModeKind::Heart,
+                    ink,
+                    rgb(0xf43f5e).into(),
+                    chip_bg,
+                    ShellAction::CyclePlayMode,
+                    actions.clone(),
+                ))
+            }
+        }
         PlayerBarControlId::Volume => Some(control_icon_button(
             "pb-volume",
             if pb.muted || pb.volume <= 0.001 {
@@ -1199,46 +1270,61 @@ fn render_player_control(
             ShellAction::ToggleVolumeDrawer,
             actions.clone(),
         )),
-        PlayerBarControlId::Queue => Some(control_icon_button(
-            "pb-queue",
-            ThemeIconSlot::PlaybackQueue,
-            icon_px,
-            btn_box,
-            model.queue.open,
-            ink,
-            accent,
-            chip_bg,
-            ShellAction::ToggleQueueDrawer,
-            actions.clone(),
-        )),
-        PlayerBarControlId::Hifi => Some(control_icon_button(
-            "pb-hifi",
-            ThemeIconSlot::PlaybackEqualizer,
-            icon_px,
-            btn_box,
-            model.hifi.open,
-            ink,
-            accent,
-            chip_bg,
-            ShellAction::ToggleHifiPanel,
-            actions.clone(),
-        )),
-        PlayerBarControlId::Equalizer => Some(control_icon_button(
-            "pb-eq",
-            ThemeIconSlot::PlaybackEqualizer,
-            icon_px,
-            btn_box,
-            false,
-            ink,
-            accent,
-            chip_bg,
-            ShellAction::OpenEqualizer,
-            actions.clone(),
-        )),
+        PlayerBarControlId::Queue => {
+            if is_empty {
+                return None;
+            }
+            Some(control_icon_button(
+                "pb-queue",
+                ThemeIconSlot::PlaybackQueue,
+                icon_px,
+                btn_box,
+                model.queue.open,
+                ink,
+                accent,
+                chip_bg,
+                ShellAction::ToggleQueueDrawer,
+                actions.clone(),
+            ))
+        }
+        PlayerBarControlId::Hifi => {
+            if is_empty {
+                return None;
+            }
+            Some(control_icon_button(
+                "pb-hifi",
+                ThemeIconSlot::PlaybackEqualizer,
+                icon_px,
+                btn_box,
+                model.hifi.open,
+                ink,
+                accent,
+                chip_bg,
+                ShellAction::ToggleHifiPanel,
+                actions.clone(),
+            ))
+        }
+        PlayerBarControlId::Equalizer => {
+            if is_empty {
+                return None;
+            }
+            Some(control_icon_button(
+                "pb-eq",
+                ThemeIconSlot::PlaybackEqualizer,
+                icon_px,
+                btn_box,
+                false,
+                ink,
+                accent,
+                chip_bg,
+                ShellAction::OpenEqualizer,
+                actions.clone(),
+            ))
+        }
         PlayerBarControlId::DesktopLyrics => {
             let act = actions.clone();
             let active = pb.desktop_lyrics_on;
-            let badge_color = if active { accent } else { ink.opacity(0.86) };
+            let badge_color = if active { accent } else { ink.opacity(0.76) };
             Some(
                 div()
                     .id("pb-dlyrics")
@@ -1265,18 +1351,23 @@ fn render_player_control(
                     .into_any_element(),
             )
         }
-        PlayerBarControlId::MiniPlayer => Some(control_icon_button(
-            "pb-mini",
-            ThemeIconSlot::PlaybackMiniPlayer,
-            icon_px,
-            btn_box,
-            false,
-            ink,
-            accent,
-            chip_bg,
-            ShellAction::OpenMiniPlayer,
-            actions.clone(),
-        )),
+        PlayerBarControlId::MiniPlayer => {
+            if is_empty {
+                return None;
+            }
+            Some(control_icon_button(
+                "pb-mini",
+                ThemeIconSlot::PlaybackMiniPlayer,
+                icon_px,
+                btn_box,
+                false,
+                ink,
+                accent,
+                chip_bg,
+                ShellAction::OpenMiniPlayer,
+                actions.clone(),
+            ))
+        }
         PlayerBarControlId::ExitPlayingPage => {
             if !model.window.immersive {
                 return None;
@@ -1546,10 +1637,16 @@ pub fn render_player_bar_interactive(
             linear_color_stop(rgb(0x0d9488), 1.0),
         )
     };
-    let thumb_color: Option<Hsla> = Some(if dark {
-        rgb(0xffffff).into()
-    } else {
-        rgb(0x2563eb).into()
+    let is_dragging_seek = *interaction
+        .progress_dragging
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let thumb_color: Option<Hsla> = is_dragging_seek.then(|| {
+        if dark {
+            rgb(0xffffff).into()
+        } else {
+            rgb(0x2563eb).into()
+        }
     });
 
     if is_standard {
@@ -1644,6 +1741,7 @@ pub fn render_player_bar_interactive(
         }
     }
 
+    let use_gpu_glass = is_standard && model.liquid_glass_chrome;
     let mut bar = div()
         .id("player-bar")
         .occlude()
@@ -1655,19 +1753,30 @@ pub fn render_player_bar_interactive(
         .flex_col()
         .w(px(geometry.bounds.width))
         .h(px(geometry.bounds.height))
-        .bg(bg);
+        .overflow_hidden()
+        .bg(if use_gpu_glass {
+            rgba(0x00000000).into()
+        } else {
+            bg
+        });
     if geometry.presentation.mode != PlayerBarMode::Compact {
         bar = bar.border_1().border_color(border_col);
     }
 
     bar.style().corner_radii = geometry.corner_radii.to_gpui_refinement();
 
-    if is_standard && model.liquid_glass_chrome {
-        bar = bar.child(render_liquid_glass_backdrop(
-            model,
-            geometry.corner_radii,
-            liquid_surface,
-        ));
+    if use_gpu_glass {
+        bar = bar
+            .child(render_liquid_glass_backdrop(
+                model,
+                geometry.corner_radii,
+                liquid_surface,
+            ))
+            .child(div().absolute().inset_0().bg(if dark {
+                rgba(0x14171f78)
+            } else {
+                rgba(0xffffff76)
+            }));
     }
 
     if geometry.presentation.mode == PlayerBarMode::Compact

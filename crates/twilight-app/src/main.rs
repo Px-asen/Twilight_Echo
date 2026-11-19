@@ -14,13 +14,15 @@ fn main() -> anyhow::Result<()> {
         .init();
 
     let launch_mode = parse_launch_mode_from_args(std::env::args())?;
-    let tour_out_dir = match launch_mode {
-        AppLaunchMode::InteractiveDesktop => None,
-        AppLaunchMode::ScreenshotTour { out_dir } => Some(out_dir),
+    let (tour_out_dir, extra_tour) = match launch_mode {
+        AppLaunchMode::InteractiveDesktop => (None, false),
+        AppLaunchMode::ScreenshotTour { out_dir } => (Some(out_dir), false),
+        AppLaunchMode::ScreenshotTourExtra { out_dir } => (Some(out_dir), true),
     };
 
     tracing::info!(
         tour_mode = tour_out_dir.is_some(),
+        extra_tour,
         "Starting Twilight Echo GPUI desktop binary"
     );
 
@@ -36,7 +38,9 @@ fn main() -> anyhow::Result<()> {
         let opts = main_window_options(cx);
         let tour_dir_clone = tour_out_dir.clone();
         cx.open_window(opts, move |window, cx| {
-            cx.new(|cx| TwilightDesktopApp::new(tour_dir_clone, window, cx))
+            cx.new(|cx| {
+                TwilightDesktopApp::new_with_tour_mode(tour_dir_clone, extra_tour, window, cx)
+            })
         })
         .expect("failed to open primary Twilight Echo GPUI window");
 

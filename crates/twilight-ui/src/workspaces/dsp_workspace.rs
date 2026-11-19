@@ -16,7 +16,7 @@ use crate::controls::{
     BohrSwitchSize, SearchField, SelectOption,
 };
 use crate::hsla_from_rgb_u8;
-use crate::icons::ThemeIcon;
+use crate::icons::{ThemeIcon, ui_svg_icon, ui_svgs};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, Bounds, DispatchPhase, ElementId, FontWeight, InteractiveElement as _, IntoElement,
@@ -60,9 +60,12 @@ pub const DEFAULT_EQ_32_FREQUENCIES: &[f64] = &[
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AudioWorkspaceTab {
+    Overview,
+    Equalizer,
     #[default]
     DspRack,
-    Equalizer,
+    Output,
+    Library,
 }
 
 /// Grouping categories matching `dspNodeCategories` in `dspNodeParams.ts`.
@@ -1339,9 +1342,11 @@ impl AudioWorkspaceView {
     fn render_header(&self, pal: &WorkspacePalette) -> gpui::Div {
         let model = &self.model;
         let tab = model.active_tab;
-        let on_tab_rack = self.actions.on_select_tab.clone();
-        let on_tab_eq = self.actions.on_select_tab.clone();
         let on_tab_ov = self.actions.on_select_tab.clone();
+        let on_tab_eq = self.actions.on_select_tab.clone();
+        let on_tab_rack = self.actions.on_select_tab.clone();
+        let on_tab_out = self.actions.on_select_tab.clone();
+        let on_tab_lib = self.actions.on_select_tab.clone();
         let on_toggle_dsp = self.actions.on_toggle_dsp.clone();
 
         let dark = pal.is_dark;
@@ -1396,7 +1401,7 @@ impl AudioWorkspaceView {
         };
 
         let on_ov_cb: Option<Rc<dyn Fn(&mut Window, &mut App)>> = on_tab_ov.map(|cb| {
-            Rc::new(move |w: &mut Window, a: &mut App| cb(AudioWorkspaceTab::DspRack, w, a))
+            Rc::new(move |w: &mut Window, a: &mut App| cb(AudioWorkspaceTab::Overview, w, a))
                 as Rc<dyn Fn(&mut Window, &mut App)>
         });
         let on_eq_cb: Option<Rc<dyn Fn(&mut Window, &mut App)>> = on_tab_eq.map(|cb| {
@@ -1405,6 +1410,14 @@ impl AudioWorkspaceView {
         });
         let on_rack_cb: Option<Rc<dyn Fn(&mut Window, &mut App)>> = on_tab_rack.map(|cb| {
             Rc::new(move |w: &mut Window, a: &mut App| cb(AudioWorkspaceTab::DspRack, w, a))
+                as Rc<dyn Fn(&mut Window, &mut App)>
+        });
+        let on_out_cb: Option<Rc<dyn Fn(&mut Window, &mut App)>> = on_tab_out.map(|cb| {
+            Rc::new(move |w: &mut Window, a: &mut App| cb(AudioWorkspaceTab::Output, w, a))
+                as Rc<dyn Fn(&mut Window, &mut App)>
+        });
+        let on_lib_cb: Option<Rc<dyn Fn(&mut Window, &mut App)>> = on_tab_lib.map(|cb| {
+            Rc::new(move |w: &mut Window, a: &mut App| cb(AudioWorkspaceTab::Library, w, a))
                 as Rc<dyn Fn(&mut Window, &mut App)>
         });
 
@@ -1449,7 +1462,7 @@ impl AudioWorkspaceView {
                             .child(nav_tab(
                                 format!("{}-tab-ov", self.id),
                                 "总览",
-                                false,
+                                tab == AudioWorkspaceTab::Overview,
                                 false,
                                 on_ov_cb,
                             ))
@@ -1470,16 +1483,16 @@ impl AudioWorkspaceView {
                             .child(nav_tab(
                                 format!("{}-tab-out", self.id),
                                 "输出",
+                                tab == AudioWorkspaceTab::Output,
                                 false,
-                                false,
-                                None,
+                                on_out_cb,
                             ))
                             .child(nav_tab(
                                 format!("{}-tab-lib", self.id),
                                 "资料库",
+                                tab == AudioWorkspaceTab::Library,
                                 false,
-                                false,
-                                None,
+                                on_lib_cb,
                             )),
                     )
                     .child(
@@ -1506,6 +1519,7 @@ impl AudioWorkspaceView {
                                             model.dsp_enabled,
                                         )
                                         .size(BohrSwitchSize::Md)
+                                        .subtle_off(true)
                                         .on_toggle(
                                             move |v, w, a| {
                                                 if let Some(cb) = &on_toggle_dsp {
@@ -1601,33 +1615,43 @@ impl AudioWorkspaceView {
                             .child("ACK  4 / 4"),
                     ),
             )
-            // Notice banner when Direct mode or DSP bypassed
-            .child(
-                div().w_full().px(px(28.0)).pt(px(12.0)).child(
-                    div()
-                        .w_full()
-                        .px(px(14.0))
-                        .py(px(10.0))
-                        .rounded(px(8.0))
-                        .bg(if dark {
-                            rgba(0xffffff05)
-                        } else {
-                            rgba(0x0f172a05)
-                        })
-                        .border_1()
-                        .border_color(border_c)
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(8.0))
-                        .text_size(px(11.5))
-                        .text_color(muted)
-                        .child(if model.direct_mode || !model.dsp_enabled {
-                            "ⓘ  Direct 正在旁路音效，退出直通后才能听到调整。"
-                        } else {
-                            "ⓘ  DSP 处理链已实时挂载到原生音频引擎，改动将零爆音平滑过渡。"
-                        }),
+            // Notice banner when Direct mode or DSP bypassed (shown on Equalizer / DspRack / Output like Electron)
+            .when(
+                matches!(
+                    tab,
+                    AudioWorkspaceTab::Equalizer
+                        | AudioWorkspaceTab::DspRack
+                        | AudioWorkspaceTab::Output
                 ),
+                |this| {
+                    this.child(
+                        div().w_full().px(px(28.0)).pt(px(12.0)).child(
+                            div()
+                                .w_full()
+                                .px(px(14.0))
+                                .py(px(10.0))
+                                .rounded(px(8.0))
+                                .bg(if dark {
+                                    rgba(0xffffff05)
+                                } else {
+                                    rgba(0x0f172a05)
+                                })
+                                .border_1()
+                                .border_color(border_c)
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(8.0))
+                                .text_size(px(11.5))
+                                .text_color(muted)
+                                .child(if model.direct_mode || !model.dsp_enabled {
+                                    "ⓘ  Direct 正在旁路音效，退出直通后才能听到调整。"
+                                } else {
+                                    "ⓘ  DSP 处理链已实时挂载到原生音频引擎，改动将零爆音平滑过渡。"
+                                }),
+                        ),
+                    )
+                },
             )
     }
 
@@ -2020,6 +2044,27 @@ impl AudioWorkspaceView {
                     ),
             );
 
+        let mut chain_nodes_wrap = div()
+            .relative()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            // Continuous vertical signal-chain rail running through every node status dot
+            .child(
+                div()
+                    .absolute()
+                    .left(px(13.0))
+                    .top(px(6.0))
+                    .bottom(px(18.0))
+                    .w(px(1.0))
+                    .bg(if dark {
+                        rgba(0xffffff18)
+                    } else {
+                        rgba(0x0f172a18)
+                    }),
+            );
+
         let node_count = model.nodes.len();
         for (idx, node) in model.nodes.iter().enumerate() {
             let selected = model.selected_node_id.as_deref() == Some(node.id.as_str());
@@ -2181,7 +2226,7 @@ impl AudioWorkspaceView {
                                         }
                                     }
                                 })
-                                .child("⌃"),
+                                .child("↑"),
                         )
                         .child(
                             div()
@@ -2198,7 +2243,7 @@ impl AudioWorkspaceView {
                                         }
                                     }
                                 })
-                                .child("⌄"),
+                                .child("↓"),
                         )
                         .child(
                             div()
@@ -2207,7 +2252,11 @@ impl AudioWorkspaceView {
                                     self.id
                                 ))))
                                 .px(px(2.0))
-                                .text_color(if node.enabled { rgb(0x60a5fa) } else { muted })
+                                .text_color(if node.enabled && !model.direct_mode {
+                                    rgb(0x60a5fa)
+                                } else {
+                                    muted
+                                })
                                 .cursor_pointer()
                                 .on_mouse_down(MouseButton::Left, move |_, w, a| {
                                     if let Some(cb) = &on_tog {
@@ -2232,8 +2281,9 @@ impl AudioWorkspaceView {
                                 .child("×"),
                         ),
                 );
-            chain_col = chain_col.child(row);
+            chain_nodes_wrap = chain_nodes_wrap.child(row);
         }
+        chain_col = chain_col.child(chain_nodes_wrap);
 
         let current_scene_name = model
             .scenes
@@ -2539,6 +2589,7 @@ impl AudioWorkspaceView {
                                     node.enabled && !model.direct_mode,
                                 )
                                 .size(BohrSwitchSize::Md)
+                                .subtle_off(true)
                                 .on_toggle(move |v, w, a| {
                                     if let Some(cb) = &on_tog_node {
                                         cb(nid_tog.clone(), v, w, a);
@@ -3297,6 +3348,7 @@ impl AudioWorkspaceView {
                     .child(
                         BohrSwitch::new(format!("{}-eq-en", self.id), model.eq_enabled)
                             .size(BohrSwitchSize::Md)
+                            .subtle_off(true)
                             .on_toggle(move |v, w, a| {
                                 if let Some(cb) = &on_tog_eq {
                                     cb(v, w, a);
@@ -3305,19 +3357,12 @@ impl AudioWorkspaceView {
                     ),
             );
 
-        let curve_card = self.render_eq_curve_canvas(window, cx, pal);
+        if model.eq_mode == EqMode::Parametric {
+            return self.render_parametric_eq_tab(window, cx, pal);
+        }
 
-        let bottom_panel: gpui::Div = if model.eq_mode == EqMode::Graphic {
-            self.render_graphic_fader_bank(pal)
-        } else {
-            div()
-                .flex()
-                .flex_wrap()
-                .items_start()
-                .gap(px(12.0))
-                .child(self.render_eq_bands_editor(pal))
-                .child(self.render_opra_browser(pal))
-        };
+        let curve_card = self.render_eq_curve_canvas(window, cx, pal);
+        let bottom_panel = self.render_graphic_fader_bank(pal);
 
         div()
             .flex()
@@ -3405,17 +3450,17 @@ impl AudioWorkspaceView {
                             .child(
                                 div()
                                     .absolute()
-                                    .top(px(thumb_top))
-                                    .left(px(5.0))
-                                    .size(px(14.0))
+                                    .top(px(thumb_top - 1.0))
+                                    .left(px(4.0))
+                                    .size(px(16.0))
                                     .rounded_full()
-                                    .bg(rgb(0xffffff))
-                                    .border(px(if is_preamp { 0.0 } else { 2.5 }))
-                                    .border_color(if is_preamp {
+                                    .bg(if is_preamp {
                                         rgb(0xffffff)
                                     } else {
                                         rgb(0x2563eb)
-                                    }),
+                                    })
+                                    .border(px(2.5))
+                                    .border_color(rgb(0xffffff)),
                             ),
                     )
                     .child(div().text_size(px(10.5)).text_color(muted).child(label))
@@ -3715,18 +3760,41 @@ impl AudioWorkspaceView {
             .child("-12")
             .child("-18");
 
-        let x_ticks = [
-            "20", "50", "100", "200", "500", "1k", "2k", "5k", "10k", "16k", "20k",
+        let x_ticks: &[(f64, &str)] = &[
+            (20.0, "20"),
+            (50.0, "50"),
+            (100.0, "100"),
+            (200.0, "200"),
+            (500.0, "500"),
+            (1000.0, "1k"),
+            (2000.0, "2k"),
+            (5000.0, "5k"),
+            (10000.0, "10k"),
+            (20000.0, "20k"),
         ];
         let mut x_axis = div()
+            .relative()
             .ml(px(30.0))
-            .flex()
-            .flex_row()
-            .justify_between()
+            .h(px(16.0))
             .text_size(px(10.0))
             .text_color(muted);
-        for t in x_ticks {
-            x_axis = x_axis.child(t);
+        for &(freq, label) in x_ticks {
+            let ratio = freq_to_log_ratio(freq) as f32;
+            let shift = if freq <= 21.0 {
+                px(0.0)
+            } else if freq >= 19_000.0 {
+                px(-18.0)
+            } else {
+                px(-9.0)
+            };
+            x_axis = x_axis.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(gpui::relative(ratio))
+                    .ml(shift)
+                    .child(label),
+            );
         }
 
         div()
@@ -3819,6 +3887,7 @@ impl AudioWorkspaceView {
             .child(x_axis)
     }
 
+    #[allow(dead_code)]
     fn render_eq_bands_editor(&self, pal: &WorkspacePalette) -> gpui::Div {
         let model = &self.model;
         let sel_idx = model
@@ -3977,6 +4046,7 @@ impl AudioWorkspaceView {
         card.child(strip)
     }
 
+    #[allow(dead_code)]
     fn render_opra_browser(&self, pal: &WorkspacePalette) -> gpui::Div {
         let model = &self.model;
         let on_search = self.actions.on_search_opra.clone();
@@ -4073,6 +4143,2696 @@ impl AudioWorkspaceView {
 
         card
     }
+
+    /// `总览` tab matching Electron `44_dsp_overview.png`:
+    /// Direct status bar + 2-column Real-Time FFT Spectrum Analyzer + EBU R128 Loudness Meter
+    /// + collapsible `常用调音` & `详细诊断` drawers.
+    fn render_overview_tab(&self, pal: &WorkspacePalette) -> gpui::Div {
+        let model = &self.model;
+        let dark = pal.is_dark;
+        let border_c = if dark {
+            rgba(0xffffff12)
+        } else {
+            rgba(0x0f172a14)
+        };
+        let panel_bg = if dark { rgb(0x14161b) } else { rgb(0xffffff) };
+        let subtle_bg = if dark {
+            rgba(0xffffff07)
+        } else {
+            rgba(0x0f172a06)
+        };
+        let muted = if dark { rgb(0x8a93a6) } else { rgb(0x64748b) };
+        let ink = if dark { rgb(0xf8fafc) } else { rgb(0x0f172a) };
+        let grid_c = pal.card_border;
+
+        let rate_str = model
+            .output_stage
+            .actual_sample_rate_hz
+            .map(|r| format!("{} kHz", r / 1000))
+            .unwrap_or_else(|| "— kHz".to_string());
+
+        let spectrum_grid = canvas(
+            |bounds, _, _| bounds,
+            move |bounds, _, win, _| {
+                let w = f32::from(bounds.size.width).max(1.0);
+                let h = f32::from(bounds.size.height).max(1.0);
+                for frac in [0.0_f32, 0.333, 0.667, 1.0] {
+                    let y = bounds.origin.y + px(h * frac);
+                    let mut pb = PathBuilder::stroke(px(0.8));
+                    pb.move_to(point(bounds.origin.x, y));
+                    pb.line_to(point(bounds.origin.x + px(w), y));
+                    if let Ok(path) = pb.build() {
+                        win.paint_path(path, grid_c.opacity(0.45));
+                    }
+                }
+                for freq in [
+                    50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0, 20000.0,
+                ] {
+                    let x = bounds.origin.x + px(w * freq_to_log_ratio(freq) as f32);
+                    let mut pb = PathBuilder::stroke(px(0.8));
+                    pb.move_to(point(x, bounds.origin.y));
+                    pb.line_to(point(x, bounds.origin.y + px(h)));
+                    if let Ok(path) = pb.build() {
+                        win.paint_path(path, grid_c.opacity(0.35));
+                    }
+                }
+            },
+        )
+        .size_full();
+
+        let x_ticks: &[(f64, &str)] = &[
+            (20.0, "20"),
+            (50.0, "50"),
+            (100.0, "100"),
+            (200.0, "200"),
+            (500.0, "500"),
+            (1000.0, "1k"),
+            (2000.0, "2k"),
+            (5000.0, "5k"),
+            (10000.0, "10k"),
+            (20000.0, "20k"),
+        ];
+        let mut x_axis = div()
+            .relative()
+            .ml(px(28.0))
+            .h(px(16.0))
+            .text_size(px(10.0))
+            .text_color(muted);
+        for &(freq, label) in x_ticks {
+            let ratio = freq_to_log_ratio(freq) as f32;
+            let shift = if freq <= 21.0 {
+                px(0.0)
+            } else if freq >= 19_000.0 {
+                px(-18.0)
+            } else {
+                px(-9.0)
+            };
+            x_axis = x_axis.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(gpui::relative(ratio))
+                    .ml(shift)
+                    .child(label),
+            );
+        }
+
+        let meter_row = |code: &'static str, lbl: &'static str| {
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .w(px(36.0))
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(ink)
+                                .child(code),
+                        )
+                        .child(div().text_size(px(9.5)).text_color(muted).child(lbl)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .h(px(4.5))
+                        .rounded_full()
+                        .bg(rgba(0xffffff12)),
+                )
+                .child(
+                    div()
+                        .w(px(14.0))
+                        .text_size(px(11.0))
+                        .text_color(muted)
+                        .child("—"),
+                )
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .w_full()
+            .px(px(28.0))
+            .pt(px(12.0))
+            .child(
+                div()
+                    .w_full()
+                    .rounded(px(10.0))
+                    .bg(panel_bg)
+                    .border_1()
+                    .border_color(border_c)
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    // Top status bar (`● Direct 直通中` | `处理耗时 — ms | 输出延迟 — ms | ↻`)
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(40.0))
+                            .px(px(18.0))
+                            .border_b_1()
+                            .border_color(border_c)
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(div().size(px(6.0)).rounded_full().bg(
+                                        if model.dsp_enabled && !model.direct_mode {
+                                            rgb(0x22c55e)
+                                        } else {
+                                            muted.opacity(0.65)
+                                        },
+                                    ))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(ink)
+                                            .child(if model.dsp_enabled && !model.direct_mode {
+                                                "DSP 正在处理"
+                                            } else {
+                                                "Direct 直通中"
+                                            }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(12.0))
+                                    .text_size(px(11.0))
+                                    .text_color(muted)
+                                    .child("处理耗时  — ms")
+                                    .child(div().text_color(muted.opacity(0.35)).child("|"))
+                                    .child("输出延迟  — ms")
+                                    .child(div().text_size(px(13.0)).child("↻")),
+                            ),
+                    )
+                    // Main split: FFT spectrum analyzer (left) + EBU R128 loudness meter (right)
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_row()
+                            .items_stretch()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .p(px(18.0))
+                                    .border_r_1()
+                                    .border_color(border_c)
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(12.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap(px(8.0))
+                                                    .child(
+                                                        div()
+                                                            .size(px(5.5))
+                                                            .rounded_full()
+                                                            .bg(muted.opacity(0.65)),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(12.5))
+                                                            .font_weight(FontWeight::BOLD)
+                                                            .text_color(ink)
+                                                            .child("频谱"),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(11.0))
+                                                            .text_color(muted)
+                                                            .child(format!(
+                                                                "20 Hz – 20 kHz · {rate_str}"
+                                                            )),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap(px(8.0))
+                                                    .child(
+                                                        div()
+                                                            .h(px(28.0))
+                                                            .px(px(10.0))
+                                                            .rounded(px(7.0))
+                                                            .bg(subtle_bg)
+                                                            .border_1()
+                                                            .border_color(border_c)
+                                                            .flex()
+                                                            .flex_row()
+                                                            .items_center()
+                                                            .gap(px(6.0))
+                                                            .child(
+                                                                div()
+                                                                    .w(px(24.0))
+                                                                    .h(px(13.0))
+                                                                    .rounded_full()
+                                                                    .bg(rgb(0xffffff))
+                                                                    .px(px(2.0))
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .justify_end()
+                                                                    .child(
+                                                                        div()
+                                                                            .size(px(9.0))
+                                                                            .rounded_full()
+                                                                            .bg(rgb(0x0f172a)),
+                                                                    ),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .text_size(px(11.0))
+                                                                    .font_weight(FontWeight::BOLD)
+                                                                    .text_color(ink)
+                                                                    .child("FFT"),
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .h(px(28.0))
+                                                            .px(px(10.0))
+                                                            .rounded(px(7.0))
+                                                            .bg(subtle_bg)
+                                                            .border_1()
+                                                            .border_color(border_c)
+                                                            .flex()
+                                                            .items_center()
+                                                            .text_size(px(11.0))
+                                                            .text_color(ink)
+                                                            .child("8192 点  ⌄"),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .h(px(28.0))
+                                                            .px(px(10.0))
+                                                            .rounded(px(7.0))
+                                                            .bg(subtle_bg)
+                                                            .border_1()
+                                                            .border_color(border_c)
+                                                            .flex()
+                                                            .items_center()
+                                                            .text_size(px(11.0))
+                                                            .text_color(muted)
+                                                            .child("峰值保持"),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .size(px(28.0))
+                                                            .rounded(px(7.0))
+                                                            .bg(subtle_bg)
+                                                            .border_1()
+                                                            .border_color(border_c)
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .text_size(px(10.5))
+                                                            .text_color(muted)
+                                                            .child("||"),
+                                                    ),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_stretch()
+                                            .h(px(330.0))
+                                            .child(
+                                                div()
+                                                    .w(px(28.0))
+                                                    .pr(px(6.0))
+                                                    .flex()
+                                                    .flex_col()
+                                                    .justify_between()
+                                                    .items_end()
+                                                    .text_size(px(10.0))
+                                                    .text_color(muted)
+                                                    .child("0")
+                                                    .child("-30")
+                                                    .child("-60")
+                                                    .child("-90"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .relative()
+                                                    .flex_1()
+                                                    .h_full()
+                                                    .child(spectrum_grid)
+                                                    .child(
+                                                        div()
+                                                            .absolute()
+                                                            .inset_0()
+                                                            .flex()
+                                                            .flex_col()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .gap(px(6.0))
+                                                            .child(
+                                                                div()
+                                                                    .text_size(px(13.0))
+                                                                    .text_color(muted)
+                                                                    .child(
+                                                                        "播放音乐，查看声音的实时轮廓",
+                                                                    ),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .text_size(px(11.0))
+                                                                    .text_color(muted.opacity(0.72))
+                                                                    .child(
+                                                                        "对数频率 · 0 至 -90 dBFS",
+                                                                    ),
+                                                            ),
+                                                    ),
+                                            ),
+                                    )
+                                    .child(x_axis)
+                                    .child(
+                                        div()
+                                            .pt(px(6.0))
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .justify_between()
+                                            .text_size(px(11.0))
+                                            .text_color(muted)
+                                            .child("等待音频信号")
+                                            .child("峰值  —  ·  RMS  —  dBFS"),
+                                    ),
+                            )
+                            // Right EBU R128 Loudness Panel
+                            .child(
+                                div()
+                                    .w(px(320.0))
+                                    .flex_shrink_0()
+                                    .p(px(18.0))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(18.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .child(
+                                                div()
+                                                    .size(px(5.5))
+                                                    .rounded_full()
+                                                    .bg(rgb(0x22c55e)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.5))
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .text_color(ink)
+                                                    .child("响度"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.0))
+                                                    .text_color(muted)
+                                                    .child("EBU R128"),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(12.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(28.0))
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .text_color(ink)
+                                                    .child("—"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(11.0))
+                                                            .font_weight(FontWeight::BOLD)
+                                                            .text_color(ink)
+                                                            .child("LUFS"),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(10.5))
+                                                            .text_color(muted)
+                                                            .child("综合响度"),
+                                                    ),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(12.0))
+                                            .child(meter_row("M", "瞬时"))
+                                            .child(meter_row("S", "短时"))
+                                            .child(meter_row("TP", "真峰值"))
+                                            .child(
+                                                div()
+                                                    .pl(px(46.0))
+                                                    .pr(px(24.0))
+                                                    .flex()
+                                                    .flex_row()
+                                                    .justify_between()
+                                                    .text_size(px(9.5))
+                                                    .text_color(muted)
+                                                    .child("-60")
+                                                    .child("-48")
+                                                    .child("-36")
+                                                    .child("-24")
+                                                    .child("-12")
+                                                    .child("0"),
+                                            ),
+                                    )
+                                    .child(div().w_full().h(px(1.0)).bg(border_c))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_start()
+                                            .justify_between()
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap(px(4.0))
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(11.0))
+                                                            .text_color(muted)
+                                                            .child("响度范围"),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(13.0))
+                                                            .font_weight(FontWeight::BOLD)
+                                                            .text_color(ink)
+                                                            .child("0.0 LU"),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .w(px(120.0))
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap(px(4.0))
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(11.0))
+                                                            .text_color(muted)
+                                                            .child("削波"),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(13.0))
+                                                            .font_weight(FontWeight::BOLD)
+                                                            .text_color(ink)
+                                                            .child("0"),
+                                                    ),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(10.0))
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_row()
+                                                    .justify_between()
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(11.0))
+                                                            .text_color(muted)
+                                                            .child("声道相关性"),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(11.5))
+                                                            .font_weight(FontWeight::BOLD)
+                                                            .text_color(ink)
+                                                            .child("0.00"),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .relative()
+                                                    .w_full()
+                                                    .h(px(14.0))
+                                                    .flex()
+                                                    .items_center()
+                                                    .child(
+                                                        div()
+                                                            .w_full()
+                                                            .h(px(3.0))
+                                                            .rounded_full()
+                                                            .bg(rgba(0xffffff18)),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .absolute()
+                                                            .left(gpui::relative(0.5))
+                                                            .ml(px(-1.5))
+                                                            .w(px(3.0))
+                                                            .h(px(12.0))
+                                                            .rounded_full()
+                                                            .bg(rgb(0xffffff)),
+                                                    ),
+                                            ),
+                                    ),
+                            ),
+                    )
+                    // Collapsible `常用调音` row
+                    .child(
+                        div()
+                            .w_full()
+                            .px(px(18.0))
+                            .py(px(15.0))
+                            .border_t_1()
+                            .border_color(border_c)
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(12.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(ink)
+                                            .child("常用调音"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(muted)
+                                            .child("声场、音量与播放衔接 · 实时调节"),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(10.0))
+                                    .text_size(px(11.5))
+                                    .text_color(muted)
+                                    .child("•  DSP 已旁路")
+                                    .child("⌄"),
+                            ),
+                    )
+                    // Collapsible `详细诊断` row
+                    .child(
+                        div()
+                            .w_full()
+                            .px(px(18.0))
+                            .py(px(15.0))
+                            .border_t_1()
+                            .border_color(border_c)
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(12.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(ink)
+                                            .child("详细诊断"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(muted)
+                                            .child("链路检查、节点耗时与引擎数据"),
+                                    ),
+                            )
+                            .child(div().text_size(px(12.0)).text_color(muted).child("⌄")),
+                    ),
+            )
+    }
+
+    /// Studio Parametric EQ layout matching Electron `45_eq_parametric.png`:
+    /// top bar (`↺ ↻ [A] B A→B [图形 | 参数]`, centered `[选择预设 ⌄]`, right `[⏻ 已旁路] ⋯`),
+    /// log-frequency interactive canvas with numbered colored nodes + right `BAND 01` rotary dial inspector
+    /// + analyzer strip + `手动 EQ 频段` table.
+    fn render_parametric_eq_tab(
+        &self,
+        _window: &mut Window,
+        _cx: &mut App,
+        pal: &WorkspacePalette,
+    ) -> gpui::Div {
+        let model = &self.model;
+        let dark = pal.is_dark;
+        let border_c = if dark {
+            rgba(0xffffff12)
+        } else {
+            rgba(0x0f172a14)
+        };
+        let panel_bg = if dark { rgb(0x14161b) } else { rgb(0xffffff) };
+        let subtle_bg = if dark {
+            rgba(0xffffff07)
+        } else {
+            rgba(0x0f172a06)
+        };
+        let muted = if dark { rgb(0x8a93a6) } else { rgb(0x64748b) };
+        let ink = if dark { rgb(0xf8fafc) } else { rgb(0x0f172a) };
+        let grid_c = pal.card_border;
+
+        let on_graphic = self.actions.on_set_eq_mode.clone();
+        let on_param = self.actions.on_set_eq_mode.clone();
+        let on_undo = self.actions.on_undo.clone();
+        let on_redo = self.actions.on_redo.clone();
+        let on_tog_eq = self.actions.on_toggle_eq.clone();
+        let eq_next = !model.eq_enabled;
+
+        let band_colors: [(u8, u8, u8); 10] = [
+            (96, 165, 250),
+            (56, 189, 248),
+            (52, 211, 153),
+            (217, 179, 108),
+            (226, 149, 120),
+            (216, 160, 200),
+            (165, 180, 252),
+            (244, 154, 154),
+            (125, 195, 232),
+            (116, 185, 205),
+        ];
+
+        let sel_idx = model
+            .selected_band_idx
+            .min(model.eq_bands.len().saturating_sub(1));
+        let sel_band = model.eq_bands.get(sel_idx);
+        let sel_freq = sel_band.map(|b| b.frequency).unwrap_or(31.0);
+        let sel_gain = sel_band.map(|b| b.gain).unwrap_or(0.0);
+        let sel_q = sel_band.map(|b| b.q).unwrap_or(1.0);
+        let sel_filter = sel_band.map(|b| b.filter_type.label()).unwrap_or("峰值");
+
+        let bands_copy = model.eq_bands.clone();
+        let curve = compute_composite_response(
+            &model.eq_bands,
+            model.eq_preamp_db,
+            model.eq_mode,
+            model.eq_sample_rate_hz,
+            EQ_DEFAULT_POINT_COUNT,
+        );
+
+        let circle_pts = |cx_f: f32, cy_f: f32, r: f32| -> Vec<Point<Pixels>> {
+            (0..24)
+                .map(|i| {
+                    let a = (i as f32 / 24.0) * std::f32::consts::TAU;
+                    point(px(cx_f + r * a.cos()), px(cy_f + r * a.sin()))
+                })
+                .collect()
+        };
+
+        let plot_canvas = canvas(
+            |bounds, _, _| bounds,
+            move |bounds, _, win, _| {
+                let w = f32::from(bounds.size.width).max(1.0);
+                let h = f32::from(bounds.size.height).max(1.0);
+
+                for db in [-12.0, -8.0, -4.0, 0.0, 4.0, 8.0, 12.0] {
+                    let y = bounds.origin.y
+                        + px(h * (1.0 - gain_to_unit_ratio(db, -12.0, 12.0) as f32));
+                    let mut pb = PathBuilder::stroke(px(if db == 0.0 { 1.1 } else { 0.7 }));
+                    pb.move_to(point(bounds.origin.x, y));
+                    pb.line_to(point(bounds.origin.x + px(w), y));
+                    if let Ok(path) = pb.build() {
+                        win.paint_path(
+                            path,
+                            if db == 0.0 {
+                                hsla_from_rgb_u8(120, 146, 178, 0.55)
+                            } else {
+                                grid_c.opacity(0.35)
+                            },
+                        );
+                    }
+                }
+                for freq in [
+                    50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0, 20000.0,
+                ] {
+                    let x = bounds.origin.x + px(w * freq_to_log_ratio(freq) as f32);
+                    let mut pb = PathBuilder::stroke(px(0.7));
+                    pb.move_to(point(x, bounds.origin.y));
+                    pb.line_to(point(x, bounds.origin.y + px(h)));
+                    if let Ok(path) = pb.build() {
+                        win.paint_path(path, grid_c.opacity(0.35));
+                    }
+                }
+
+                let mut curve_pb = PathBuilder::stroke(px(1.8));
+                for (i, pt) in curve.iter().enumerate() {
+                    let x = bounds.origin.x + px(w * freq_to_log_ratio(pt.frequency) as f32);
+                    let y = bounds.origin.y
+                        + px(h * (1.0 - gain_to_unit_ratio(pt.db, -12.0, 12.0) as f32));
+                    if i == 0 {
+                        curve_pb.move_to(point(x, y));
+                    } else {
+                        curve_pb.line_to(point(x, y));
+                    }
+                }
+                if let Ok(path) = curve_pb.build() {
+                    win.paint_path(path, hsla_from_rgb_u8(116, 148, 184, 0.78));
+                }
+
+                for (idx, band) in bands_copy.iter().enumerate() {
+                    let (cr, cg, cb) = band_colors[idx % band_colors.len()];
+                    let cx_f =
+                        f32::from(bounds.origin.x) + w * freq_to_log_ratio(band.frequency) as f32;
+                    let cy_f = f32::from(bounds.origin.y)
+                        + h * (1.0 - gain_to_unit_ratio(band.gain, -12.0, 12.0) as f32);
+                    if idx == sel_idx {
+                        let halo = circle_pts(cx_f, cy_f, 10.5);
+                        let mut hpb = PathBuilder::fill();
+                        hpb.add_polygon(&halo, true);
+                        if let Ok(path) = hpb.build() {
+                            win.paint_path(path, hsla_from_rgb_u8(cr, cg, cb, 0.28));
+                        }
+                    }
+                    let dot = circle_pts(cx_f, cy_f, if idx == sel_idx { 6.5 } else { 5.0 });
+                    let mut dpb = PathBuilder::fill();
+                    dpb.add_polygon(&dot, true);
+                    if let Ok(path) = dpb.build() {
+                        win.paint_path(path, hsla_from_rgb_u8(cr, cg, cb, 0.85));
+                    }
+                }
+            },
+        )
+        .size_full();
+
+        let render_knob =
+            |label: &'static str, val_text: String, unit: &'static str, ratio: f32| {
+                let start_ang = 135.0_f32.to_radians();
+                let sweep = 270.0_f32.to_radians() * ratio.clamp(0.0, 1.0);
+                let dial = canvas(
+                    |bounds, _, _| bounds,
+                    move |bounds, _, win, _| {
+                        let cx_f = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
+                        let cy_f = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
+                        let r = 22.0_f32;
+                        let mut bg_arc = PathBuilder::stroke(px(2.4));
+                        for i in 0..=28 {
+                            let a = start_ang + (i as f32 / 28.0) * 270.0_f32.to_radians();
+                            let p = point(px(cx_f + r * a.cos()), px(cy_f + r * a.sin()));
+                            if i == 0 {
+                                bg_arc.move_to(p);
+                            } else {
+                                bg_arc.line_to(p);
+                            }
+                        }
+                        if let Ok(path) = bg_arc.build() {
+                            win.paint_path(path, hsla_from_rgb_u8(255, 255, 255, 0.16));
+                        }
+                        if sweep > 0.02 {
+                            let mut fg_arc = PathBuilder::stroke(px(2.6));
+                            for i in 0..=20 {
+                                let a = start_ang + (i as f32 / 20.0) * sweep;
+                                let p = point(px(cx_f + r * a.cos()), px(cy_f + r * a.sin()));
+                                if i == 0 {
+                                    fg_arc.move_to(p);
+                                } else {
+                                    fg_arc.line_to(p);
+                                }
+                            }
+                            if let Ok(path) = fg_arc.build() {
+                                win.paint_path(path, hsla_from_rgb_u8(96, 165, 250, 0.92));
+                            }
+                        }
+                        let tip_a = start_ang + sweep;
+                        let mut needle = PathBuilder::stroke(px(2.0));
+                        needle.move_to(point(
+                            px(cx_f + (r * 0.35) * tip_a.cos()),
+                            px(cy_f + (r * 0.35) * tip_a.sin()),
+                        ));
+                        needle.line_to(point(
+                            px(cx_f + (r * 0.85) * tip_a.cos()),
+                            px(cy_f + (r * 0.85) * tip_a.sin()),
+                        ));
+                        if let Ok(path) = needle.build() {
+                            win.paint_path(path, hsla_from_rgb_u8(248, 250, 252, 0.9));
+                        }
+                    },
+                )
+                .size(px(54.0));
+
+                div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(dial)
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(muted)
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .px(px(8.0))
+                                    .py(px(4.0))
+                                    .rounded(px(5.0))
+                                    .bg(rgba(0x0b0d12cc))
+                                    .border_1()
+                                    .border_color(border_c)
+                                    .text_size(px(11.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(ink)
+                                    .child(val_text),
+                            )
+                            .when(!unit.is_empty(), |this| {
+                                this.child(div().text_size(px(10.0)).text_color(muted).child(unit))
+                            }),
+                    )
+            };
+
+        let x_ticks: &[(f64, &str)] = &[
+            (20.0, "20"),
+            (50.0, "50"),
+            (100.0, "100"),
+            (200.0, "200"),
+            (500.0, "500"),
+            (1000.0, "1k"),
+            (2000.0, "2k"),
+            (5000.0, "5k"),
+            (10000.0, "10k"),
+            (20000.0, "20k"),
+        ];
+        let mut x_axis = div()
+            .relative()
+            .h(px(16.0))
+            .text_size(px(9.5))
+            .text_color(muted);
+        for &(freq, label) in x_ticks {
+            let ratio = freq_to_log_ratio(freq) as f32;
+            let shift = if freq <= 21.0 {
+                px(0.0)
+            } else if freq >= 19_000.0 {
+                px(-18.0)
+            } else {
+                px(-8.0)
+            };
+            x_axis = x_axis.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(gpui::relative(ratio))
+                    .ml(shift)
+                    .child(label),
+            );
+        }
+
+        let mut band_table = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .w_full()
+                    .px(px(16.0))
+                    .py(px(10.0))
+                    .border_b_1()
+                    .border_color(border_c)
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(ink)
+                    .child("手动 EQ 频段 · 不含 OPRA 补偿"),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .px(px(16.0))
+                    .py(px(8.0))
+                    .border_b_1()
+                    .border_color(border_c)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .text_size(px(10.5))
+                    .text_color(muted)
+                    .child(div().w(px(72.0)).child("#"))
+                    .child(div().w(px(96.0)).child("启用"))
+                    .child(div().w(px(230.0)).child("滤波器"))
+                    .child(div().w(px(210.0)).child("频率 · Hz"))
+                    .child(div().w(px(210.0)).child("增益 · dB"))
+                    .child(div().flex_1().child("Q")),
+            );
+
+        for (idx, band) in model.eq_bands.iter().take(6).enumerate() {
+            let is_sel = idx == sel_idx;
+            let on_sel = self.actions.on_select_eq_band.clone();
+            let input_chip = |val: String, w_px: f32| {
+                div()
+                    .w(px(w_px))
+                    .h(px(28.0))
+                    .px(px(10.0))
+                    .rounded(px(6.0))
+                    .bg(rgba(0xffffff08))
+                    .border_1()
+                    .border_color(border_c)
+                    .flex()
+                    .items_center()
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(ink)
+                    .child(val)
+            };
+            band_table = band_table.child(
+                div()
+                    .id(ElementId::Name(SharedString::from(format!(
+                        "{}-peq-row-{idx}",
+                        self.id
+                    ))))
+                    .w_full()
+                    .px(px(16.0))
+                    .py(px(8.0))
+                    .border_b_1()
+                    .border_color(border_c)
+                    .bg(if is_sel {
+                        rgba(0x2563eb14)
+                    } else {
+                        rgba(0x00000000)
+                    })
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, move |_, w, a| {
+                        if let Some(cb) = &on_sel {
+                            cb(idx, w, a);
+                        }
+                    })
+                    .child(
+                        div()
+                            .w(px(72.0))
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(ink)
+                            .child(format!("{:02}", idx + 1)),
+                    )
+                    .child(
+                        div().w(px(96.0)).child(
+                            div()
+                                .w(px(28.0))
+                                .h(px(16.0))
+                                .rounded_full()
+                                .px(px(2.0))
+                                .bg(if band.enabled {
+                                    rgb(0xffffff)
+                                } else {
+                                    rgba(0xffffff20)
+                                })
+                                .flex()
+                                .items_center()
+                                .when(band.enabled, |this| this.justify_end())
+                                .child(div().size(px(12.0)).rounded_full().bg(rgb(0x0f172a))),
+                        ),
+                    )
+                    .child(
+                        div().w(px(230.0)).child(
+                            div()
+                                .w(px(100.0))
+                                .h(px(28.0))
+                                .px(px(10.0))
+                                .rounded(px(6.0))
+                                .bg(rgba(0xffffff08))
+                                .border_1()
+                                .border_color(border_c)
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .text_size(px(11.5))
+                                .text_color(ink)
+                                .child(band.filter_type.label())
+                                .child(div().text_size(px(10.0)).text_color(muted).child("⌄")),
+                        ),
+                    )
+                    .child(div().w(px(210.0)).child(input_chip(
+                        format!("{}", band.frequency.round() as i64),
+                        86.0,
+                    )))
+                    .child(
+                        div()
+                            .w(px(210.0))
+                            .child(input_chip(format!("{}", band.gain.round() as i64), 86.0)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(input_chip(format!("{:.0}", band.q), 86.0))
+                            .child(div().text_size(px(12.0)).text_color(muted).child("×")),
+                    ),
+            );
+        }
+
+        div().flex().flex_col().w_full().px(px(28.0)).child(
+            div()
+                .w_full()
+                .rounded(px(10.0))
+                .bg(panel_bg)
+                .border_1()
+                .border_color(border_c)
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                // Parametric top toolbar (`↺ ↻ [A] B A→B [图形 | 参数]` | `[选择预设 ⌄]` | `[⏻ 已旁路] ⋯`)
+                .child(
+                    div()
+                        .w_full()
+                        .px(px(16.0))
+                        .py(px(10.0))
+                        .border_b_1()
+                        .border_color(border_c)
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(10.0))
+                                .child(
+                                    div()
+                                        .id(ElementId::Name(SharedString::from(format!(
+                                            "{}-peq-undo",
+                                            self.id
+                                        ))))
+                                        .text_size(px(13.0))
+                                        .text_color(muted)
+                                        .cursor_pointer()
+                                        .on_mouse_down(MouseButton::Left, move |_, w, a| {
+                                            if let Some(cb) = &on_undo {
+                                                cb(w, a);
+                                            }
+                                        })
+                                        .child("↺"),
+                                )
+                                .child(
+                                    div()
+                                        .id(ElementId::Name(SharedString::from(format!(
+                                            "{}-peq-redo",
+                                            self.id
+                                        ))))
+                                        .text_size(px(13.0))
+                                        .text_color(muted)
+                                        .cursor_pointer()
+                                        .on_mouse_down(MouseButton::Left, move |_, w, a| {
+                                            if let Some(cb) = &on_redo {
+                                                cb(w, a);
+                                            }
+                                        })
+                                        .child("↻"),
+                                )
+                                .child(
+                                    div()
+                                        .px(px(7.0))
+                                        .py(px(3.0))
+                                        .rounded(px(5.0))
+                                        .bg(rgba(0x2563eb26))
+                                        .text_size(px(11.0))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(rgb(0x60a5fa))
+                                        .child("A"),
+                                )
+                                .child(div().text_size(px(11.0)).text_color(muted).child("B"))
+                                .child(div().text_size(px(11.0)).text_color(muted).child("A → B"))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .p(px(2.0))
+                                        .rounded(px(7.0))
+                                        .bg(subtle_bg)
+                                        .border_1()
+                                        .border_color(border_c)
+                                        .child(
+                                            div()
+                                                .id(ElementId::Name(SharedString::from(format!(
+                                                    "{}-peq-to-gr",
+                                                    self.id
+                                                ))))
+                                                .px(px(10.0))
+                                                .py(px(3.0))
+                                                .rounded(px(5.0))
+                                                .text_size(px(11.5))
+                                                .text_color(muted)
+                                                .cursor_pointer()
+                                                .on_mouse_down(MouseButton::Left, move |_, w, a| {
+                                                    if let Some(cb) = &on_graphic {
+                                                        cb(EqMode::Graphic, w, a);
+                                                    }
+                                                })
+                                                .child("图形"),
+                                        )
+                                        .child(
+                                            div()
+                                                .id(ElementId::Name(SharedString::from(format!(
+                                                    "{}-peq-stay",
+                                                    self.id
+                                                ))))
+                                                .px(px(10.0))
+                                                .py(px(3.0))
+                                                .rounded(px(5.0))
+                                                .bg(rgba(0xffffff16))
+                                                .text_size(px(11.5))
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(ink)
+                                                .cursor_pointer()
+                                                .on_mouse_down(MouseButton::Left, move |_, w, a| {
+                                                    if let Some(cb) = &on_param {
+                                                        cb(EqMode::Parametric, w, a);
+                                                    }
+                                                })
+                                                .child("参数"),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .px(px(14.0))
+                                .py(px(5.0))
+                                .rounded(px(7.0))
+                                .bg(rgba(0x1f2b3c99))
+                                .border_1()
+                                .border_color(rgba(0x3b82f630))
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(ink)
+                                .child("选择预设  ⌄"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(12.0))
+                                .child(
+                                    div()
+                                        .id(ElementId::Name(SharedString::from(format!(
+                                            "{}-peq-bypass",
+                                            self.id
+                                        ))))
+                                        .text_size(px(11.5))
+                                        .text_color(if model.eq_enabled { ink } else { muted })
+                                        .cursor_pointer()
+                                        .on_mouse_down(MouseButton::Left, move |_, w, a| {
+                                            if let Some(cb) = &on_tog_eq {
+                                                cb(eq_next, w, a);
+                                            }
+                                        })
+                                        .child(if model.eq_enabled {
+                                            "⏻  已开启"
+                                        } else {
+                                            "⏻  已旁路"
+                                        }),
+                                )
+                                .child(div().text_size(px(12.0)).text_color(muted).child("⋯")),
+                        ),
+                )
+                // Main split: Left interactive canvas + Right BAND 01 knob inspector
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_row()
+                        .items_stretch()
+                        .border_b_1()
+                        .border_color(border_c)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .p(px(16.0))
+                                .border_r_1()
+                                .border_color(border_c)
+                                .flex()
+                                .flex_col()
+                                .gap(px(10.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap(px(8.0))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(11.5))
+                                                        .text_color(muted)
+                                                        .child(format!(
+                                                            "{} / 32 频段",
+                                                            model.eq_bands.len()
+                                                        )),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .px(px(8.0))
+                                                        .py(px(3.0))
+                                                        .rounded(px(5.0))
+                                                        .bg(subtle_bg)
+                                                        .text_size(px(10.5))
+                                                        .text_color(muted)
+                                                        .child("EQ 已旁路"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .px(px(8.0))
+                                                        .py(px(3.0))
+                                                        .rounded(px(5.0))
+                                                        .bg(subtle_bg)
+                                                        .text_size(px(10.5))
+                                                        .text_color(muted)
+                                                        .child("复制"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .px(px(8.0))
+                                                        .py(px(3.0))
+                                                        .rounded(px(5.0))
+                                                        .bg(subtle_bg)
+                                                        .text_size(px(10.5))
+                                                        .text_color(muted)
+                                                        .child("粘贴"),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .px(px(10.0))
+                                                .py(px(4.0))
+                                                .rounded(px(6.0))
+                                                .bg(subtle_bg)
+                                                .border_1()
+                                                .border_color(border_c)
+                                                .text_size(px(11.0))
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(ink)
+                                                .child("±12 dB  ⌄"),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_stretch()
+                                        .h(px(240.0))
+                                        .gap(px(8.0))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .h_full()
+                                                .border_1()
+                                                .border_color(border_c)
+                                                .child(plot_canvas),
+                                        )
+                                        .child(
+                                            div()
+                                                .w(px(28.0))
+                                                .h_full()
+                                                .flex()
+                                                .flex_col()
+                                                .justify_between()
+                                                .text_size(px(9.5))
+                                                .text_color(muted)
+                                                .child("+12")
+                                                .child("+8")
+                                                .child("+4")
+                                                .child("0")
+                                                .child("-4")
+                                                .child("-8")
+                                                .child("-12"),
+                                        )
+                                        .child(
+                                            div()
+                                                .w(px(10.0))
+                                                .h_full()
+                                                .rounded_full()
+                                                .bg(rgba(0xffffff0a)),
+                                        ),
+                                )
+                                .child(x_axis)
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .text_size(px(10.5))
+                                        .text_color(muted)
+                                        .child("拖动节点 · Ctrl/⌘ 多选 · Shift 连选 · 拖空白框选")
+                                        .child("已选 1 · 双击空白添加"),
+                                ),
+                        )
+                        // Right BAND 01 Rotary Knob Inspector
+                        .child(
+                            div()
+                                .w(px(274.0))
+                                .flex_shrink_0()
+                                .p(px(16.0))
+                                .flex()
+                                .flex_col()
+                                .gap(px(16.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(div().w(px(16.0)))
+                                        .child(
+                                            div()
+                                                .text_size(px(11.5))
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(rgb(0x60a5fa))
+                                                .child(format!("⏻  BAND {:02}", sel_idx + 1)),
+                                        )
+                                        .child(ui_svg_icon(ui_svgs::TRASH, px(13.0), muted)),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(110.0))
+                                        .mx_auto()
+                                        .h(px(32.0))
+                                        .px(px(12.0))
+                                        .rounded(px(7.0))
+                                        .bg(subtle_bg)
+                                        .border_1()
+                                        .border_color(border_c)
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .text_size(px(12.0))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(ink)
+                                        .child(format!("∿  {sel_filter}"))
+                                        .child(
+                                            div().text_size(px(10.0)).text_color(muted).child("⌄"),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .mx_auto()
+                                        .text_size(px(10.5))
+                                        .text_color(muted)
+                                        .child("Shift 精细调节"),
+                                )
+                                .child(div().w_full().h(px(1.0)).bg(border_c))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_start()
+                                        .gap(px(8.0))
+                                        .child(render_knob(
+                                            "FREQ",
+                                            format!("{}", sel_freq.round() as i64),
+                                            "Hz",
+                                            freq_to_log_ratio(sel_freq) as f32,
+                                        ))
+                                        .child(render_knob(
+                                            "GAIN",
+                                            format!("{sel_gain:.1}"),
+                                            "dB",
+                                            gain_to_unit_ratio(sel_gain, -12.0, 12.0) as f32,
+                                        ))
+                                        .child(render_knob(
+                                            "Q",
+                                            format!("{sel_q:.2}"),
+                                            "",
+                                            ((sel_q - 0.1) / 9.9) as f32,
+                                        )),
+                                ),
+                        ),
+                )
+                // Analyzer / DSP Sync strip
+                .child(
+                    div()
+                        .w_full()
+                        .px(px(16.0))
+                        .py(px(10.0))
+                        .border_b_1()
+                        .border_color(border_c)
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .text_size(px(11.0))
+                        .text_color(muted)
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(14.0))
+                                .child(
+                                    div()
+                                        .text_color(rgb(0x60a5fa))
+                                        .font_weight(FontWeight::BOLD)
+                                        .child("∿  分析器  开"),
+                                )
+                                .child("冻结")
+                                .child("峰值保持")
+                                .child("清除峰值")
+                                .child("频谱设置")
+                                .child(
+                                    div()
+                                        .px(px(8.0))
+                                        .py(px(3.0))
+                                        .rounded(px(5.0))
+                                        .bg(rgba(0xffffff12))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(ink)
+                                        .child("DSP 响应"),
+                                )
+                                .child("耳机频响")
+                                .child("导入 AutoEq CSV")
+                                .child("○  自动补偿")
+                                .child(format!("前级  {:.1}  dB", model.eq_preamp_db)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(rgb(0x4ade80))
+                                .child("•  DSP 已同步"),
+                        ),
+                )
+                .child(band_table),
+        )
+    }
+
+    /// `输出` tab matching Electron `46_dsp_output.png`:
+    /// Save bar + Left `场景输出设置` card (Headroom / 升频策略 / 输出采样率 / 重采样质量 / 安全限幅)
+    /// + Right `设备缓冲` card (实际缓冲 / 输出延迟 / 设备采样率 / slider / 请求缓冲大小 / 应用缓冲).
+    fn render_output_tab(&self, pal: &WorkspacePalette) -> gpui::Div {
+        let model = &self.model;
+        let dark = pal.is_dark;
+        let border_c = if dark {
+            rgba(0xffffff12)
+        } else {
+            rgba(0x0f172a14)
+        };
+        let panel_bg = if dark { rgb(0x14161b) } else { rgb(0xffffff) };
+        let subtle_bg = if dark {
+            rgba(0xffffff07)
+        } else {
+            rgba(0x0f172a06)
+        };
+        let muted = if dark { rgb(0x8a93a6) } else { rgb(0x64748b) };
+        let ink = if dark { rgb(0xf8fafc) } else { rgb(0x0f172a) };
+
+        let save_bar = div()
+            .w_full()
+            .px(px(16.0))
+            .py(px(10.0))
+            .rounded(px(9.0))
+            .bg(panel_bg)
+            .border_1()
+            .border_color(border_c)
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(div().size(px(6.0)).rounded_full().bg(rgb(0x22c55e)))
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(rgb(0x86efac))
+                            .child("已保存"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(div().text_size(px(11.5)).text_color(muted).child("场景"))
+                    .child(
+                        div()
+                            .h(px(28.0))
+                            .px(px(12.0))
+                            .rounded(px(6.0))
+                            .bg(subtle_bg)
+                            .border_1()
+                            .border_color(border_c)
+                            .flex()
+                            .items_center()
+                            .gap(px(18.0))
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(ink)
+                            .child("Default · 正在播放")
+                            .child(div().text_color(muted).child("⌄")),
+                    )
+                    .child(div().text_color(muted).child("↺  ↻"))
+                    .child(
+                        div()
+                            .px(px(12.0))
+                            .h(px(28.0))
+                            .rounded(px(6.0))
+                            .bg(subtle_bg)
+                            .border_1()
+                            .border_color(border_c)
+                            .flex()
+                            .items_center()
+                            .text_size(px(11.5))
+                            .text_color(muted)
+                            .child("还原"),
+                    )
+                    .child(div().text_color(muted).child("⋯"))
+                    .child(
+                        div()
+                            .px(px(14.0))
+                            .h(px(28.0))
+                            .rounded(px(6.0))
+                            .bg(rgba(0xffffff10))
+                            .border_1()
+                            .border_color(border_c)
+                            .flex()
+                            .items_center()
+                            .text_size(px(11.5))
+                            .text_color(muted)
+                            .child("保存更改"),
+                    ),
+            );
+
+        let pill = |label: &'static str, active: bool| {
+            div()
+                .px(px(11.0))
+                .py(px(6.0))
+                .rounded(px(7.0))
+                .bg(if active {
+                    rgba(0xffffff16)
+                } else {
+                    rgba(0x00000000)
+                })
+                .border_1()
+                .border_color(if active {
+                    rgba(0xffffff20)
+                } else {
+                    rgba(0x00000000)
+                })
+                .text_size(px(11.5))
+                .font_weight(if active {
+                    FontWeight::BOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(if active { ink } else { muted })
+                .child(label)
+        };
+
+        let qual_card = |title: &'static str, sub: &'static str, active: bool| {
+            div()
+                .px(px(12.0))
+                .py(px(7.0))
+                .rounded(px(7.0))
+                .bg(if active {
+                    rgba(0xffffff16)
+                } else {
+                    rgba(0x00000000)
+                })
+                .border_1()
+                .border_color(if active {
+                    rgba(0xffffff20)
+                } else {
+                    rgba(0x00000000)
+                })
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .font_weight(if active {
+                            FontWeight::BOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .text_color(if active { ink } else { muted })
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .text_size(px(9.5))
+                        .text_color(muted.opacity(0.85))
+                        .child(sub),
+                )
+        };
+
+        let left_card = div()
+            .flex_1()
+            .min_w_0()
+            .p(px(20.0))
+            .rounded(px(10.0))
+            .bg(panel_bg)
+            .border_1()
+            .border_color(border_c)
+            .flex()
+            .flex_col()
+            .gap(px(18.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .text_size(px(15.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(ink)
+                                    .child("场景输出设置"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(muted)
+                                    .child("属于场景「Default」，保存更改后应用。"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(muted)
+                            .child("•  保存后生效"),
+                    ),
+            )
+            // Headroom row
+            .child(
+                div()
+                    .pb(px(16.0))
+                    .border_b_1()
+                    .border_color(border_c)
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(ink)
+                            .child("Headroom 数字余量管理"),
+                    )
+                    .child(div().text_size(px(11.5)).text_color(muted).child(
+                        "在 DSP 与重采样前预留衰减余量（推荐 -3.0 dB），消除插值过冲削波 (ISP)。",
+                    ))
+                    .child(
+                        BohrSwitch::new(
+                            format!("{}-out-headroom", self.id),
+                            model.output_stage.headroom_enabled,
+                        )
+                        .size(BohrSwitchSize::Md)
+                        .subtle_off(true),
+                    ),
+            )
+            // 升频策略模式
+            .child(
+                div()
+                    .pb(px(16.0))
+                    .border_b_1()
+                    .border_color(border_c)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(16.0))
+                    .child(
+                        div()
+                            .w(px(180.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(ink)
+                                    .child("升频策略模式"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(muted)
+                                    .child("跟随设备，或选择固定频率、最高 PCM 与整数倍升频。"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .p(px(3.0))
+                            .rounded(px(9.0))
+                            .bg(subtle_bg)
+                            .border_1()
+                            .border_color(border_c)
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(2.0))
+                            .child(pill("跟随设备 / 锁定频率", true))
+                            .child(pill("固定目标采样率", false))
+                            .child(pill("最高 PCM 采样率", false))
+                            .child(pill("最高整数倍 (2^n)", false)),
+                    ),
+            )
+            // 输出采样率
+            .child(
+                div()
+                    .pb(px(16.0))
+                    .border_b_1()
+                    .border_color(border_c)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(16.0))
+                    .child(
+                        div()
+                            .w(px(180.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(ink)
+                                    .child("输出采样率"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(muted)
+                                    .child("默认跟随设备；固定后由 DSP 重采样到目标采样率。"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .p(px(3.0))
+                            .rounded(px(9.0))
+                            .bg(subtle_bg)
+                            .border_1()
+                            .border_color(border_c)
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(2.0))
+                            .child(pill("跟随设备", true))
+                            .child(pill("44.1 kHz", false))
+                            .child(pill("48 kHz", false))
+                            .child(pill("88.2 kHz", false))
+                            .child(pill("96 kHz", false))
+                            .child(pill("176.4 kHz", false))
+                            .child(pill("192 kHz", false)),
+                    ),
+            )
+            // 重采样质量
+            .child(
+                div()
+                    .pb(px(16.0))
+                    .border_b_1()
+                    .border_color(border_c)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(16.0))
+                    .child(
+                        div()
+                            .w(px(180.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(ink)
+                                    .child("重采样质量"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(muted)
+                                    .child("仅在采样率改变时生效；更高质量需要更多计算资源。"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .p(px(3.0))
+                            .rounded(px(9.0))
+                            .bg(subtle_bg)
+                            .border_1()
+                            .border_color(border_c)
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(2.0))
+                            .child(qual_card("原生", "Native", true))
+                            .child(qual_card("高品质", "High", false))
+                            .child(qual_card("超高品质", "Ultra", false))
+                            .child(qual_card("SoX HQ", "libsoxr · 需运行时验证", false))
+                            .child(qual_card("SoX VHQ", "最高品质 · 需运行时验证", false)),
+                    ),
+            )
+            // 安全限幅
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(ink)
+                                    .child("安全限幅"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(muted)
+                                    .child("将 PCM 输出限制在数字满幅范围内，防止削波。"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w(px(34.0))
+                            .h(px(18.0))
+                            .rounded_full()
+                            .px(px(2.0))
+                            .bg(rgb(0xffffff))
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .child(div().size(px(14.0)).rounded_full().bg(rgb(0x0f172a))),
+                    ),
+            );
+
+        let right_card = div()
+            .w(px(350.0))
+            .flex_shrink_0()
+            .p(px(20.0))
+            .rounded(px(10.0))
+            .bg(panel_bg)
+            .border_1()
+            .border_color(border_c)
+            .flex()
+            .flex_col()
+            .gap(px(18.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .text_size(px(15.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(ink)
+                                    .child("设备缓冲"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(muted)
+                                    .child("在响应速度与播放稳定性之间取得平衡。"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(rgb(0x4ade80))
+                            .child("•  设备 · 立即应用"),
+                    ),
+            )
+            .child(
+                div()
+                    .pb(px(16.0))
+                    .border_b_1()
+                    .border_color(border_c)
+                    .flex()
+                    .flex_row()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(div().text_size(px(11.0)).text_color(muted).child("实际缓冲"))
+                            .child(
+                                div()
+                                    .text_size(px(14.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(ink)
+                                    .child("—  未报告"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(div().text_size(px(11.0)).text_color(muted).child("输出延迟"))
+                            .child(
+                                div()
+                                    .text_size(px(14.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(ink)
+                                    .child("—  ms"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(div().text_size(px(11.0)).text_color(muted).child("设备采样率"))
+                            .child(
+                                div()
+                                    .text_size(px(15.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(ink)
+                                    .child("— kHz"),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(div().w_full().h(px(3.0)).rounded_full().bg(rgba(0xffffff18)))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .justify_between()
+                            .text_size(px(10.5))
+                            .text_color(muted)
+                            .child("64 · 更低延迟")
+                            .child("32768 · 更高稳定性"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(muted)
+                            .child("请求缓冲大小"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .h(px(34.0))
+                                    .px(px(12.0))
+                                    .rounded(px(7.0))
+                                    .bg(subtle_bg)
+                                    .border_1()
+                                    .border_color(border_c)
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(ink)
+                                    .child("自动 · 由驱动决定")
+                                    .child(div().text_color(muted).child("⌄")),
+                            )
+                            .child(
+                                div()
+                                    .h(px(34.0))
+                                    .px(px(12.0))
+                                    .rounded(px(7.0))
+                                    .bg(subtle_bg)
+                                    .border_1()
+                                    .border_color(border_c)
+                                    .flex()
+                                    .items_center()
+                                    .text_size(px(11.5))
+                                    .text_color(muted)
+                                    .child("✓  应用缓冲"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(muted)
+                            .child("由驱动选择缓冲时长"),
+                    ),
+            )
+            .child(
+                div()
+                    .pt(px(10.0))
+                    .border_t_1()
+                    .border_color(border_c)
+                    .text_size(px(11.0))
+                    .line_height(px(18.0))
+                    .text_color(muted)
+                    .child("ⓘ  应用缓冲会重新打开输出设备，播放可能短暂停止；驱动可能采用不同于请求的实际值。"),
+            );
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .w_full()
+            .px(px(28.0))
+            .child(save_bar)
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_stretch()
+                    .gap(px(12.0))
+                    .child(left_card)
+                    .child(right_card),
+            )
+    }
+
+    /// `资料库` tab matching Electron `47_dsp_library.png`:
+    /// Save bar + binding banner + `校正资料 0` filter pills & empty card + `插件管理 0` VST3 scanner card.
+    fn render_library_tab(&self, pal: &WorkspacePalette) -> gpui::Div {
+        let model = &self.model;
+        let dark = pal.is_dark;
+        let border_c = if dark {
+            rgba(0xffffff12)
+        } else {
+            rgba(0x0f172a14)
+        };
+        let panel_bg = if dark { rgb(0x14161b) } else { rgb(0xffffff) };
+        let subtle_bg = if dark {
+            rgba(0xffffff07)
+        } else {
+            rgba(0x0f172a06)
+        };
+        let muted = if dark { rgb(0x8a93a6) } else { rgb(0x64748b) };
+        let ink = if dark { rgb(0xf8fafc) } else { rgb(0x0f172a) };
+        let on_go_rack = self.actions.on_select_tab.clone();
+        let on_scan_vst3 = self.actions.on_scan_vst3.clone();
+
+        let action_btn = |label: &'static str| {
+            div()
+                .h(px(30.0))
+                .px(px(12.0))
+                .rounded(px(7.0))
+                .bg(subtle_bg)
+                .border_1()
+                .border_color(border_c)
+                .flex()
+                .items_center()
+                .text_size(px(11.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(ink)
+                .child(label)
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .w_full()
+            .px(px(28.0))
+            .pt(px(12.0))
+            // Save bar
+            .child(
+                div()
+                    .w_full()
+                    .px(px(16.0))
+                    .py(px(10.0))
+                    .rounded(px(9.0))
+                    .bg(panel_bg)
+                    .border_1()
+                    .border_color(border_c)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(div().size(px(6.0)).rounded_full().bg(rgb(0x22c55e)))
+                            .child(div().text_size(px(12.0)).text_color(rgb(0x86efac)).child("已保存")),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(div().text_size(px(11.5)).text_color(muted).child("场景"))
+                            .child(
+                                div()
+                                    .h(px(28.0))
+                                    .px(px(12.0))
+                                    .rounded(px(6.0))
+                                    .bg(subtle_bg)
+                                    .border_1()
+                                    .border_color(border_c)
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(18.0))
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(ink)
+                                    .child("Default · 正在播放")
+                                    .child(div().text_color(muted).child("⌄")),
+                            )
+                            .child(div().text_color(muted).child("↺  ↻"))
+                            .child(action_btn("还原"))
+                            .child(div().text_color(muted).child("⋯"))
+                            .child(action_btn("保存更改")),
+                    ),
+            )
+            // Main container
+            .child(
+                div()
+                    .w_full()
+                    .p(px(20.0))
+                    .rounded(px(10.0))
+                    .bg(panel_bg)
+                    .border_1()
+                    .border_color(border_c)
+                    .flex()
+                    .flex_col()
+                    .gap(px(20.0))
+                    // Binding target banner
+                    .child(
+                        div()
+                            .w_full()
+                            .px(px(16.0))
+                            .py(px(12.0))
+                            .rounded(px(8.0))
+                            .bg(rgba(0xffffff05))
+                            .border_1()
+                            .border_color(border_c)
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(12.0))
+                                    .child(
+                                        div()
+                                            .size(px(6.5))
+                                            .rounded_full()
+                                            .border_1()
+                                            .border_color(muted),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(2.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.5))
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .text_color(ink)
+                                                    .child("绑定目标 · ReplayGain · Default"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.0))
+                                                    .text_color(muted)
+                                                    .child("ReplayGain 不使用外部资料。选择参数均衡器、卷积或已加载的 VST3 节点即可绑定。"),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id(ElementId::Name(SharedString::from(format!(
+                                        "{}-lib-gorack",
+                                        self.id
+                                    ))))
+                                    .px(px(12.0))
+                                    .py(px(6.0))
+                                    .rounded(px(7.0))
+                                    .bg(subtle_bg)
+                                    .border_1()
+                                    .border_color(border_c)
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(ink)
+                                    .cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, move |_, w, a| {
+                                        if let Some(cb) = &on_go_rack {
+                                            cb(AudioWorkspaceTab::DspRack, w, a);
+                                        }
+                                    })
+                                    .child("前往效果链"),
+                            ),
+                    )
+                    // 校正资料 section
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(12.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_baseline()
+                                            .gap(px(8.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(14.5))
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .text_color(ink)
+                                                    .child("校正资料"),
+                                            )
+                                            .child(div().text_size(px(12.0)).text_color(muted).child("0")),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .child(action_btn("+  导入 IR"))
+                                            .child(action_btn("+  导入 EQ 校正"))
+                                            .child(action_btn("+  导入 VST3 文件  ⌄")),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(14.0))
+                                            .text_size(px(11.5))
+                                            .text_color(muted)
+                                            .child(
+                                                div()
+                                                    .px(px(11.0))
+                                                    .py(px(5.0))
+                                                    .rounded(px(7.0))
+                                                    .bg(rgb(0xf8fafc))
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .text_color(rgb(0x0f172a))
+                                                    .child("全部  0"),
+                                            )
+                                            .child("脉冲响应  0")
+                                            .child("EQ 校正  0")
+                                            .child("VST3 预设  0")
+                                            .child("VST3 状态  0"),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(230.0))
+                                            .h(px(32.0))
+                                            .px(px(12.0))
+                                            .rounded(px(7.0))
+                                            .bg(subtle_bg)
+                                            .border_1()
+                                            .border_color(border_c)
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .child(
+                                                ThemeIcon::new(ThemeIconSlot::LibrarySearch)
+                                                    .size(px(13.0))
+                                                    .color(muted),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.5))
+                                                    .text_color(muted)
+                                                    .child("搜索资料"),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h(px(200.0))
+                                    .rounded(px(10.0))
+                                    .bg(rgba(0xffffff03))
+                                    .border_1()
+                                    .border_color(border_c)
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap(px(8.0))
+                                    .child(ui_svg_icon(ui_svgs::INBOX, px(24.0), muted))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.0))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(ink)
+                                            .child("资料库还是空的"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(muted)
+                                            .child("导入房间 / 耳机的脉冲响应 (IR) 或 REW、Equalizer APO、AutoEq 校正文件。"),
+                                    ),
+                            ),
+                    )
+                    .child(div().w_full().h(px(1.0)).bg(border_c))
+                    // 插件管理 VST3 section
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(12.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_baseline()
+                                            .gap(px(8.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(14.5))
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .text_color(ink)
+                                                    .child("插件管理"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.0))
+                                                    .text_color(muted)
+                                                    .child(model.vst3_catalog.len().to_string()),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(12.0))
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap(px(8.0))
+                                                    .child(
+                                                        div()
+                                                            .w(px(32.0))
+                                                            .h(px(18.0))
+                                                            .rounded_full()
+                                                            .px(px(2.0))
+                                                            .bg(rgb(0xffffff))
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_end()
+                                                            .child(
+                                                                div()
+                                                                    .size(px(14.0))
+                                                                    .rounded_full()
+                                                                    .bg(rgb(0x0f172a)),
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(11.5))
+                                                            .text_color(muted)
+                                                            .child("启用 VST3"),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id(ElementId::Name(SharedString::from(
+                                                        format!("{}-lib-scan-vst3", self.id),
+                                                    )))
+                                                    .h(px(30.0))
+                                                    .px(px(12.0))
+                                                    .rounded(px(7.0))
+                                                    .bg(subtle_bg)
+                                                    .border_1()
+                                                    .border_color(border_c)
+                                                    .flex()
+                                                    .items_center()
+                                                    .text_size(px(11.5))
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .text_color(ink)
+                                                    .cursor_pointer()
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        move |_, w, a| {
+                                                            if let Some(cb) = &on_scan_vst3 {
+                                                                cb(w, a);
+                                                            }
+                                                        },
+                                                    )
+                                                    .child("↻  扫描插件"),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .p(px(14.0))
+                                    .rounded(px(8.0))
+                                    .bg(rgba(0xffffff03))
+                                    .border_1()
+                                    .border_color(border_c)
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(10.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.5))
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .text_color(ink)
+                                                    .child("扫描目录"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.0))
+                                                    .text_color(muted)
+                                                    .child("插件仅在这些目录中查找"),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .child(
+                                                div()
+                                                    .h(px(30.0))
+                                                    .px(px(10.0))
+                                                    .rounded(px(7.0))
+                                                    .bg(subtle_bg)
+                                                    .border_1()
+                                                    .border_color(border_c)
+                                                    .flex()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap(px(8.0))
+                                                    .child(
+                                                        ThemeIcon::new(ThemeIconSlot::LibraryFolder)
+                                                            .size(px(13.0))
+                                                            .color(muted),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(11.0))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(ink)
+                                                            .child(
+                                                                r"C:\Program Files\Common Files\VST3",
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(11.5))
+                                                            .text_color(muted)
+                                                            .child("×"),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .h(px(30.0))
+                                                    .px(px(12.0))
+                                                    .rounded(px(7.0))
+                                                    .bg(subtle_bg)
+                                                    .border_1()
+                                                    .border_color(border_c)
+                                                    .flex()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap(px(6.0))
+                                                    .text_size(px(11.5))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(ink)
+                                                    .child(ui_svg_icon(
+                                                        ui_svgs::FOLDER_PLUS,
+                                                        px(13.0),
+                                                        muted,
+                                                    ))
+                                                    .child("添加目录"),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .py(px(28.0))
+                                    .rounded(px(8.0))
+                                    .bg(rgba(0xffffff03))
+                                    .border_1()
+                                    .border_color(border_c)
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap(px(6.0))
+                                    .child(ui_svg_icon(ui_svgs::CUBE_3D, px(22.0), muted))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(ink)
+                                            .child("尚未扫描结果"),
+                                    ),
+                            ),
+                    ),
+            )
+    }
 }
 
 impl Styled for AudioWorkspaceView {
@@ -4086,8 +6846,11 @@ impl RenderOnce for AudioWorkspaceView {
         let pal = workspace_palette(cx);
         let header = self.render_header(&pal);
         let body = match self.model.active_tab {
-            AudioWorkspaceTab::DspRack => self.render_dsp_rack(window, cx, &pal),
+            AudioWorkspaceTab::Overview => self.render_overview_tab(&pal),
             AudioWorkspaceTab::Equalizer => self.render_equalizer_tab(window, cx, &pal),
+            AudioWorkspaceTab::DspRack => self.render_dsp_rack(window, cx, &pal),
+            AudioWorkspaceTab::Output => self.render_output_tab(&pal),
+            AudioWorkspaceTab::Library => self.render_library_tab(&pal),
         };
 
         let mut root = div()

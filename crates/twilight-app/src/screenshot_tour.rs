@@ -46,6 +46,27 @@ pub enum TourSceneId {
     MiniPlayer,
     DesktopLyrics,
     DynamicIsland,
+    // Extended parity audit scenes (00 + 33..51)
+    EmptyHome,
+    Playlists,
+    Folders,
+    Genres,
+    Recent,
+    Search,
+    Discover,
+    MyLibrary,
+    Cloud,
+    VolumeDrawer,
+    TaskCenter,
+    LoginDialog,
+    DspOverview,
+    EqParametric,
+    DspOutput,
+    DspLibrary,
+    SettingsGeneral,
+    SettingsAppearance,
+    SettingsPlayback,
+    SettingsLyrics,
 }
 
 /// Static descriptor pairing scene enum, output filename, and capture target window.
@@ -220,14 +241,119 @@ pub const TOUR_SCENES: &[TourSceneSpec] = &[
     },
 ];
 
+/// Extended 20-scene audit list covering empty launch, remaining sidebar routes, drawers, DSP tabs & Settings sections.
+pub const EXTRA_TOUR_SCENES: &[TourSceneSpec] = &[
+    TourSceneSpec {
+        id: TourSceneId::EmptyHome,
+        filename: "00_empty_home.png",
+        target: TourCaptureTarget::MainWindow,
+    },
+    TourSceneSpec {
+        id: TourSceneId::Playlists,
+        filename: "33_playlists.png",
+        target: TourCaptureTarget::MainWindow,
+    },
+    TourSceneSpec {
+        id: TourSceneId::Folders,
+        filename: "34_folders.png",
+        target: TourCaptureTarget::MainWindow,
+    },
+    TourSceneSpec {
+        id: TourSceneId::Genres,
+        filename: "35_genres.png",
+        target: TourCaptureTarget::MainWindow,
+    },
+    TourSceneSpec {
+        id: TourSceneId::Recent,
+        filename: "36_recent.png",
+        target: TourCaptureTarget::MainWindow,
+    },
+    TourSceneSpec {
+        id: TourSceneId::Search,
+        filename: "37_search.png",
+        target: TourCaptureTarget::MainWindow,
+    },
+    TourSceneSpec {
+        id: TourSceneId::Discover,
+        filename: "38_discover.png",
+        target: TourCaptureTarget::MainWindow,
+    },
+    TourSceneSpec {
+        id: TourSceneId::MyLibrary,
+        filename: "39_my_library.png",
+        target: TourCaptureTarget::MainWindow,
+    },
+    TourSceneSpec {
+        id: TourSceneId::Cloud,
+        filename: "40_cloud.png",
+        target: TourCaptureTarget::MainWindow,
+    },
+    TourSceneSpec {
+        id: TourSceneId::VolumeDrawer,
+        filename: "41_volume_drawer.png",
+        target: TourCaptureTarget::MainWindow,
+    },
+    TourSceneSpec {
+        id: TourSceneId::TaskCenter,
+        filename: "42_task_center.png",
+        target: TourCaptureTarget::MainWindow,
+    },
+    TourSceneSpec {
+        id: TourSceneId::LoginDialog,
+        filename: "43_login_dialog.png",
+        target: TourCaptureTarget::MainWindow,
+    },
+    TourSceneSpec {
+        id: TourSceneId::DspOverview,
+        filename: "44_dsp_overview.png",
+        target: TourCaptureTarget::MainWindow,
+    },
+    TourSceneSpec {
+        id: TourSceneId::EqParametric,
+        filename: "45_eq_parametric.png",
+        target: TourCaptureTarget::MainWindow,
+    },
+    TourSceneSpec {
+        id: TourSceneId::DspOutput,
+        filename: "46_dsp_output.png",
+        target: TourCaptureTarget::MainWindow,
+    },
+    TourSceneSpec {
+        id: TourSceneId::DspLibrary,
+        filename: "47_dsp_library.png",
+        target: TourCaptureTarget::MainWindow,
+    },
+    TourSceneSpec {
+        id: TourSceneId::SettingsGeneral,
+        filename: "48_settings_general.png",
+        target: TourCaptureTarget::MainWindow,
+    },
+    TourSceneSpec {
+        id: TourSceneId::SettingsAppearance,
+        filename: "49_settings_appearance.png",
+        target: TourCaptureTarget::MainWindow,
+    },
+    TourSceneSpec {
+        id: TourSceneId::SettingsPlayback,
+        filename: "50_settings_playback.png",
+        target: TourCaptureTarget::MainWindow,
+    },
+    TourSceneSpec {
+        id: TourSceneId::SettingsLyrics,
+        filename: "51_settings_lyrics.png",
+        target: TourCaptureTarget::MainWindow,
+    },
+];
+
 /// Parsed launch mode from process arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppLaunchMode {
     InteractiveDesktop,
     ScreenshotTour { out_dir: PathBuf },
+    ScreenshotTourExtra { out_dir: PathBuf },
 }
 
-/// Parses `--screenshot-tour <out_dir>` (or `--screenshot-tour=<out_dir>`).
+/// Parses `--screenshot-tour <out_dir>` or `--screenshot-tour-extra <out_dir>`.
 pub fn parse_launch_mode_from_args<I, S>(args: I) -> anyhow::Result<AppLaunchMode>
 where
     I: IntoIterator<Item = S>,
@@ -249,6 +375,22 @@ where
                 anyhow::bail!("--screenshot-tour= requires a non-empty output directory");
             }
             return Ok(AppLaunchMode::ScreenshotTour {
+                out_dir: PathBuf::from(val),
+            });
+        }
+        if s == "--screenshot-tour-extra" {
+            let next = iter.next().ok_or_else(|| {
+                anyhow::anyhow!("--screenshot-tour-extra requires an output directory")
+            })?;
+            return Ok(AppLaunchMode::ScreenshotTourExtra {
+                out_dir: PathBuf::from(next.as_ref()),
+            });
+        }
+        if let Some(val) = s.strip_prefix("--screenshot-tour-extra=") {
+            if val.trim().is_empty() {
+                anyhow::bail!("--screenshot-tour-extra= requires a non-empty output directory");
+            }
+            return Ok(AppLaunchMode::ScreenshotTourExtra {
                 out_dir: PathBuf::from(val),
             });
         }

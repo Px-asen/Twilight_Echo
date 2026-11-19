@@ -429,11 +429,13 @@ fn render_queue_row(
             .child(format!("{}", row.index + 1))
     };
 
+    let group_id = gpui::SharedString::from(format!("q-row-grp-{}", row.queue_entry_id));
     div()
         .id(gpui::SharedString::from(format!(
             "q-row-{}",
             row.queue_entry_id
         )))
+        .group(group_id.clone())
         .flex()
         .flex_row()
         .items_center()
@@ -444,14 +446,14 @@ fn render_queue_row(
         .rounded(px(14.0))
         .border_1()
         .border_color(if is_current {
-            accent.opacity(0.28)
+            rgba(0xf59e0b38)
         } else {
-            rgba(0x00000000).into()
+            rgba(0x00000000)
         })
         .bg(if is_current {
-            accent.opacity(0.11)
+            rgba(0xf59e0b16)
         } else {
-            rgba(0x00000000).into()
+            rgba(0x00000000)
         })
         .hover(move |s| if is_current { s } else { s.bg(soft) })
         .cursor_pointer()
@@ -482,7 +484,11 @@ fn render_queue_row(
                         } else {
                             FontWeight::SEMIBOLD
                         })
-                        .text_color(if is_current { accent } else { ink })
+                        .text_color(if is_current {
+                            rgb(0x60a5fa).into()
+                        } else {
+                            ink
+                        })
                         .child(row.title.clone()),
                 )
                 .child(
@@ -493,7 +499,7 @@ fn render_queue_row(
                         .text_ellipsis()
                         .text_size(px(11.5))
                         .text_color(if is_current {
-                            accent.opacity(0.85)
+                            rgba(0x94a3b8e0).into()
                         } else {
                             muted
                         })
@@ -513,6 +519,8 @@ fn render_queue_row(
                 .justify_center()
                 .flex_shrink_0()
                 .rounded_full()
+                .opacity(0.0)
+                .group_hover(group_id, |s| s.opacity(1.0))
                 .text_color(muted)
                 .hover(move |s| s.bg(soft).text_color(ink))
                 .on_mouse_down(MouseButton::Left, move |_ev, _w, cx| {
@@ -895,10 +903,10 @@ pub fn render_hifi_panel_interactive(
                         .gap(px(5.0))
                         .child(
                             div()
-                                .text_size(px(42.0))
-                                .line_height(px(44.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(accent)
+                                .text_size(px(40.0))
+                                .line_height(px(42.0))
+                                .font_weight(FontWeight::LIGHT)
+                                .text_color(if dark { rgb(0x93c5fd).into() } else { accent })
                                 .child(format!("{khz:.1}")),
                         )
                         .child(

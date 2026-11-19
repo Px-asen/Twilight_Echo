@@ -17,12 +17,12 @@ use crate::controls::{
     BohrSwitchSize, SearchField, SelectOption,
 };
 use crate::hsla_from_rgb_u8;
-use crate::icons::ThemeIcon;
+use crate::icons::{ThemeIcon, ui_svg_icon, ui_svgs};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, ElementId, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement as _, StyleRefinement,
-    Styled, Window, div, px, rgb, rgba,
+    AnyElement, App, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _,
+    StyleRefinement, Styled, Window, div, px, rgb, rgba,
 };
 use serde::{Deserialize, Serialize};
 use std::rc::Rc;
@@ -2000,58 +2000,571 @@ impl SettingsPageView {
                 );
             }
             SettingsSectionKey::General => {
-                pane = pane.child(
-                    workspace_card(format!("{}-gen-card", self.id), pal)
-                        .child(self.bool_toggle(
-                            pal,
-                            "launchAtLogin",
-                            "开机自动启动",
-                            "登录系统后自动运行 Twilight Echo",
-                            m.launch_at_login,
+                let on_tog_login = self.actions.on_toggle_bool.clone();
+                let on_tog_tray = self.actions.on_toggle_bool.clone();
+                let tray_next = !m.close_to_tray;
+                let row_item = |title: &'static str,
+                                sub: &'static str,
+                                right: AnyElement,
+                                has_border: bool| {
+                    div()
+                        .w_full()
+                        .py(px(16.0))
+                        .when(has_border, |this| this.border_b_1().border_color(border_c))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(18.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_size(px(13.0))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(ink)
+                                        .child(title),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .line_height(px(17.0))
+                                        .text_color(muted)
+                                        .child(sub),
+                                ),
+                        )
+                        .child(right)
+                };
+                let seg_pill = |icon: &'static [u8], lbl: &'static str, active: bool| {
+                    div()
+                        .px(px(11.0))
+                        .py(px(6.0))
+                        .rounded(px(7.0))
+                        .bg(if active {
+                            rgba(0xffffff16)
+                        } else {
+                            rgba(0x00000000)
+                        })
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .text_size(px(11.5))
+                        .font_weight(if active {
+                            FontWeight::BOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .text_color(if active { ink } else { muted })
+                        .child(ui_svg_icon(
+                            icon,
+                            px(12.5),
+                            if active { ink } else { muted },
                         ))
-                        .child(self.bool_toggle(
-                            pal,
-                            "closeToTray",
-                            "关闭主窗口时最小化到系统托盘",
-                            "保留托盘迷你控制面板与后台音频引擎",
-                            m.close_to_tray,
+                        .child(lbl)
+                };
+                pane = pane.child(
+                    div()
+                        .w_full()
+                        .p(px(22.0))
+                        .rounded(px(18.0))
+                        .bg(card_bg)
+                        .border_1()
+                        .border_color(border_c)
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(ink)
+                                .child("操作习惯"),
+                        )
+                        .child(row_item(
+                            "歌曲列表播放方式",
+                            "选择普通左键单击还是双击播放；右键始终只打开菜单，不改变选中状态。",
+                            div()
+                                .p(px(3.0))
+                                .rounded(px(10.0))
+                                .bg(inner_bg)
+                                .border_1()
+                                .border_color(border_c)
+                                .flex()
+                                .flex_row()
+                                .gap(px(2.0))
+                                .child(seg_pill(ui_svgs::BOLT, "单击播放", true))
+                                .child(seg_pill(ui_svgs::LAYERS_CARD, "双击播放", false))
+                                .into_any_element(),
+                            false,
+                        ))
+                        .child(
+                            div()
+                                .pt(px(12.0))
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(ink)
+                                .child("启动与窗口"),
+                        )
+                        .child(row_item(
+                            "首页内容模式",
+                            "选择首页展示本地音乐为主还是流媒体为主的内容；自动模式下无本地音乐时显示流媒体首页。",
+                            div()
+                                .p(px(3.0))
+                                .rounded(px(10.0))
+                                .bg(inner_bg)
+                                .border_1()
+                                .border_color(border_c)
+                                .flex()
+                                .flex_row()
+                                .gap(px(2.0))
+                                .child(seg_pill(ui_svgs::SPARKLES, "自动", true))
+                                .child(seg_pill(ui_svgs::FOLDER_PLUS, "本地音乐为主", false))
+                                .child(seg_pill(ui_svgs::CLOUD_DOWNLOAD, "流媒体为主", false))
+                                .into_any_element(),
+                            true,
+                        ))
+                        .child(row_item(
+                            "开机自动启动",
+                            "在系统启动时自动在后台运行。",
+                            BohrSwitch::new(format!("{}-gen-login", self.id), m.launch_at_login)
+                                .size(BohrSwitchSize::Md)
+                                .on_toggle(move |v, w, a| {
+                                    if let Some(cb) = &on_tog_login {
+                                        cb("launchAtLogin", v, w, a);
+                                    }
+                                })
+                                .into_any_element(),
+                            true,
+                        ))
+                        .child(row_item(
+                            "语言",
+                            "界面与错误提示使用的语言。",
+                            div()
+                                .w(px(196.0))
+                                .h(px(34.0))
+                                .px(px(12.0))
+                                .rounded(px(9.0))
+                                .bg(inner_bg)
+                                .border_1()
+                                .border_color(border_c)
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(ink)
+                                .child("简体中文")
+                                .child(div().text_color(muted).child("⌄"))
+                                .into_any_element(),
+                            true,
+                        ))
+                        .child(row_item(
+                            "关闭主窗口时",
+                            "选择点击关闭按钮后的应用行为。",
+                            div()
+                                .id(ElementId::Name(SharedString::from(format!(
+                                    "{}-gen-close",
+                                    self.id
+                                ))))
+                                .w(px(196.0))
+                                .h(px(34.0))
+                                .px(px(12.0))
+                                .rounded(px(9.0))
+                                .bg(inner_bg)
+                                .border_1()
+                                .border_color(border_c)
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(ink)
+                                .cursor_pointer()
+                                .on_mouse_down(MouseButton::Left, move |_, w, a| {
+                                    if let Some(cb) = &on_tog_tray {
+                                        cb("closeToTray", tray_next, w, a);
+                                    }
+                                })
+                                .child(if m.close_to_tray {
+                                    "最小化到托盘"
+                                } else {
+                                    "退出应用"
+                                })
+                                .child(div().text_color(muted).child("⌄"))
+                                .into_any_element(),
+                            true,
+                        ))
+                        .child(row_item(
+                            "欢迎向导",
+                            "重新走一遍首次使用引导：外观、听歌偏好、曲库与声音设置。",
+                            div()
+                                .px(px(14.0))
+                                .py(px(7.0))
+                                .rounded_full()
+                                .bg(rgba(0xffffff0c))
+                                .border_1()
+                                .border_color(border_c)
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.0))
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(ink)
+                                .child(ui_svg_icon(ui_svgs::SPARKLES, px(12.5), ink))
+                                .child("重新打开")
+                                .into_any_element(),
+                            false,
                         )),
                 );
             }
             SettingsSectionKey::Appearance => {
-                let on_rst = self.actions.on_reset_group.clone();
-                pane = pane.child(
-                    workspace_card(format!("{}-app-card", self.id), pal)
-                        .child(self.bool_toggle(
-                            pal,
-                            "useCoverTheme",
-                            "封面自适应主题色",
-                            "根据正在播放的专辑封面主色调实时染色",
-                            m.use_cover_theme,
-                        ))
-                        .child(self.bool_toggle(
-                            pal,
-                            "windowTransparency",
-                            "窗口半透明与亚克力材质",
-                            "启用操作系统窗口背景模糊与液态玻璃效果",
-                            m.window_transparency,
-                        ))
-                        .child(self.bool_toggle(
-                            pal,
-                            "compactDensity",
-                            "紧凑界面密度",
-                            "缩小列表行距与卡片内边距以展示更多条目",
-                            m.compact_density,
-                        ))
+                let on_tog_cov = self.actions.on_toggle_bool.clone();
+                let on_open_app = self.actions.quick_setup.on_navigate.clone();
+                let row_item = |title: &'static str,
+                                sub: &'static str,
+                                right: AnyElement,
+                                has_border: bool| {
+                    div()
+                        .w_full()
+                        .py(px(15.0))
+                        .when(has_border, |this| this.border_b_1().border_color(border_c))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(18.0))
                         .child(
-                            BohrButton::new(format!("{}-rst-app", self.id), "恢复默认外观配置")
-                                .variant(BohrButtonVariant::Ghost)
-                                .size(BohrButtonSize::Sm)
-                                .on_click(move |_, w, a| {
-                                    if let Some(cb) = &on_rst {
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_size(px(13.0))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(ink)
+                                        .child(title),
+                                )
+                                .child(div().text_size(px(11.5)).text_color(muted).child(sub)),
+                        )
+                        .child(right)
+                };
+                let drop_box = |label: &'static str| {
+                    div()
+                        .w(px(196.0))
+                        .h(px(34.0))
+                        .px(px(12.0))
+                        .rounded(px(9.0))
+                        .bg(inner_bg)
+                        .border_1()
+                        .border_color(border_c)
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(ink)
+                        .child(label)
+                        .child(div().text_color(muted).child("⌄"))
+                        .into_any_element()
+                };
+                pane = pane.child(
+                    div()
+                        .w_full()
+                        .p(px(22.0))
+                        .rounded(px(18.0))
+                        .bg(card_bg)
+                        .border_1()
+                        .border_color(border_c)
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .child(row_item(
+                            "自定义主题",
+                            "通过 2D/3D 预览调整外观，使用高级工具制作并导出 .TEP 主题插件。",
+                            div()
+                                .id(ElementId::Name(SharedString::from(format!(
+                                    "{}-open-theme-studio",
+                                    self.id
+                                ))))
+                                .px(px(16.0))
+                                .py(px(8.0))
+                                .rounded_full()
+                                .bg(rgba(0xffffff0c))
+                                .border_1()
+                                .border_color(border_c)
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(ink)
+                                .cursor_pointer()
+                                .on_mouse_down(MouseButton::Left, move |_, w, a| {
+                                    if let Some(cb) = &on_open_app {
                                         cb("appearance", w, a);
                                     }
-                                }),
+                                })
+                                .child("打开自定义主题")
+                                .into_any_element(),
+                            false,
+                        ))
+                        .child(
+                            div()
+                                .pt(px(6.0))
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(ink)
+                                .child("主题与配色"),
+                        )
+                        .child(row_item(
+                            "深浅色",
+                            "",
+                            div()
+                                .p(px(3.0))
+                                .rounded(px(10.0))
+                                .bg(inner_bg)
+                                .border_1()
+                                .border_color(border_c)
+                                .flex()
+                                .flex_row()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .px(px(12.0))
+                                        .py(px(5.0))
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(5.0))
+                                        .text_size(px(11.5))
+                                        .text_color(muted)
+                                        .child(ui_svg_icon(ui_svgs::MONITOR, px(12.0), muted))
+                                        .child("系统"),
+                                )
+                                .child(
+                                    div()
+                                        .px(px(12.0))
+                                        .py(px(5.0))
+                                        .rounded(px(7.0))
+                                        .bg(if !dark {
+                                            rgba(0x0f172a14)
+                                        } else {
+                                            rgba(0x00000000)
+                                        })
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(5.0))
+                                        .text_size(px(11.5))
+                                        .text_color(if !dark { ink } else { muted })
+                                        .child(ui_svg_icon(
+                                            ui_svgs::SUN,
+                                            px(12.0),
+                                            if !dark { ink } else { muted },
+                                        ))
+                                        .child("浅色"),
+                                )
+                                .child(
+                                    div()
+                                        .px(px(12.0))
+                                        .py(px(5.0))
+                                        .rounded(px(7.0))
+                                        .bg(if dark {
+                                            rgba(0x2563eb22)
+                                        } else {
+                                            rgba(0x00000000)
+                                        })
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(5.0))
+                                        .text_size(px(11.5))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(if dark { ink } else { muted })
+                                        .child(ui_svg_icon(
+                                            ui_svgs::MOON,
+                                            px(12.0),
+                                            if dark { rgb(0x60a5fa) } else { muted },
+                                        ))
+                                        .child("深色"),
+                                )
+                                .into_any_element(),
+                            true,
+                        ))
+                        .child(row_item(
+                            "完整界面",
+                            "暂无可用界面，请在插件管理中安装并启用莱茵生命等完整界面插件。",
+                            drop_box("Twilight Echo 默认界面"),
+                            true,
+                        ))
+                        .child(row_item("界面动画", "", drop_box("跟随系统"), false))
+                        .child(
+                            div()
+                                .w_full()
+                                .px(px(16.0))
+                                .py(px(14.0))
+                                .rounded(px(12.0))
+                                .bg(inner_bg)
+                                .border_1()
+                                .border_color(border_c)
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(3.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(13.0))
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(ink)
+                                                .child("自定义主题与配色"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.0))
+                                                .text_color(muted)
+                                                .child("浅色：蓝 · 深色：蓝"),
+                                        ),
+                                )
+                                .child(div().text_color(muted).child("⌄")),
+                        )
+                        .child(
+                            div()
+                                .pt(px(14.0))
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(ink)
+                                .child("背景与材质"),
+                        )
+                        .child(row_item(
+                            "背景与界面材质",
+                            "在同一处搭配背景、文字和透明材质，预览满意后保存。",
+                            div()
+                                .w(px(360.0))
+                                .px(px(14.0))
+                                .py(px(10.0))
+                                .rounded(px(12.0))
+                                .bg(inner_bg)
+                                .border_1()
+                                .border_color(border_c)
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(12.0))
+                                        .child(
+                                            div()
+                                                .w(px(58.0))
+                                                .h(px(36.0))
+                                                .rounded(px(8.0))
+                                                .bg(rgba(0xffffff06))
+                                                .border_1()
+                                                .border_color(border_c)
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .child(ui_svg_icon(
+                                                    ui_svgs::SQUARE_OUTLINE,
+                                                    px(16.0),
+                                                    muted,
+                                                )),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(2.0))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(12.5))
+                                                        .font_weight(FontWeight::BOLD)
+                                                        .text_color(ink)
+                                                        .child("纯色背景"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(11.0))
+                                                        .text_color(muted)
+                                                        .child("跟随主题"),
+                                                ),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(ink)
+                                        .child("编辑  →"),
+                                )
+                                .into_any_element(),
+                            true,
+                        ))
+                        .child(row_item(
+                            "封面主题色",
+                            "播放页和底栏使用当前专辑封面提取的主题色。",
+                            BohrSwitch::new(format!("{}-app-cover", self.id), m.use_cover_theme)
+                                .size(BohrSwitchSize::Md)
+                                .on_toggle(move |v, w, a| {
+                                    if let Some(cb) = &on_tog_cov {
+                                        cb("useCoverTheme", v, w, a);
+                                    }
+                                })
+                                .into_any_element(),
+                            false,
+                        ))
+                        .child(
+                            div()
+                                .w_full()
+                                .px(px(16.0))
+                                .py(px(14.0))
+                                .rounded(px(12.0))
+                                .bg(inner_bg)
+                                .border_1()
+                                .border_color(border_c)
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(3.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(13.0))
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(ink)
+                                                .child("系统窗口透明"),
+                                        )
+                                        .child(div().text_size(px(11.0)).text_color(muted).child(
+                                            if m.window_transparency {
+                                                "已开启"
+                                            } else {
+                                                "已关闭"
+                                            },
+                                        )),
+                                )
+                                .child(div().text_color(muted).child("⌄")),
                         ),
                 );
             }
@@ -2069,83 +2582,526 @@ impl SettingsPageView {
                 );
             }
             SettingsSectionKey::Lyrics => {
-                let on_rst = self.actions.on_reset_group.clone();
+                let on_tog_dlyr = self.actions.on_toggle_bool.clone();
+                let on_tog_amll = self.actions.on_toggle_bool.clone();
+                let dlyr_next = !m.desktop_lyrics_enabled;
+                let row_item = |title: &'static str,
+                                sub: &'static str,
+                                right: AnyElement,
+                                has_border: bool| {
+                    div()
+                        .w_full()
+                        .py(px(15.0))
+                        .when(has_border, |this| this.border_b_1().border_color(border_c))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(18.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_size(px(13.0))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(ink)
+                                        .child(title),
+                                )
+                                .when(!sub.is_empty(), |this| {
+                                    this.child(
+                                        div().text_size(px(11.5)).text_color(muted).child(sub),
+                                    )
+                                }),
+                        )
+                        .child(right)
+                };
+                let checkbox_box = |checked: bool| {
+                    div()
+                        .size(px(17.0))
+                        .rounded(px(4.5))
+                        .bg(if checked {
+                            rgb(0x2563eb)
+                        } else {
+                            rgba(0x00000000)
+                        })
+                        .border_1()
+                        .border_color(if checked {
+                            rgb(0x3b82f6)
+                        } else {
+                            rgba(0xffffff38)
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(0xffffff))
+                        .when(checked, |this| this.child("✓"))
+                };
                 pane = pane.child(
-                    workspace_card(format!("{}-lyr-card", self.id), pal)
-                        .child(self.bool_toggle(
-                            pal,
-                            "desktopLyrics",
-                            "启用独立桌面歌词窗",
-                            "支持卡拉OK逐字扫色、点击穿透锁定与双语对齐",
-                            m.desktop_lyrics_enabled,
-                        ))
-                        .child(self.bool_toggle(
-                            pal,
-                            "amllSpring",
-                            "AMLL 弹簧物理与景深模糊",
-                            "按行距渐进高斯模糊与双弹簧阻尼位移动效",
-                            m.amll_spring_enabled,
+                    div()
+                        .w_full()
+                        .p(px(22.0))
+                        .rounded(px(18.0))
+                        .bg(card_bg)
+                        .border_1()
+                        .border_color(border_c)
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(ink)
+                                .child("歌词来源"),
+                        )
+                        .child(row_item(
+                            "在线歌词回退",
+                            "本地歌词不可用时尝试在线搜索，找到后自动显示。默认关闭。",
+                            BohrSwitch::new(format!("{}-lyr-online", self.id), false)
+                                .size(BohrSwitchSize::Md)
+                                .into_any_element(),
+                            false,
                         ))
                         .child(
-                            BohrButton::new(format!("{}-rst-lyr", self.id), "重置歌词外观")
-                                .variant(BohrButtonVariant::Ghost)
-                                .size(BohrButtonSize::Sm)
-                                .on_click(move |_, w, a| {
-                                    if let Some(cb) = &on_rst {
-                                        cb("lyrics", w, a);
+                            div()
+                                .pt(px(10.0))
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(ink)
+                                .child("播放页歌词"),
+                        )
+                        .child(row_item(
+                            "歌词字体",
+                            "主播放页歌词使用的字体，默认跟随界面字体。",
+                            div()
+                                .w(px(196.0))
+                                .h(px(34.0))
+                                .px(px(12.0))
+                                .rounded(px(9.0))
+                                .bg(inner_bg)
+                                .border_1()
+                                .border_color(border_c)
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(ink)
+                                .child("跟随界面字体")
+                                .child(div().text_color(muted).child("⌄"))
+                                .into_any_element(),
+                            true,
+                        ))
+                        .child(row_item(
+                            "歌词对齐",
+                            "歌词整行在播放页中的水平对齐方式。",
+                            div()
+                                .p(px(3.0))
+                                .rounded(px(10.0))
+                                .bg(inner_bg)
+                                .border_1()
+                                .border_color(border_c)
+                                .flex()
+                                .flex_row()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .px(px(12.0))
+                                        .py(px(5.0))
+                                        .rounded(px(7.0))
+                                        .bg(rgba(0xffffff16))
+                                        .text_size(px(11.5))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(ink)
+                                        .child("居中对齐"),
+                                )
+                                .child(
+                                    div()
+                                        .px(px(12.0))
+                                        .py(px(5.0))
+                                        .text_size(px(11.5))
+                                        .text_color(muted)
+                                        .child("靠左对齐"),
+                                )
+                                .child(
+                                    div()
+                                        .px(px(12.0))
+                                        .py(px(5.0))
+                                        .text_size(px(11.5))
+                                        .text_color(muted)
+                                        .child("靠右对齐"),
+                                )
+                                .into_any_element(),
+                            true,
+                        ))
+                        .child(row_item(
+                            "歌词字号",
+                            "普通行的基准字号，当前行与翻译行按比例跟随。",
+                            div()
+                                .w(px(240.0))
+                                .h(px(34.0))
+                                .px(px(12.0))
+                                .rounded(px(9.0))
+                                .bg(inner_bg)
+                                .border_1()
+                                .border_color(border_c)
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(10.0))
+                                .child(div().text_size(px(11.0)).text_color(muted).child("字号"))
+                                .child(
+                                    div()
+                                        .relative()
+                                        .flex_1()
+                                        .h(px(4.0))
+                                        .rounded_full()
+                                        .bg(rgb(0xe2e8f0))
+                                        .child(
+                                            div()
+                                                .w(gpui::relative(0.28))
+                                                .h_full()
+                                                .rounded_full()
+                                                .bg(rgb(0x2563eb)),
+                                        )
+                                        .child(
+                                            div()
+                                                .absolute()
+                                                .left(gpui::relative(0.28))
+                                                .top(px(-5.0))
+                                                .ml(px(-7.0))
+                                                .size(px(14.0))
+                                                .rounded_full()
+                                                .bg(rgb(0x2563eb)),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(ink)
+                                        .child("18 px"),
+                                )
+                                .into_any_element(),
+                            true,
+                        ))
+                        .child(row_item(
+                            "逐字高亮",
+                            "按逐字时间戳显示扫光效果。",
+                            BohrSwitch::new(format!("{}-lyr-amll", self.id), m.amll_spring_enabled)
+                                .size(BohrSwitchSize::Md)
+                                .on_toggle(move |v, w, a| {
+                                    if let Some(cb) = &on_tog_amll {
+                                        cb("amllSpring", v, w, a);
                                     }
-                                }),
-                        ),
+                                })
+                                .into_any_element(),
+                            false,
+                        ))
+                        .child(
+                            div()
+                                .w_full()
+                                .px(px(16.0))
+                                .py(px(14.0))
+                                .rounded(px(12.0))
+                                .bg(inner_bg)
+                                .border_1()
+                                .border_color(border_c)
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(3.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(13.0))
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(ink)
+                                                .child("更多歌词样式"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.0))
+                                                .text_color(muted)
+                                                .child("跟随主题配色"),
+                                        ),
+                                )
+                                .child(div().text_color(muted).child("⌄")),
+                        )
+                        .child(
+                            div()
+                                .pt(px(14.0))
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(ink)
+                                .child("桌面与任务栏歌词"),
+                        )
+                        .child(row_item(
+                            "启用桌面歌词",
+                            "",
+                            div()
+                                .id(ElementId::Name(SharedString::from(format!(
+                                    "{}-lyr-chk-desk",
+                                    self.id
+                                ))))
+                                .cursor_pointer()
+                                .on_mouse_down(MouseButton::Left, move |_, w, a| {
+                                    if let Some(cb) = &on_tog_dlyr {
+                                        cb("desktopLyrics", dlyr_next, w, a);
+                                    }
+                                })
+                                .child(checkbox_box(m.desktop_lyrics_enabled))
+                                .into_any_element(),
+                            true,
+                        ))
+                        .child(row_item(
+                            "启用歌词总在最前",
+                            "",
+                            checkbox_box(true).into_any_element(),
+                            true,
+                        ))
+                        .child(row_item(
+                            "外文歌词显示翻译",
+                            "",
+                            checkbox_box(false).into_any_element(),
+                            false,
+                        )),
                 );
             }
             SettingsSectionKey::Playback => {
-                let on_cf = self.actions.on_set_number.clone();
-                let on_dsp = self.actions.on_open_dsp_rack.clone();
-                pane = pane
-                    .child(
-                        workspace_card(format!("{}-pb-card", self.id), pal)
-                            .child(self.bool_toggle(
-                                pal,
-                                "wasapiExclusive",
-                                &format!("独占设备直通 ({})", m.audio_device_name),
-                                "保证比特精确传输与 DSD 原生 / DoP 输出",
-                                m.wasapi_exclusive,
-                            ))
-                            .child(labeled_slider_row(
-                                format!("{}-crossfade", self.id),
-                                "切歌交叉淡入淡出 (Crossfade)",
-                                "s",
-                                m.crossfade_seconds,
-                                0.0,
-                                12.0,
-                                0.5,
-                                false,
-                                move |v, w, a| {
-                                    if let Some(cb) = &on_cf {
-                                        cb("crossfadeSeconds", v, w, a);
-                                    }
-                                },
-                                pal,
-                            ))
-                            .child(
-                                BohrButton::new(
-                                    format!("{}-open-dsp", self.id),
-                                    "打开 DSP 声学机架",
+                let row_item = |title: &'static str,
+                                sub: &'static str,
+                                right: AnyElement,
+                                has_border: bool| {
+                    div()
+                        .w_full()
+                        .py(px(15.0))
+                        .when(has_border, |this| this.border_b_1().border_color(border_c))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(18.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_size(px(13.0))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(ink)
+                                        .child(title),
                                 )
-                                .variant(BohrButtonVariant::Primary)
-                                .size(BohrButtonSize::Sm)
-                                .icon(ThemeIconSlot::PlaybackEqualizer)
-                                .on_click(move |_, w, a| {
-                                    if let Some(cb) = &on_dsp {
-                                        cb(w, a);
-                                    }
-                                }),
-                            ),
-                    )
-                    .child(
-                        BridgeOutputPanel::new(format!("{}-pb-bridge", self.id), m.bridge.clone())
-                            .actions(self.actions.bridge.clone()),
-                    );
+                                .child(div().text_size(px(11.5)).text_color(muted).child(sub)),
+                        )
+                        .child(right)
+                };
+                let drop_box = |label: &'static str, width: f32| {
+                    div()
+                        .w(px(width))
+                        .h(px(34.0))
+                        .px(px(12.0))
+                        .rounded(px(9.0))
+                        .bg(inner_bg)
+                        .border_1()
+                        .border_color(border_c)
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(ink)
+                        .child(label)
+                        .child(div().text_color(muted).child("⌄"))
+                        .into_any_element()
+                };
+                pane = pane.child(
+                    div()
+                        .w_full()
+                        .p(px(22.0))
+                        .rounded(px(18.0))
+                        .bg(card_bg)
+                        .border_1()
+                        .border_color(border_c)
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(ink)
+                                .child("日常播放"),
+                        )
+                        .child(row_item(
+                            "启动时恢复播放",
+                            "默认关闭。开启后下次启动会恢复队列与曲目（可选进度）；不会自动开始播放，需手动点播放。",
+                            drop_box("关闭", 196.0),
+                            true,
+                        ))
+                        .child(row_item(
+                            "上一首按钮行为",
+                            "播放超过 3 秒时点击\"上一首\"，是回到当前歌曲开头，还是直接切到上一首曲目；不超过 3 秒时总是切歌。",
+                            drop_box("重播当前歌曲", 196.0),
+                            true,
+                        ))
+                        .child(row_item(
+                            "睡眠定时器",
+                            "播放器可按默认时长停止，或等待当前曲目、队列结束。",
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(10.0))
+                                .text_size(px(11.5))
+                                .text_color(muted)
+                                .child("默认分钟")
+                                .child(
+                                    div()
+                                        .w(px(58.0))
+                                        .h(px(32.0))
+                                        .px(px(12.0))
+                                        .rounded(px(8.0))
+                                        .bg(inner_bg)
+                                        .border_1()
+                                        .border_color(border_c)
+                                        .flex()
+                                        .items_center()
+                                        .text_size(px(12.0))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(ink)
+                                        .child("30"),
+                                )
+                                .child("淡出秒数")
+                                .child(
+                                    div()
+                                        .w(px(58.0))
+                                        .h(px(32.0))
+                                        .px(px(12.0))
+                                        .rounded(px(8.0))
+                                        .bg(inner_bg)
+                                        .border_1()
+                                        .border_color(border_c)
+                                        .flex()
+                                        .items_center()
+                                        .text_size(px(12.0))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(ink)
+                                        .child("10"),
+                                )
+                                .into_any_element(),
+                            true,
+                        ))
+                        .child(row_item(
+                            "网易云播放音质",
+                            "自动按 Hi-Res、无损、极高和标准依次回退；也可固定为其中一档。",
+                            drop_box("自动（最高可用）", 196.0),
+                            false,
+                        ))
+                        .child(
+                            div()
+                                .pt(px(14.0))
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(ink)
+                                .child("声音输出"),
+                        )
+                        .child(row_item(
+                            "输出设备",
+                            "通常保持跟随系统即可；连接耳机、音箱或解码器后，可以在这里切换。",
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(10.0))
+                                .child(drop_box("跟随系统默认设备", 162.0))
+                                .child(div().text_size(px(14.0)).text_color(ink).child("↻"))
+                                .into_any_element(),
+                            false,
+                        ))
+                        .child(
+                            div()
+                                .w_full()
+                                .px(px(16.0))
+                                .py(px(14.0))
+                                .rounded(px(12.0))
+                                .bg(inner_bg)
+                                .border_1()
+                                .border_color(border_c)
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(3.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(13.0))
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(ink)
+                                                .child("进阶输出"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.0))
+                                                .text_color(muted)
+                                                .child("系统音频输出 · 共享输出"),
+                                        ),
+                                )
+                                .child(div().text_color(muted).child("⌄")),
+                        )
+                        .child(
+                            div()
+                                .pt(px(14.0))
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(
+                                    div()
+                                        .text_size(px(13.0))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(ink)
+                                        .child("音频故障排除"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(muted)
+                                        .child("没声音、播放卡住或设备异常时，先检查系统音量和输出设备，再尝试下面的恢复操作。"),
+                                ),
+                        )
+                        .child(row_item(
+                            "先重启应用内音频引擎",
+                            "仅中断 Twilight Echo 播放；保留队列、进度和声音设置，完成后手动继续播放。",
+                            div()
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(0x60a5fa))
+                                .child("↻  重启音频引擎")
+                                .into_any_element(),
+                            false,
+                        )),
+                );
             }
             SettingsSectionKey::Library => {
                 pane = pane.child(
@@ -2335,11 +3291,15 @@ impl RenderOnce for SettingsPageView {
                                 .bg(rgb(0x3b82f6)),
                         )
                     })
-                    .child(ThemeIcon::new(sec.icon).size(px(14.0)).color(if active {
-                        rgb(0x60a5fa)
-                    } else {
-                        muted
-                    }))
+                    .child(settings_section_icon(
+                        sec.key,
+                        px(14.5),
+                        if active {
+                            rgb(0x60a5fa).into()
+                        } else {
+                            muted.into()
+                        },
+                    ))
                     .child(
                         div()
                             .text_size(px(12.5))
@@ -2364,12 +3324,12 @@ impl RenderOnce for SettingsPageView {
 
         let container = div()
             .w_full()
-            .max_w(px(1100.0))
+            .max_w(px(1160.0))
             .mx_auto()
             .flex()
             .flex_row()
             .items_start()
-            .gap(px(72.0))
+            .gap(px(56.0))
             .pb(px(48.0))
             .child(sidebar)
             .child(content);
@@ -2378,7 +3338,7 @@ impl RenderOnce for SettingsPageView {
             .id(self.id)
             .flex()
             .flex_col()
-            .px(px(48.0))
+            .px(px(36.0))
             .pt(px(20.0))
             .size_full()
             .overflow_y_scroll()
@@ -2389,5 +3349,31 @@ impl RenderOnce for SettingsPageView {
             });
         *root.style() = self.style;
         root.child(container)
+    }
+}
+
+fn settings_section_icon(key: SettingsSectionKey, size: Pixels, color: Hsla) -> AnyElement {
+    match key {
+        SettingsSectionKey::Overview => ui_svg_icon(ui_svgs::GRID_FOUR, size, color),
+        SettingsSectionKey::General => ui_svg_icon(ui_svgs::SLIDERS_HORIZONTAL, size, color),
+        SettingsSectionKey::Appearance => ui_svg_icon(ui_svgs::PALETTE, size, color),
+        SettingsSectionKey::Interface => ui_svg_icon(ui_svgs::WINDOW_LAYOUT, size, color),
+        SettingsSectionKey::Lyrics => ui_svg_icon(ui_svgs::LYRICS_LINES, size, color),
+        SettingsSectionKey::Playback => ThemeIcon::new(ThemeIconSlot::PlaybackVolume)
+            .size(size)
+            .color(color)
+            .into_any_element(),
+        SettingsSectionKey::Library => ThemeIcon::new(ThemeIconSlot::LibraryFolder)
+            .size(size)
+            .color(color)
+            .into_any_element(),
+        SettingsSectionKey::Storage => ui_svg_icon(ui_svgs::DOWNLOAD_TRAY, size, color),
+        SettingsSectionKey::Connections => ui_svg_icon(ui_svgs::LINK_CHAIN, size, color),
+        SettingsSectionKey::Hotkeys => ui_svg_icon(ui_svgs::BOLT, size, color),
+        SettingsSectionKey::System => ThemeIcon::new(ThemeIconSlot::NavigationSettings)
+            .size(size)
+            .color(color)
+            .into_any_element(),
+        SettingsSectionKey::Updates => ui_svg_icon(ui_svgs::INFO_CIRCLE, size, color),
     }
 }

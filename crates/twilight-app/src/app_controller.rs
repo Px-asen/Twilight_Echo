@@ -82,7 +82,9 @@ use twilight_windows::dynamic_island::{
 use twilight_windows::mini_player::{MiniPlayerCallbacks, MiniPlayerSettings, MiniPlayerWindow};
 
 use crate::capture::{capture_hwnd_raw_to_png, extract_window_hwnd};
-use crate::screenshot_tour::{TOUR_SCENES, TourCaptureTarget, TourSceneId};
+use crate::screenshot_tour::{
+    EXTRA_TOUR_SCENES, TOUR_SCENES, TourCaptureTarget, TourSceneId, TourSceneSpec,
+};
 use crate::seed::{
     SeededStateBundle, TourCoverAssets, build_navigation_entries, build_palette_pages,
     build_seeded_state_bundle, compute_synthetic_visualizer, path_to_file_uri,
@@ -276,6 +278,16 @@ impl TwilightDesktopApp {
     /// Creates either interactive desktop mode (`tour_out_dir = None`) or deterministic
     /// 32-scene capture tour mode (`tour_out_dir = Some(...)`).
     pub fn new(tour_out_dir: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::new_with_tour_mode(tour_out_dir, false, window, cx)
+    }
+
+    /// Creates desktop app with optional standard (32-scene) or extended (20-scene) capture tour.
+    pub fn new_with_tour_mode(
+        tour_out_dir: Option<PathBuf>,
+        extra_tour: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         ActiveThemeState::init_global(cx);
         ActiveThemeState::update_global(cx, |theme| {
             theme.set_preset(BuiltInThemePresetId::TwilightEchoDefault);
@@ -319,6 +331,27 @@ impl TwilightDesktopApp {
                     let live_tracks = load_initial_live_tracks(&rt);
                     if !live_tracks.is_empty() {
                         hydrate_bundle_from_live_runtime(&rt, &live_tracks, &mut bundle);
+                    } else {
+                        // Fresh interactive launch with no local library matches Electron's empty OnlineHome
+                        bundle.local_pages.home_page_mode = twilight_core::HomePageMode::Auto;
+                        bundle.local_pages.total_library_tracks = 0;
+                        bundle.local_pages.tracks.clear();
+                        bundle.local_pages.albums.clear();
+                        bundle.local_pages.artists.clear();
+                        bundle.local_pages.recent_tracks.clear();
+                        bundle.local_pages.active_track_id = None;
+                        bundle.shell_playback.track_id = None;
+                        bundle.shell_playback.title.clear();
+                        bundle.shell_playback.artist.clear();
+                        bundle.shell_playback.album.clear();
+                        bundle.shell_playback.cover_url = None;
+                        bundle.shell_playback.position_sec = 0.0;
+                        bundle.shell_playback.duration_sec = 0.0;
+                        bundle.shell_playback.is_playing = false;
+                        bundle.shell_queue.rows.clear();
+                        bundle.shell_queue.total = 0;
+                        bundle.shell_queue.current_index = None;
+                        bundle.dialogs.tasks.clear();
                     }
                     let rt_bg = rt.clone();
                     gpui_tokio::Tokio::spawn(cx, async move {
@@ -472,7 +505,12 @@ impl TwilightDesktopApp {
         app.sync_shell_chrome(cx);
         app.spawn_background_ticker(window, cx);
         if let Some(out_dir) = tour_out_dir {
-            app.spawn_screenshot_tour(out_dir, window, cx);
+            let scenes = if extra_tour {
+                EXTRA_TOUR_SCENES
+            } else {
+                TOUR_SCENES
+            };
+            app.spawn_screenshot_tour(out_dir, scenes, window, cx);
         } else {
             window.focus(&app.focus_handle, cx);
         }
@@ -509,7 +547,13 @@ impl TwilightDesktopApp {
         .detach();
     }
 
-    fn spawn_screenshot_tour(&self, out_dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    fn spawn_screenshot_tour(
+        &self,
+        out_dir: PathBuf,
+        scenes: &'static [TourSceneSpec],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         cx.spawn_in(window, async move |weak_app, cx| {
             // Allow initial window layout & DX11 surface creation to settle cleanly.
             cx.background_executor()
@@ -527,7 +571,7 @@ impl TwilightDesktopApp {
 
             let mut failures = Vec::new();
 
-            for (idx, spec) in TOUR_SCENES.iter().enumerate() {
+            for (idx, spec) in scenes.iter().enumerate() {
                 let applied = weak_app.update_in(cx, |app, win, cx| {
                     app.apply_tour_scene(spec.id, win, cx);
                     cx.notify();
@@ -605,7 +649,7 @@ impl TwilightDesktopApp {
                 tracing::error!("Screenshot tour completed with failures: {:?}", failures);
             } else {
                 info!(
-                    count = TOUR_SCENES.len(),
+                    count = scenes.len(),
                     dir = %out_dir.display(),
                     "Screenshot tour completed 100% cleanly"
                 );
@@ -691,11 +735,28 @@ impl TwilightDesktopApp {
             dh.model.active_dialog = None;
             dh.model.task_center_open = false;
             dh.model.experience_flyout_open = false;
+            dh.model.tasks = self.seed_bundle.dialogs.tasks.clone();
         });
+        if scene != TourSceneId::EmptyHome {
+            self.local_pages.update(cx, |lp, _| {
+                lp.model.home_page_mode = twilight_core::HomePageMode::Local;
+                lp.model.tracks = self.seed_bundle.local_pages.tracks.clone();
+                lp.model.albums = self.seed_bundle.local_pages.albums.clone();
+                lp.model.artists = self.seed_bundle.local_pages.artists.clone();
+                lp.model.recent_tracks = self.seed_bundle.local_pages.recent_tracks.clone();
+                lp.model.total_library_tracks = self.seed_bundle.local_pages.total_library_tracks;
+                lp.model.active_track_id = self.seed_bundle.local_pages.active_track_id.clone();
+                lp.model.search_query.clear();
+            });
+            self.shell.update(cx, |sh, _| {
+                sh.model.playback = self.seed_bundle.shell_playback.clone();
+            });
+        }
         self.shell.update(cx, |sh, _| {
             sh.model.queue.open = false;
             sh.model.hifi.open = false;
             sh.model.volume_drawer_open = false;
+            sh.model.notifications_open = false;
             sh.model.window.immersive = false;
             sh.model.window.has_player_bar = true;
             sh.model.active_tool = None;
@@ -774,6 +835,7 @@ impl TwilightDesktopApp {
                 self.set_active_tool(Some(TitleBarTool::Dsp), cx);
                 if let Ok(mut guard) = self.shared.lock() {
                     guard.dsp_workspace.active_tab = AudioWorkspaceTab::Equalizer;
+                    guard.dsp_workspace.eq_mode = EqMode::Graphic;
                 }
             }
             TourSceneId::AppearanceAdjust => {
@@ -877,6 +939,127 @@ impl TwilightDesktopApp {
                 self.close_desktop_lyrics(cx);
                 self.open_or_focus_dynamic_island(cx);
             }
+            TourSceneId::EmptyHome => {
+                self.navigate_to_page("local-home", cx);
+                self.local_pages.update(cx, |lp, _| {
+                    lp.model.home_page_mode = twilight_core::HomePageMode::Auto;
+                    lp.model.total_library_tracks = 0;
+                    lp.model.tracks.clear();
+                    lp.model.albums.clear();
+                    lp.model.artists.clear();
+                    lp.model.active_track_id = None;
+                });
+                self.shell.update(cx, |sh, _| {
+                    sh.model.playback.track_id = None;
+                    sh.model.playback.title.clear();
+                    sh.model.playback.artist.clear();
+                    sh.model.playback.cover_url = None;
+                    sh.model.playback.position_sec = 0.0;
+                    sh.model.playback.duration_sec = 0.0;
+                });
+            }
+            TourSceneId::Playlists => {
+                self.navigate_to_page("playlists", cx);
+            }
+            TourSceneId::Folders => {
+                self.navigate_to_page("folders", cx);
+            }
+            TourSceneId::Genres => {
+                self.navigate_to_page("genres", cx);
+            }
+            TourSceneId::Recent => {
+                self.navigate_to_page("recent", cx);
+                self.local_pages.update(cx, |lp, _| {
+                    lp.model.recent_tracks.clear();
+                });
+            }
+            TourSceneId::Search => {
+                self.navigate_to_page("search", cx);
+                if let Ok(mut guard) = self.shared.lock() {
+                    guard.streaming.search_query.clear();
+                }
+            }
+            TourSceneId::Discover => {
+                self.navigate_to_page("discover", cx);
+            }
+            TourSceneId::MyLibrary => {
+                self.navigate_to_page("library", cx);
+            }
+            TourSceneId::Cloud => {
+                self.navigate_to_page("cloud", cx);
+            }
+            TourSceneId::VolumeDrawer => {
+                self.navigate_to_page("local-home", cx);
+                self.shell.update(cx, |sh, _| {
+                    sh.model.volume_drawer_open = true;
+                });
+            }
+            TourSceneId::TaskCenter => {
+                self.navigate_to_page("local-home", cx);
+                self.dialogs_host.update(cx, |dh, _| {
+                    dh.model.tasks.clear();
+                    dh.model.task_center_open = true;
+                });
+                self.shell.update(cx, |sh, _| {
+                    sh.model.notifications_open = true;
+                });
+            }
+            TourSceneId::LoginDialog => {
+                self.navigate_to_page("login", cx);
+                if let Ok(mut guard) = self.shared.lock() {
+                    guard.login.disclaimer_accepted = false;
+                    guard.login.selected_provider_id = Some("ncm-provider".into());
+                }
+            }
+            TourSceneId::DspOverview => {
+                self.set_active_tool(Some(TitleBarTool::Dsp), cx);
+                if let Ok(mut guard) = self.shared.lock() {
+                    guard.dsp_workspace.active_tab = AudioWorkspaceTab::Overview;
+                }
+            }
+            TourSceneId::EqParametric => {
+                self.set_active_tool(Some(TitleBarTool::Dsp), cx);
+                if let Ok(mut guard) = self.shared.lock() {
+                    guard.dsp_workspace.active_tab = AudioWorkspaceTab::Equalizer;
+                    guard.dsp_workspace.eq_mode = EqMode::Parametric;
+                }
+            }
+            TourSceneId::DspOutput => {
+                self.set_active_tool(Some(TitleBarTool::Dsp), cx);
+                if let Ok(mut guard) = self.shared.lock() {
+                    guard.dsp_workspace.active_tab = AudioWorkspaceTab::Output;
+                }
+            }
+            TourSceneId::DspLibrary => {
+                self.set_active_tool(Some(TitleBarTool::Dsp), cx);
+                if let Ok(mut guard) = self.shared.lock() {
+                    guard.dsp_workspace.active_tab = AudioWorkspaceTab::Library;
+                }
+            }
+            TourSceneId::SettingsGeneral => {
+                self.set_active_tool(Some(TitleBarTool::Settings), cx);
+                if let Ok(mut guard) = self.shared.lock() {
+                    guard.settings_workspace.active_section = SettingsSectionKey::General;
+                }
+            }
+            TourSceneId::SettingsAppearance => {
+                self.set_active_tool(Some(TitleBarTool::Settings), cx);
+                if let Ok(mut guard) = self.shared.lock() {
+                    guard.settings_workspace.active_section = SettingsSectionKey::Appearance;
+                }
+            }
+            TourSceneId::SettingsPlayback => {
+                self.set_active_tool(Some(TitleBarTool::Settings), cx);
+                if let Ok(mut guard) = self.shared.lock() {
+                    guard.settings_workspace.active_section = SettingsSectionKey::Playback;
+                }
+            }
+            TourSceneId::SettingsLyrics => {
+                self.set_active_tool(Some(TitleBarTool::Settings), cx);
+                if let Ok(mut guard) = self.shared.lock() {
+                    guard.settings_workspace.active_section = SettingsSectionKey::Lyrics;
+                }
+            }
         }
 
         self.apply_theme_and_menu(preset, theme_mode, menu_open, cx);
@@ -884,11 +1067,12 @@ impl TwilightDesktopApp {
     }
 
     fn sync_shell_chrome(&mut self, cx: &mut Context<Self>) {
-        let (active_tool, playing_open, app_tab, app_tone, exploded_3d) = self
+        let (active_page_id, active_tool, playing_open, app_tab, app_tone, exploded_3d) = self
             .shared
             .lock()
             .map(|g| {
                 (
+                    g.active_page_id.clone(),
                     g.active_tool,
                     g.playing_page_open,
                     g.appearance_workspace.active_tab,
@@ -897,6 +1081,7 @@ impl TwilightDesktopApp {
                 )
             })
             .unwrap_or((
+                String::new(),
                 None,
                 false,
                 AppearanceWorkspaceTab::Adjust,
@@ -904,15 +1089,18 @@ impl TwilightDesktopApp {
                 false,
             ));
 
-        let hide_player_bar = matches!(
-            active_tool,
-            Some(
-                TitleBarTool::Dsp
-                    | TitleBarTool::Appearance
-                    | TitleBarTool::Settings
-                    | TitleBarTool::Plugins
+        let is_login = active_page_id == "login" && active_tool.is_none();
+        let hide_player_bar = is_login
+            || matches!(
+                active_tool,
+                Some(
+                    TitleBarTool::Dsp
+                        | TitleBarTool::Appearance
+                        | TitleBarTool::Settings
+                        | TitleBarTool::Plugins
+                )
             )
-        ) || self.preset_id == BuiltInThemePresetId::PaperLight;
+            || self.preset_id == BuiltInThemePresetId::PaperLight;
 
         let bar_mode = match self.preset_id {
             BuiltInThemePresetId::AuroraReference | BuiltInThemePresetId::ObsidianGlass => {
@@ -970,7 +1158,18 @@ impl TwilightDesktopApp {
             Vec::new()
         };
 
-        let can_back = playing_open || active_tool.is_some() || !self.history_back.is_empty();
+        let can_back = playing_open
+            || is_login
+            || matches!(
+                active_tool,
+                Some(
+                    TitleBarTool::Dsp
+                        | TitleBarTool::Appearance
+                        | TitleBarTool::Settings
+                        | TitleBarTool::Plugins
+                )
+            )
+            || !self.history_back.is_empty();
         let can_fwd = !self.history_forward.is_empty();
 
         self.shell.update(cx, |sh, _| {
@@ -1050,7 +1249,7 @@ impl TwilightDesktopApp {
             }
             "folders" => {
                 lp.model.route = LocalPageRoute::SongList;
-                lp.model.song_display_mode = SongListDisplayMode::Table;
+                lp.model.song_display_mode = SongListDisplayMode::FolderGrid;
                 lp.model.detail_section = LibraryDetailSection::Tracks;
             }
             "genres" => {
@@ -1442,6 +1641,11 @@ impl TwilightDesktopApp {
                 } else {
                     Some(tool)
                 };
+                if next == Some(TitleBarTool::Dsp)
+                    && let Ok(mut g) = self.shared.lock()
+                {
+                    g.dsp_workspace.active_tab = AudioWorkspaceTab::Overview;
+                }
                 self.set_active_tool(next, cx);
             }
             ShellAction::ToggleNotifications => {

@@ -2,9 +2,9 @@
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Context, FontWeight, MouseButton, PathBuilder, Pixels, Point, Render, SharedString,
-    UniformListScrollHandle, Window, canvas, div, linear_color_stop, linear_gradient, point, px,
-    rgb, rgba,
+    AnyElement, Context, FontWeight, MouseButton, ObjectFit, PathBuilder, Pixels, Point, Render,
+    SharedString, UniformListScrollHandle, Window, canvas, div, img, linear_color_stop,
+    linear_gradient, point, px, rgb, rgba,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -12,8 +12,9 @@ use twilight_core::{HomePageMode, RecentScope};
 use twilight_theme::presets::BuiltInThemePresetId;
 use twilight_theme::{ThemeIconSlot, ThemeMode};
 use twilight_ui::{
-    BohrButton, BohrButtonSize, BohrButtonVariant, CoverImg, ExplicitBadge, SearchField, ThemeIcon,
-    VirtualTable, compute_virtual_table_range, estimate_grid_columns, hsla_from_rgb_u8,
+    BohrButton, BohrButtonSize, BohrButtonVariant, CoverImg, ExplicitBadge, HeroDeckVariant,
+    SearchField, ThemeIcon, VirtualTable, compute_virtual_table_range, estimate_grid_columns,
+    hero_deck_image_source, hsla_from_rgb_u8, ui_svg_icon, ui_svgs,
 };
 
 pub const SONG_LIST_ROW_HEIGHT_PX: f64 = 56.0;
@@ -58,6 +59,7 @@ pub enum SongListDisplayMode {
     Table,
     AlbumGrid,
     ArtistGrid,
+    FolderGrid,
 }
 
 /// Sub-panel / inspector mode hosted alongside `SongListView` & detail views.
@@ -471,117 +473,71 @@ fn circle_points(cx: f32, cy: f32, r: f32, segments: usize) -> Vec<Point<Pixels>
         .collect()
 }
 
-/// Renders the signature Twilight Echo hero vinyl record peeking behind the album sleeve,
-/// matching `ref_screenshots/{01,02,03,23,25,26,27}.png`.
-fn render_hero_vinyl_deck(
-    cover_url: Option<String>,
-    light_vinyl: bool,
-    size_scale: f32,
-) -> AnyElement {
-    let box_w = 320.0 * size_scale;
-    let box_h = 226.0 * size_scale;
-    let sleeve_sz = 192.0 * size_scale;
-    let disc_r = 92.0 * size_scale;
+fn cover_accent_from_title(title: &str) -> u32 {
+    if title.contains('夜') || title.to_lowercase().contains("nocturne") {
+        return 0x2563eb;
+    }
+    let hash = title
+        .bytes()
+        .fold(0u32, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u32));
+    const PALETTE: [u32; 6] = [0x2563eb, 0x0d9488, 0x7c3aed, 0xdb2777, 0xd97706, 0x0284c7];
+    PALETTE[(hash as usize) % PALETTE.len()]
+}
 
-    let vinyl_canvas = canvas(
-        |bounds, _, _| bounds,
-        move |bounds, _, win, _| {
-            let disc_cx = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.65;
-            let disc_cy = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.50;
-
-            let (body_col, groove_col, rim_col) = if light_vinyl {
-                (
-                    hsla_from_rgb_u8(242, 244, 248, 0.98),
-                    hsla_from_rgb_u8(198, 204, 216, 0.55),
-                    hsla_from_rgb_u8(255, 255, 255, 0.85),
-                )
-            } else {
-                (
-                    hsla_from_rgb_u8(28, 33, 44, 0.98),
-                    hsla_from_rgb_u8(74, 84, 102, 0.45),
-                    hsla_from_rgb_u8(110, 122, 144, 0.40),
-                )
-            };
-
-            // Outer drop shadow disc
-            let shadow_pts = circle_points(disc_cx + 3.0, disc_cy + 6.0, disc_r + 2.0, 56);
-            let mut sh_pb = PathBuilder::fill();
-            sh_pb.add_polygon(&shadow_pts, true);
-            if let Ok(path) = sh_pb.build() {
-                win.paint_path(path, hsla_from_rgb_u8(0, 0, 0, 0.28));
-            }
-
-            // Main vinyl body
-            let outer_pts = circle_points(disc_cx, disc_cy, disc_r, 64);
-            let mut body_pb = PathBuilder::fill();
-            body_pb.add_polygon(&outer_pts, true);
-            if let Ok(path) = body_pb.build() {
-                win.paint_path(path, body_col);
-            }
-
-            // Concentric vinyl grooves
-            for step in 0..8 {
-                let frac = 0.46 + (step as f32) * 0.064;
-                let g_pts = circle_points(disc_cx, disc_cy, disc_r * frac, 56);
-                let mut g_pb = PathBuilder::stroke(px(1.0));
-                g_pb.add_polygon(&g_pts, true);
-                if let Ok(path) = g_pb.build() {
-                    win.paint_path(path, groove_col);
-                }
-            }
-
-            // Crisp rim highlight
-            let mut rim_pb = PathBuilder::stroke(px(1.2));
-            rim_pb.add_polygon(&outer_pts, true);
-            if let Ok(path) = rim_pb.build() {
-                win.paint_path(path, rim_col);
-            }
-
-            // Royal-blue center label & spindle hole
-            let label_pts = circle_points(disc_cx, disc_cy, disc_r * 0.34, 40);
-            let mut lbl_pb = PathBuilder::fill();
-            lbl_pb.add_polygon(&label_pts, true);
-            if let Ok(path) = lbl_pb.build() {
-                win.paint_path(path, hsla_from_rgb_u8(37, 99, 235, 1.0));
-            }
-            let hole_pts = circle_points(disc_cx, disc_cy, disc_r * 0.09, 24);
-            let mut hole_pb = PathBuilder::fill();
-            hole_pb.add_polygon(&hole_pts, true);
-            if let Ok(path) = hole_pb.build() {
-                win.paint_path(path, hsla_from_rgb_u8(15, 23, 42, 0.92));
-            }
-        },
-    )
-    .absolute()
-    .inset_0();
+/// Renders the signature Twilight Echo `-6deg` tilted album sleeve + grooved vinyl record,
+/// matching Electron's `LocalHome.vue` / `NightHarborHome.vue` (`01,02,03,23,25,26,27`).
+fn render_hero_vinyl_deck(title: &str, variant: HeroDeckVariant, size_scale: f32) -> AnyElement {
+    let box_w = 344.0 * size_scale;
+    let box_h = 264.0 * size_scale;
+    let initial = title
+        .chars()
+        .next()
+        .map(|c| c.to_uppercase().to_string())
+        .unwrap_or_else(|| "♪".to_string());
+    let is_obsidian = matches!(variant, HeroDeckVariant::ObsidianDarkVinyl { .. });
 
     div()
         .relative()
         .w(px(box_w))
         .h(px(box_h))
         .flex_shrink_0()
-        .flex()
-        .items_center()
-        .child(vinyl_canvas)
         .child(
-            div()
-                .ml(px(16.0 * size_scale))
-                .rounded(px(16.0 * size_scale))
-                .border_1()
-                .border_color(rgba(0xffffff28))
-                .shadow(vec![gpui::BoxShadow {
-                    color: rgba(0x00000078).into(),
-                    offset: point(px(4.0), px(12.0)),
-                    blur_radius: px(28.0),
-                    spread_radius: px(-4.0),
-                    inset: false,
-                }])
-                .child(CoverImg::new(
-                    cover_url,
-                    px(sleeve_sz),
-                    px(16.0 * size_scale),
-                )),
+            img(hero_deck_image_source(variant))
+                .w(px(box_w))
+                .h(px(box_h))
+                .object_fit(ObjectFit::Contain),
         )
+        .when(is_obsidian, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .left(px(34.0 * size_scale))
+                    .top(px(40.0 * size_scale))
+                    .w(px(184.0 * size_scale))
+                    .h(px(184.0 * size_scale))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_between()
+                    .py(px(14.0 * size_scale))
+                    .child(div())
+                    .child(
+                        div()
+                            .font_family("Georgia")
+                            .text_size(px(62.0 * size_scale))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgba(0xffffffe8))
+                            .child(initial),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(9.0 * size_scale))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgba(0xffffff90))
+                            .child("TWILIGHT RECORDS"),
+                    ),
+            )
+        })
         .into_any_element()
 }
 
@@ -691,46 +647,6 @@ impl LocalPagesView {
             .analytics
             .total_minutes
             .max(if track_count > 0 { 46 } else { 0 });
-
-        let build_album_shelf = |max_items: usize| -> AnyElement {
-            let mut row = div().flex().flex_row().flex_wrap().gap(px(16.0));
-            for album in m.albums.iter().take(max_items) {
-                let aid = album.id.clone();
-                let act_alb = self.actions.clone();
-                row = row.child(
-                    div()
-                        .id(SharedString::from(format!("home-album-{}", album.id)))
-                        .w(px(172.0))
-                        .p(px(12.0))
-                        .rounded(px(14.0))
-                        .bg(card_surface)
-                        .border_1()
-                        .border_color(border_subtle)
-                        .cursor_pointer()
-                        .hover(|s| s.border_color(rgba(0x3b6df666)))
-                        .on_mouse_down(MouseButton::Left, move |_ev, _w, _cx| {
-                            act_alb.dispatch(&LocalPagesAction::OpenAlbum(aid.clone()));
-                        })
-                        .child(CoverImg::new(album.cover_url.clone(), px(148.0), px(10.0)))
-                        .child(
-                            div()
-                                .mt(px(8.0))
-                                .text_size(px(13.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_ellipsis()
-                                .child(album.title.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(muted)
-                                .text_ellipsis()
-                                .child(album.artist.clone()),
-                        ),
-                );
-            }
-            row.into_any_element()
-        };
 
         let page_content: AnyElement = match variant {
             HomeVariant::LocalHome => {
@@ -919,7 +835,14 @@ impl LocalPagesView {
                                         ),
                                 ),
                         )
-                        .child(render_hero_vinyl_deck(track.cover_url.clone(), dark, 1.0))
+                        .child(render_hero_vinyl_deck(
+                            &track.title,
+                            HeroDeckVariant::TrackCover {
+                                accent_rgb: cover_accent_from_title(&track.title),
+                                dark,
+                            },
+                            0.90,
+                        ))
                         .into_any_element()
                 } else {
                     div()
@@ -1121,79 +1044,299 @@ impl LocalPagesView {
                     )
                     .child(recent_row);
 
-                let act_locate = self.actions.clone();
                 div()
-                    .relative()
                     .flex()
                     .flex_col()
                     .gap(px(22.0))
-                    .max_w(px(1190.0))
+                    .max_w(px(if is_zen { 860.0 } else { 1190.0 }))
                     .w_full()
                     .mx_auto()
                     .child(header)
                     .child(hero)
                     .child(figures)
                     .child(recent_section)
+                    .into_any_element()
+            }
+            HomeVariant::OnlineHome => {
+                // Exact Electron empty / online home (`00_empty_home.png`)
+                let act_import2 = act_import.clone();
+                let act_import3 = act_import.clone();
+                let act_import4 = act_import.clone();
+                let online_card_bg = if dark {
+                    rgba(0xffffff08)
+                } else {
+                    rgba(0xffffffeb)
+                };
+                let online_pill_bg = if dark { rgb(0xffffff) } else { rgb(0x0f172a) };
+                let online_pill_fg = if dark { rgb(0x0b0e14) } else { rgb(0xffffff) };
+                let empty_deck = div()
+                    .relative()
+                    .w(px(336.0))
+                    .h(px(252.0))
+                    .flex_shrink_0()
+                    .child(
+                        img(hero_deck_image_source(HeroDeckVariant::EmptyOnlineSleeve {
+                            dark,
+                        }))
+                        .w(px(336.0))
+                        .h(px(252.0))
+                        .object_fit(ObjectFit::Contain),
+                    )
                     .child(
                         div()
-                            .id("home-locate-fab")
                             .absolute()
-                            .right(px(-56.0))
-                            .bottom(px(28.0))
-                            .w(px(40.0))
-                            .h(px(40.0))
-                            .rounded_full()
-                            .bg(card_surface)
+                            .left(px(36.0))
+                            .top(px(58.0))
+                            .child(ui_svg_icon(ui_svgs::HEADPHONES, px(26.0), rgb(0xf8fafc))),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(38.0))
+                            .top(px(152.0))
+                            .flex()
+                            .flex_col()
+                            .line_height(px(17.0))
+                            .text_size(px(14.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(0xf8fafc))
+                            .child("TWILIGHT")
+                            .child("ECHO"),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(74.0))
+                            .bottom(px(8.0))
+                            .text_size(px(8.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgba(0x94a3b8b8))
+                            .child("TWILIGHT ECHO  /  PRESS PLAY"),
+                    );
+
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(24.0))
+                    .max_w(px(1040.0))
+                    .w_full()
+                    .mx_auto()
+                    .pt(px(26.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(30.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .child("下午好"),
+                            )
+                            .child(
+                                div()
+                                    .id("online-import-btn")
+                                    .px(px(15.0))
+                                    .py(px(8.0))
+                                    .rounded_full()
+                                    .bg(online_card_bg)
+                                    .border_1()
+                                    .border_color(border_subtle)
+                                    .cursor_pointer()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .on_mouse_down(MouseButton::Left, move |_ev, _w, _cx| {
+                                        act_import.dispatch(&LocalPagesAction::OpenImportSettings);
+                                    })
+                                    .child(ui_svg_icon(ui_svgs::FOLDER_PLUS, px(14.0), muted))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child("添加本地音乐"),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(28.0))
+                            .px(px(44.0))
+                            .py(px(32.0))
+                            .rounded(px(24.0))
+                            .bg(hero_bg)
                             .border_1()
                             .border_color(border_subtle)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .on_mouse_down(MouseButton::Left, move |_ev, _w, _cx| {
-                                act_locate.dispatch(&LocalPagesAction::PlayAllTracks);
-                            })
                             .child(
-                                ThemeIcon::new(ThemeIconSlot::NavigationAlbums)
-                                    .size(px(16.0))
-                                    .color(rgb(0x60a5fa)),
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(22.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(38.0))
+                                            .font_weight(FontWeight::BOLD)
+                                            .child("在线音乐"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("online-connect-pill")
+                                            .w(px(176.0))
+                                            .h(px(44.0))
+                                            .rounded_full()
+                                            .bg(online_pill_bg)
+                                            .text_color(online_pill_fg)
+                                            .cursor_pointer()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .justify_center()
+                                            .gap(px(8.0))
+                                            .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                                                act_import2.dispatch(
+                                                    &LocalPagesAction::OpenImportSettings,
+                                                );
+                                            })
+                                            .child(
+                                                div()
+                                                    .text_size(px(13.5))
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .child("接入在线音源"),
+                                            )
+                                            .child(div().text_size(px(14.0)).child("→")),
+                                    ),
+                            )
+                            .child(empty_deck),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(16.0))
+                            .w_full()
+                            .child(
+                                div()
+                                    .id("online-card-radio")
+                                    .flex_1()
+                                    .px(px(22.0))
+                                    .py(px(20.0))
+                                    .rounded(px(16.0))
+                                    .bg(online_card_bg)
+                                    .border_1()
+                                    .border_color(border_subtle)
+                                    .cursor_pointer()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                                        act_import3.dispatch(&LocalPagesAction::OpenImportSettings);
+                                    })
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(14.0))
+                                            .child(
+                                                div()
+                                                    .w(px(36.0))
+                                                    .h(px(36.0))
+                                                    .rounded(px(10.0))
+                                                    .bg(rgba(0x3b82f618))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .child(ui_svg_icon(
+                                                        ui_svgs::MIC,
+                                                        px(17.0),
+                                                        rgb(0x60a5fa),
+                                                    )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(15.0))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .child("电台与播客"),
+                                            ),
+                                    )
+                                    .child(div().text_size(px(13.0)).text_color(muted).child("↗")),
+                            )
+                            .child(
+                                div()
+                                    .id("online-card-sources")
+                                    .flex_1()
+                                    .px(px(22.0))
+                                    .py(px(20.0))
+                                    .rounded(px(16.0))
+                                    .bg(online_card_bg)
+                                    .border_1()
+                                    .border_color(border_subtle)
+                                    .cursor_pointer()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                                        act_import4.dispatch(&LocalPagesAction::OpenImportSettings);
+                                    })
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(14.0))
+                                            .child(
+                                                div()
+                                                    .w(px(36.0))
+                                                    .h(px(36.0))
+                                                    .rounded(px(10.0))
+                                                    .bg(rgba(0x3b82f618))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .child(ui_svg_icon(
+                                                        ui_svgs::PLUS_CIRCLE,
+                                                        px(17.0),
+                                                        rgb(0x60a5fa),
+                                                    )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(15.0))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .child("接入更多音源"),
+                                            ),
+                                    )
+                                    .child(div().text_size(px(13.0)).text_color(muted).child("↗")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .mt(px(8.0))
+                            .pt(px(14.0))
+                            .border_t_1()
+                            .border_color(border_subtle)
+                            .flex()
+                            .justify_end()
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(muted)
+                                    .child("管理音源  ↗"),
                             ),
                     )
                     .into_any_element()
             }
-            HomeVariant::OnlineHome => div()
-                .flex()
-                .flex_col()
-                .gap(px(20.0))
-                .max_w(px(1260.0))
-                .w_full()
-                .mx_auto()
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_size(px(28.0))
-                                .font_weight(FontWeight::BOLD)
-                                .child("在线音乐发现"),
-                        )
-                        .child(
-                            BohrButton::new("online-import-btn", "添加本地音乐")
-                                .size(BohrButtonSize::Md)
-                                .variant(BohrButtonVariant::Secondary)
-                                .on_click(move |_ev, _w, _cx| {
-                                    act_import.dispatch(&LocalPagesAction::OpenImportSettings);
-                                }),
-                        ),
-                )
-                .child(build_album_shelf(6))
-                .into_any_element(),
             HomeVariant::ArchiveHome => {
                 // `22_preset_aurora.png`: `Hi, music lover.` + 4 stat cards + royal-blue `IN ROTATION / 最近活动` showcase
-                let stat_tile = |slot: ThemeIconSlot,
+                let stat_tile = |icon_el: AnyElement,
                                  val: String,
                                  lbl: &'static str,
                                  extra: Option<&'static str>| {
@@ -1215,7 +1358,7 @@ impl LocalPagesView {
                                 .flex_row()
                                 .items_center()
                                 .gap(px(14.0))
-                                .child(ThemeIcon::new(slot).size(px(22.0)).color(muted))
+                                .child(icon_el)
                                 .child(
                                     div()
                                         .flex()
@@ -1264,9 +1407,11 @@ impl LocalPagesView {
                             })
                             .child(
                                 div()
+                                    .relative()
                                     .w_full()
                                     .h(px(210.0))
                                     .rounded(px(6.0))
+                                    .overflow_hidden()
                                     .bg(linear_gradient(
                                         145.0,
                                         linear_color_stop(rgb(0x6d8ef7), 0.0),
@@ -1276,13 +1421,25 @@ impl LocalPagesView {
                                     .flex()
                                     .flex_col()
                                     .justify_between()
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .top(px(24.0))
+                                            .left(px(24.0))
+                                            .right(px(24.0))
+                                            .bottom(px(24.0))
+                                            .rounded_full()
+                                            .border_1()
+                                            .border_color(rgba(0x0b122424)),
+                                    )
                                     .child(div())
                                     .child(
                                         div()
                                             .w_full()
                                             .flex()
                                             .justify_center()
-                                            .text_size(px(62.0))
+                                            .font_family("Georgia")
+                                            .text_size(px(64.0))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(rgb(0x0b1224))
                                             .child(initial),
@@ -1356,12 +1513,14 @@ impl LocalPagesView {
                                             .items_baseline()
                                             .child(
                                                 div()
+                                                    .font_family("Georgia")
                                                     .text_size(px(46.0))
                                                     .font_weight(FontWeight::BOLD)
                                                     .child("Hi, music lover"),
                                             )
                                             .child(
                                                 div()
+                                                    .font_family("Georgia")
                                                     .text_size(px(46.0))
                                                     .font_weight(FontWeight::BOLD)
                                                     .text_color(rgb(0x3b82f6))
@@ -1408,25 +1567,34 @@ impl LocalPagesView {
                             .flex_row()
                             .gap(px(14.0))
                             .child(stat_tile(
-                                ThemeIconSlot::NavigationArtists,
+                                ThemeIcon::new(ThemeIconSlot::NavigationArtists)
+                                    .size(px(22.0))
+                                    .color(muted)
+                                    .into_any_element(),
                                 artist_count.to_string(),
                                 "位艺术家",
                                 None,
                             ))
                             .child(stat_tile(
-                                ThemeIconSlot::NavigationAlbums,
+                                ThemeIcon::new(ThemeIconSlot::NavigationAlbums)
+                                    .size(px(22.0))
+                                    .color(muted)
+                                    .into_any_element(),
                                 album_count.to_string(),
                                 "张专辑",
                                 None,
                             ))
                             .child(stat_tile(
-                                ThemeIconSlot::NavigationSongs,
+                                ThemeIcon::new(ThemeIconSlot::NavigationSongs)
+                                    .size(px(22.0))
+                                    .color(muted)
+                                    .into_any_element(),
                                 track_count.to_string(),
                                 "首歌曲",
                                 None,
                             ))
                             .child(stat_tile(
-                                ThemeIconSlot::NavigationRecent,
+                                ui_svg_icon(ui_svgs::HOURGLASS, px(22.0), muted),
                                 total_minutes.to_string(),
                                 "分钟音乐",
                                 Some("ALL YOURS"),
@@ -1545,7 +1713,6 @@ impl LocalPagesView {
                 let album_str = hero_track
                     .map(|t| t.album.clone())
                     .unwrap_or_else(|| "十一月的萧邦 · Hi-Res".into());
-                let cover_opt = hero_track.and_then(|t| t.cover_url.clone());
                 let play_tid = hero_track.map(|t| t.id.clone()).unwrap_or_default();
 
                 let mut rotation_grid = div().grid().grid_cols(2).gap(px(16.0)).w_full();
@@ -1696,7 +1863,13 @@ impl LocalPagesView {
                                             .flex_row()
                                             .items_center()
                                             .gap(px(28.0))
-                                            .child(render_hero_vinyl_deck(cover_opt, false, 0.96))
+                                            .child(render_hero_vinyl_deck(
+                                                &title_str,
+                                                HeroDeckVariant::ObsidianDarkVinyl {
+                                                    accent_rgb: cover_accent_from_title(&title_str),
+                                                },
+                                                0.90,
+                                            ))
                                             .child(
                                                 div()
                                                     .flex()
@@ -1857,27 +2030,73 @@ impl LocalPagesView {
                                                 div()
                                                     .flex()
                                                     .flex_row()
+                                                    .items_center()
                                                     .justify_between()
                                                     .text_size(px(12.5))
-                                                    .child(div().text_color(muted).child("专辑"))
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .flex_row()
+                                                            .items_center()
+                                                            .gap(px(8.0))
+                                                            .text_color(muted)
+                                                            .child(
+                                                                ThemeIcon::new(
+                                                                    ThemeIconSlot::NavigationAlbums,
+                                                                )
+                                                                .size(px(13.0))
+                                                                .color(muted),
+                                                            )
+                                                            .child("专辑"),
+                                                    )
                                                     .child(format!("{album_count}  >")),
                                             )
                                             .child(
                                                 div()
                                                     .flex()
                                                     .flex_row()
+                                                    .items_center()
                                                     .justify_between()
                                                     .text_size(px(12.5))
-                                                    .child(div().text_color(muted).child("艺术家"))
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .flex_row()
+                                                            .items_center()
+                                                            .gap(px(8.0))
+                                                            .text_color(muted)
+                                                            .child(
+                                                                ThemeIcon::new(
+                                                                    ThemeIconSlot::NavigationArtists,
+                                                                )
+                                                                .size(px(13.0))
+                                                                .color(muted),
+                                                            )
+                                                            .child("艺术家"),
+                                                    )
                                                     .child(format!("{artist_count}  >")),
                                             )
                                             .child(
                                                 div()
                                                     .flex()
                                                     .flex_row()
+                                                    .items_center()
                                                     .justify_between()
                                                     .text_size(px(12.5))
-                                                    .child(div().text_color(muted).child("音乐时长"))
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .flex_row()
+                                                            .items_center()
+                                                            .gap(px(8.0))
+                                                            .text_color(muted)
+                                                            .child(ui_svg_icon(
+                                                                ui_svgs::HOURGLASS,
+                                                                px(13.0),
+                                                                muted,
+                                                            ))
+                                                            .child("音乐时长"),
+                                                    )
                                                     .child(format!("{total_minutes} 分钟")),
                                             ),
                                     )
@@ -1977,6 +2196,20 @@ impl LocalPagesView {
                                                     .text_size(px(12.0))
                                                     .font_weight(FontWeight::BOLD)
                                                     .child("最近添加"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .w(px(28.0))
+                                                    .h(px(28.0))
+                                                    .rounded_full()
+                                                    .border_1()
+                                                    .border_color(border_subtle)
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .text_size(px(11.5))
+                                                    .text_color(muted)
+                                                    .child("↗"),
                                             ),
                                     ),
                             )
@@ -2205,6 +2438,7 @@ impl LocalPagesView {
                             )
                             .child(
                                 div()
+                                    .relative()
                                     .flex_1()
                                     .h(px(4.0))
                                     .rounded_full()
@@ -2215,6 +2449,17 @@ impl LocalPagesView {
                                             .h_full()
                                             .rounded_full()
                                             .bg(sf_sage),
+                                    )
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .left(gpui::relative(0.68))
+                                            .top(px(-4.0))
+                                            .size(px(12.0))
+                                            .rounded_full()
+                                            .bg(sf_sage)
+                                            .border_2()
+                                            .border_color(sf_surface),
                                     ),
                             )
                             .child(div().text_size(px(11.0)).text_color(muted).child("70%")),
@@ -2229,9 +2474,41 @@ impl LocalPagesView {
                             .justify_between()
                             .text_size(px(11.5))
                             .text_color(muted)
-                            .child(format!("队列 {track_count}"))
-                            .child("歌词")
-                            .child("音频"),
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(5.0))
+                                    .child(
+                                        ThemeIcon::new(ThemeIconSlot::PlaybackQueue)
+                                            .size(px(12.0))
+                                            .color(muted),
+                                    )
+                                    .child(format!("队列 {track_count}")),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(5.0))
+                                    .child(ui_svg_icon(ui_svgs::LYRICS_LINES, px(12.0), muted))
+                                    .child("歌词"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(5.0))
+                                    .child(ui_svg_icon(
+                                        ui_svgs::SLIDERS_HORIZONTAL,
+                                        px(12.0),
+                                        muted,
+                                    ))
+                                    .child("音频"),
+                            ),
                     );
 
                 let mut picks_grid = div().grid().grid_cols(4).gap(px(18.0)).w_full();
@@ -2265,7 +2542,24 @@ impl LocalPagesView {
                     );
                 }
 
-                let mut sf_rows = div().flex().flex_col().gap(px(4.0));
+                let mut sf_rows = div().flex().flex_col().gap(px(2.0)).child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(14.0))
+                        .pb(px(6.0))
+                        .border_b_1()
+                        .border_color(sf_border)
+                        .text_size(px(11.0))
+                        .text_color(muted)
+                        .child(div().w(px(24.0)).child("#"))
+                        .child(div().w(px(36.0)))
+                        .child(div().flex_1().child("曲目 / 艺术家"))
+                        .child(div().w(px(220.0)).child("专辑"))
+                        .child(div().w(px(56.0)).child("时长"))
+                        .child(div().w(px(28.0))),
+                );
                 for (ti, tr) in m.tracks.iter().take(4).enumerate() {
                     let tid = tr.id.clone();
                     let act_t = self.actions.clone();
@@ -2326,6 +2620,22 @@ impl LocalPagesView {
                                     .text_size(px(12.0))
                                     .text_color(muted)
                                     .child(format_mm_ss(tr.duration_sec)),
+                            )
+                            .child(
+                                div()
+                                    .w(px(26.0))
+                                    .h(px(26.0))
+                                    .rounded_full()
+                                    .border_1()
+                                    .border_color(sf_border)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        ThemeIcon::new(ThemeIconSlot::PlaybackPlay)
+                                            .size(px(10.0))
+                                            .color(muted),
+                                    ),
                             ),
                     );
                 }
@@ -2427,9 +2737,45 @@ impl LocalPagesView {
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(12.0))
-                                            .text_color(muted)
-                                            .child("全部专辑 ↗"),
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .child(
+                                                div()
+                                                    .w(px(26.0))
+                                                    .h(px(26.0))
+                                                    .rounded_full()
+                                                    .border_1()
+                                                    .border_color(sf_border)
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .text_size(px(11.5))
+                                                    .text_color(muted)
+                                                    .child("←"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .w(px(26.0))
+                                                    .h(px(26.0))
+                                                    .rounded_full()
+                                                    .border_1()
+                                                    .border_color(sf_border)
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .text_size(px(11.5))
+                                                    .text_color(muted)
+                                                    .child("→"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .ml(px(4.0))
+                                                    .text_size(px(12.0))
+                                                    .text_color(muted)
+                                                    .child("全部专辑 ↗"),
+                                            ),
                                     ),
                             )
                             .child(picks_grid),
@@ -2459,31 +2805,40 @@ impl LocalPagesView {
                                     ),
                             )
                             .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .child(
-                                        div()
-                                            .px(px(12.0))
-                                            .py(px(5.0))
-                                            .rounded(px(8.0))
-                                            .text_size(px(12.0))
-                                            .text_color(muted)
-                                            .child("最近收听 0"),
-                                    )
-                                    .child(
-                                        div()
-                                            .px(px(12.0))
-                                            .py(px(5.0))
-                                            .rounded(px(8.0))
-                                            .bg(sf_sage.opacity(0.16))
-                                            .text_size(px(12.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(sf_sage)
-                                            .child(format!("新近入库 {track_count}")),
-                                    ),
+                                div().flex().flex_row().items_center().child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(4.0))
+                                        .p(px(3.0))
+                                        .rounded(px(10.0))
+                                        .bg(rgba(0x0f172a09))
+                                        .border_1()
+                                        .border_color(sf_border)
+                                        .child(
+                                            div()
+                                                .px(px(12.0))
+                                                .py(px(5.0))
+                                                .rounded(px(7.0))
+                                                .text_size(px(12.0))
+                                                .text_color(muted)
+                                                .child("最近收听 0"),
+                                        )
+                                        .child(
+                                            div()
+                                                .px(px(12.0))
+                                                .py(px(5.0))
+                                                .rounded(px(7.0))
+                                                .bg(sf_surface)
+                                                .border_1()
+                                                .border_color(sf_border)
+                                                .text_size(px(12.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(sf_sage)
+                                                .child(format!("新近入库 {track_count}")),
+                                        ),
+                                ),
                             )
                             .child(sf_rows),
                     );
@@ -2502,14 +2857,47 @@ impl LocalPagesView {
             }
         };
 
+        let act_locate = self.actions.clone();
         div()
-            .id("lp-home-scroll")
+            .relative()
             .size_full()
-            .overflow_y_scroll()
-            .px(px(36.0))
-            .pt(px(24.0))
-            .pb(px(124.0))
-            .child(page_content)
+            .child(
+                div()
+                    .id("lp-home-scroll")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .px(px(36.0))
+                    .pt(px(24.0))
+                    .pb(px(124.0))
+                    .child(page_content),
+            )
+            .when(matches!(variant, HomeVariant::LocalHome), |d| {
+                d.child(
+                    div()
+                        .id("home-locate-fab")
+                        .absolute()
+                        .right(px(22.0))
+                        .bottom(px(94.0))
+                        .w(px(40.0))
+                        .h(px(40.0))
+                        .rounded_full()
+                        .bg(card_surface)
+                        .border_1()
+                        .border_color(border_subtle)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, move |_ev, _w, _cx| {
+                            act_locate.dispatch(&LocalPagesAction::PlayAllTracks);
+                        })
+                        .child(ui_svg_icon(
+                            ui_svgs::CROSSHAIR_TARGET,
+                            px(17.0),
+                            rgb(0x60a5fa),
+                        )),
+                )
+            })
             .into_any_element()
     }
 
@@ -2554,6 +2942,270 @@ impl LocalPagesView {
         } else {
             rgba(0x2563eb66)
         };
+
+        // Dedicated editorial magazine Bento layout for `流派` (`35_genres.png`)
+        if matches!(
+            self.model.detail_section,
+            LibraryDetailSection::GenreBrowse | LibraryDetailSection::GenreWorkspace
+        ) {
+            let act_search_g = self.actions.clone();
+            let act_sort_g = self.actions.clone();
+            let fallback_genres: Vec<(&str, usize)> = vec![
+                ("Classical", 3),
+                ("Mandopop", 3),
+                ("Pop", 2),
+                ("Rock", 2),
+                ("Electronic", 1),
+                ("Vocal", 1),
+            ];
+            let items: Vec<(String, usize)> = if self.model.genres.len() >= 6 {
+                self.model
+                    .genres
+                    .iter()
+                    .take(6)
+                    .map(|g| (g.name.clone(), g.track_count))
+                    .collect()
+            } else {
+                let mut combined: Vec<(String, usize)> = self
+                    .model
+                    .genres
+                    .iter()
+                    .map(|g| (g.name.clone(), g.track_count))
+                    .collect();
+                for (name, cnt) in fallback_genres {
+                    if !combined.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)) {
+                        combined.push((name.to_string(), cnt));
+                    }
+                    if combined.len() >= 6 {
+                        break;
+                    }
+                }
+                combined
+            };
+
+            let render_genre_card = |idx: usize, name: String, count: usize, wide: bool| {
+                let gname = name.clone();
+                let act_g = self.actions.clone();
+                let (grad_a, grad_b) = match idx % 6 {
+                    0 => (
+                        hsla_from_rgb_u8(34, 38, 48, 0.96),
+                        hsla_from_rgb_u8(16, 18, 24, 0.98),
+                    ),
+                    1 => (
+                        hsla_from_rgb_u8(40, 36, 46, 0.96),
+                        hsla_from_rgb_u8(18, 17, 22, 0.98),
+                    ),
+                    2 => (
+                        hsla_from_rgb_u8(30, 40, 50, 0.96),
+                        hsla_from_rgb_u8(15, 19, 26, 0.98),
+                    ),
+                    3 => (
+                        hsla_from_rgb_u8(44, 34, 38, 0.96),
+                        hsla_from_rgb_u8(20, 16, 18, 0.98),
+                    ),
+                    4 => (
+                        hsla_from_rgb_u8(28, 38, 52, 0.96),
+                        hsla_from_rgb_u8(14, 18, 26, 0.98),
+                    ),
+                    _ => (
+                        hsla_from_rgb_u8(38, 38, 42, 0.96),
+                        hsla_from_rgb_u8(18, 18, 22, 0.98),
+                    ),
+                };
+                let mut card = div()
+                    .id(SharedString::from(format!("genre-bento-{idx}-{name}")))
+                    .relative()
+                    .h(px(236.0))
+                    .rounded(px(16.0))
+                    .overflow_hidden()
+                    .bg(linear_gradient(
+                        135.0,
+                        linear_color_stop(grad_a, 0.0),
+                        linear_color_stop(grad_b, 1.0),
+                    ))
+                    .border_1()
+                    .border_color(rgba(0xffffff16))
+                    .cursor_pointer()
+                    .hover(|s| s.border_color(rgba(0xffffff38)))
+                    .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                        act_g.dispatch(&LocalPagesAction::SelectGenre(gname.clone()));
+                    })
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    // Subtle monochrome vinyl/disc motif behind title
+                    .child(
+                        div()
+                            .absolute()
+                            .w(px(176.0))
+                            .h(px(176.0))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(rgba(0xffffff0f))
+                            .bg(rgba(0xffffff05))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .w(px(116.0))
+                                    .h(px(116.0))
+                                    .rounded_full()
+                                    .border_1()
+                                    .border_color(rgba(0xffffff0c))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        div()
+                                            .w(px(36.0))
+                                            .h(px(36.0))
+                                            .rounded_full()
+                                            .border_1()
+                                            .border_color(rgba(0xffffff14)),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .font_family("Georgia")
+                            .text_size(px(if wide { 34.0 } else { 26.0 }))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(0xf8fafc))
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(18.0))
+                            .bottom(px(14.0))
+                            .text_size(px(11.0))
+                            .text_color(rgba(0xffffff78))
+                            .child(format!("{count} 首歌曲")),
+                    );
+                card = if wide {
+                    card.w(gpui::relative(0.48))
+                } else {
+                    card.flex_1()
+                };
+                card
+            };
+
+            let row1 = div()
+                .flex()
+                .flex_row()
+                .gap(px(16.0))
+                .w_full()
+                .child(render_genre_card(0, items[0].0.clone(), items[0].1, true))
+                .child(render_genre_card(1, items[1].0.clone(), items[1].1, false))
+                .child(render_genre_card(2, items[2].0.clone(), items[2].1, false));
+
+            let row2 = div()
+                .flex()
+                .flex_row()
+                .gap(px(16.0))
+                .w_full()
+                .child(render_genre_card(3, items[3].0.clone(), items[3].1, false))
+                .child(render_genre_card(4, items[4].0.clone(), items[4].1, true))
+                .child(render_genre_card(5, items[5].0.clone(), items[5].1, false));
+
+            return div()
+                .id("lp-genres-scroll")
+                .size_full()
+                .overflow_y_scroll()
+                .px(px(48.0))
+                .pt(px(24.0))
+                .pb(px(116.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(20.0))
+                        .max_w(px(1240.0))
+                        .w_full()
+                        .mx_auto()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .font_family("Georgia")
+                                        .text_size(px(42.0))
+                                        .font_weight(FontWeight::BOLD)
+                                        .child("流派"),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(14.0))
+                                        .child(
+                                            div()
+                                                .id("genres-new-btn")
+                                                .px(px(12.0))
+                                                .py(px(6.0))
+                                                .rounded(px(8.0))
+                                                .text_size(px(12.5))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .cursor_pointer()
+                                                .child("+  新建流派"),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap(px(6.0))
+                                                .text_size(px(12.5))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .child(ui_svg_icon(
+                                                    ui_svgs::NETWORK_NODES,
+                                                    px(13.5),
+                                                    muted,
+                                                ))
+                                                .child("流派层级与整理"),
+                                        )
+                                        .child(
+                                            div().w(px(210.0)).child(
+                                                SearchField::new(
+                                                    "genre-search",
+                                                    self.model.search_query.clone(),
+                                                )
+                                                .placeholder("搜索流派")
+                                                .track_focus(search_focus)
+                                                .on_change(move |q, _w, _cx| {
+                                                    act_search_g.dispatch(
+                                                        &LocalPagesAction::SetSearchQuery(q),
+                                                    );
+                                                }),
+                                            ),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div().flex().flex_row().items_center().child(
+                                div()
+                                    .id("genre-sort-pill")
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(if dark { rgb(0xe2e8f0) } else { rgb(0x1e293b) })
+                                    .cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                                        act_sort_g.dispatch(&LocalPagesAction::CycleSortOrder);
+                                    })
+                                    .child("按歌曲数量  ▾"),
+                            ),
+                        )
+                        .child(row1)
+                        .child(row2),
+                )
+                .into_any_element();
+        }
 
         let tracks = self.model.tracks.clone();
         let selected_ranges = self.selection.selected_ranges.clone();
@@ -2676,7 +3328,7 @@ impl LocalPagesView {
                 })
                 .child(
                     div()
-                        .w(px(if show_online_toggle { 228.0 } else { 268.0 }))
+                        .w(px(if show_online_toggle { 276.0 } else { 268.0 }))
                         .child(
                             SearchField::new("sl-search", self.model.search_query.clone())
                                 .placeholder("搜索歌曲、歌手、专辑或文件夹")
@@ -2852,12 +3504,17 @@ impl LocalPagesView {
                                 .bg(pill_bg)
                                 .border_1()
                                 .border_color(border_subtle)
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.0))
                                 .text_size(px(12.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .cursor_pointer()
                                 .on_mouse_down(MouseButton::Left, move |_, _, _| {
                                     act_manage.dispatch(&LocalPagesAction::OpenImportSettings);
                                 })
+                                .child(ui_svg_icon(ui_svgs::SLIDERS_HORIZONTAL, px(13.0), muted))
                                 .child("库管理  ⌄"),
                         )
                         .child(
@@ -2869,6 +3526,10 @@ impl LocalPagesView {
                                 .bg(pill_bg)
                                 .border_1()
                                 .border_color(border_subtle)
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.0))
                                 .text_size(px(12.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .cursor_pointer()
@@ -2877,9 +3538,60 @@ impl LocalPagesView {
                                         LibraryDetailSection::MusicFocus,
                                     ));
                                 })
+                                .child(ui_svg_icon(ui_svgs::FILTER_FUNNEL, px(13.0), muted))
                                 .child("筛选器  ⌄"),
                         )
                         .child(search_bar(true)),
+                )
+                .into_any_element(),
+            SongListDisplayMode::FolderGrid => div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(16.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_baseline()
+                        .gap(px(12.0))
+                        .child(
+                            div()
+                                .text_size(px(30.0))
+                                .font_weight(FontWeight::BOLD)
+                                .child("文件夹"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(muted)
+                                .child("共 1 个文件夹"),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .id("sl-folder-refresh")
+                                .w(px(32.0))
+                                .h(px(32.0))
+                                .rounded_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(pill_bg))
+                                .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                                    act_refresh.dispatch(&LocalPagesAction::RefreshLibrary);
+                                })
+                                .child(div().text_size(px(15.0)).text_color(muted).child("↻")),
+                        )
+                        .child(search_bar(false)),
                 )
                 .into_any_element(),
             SongListDisplayMode::AlbumGrid | SongListDisplayMode::ArtistGrid => {
@@ -3354,7 +4066,7 @@ impl LocalPagesView {
                             .on_mouse_down(MouseButton::Left, move |_ev, _w, _cx| {
                                 act.dispatch(&LocalPagesAction::OpenAlbum(aid.clone()));
                             })
-                            .child(CoverImg::new(alb.cover_url.clone(), px(176.0), px(12.0)))
+                            .child(CoverImg::new(alb.cover_url.clone(), px(204.0), px(12.0)))
                             .child(
                                 div()
                                     .mt(px(4.0))
@@ -3475,6 +4187,58 @@ impl LocalPagesView {
                             .child(grid),
                     )
                     .child(render_az_rail(present_letters, 'C'))
+                    .into_any_element()
+            }
+            SongListDisplayMode::FolderGrid => {
+                let first_cover = self.model.tracks.first().and_then(|t| t.cover_url.clone());
+                let total = self.model.total_library_tracks.max(self.model.tracks.len());
+                let act_folder = self.actions.clone();
+                div()
+                    .id("sl-folder-grid-scroll")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .pb(px(96.0))
+                    .child(
+                        div().flex().flex_row().flex_wrap().gap(px(20.0)).child(
+                            div()
+                                .id("sl-folder-card-0")
+                                .w(px(222.0))
+                                .p(px(14.0))
+                                .rounded(px(16.0))
+                                .bg(card_bg)
+                                .border_1()
+                                .border_color(border_subtle)
+                                .hover(|s| s.border_color(rgba(0x3b82f655)))
+                                .flex()
+                                .flex_col()
+                                .gap(px(10.0))
+                                .cursor_pointer()
+                                .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                                    act_folder.dispatch(&LocalPagesAction::SetDisplayMode(
+                                        SongListDisplayMode::Table,
+                                    ));
+                                })
+                                .child(CoverImg::new(first_cover, px(192.0), px(12.0)))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(13.5))
+                                                .font_weight(FontWeight::BOLD)
+                                                .child("media-library"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.5))
+                                                .text_color(muted)
+                                                .child(format!("{total} 首")),
+                                        ),
+                                ),
+                        ),
+                    )
                     .into_any_element()
             }
         };
@@ -3751,38 +4515,135 @@ impl LocalPagesView {
             .into_any_element()
     }
 
-    fn render_playlists(&self) -> AnyElement {
+    fn render_playlists(&self, dark: bool) -> AnyElement {
         let act_new = self.actions.clone();
         let act_agg = self.actions.clone();
-        let mut grid = div().flex().flex_row().flex_wrap().gap(px(16.0));
+        let act_import = self.actions.clone();
+        let muted = if dark { rgb(0x8e98ab) } else { rgb(0x64748b) };
+        let border_subtle = if dark {
+            rgba(0xffffff14)
+        } else {
+            rgba(0x0f172a14)
+        };
+        let card_bg = if dark {
+            rgba(0x161922b8)
+        } else {
+            rgba(0xffffffe8)
+        };
+        let pill_bg = if dark {
+            rgba(0xffffff0b)
+        } else {
+            rgba(0x0f172a09)
+        };
+
+        let mut grid = div().flex().flex_row().flex_wrap().gap(px(14.0));
         for p in &self.model.playlists {
             let pid = p.id.clone();
             let act_open = self.actions.clone();
+            let badge_label = if p.is_aggregate { "聚合" } else { "应用" };
             grid = grid.child(
                 div()
                     .id(SharedString::from(format!("pl-card-{}", p.id)))
-                    .w(px(200.0))
-                    .p(px(14.0))
+                    .w(px(308.0))
+                    .h(px(74.0))
+                    .px(px(14.0))
                     .rounded(px(14.0))
-                    .bg(rgba(0xffffff0d))
+                    .bg(card_bg)
+                    .border_1()
+                    .border_color(border_subtle)
+                    .hover(|s| s.border_color(rgba(0x3b82f655)))
                     .cursor_pointer()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
                     .on_mouse_down(MouseButton::Left, move |_ev, _w, _cx| {
                         act_open.dispatch(&LocalPagesAction::OpenPlaylist(pid.clone()));
                     })
-                    .child(CoverImg::new(p.cover_url.clone(), px(172.0), px(10.0)))
                     .child(
                         div()
-                            .mt(px(8.0))
-                            .font_weight(FontWeight::BOLD)
-                            .child(p.title.clone()),
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(12.0))
+                            .min_w(px(0.0))
+                            .flex_1()
+                            .child(
+                                div()
+                                    .w(px(46.0))
+                                    .h(px(46.0))
+                                    .flex_shrink_0()
+                                    .rounded(px(10.0))
+                                    .bg(if dark {
+                                        rgba(0xffffff0d)
+                                    } else {
+                                        rgba(0x0f172a0a)
+                                    })
+                                    .border_1()
+                                    .border_color(border_subtle)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(ui_svg_icon(
+                                        if p.is_aggregate {
+                                            ui_svgs::NETWORK_NODES
+                                        } else {
+                                            ui_svgs::MUSIC_NOTE
+                                        },
+                                        px(18.0),
+                                        muted,
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .min_w(px(0.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .child(
+                                                div()
+                                                    .px(px(5.0))
+                                                    .py(px(1.0))
+                                                    .rounded(px(4.0))
+                                                    .bg(rgba(0x3b82f620))
+                                                    .text_size(px(9.5))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(rgb(0x60a5fa))
+                                                    .child(badge_label),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(13.5))
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .text_ellipsis()
+                                                    .child(p.title.clone()),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(muted)
+                                            .child(format!("{} 首", p.track_count)),
+                                    ),
+                            ),
                     )
-                    .child(div().text_size(px(11.0)).text_color(rgb(0x94a3b8)).child(
-                        if p.is_aggregate {
-                            format!("智能歌单 · {} 首", p.track_count)
-                        } else {
-                            format!("{} 首歌曲", p.track_count)
-                        },
-                    )),
+                    .child(
+                        div()
+                            .w(px(28.0))
+                            .h(px(28.0))
+                            .rounded(px(7.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(ui_svg_icon(ui_svgs::TRASH, px(14.0), muted.opacity(0.65))),
+                    ),
             );
         }
 
@@ -3790,7 +4651,7 @@ impl LocalPagesView {
             .id("lp-playlists-scroll")
             .flex()
             .flex_col()
-            .gap(px(16.0))
+            .gap(px(18.0))
             .size_full()
             .overflow_y_scroll()
             .px(px(48.0))
@@ -3802,9 +4663,12 @@ impl LocalPagesView {
                     .flex_row()
                     .items_center()
                     .justify_between()
+                    .pb(px(16.0))
+                    .border_b_1()
+                    .border_color(border_subtle)
                     .child(
                         div()
-                            .text_size(px(28.0))
+                            .text_size(px(30.0))
                             .font_weight(FontWeight::BOLD)
                             .child("歌单"),
                     )
@@ -3812,26 +4676,126 @@ impl LocalPagesView {
                         div()
                             .flex()
                             .flex_row()
-                            .gap(px(8.0))
+                            .items_center()
+                            .gap(px(10.0))
                             .child(
-                                BohrButton::new("pl-new-btn", "新建歌单")
-                                    .size(BohrButtonSize::Md)
-                                    .variant(BohrButtonVariant::Primary)
-                                    .on_click(move |_ev, _w, _cx| {
+                                div()
+                                    .id("pl-new-btn")
+                                    .px(px(14.0))
+                                    .py(px(8.0))
+                                    .rounded(px(9.0))
+                                    .bg(pill_bg)
+                                    .border_1()
+                                    .border_color(border_subtle)
+                                    .cursor_pointer()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .on_mouse_down(MouseButton::Left, move |_ev, _w, _cx| {
                                         act_new.dispatch(&LocalPagesAction::CreatePlaylist {
                                             aggregate: false,
                                         });
-                                    }),
+                                    })
+                                    .child(div().text_size(px(13.0)).child("+"))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child("新建歌单"),
+                                    ),
                             )
                             .child(
-                                BohrButton::new("pl-new-agg-btn", "新建智能歌单")
-                                    .size(BohrButtonSize::Md)
-                                    .variant(BohrButtonVariant::Secondary)
-                                    .on_click(move |_ev, _w, _cx| {
+                                div()
+                                    .id("pl-new-agg-btn")
+                                    .px(px(14.0))
+                                    .py(px(8.0))
+                                    .rounded(px(9.0))
+                                    .bg(pill_bg)
+                                    .border_1()
+                                    .border_color(border_subtle)
+                                    .cursor_pointer()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .on_mouse_down(MouseButton::Left, move |_ev, _w, _cx| {
                                         act_agg.dispatch(&LocalPagesAction::CreatePlaylist {
                                             aggregate: true,
                                         });
-                                    }),
+                                    })
+                                    .child(ui_svg_icon(ui_svgs::NETWORK_NODES, px(13.5), muted))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child("新建聚合歌单"),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("pl-import-ext-btn")
+                                    .px(px(15.0))
+                                    .py(px(8.0))
+                                    .rounded(px(9.0))
+                                    .bg(rgb(0x2563eb))
+                                    .text_color(rgb(0xffffff))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .on_mouse_down(MouseButton::Left, move |_ev, _w, _cx| {
+                                        act_import.dispatch(&LocalPagesAction::OpenImportSettings);
+                                    })
+                                    .child(ui_svg_icon(
+                                        ui_svgs::DOWNLOAD_TRAY,
+                                        px(13.5),
+                                        rgb(0xffffff),
+                                    ))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child("导入外部歌单"),
+                                    ),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_end()
+                    .child(
+                        div()
+                            .w(px(268.0))
+                            .h(px(34.0))
+                            .px(px(14.0))
+                            .rounded_full()
+                            .bg(if dark {
+                                rgba(0x10141ee0)
+                            } else {
+                                rgba(0xffffffe8)
+                            })
+                            .border_1()
+                            .border_color(border_subtle)
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                ThemeIcon::new(ThemeIconSlot::LibrarySearch)
+                                    .size(px(13.0))
+                                    .color(muted),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(muted)
+                                    .child("搜索歌单名称或类型"),
                             ),
                     ),
             )
@@ -3839,61 +4803,148 @@ impl LocalPagesView {
             .into_any_element()
     }
 
-    fn render_recent(&self) -> AnyElement {
-        let scopes = [
-            ("此设备", RecentScope::Device),
-            ("所有设备", RecentScope::All),
-        ];
-        let mut scope_row = div().flex().flex_row().gap(px(8.0));
-        for (label, sc) in scopes {
-            let act = self.actions.clone();
-            scope_row = scope_row.child(
-                BohrButton::new(format!("rec-scope-{label}"), label)
-                    .size(BohrButtonSize::Sm)
-                    .variant(if self.model.recent_scope == sc {
-                        BohrButtonVariant::Primary
-                    } else {
-                        BohrButtonVariant::Secondary
-                    })
-                    .on_click(move |_ev, _w, _cx| {
-                        act.dispatch(&LocalPagesAction::SetRecentScope(sc));
-                    }),
-            );
-        }
+    fn render_recent(&self, dark: bool) -> AnyElement {
+        let act_play_all = self.actions.clone();
+        let act_shuffle = self.actions.clone();
+        let act_refresh = self.actions.clone();
+        let act_scope = self.actions.clone();
+        let next_scope = if self.model.recent_scope == RecentScope::All {
+            RecentScope::Device
+        } else {
+            RecentScope::All
+        };
+        let scope_label = match self.model.recent_scope {
+            RecentScope::All => "全平台  ⌄",
+            RecentScope::Device => "此设备  ⌄",
+        };
+        let muted = if dark { rgb(0x8e98ab) } else { rgb(0x64748b) };
+        let border_subtle = if dark {
+            rgba(0xffffff14)
+        } else {
+            rgba(0x0f172a14)
+        };
+        let card_bg = if dark {
+            rgba(0x161922aa)
+        } else {
+            rgba(0xffffffd8)
+        };
+        let pill_bg = if dark {
+            rgba(0xffffff0b)
+        } else {
+            rgba(0x0f172a09)
+        };
 
-        let mut list = div().flex().flex_col().gap(px(6.0));
-        for t in self.model.recent_tracks.iter().take(50) {
-            let tid = t.id.clone();
-            let act = self.actions.clone();
-            list = list.child(
-                div()
-                    .id(SharedString::from(format!("rec-row-{}", t.id)))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .p(px(10.0))
-                    .rounded(px(10.0))
-                    .bg(rgba(0xffffff0a))
-                    .cursor_pointer()
-                    .on_mouse_down(MouseButton::Left, move |_ev, _w, _cx| {
-                        act.dispatch(&LocalPagesAction::PlayTrack(tid.clone()));
-                    })
-                    .child(format!("{} — {}", t.title, t.artist))
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(rgb(0x94a3b8))
-                            .child(format_mm_ss(t.duration_sec)),
-                    ),
-            );
-        }
+        let body: AnyElement = if self.model.recent_tracks.is_empty() {
+            div()
+                .flex_1()
+                .min_h(px(460.0))
+                .w_full()
+                .rounded(px(16.0))
+                .bg(card_bg)
+                .border_1()
+                .border_color(border_subtle)
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(10.0))
+                .child(ui_svg_icon(ui_svgs::WAVEFORM, px(36.0), muted.opacity(0.6)))
+                .child(
+                    div()
+                        .mt(px(4.0))
+                        .text_size(px(16.0))
+                        .font_weight(FontWeight::BOLD)
+                        .child("暂无播放记录"),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(muted)
+                        .child("播放歌曲后，记录会显示在这里。"),
+                )
+                .into_any_element()
+        } else {
+            let mut list = div()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .p(px(10.0))
+                .rounded(px(16.0))
+                .bg(card_bg)
+                .border_1()
+                .border_color(border_subtle);
+            for (idx, t) in self.model.recent_tracks.iter().take(50).enumerate() {
+                let tid = t.id.clone();
+                let act = self.actions.clone();
+                list = list.child(
+                    div()
+                        .id(SharedString::from(format!("rec-row-{idx}-{}", t.id)))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(14.0))
+                        .px(px(12.0))
+                        .py(px(8.0))
+                        .rounded(px(10.0))
+                        .hover(|s| {
+                            s.bg(if dark {
+                                rgba(0xffffff0b)
+                            } else {
+                                rgba(0x0f172a08)
+                            })
+                        })
+                        .cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, move |_ev, _w, _cx| {
+                            act.dispatch(&LocalPagesAction::PlayTrack(tid.clone()));
+                        })
+                        .child(CoverImg::new(t.cover_url.clone(), px(40.0), px(7.0)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .text_size(px(13.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_ellipsis()
+                                        .child(t.title.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(muted)
+                                        .text_ellipsis()
+                                        .child(t.artist.clone()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .w(px(220.0))
+                                .text_size(px(12.0))
+                                .text_color(muted)
+                                .text_ellipsis()
+                                .child(t.album.clone()),
+                        )
+                        .child(
+                            div()
+                                .w(px(56.0))
+                                .text_size(px(12.0))
+                                .text_color(muted)
+                                .child(format_mm_ss(t.duration_sec)),
+                        ),
+                );
+            }
+            list.into_any_element()
+        };
 
         div()
             .id("lp-recent-scroll")
             .flex()
             .flex_col()
-            .gap(px(14.0))
+            .gap(px(18.0))
             .size_full()
             .overflow_y_scroll()
             .px(px(48.0))
@@ -3901,12 +4952,184 @@ impl LocalPagesView {
             .pb(px(116.0))
             .child(
                 div()
-                    .text_size(px(28.0))
-                    .font_weight(FontWeight::BOLD)
-                    .child("最近播放"),
+                    .flex()
+                    .flex_row()
+                    .items_end()
+                    .justify_between()
+                    .gap(px(16.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .text_size(px(30.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .line_height(px(34.0))
+                                    .child("最近播放"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(10.0))
+                                    .child(
+                                        div()
+                                            .id("rec-play-all")
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(7.0))
+                                            .px(px(15.0))
+                                            .py(px(7.0))
+                                            .rounded_full()
+                                            .bg(pill_bg)
+                                            .border_1()
+                                            .border_color(border_subtle)
+                                            .cursor_pointer()
+                                            .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                                                act_play_all
+                                                    .dispatch(&LocalPagesAction::PlayAllTracks);
+                                            })
+                                            .child(
+                                                ThemeIcon::new(ThemeIconSlot::PlaybackPlay)
+                                                    .size(px(12.0)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.5))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .child("播放全部"),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("rec-shuffle")
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(7.0))
+                                            .px(px(15.0))
+                                            .py(px(7.0))
+                                            .rounded_full()
+                                            .bg(pill_bg)
+                                            .border_1()
+                                            .border_color(border_subtle)
+                                            .cursor_pointer()
+                                            .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                                                act_shuffle
+                                                    .dispatch(&LocalPagesAction::ShuffleAllTracks);
+                                            })
+                                            .child(
+                                                ThemeIcon::new(ThemeIconSlot::LibraryShuffle)
+                                                    .size(px(12.0)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.5))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .child("随机播放"),
+                                            ),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .id("rec-refresh")
+                                    .w(px(32.0))
+                                    .h(px(32.0))
+                                    .rounded_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                                        act_refresh.dispatch(&LocalPagesAction::RefreshLibrary);
+                                    })
+                                    .child(div().text_size(px(15.0)).text_color(muted).child("↻")),
+                            )
+                            .child(
+                                div()
+                                    .id("rec-platform-pill")
+                                    .px(px(14.0))
+                                    .py(px(7.0))
+                                    .rounded_full()
+                                    .bg(pill_bg)
+                                    .border_1()
+                                    .border_color(border_subtle)
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                                        act_scope.dispatch(&LocalPagesAction::SetRecentScope(
+                                            next_scope,
+                                        ));
+                                    })
+                                    .child(ui_svg_icon(ui_svgs::BOLT, px(13.0), muted))
+                                    .child(scope_label),
+                            )
+                            .child(
+                                div()
+                                    .id("rec-filter-pill")
+                                    .px(px(14.0))
+                                    .py(px(7.0))
+                                    .rounded_full()
+                                    .bg(pill_bg)
+                                    .border_1()
+                                    .border_color(border_subtle)
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(ui_svg_icon(ui_svgs::FILTER_FUNNEL, px(13.0), muted))
+                                    .child("筛选器  ⌄"),
+                            )
+                            .child(
+                                div()
+                                    .w(px(230.0))
+                                    .h(px(34.0))
+                                    .px(px(14.0))
+                                    .rounded_full()
+                                    .bg(if dark {
+                                        rgba(0x10141ee0)
+                                    } else {
+                                        rgba(0xffffffe8)
+                                    })
+                                    .border_1()
+                                    .border_color(border_subtle)
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        ThemeIcon::new(ThemeIconSlot::LibrarySearch)
+                                            .size(px(13.0))
+                                            .color(muted),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .text_color(muted)
+                                            .child("搜索最近播放的歌曲..."),
+                                    ),
+                            ),
+                    ),
             )
-            .child(scope_row)
-            .child(list)
+            .child(body)
             .into_any_element()
     }
 
@@ -4254,8 +5477,8 @@ impl Render for LocalPagesView {
         let content = match self.model.route {
             LocalPageRoute::Home => self.render_home(dark),
             LocalPageRoute::SongList => self.render_song_list(dark, window, cx),
-            LocalPageRoute::Playlists => self.render_playlists(),
-            LocalPageRoute::RecentPlayback => self.render_recent(),
+            LocalPageRoute::Playlists => self.render_playlists(dark),
+            LocalPageRoute::RecentPlayback => self.render_recent(dark),
             LocalPageRoute::ListeningAnalytics => self.render_analytics(dark),
         };
         div().size_full().text_color(ink).child(content)

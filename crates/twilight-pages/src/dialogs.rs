@@ -14,7 +14,7 @@ use twilight_core::{
 use twilight_theme::ThemeIconSlot;
 use twilight_ui::{
     BohrButton, BohrButtonSize, BohrButtonVariant, BohrInput, BohrSwitch, ModalDialogShell,
-    PopoverSurface, SearchField, ThemeIcon,
+    PopoverSurface, SearchField, ThemeIcon, ui_svg_icon, ui_svgs,
 };
 
 /// Canonical enumeration covering all 26 modal dialogs + 2 anchored popovers/flyouts.
@@ -893,66 +893,230 @@ impl DialogsHostView {
     fn render_task_center_popover(&self) -> AnyElement {
         let act_dnd = self.actions.clone();
         let act_clr = self.actions.clone();
-        let mut rows = div()
-            .id("tc-rows-scroll")
+        let act_close = self.actions.clone();
+
+        let body_el: AnyElement = if self.model.tasks.is_empty() {
+            div()
+                .w_full()
+                .h(px(270.0))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .size(px(48.0))
+                        .rounded(px(14.0))
+                        .bg(rgba(0x2563eb1c))
+                        .border_1()
+                        .border_color(rgba(0x3b82f62e))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(ui_svg_icon(ui_svgs::BELL_OUTLINE, px(20.0), rgb(0x60a5fa))),
+                )
+                .child(
+                    div()
+                        .text_size(px(13.5))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(0xf8fafc))
+                        .child("暂无任务和通知"),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(rgb(0x8e98ab))
+                        .child("新的通知会出现在这里"),
+                )
+                .into_any_element()
+        } else {
+            let mut rows = div()
+                .id("tc-rows-scroll")
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .h(px(270.0))
+                .p(px(12.0))
+                .overflow_y_scroll();
+            for task in &self.model.tasks {
+                rows = rows.child(
+                    div()
+                        .p(px(12.0))
+                        .rounded(px(10.0))
+                        .bg(rgba(0xffffff08))
+                        .border_1()
+                        .border_color(rgba(0xffffff10))
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.0))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(0xf8fafc))
+                                .child(task.title.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(rgb(0x8e98ab))
+                                .child(task.detail.clone()),
+                        ),
+                );
+            }
+            rows.into_any_element()
+        };
+
+        div()
+            .id("task-center-popover")
+            .occlude()
+            .w(px(380.0))
+            .rounded(px(16.0))
+            .bg(rgb(0x16181d))
+            .border_1()
+            .border_color(rgba(0xffffff1a))
+            .overflow_hidden()
             .flex()
             .flex_col()
-            .gap(px(6.0))
-            .max_h(px(280.0))
-            .overflow_y_scroll();
-        for task in &self.model.tasks {
-            rows = rows.child(
-                div()
-                    .p(px(8.0))
-                    .rounded(px(8.0))
-                    .bg(rgba(0xffffff0a))
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(task.title.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(rgb(0x94a3b8))
-                            .child(task.detail.clone()),
-                    ),
-            );
-        }
-
-        PopoverSurface::new("task-center-popover")
-            .corner_radius(px(14.0))
-            .padding(px(14.0))
+            .on_mouse_down(MouseButton::Left, |_ev, _w, cx| {
+                cx.stop_propagation();
+            })
+            // Header (`任务与通知` + moon DND + `×`)
             .child(
                 div()
+                    .px(px(18.0))
+                    .py(px(14.0))
+                    .border_b_1()
+                    .border_color(rgba(0xffffff10))
                     .flex()
-                    .flex_col()
-                    .w(px(340.0))
-                    .gap(px(10.0))
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(15.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(0xf8fafc))
+                            .child("任务与通知"),
+                    )
                     .child(
                         div()
                             .flex()
                             .flex_row()
                             .items_center()
-                            .justify_between()
-                            .child(div().font_weight(FontWeight::BOLD).child("Tasks & Notices"))
+                            .gap(px(12.0))
                             .child(
-                                BohrSwitch::new("tc-dnd", self.model.do_not_disturb).on_toggle(
-                                    move |_v, _w, _cx| {
+                                div()
+                                    .id("tc-dnd")
+                                    .size(px(26.0))
+                                    .rounded(px(6.0))
+                                    .hover(|s| s.bg(rgba(0xffffff10)))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, move |_ev, _w, _cx| {
                                         act_dnd.dispatch(&DialogsAction::ToggleDoNotDisturb);
-                                    },
-                                ),
+                                    })
+                                    .child(ui_svg_icon(
+                                        ui_svgs::MOON,
+                                        px(14.0),
+                                        if self.model.do_not_disturb {
+                                            rgb(0x60a5fa)
+                                        } else {
+                                            rgb(0x94a3b8)
+                                        },
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .id("tc-close")
+                                    .size(px(26.0))
+                                    .rounded(px(6.0))
+                                    .hover(|s| s.bg(rgba(0xffffff10)))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .text_size(px(14.0))
+                                    .text_color(rgb(0x94a3b8))
+                                    .on_mouse_down(MouseButton::Left, move |_ev, _w, _cx| {
+                                        act_close.dispatch(&DialogsAction::ToggleTaskCenter);
+                                    })
+                                    .child("×"),
                             ),
-                    )
-                    .child(rows)
+                    ),
+            )
+            // Filter tabs (`全部`, `进行中`, `需处理`)
+            .child(
+                div()
+                    .px(px(18.0))
+                    .py(px(10.0))
+                    .border_b_1()
+                    .border_color(rgba(0xffffff0c))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(10.0))
                     .child(
-                        BohrButton::new("tc-clear", "Clear")
-                            .size(BohrButtonSize::Sm)
-                            .variant(BohrButtonVariant::Ghost)
-                            .on_click(move |_ev, _w, _cx| {
+                        div()
+                            .px(px(11.0))
+                            .py(px(4.0))
+                            .rounded(px(7.0))
+                            .bg(rgba(0x2563eb26))
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(0xf8fafc))
+                            .child("全部"),
+                    )
+                    .child(
+                        div()
+                            .px(px(8.0))
+                            .py(px(4.0))
+                            .text_size(px(11.5))
+                            .text_color(rgb(0x8e98ab))
+                            .child("进行中"),
+                    )
+                    .child(
+                        div()
+                            .px(px(8.0))
+                            .py(px(4.0))
+                            .text_size(px(11.5))
+                            .text_color(rgb(0x8e98ab))
+                            .child("需处理"),
+                    ),
+            )
+            // Main list / empty state
+            .child(body_el)
+            // Footer (`最近 50 条 · 待处理记录保留` | `清空记录`)
+            .child(
+                div()
+                    .px(px(18.0))
+                    .py(px(12.0))
+                    .border_t_1()
+                    .border_color(rgba(0xffffff10))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(rgb(0x64748b))
+                            .child("最近 50 条 · 待处理记录保留"),
+                    )
+                    .child(
+                        div()
+                            .id("tc-clear")
+                            .text_size(px(11.5))
+                            .text_color(rgb(0x64748b))
+                            .hover(|s| s.text_color(rgb(0xf8fafc)))
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, move |_ev, _w, _cx| {
                                 act_clr.dispatch(&DialogsAction::ClearNotifications);
-                            }),
+                            })
+                            .child("清空记录"),
                     ),
             )
             .into_any_element()

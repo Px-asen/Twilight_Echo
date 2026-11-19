@@ -10,14 +10,15 @@ use super::{
     WorkspacePalette, labeled_slider_row, section_heading, workspace_card, workspace_palette,
 };
 use crate::controls::{BohrButton, BohrButtonSize, BohrButtonVariant, BohrInput};
+use crate::cover_art::{HeroDeckVariant, hero_deck_image_source};
 use crate::hsla_from_rgb_u8;
-use crate::icons::ThemeIcon;
+use crate::icons::{ThemeIcon, ui_svg_icon, ui_svgs};
 use crate::overlays::ModalDialogShell;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, ElementId, FontWeight, InteractiveElement as _, IntoElement, MouseButton, ParentElement,
-    PathBuilder, Pixels, Point, RenderOnce, SharedString, StyleRefinement, Styled, Window, canvas,
-    div, linear_color_stop, linear_gradient, point, px, rgb, rgba,
+    App, ElementId, FontWeight, InteractiveElement as _, IntoElement, MouseButton, ObjectFit,
+    ParentElement, RenderOnce, SharedString, StyleRefinement, Styled, StyledImage as _, Window,
+    div, img, linear_color_stop, linear_gradient, px, rgb, rgba,
 };
 use serde::{Deserialize, Serialize};
 use std::rc::Rc;
@@ -813,93 +814,38 @@ impl AppearancePageView {
             )
     }
 
-    fn render_mini_vinyl_canvas(show_front_sleeve: bool) -> gpui::Div {
-        let circle_pts = |cx_f: f32, cy_f: f32, r: f32, seg: usize| -> Vec<Point<Pixels>> {
-            (0..seg)
-                .map(|i| {
-                    let a = (i as f32 / seg as f32) * std::f32::consts::TAU;
-                    point(px(cx_f + r * a.cos()), px(cy_f + r * a.sin()))
-                })
-                .collect()
+    fn render_mini_vinyl_canvas(show_front_sleeve: bool, preview_dark: bool) -> gpui::Div {
+        let variant = if show_front_sleeve {
+            HeroDeckVariant::WorkshopDarkSleeve { dark: preview_dark }
+        } else {
+            HeroDeckVariant::EmptyOnlineSleeve { dark: preview_dark }
         };
-
-        let vinyl_layer = canvas(
-            |bounds, _, _| bounds,
-            move |bounds, _, win, _| {
-                let cx_f = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.62;
-                let cy_f = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.50;
-                let r = 74.0_f32;
-
-                // Soft shadow
-                let sh_pts = circle_pts(cx_f + 3.0, cy_f + 6.0, r + 3.0, 56);
-                let mut sh_pb = PathBuilder::fill();
-                sh_pb.add_polygon(&sh_pts, true);
-                if let Ok(path) = sh_pb.build() {
-                    win.paint_path(path, hsla_from_rgb_u8(0, 0, 0, 0.35));
-                }
-
-                // Pure white grooved vinyl body
-                let outer_pts = circle_pts(cx_f, cy_f, r, 64);
-                let mut body_pb = PathBuilder::fill();
-                body_pb.add_polygon(&outer_pts, true);
-                if let Ok(path) = body_pb.build() {
-                    win.paint_path(path, hsla_from_rgb_u8(244, 246, 250, 0.98));
-                }
-
-                for i in 0..8 {
-                    let g_r = r * (0.44 + (i as f32) * 0.068);
-                    let g_pts = circle_pts(cx_f, cy_f, g_r, 56);
-                    let mut g_pb = PathBuilder::stroke(px(0.9));
-                    g_pb.add_polygon(&g_pts, true);
-                    if let Ok(path) = g_pb.build() {
-                        win.paint_path(path, hsla_from_rgb_u8(204, 210, 222, 0.60));
-                    }
-                }
-
-                // Royal-blue center label
-                let lbl_pts = circle_pts(cx_f, cy_f, r * 0.32, 40);
-                let mut lbl_pb = PathBuilder::fill();
-                lbl_pb.add_polygon(&lbl_pts, true);
-                if let Ok(path) = lbl_pb.build() {
-                    win.paint_path(path, hsla_from_rgb_u8(37, 99, 235, 1.0));
-                }
-                let hole_pts = circle_pts(cx_f, cy_f, r * 0.10, 24);
-                let mut hole_pb = PathBuilder::fill();
-                hole_pb.add_polygon(&hole_pts, true);
-                if let Ok(path) = hole_pb.build() {
-                    win.paint_path(path, hsla_from_rgb_u8(18, 24, 38, 0.92));
-                }
-            },
-        )
-        .absolute()
-        .inset_0();
-
         div()
             .relative()
-            .w(px(260.0))
-            .h(px(176.0))
+            .w(px(280.0))
+            .h(px(210.0))
             .flex_shrink_0()
-            .flex()
-            .items_center()
-            .child(vinyl_layer)
+            .child(
+                img(hero_deck_image_source(variant))
+                    .size_full()
+                    .object_fit(ObjectFit::Contain),
+            )
             .when(show_front_sleeve, |this| {
                 this.child(
                     div()
-                        .ml(px(18.0))
-                        .w(px(142.0))
-                        .h(px(142.0))
-                        .rounded(px(14.0))
-                        .bg(rgb(0x232730))
-                        .border_1()
-                        .border_color(rgba(0xffffff16))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            ThemeIcon::new(ThemeIconSlot::NavigationSongs)
-                                .size(px(44.0))
-                                .color(rgba(0xffffff88)),
-                        ),
+                        .absolute()
+                        .left(px(88.0))
+                        .top(px(80.0))
+                        .child(ui_svg_icon(ui_svgs::MUSIC_NOTE, px(42.0), rgba(0xffffff99))),
+                )
+            })
+            .when(!show_front_sleeve, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .left(px(54.0))
+                        .top(px(64.0))
+                        .child(ui_svg_icon(ui_svgs::HEADPHONES, px(24.0), rgba(0xffffffc8))),
                 )
             })
     }
@@ -1182,7 +1128,7 @@ impl AppearancePageView {
                             }),
                     ),
             )
-            .child(Self::render_mini_vinyl_canvas(is_workshop));
+            .child(Self::render_mini_vinyl_canvas(is_workshop, preview_dark));
 
         // Middle content differs cleanly between Adjust/Studio (`电台与播客` + `最近听过`) vs Workshop (`48 / 2 / 2` stats)
         let mid_section = if is_workshop {
@@ -1495,23 +1441,26 @@ impl AppearancePageView {
             );
 
         div()
-            .w(px(880.0))
+            .w(px(1050.0))
+            .max_w_full()
             .rounded(px(12.0))
-            .bg(stage_bg)
-            .border_1()
-            .border_color(border_c)
+            .bg(if preview_dark {
+                rgba(0x11131800)
+            } else {
+                rgb(0xf6f7fb)
+            })
             .overflow_hidden()
             .flex()
             .flex_col()
             .child(mini_titlebar)
             .child(
                 div()
-                    .px(px(62.0))
-                    .pt(px(22.0))
-                    .pb(px(14.0))
+                    .px(px(82.0))
+                    .pt(px(26.0))
+                    .pb(px(12.0))
                     .flex()
                     .flex_col()
-                    .gap(px(14.0))
+                    .gap(px(16.0))
                     .child(
                         div()
                             .flex()
@@ -1525,12 +1474,19 @@ impl AppearancePageView {
                                     .text_color(ink)
                                     .child("夜深了"),
                             )
-                            .child(
-                                div()
-                                    .text_size(px(10.5))
-                                    .text_color(muted)
-                                    .child("⊞  添加本地音乐"),
-                            ),
+                            .when(!is_workshop, |d| {
+                                d.child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(5.0))
+                                        .text_size(px(10.5))
+                                        .text_color(muted)
+                                        .child(ui_svg_icon(ui_svgs::FOLDER_PLUS, px(12.0), muted))
+                                        .child("添加本地音乐"),
+                                )
+                            }),
                     )
                     .child(hero_card)
                     .child(mid_section)
@@ -1889,18 +1845,30 @@ impl AppearancePageView {
         let on_redo = self.actions.on_redo.clone();
         let on_save = self.actions.on_save.clone();
 
-        let dock_parts: [(&str, &str, AppearancePartId); 11] = [
-            ("▢", "整窗", AppearancePartId::Overview),
-            ("◻", "内框背景", AppearancePartId::InnerPanel),
-            ("◱", "外框", AppearancePartId::OuterPanel),
-            ("⋮", "控件", AppearancePartId::Controls),
-            ("≡", "侧边栏", AppearancePartId::Navigation),
-            ("▭", "标题栏", AppearancePartId::Background),
-            ("▷", "播放栏", AppearancePartId::PlayerBar),
-            ("♪", "播放页", AppearancePartId::PlayerPage),
-            ("❐", "卡片", AppearancePartId::Card),
-            ("Aa", "文字", AppearancePartId::GlobalFont),
-            ("◐", "配色", AppearancePartId::AppearanceTheme),
+        let dock_parts: [(&'static [u8], &'static str, AppearancePartId); 11] = [
+            (ui_svgs::MONITOR, "整窗", AppearancePartId::Overview),
+            (
+                ui_svgs::SQUARE_OUTLINE,
+                "内框背景",
+                AppearancePartId::InnerPanel,
+            ),
+            (ui_svgs::FRAME_OUTLINE, "外框", AppearancePartId::OuterPanel),
+            (
+                ui_svgs::SLIDERS_HORIZONTAL,
+                "控件",
+                AppearancePartId::Controls,
+            ),
+            (
+                ui_svgs::LYRICS_LINES,
+                "侧边栏",
+                AppearancePartId::Navigation,
+            ),
+            (ui_svgs::HEADER_BAR, "标题栏", AppearancePartId::Background),
+            (ui_svgs::PLAY_CIRCLE, "播放栏", AppearancePartId::PlayerBar),
+            (ui_svgs::MUSIC_NOTE, "播放页", AppearancePartId::PlayerPage),
+            (ui_svgs::LAYERS_CARD, "卡片", AppearancePartId::Card),
+            (ui_svgs::TYPE_AA, "文字", AppearancePartId::GlobalFont),
+            (ui_svgs::PALETTE, "配色", AppearancePartId::AppearanceTheme),
         ];
 
         let active_part = if model.active_tab == AppearanceWorkspaceTab::Adjust {
@@ -1910,7 +1878,7 @@ impl AppearancePageView {
         };
 
         let mut parts_row = div().flex().flex_row().items_center().gap(px(4.0));
-        for (icon, lbl, pid) in dock_parts {
+        for (icon_svg, lbl, pid) in dock_parts {
             let selected = active_part == pid;
             let on_sel = self.actions.on_select_part.clone();
             let on_tab = self.actions.on_select_tab.clone();
@@ -1937,7 +1905,7 @@ impl AppearancePageView {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(5.0))
+                    .gap(px(6.0))
                     .text_size(px(11.5))
                     .font_weight(if selected {
                         FontWeight::BOLD
@@ -1956,7 +1924,11 @@ impl AppearancePageView {
                             }
                         }
                     })
-                    .child(div().text_size(px(11.0)).child(icon))
+                    .child(ui_svg_icon(
+                        icon_svg,
+                        px(13.0),
+                        if selected { ink } else { muted },
+                    ))
                     .child(lbl),
             );
         }
@@ -2111,11 +2083,18 @@ impl AppearancePageView {
                     )
                     .child(
                         div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
                             .text_size(px(11.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(ink)
+                            .when(model.active_tab == AppearanceWorkspaceTab::Adjust, |this| {
+                                this.child(ui_svg_icon(ui_svgs::EXPAND_PREVIEW, px(13.0), ink))
+                            })
                             .child(if model.active_tab == AppearanceWorkspaceTab::Adjust {
-                                "⛶  全窗口预览"
+                                "全窗口预览"
                             } else {
                                 "恢复本分类"
                             }),
@@ -2145,7 +2124,9 @@ impl RenderOnce for AppearancePageView {
             .flex()
             .flex_col()
             .justify_between()
-            .size_full()
+            .w_full()
+            .h_full()
+            .min_h(px(800.0))
             .bg(if pal.is_dark {
                 hsla_from_rgb_u8(16, 18, 22, 1.0)
             } else {

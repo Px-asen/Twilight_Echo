@@ -7,6 +7,7 @@
 use crate::icons::{ThemeIcon, resolve_image_source};
 use crate::overlays::{PopoverSurface, SmoothedValue};
 use crate::theme_cx::{ActiveThemeState, hsla_from_rgb_u8};
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Anchor, App, Background, Bounds, ClickEvent, DispatchPhase, ElementId, FocusHandle, Hsla,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
@@ -605,6 +606,7 @@ pub struct BohrSwitch {
     checked: bool,
     size: BohrSwitchSize,
     disabled: bool,
+    subtle_off: bool,
     transition_progress: Option<f32>,
     on_toggle: Option<Rc<dyn Fn(bool, &mut Window, &mut App)>>,
 }
@@ -616,6 +618,7 @@ impl BohrSwitch {
             checked,
             size: BohrSwitchSize::Md,
             disabled: false,
+            subtle_off: false,
             transition_progress: None,
             on_toggle: None,
         }
@@ -628,6 +631,12 @@ impl BohrSwitch {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Uses a low-contrast muted track & thumb when OFF (matching Electron DSP / EQ switches).
+    pub fn subtle_off(mut self, subtle: bool) -> Self {
+        self.subtle_off = subtle;
         self
     }
 
@@ -670,10 +679,18 @@ impl RenderOnce for BohrSwitch {
             .transition_progress
             .unwrap_or(if self.checked { 1.0 } else { 0.0 });
         let thumb_left = inset + travel * t;
-        let track_bg = if self.checked || t >= 0.5 {
+        let is_on = self.checked || t >= 0.5;
+        let track_bg = if is_on {
             track_active
+        } else if self.subtle_off {
+            hsla_from_rgb_u8(255, 255, 255, 0.05)
         } else {
             track_inactive
+        };
+        let resolved_thumb_bg = if !is_on && self.subtle_off {
+            hsla_from_rgb_u8(148, 163, 184, 0.36)
+        } else {
+            thumb_bg
         };
 
         let mut root = div()
@@ -683,7 +700,11 @@ impl RenderOnce for BohrSwitch {
             .h(px(h))
             .flex_shrink_0()
             .rounded(px(999.0))
-            .bg(track_bg);
+            .bg(track_bg)
+            .when(!is_on && self.subtle_off, |this| {
+                this.border_1()
+                    .border_color(hsla_from_rgb_u8(255, 255, 255, 0.14))
+            });
 
         if self.disabled {
             root = root.opacity(0.45);
@@ -702,7 +723,7 @@ impl RenderOnce for BohrSwitch {
                 .left(px(thumb_left))
                 .size(px(thumb))
                 .rounded(px(999.0))
-                .bg(thumb_bg)
+                .bg(resolved_thumb_bg)
                 .shadow(vec![thumb_shadow]),
         )
     }

@@ -20,9 +20,9 @@ use std::sync::Arc;
 use twilight_theme::ThemeIconSlot;
 use twilight_ui::{
     ActiveThemeState, BohrButton, BohrButtonSize, BohrButtonVariant, BohrIconButton, BohrInput,
-    BohrSlider, BohrSwitch, BohrSwitchSize, CoverImg, ExplicitBadge, FluidBackdropView,
-    LiquidGlassBox, OverlayScrollbar, ProgressScrubBar, SearchField, ThemeIcon,
-    resolve_image_source,
+    BohrSlider, BohrSwitch, CoverImg, ExplicitBadge, FluidBackdropView, LiquidGlassBox,
+    OverlayScrollbar, ProgressScrubBar, SearchField, ThemeIcon, resolve_image_source, ui_svg_icon,
+    ui_svgs,
 };
 
 /// Generic `Render` host wrapper for mounting any [`IntoElement`] hub view as a stateful GPUI `Entity`.
@@ -1063,8 +1063,11 @@ impl RenderOnce for StreamingPageView {
             }
         };
 
-        let show_tabs_and_search =
-            self.model.active_tab != StreamingTab::Home || self.model.detail.is_some();
+        let is_search = self.model.active_tab == StreamingTab::Search;
+        let show_providers = matches!(
+            self.model.active_tab,
+            StreamingTab::Home | StreamingTab::Discover | StreamingTab::Library
+        );
 
         let search_focus = make_focus_handle("streaming-search-bar", window, cx);
         let bus_search_chg = self.actions.clone();
@@ -1072,7 +1075,7 @@ impl RenderOnce for StreamingPageView {
         let bus_search_clr = self.actions.clone();
         let top_search =
             SearchField::new("streaming-unified-search", self.model.search_query.clone())
-                .placeholder("搜索在线歌曲、专辑、歌单与歌手...")
+                .placeholder("搜索歌曲、歌单、歌手")
                 .track_focus(search_focus)
                 .on_change(move |q, win, _| {
                     bus_search_chg.emit(&StreamingAction::UpdateSearchQuery(q));
@@ -1085,12 +1088,12 @@ impl RenderOnce for StreamingPageView {
                     bus_search_clr.emit(&StreamingAction::UpdateSearchQuery(String::new()));
                     win.refresh();
                 })
-                .w(px(280.0));
+                .w(px(340.0));
 
         let page_title = match self.model.active_tab {
             StreamingTab::Home => "推荐主页",
             StreamingTab::Discover => "发现歌单",
-            StreamingTab::Library => "我的音乐库",
+            StreamingTab::Library => "音乐库",
             StreamingTab::Cloud => "音乐云盘",
             StreamingTab::Search => "搜索",
         };
@@ -1115,12 +1118,14 @@ impl RenderOnce for StreamingPageView {
                             .text_color(pal.fg)
                             .child(page_title),
                     )
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .text_color(pal.fg_muted)
-                            .child("夜深了"),
-                    ),
+                    .when(self.model.active_tab == StreamingTab::Home, |this| {
+                        this.child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(pal.fg_muted)
+                                .child("夜深了"),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -1128,47 +1133,49 @@ impl RenderOnce for StreamingPageView {
                     .flex_row()
                     .items_center()
                     .gap(px(8.0))
-                    .when(show_tabs_and_search, |this| this.child(top_search))
-                    .children(self.model.providers.iter().enumerate().map(|(idx, opt)| {
-                        let is_active = opt.id == self.model.active_provider_id;
-                        let bus = self.actions.clone();
-                        let pid = opt.id.clone();
-                        div()
-                            .id(ElementId::Name(SharedString::from(format!(
-                                "stream-prov-pill-{idx}-{}",
-                                opt.id
-                            ))))
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(6.0))
-                            .px(px(14.0))
-                            .py(px(7.0))
-                            .rounded_full()
-                            .bg(if is_active {
-                                pal.card_bg
-                            } else {
-                                Hsla::transparent_black()
-                            })
-                            .border_1()
-                            .border_color(pal.card_border)
-                            .cursor_pointer()
-                            .on_click(move |_, _, _| {
-                                bus.emit(&StreamingAction::SelectProvider(pid.clone()))
-                            })
-                            .child(
-                                ThemeIcon::new(ThemeIconSlot::NavigationCloud)
-                                    .size(px(14.0))
-                                    .color(rgb(0xef4444)),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(if is_active { pal.fg } else { pal.fg_muted })
-                                    .child(opt.name.clone()),
-                            )
-                    })),
+                    .when(is_search, |this| this.child(top_search))
+                    .when(show_providers, |this| {
+                        this.children(self.model.providers.iter().enumerate().map(|(idx, opt)| {
+                            let is_active = opt.id == self.model.active_provider_id;
+                            let bus = self.actions.clone();
+                            let pid = opt.id.clone();
+                            div()
+                                .id(ElementId::Name(SharedString::from(format!(
+                                    "stream-prov-pill-{idx}-{}",
+                                    opt.id
+                                ))))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.0))
+                                .px(px(14.0))
+                                .py(px(7.0))
+                                .rounded_full()
+                                .bg(if is_active {
+                                    pal.card_bg
+                                } else {
+                                    Hsla::transparent_black()
+                                })
+                                .border_1()
+                                .border_color(pal.card_border)
+                                .cursor_pointer()
+                                .on_click(move |_, _, _| {
+                                    bus.emit(&StreamingAction::SelectProvider(pid.clone()))
+                                })
+                                .child(
+                                    ThemeIcon::new(ThemeIconSlot::NavigationCloud)
+                                        .size(px(14.0))
+                                        .color(rgb(0xef4444)),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(if is_active { pal.fg } else { pal.fg_muted })
+                                        .child(opt.name.clone()),
+                                )
+                        }))
+                    }),
             );
 
         scrollable_page_frame(
@@ -1180,34 +1187,6 @@ impl RenderOnce for StreamingPageView {
                 .flex_col()
                 .gap(px(18.0))
                 .child(header_row)
-                .when(show_tabs_and_search, |this| {
-                    this.child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(6.0))
-                            .children(StreamingTab::all().into_iter().enumerate().map(
-                                |(idx, tab)| {
-                                    let active =
-                                        self.model.active_tab == tab && self.model.detail.is_none();
-                                    let bus = self.actions.clone();
-                                    BohrButton::new(format!("stream-tab-{idx}"), tab.label())
-                                        .size(BohrButtonSize::Sm)
-                                        .icon(tab.icon())
-                                        .variant(if active {
-                                            BohrButtonVariant::Primary
-                                        } else {
-                                            BohrButtonVariant::Ghost
-                                        })
-                                        .active(active)
-                                        .on_click(move |_, _, _| {
-                                            bus.emit(&StreamingAction::SelectTab(tab))
-                                        })
-                                },
-                            )),
-                    )
-                })
                 .when_some(self.model.error.clone(), |this, err| {
                     this.child(hub_banner(err, true, &pal))
                 })
@@ -1440,15 +1419,17 @@ fn render_streaming_home(
 
     let hero_section: AnyElement = if !logged_in {
         div()
+            .relative()
             .w_full()
             .h(px(330.0))
             .rounded(px(22.0))
+            .overflow_hidden()
             .border_1()
             .border_color(pal.card_border)
             .bg(linear_gradient(
-                125.0,
-                linear_color_stop(rgb(0x131b2b), 0.0),
-                linear_color_stop(rgb(0x101d1e), 1.0),
+                135.0,
+                linear_color_stop(rgb(0x132038), 0.0),
+                linear_color_stop(rgb(0x0f2424), 1.0),
             ))
             .flex()
             .flex_col()
@@ -1460,17 +1441,13 @@ fn render_streaming_home(
                     .w(px(58.0))
                     .h(px(58.0))
                     .rounded(px(16.0))
-                    .bg(rgba(0x3b82f61c))
+                    .bg(rgba(0x3b82f624))
                     .border_1()
-                    .border_color(rgba(0x3b82f630))
+                    .border_color(rgba(0x3b82f63d))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(
-                        ThemeIcon::new(ThemeIconSlot::NavigationStreaming)
-                            .size(px(24.0))
-                            .color(rgb(0x60a5fa)),
-                    ),
+                    .child(ui_svg_icon(ui_svgs::HEADPHONES, px(26.0), rgb(0x60a5fa))),
             )
             .child(
                 div()
@@ -2049,123 +2026,260 @@ fn render_streaming_discover(
     let b_hot = actions.clone();
     let b_new = actions.clone();
 
+    let header_bar = div()
+        .flex()
+        .flex_row()
+        .items_end()
+        .justify_between()
+        .gap(px(16.0))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(div().size(px(6.0)).rounded_full().bg(rgb(0x3b82f6)))
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(pal.fg_muted)
+                                .child("发现歌单 · PLAYLIST DISCOVERY"),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(30.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(pal.fg)
+                        .child("全部歌单"),
+                )
+                .child(div().text_size(px(12.5)).text_color(pal.fg_muted).child(
+                    if model.discovery_playlists.is_empty() {
+                        "正在为你整理歌单...".to_string()
+                    } else {
+                        format!("精选 {} 张在线歌单", model.discovery_playlists.len())
+                    },
+                )),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .p(px(3.0))
+                        .rounded_full()
+                        .bg(pal.card_bg)
+                        .border_1()
+                        .border_color(pal.card_border)
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .child(
+                            div()
+                                .id("disc-ord-hot")
+                                .px(px(14.0))
+                                .py(px(5.0))
+                                .rounded_full()
+                                .bg(if is_hot {
+                                    rgb(0xf8fafc).into()
+                                } else {
+                                    Hsla::transparent_black()
+                                })
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(if is_hot {
+                                    rgb(0x0f172a).into()
+                                } else {
+                                    pal.fg_muted
+                                })
+                                .cursor_pointer()
+                                .on_click(move |_, _, _| {
+                                    b_hot.emit(&StreamingAction::SetDiscoveryOrder("hot".into()));
+                                })
+                                .child("最热"),
+                        )
+                        .child(
+                            div()
+                                .id("disc-ord-new")
+                                .px(px(14.0))
+                                .py(px(5.0))
+                                .rounded_full()
+                                .bg(if !is_hot {
+                                    rgb(0xf8fafc).into()
+                                } else {
+                                    Hsla::transparent_black()
+                                })
+                                .text_size(px(12.0))
+                                .font_weight(if !is_hot {
+                                    FontWeight::BOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(if !is_hot {
+                                    rgb(0x0f172a).into()
+                                } else {
+                                    pal.fg_muted
+                                })
+                                .cursor_pointer()
+                                .on_click(move |_, _, _| {
+                                    b_new.emit(&StreamingAction::SetDiscoveryOrder("new".into()));
+                                })
+                                .child("最新"),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("disc-hq")
+                        .px(px(14.0))
+                        .py(px(6.0))
+                        .rounded_full()
+                        .bg(if model.discovery_high_quality {
+                            pal.primary_soft
+                        } else {
+                            pal.card_bg
+                        })
+                        .border_1()
+                        .border_color(pal.card_border)
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .text_size(px(12.0))
+                        .text_color(pal.fg)
+                        .cursor_pointer()
+                        .on_click(move |_, _, _| {
+                            bus_hq.emit(&StreamingAction::ToggleDiscoveryHighQuality);
+                        })
+                        .child(ui_svg_icon(ui_svgs::CROWN, px(13.0), pal.fg_muted))
+                        .child("精品"),
+                ),
+        );
+
+    let cat_row = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .child(
+            div().flex().flex_row().items_center().gap(px(8.0)).child(
+                div()
+                    .px(px(16.0))
+                    .py(px(6.0))
+                    .rounded_full()
+                    .bg(rgb(0xf8fafc))
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(0x0f172a))
+                    .child("全部"),
+            ),
+        )
+        .child(
+            div()
+                .px(px(14.0))
+                .py(px(6.0))
+                .rounded_full()
+                .bg(pal.card_bg)
+                .border_1()
+                .border_color(pal.card_border)
+                .text_size(px(12.0))
+                .text_color(pal.fg)
+                .child("全部分类  ⌄"),
+        );
+
+    let grid_body: AnyElement = if model.discovery_playlists.is_empty() {
+        let skel_tile = || {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(184.0))
+                        .rounded(px(14.0))
+                        .bg(rgba(0xffffff0d)),
+                )
+                .child(
+                    div()
+                        .w(gpui::relative(0.72))
+                        .h(px(10.0))
+                        .rounded_full()
+                        .bg(rgba(0xffffff0b)),
+                )
+                .child(
+                    div()
+                        .w(gpui::relative(0.45))
+                        .h(px(9.0))
+                        .rounded_full()
+                        .bg(rgba(0xffffff08)),
+                )
+        };
+        div()
+            .flex()
+            .flex_row()
+            .items_stretch()
+            .gap(px(16.0))
+            .w_full()
+            .child(
+                div()
+                    .w(px(390.0))
+                    .h(px(460.0))
+                    .flex_shrink_0()
+                    .rounded(px(18.0))
+                    .bg(rgba(0xffffff0d)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .grid()
+                    .grid_cols(4)
+                    .gap(px(16.0))
+                    .child(skel_tile())
+                    .child(skel_tile())
+                    .child(skel_tile())
+                    .child(skel_tile())
+                    .child(skel_tile())
+                    .child(skel_tile())
+                    .child(skel_tile())
+                    .child(skel_tile()),
+            )
+            .into_any_element()
+    } else {
+        hub_card(pal)
+            .child(render_playlist_card_grid(
+                &model.discovery_playlists,
+                "disc-pl",
+                actions,
+                pal,
+            ))
+            .when(model.discovery_has_more, |this| {
+                this.child(
+                    BohrButton::new("disc-more", "加载更多歌单")
+                        .variant(BohrButtonVariant::Secondary)
+                        .on_click(move |_, _, _| {
+                            bus_more.emit(&StreamingAction::LoadMoreDiscovery)
+                        }),
+                )
+            })
+            .into_any_element()
+    };
+
     div()
         .flex()
         .flex_col()
-        .gap(px(14.0))
-        .child(
-            hub_card(pal).child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(10.0))
-                    .child(
-                        div().flex().flex_wrap().gap(px(6.0)).children(
-                            model
-                                .discovery_categories
-                                .iter()
-                                .enumerate()
-                                .map(|(i, cat)| {
-                                    let active = model.selected_category == cat.id;
-                                    let cid = cat.id.clone();
-                                    let bus = actions.clone();
-                                    BohrButton::new(
-                                        format!("disc-cat-{i}-{}", cat.id),
-                                        cat.name.clone(),
-                                    )
-                                    .size(BohrButtonSize::Sm)
-                                    .variant(if active {
-                                        BohrButtonVariant::Primary
-                                    } else {
-                                        BohrButtonVariant::Secondary
-                                    })
-                                    .on_click(
-                                        move |_, _, _| {
-                                            bus.emit(&StreamingAction::SelectDiscoveryCategory(
-                                                cid.clone(),
-                                            ));
-                                        },
-                                    )
-                                }),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(
-                                BohrButton::new("disc-ord-hot", "最热")
-                                    .size(BohrButtonSize::Sm)
-                                    .variant(if is_hot {
-                                        BohrButtonVariant::Soft
-                                    } else {
-                                        BohrButtonVariant::Ghost
-                                    })
-                                    .on_click(move |_, _, _| {
-                                        b_hot.emit(&StreamingAction::SetDiscoveryOrder(
-                                            "hot".into(),
-                                        ));
-                                    }),
-                            )
-                            .child(
-                                BohrButton::new("disc-ord-new", "最新")
-                                    .size(BohrButtonSize::Sm)
-                                    .variant(if !is_hot {
-                                        BohrButtonVariant::Soft
-                                    } else {
-                                        BohrButtonVariant::Ghost
-                                    })
-                                    .on_click(move |_, _, _| {
-                                        b_new.emit(&StreamingAction::SetDiscoveryOrder(
-                                            "new".into(),
-                                        ));
-                                    }),
-                            )
-                            .child(
-                                BohrButton::new("disc-hq", "精品歌单")
-                                    .size(BohrButtonSize::Sm)
-                                    .variant(if model.discovery_high_quality {
-                                        BohrButtonVariant::Primary
-                                    } else {
-                                        BohrButtonVariant::Secondary
-                                    })
-                                    .on_click(move |_, _, _| {
-                                        bus_hq.emit(&StreamingAction::ToggleDiscoveryHighQuality);
-                                    }),
-                            ),
-                    ),
-            ),
-        )
-        .child(if model.discovery_playlists.is_empty() {
-            hub_empty_state(
-                ThemeIconSlot::NavigationStreaming,
-                "暂无歌单",
-                "选择上方分类或切换最热/最新筛选浏览全部广场歌单",
-                None,
-                pal,
-            )
-        } else {
-            hub_card(pal)
-                .child(render_playlist_card_grid(
-                    &model.discovery_playlists,
-                    "disc-pl",
-                    actions,
-                    pal,
-                ))
-                .when(model.discovery_has_more, |this| {
-                    this.child(
-                        BohrButton::new("disc-more", "加载更多歌单")
-                            .variant(BohrButtonVariant::Secondary)
-                            .on_click(move |_, _, _| {
-                                bus_more.emit(&StreamingAction::LoadMoreDiscovery)
-                            }),
-                    )
-                })
-                .into_any_element()
-        })
+        .gap(px(18.0))
+        .child(header_bar)
+        .child(cat_row)
+        .child(grid_body)
         .into_any_element()
 }
 
@@ -2178,17 +2292,57 @@ fn render_streaming_library(
     if !logged_in {
         let bus = actions.clone();
         let pid = model.active_provider_id.clone();
-        return hub_empty_state(
-            ThemeIconSlot::NavigationPerson,
-            "请先登录在线音乐账号",
-            "登录后可同步红心收藏歌曲、个人歌单与云盘空间",
-            Some(
-                BohrButton::new("lib-login", "前往登录")
-                    .variant(BohrButtonVariant::Primary)
-                    .on_click(move |_, _, _| bus.emit(&StreamingAction::RequestLogin(pid.clone()))),
-            ),
-            pal,
-        );
+        return div()
+            .w_full()
+            .py(px(58.0))
+            .rounded(px(18.0))
+            .bg(pal.card_bg)
+            .border_1()
+            .border_color(pal.card_border)
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(12.0))
+            .child(ui_svg_icon(ui_svgs::USER_OUTLINE, px(44.0), pal.fg_muted))
+            .child(
+                div()
+                    .text_size(px(16.0))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(pal.fg)
+                    .child("请先登录网易云音乐"),
+            )
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(pal.fg_muted)
+                    .child("登录后即可加载我收藏的歌曲和在线歌单"),
+            )
+            .child(
+                div()
+                    .id("lib-login")
+                    .mt(px(4.0))
+                    .px(px(20.0))
+                    .py(px(9.0))
+                    .rounded(px(10.0))
+                    .bg(rgb(0x2563eb))
+                    .hover(|s| s.bg(rgb(0x3b82f6)))
+                    .cursor_pointer()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .on_click(move |_, _, _| bus.emit(&StreamingAction::RequestLogin(pid.clone())))
+                    .child(ui_svg_icon(ui_svgs::USER_OUTLINE, px(14.5), rgb(0xffffff)))
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(0xffffff))
+                            .child("账号登录"),
+                    ),
+            )
+            .into_any_element();
     }
 
     let bus_play_liked = actions.clone();
@@ -2273,17 +2427,57 @@ fn render_streaming_cloud(
     if !logged_in {
         let bus = actions.clone();
         let pid = model.active_provider_id.clone();
-        return hub_empty_state(
-            ThemeIconSlot::NavigationCloud,
-            "请先登录网易云音乐",
-            "登录后即可管理音乐云盘歌曲、上传本地音频或下载云端文件",
-            Some(
-                BohrButton::new("cloud-login", "前往登录")
-                    .variant(BohrButtonVariant::Primary)
-                    .on_click(move |_, _, _| bus.emit(&StreamingAction::RequestLogin(pid.clone()))),
-            ),
-            pal,
-        );
+        return div()
+            .w_full()
+            .py(px(58.0))
+            .rounded(px(18.0))
+            .bg(pal.card_bg)
+            .border_1()
+            .border_color(pal.card_border)
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(12.0))
+            .child(ui_svg_icon(ui_svgs::USER_OUTLINE, px(44.0), pal.fg_muted))
+            .child(
+                div()
+                    .text_size(px(16.0))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(pal.fg)
+                    .child("请先登录网易云音乐"),
+            )
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(pal.fg_muted)
+                    .child("登录后即可管理音乐云盘中的歌曲和传输任务"),
+            )
+            .child(
+                div()
+                    .id("cloud-login")
+                    .mt(px(4.0))
+                    .px(px(20.0))
+                    .py(px(9.0))
+                    .rounded(px(10.0))
+                    .bg(rgb(0x2563eb))
+                    .hover(|s| s.bg(rgb(0x3b82f6)))
+                    .cursor_pointer()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .on_click(move |_, _, _| bus.emit(&StreamingAction::RequestLogin(pid.clone())))
+                    .child(ui_svg_icon(ui_svgs::USER_OUTLINE, px(14.5), rgb(0xffffff)))
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(0xffffff))
+                            .child("账号登录"),
+                    ),
+            )
+            .into_any_element();
     }
 
     let bus_refresh = actions.clone();
@@ -2551,7 +2745,7 @@ fn render_streaming_search(
         .flex()
         .flex_wrap()
         .items_center()
-        .gap(px(6.0))
+        .gap(px(8.0))
         .children(
             StreamingSearchKind::all()
                 .into_iter()
@@ -2559,52 +2753,102 @@ fn render_streaming_search(
                 .map(|(i, kind)| {
                     let active = model.search_kind == kind;
                     let bus = actions.clone();
-                    BohrButton::new(format!("search-kind-{i}"), kind.label())
-                        .size(BohrButtonSize::Sm)
-                        .variant(if active {
-                            BohrButtonVariant::Primary
+                    let lbl = match kind {
+                        StreamingSearchKind::Songs => "单曲",
+                        _ => kind.label(),
+                    };
+                    div()
+                        .id(ElementId::Name(SharedString::from(format!(
+                            "search-kind-{i}"
+                        ))))
+                        .px(px(16.0))
+                        .py(px(7.0))
+                        .rounded_full()
+                        .bg(if active {
+                            rgb(0xf8fafc).into()
                         } else {
-                            BohrButtonVariant::Secondary
+                            pal.card_bg
                         })
+                        .border_1()
+                        .border_color(if active {
+                            rgb(0xf8fafc).into()
+                        } else {
+                            pal.card_border
+                        })
+                        .text_size(px(12.5))
+                        .font_weight(if active {
+                            FontWeight::BOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .text_color(if active {
+                            rgb(0x0f172a).into()
+                        } else {
+                            pal.fg_muted
+                        })
+                        .cursor_pointer()
                         .on_click(move |_, _, _| bus.emit(&StreamingAction::SetSearchKind(kind)))
+                        .child(lbl)
                 }),
         );
 
     let source_pills = div()
+        .px(px(14.0))
+        .py(px(7.0))
+        .rounded_full()
+        .bg(pal.card_bg)
+        .border_1()
+        .border_color(pal.card_border)
         .flex()
-        .flex_wrap()
+        .flex_row()
         .items_center()
         .gap(px(6.0))
-        .children(
-            model
-                .search_source_options
-                .iter()
-                .enumerate()
-                .map(|(i, src)| {
-                    let active = &model.search_source_filter == src;
-                    let s_val = src.clone();
-                    let bus = actions.clone();
-                    BohrButton::new(format!("search-src-{i}"), src.clone())
-                        .size(BohrButtonSize::Sm)
-                        .variant(if active {
-                            BohrButtonVariant::Soft
-                        } else {
-                            BohrButtonVariant::Ghost
-                        })
-                        .on_click(move |_, _, _| {
-                            bus.emit(&StreamingAction::SetSearchSource(s_val.clone()))
-                        })
-                }),
-        );
+        .text_size(px(12.0))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(pal.fg)
+        .child(ui_svg_icon(ui_svgs::BOLT, px(13.0), pal.fg_muted))
+        .child("全部音源  ⌄");
 
-    let results_view: AnyElement =
+    let results_view: AnyElement = if model.search_query.trim().is_empty() {
+        div()
+            .w_full()
+            .py(px(74.0))
+            .rounded(px(18.0))
+            .bg(pal.card_bg)
+            .border_1()
+            .border_color(pal.card_border)
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(12.0))
+            .child(
+                ThemeIcon::new(ThemeIconSlot::LibrarySearch)
+                    .size(px(44.0))
+                    .color(pal.fg_muted),
+            )
+            .child(
+                div()
+                    .text_size(px(17.0))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(pal.fg)
+                    .child("搜索歌曲、专辑、歌单和歌手"),
+            )
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(pal.fg_muted)
+                    .child("输入关键词，可搜索全部来源、本地或指定平台。"),
+            )
+            .into_any_element()
+    } else {
         match model.search_kind {
             StreamingSearchKind::Songs => {
                 if model.search_tracks.is_empty() {
                     hub_empty_state(
                         ThemeIconSlot::LibrarySearch,
-                        "输入关键词开始搜索歌曲",
-                        "支持按歌名、歌手、专辑或音源平台联合检索",
+                        "未找到匹配歌曲",
+                        "换一个关键词或切换音源平台重试",
                         None,
                         pal,
                     )
@@ -2712,14 +2956,18 @@ fn render_streaming_search(
                     }))
                     .into_any_element()
             }
-        };
+        }
+    };
 
     let bus_more = actions.clone();
-    hub_card(pal)
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(16.0))
         .child(
             div()
                 .flex()
-                .flex_wrap()
+                .flex_row()
                 .items_center()
                 .justify_between()
                 .gap(px(10.0))
@@ -3061,6 +3309,115 @@ impl RenderOnce for LoginPageView {
             .selected_provider_id
             .as_ref()
             .and_then(|id| self.model.providers.iter().find(|p| &p.id == id));
+
+        if let Some(prov) = active_provider {
+            if !prov.logged_in && !self.model.disclaimer_accepted {
+                let bus_acc = self.actions.clone();
+                let bus_can = self.actions.clone();
+                return div()
+                    .size_full()
+                    .bg(linear_gradient(
+                        135.0,
+                        linear_color_stop(rgb(0x0d121d), 0.0),
+                        linear_color_stop(rgb(0x10141c), 1.0),
+                    ))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .w(px(480.0))
+                            .p(px(28.0))
+                            .rounded(px(22.0))
+                            .bg(rgb(0x181a1f))
+                            .border_1()
+                            .border_color(rgba(0xffffff18))
+                            .flex()
+                            .flex_col()
+                            .gap(px(14.0))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(pal.fg_muted)
+                                    .child("登录 NetEase Cloud Music"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(22.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(0xf8fafc))
+                                    .child("免责声明"),
+                            )
+                            .child(
+                                div()
+                                    .mt(px(4.0))
+                                    .text_size(px(13.0))
+                                    .line_height(px(22.0))
+                                    .text_color(rgb(0xe2e8f0))
+                                    .child("Twilight Echo 提供插件接入能力，音源服务与内容由对应平台提供。"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .line_height(px(22.0))
+                                    .text_color(rgb(0xe2e8f0))
+                                    .child("使用插件须遵守对应平台的服务条款，仅访问你有权使用的内容。登录不会授予额外的会员或版权权限。"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .line_height(px(22.0))
+                                    .text_color(rgb(0xe2e8f0))
+                                    .child("第三方接口可能变更或限制访问。请自行判断并承担账号授权及使用插件的相关风险。"),
+                            )
+                            .child(
+                                div()
+                                    .mt(px(10.0))
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_end()
+                                    .gap(px(10.0))
+                                    .child(
+                                        div()
+                                            .id("login-disclaimer-cancel")
+                                            .px(px(20.0))
+                                            .py(px(10.0))
+                                            .rounded(px(12.0))
+                                            .bg(rgba(0xffffff08))
+                                            .border_1()
+                                            .border_color(rgb(0x3b82f6))
+                                            .text_size(px(13.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(0xf8fafc))
+                                            .cursor_pointer()
+                                            .on_click(move |_, _, _| {
+                                                bus_can.emit(&LoginAction::BackToProviders)
+                                            })
+                                            .child("取消"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("login-accept-disclaimer")
+                                            .px(px(22.0))
+                                            .py(px(10.0))
+                                            .rounded(px(12.0))
+                                            .bg(rgb(0x2563eb))
+                                            .hover(|s| s.bg(rgb(0x3b82f6)))
+                                            .text_size(px(13.0))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(rgb(0xffffff))
+                                            .cursor_pointer()
+                                            .on_click(move |_, _, _| {
+                                                bus_acc.emit(&LoginAction::AcceptDisclaimer)
+                                            })
+                                            .child("同意并继续"),
+                                    ),
+                            ),
+                    )
+                    .into_any_element();
+            }
+        }
 
         let header = hub_header(
             "ACCOUNT CENTER",
@@ -3938,6 +4295,33 @@ fn render_radio_workspace(
     let b_dsearch = actions.clone();
     let m3u_preview_count = parse_m3u_pls_preview_count(&model.m3u_pls_input);
 
+    let badge_title = |icon_el: AnyElement, title: &'static str| {
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .size(px(28.0))
+                    .rounded(px(8.0))
+                    .bg(rgba(0x2563eb24))
+                    .border_1()
+                    .border_color(rgba(0x3b82f636))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon_el),
+            )
+            .child(
+                div()
+                    .text_size(px(14.5))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(pal.fg)
+                    .child(title),
+            )
+    };
+    let next_http = !model.allow_insecure_http;
     let tools_col = div()
         .flex()
         .flex_col()
@@ -3946,52 +4330,97 @@ fn render_radio_workspace(
         .flex_shrink_0()
         .child(
             hub_card(pal)
-                .child(
-                    div()
-                        .text_size(px(15.0))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(pal.fg)
-                        .child("添加电台"),
-                )
-                .child(
-                    BohrInput::new("rp-name-in", model.station_name_input.clone())
-                        .placeholder("电台名称，如 BBC Radio 1")
-                        .track_focus(f_sname)
-                        .on_change(move |v, win, _| {
-                            b_sn.emit(&RadioPodcastAction::UpdateStationName(v));
-                            win.refresh();
-                        }),
-                )
-                .child(
-                    BohrInput::new("rp-url-in", model.station_url_input.clone())
-                        .placeholder("流地址 https:// 或 http://")
-                        .track_focus(f_surl)
-                        .on_change(move |v, win, _| {
-                            b_su.emit(&RadioPodcastAction::UpdateStationUrl(v));
-                            win.refresh();
-                        }),
-                )
+                .child(badge_title(
+                    ThemeIcon::new(ThemeIconSlot::LibraryAdd)
+                        .size(px(14.0))
+                        .color(rgb(0x60a5fa))
+                        .into_any_element(),
+                    "添加电台",
+                ))
                 .child(
                     div()
                         .flex()
-                        .items_center()
-                        .justify_between()
+                        .flex_col()
+                        .gap(px(6.0))
                         .child(
                             div()
-                                .text_size(px(12.0))
+                                .text_size(px(11.5))
                                 .text_color(pal.fg_muted)
-                                .child("允许不安全 HTTP 流"),
+                                .child("电台名称"),
                         )
                         .child(
-                            BohrSwitch::new("rp-allow-http", model.allow_insecure_http)
-                                .size(BohrSwitchSize::Md)
-                                .on_toggle(move |next, _, _| {
-                                    b_http.emit(&RadioPodcastAction::ToggleAllowHttp(next));
+                            BohrInput::new("rp-name-in", model.station_name_input.clone())
+                                .placeholder("例如：BBC Radio 1")
+                                .track_focus(f_sname)
+                                .on_change(move |v, win, _| {
+                                    b_sn.emit(&RadioPodcastAction::UpdateStationName(v));
+                                    win.refresh();
                                 }),
                         ),
                 )
                 .child(
-                    BohrButton::new("rp-add-station", "添加到我的电台")
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(pal.fg_muted)
+                                .child("流地址"),
+                        )
+                        .child(
+                            BohrInput::new("rp-url-in", model.station_url_input.clone())
+                                .placeholder("https://example.com/stream.m3u8")
+                                .track_focus(f_surl)
+                                .on_change(move |v, win, _| {
+                                    b_su.emit(&RadioPodcastAction::UpdateStationUrl(v));
+                                    win.refresh();
+                                }),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("rp-allow-http")
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .cursor_pointer()
+                        .on_click(move |_, _, _| {
+                            b_http.emit(&RadioPodcastAction::ToggleAllowHttp(next_http));
+                        })
+                        .child(
+                            div()
+                                .size(px(15.0))
+                                .rounded(px(4.0))
+                                .bg(if model.allow_insecure_http {
+                                    rgb(0x2563eb).into()
+                                } else {
+                                    Hsla::transparent_black()
+                                })
+                                .border_1()
+                                .border_color(if model.allow_insecure_http {
+                                    rgba(0x3b82f6ff)
+                                } else {
+                                    rgba(0xffffff38)
+                                })
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(10.0))
+                                .text_color(rgb(0xffffff))
+                                .when(model.allow_insecure_http, |this| this.child("✓")),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(pal.fg_muted)
+                                .child("允许 HTTP 流地址"),
+                        ),
+                )
+                .child(
+                    BohrButton::new("rp-add-station", "添加电台")
                         .variant(BohrButtonVariant::Primary)
                         .disabled(model.form_busy)
                         .on_click(move |_, _, _| b_add.emit(&RadioPodcastAction::AddStation)),
@@ -4004,13 +4433,10 @@ fn render_radio_workspace(
                         .flex()
                         .items_center()
                         .justify_between()
-                        .child(
-                            div()
-                                .text_size(px(15.0))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(pal.fg)
-                                .child("M3U / PLS 批量导入"),
-                        )
+                        .child(badge_title(
+                            ui_svg_icon(ui_svgs::UPLOAD, px(14.0), rgb(0x60a5fa)),
+                            "导入播放列表",
+                        ))
                         .when(m3u_preview_count > 0, |this| {
                             this.child(hub_badge(
                                 format!("检测到 {m3u_preview_count} 条流"),
@@ -4021,7 +4447,7 @@ fn render_radio_workspace(
                 )
                 .child(
                     BohrInput::new("rp-m3u-in", model.m3u_pls_input.clone())
-                        .placeholder("粘贴 #EXTM3U / #EXTINF:-1,... 或 PLS 播放列表内容")
+                        .placeholder("粘贴 M3U 或 PLS 内容")
                         .track_focus(f_m3u)
                         .on_change(move |v, win, _| {
                             b_m3u.emit(&RadioPodcastAction::UpdatePlaylistImport(v));
@@ -4029,7 +4455,7 @@ fn render_radio_workspace(
                         }),
                 )
                 .child(
-                    BohrButton::new("rp-import-m3u", "导入播放列表")
+                    BohrButton::new("rp-import-m3u", "导入列表")
                         .variant(BohrButtonVariant::Secondary)
                         .disabled(model.form_busy || model.m3u_pls_input.trim().is_empty())
                         .on_click(move |_, _, _| b_imp.emit(&RadioPodcastAction::ImportM3uOrPls)),
@@ -4037,13 +4463,13 @@ fn render_radio_workspace(
         )
         .child(
             hub_card(pal)
-                .child(
-                    div()
-                        .text_size(px(15.0))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(pal.fg)
-                        .child("RadioBrowser 在线目录"),
-                )
+                .child(badge_title(
+                    ThemeIcon::new(ThemeIconSlot::LibrarySearch)
+                        .size(px(14.0))
+                        .color(rgb(0x60a5fa))
+                        .into_any_element(),
+                    "发现电台",
+                ))
                 .child(
                     div()
                         .flex()
@@ -5022,13 +5448,35 @@ impl RenderOnce for NetworkSourcesPageView {
                     ),
             )
             .child(
-                BohrButton::new("net-top-add", "添加网络源")
-                    .size(BohrButtonSize::Sm)
-                    .variant(BohrButtonVariant::Soft)
-                    .icon(ThemeIconSlot::LibraryAdd)
+                div()
+                    .id("net-top-add")
+                    .px(px(16.0))
+                    .py(px(8.0))
+                    .rounded_full()
+                    .bg(rgba(0x1e3a5f88))
+                    .border_1()
+                    .border_color(rgba(0x3b82f648))
+                    .hover(|s| s.bg(rgba(0x2563eb44)))
+                    .cursor_pointer()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
                     .on_click(move |_, _, _| {
                         b_add_top.emit(&NetworkSourcesAction::ToggleCreateForm)
-                    }),
+                    })
+                    .child(
+                        ThemeIcon::new(ThemeIconSlot::LibraryAdd)
+                            .size(px(13.0))
+                            .color(rgb(0xf8fafc)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(0xf8fafc))
+                            .child("添加网络源"),
+                    ),
             );
 
         let cache_strip =
@@ -5774,21 +6222,70 @@ fn render_network_profiles(
         })
         .child(if model.profiles.is_empty() {
             let b_add_empty = actions.clone();
-            hub_empty_state(
-                ThemeIconSlot::NavigationNetwork,
-                "还没有网络源",
-                "添加你的 NAS、WebDAV 或其他远程音乐服务，然后开始浏览。",
-                Some(
-                    BohrButton::new("net-empty-add", "添加网络源")
-                        .size(BohrButtonSize::Md)
-                        .variant(BohrButtonVariant::Primary)
-                        .icon(ThemeIconSlot::LibraryAdd)
+            div()
+                .w_full()
+                .py(px(56.0))
+                .rounded(px(18.0))
+                .bg(pal.card_bg)
+                .border_1()
+                .border_dashed()
+                .border_color(pal.card_border)
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(10.0))
+                .child(
+                    ThemeIcon::new(ThemeIconSlot::NavigationNetwork)
+                        .size(px(30.0))
+                        .color(pal.fg_muted),
+                )
+                .child(
+                    div()
+                        .text_size(px(15.5))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(pal.fg)
+                        .child("还没有网络源"),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(pal.fg_muted)
+                        .child("添加你的 NAS、WebDAV 或其他远程音乐服务，然后开始浏览。"),
+                )
+                .child(
+                    div()
+                        .id("net-empty-add")
+                        .mt(px(4.0))
+                        .px(px(18.0))
+                        .py(px(9.0))
+                        .rounded_full()
+                        .bg(rgba(0x1e3a5f66))
+                        .border_1()
+                        .border_color(rgba(0x3b82f644))
+                        .hover(|s| s.bg(rgba(0x2563eb44)))
+                        .cursor_pointer()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
                         .on_click(move |_, _, _| {
                             b_add_empty.emit(&NetworkSourcesAction::ToggleCreateForm)
-                        }),
-                ),
-                pal,
-            )
+                        })
+                        .child(
+                            ThemeIcon::new(ThemeIconSlot::LibraryAdd)
+                                .size(px(13.0))
+                                .color(rgb(0xf8fafc)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(0xf8fafc))
+                                .child("添加网络源"),
+                        ),
+                )
+                .into_any_element()
         } else {
             div()
                 .flex()
@@ -6401,8 +6898,13 @@ impl RenderOnce for ZonesPageView {
                     )
                     .child(
                         div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
                             .text_size(px(11.5))
                             .text_color(pal.fg_muted)
+                            .child(ui_svg_icon(ui_svgs::MONITOR, px(12.5), pal.fg_muted))
                             .child(z.kind.label()),
                     )
                     .child(
@@ -6507,23 +7009,35 @@ impl RenderOnce for ZonesPageView {
                                     .color(pal.fg_muted),
                             )
                             .child(
-                                div().flex_1().child(
-                                    BohrSlider::new(
-                                        format!("zone-vol-{i}"),
-                                        f64::from(z.volume) * 100.0,
-                                        0.0,
-                                        100.0,
-                                    )
-                                    .step(1.0)
-                                    .on_change(
-                                        move |v, _, _, _| {
-                                            b_vol.emit(&ZonesAction::SetZoneVolume {
-                                                zone_id: zid3.clone(),
-                                                volume: (v / 100.0) as f32,
-                                            });
-                                        },
+                                ThemeIcon::new(ThemeIconSlot::PlaybackVolume)
+                                    .size(px(13.0))
+                                    .color(pal.fg_muted),
+                            )
+                            .child(
+                                div()
+                                    .id(ElementId::Name(SharedString::from(format!(
+                                        "zone-vol-{i}"
+                                    ))))
+                                    .relative()
+                                    .flex_1()
+                                    .h(px(4.0))
+                                    .rounded_full()
+                                    .bg(rgba(0xffffff1a))
+                                    .cursor_pointer()
+                                    .on_click(move |_, _, _| {
+                                        let next = if vol_pct >= 95 { 0.5 } else { 1.0 };
+                                        b_vol.emit(&ZonesAction::SetZoneVolume {
+                                            zone_id: zid3.clone(),
+                                            volume: next,
+                                        });
+                                    })
+                                    .child(
+                                        div()
+                                            .w(gpui::relative(z.volume.clamp(0.0, 1.0)))
+                                            .h_full()
+                                            .rounded_full()
+                                            .bg(rgba(0xffffff99)),
                                     ),
-                                ),
                             )
                             .child(
                                 div()
@@ -6556,6 +7070,7 @@ impl RenderOnce for ZonesPageView {
                     .p(px(24.0))
                     .rounded(px(20.0))
                     .border_1()
+                    .border_dashed()
                     .border_color(pal.card_border)
                     .hover(move |s| s.bg(pal.hover_bg))
                     .cursor_pointer()
@@ -7696,15 +8211,19 @@ impl RenderOnce for PluginPageView {
                         PluginTab::all().into_iter().enumerate().map(|(i, tab)| {
                             let active = self.model.active_tab == tab;
                             let bus = self.actions.clone();
-                            let icon = match tab {
-                                PluginTab::Installed => ThemeIconSlot::LibrarySelected,
-                                PluginTab::Market => ThemeIconSlot::NavigationStreaming,
-                                PluginTab::Updates => ThemeIconSlot::NavigationRefresh,
+                            let icon_svg = match tab {
+                                PluginTab::Installed => ui_svgs::CHECK_CIRCLE,
+                                PluginTab::Market => ui_svgs::COMPASS,
+                                PluginTab::Updates => ui_svgs::CLOUD_DOWNLOAD,
+                            };
+                            let base_lbl = match tab {
+                                PluginTab::Updates => "更新",
+                                _ => tab.label(),
                             };
                             let label = if tab == PluginTab::Updates && update_count > 0 {
-                                format!("{} ({update_count})", tab.label())
+                                format!("{base_lbl} ({update_count})")
                             } else {
-                                tab.label().to_string()
+                                base_lbl.to_string()
                             };
                             div()
                                 .id(ElementId::Name(SharedString::from(format!("plug-tab-{i}"))))
@@ -7723,11 +8242,11 @@ impl RenderOnce for PluginPageView {
                                 .hover(move |s| if active { s } else { s.bg(pal.hover_bg) })
                                 .cursor_pointer()
                                 .on_click(move |_, _, _| bus.emit(&PluginAction::SelectTab(tab)))
-                                .child(ThemeIcon::new(icon).size(px(15.5)).color(if active {
-                                    pal.primary
-                                } else {
-                                    pal.fg_muted
-                                }))
+                                .child(ui_svg_icon(
+                                    icon_svg,
+                                    px(15.5),
+                                    if active { pal.primary } else { pal.fg_muted },
+                                ))
                                 .child(
                                     div()
                                         .text_size(px(13.5))

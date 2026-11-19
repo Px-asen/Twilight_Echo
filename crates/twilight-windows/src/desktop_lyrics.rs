@@ -1406,11 +1406,25 @@ impl DesktopLyricsWindow {
 
 fn render_outlined_text(text: &str, color: Hsla, outline_px: f32, shadow_alpha: f32) -> Div {
     if outline_px <= 0.0 && shadow_alpha <= 0.01 {
-        return div().relative().text_color(color).child(text.to_string());
+        return div()
+            .relative()
+            .whitespace_nowrap()
+            .text_color(color)
+            .child(text.to_string());
     }
-    let d = outline_px.max(1.0);
-    let stroke = hsla_from_rgb_u8(20, 20, 26, (0.68_f32).max(shadow_alpha));
-    let mut base = div().relative();
+    let d = outline_px.max(1.6);
+    let stroke = hsla_from_rgb_u8(8, 10, 16, (0.90_f32).max(shadow_alpha));
+    let drop_shadow = hsla_from_rgb_u8(0, 0, 0, 0.55);
+    let mut base = div().relative().whitespace_nowrap();
+    base = base.child(
+        div()
+            .absolute()
+            .left(px(0.0))
+            .top(px(d + 1.4))
+            .whitespace_nowrap()
+            .text_color(drop_shadow)
+            .child(text.to_string()),
+    );
     for (ox, oy) in [
         (-d, -d),
         (0.0, -d),
@@ -1426,11 +1440,18 @@ fn render_outlined_text(text: &str, color: Hsla, outline_px: f32, shadow_alpha: 
                 .absolute()
                 .left(px(ox))
                 .top(px(oy))
+                .whitespace_nowrap()
                 .text_color(stroke)
                 .child(text.to_string()),
         );
     }
-    base.child(div().relative().text_color(color).child(text.to_string()))
+    base.child(
+        div()
+            .relative()
+            .whitespace_nowrap()
+            .text_color(color)
+            .child(text.to_string()),
+    )
 }
 
 #[derive(Clone)]

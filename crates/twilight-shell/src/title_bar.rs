@@ -575,7 +575,7 @@ pub fn render_title_bar(model: &ShellViewModel, actions: &ShellActions) -> AnyEl
             "tb-menu",
             ThemeIconSlot::NavigationMenu,
             TITLEBAR_ICON_SIZE_PX,
-            model.menu_open,
+            false,
             ink,
             hover_pill,
             active_pill,

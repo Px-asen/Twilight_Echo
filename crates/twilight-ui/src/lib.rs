@@ -2,6 +2,7 @@
 //! overlays, virtualization, and themed controls for Twilight Echo.
 
 pub mod controls;
+pub mod cover_art;
 pub mod gpu_surfaces;
 pub mod icons;
 pub mod overlays;
@@ -18,6 +19,7 @@ pub use controls::{
     OverlayScrollbar, ProgressScrubBar, SearchField, SelectOption, compute_scrollbar_thumb,
     normalize_range_value, range_value_to_ratio, ratio_to_range_value, step_precision,
 };
+pub use cover_art::{HeroDeckVariant, hero_deck_image_source};
 pub use gpu_surfaces::{
     FluidBackdropView, LiquidGlassBox, LyricFxLine, LyricFxLineSurface, LyricFxLineSurfaceState,
     LyricLineSprings, LyricLineState, LyricWordGpuBitmap, MvVideoView,
@@ -25,7 +27,7 @@ pub use gpu_surfaces::{
 };
 pub use icons::{
     DesktopLyricsBadge, PlayingBarsIndicator, ThemeIcon, decode_data_uri_asset, phosphor_glyph_svg,
-    resolve_image_source, theme_icon_svg,
+    resolve_image_source, theme_icon_svg, ui_svg_icon, ui_svgs,
 };
 pub use overlays::{
     ContextMenuEntry, ContextMenuOverlay, ModalDialogShell, PopoverSurface, SmoothedValue,

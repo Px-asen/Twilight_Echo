@@ -1503,7 +1503,7 @@ impl Render for PlayingMusicView {
             .text_color(rgb(0xf8fafc))
             .overflow_hidden();
 
-        // Layer 0: FluidBackdropView
+        // Layer 0: FluidBackdropView + deep royal-cobalt harmonic vignette matching Electron `07_playing_music_lyrics.png`
         if let Some(fluid) = &self.fluid_surface {
             root = root.child(
                 div().absolute().inset_0().child(
@@ -1514,6 +1514,11 @@ impl Render for PlayingMusicView {
                 ),
             );
         }
+        root = root.child(div().absolute().inset_0().bg(gpui::linear_gradient(
+            135.0,
+            gpui::linear_color_stop(rgba(0x0c1b3fcc), 0.0),
+            gpui::linear_color_stop(rgba(0x0b1634d4), 1.0),
+        )));
 
         // Layer 1: MV Backdrop (`ambient` / `lyrics` / `cinema`) + 3.5px stroked karaoke bar in Cinema mode
         if m.mv_enabled {
@@ -1776,12 +1781,12 @@ impl Render for PlayingMusicView {
 
                 let opacity = match distance {
                     0 => 1.0_f32,
-                    1 => 0.38_f32,
-                    2 => 0.22_f32,
-                    _ => 0.12_f32,
+                    1 => 0.34_f32,
+                    2 => 0.18_f32,
+                    _ => 0.09_f32,
                 };
-                let primary_size = if is_active { 23.0_f32 } else { 17.5_f32 };
-                let trans_size = if is_active { 17.5_f32 } else { 15.0_f32 };
+                let primary_size = if is_active { 26.0_f32 } else { 18.0_f32 };
+                let trans_size = if is_active { 17.0_f32 } else { 14.5_f32 };
 
                 // Active line sweeps karaoke fill smoothly from left to right.
                 let primary_el: AnyElement = if is_active {
