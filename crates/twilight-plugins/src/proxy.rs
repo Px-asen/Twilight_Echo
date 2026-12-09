@@ -136,6 +136,9 @@ pub fn validate_remote_url(raw: &str, allow_loopback_http: bool) -> Result<Url> 
     match scheme {
         "https" => Ok(url),
         "http" if allow_loopback_http && is_loopback_host(host) => Ok(url),
+        "http" if is_loopback_host(host) => Err(PluginError::Security(format!(
+            "plain HTTP is disabled for loopback host `{host}`; HTTPS is required"
+        ))),
         "http" => Err(PluginError::Security(format!(
             "insecure HTTP is blocked for non-loopback host `{host}`"
         ))),
@@ -242,9 +245,20 @@ fn read_env_no_proxy() -> String {
 /// proxy auto-detection, direct fallback, and bounded streaming downloads.
 #[derive(Clone)]
 pub struct ProxyAwareHttpClient {
+    #[cfg(test)]
+    stream_fixtures: Arc<std::sync::Mutex<std::collections::HashMap<String, reqwest::Response>>>,
+    #[cfg(feature="provider-fixtures")] offline_ncm:Option<crate::ncm::fixture_media::Media>,
+    provider_scope:Option<crate::runtime::official_transport::Provider>,
+    #[cfg(any(test,feature="provider-fixtures"))]
+    offline_bili:bool,
+    #[cfg(any(test,feature="provider-fixtures"))] offline_accounts:Arc<crate::runtime::account_fixture::Accounts>,
+    #[cfg(any(test,feature="provider-fixtures"))]
+    offline_qishui:bool,
+    #[cfg(any(test,feature="provider-fixtures"))] qishui_phone:Arc<crate::runtime::official_qishui_fixture::Phone>,
     config: Arc<RwLock<ProxyConfig>>,
     cached_auto_proxy: Arc<RwLock<Option<String>>>,
     direct_client: reqwest::Client,
+    media_client: Arc<tokio::sync::OnceCell<reqwest::Client>>,
     proxied_clients: Arc<RwLock<HashMap<String, reqwest::Client>>>,
 }
 
@@ -256,6 +270,33 @@ impl std::fmt::Debug for ProxyAwareHttpClient {
 }
 
 impl ProxyAwareHttpClient {
+    /// In-memory provider responses for the offline acceptance build; never opens a network connection.
+    pub(crate) fn uses_offline_fixtures(&self)->bool{
+        #[cfg(any(test,feature="provider-fixtures"))]{self.offline_bili}
+        #[cfg(not(any(test,feature="provider-fixtures")))]{false}
+    }
+    #[cfg(any(test,feature="provider-fixtures"))]
+    pub(crate) fn for_offline_qishui(mut self)->Self {self.offline_qishui=self.offline_bili;self}
+    #[cfg(feature="provider-fixtures")]
+    pub fn with_offline_ncm(mut self,root:&std::path::Path)->Self{self.offline_ncm=Some(crate::ncm::fixture_media::Media::new(root));self}
+    #[cfg(any(test,feature="provider-fixtures"))]
+    pub fn with_offline_bili(mut self)->Self { self.offline_bili=true;self }
+    #[cfg(feature="provider-fixtures")]
+    pub(crate) fn fixture_qishui_phone(&self,action:&str)->Result<()> {
+        if !self.offline_bili{return Err(PluginError::InvalidInput("offline Qishui account fixture is not enabled".into()))}
+        self.qishui_phone.advance(action)
+    }
+    #[cfg(feature="provider-fixtures")]
+    pub(crate) fn fixture_qq_phone(&self,action:&str)->Result<()>{
+        if !self.offline_bili{return Err(PluginError::InvalidInput("offline account fixture is not enabled".into()))}
+        self.offline_accounts.qq.phone(action)
+    }
+    #[cfg(feature="provider-fixtures")]
+    pub(crate) fn qq_fixture_calls(&self)->Vec<String>{self.offline_accounts.qq.trace()}
+    #[cfg(feature="provider-fixtures")]
+    pub(crate) fn qq_fixture_record(&self,method:&str){if self.offline_bili{self.offline_accounts.qq.record(format!("RPC failed: {method}"))}}
+    pub(crate) fn with_provider_scope(mut self,p:crate::runtime::official_transport::Provider)->Self {self.provider_scope=Some(p);self}
+
     pub fn new(config: ProxyConfig) -> Result<Self> {
         ensure_rustls_crypto_provider();
         let timeout = Duration::from_millis(config.request_timeout_ms.max(1_000));
@@ -269,11 +310,28 @@ impl ProxyAwareHttpClient {
             })?;
 
         Ok(Self {
+            #[cfg(test)] stream_fixtures: Default::default(),
+            provider_scope:None,
+            #[cfg(feature="provider-fixtures")] offline_ncm:None,
+            #[cfg(any(test,feature="provider-fixtures"))] offline_bili:false,
+            #[cfg(any(test,feature="provider-fixtures"))] offline_accounts:Default::default(),
+            #[cfg(any(test,feature="provider-fixtures"))] offline_qishui:false,
+            #[cfg(any(test,feature="provider-fixtures"))] qishui_phone:Default::default(),
             config: Arc::new(RwLock::new(config)),
             cached_auto_proxy: Arc::new(RwLock::new(None)),
             direct_client,
+            media_client: Default::default(),
             proxied_clients: Arc::new(RwLock::new(HashMap::new())),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture_stream(&self,path:&str,response:reqwest::Response) {
+        self.stream_fixtures.lock().unwrap().insert(path.to_owned(),response);
+    }
+
+    pub(crate) async fn response_reader_lease(&self) -> Duration {
+        Duration::from_millis(self.config.read().await.request_timeout_ms.max(1_000))
     }
 
     pub async fn update_config(&self, config: ProxyConfig) {
@@ -381,6 +439,45 @@ impl ProxyAwareHttpClient {
         })
     }
 
+    /// One bounded HTTPS metadata request. The Core adapter, not the HTTP client, checks
+    /// the exact CAA-to-archive redirect chain; all other metadata routes reject redirects.
+    pub async fn metadata_request(
+        &self,
+        raw: &str,
+        method: Method,
+        headers: &[(String, String)],
+        body: Option<&[u8]>,
+        manual: bool,
+    ) -> Result<SafeHttpResponse> {
+        let u = validate_remote_url(raw, false)?;
+        if u.scheme() != "https"
+            || u.port().is_some()
+            || !u.username().is_empty()
+            || u.password().is_some()
+        {
+            return Err(PluginError::Security(
+                "invalid public metadata origin".into(),
+            ));
+        }
+        let r = self.send_once(method, &u, headers, body, None).await?;
+        if r.status().is_redirection() && !manual {
+            return Err(PluginError::Security("unexpected metadata redirect".into()));
+        }
+        let status = r.status().as_u16();
+        let headers = r
+            .headers()
+            .iter()
+            .filter_map(|(k, v)| v.to_str().ok().map(|v| (k.to_string(), v.to_owned())))
+            .collect();
+        Ok(SafeHttpResponse {
+            url: raw.into(),
+            status,
+            headers,
+            etag: None,
+            body: read_response_bounded(r, 2 * 1024 * 1024).await?,
+        })
+    }
+
     pub async fn get_safe(
         &self,
         raw_url: &str,
@@ -418,6 +515,44 @@ impl ProxyAwareHttpClient {
         body: Option<&[u8]>,
         timeout_override: Option<Duration>,
     ) -> Result<Response> {
+        self.dispatch(method, url, headers, body, timeout_override, None).await
+    }
+
+    /// The media grant owner checks each URL before calling this. Keep the approved proxy
+    /// configuration; direct fallback connects only to addresses returned by the public resolver.
+    pub(crate) async fn media_get(&self, url: &Url, headers: &[(String,String)]) -> Result<Response> {
+        #[cfg(any(test,feature="provider-fixtures"))]
+        if self.offline_bili {
+            if url.as_str()==crate::runtime::official_qishui_fixture::MEDIA_URL{return crate::runtime::official_qishui_fixture::media(url,headers)}
+            return crate::runtime::official_bili_fixture::media(url, headers);
+        }
+        #[cfg(feature="provider-fixtures")] if let Some(offline)=&self.offline_ncm {return offline.get(url,headers);}
+
+        let direct = self.media_client.get_or_try_init(|| async {
+            reqwest::Client::builder().redirect(Policy::none()).no_proxy()
+                .dns_resolver(Arc::new(crate::mv_media::MediaDns))
+                .connect_timeout(Duration::from_secs(12)).read_timeout(Duration::from_secs(25))
+                .build().map_err(|_|PluginError::Network("cannot initialize MV transport".into()))
+        }).await?;
+        self.dispatch(Method::GET, url, headers, None, None, Some(direct)).await
+            .map_err(|_|PluginError::Network("MV upstream request failed".into()))
+    }
+
+    async fn dispatch(&self, method: Method, url: &Url, headers: &[(String,String)],
+        body: Option<&[u8]>, timeout_override: Option<Duration>, media_direct: Option<&reqwest::Client>) -> Result<Response> {
+        #[cfg(test)]
+        if url.host_str()==Some("stream-test.invalid") {
+            return self.stream_fixtures.lock().unwrap().remove(url.path())
+                .ok_or_else(||PluginError::NotFound("reference response not registered".into()));
+        }
+        #[cfg(any(test,feature="provider-fixtures"))]
+        if self.offline_bili {
+            let fixture=if self.offline_qishui {crate::runtime::official_qishui_fixture::api(&self.qishui_phone,&method,url,headers,body)?}else if let Some(r)=self.offline_accounts.reply(self.provider_scope,url,headers,body)?{r}else{crate::runtime::official_bili_fixture::api(url.as_str(),self.provider_scope,body)?};
+            use reqwest::ResponseBuilderExt as _;
+            let mut res=http::Response::builder().status(fixture.status).url(url.clone());
+            for (k,v) in fixture.headers {res=res.header(k,v);}
+            return Ok(res.body(reqwest::Body::from(fixture.body)).map_err(|e|PluginError::InvalidInput(e.to_string()))?.into())
+        }
         let proxy_url = self.resolve_proxy_for_url(url).await;
         let send_via = |client: &reqwest::Client| {
             let mut req = client.request(method.clone(), url.as_str());
@@ -442,16 +577,17 @@ impl ProxyAwareHttpClient {
             let proxied = self.client_for_proxy(Some(&p_uri)).await?;
             match send_via(&proxied).await {
                 Ok(r) => return Ok(r),
-                Err(proxy_err) => {
-                    tracing::debug!(proxy = %p_uri, error = %proxy_err, "proxy request failed, retrying direct");
+                Err(_) if media_direct.is_some()=>return Err(PluginError::Network("configured MV proxy unavailable".into())),
+                Err(_) => {
+                    tracing::debug!("proxy request failed, retrying direct");
                     *self.cached_auto_proxy.write().await = None;
                 }
             }
         }
 
-        send_via(&self.direct_client)
+        send_via(media_direct.unwrap_or(&self.direct_client))
             .await
-            .map_err(|e| PluginError::Network(format!("HTTP request failed: {e}")))
+            .map_err(|error| {let e=if self.provider_scope.is_some() || media_direct.is_some(){error.without_url()}else{error}; PluginError::Network(format!("HTTP request failed: {e}"))})
     }
 
     pub async fn send_with_redirects(
@@ -465,6 +601,9 @@ impl ProxyAwareHttpClient {
         let mut current = validate_remote_url(raw_url, opts.allow_loopback_http)?;
 
         for hop in 0..=opts.max_redirects {
+            if self.provider_scope.is_some_and(|p|!p.api(&current)) {
+                return Err(PluginError::Security("API destination outside the provider grant".into()))
+            }
             let resp = self
                 .send_once(method.clone(), &current, headers, body.as_deref(), None)
                 .await?;
@@ -498,6 +637,11 @@ impl ProxyAwareHttpClient {
                     method = Method::GET;
                     body = None;
                 }
+                // Official API calls can carry cookies, signing headers and device or OAuth data.
+                // Do not carry any of them across origins, including a different allowed API.
+                if self.provider_scope.is_some() && current.origin()!=validated_next.origin() {
+                    return Err(PluginError::Security("cross-origin provider API redirect denied".into()));
+                }
                 current = validated_next;
                 continue;
             }
@@ -514,6 +658,12 @@ impl ProxyAwareHttpClient {
         ws_url: &str,
         extra_headers: &[(String, String)],
     ) -> Result<WebSocketStream<MaybeTlsStream<TcpStream>>> {
+        let _qq_qr=crate::runtime::official_qq::qr_socket(self.provider_scope,ws_url,extra_headers)?;
+        #[cfg(any(test,feature="provider-fixtures"))] if self.offline_bili {
+            if _qq_qr{return self.offline_accounts.qq.connect().await;}
+            return Err(PluginError::Security("offline fixture has no WebSocket transport".into()))
+        }
+
         ensure_rustls_crypto_provider();
         let parsed = Url::parse(ws_url.trim()).map_err(|e| {
             PluginError::InvalidInput(format!("invalid WebSocket URL `{ws_url}`: {e}"))
@@ -544,7 +694,7 @@ impl ProxyAwareHttpClient {
             match connect_ws_via_http_connect(&proxy_parsed, &parsed, request.clone()).await {
                 Ok((stream, _resp)) => return Ok(stream),
                 Err(err) => {
-                    tracing::debug!(proxy = %proxy_uri, error = %err, "WebSocket proxy CONNECT failed, falling back direct");
+                    tracing::debug!(error = %err, "WebSocket proxy CONNECT failed, falling back direct");
                 }
             }
         }
@@ -684,7 +834,23 @@ pub async fn read_stream_bounded_to_file(
     tmp.push(format!(".part-{}", uuid::Uuid::new_v4()));
     let tmp_path = Path::new(&tmp).to_path_buf();
 
+    struct PartCleanup<'a> {
+        path: &'a Path,
+        armed: bool,
+    }
+    impl Drop for PartCleanup<'_> {
+        fn drop(&mut self) {
+            if self.armed {
+                let _ = std::fs::remove_file(self.path);
+            }
+        }
+    }
+
     let mut file = File::create(&tmp_path)?;
+    let mut part_cleanup = PartCleanup {
+        path: &tmp_path,
+        armed: true,
+    };
     let mut hasher = Sha256::new();
     let mut total: u64 = 0;
     let mut stream = resp.bytes_stream();
@@ -695,7 +861,6 @@ pub async fn read_stream_bounded_to_file(
         total = total.saturating_add(chunk.len() as u64);
         if total > max_bytes {
             drop(file);
-            let _ = std::fs::remove_file(&tmp_path);
             return Err(PluginError::Security(format!(
                 "stream download exceeded max {max_bytes} bytes"
             )));
@@ -710,6 +875,7 @@ pub async fn read_stream_bounded_to_file(
         let _ = std::fs::remove_file(dest_file);
     }
     std::fs::rename(&tmp_path, dest_file)?;
+    part_cleanup.armed = false;
 
     let digest = hasher.finalize();
     let mut hex = String::with_capacity(64);

@@ -48,6 +48,8 @@ pub enum TwilightPluginPermission {
     PluginsManage,
     #[serde(rename = "dsp:native")]
     DspNative,
+    #[serde(rename = "device:battery:read")]
+    BatteryRead,
 }
 
 impl TwilightPluginPermission {
@@ -66,6 +68,7 @@ impl TwilightPluginPermission {
             Self::AppSettings => "app:settings",
             Self::PluginsManage => "plugins:manage",
             Self::DspNative => "dsp:native",
+            Self::BatteryRead => "device:battery:read",
         }
     }
 
@@ -84,6 +87,7 @@ impl TwilightPluginPermission {
             "app:settings" => Some(Self::AppSettings),
             "plugins:manage" => Some(Self::PluginsManage),
             "dsp:native" => Some(Self::DspNative),
+            "device:battery:read" => Some(Self::BatteryRead),
             _ => None,
         }
     }
@@ -569,9 +573,10 @@ pub enum TwilightUiContributionKind {
     LocalSidebarItem,
     StreamingHome,
     TitleBarButton,
+    SidebarWidget,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TwilightUiContribution {
     pub id: String,
@@ -588,6 +593,14 @@ pub struct TwilightUiContribution {
     pub render_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_load: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submit_command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset_command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fields: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experience_id: Option<String>,
 }
 
 /// Declarative Host Dynamic Island overlay configuration normalized by `configure`.
@@ -598,4 +611,102 @@ pub struct OverlayNotification {
     pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
+}
+
+/// Live host-owned Dynamic Island overlay state driven by `twilight.overlay.{show,hide,configure}`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct OverlayRuntimeState {
+    pub owner_plugin_id: Option<String>,
+    pub visible: bool,
+    pub config: Value,
+}
+
+/// Normalizes a partial `TwilightOverlayConfigInput` into a clamped, complete `TwilightOverlayConfig`.
+pub fn normalize_overlay_config(input: &Value) -> Value {
+    fn bounded(v:&Value, field:&str, default:i64, min:i64,max:i64)->i64 {
+        v.get(field).and_then(Value::as_f64).filter(|f|f.is_finite())
+            .map(|n|(n+0.5).floor().clamp(min as f64,max as f64) as i64).unwrap_or(default)
+    }
+    fn color(v:&Value,k:&str,default:&str)->String{
+        v[k].as_str().map(str::trim).filter(|v| v.len()==7 && v.starts_with('#') && v.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit))
+            .unwrap_or(default).to_ascii_lowercase()
+    }
+    fn choice<'a>(v:&'a Value,k:&str,allowed:&[&str],default:&'a str)->&'a str{
+        v[k].as_str().filter(|s|allowed.contains(s)).unwrap_or(default)
+    }
+    let (a,l,c,b)=(&input["appearance"],&input["layout"],&input["components"],&input["behavior"]);
+    let mut parts=serde_json::json!({"collapsedContent":choice(c,"collapsedContent",&["track","lyric"],"artwork")});
+    for key in ["cover","visualizer","lyric","progress","time","favorite","skip","volume"] {
+        parts[key]=Value::Bool(c[key].as_bool().unwrap_or(true));
+    }
+    serde_json::json!({
+        "appearance":{
+            "backgroundColor":color(a,"backgroundColor","#000000"), "backgroundOpacity":bounded(a,"backgroundOpacity",100,30,100),
+            "textColor":color(a,"textColor","#ffffff"), "accentColor":color(a,"accentColor","#ff8fb6"),
+            "accentSource":choice(a,"accentSource",&["cover"],"custom"), "visualizerColor":color(a,"visualizerColor","#a89de3"),
+            "fontScale":bounded(a,"fontScale",100,80,130),"collapsedRadius":bounded(a,"collapsedRadius",25,0,32),
+            "expandedRadius":bounded(a,"expandedRadius",58,16,72),"audioReactive":a["audioReactive"].as_bool().unwrap_or(true)
+        },
+        "layout":{"collapsedWidth":bounded(l,"collapsedWidth",250,160,360),"collapsedHeight":bounded(l,"collapsedHeight",48,36,64),
+           "expandedWidth":bounded(l,"expandedWidth",430,360,560),"anchor":choice(l,"anchor",&["left","right"],"center"),
+           "offsetX":bounded(l,"offsetX",0,-600,600),"offsetY":bounded(l,"offsetY",12,0,200),"display":choice(l,"display",&["primary"],"main-window")},
+        "components":parts,
+        "behavior":{"expandTrigger":choice(b,"expandTrigger",&["click"],"hover"),"collapseDelayMs":bounded(b,"collapseDelayMs",420,0,3000),
+            "motion":choice(b,"motion",&["off","fast","slow"],"normal"),"visibility":choice(b,"visibility",&["when-track","when-playing"],"always")}
+    })
+}
+
+/// Trust, checksum, signature, and permission evidence displayed in `PluginInstallConfirmModal`
+/// before committing a `.tep`, unpacked dev directory, or marketplace plugin install.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TwilightPluginInstallPreview {
+    pub plugin_id: String,
+    pub name: String,
+    pub version: String,
+    pub author: String,
+    pub description: String,
+    pub source_kind: String,
+    pub source_location: String,
+    pub sha256: Option<String>,
+    pub signature_status: String,
+    pub publisher: Option<String>,
+    pub key_fingerprint_sha256: Option<String>,
+    pub official: bool,
+    pub permissions: Vec<String>,
+    pub risk_warnings: Vec<String>,
+    pub already_installed_version: Option<String>,
+    pub built_in_blocked: bool,
+    pub compatibility_note: Option<String>,
+    pub staged_path: Option<PathBuf>,
+}
+
+/// Explicit runtime adapter / compatibility report for official plugins that have native host bridges.
+pub fn inspect_official_plugin_compatibility(plugin_id: &str) -> Option<(&'static str, &'static str)> {
+    match plugin_id {
+        "com.twilightecho.tool.wallpaper-engine" => Some((
+            "原生动态背景",
+            "2.1.0 支持视频、网页与 WebWallGL 场景，属性热更新、交互、构图和重启恢复。应用类项目显示预览图片。",
+        )),
+        "com.twilightecho.provider.kugou" => Some((
+            "原生全功能",
+            "0.3.0 已在隔离运行时原生支持免责确认、公开搜索、扫码登录、推荐/私人歌单、KRC 歌词与流媒体授权（可选连接本机回环 externalBaseUrl 服务）；私人曲库与播放需登录酷狗账号。",
+        )),
+         "com.twilightecho.provider.bilibili" => Some(("原生流媒体","固定版 0.1.18 使用原生媒体传输；搜索和播放保留 Bilibili 登录要求。")),
+        "com.twilightecho.provider.qqmusic" => Some(("原生流媒体","固定版 0.3.2 保留免责声明确认和账号要求；媒体传输不启动本地 HTTP 服务。")),
+        "com.twilightecho.provider.ytmusic" => Some((
+            "原生流媒体",
+            "1.0.5 原生支持搜索、OAuth 与 Cookie 账号边界、直链播放及隔离 QuickJS 播放器脚本签名与 n 参数解析。",
+        )),
+        "com.twilightecho.experience.rhine-lab" => Some((
+            "原生 GPUI 档案馆",
+            "通过原生档案馆打开，不使用插件的 HTML 体验窗口。",
+        )),
+        "com.github.iris-sci.playlist-bridge" => Some((
+            "原包支持",
+            "固定版 2.0.0 与本地 2.0.1 原包支持原生设置、目录扫描、多编码歌单解析与批量导入；两个版本均已验证独立插件进程、两处设置入口和重启恢复。",
+        )),
+        _ => None,
+    }
 }

@@ -493,9 +493,23 @@ impl PluginIndexService {
     }
 
     pub fn load_cached_or_bundled(&self) -> Result<(String, Vec<TwilightPluginIndexEntry>)> {
+        let (_loaded_from, origin, _fetched_at, raw_entries) =
+            self.load_cached_or_bundled_raw()?;
+        let entries = self.annotate_entries(&raw_entries, &origin, Utc::now())?;
+        Ok((origin, entries))
+    }
+
+    /// Loads raw index entries from cache or bundled snapshot along with `(loaded_from, origin, fetched_at)`.
+    pub fn load_cached_or_bundled_raw(
+        &self,
+    ) -> Result<(String, String, Option<String>, Vec<Value>)> {
         if let Some(env) = self.load_cached_raw_envelope() {
-            let entries = self.annotate_entries(&env.entries, &env.index_origin, Utc::now())?;
-            return Ok((env.index_origin, entries));
+            return Ok((
+                "cache".into(),
+                env.index_origin,
+                Some(env.fetched_at),
+                env.entries,
+            ));
         }
         if let Some(bundled) = &self.bundled_index_path
             && bundled.is_file()
@@ -503,10 +517,24 @@ impl PluginIndexService {
             let text = fs::read_to_string(bundled)?;
             let raw_entries = parse_index_entries_array(&text)?;
             let origin = origin_of_url(OFFICIAL_PLUGIN_INDEX_URL)?;
-            let entries = self.annotate_entries(&raw_entries, &origin, Utc::now())?;
-            return Ok((origin, entries));
+            return Ok(("bundled".into(), origin, None, raw_entries));
         }
-        Ok((origin_of_url(OFFICIAL_PLUGIN_INDEX_URL)?, Vec::new()))
+        Ok((
+            "bundled".into(),
+            origin_of_url(OFFICIAL_PLUGIN_INDEX_URL)?,
+            None,
+            Vec::new(),
+        ))
+    }
+
+    /// Finds the raw JSON entry by plugin ID from the active cached or bundled index.
+    pub fn find_raw_entry(&self, plugin_id: &str) -> Result<Option<(String, Value)>> {
+        let (_loaded_from, origin, _fetched_at, raw_entries) =
+            self.load_cached_or_bundled_raw()?;
+        let found = raw_entries
+            .into_iter()
+            .find(|v| v.get("id").and_then(Value::as_str) == Some(plugin_id));
+        Ok(found.map(|v| (origin, v)))
     }
 
     /// Fetches a remote index URL with redirect protection, ETag conditional GET, size limit,
@@ -569,6 +597,14 @@ impl PluginIndexService {
         Ok(entries)
     }
 
+    pub fn annotate_entries_now(
+        &self,
+        raw_entries: &[Value],
+        index_origin: &str,
+    ) -> Result<Vec<TwilightPluginIndexEntry>> {
+        self.annotate_entries(raw_entries, index_origin, Utc::now())
+    }
+
     pub fn annotate_entries(
         &self,
         raw_entries: &[Value],
@@ -624,6 +660,14 @@ impl PluginIndexService {
         obj.insert("verification".into(), serde_json::to_value(&verification)?);
         let entry: TwilightPluginIndexEntry = serde_json::from_value(Value::Object(obj))?;
 
+        let expected_sha = entry.checksum_sha256.trim();
+        if expected_sha.len() != 64 || !expected_sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(PluginError::Security(format!(
+                "missing or malformed checksumSha256 for plugin `{}` (expected 64 hex characters)",
+                entry.manifest.id
+            )));
+        }
+
         let download_url = validate_remote_url(&entry.source_url, self.allow_loopback_http)?;
 
         if let Some(parent) = dest_file.parent() {
@@ -643,18 +687,13 @@ impl PluginIndexService {
         let (written, sha256) =
             read_stream_bounded_to_file(stream_resp, dest_file, MAX_PLUGIN_PACKAGE_BYTES).await?;
 
-        let expected_sha = entry.checksum_sha256.trim();
-        let checksum_verified = if !expected_sha.is_empty() {
-            if !sha256.eq_ignore_ascii_case(expected_sha) {
-                let _ = fs::remove_file(dest_file);
-                return Err(PluginError::Security(format!(
-                    "downloaded .tep SHA-256 mismatch: expected {expected_sha}, got {sha256}"
-                )));
-            }
-            true
-        } else {
-            false
-        };
+        if !sha256.eq_ignore_ascii_case(expected_sha) {
+            let _ = fs::remove_file(dest_file);
+            return Err(PluginError::Security(format!(
+                "downloaded .tep SHA-256 mismatch: expected {expected_sha}, got {sha256}"
+            )));
+        }
+        let checksum_verified = true;
 
         Ok(VerifiedDownloadedTep {
             file_path: dest_file.to_path_buf(),

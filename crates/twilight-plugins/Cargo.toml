@@ -7,11 +7,20 @@ license.workspace = true
 authors.workspace = true
 description = "Sandboxed plugin host, provider extensions, and full-interface plugin runtime"
 
+[[bin]]
+name = "twilight-plugin-host"
+path = "src/bin/twilight_plugin_host.rs"
+
 [lints]
 workspace = true
 
+[features]
+provider-fixtures = []
+
 [dependencies]
+encoding_rs = "0.8.44"
 indexmap.workspace = true
+tempfile = "3.27"
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -43,6 +52,7 @@ rquickjs = { version = "0.14", features = ["full-async", "parallel"] }
 rsa = { version = "0.9", features = ["sha2"] }
 scrypt = { version = "0.11", default-features = false }
 semver = "1"
+sha1 = "0.10"
 sha2 = "0.10"
 spki = "0.7"
 tokio-rustls = "0.26"
@@ -53,7 +63,7 @@ zip = { version = "2.6", default-features = false, features = ["deflate"] }
 zstd = "0.13"
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+windows-registry = "0.6"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security_Cryptography","Win32_Storage_FileSystem","Win32_System_WindowsProgramming"] }
 
-[dev-dependencies]
-tempfile = "3.27"
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation","Win32_Devices_DeviceAndDriverInstallation","Win32_Devices_Properties","Win32_System_Power"] }

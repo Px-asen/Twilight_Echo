@@ -487,7 +487,9 @@ impl PureRustNcmGateway {
                     "/weapi/playlist/manipulate/tracks",
                     &data,
                     &raw_cookie,
-                    NcmCryptoMode::Weapi,
+                    // The bundled playlist_tracks module uses the Enhanced API's default EAPI.
+                    // The dispatcher maps the route prefix to the chosen protocol.
+                    NcmCryptoMode::Eapi,
                 )
                 .await
             }
@@ -524,7 +526,7 @@ impl PureRustNcmGateway {
                     &format!("/weapi/playlist/{action}"),
                     &data,
                     &raw_cookie,
-                    NcmCryptoMode::Weapi,
+                    if t == 2 {NcmCryptoMode::Eapi} else {NcmCryptoMode::Weapi},
                 )
                 .await
             }
@@ -728,6 +730,7 @@ impl PureRustNcmGateway {
                 )
                 .await
             }
+            "/song/cloud/download" if !query.contains_key("br") => self.dispatch_api("/eapi/cloud/dowonload",&serde_json::json!({"songId":str_param(&query,"id")?}),&raw_cookie,NcmCryptoMode::Eapi).await,
             "/song/cloud/download" => {
                 let data = serde_json::json!({
                     "id": str_param(&query, "id")?,
@@ -830,20 +833,20 @@ impl PureRustNcmGateway {
             "/artist/detail" => {
                 let data = serde_json::json!({ "id": str_param(&query, "id")? });
                 self.dispatch_api(
-                    "/weapi/artist/head/info/get",
+                    "/eapi/artist/head/info/get",
                     &data,
                     &raw_cookie,
-                    NcmCryptoMode::Weapi,
+                    NcmCryptoMode::Eapi,
                 )
                 .await
             }
             "/artist/detail/dynamic" => {
                 let data = serde_json::json!({ "id": str_param(&query, "id")? });
                 self.dispatch_api(
-                    "/weapi/artist/detail/dynamic",
+                    "/eapi/artist/detail/dynamic",
                     &data,
                     &raw_cookie,
-                    NcmCryptoMode::Weapi,
+                    NcmCryptoMode::Eapi,
                 )
                 .await
             }
@@ -969,6 +972,7 @@ impl PureRustNcmGateway {
                 )
                 .await
             }
+            "/cloud/upload/token" if query.contains_key("fileSize") => super::cloud_provider_routes::prepare(self,&query,&raw_cookie).await,
             "/cloud/upload/token" => {
                 let data = serde_json::json!({
                     "bucket": str_opt(&query, "bucket").unwrap_or_else(|| "jd-musicrep-privatecloud-audio-public".into()),
@@ -987,6 +991,7 @@ impl PureRustNcmGateway {
                 )
                 .await
             }
+            "/cloud/upload/complete" if query.contains_key("songId") => super::cloud_provider_routes::complete(self,&query,&raw_cookie).await,
             "/cloud/upload/complete" => {
                 let data = serde_json::json!({
                     "md5": str_param(&query, "md5")?,

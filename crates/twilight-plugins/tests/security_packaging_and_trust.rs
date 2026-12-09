@@ -59,6 +59,36 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 #[test]
+fn remote_url_policy_describes_loopback_without_widening_http_access() {
+    use twilight_plugins::error::PluginError;
+    use twilight_plugins::proxy::validate_remote_url;
+
+    for host in ["127.0.0.1", "127.0.0.7", "localhost", "[::1]"] {
+        let raw = format!("http://{host}:31415/service?private=fixture");
+        let Err(PluginError::Security(reason)) = validate_remote_url(&raw, false) else {
+            panic!("default HTTP policy must deny {host}");
+        };
+        assert_eq!(
+            reason,
+            format!("plain HTTP is disabled for loopback host `{host}`; HTTPS is required")
+        );
+        assert!(validate_remote_url(&raw, true).is_ok());
+        assert!(validate_remote_url(&format!("https://{host}/service"), false).is_ok());
+    }
+    for allow_loopback_http in [false, true] {
+        let Err(PluginError::Security(reason)) =
+            validate_remote_url("http://example.invalid/", allow_loopback_http)
+        else {
+            panic!("unencrypted remote HTTP must always be denied");
+        };
+        assert_eq!(
+            reason,
+            "insecure HTTP is blocked for non-loopback host `example.invalid`"
+        );
+    }
+}
+
+#[test]
 fn semver_ranges_and_real_ncm_manifest_validate() {
     assert!(is_valid_semver("1.2.3"));
     assert!(is_valid_semver("1.2.3-beta.1"));

@@ -4,7 +4,7 @@
 
 use crate::error::{PluginError, Result, redact_sensitive_text};
 use crate::proxy::{
-    ProxyAwareHttpClient, SafeFetchOptions, read_response_bounded, validate_remote_url,
+    ProxyAwareHttpClient, SafeFetchOptions, validate_remote_url,
 };
 use crate::types::TwilightPluginPermission;
 use aes::cipher::block_padding::Pkcs7;
@@ -40,6 +40,81 @@ use tokio_tungstenite::tungstenite::{self, Message as WsMessage};
 use url::Url;
 
 const MAX_FETCH_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
+/// Maximum single plugin log file size before rotating `.log` -> `.log.1` (1 MiB, matching Electron).
+pub const PLUGIN_LOG_MAX_BYTES: u64 = 1024 * 1024;
+/// Default tail byte budget when reading plugin logs in the UI (20 KiB, matching Electron).
+pub const PLUGIN_LOG_DEFAULT_TAIL_BYTES: usize = 20_000;
+
+/// Appends one timestamped, secret-redacted log line to `log_path`, rotating `.log` -> `.log.1` at 1 MiB.
+pub fn append_rotating_plugin_log(log_path: &Path, level: &str, msg: &str) -> Result<()> {
+    use std::io::Write as _;
+
+    if let Some(parent) = log_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let redacted = redact_sensitive_text(msg);
+    let ts = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let lvl = level.trim().to_ascii_uppercase();
+    let entry = format!("[{ts}] [{lvl}] {redacted}\n");
+    let entry_bytes = entry.as_bytes();
+
+    if let Ok(meta) = fs::metadata(log_path)
+        && meta.len().saturating_add(entry_bytes.len() as u64) > PLUGIN_LOG_MAX_BYTES
+    {
+        let mut rotated_os = log_path.as_os_str().to_os_string();
+        rotated_os.push(".1");
+        let rotated_path = PathBuf::from(rotated_os);
+        if rotated_path.exists() {
+            let _ = fs::remove_file(&rotated_path);
+        }
+        let _ = fs::rename(log_path, &rotated_path);
+    }
+
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_path)?;
+    file.write_all(entry_bytes)?;
+    file.flush()?;
+    Ok(())
+}
+
+/// Reads the last `max_bytes` of `log_path` as valid UTF-8 (returns empty string if missing).
+pub fn read_plugin_log_tail(log_path: &Path, max_bytes: usize) -> Result<String> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+
+    if !log_path.is_file() {
+        return Ok(String::new());
+    }
+    let mut file = fs::File::open(log_path)?;
+    let len = file.metadata()?.len();
+    let cap = max_bytes.max(1) as u64;
+    if len > cap {
+        file.seek(SeekFrom::Start(len - cap))?;
+    }
+    let mut buf = Vec::with_capacity(len.min(cap) as usize);
+    file.read_to_end(&mut buf)?;
+    let mut start = 0usize;
+    while start < buf.len() && (buf[start] & 0b1100_0000) == 0b1000_0000 {
+        start += 1;
+    }
+    Ok(String::from_utf8_lossy(&buf[start..]).into_owned())
+}
+
+/// Truncates `log_path` and removes any rotated `.log.1` backup.
+pub fn clear_plugin_log(log_path: &Path) -> Result<()> {
+    if let Some(parent) = log_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(log_path, "")?;
+    let mut rotated_os = log_path.as_os_str().to_os_string();
+    rotated_os.push(".1");
+    let rotated_path = PathBuf::from(rotated_os);
+    if rotated_path.exists() {
+        let _ = fs::remove_file(rotated_path);
+    }
+    Ok(())
+}
 
 const BLOCKED_MODULES: &[&str] = &[
     "fs",
@@ -85,11 +160,14 @@ const BLOCKED_MODULES: &[&str] = &[
 pub struct SandboxHostShared {
     pub plugin_id: String,
     pub plugin_root: PathBuf,
+    pub log_path: Option<PathBuf>,
+    pub log_write_lock: Arc<std::sync::Mutex<()>>,
     pub permissions: Arc<HashSet<TwilightPluginPermission>>,
     pub http: ProxyAwareHttpClient,
     pub allow_loopback_http: bool,
     pub next_id: Arc<AtomicU64>,
     pub timer_tasks: Arc<Mutex<HashMap<u64, JoinHandle<()>>>>,
+    pub fetch_bodies: super::fetch_body::BodyPool,
     pub fetch_aborts: Arc<Mutex<HashMap<u64, oneshot::Sender<()>>>>,
     pub ws_senders: Arc<Mutex<HashMap<u64, mpsc::Sender<WsCommand>>>>,
     pub pending_rpcs: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<String>>>>>,
@@ -124,7 +202,15 @@ impl SandboxHostShared {
         }
     }
 
+    pub fn persist_log_line(&self, level: &str, msg: &str) {
+        if let Some(path) = &self.log_path {
+            let _guard = self.log_write_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = append_rotating_plugin_log(path, level, msg);
+        }
+    }
+
     pub async fn push_log(&self, level: &str, msg: &str) {
+        self.persist_log_line(level, msg);
         let redacted = redact_sensitive_text(msg);
         let line = format!("[{}:{}] {redacted}", self.plugin_id, level);
         let mut logs = self.logs.lock().await;
@@ -136,6 +222,7 @@ impl SandboxHostShared {
 
     /// Cancels all spawned timers, abort handles, and WebSocket tasks on hibernation/teardown.
     pub async fn shutdown_background_tasks(&self) {
+        self.fetch_bodies.close();
         {
             let mut timers = self.timer_tasks.lock().await;
             for (_, handle) in timers.drain() {
@@ -191,12 +278,15 @@ impl Resolver for PluginModuleResolver {
 /// Strictly confined ESM module loader supporting built-in shims, JSON imports, and sandboxed JS files.
 pub struct PluginModuleLoader {
     plugin_root: PathBuf,
+    pub(super) wallpaper_entry:Option<(PathBuf,String)>,
+    pub(super) playlist_bridge_entry:Option<(PathBuf,String)>,
+    pub(super) adapted_entry: Option<super::official_bili::Entry>,
 }
 
 impl PluginModuleLoader {
     pub fn new(plugin_root: PathBuf) -> Result<Self> {
         let canon = fs::canonicalize(&plugin_root)?;
-        Ok(Self { plugin_root: canon })
+        Ok(Self { plugin_root: canon, wallpaper_entry:None,playlist_bridge_entry:None,adapted_entry:None })
     }
 }
 
@@ -213,6 +303,11 @@ impl Loader for PluginModuleLoader {
 
         let target = resolve_confined_file(&self.plugin_root, name)
             .map_err(|msg| JsError::new_loading_message(name, msg))?;
+        if let Some((_,s))=self.wallpaper_entry.as_ref().filter(|(p,_)|p==&target) {return Module::declare(ctx.clone(),name,s.as_bytes());}
+        if let Some((_,s))=self.playlist_bridge_entry.as_ref().filter(|(p,_)|p==&target) {return Module::declare(ctx.clone(),name,s.as_bytes());}
+        if let Some(e)=self.adapted_entry.as_ref().filter(|e|e.path==target) {
+            return Module::declare(ctx.clone(),name,e.source.as_bytes());
+        }
         let raw = fs::read_to_string(&target)
             .map_err(|e| JsError::new_loading_message(name, format!("read failed: {e}")))?;
 
@@ -377,18 +472,32 @@ export default { URL: globalThis.URL, URLSearchParams: globalThis.URLSearchParam
 
 /// Installs all Web / Node / Intl / network / CJS sandbox polyfills onto `ctx`.
 pub fn install_runtime_polyfills(ctx: &Ctx<'_>, shared: SandboxHostShared) -> Result<()> {
+    install_polyfills(ctx,shared,true)
+}
+/// Immutable built-in programs have Web primitives but no disk module loader.
+pub(crate) fn install_builtin_polyfills(ctx:&Ctx<'_>,shared:SandboxHostShared)->Result<()>{
+    install_polyfills(ctx,shared,false)
+}
+fn install_polyfills(ctx:&Ctx<'_>,shared:SandboxHostShared,with_modules:bool)->Result<()>{
     let globals = ctx.globals();
 
-    // 1. JSON-native log sink
+    // 1. JSON-native log sink (synchronously persists rotating disk log + updates in-memory buffer)
     {
         let sh = shared.clone();
         globals
             .set(
                 "__twilight_native_log",
                 Function::new(ctx.clone(), move |level: String, msg: String| {
-                    let sh = sh.clone();
+                    sh.persist_log_line(&level, &msg);
+                    let sh_bg = sh.clone();
                     tokio::spawn(async move {
-                        sh.push_log(&level, &msg).await;
+                        let redacted = redact_sensitive_text(&msg);
+                        let line = format!("[{}:{}] {redacted}", sh_bg.plugin_id, level);
+                        let mut logs = sh_bg.logs.lock().await;
+                        if logs.len() >= 500 {
+                            logs.remove(0);
+                        }
+                        logs.push(line);
                     });
                 })
                 .map_err(|e| PluginError::Runtime(e.to_string()))?,
@@ -418,12 +527,17 @@ pub fn install_runtime_polyfills(ctx: &Ctx<'_>, shared: SandboxHostShared) -> Re
         globals
             .set(
                 "__twilight_rpc_reject",
-                Function::new(ctx.clone(), move |rpc_id: u64, err_msg: String| {
+                Function::new(ctx.clone(), move |rpc_id: u64, err_msg: String, kind: rquickjs::function::Opt<String>| {
                     let sh = sh2.clone();
                     tokio::spawn(async move {
                         if let Some(tx) = sh.pending_rpcs.lock().await.remove(&rpc_id) {
-                            let _ =
-                                tx.send(Err(PluginError::Runtime(redact_sensitive_text(&err_msg))));
+                            let message = redact_sensitive_text(&err_msg);
+                            let error = if kind.0.as_deref() == Some("UserActionRequired") {
+                                PluginError::InvalidInput(message)
+                            } else {
+                                PluginError::Runtime(message)
+                            };
+                            let _ = tx.send(Err(error));
                         }
                     });
                 })
@@ -558,6 +672,26 @@ pub fn install_runtime_polyfills(ctx: &Ctx<'_>, shared: SandboxHostShared) -> Re
         )
         .map_err(|e| PluginError::Runtime(e.to_string()))?;
 
+    globals
+        .set(
+            "__twilight_url_update",
+            Function::new(ctx.clone(), update_url_json)
+                .map_err(|e| PluginError::Runtime(e.to_string()))?,
+        )
+        .map_err(|e| PluginError::Runtime(e.to_string()))?;
+    globals
+        .set(
+            "__twilight_parse_query",
+            Function::new(ctx.clone(), |query: String| {
+                serde_json::to_string(
+                    &url::form_urlencoded::parse(query.as_bytes()).collect::<Vec<_>>(),
+                )
+                .unwrap_or_else(|_| "[]".into())
+            })
+            .map_err(|e| PluginError::Runtime(e.to_string()))?,
+        )
+        .map_err(|e| PluginError::Runtime(e.to_string()))?;
+
     // 6. Intl.DateTimeFormat (chrono-tz backed, handles Asia/Shanghai & pre-1970 dates)
     globals
         .set(
@@ -669,6 +803,8 @@ pub fn install_runtime_polyfills(ctx: &Ctx<'_>, shared: SandboxHostShared) -> Re
             )
             .map_err(|e| PluginError::Runtime(e.to_string()))?;
 
+        let pool=shared.fetch_bodies.clone();
+        globals.set("__twilight_native_fetch_read", Function::new(ctx.clone(), move |id:u64| {let pool=pool.clone();Promised(async move{pool.pull_wire(id).await})})).map_err(|e|PluginError::Runtime(e.to_string()))?;
         let sh_abort = shared.clone();
         globals
             .set(
@@ -679,6 +815,7 @@ pub fn install_runtime_polyfills(ctx: &Ctx<'_>, shared: SandboxHostShared) -> Re
                         if let Some(tx) = sh.fetch_aborts.lock().await.remove(&fetch_id) {
                             let _ = tx.send(());
                         }
+                        sh.fetch_bodies.cancel(fetch_id);
                     });
                 })
                 .map_err(|e| PluginError::Runtime(e.to_string()))?,
@@ -768,7 +905,7 @@ pub fn install_runtime_polyfills(ctx: &Ctx<'_>, shared: SandboxHostShared) -> Re
     }
 
     // 10. Confined CJS `require(spec)` file loader helper
-    {
+    if with_modules {
         let root = fs::canonicalize(&shared.plugin_root)?;
         globals
             .set(
@@ -870,16 +1007,14 @@ async fn perform_sandbox_fetch(
                     .map(|vs| (k.as_str().to_string(), vs.to_string()))
             })
             .collect();
-        let body_bytes = read_response_bounded(resp, MAX_FETCH_RESPONSE_BYTES)
-            .await
-            .map_err(|e| e.to_string())?;
+        shared.fetch_bodies.open(fetch_id,resp,MAX_FETCH_RESPONSE_BYTES,shared.http.response_reader_lease().await)?;
         Ok::<_, String>(
             json!({
                 "status": status,
                 "statusText": status_text,
                 "url": final_url,
                 "headers": resp_headers,
-                "bodyB64": B64.encode(&body_bytes),
+                "streamed": true,
             })
             .to_string(),
         )
@@ -1182,61 +1317,44 @@ fn parse_url_json(raw: &str, base: Option<&str>) -> String {
         Some(b) => Url::parse(b).and_then(|bu| bu.join(raw)),
         None => Url::parse(raw),
     };
-    match parsed {
-        Ok(u) => {
-            let protocol = format!("{}:", u.scheme());
-            let host = match u.port() {
-                Some(p) => format!("{}:{p}", u.host_str().unwrap_or("")),
-                None => u.host_str().unwrap_or("").to_string(),
-            };
-            let origin = if matches!(u.scheme(), "http" | "https" | "ws" | "wss") {
-                format!("{protocol}//{host}")
-            } else {
-                "null".to_string()
-            };
-            let search = u
-                .query()
-                .map(|q| {
-                    if q.is_empty() {
-                        String::new()
-                    } else {
-                        format!("?{q}")
-                    }
-                })
-                .unwrap_or_default();
-            let hash = u
-                .fragment()
-                .map(|f| {
-                    if f.is_empty() {
-                        String::new()
-                    } else {
-                        format!("#{f}")
-                    }
-                })
-                .unwrap_or_default();
-            let params: Vec<(String, String)> = u
-                .query_pairs()
-                .map(|(k, v)| (k.into_owned(), v.into_owned()))
-                .collect();
-            json!({
-                "ok": true,
-                "href": u.as_str(),
-                "origin": origin,
-                "protocol": protocol,
-                "username": u.username(),
-                "password": u.password().unwrap_or(""),
-                "host": host,
-                "hostname": u.host_str().unwrap_or(""),
-                "port": u.port().map(|p| p.to_string()).unwrap_or_default(),
-                "pathname": u.path(),
-                "search": search,
-                "hash": hash,
-                "params": params,
-            })
-            .to_string()
+    url_info(parsed)
+}
+fn update_url_json(raw: String, part: String, value: String) -> String {
+    use url::quirks as q;
+    let result = Url::parse(&raw).and_then(|mut u| {
+        match part.as_str() {
+            "href" => q::set_href(&mut u, &value)?,
+            "protocol" => {
+                let _ = q::set_protocol(&mut u, &value);
+            }
+            "host" => {
+                let _ = q::set_host(&mut u, &value);
+            }
+            "hostname" => {
+                let _ = q::set_hostname(&mut u, &value);
+            }
+            "port" => {
+                let _ = q::set_port(&mut u, &value);
+            }
+            "username" => {
+                let _ = q::set_username(&mut u, &value);
+            }
+            "password" => {
+                let _ = q::set_password(&mut u, &value);
+            }
+            "pathname" => q::set_pathname(&mut u, &value),
+            "search" => q::set_search(&mut u, &value),
+            "hash" => q::set_hash(&mut u, &value),
+            _ => {}
         }
-        Err(e) => json!({ "ok": false, "error": e.to_string() }).to_string(),
-    }
+        Ok(u)
+    });
+    url_info(result)
+}
+fn url_info(parsed: std::result::Result<Url, url::ParseError>) -> String {
+    use url::quirks as q;
+    match parsed{Ok(u)=>json!({"ok":true,"href":u.as_str(),"protocol":q::protocol(&u),"origin":q::origin(&u),"username":q::username(&u),"password":q::password(&u),"host":q::host(&u),"hostname":q::hostname(&u),"port":q::port(&u),"pathname":q::pathname(&u),"search":q::search(&u),"hash":q::hash(&u),"params":u.query_pairs().collect::<Vec<_>>()}).to_string(),
+    Err(e)=>json!({"ok":false,"error":e.to_string()}).to_string() }
 }
 
 fn format_intl_datetime(locale: &str, time_zone: &str, ms_f64: f64, want_time: bool) -> String {
@@ -1451,7 +1569,7 @@ fn sha1_digest(data: &[u8]) -> [u8; 20] {
     out
 }
 
-const JS_POLYFILL_BOOTSTRAP: &str = r#"
+const JS_POLYFILL_BOOTSTRAP: &str = concat!(r#"
 (function (global) {
     const internal = global.__twilight_internal || (global.__twilight_internal = {});
     internal.timers = new Map();
@@ -1545,10 +1663,37 @@ const JS_POLYFILL_BOOTSTRAP: &str = r#"
     };
     global.TextDecoder = class TextDecoder {
         constructor(label = "utf-8") { this.encoding = String(label).toLowerCase(); }
-        decode(input = new Uint8Array()) { return global.__twilight_utf8_decode(input); }
+        decode(input = new Uint8Array(), options = {}) {
+            let bytes = input instanceof Uint8Array ? input : (ArrayBuffer.isView(input) ? new Uint8Array(input.buffer,input.byteOffset,input.byteLength) : new Uint8Array(input));
+            if (this._tail?.length) {
+                const joined=new Uint8Array(this._tail.length+bytes.length);
+                joined.set(this._tail);joined.set(bytes,this._tail.length);bytes=joined;
+            }
+            this._tail=null;
+            if(options.stream && bytes.length){
+                let i=bytes.length-1;
+                while(i>=0 && bytes.length-i<=3 && (bytes[i]&0xc0)===0x80)--i;
+                if(i>=0) {
+                    const lead=bytes[i],n=lead>=0xc2 && lead<=0xdf ? 2 : lead>=0xe0 && lead<=0xef ? 3 : lead>=0xf0 && lead<=0xf4 ? 4 : 0;
+                    const b=bytes[i+1],valid=b===undefined || !(lead===0xe0 && b<0xa0 || lead===0xed && b>=0xa0 || lead===0xf0 && b<0x90 || lead===0xf4 && b>=0x90);
+                    if(n>bytes.length-i && valid){this._tail=bytes.slice(i);bytes=bytes.subarray(0,i);}
+                }
+            }
+            return global.__twilight_utf8_decode(bytes);
+        }
     };
 
     class Buffer extends Uint8Array {
+        readUInt16BE(offset = 0) {
+            if (!Number.isInteger(offset) || offset < 0 || offset + 2 > this.byteLength)
+                throw new RangeError("Buffer readUInt16BE offset is out of range");
+            return (this[offset] << 8) | this[offset + 1];
+        }
+        readUInt32BE(offset = 0) {
+            if (!Number.isInteger(offset) || offset < 0 || offset + 4 > this.byteLength)
+                throw new RangeError("Buffer readUInt32BE offset is out of range");
+            return new DataView(this.buffer, this.byteOffset, this.byteLength).getUint32(offset, false);
+        }
         static isBuffer(obj) { return obj instanceof Buffer || (obj instanceof Uint8Array && obj.__isBuffer === true); }
         static byteLength(input, encoding = "utf8") {
             if (typeof input === "string") return Buffer.from(input, encoding).length;
@@ -1600,66 +1745,61 @@ const JS_POLYFILL_BOOTSTRAP: &str = r#"
     }
     global.Buffer = Buffer;
 
+    // Form encoding differs from encodeURIComponent: spaces are "+" and "~" is escaped.
+    function formPart(value) {
+        return encodeURIComponent(value).replace(/[!'()~]/g, c => "%" + c.charCodeAt(0).toString(16).toUpperCase()).replace(/%20/g, "+");
+    }
+    const scalarString = value => {
+        const s = String(value);
+        return s.toWellFormed ? s.toWellFormed() : s.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]|[\uD800-\uDFFF]/g, part => part.length === 2 ? part : "\uFFFD");
+    };
     class URLSearchParams {
         constructor(init = "") {
-            this._entries = [];
-            if (Array.isArray(init)) {
-                for (const [k, v] of init) this._entries.push([String(k), String(v)]);
+            this._entries = []; this._change = null;
+            if (init != null && typeof init !== "string" && typeof init[Symbol.iterator] === "function") {
+                for (const entry of init) { const pair = Array.from(entry); if (pair.length !== 2) throw new TypeError("Expected a name/value pair");
+                    this._entries.push(pair.map(scalarString)); }
             } else if (init && typeof init === "object") {
-                for (const k of Object.keys(init)) this._entries.push([String(k), String(init[k])]);
-            } else if (typeof init === "string" && init.length > 0) {
-                const parsed = JSON.parse(global.__twilight_url_parse("https://x/?" + init.replace(/^\?/, ""), null));
-                if (parsed.ok) this._entries = parsed.params || [];
-            }
+                for (const k of Object.keys(init)) this._entries.push([scalarString(k), scalarString(init[k])]);
+            } else if (init != null) this._entries = JSON.parse(global.__twilight_parse_query(scalarString(init).replace(/^\?/, "")));
         }
-        append(k, v) { this._entries.push([String(k), String(v)]); }
-        set(k, v) {
-            const key = String(k);
-            this._entries = this._entries.filter(([ek]) => ek !== key);
-            this._entries.push([key, String(v)]);
+        _notify() { if (this._change) this._change(this.toString()); }
+        get size() {return this._entries.length;}
+        append(k,v) { this._entries.push([scalarString(k),scalarString(v)]);this._notify(); }
+        set(k,v) { k=scalarString(k);v=scalarString(v);let found=false;
+            this._entries=this._entries.filter(pair=>{if(pair[0]!==k)return true;if(found)return false;pair[1]=v;found=true;return true;});
+            if(!found)this._entries.push([k,v]);this._notify();
         }
-        get(k) {
-            const key = String(k);
-            const hit = this._entries.find(([ek]) => ek === key);
-            return hit ? hit[1] : null;
-        }
-        getAll(k) {
-            const key = String(k);
-            return this._entries.filter(([ek]) => ek === key).map(([, v]) => v);
-        }
-        has(k) { return this._entries.some(([ek]) => ek === String(k)); }
-        delete(k) { this._entries = this._entries.filter(([ek]) => ek !== String(k)); }
-        toString() {
-            return this._entries.map(([k, v]) => encodeURIComponent(k) + "=" + encodeURIComponent(v)).join("&");
-        }
-        entries() { return this._entries[Symbol.iterator](); }
-        [Symbol.iterator]() { return this._entries[Symbol.iterator](); }
+        get(k){k=scalarString(k);const p=this._entries.find(p=>p[0]===k);return p?p[1]:null;}
+        getAll(k){k=scalarString(k);return this._entries.filter(p=>p[0]===k).map(p=>p[1]);}
+        has(k,v){k=scalarString(k);if(v!==undefined)v=scalarString(v);return this._entries.some(p=>p[0]===k&&(v===undefined||p[1]===v));}
+        delete(k,v){k=scalarString(k);if(v!==undefined)v=scalarString(v);this._entries=this._entries.filter(p=>p[0]!==k||(v!==undefined&&p[1]!==v));this._notify();}
+        sort(){this._entries.sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0);this._notify();}
+        toString(){return this._entries.map(p=>formPart(p[0])+"="+formPart(p[1])).join("&");}
+        *entries(){for(let i=0;i<this._entries.length;i++)yield this._entries[i].slice();}
+        *keys(){for(const [k] of this)yield k;}
+        *values(){for(const [,v] of this)yield v;}
+        forEach(fn,that){for(const [k,v] of this)fn.call(that,v,k,this);}
+        [Symbol.iterator](){return this.entries();}
     }
     global.URLSearchParams = URLSearchParams;
-
     global.URL = class URL {
-        constructor(input, base = null) {
-            const info = JSON.parse(global.__twilight_url_parse(String(input), base == null ? null : String(base)));
+        constructor(input, base = undefined) {
+            const info = JSON.parse(global.__twilight_url_parse(scalarString(input), base == null ? null : scalarString(base)));
             if (!info.ok) throw new TypeError("Invalid URL: " + (info.error || input));
-            this.href = info.href;
-            this.origin = info.origin;
-            this.protocol = info.protocol;
-            this.username = info.username;
-            this.password = info.password;
-            this.host = info.host;
-            this.hostname = info.hostname;
-            this.port = info.port;
-            this.pathname = info.pathname;
-            this.search = info.search;
-            this.hash = info.hash;
-            this.searchParams = new URLSearchParams(info.params || []);
+            this._info=info;this._params=new URLSearchParams(info.params);
+            this._params._change=raw=>this._set("search",raw);
         }
-        toString() {
-            const qs = this.searchParams.toString();
-            const searchPart = qs ? "?" + qs : "";
-            return this.protocol + "//" + this.host + this.pathname + searchPart + this.hash;
-        }
+        _set(k,v){const next=JSON.parse(global.__twilight_url_update(this._info.href,k,scalarString(v)));if(!next.ok)throw new TypeError("Invalid URL: "+next.error);
+            this._info=next;this._params._entries=next.params;}
+        get searchParams(){return this._params;}
+        get origin(){return this._info.origin;}
+        toString(){return this.href;}
+        toJSON(){return this.href;}
     };
+    for(const k of ["href","protocol","username","password","host","hostname","port","pathname","search","hash"]){
+        Object.defineProperty(global.URL.prototype,k,{enumerable:true,configurable:true,get(){return this._info[k]},set(v){this._set(k,v)}});
+    }
 
     class AbortSignal {
         constructor() {
@@ -1738,26 +1878,20 @@ const JS_POLYFILL_BOOTSTRAP: &str = r#"
         has(name) { return this._map.has(String(name).toLowerCase()); }
         delete(name) { this._map.delete(String(name).toLowerCase()); }
         entries() { return this._map.entries(); }
+        forEach(callback, thisArg) {
+            if (typeof callback !== "function") throw new TypeError("Headers.forEach requires a callback");
+            // Fetch exposes the combined header list in bytewise name order.
+            let i = 0;
+            while (i < this._map.size) {
+                const name = Array.from(this._map.keys()).sort()[i++];
+                callback.call(thisArg, this._map.get(name), name, this);
+            }
+        }
         [Symbol.iterator]() { return this._map.entries(); }
     }
     global.Headers = Headers;
 
-    class Response {
-        constructor(bytes, init = {}) {
-            this._bytes = bytes instanceof Uint8Array ? bytes : new Uint8Array();
-            this.status = init.status || 200;
-            this.statusText = init.statusText || "";
-            this.ok = this.status >= 200 && this.status < 300;
-            this.url = init.url || "";
-            this.headers = new Headers(init.headers || []);
-            this.bodyUsed = false;
-        }
-        async arrayBuffer() { this.bodyUsed = true; return this._bytes.slice().buffer; }
-        async bytes() { this.bodyUsed = true; return this._bytes.slice(); }
-        async text() { this.bodyUsed = true; return global.__twilight_utf8_decode(this._bytes); }
-        async json() { return JSON.parse(await this.text()); }
-    }
-    global.Response = Response;
+"#, include_str!("fetch_response.js"), r#"
 
     global.fetch = async function (input, init = {}) {
         const url = typeof input === "string" ? input : (input && input.url ? input.url : String(input));
@@ -1779,9 +1913,10 @@ const JS_POLYFILL_BOOTSTRAP: &str = r#"
             }
         }
         const fetchId = internal.nextFetchId++;
-        if (signal) {
-            signal.addEventListener("abort", () => global.__twilight_native_fetch_abort(fetchId));
-        }
+        let remote;
+        const abort=()=>{global.__twilight_native_fetch_abort(fetchId);if(remote)remote.close(signal.reason||new Error("AbortError"));};
+        const finish=()=>signal?.removeEventListener("abort",abort);
+        signal?.addEventListener("abort",abort);
         const rawJson = await global.__twilight_native_fetch(
             fetchId,
             url,
@@ -1791,15 +1926,17 @@ const JS_POLYFILL_BOOTSTRAP: &str = r#"
         );
         const parsed = JSON.parse(rawJson);
         if (parsed.__twilightError) {
-            throw new Error(parsed.message || "fetch failed");
+            finish();throw new Error(parsed.message || "fetch failed");
         }
         const bytes = global.__twilight_bytes_decode(parsed.bodyB64 || "", "base64");
-        return new Response(bytes, {
+        const response=new Response(bytes, {
             status: parsed.status,
             statusText: parsed.statusText,
             url: parsed.url,
             headers: parsed.headers,
         });
+        if(parsed.streamed){remote=response._attachRemote(fetchId,finish);if(signal?.aborted){abort();throw signal.reason||new Error("AbortError");}}else finish();
+        return response;
     };
 
     global.WebSocket = class WebSocket {
@@ -2019,6 +2156,48 @@ const JS_POLYFILL_BOOTSTRAP: &str = r#"
         fn(mod.exports, makeRequire(res.id), mod, res.id, res.id.split("/").slice(0, -1).join("/") || "/");
         return mod.exports;
     };
-    global.require = makeRequire("plugin://index.js");
+    if (typeof global.__twilight_native_read_cjs_file === "function") global.require = makeRequire("plugin://index.js");
 })(globalThis);
-"#;
+"#);
+
+#[cfg(test)]
+mod response_header_callbacks {
+    #[test]
+    fn fetch_stream_cancelling_one_clone_finishes_pending_read_without_losing_sibling() {
+        let runtime = rquickjs::Runtime::new().unwrap();
+        let context = rquickjs::Context::full(&runtime).unwrap();
+        let result = context.with(|ctx| {
+            ctx.eval::<(), _>(super::JS_POLYFILL_BOOTSTRAP).unwrap();
+            let test: rquickjs::Promise = ctx.eval(r#"(async()=>{
+                let release, opened, aborts=0;
+                const demand = new Promise(done=>{opened=done});
+                globalThis.__twilight_native_fetch_read = () => new Promise(done=>{release=done;opened()});
+                globalThis.__twilight_native_fetch_abort = () => {aborts++};
+                globalThis.__twilight_bytes_decode = () => new Uint8Array([65]);
+                const r = new Response(); r._attachRemote(9, ()=>{});
+                const other = r.clone().body.getReader(), first = r.body.getReader();
+                const pending = first.read(); await demand;
+                await first.cancel(); const cancelled = await pending;
+                if(!cancelled.done || aborts) throw Error("did not detach just the one branch");
+                release(JSON.stringify({done:false,data:"QQ=="}));
+                const next = await other.read(); await other.cancel();
+                return [String(next.value),aborts].join("/");
+            })()"#).unwrap();
+            test.finish::<String>().unwrap()
+        });
+        assert_eq!(result, "65/1");
+    }
+
+    #[test]
+    fn reads_combined_sorted_headers_with_callback_receiver_and_collection() {
+        let runtime=rquickjs::Runtime::new().unwrap();
+        let context=rquickjs::Context::full(&runtime).unwrap();
+        let result=context.with(|ctx|{
+            ctx.eval::<(),_>(super::JS_POLYFILL_BOOTSTRAP).unwrap();
+            ctx.eval::<String,_>(r#"(()=>{const h=new Response(new Uint8Array(),{headers:[["X-End","a"],["Content-Type","x"],["x-end","b"]]}).headers;
+             const rec={rows:[]};h.forEach(function(v,k,owner){if(owner!==h)throw Error("wrong collection");this.rows.push(k+"="+v)},rec);
+             let threw=false;try{new Headers().forEach(null)}catch(e){threw=e instanceof TypeError}return rec.rows.join(";")+"/"+threw})()"#).unwrap()
+        });
+        assert_eq!(result,"content-type=x;x-end=a, b/true");
+    }
+}

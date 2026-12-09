@@ -354,11 +354,18 @@ pub fn cloudmusic_dll_encode_id(device_id: &str) -> String {
 
 /// Renders a QR login URL directly into a crisp `data:image/png;base64,...` data URI using pure Rust (`qrcode` + `png`).
 pub fn render_qr_png_data_uri(url: &str, module_px: u32) -> Result<String> {
+    qr_png(url,module_px,4)
+}
+/// The account card has its own white scan frame. Match the renderer's one-module
+/// padding without shrinking the symbol a second time inside that frame.
+pub fn render_framed_qr_png_data_uri(url: &str, module_px: u32) -> Result<String> {
+    qr_png(url,module_px,1)
+}
+fn qr_png(url:&str,module_px:u32,quiet:usize)->Result<String>{
     let code = QrCode::new(url.as_bytes())
         .map_err(|e| PluginError::Other(format!("QR generation failed: {e}")))?;
     let modules = code.to_colors();
     let side = code.width();
-    let quiet = 4usize;
     let total_modules = side + quiet * 2;
     let scale = (module_px.max(2)) as usize;
     let img_px = total_modules * scale;

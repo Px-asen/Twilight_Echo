@@ -171,27 +171,29 @@ pub enum ExperienceWidget {
     ScrollView {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(default, alias = "maxHeight", skip_serializing_if = "Option::is_none")]
         max_height: Option<u16>,
         child: Box<ExperienceWidget>,
     },
     VirtualList {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
+        #[serde(alias = "bindItems")]
         bind_items: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(default, alias = "itemHeight", skip_serializing_if = "Option::is_none")]
         item_height: Option<u16>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(default, alias = "maxItems", skip_serializing_if = "Option::is_none")]
         max_items: Option<u32>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(default, alias = "emptyText", skip_serializing_if = "Option::is_none")]
         empty_text: Option<String>,
+        #[serde(alias = "itemTemplate")]
         item_template: Box<ExperienceWidget>,
     },
     Text {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
         value: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(default, alias = "bindKey", skip_serializing_if = "Option::is_none")]
         bind_key: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         size: Option<u16>,
@@ -223,7 +225,7 @@ pub enum ExperienceWidget {
         id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         src: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(default, alias = "bindKey", skip_serializing_if = "Option::is_none")]
         bind_key: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         width: Option<u16>,
@@ -236,6 +238,7 @@ pub enum ExperienceWidget {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
         label: String,
+        #[serde(alias = "actionId")]
         action_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         icon: Option<String>,
@@ -250,8 +253,9 @@ pub enum ExperienceWidget {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
         label: String,
+        #[serde(alias = "bindKey")]
         bind_key: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(default, alias = "actionId", skip_serializing_if = "Option::is_none")]
         action_id: Option<String>,
         #[serde(default)]
         checked: bool,
@@ -263,8 +267,9 @@ pub enum ExperienceWidget {
         id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label: Option<String>,
+        #[serde(alias = "bindKey")]
         bind_key: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(default, alias = "actionId", skip_serializing_if = "Option::is_none")]
         action_id: Option<String>,
         min: f64,
         max: f64,
@@ -281,8 +286,9 @@ pub enum ExperienceWidget {
         label: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         placeholder: Option<String>,
+        #[serde(alias = "bindKey")]
         bind_key: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(default, alias = "submitActionId", skip_serializing_if = "Option::is_none")]
         submit_action_id: Option<String>,
         #[serde(default)]
         secret: bool,
@@ -294,8 +300,9 @@ pub enum ExperienceWidget {
         id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label: Option<String>,
+        #[serde(alias = "bindKey")]
         bind_key: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(default, alias = "actionId", skip_serializing_if = "Option::is_none")]
         action_id: Option<String>,
         options: Vec<SelectWidgetOption>,
         #[serde(default)]
@@ -304,8 +311,9 @@ pub enum ExperienceWidget {
     Tabs {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
+        #[serde(alias = "bindKey")]
         bind_key: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(default, alias = "actionId", skip_serializing_if = "Option::is_none")]
         action_id: Option<String>,
         tabs: Vec<TabPaneNode>,
     },
@@ -315,7 +323,7 @@ pub enum ExperienceWidget {
         value: f64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max: Option<f64>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(default, alias = "bindKey", skip_serializing_if = "Option::is_none")]
         bind_key: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label: Option<String>,
@@ -333,6 +341,7 @@ pub enum ExperienceWidget {
     ShaderSlot {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
+        #[serde(alias = "effectId")]
         effect_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         width: Option<u16>,
@@ -630,12 +639,12 @@ pub fn normalize_experiences(
                         "contributes.experiences[{id}].bridgeVersion 必须是正整数"
                     ))
                 })?;
-                if n != 1 {
+                if !matches!(n, 1 | 2) {
                     return Err(PluginError::InvalidInput(format!(
                         "不支持的 experience bridgeVersion: {n}"
                     )));
                 }
-                1
+                n as u32
             }
         };
 
@@ -659,9 +668,9 @@ pub fn normalize_experiences(
                             "contributes.experiences[{id}].sidebar.height 必须是整数"
                         ))
                     })?;
-                    if !(120..=960).contains(&h) {
+                    if !(64..=960).contains(&h) {
                         return Err(PluginError::InvalidInput(format!(
-                            "contributes.experiences[{id}].sidebar.height 必须在 120..=960 像素内"
+                            "contributes.experiences[{id}].sidebar.height 必须在 64..=960 像素内"
                         )));
                     }
                     Some(h as u32)

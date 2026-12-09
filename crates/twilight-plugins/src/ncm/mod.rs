@@ -3,7 +3,10 @@
 
 pub mod cache;
 pub mod cloud;
+pub mod cloud_panel_io;
+mod cloud_provider_routes;
 pub mod crypto;
+#[cfg(feature="provider-fixtures")] pub mod fixture_media;
 pub mod gateway;
 pub mod listening;
 pub mod ncbl;

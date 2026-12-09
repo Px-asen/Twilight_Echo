@@ -101,12 +101,18 @@ async fn live_ncm_provider_mjs_activates_and_executes_all_core_flows() {
     let addr = listener.local_addr().unwrap();
     let base = format!("http://{addr}");
 
+    let started = Arc::new(tokio::sync::Notify::new());
+    let disconnected = Arc::new(tokio::sync::Notify::new());
+    let on_start = started.clone();
+    let on_close = disconnected.clone();
     let scrobble_ref = scrobble_parts.clone();
     let server = tokio::spawn(async move {
         loop {
             let Ok((mut sock, _)) = listener.accept().await else {
                 break;
             };
+            let on_start = on_start.clone();
+            let on_close = on_close.clone();
             let scrobble_parts = scrobble_ref.clone();
             tokio::spawn(async move {
                 let mut buf = Vec::new();
@@ -143,6 +149,13 @@ async fn live_ncm_provider_mjs_activates_and_executes_all_core_flows() {
                 let he = header_end.unwrap_or(buf.len());
                 let hdr_text = String::from_utf8_lossy(&buf[..he]);
                 let path_line = hdr_text.lines().next().unwrap_or("");
+                if path_line.contains("/weapi/v1/album/9003") {
+                    on_start.notify_one();
+                    if let Ok(0) = sock.read(&mut [0u8; 1]).await {
+                        on_close.notify_one();
+                    }
+                    return;
+                }
                 let body_slice = &buf[he..];
 
                 let mut extra_headers = String::new();
@@ -467,6 +480,20 @@ async fn live_ncm_provider_mjs_activates_and_executes_all_core_flows() {
         "unexpected pre-1970 album response: {album_pre1970}"
     );
 
+    // Drop a real, already dispatched NCM RPC. Its v4 signal must abort the live
+    // gateway request, not just discard the final metadata after a timeout.
+    let args = [json!("9003")];
+    let mut pending = Box::pin(manager.invoke_metadata_provider(
+        INTERNAL_NCM_PLUGIN_ID,
+        "ncm",
+        "fetchAlbumMetadata",
+        &args,
+    ));
+    tokio::select! {r=&mut pending=>panic!("pending request unexpectedly returned {r:?}"),r=tokio::time::timeout(Duration::from_secs(5),started.notified())=>r.unwrap()}
+    drop(pending);
+    tokio::time::timeout(Duration::from_secs(3), disconnected.notified())
+        .await
+        .expect("cancelled provider did not close its gateway request");
     let album_tz = manager
         .invoke_provider(
             INTERNAL_NCM_PLUGIN_ID,
@@ -893,7 +920,7 @@ async fn rpc_coordinator_circuit_breaker_idempotency_quarantine_and_idle_loopbac
             "main": "index.js",
             "engines": { "twilightEcho": "^0.1.0" },
             "apiVersion": 4,
-            "permissions": []
+            "permissions": ["network"]
         })
         .to_string(),
     )

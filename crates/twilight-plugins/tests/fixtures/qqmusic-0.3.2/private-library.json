@@ -1,0 +1,13 @@
+{
+  "playlists": [
+    {"dissid":"201","dissname":"我喜欢","songnum":2,"type":1,"owner":1},
+    {"dissid":"7001","dissname":"沿岸私人录音","songnum":3,"type":0,"owner":1},
+    {"dissid":"7002","dissname":"旧港现场","songnum":1,"type":0,"owner":1}
+  ],
+  "members":{"201":["QQBEACONB","QQTIDE"],"7001":["QQBEACONA","QQBEACONB","QQTIDE"],"7002":["QQTIDE"]},
+  "tracks": {
+    "QQBEACONA":{"mid":"QQBEACONA","id":7101,"songname":"堤岸的灯","interval":1,"singer":[{"id":31,"name":"纪遥"}],"album":{"mid":"HARBOUR","name":"私人录音"}},
+    "QQBEACONB":{"mid":"QQBEACONB","id":7102,"songname":"堤岸的灯","interval":1,"singer":[{"id":32,"name":"江岬"}],"album":{"mid":"HARBOUR","name":"私人录音"}},
+    "QQTIDE":{"mid":"QQTIDE","id":7103,"songname":"旧港潮声","interval":1,"singer":[{"id":34,"name":"南舟"}],"album":{"mid":"LIVE","name":"现场录音"}}
+  }
+}

@@ -92,22 +92,16 @@ pub fn validate_tep_entry_path(raw: &str) -> Result<Vec<String>> {
 
 /// Validates and extracts a `.tep` archive into `dest_dir` with strict bomb, symlink, and zip-slip guards.
 pub fn extract_tep_package(tep_path: &Path, dest_dir: &Path) -> Result<ExtractedTepPackage> {
-    let meta = fs::metadata(tep_path)?;
-    if !meta.is_file() {
-        return Err(PluginError::InvalidInput(format!(
-            ".tep package is not a regular file: {}",
-            tep_path.display()
-        )));
-    }
-    if meta.len() > MAX_PLUGIN_PACKAGE_BYTES {
-        return Err(PluginError::Security(format!(
-            ".tep package exceeds max size {} bytes",
-            MAX_PLUGIN_PACKAGE_BYTES
-        )));
-    }
-
-    let file = File::open(tep_path)?;
-    let mut archive = ZipArchive::new(file)?;
+    let bytes=read_tep_bytes(tep_path)?;
+    extract_tep_bytes(&bytes,dest_dir)
+}
+pub(crate) fn read_tep_bytes(path:&Path)->Result<Vec<u8>>{
+    let f=File::open(path)?;if !f.metadata()?.is_file(){return Err(PluginError::InvalidInput("扩展包不是文件".into()))}
+    let mut bytes=Vec::new();f.take(MAX_PLUGIN_PACKAGE_BYTES+1).read_to_end(&mut bytes)?;if bytes.len() as u64>MAX_PLUGIN_PACKAGE_BYTES{return Err(PluginError::Security("扩展包超过大小限制".into()))}Ok(bytes)
+}
+pub(crate) fn extract_tep_bytes(bytes:&[u8],dest_dir:&Path)->Result<ExtractedTepPackage>{
+    if bytes.len() as u64>MAX_PLUGIN_PACKAGE_BYTES{return Err(PluginError::Security("扩展包超过大小限制".into()))}
+    let mut archive=ZipArchive::new(std::io::Cursor::new(bytes))?;
     if archive.len() > MAX_PLUGIN_PACKAGE_FILES {
         return Err(PluginError::Security(format!(
             ".tep package exceeds max entry count {MAX_PLUGIN_PACKAGE_FILES}"
@@ -651,12 +645,127 @@ pub fn atomic_write_text(path: &Path, content: &str) -> Result<()> {
     Ok(())
 }
 
+/// Returns `true` if a plugin setting / storage key name matches sensitive credential patterns
+/// (matching Electron's `SENSITIVE_KEY_PATTERN` plus camelCase variants like `apiToken`, `clientSecret`,
+/// `privateKey`, while avoiding false positives on benign keys such as `author` or `hotkey`).
+pub fn is_sensitive_storage_key(key: &str) -> bool {
+    let trimmed = key.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let tokens = split_sensitive_key_tokens(trimmed);
+    if tokens.is_empty() {
+        return false;
+    }
+    for tok in &tokens {
+        let base = tok.trim_end_matches(|c: char| c.is_ascii_digit());
+        if matches!(
+            base,
+            "cookie"
+                | "cookies"
+                | "csrf"
+                | "token"
+                | "tokens"
+                | "apikey"
+                | "bearer"
+                | "secret"
+                | "secrets"
+                | "password"
+                | "passwords"
+                | "passwd"
+                | "passphrase"
+                | "credential"
+                | "credentials"
+                | "session"
+                | "auth"
+                | "authorization"
+                | "oauth"
+                | "privatekey"
+                | "signingkey"
+        ) {
+            return true;
+        }
+    }
+    for pair in tokens.windows(2) {
+        let a = pair[0].trim_end_matches(|c: char| c.is_ascii_digit());
+        let b = pair[1].trim_end_matches(|c: char| c.is_ascii_digit());
+        if matches!(
+            (a, b),
+            ("api", "key")
+                | ("api", "keys")
+                | ("private", "key")
+                | ("private", "keys")
+                | ("signing", "key")
+                | ("secret", "key")
+                | ("access", "key")
+                | ("auth", "key")
+                | ("master", "key")
+                | ("encryption", "key")
+                | ("music", "u")
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
+fn split_sensitive_key_tokens(key: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    for segment in key.split(|c: char| !c.is_ascii_alphanumeric()) {
+        if segment.is_empty() {
+            continue;
+        }
+        let chars: Vec<char> = segment.chars().collect();
+        let mut cur = String::new();
+        for i in 0..chars.len() {
+            let ch = chars[i];
+            if i > 0 {
+                let prev = chars[i - 1];
+                let next_is_lower = chars.get(i + 1).is_some_and(|n| n.is_ascii_lowercase());
+                let camel_boundary = (prev.is_ascii_lowercase() && ch.is_ascii_uppercase())
+                    || (prev.is_ascii_uppercase() && ch.is_ascii_uppercase() && next_is_lower);
+                if camel_boundary && !cur.is_empty() {
+                    tokens.push(cur.to_ascii_lowercase());
+                    cur.clear();
+                }
+            }
+            cur.push(ch);
+        }
+        if !cur.is_empty() {
+            tokens.push(cur.to_ascii_lowercase());
+        }
+    }
+    tokens
+}
+
 /// Stores plugin configuration values cleanly, automatically routing secret keys through `SecureValueEnvelope`.
 #[derive(Debug, Clone)]
 pub struct PluginSettingsRepository {
     base_dir: PathBuf,
 }
 
+// Old string envelopes stay byte-compatible. Runtime account objects keep their JSON type
+// after decryption; this flag never contains plugin or account data.
+#[derive(Serialize, Deserialize)]
+struct StoredSetting {
+    #[serde(flatten)]
+    envelope: SecureValueEnvelope,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    json: bool,
+}
+impl StoredSetting {
+    fn read(&self,scope:&str)->Result<Value>{
+        let clear=decrypt_secure_value(scope,&self.envelope)?;
+        if self.json {Ok(serde_json::from_str(&clear)?)}else{Ok(Value::String(clear))}
+    }
+}
+fn contains_credential_key(value:&Value)->bool{
+    match value{
+        Value::Object(o)=>o.iter().any(|(k,v)| is_sensitive_storage_key(k)||contains_credential_key(v)),
+        Value::Array(a)=>a.iter().any(contains_credential_key),
+        _=>false
+    }
+}
 impl PluginSettingsRepository {
     pub fn new(base_dir: impl Into<PathBuf>) -> Self {
         Self {
@@ -676,6 +785,30 @@ impl PluginSettingsRepository {
             .join("secrets.json")
     }
 
+    /// The native host stores ordinary and protected settings separately. Bind cached
+    /// provider metadata to both storage epochs, without opening either file.
+    pub fn metadata_storage_epoch(&self, plugin_id: &str) -> Result<String> {
+        let mut parts = Vec::new();
+        for path in [self.settings_file(plugin_id), self.secrets_file(plugin_id)] {
+            match fs::metadata(path) {
+                Ok(m) => parts.push(Some((
+                    m.len(),
+                    m.modified()?
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_nanos()
+                        .to_string(),
+                ))),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => parts.push(None),
+                Err(e) => return Err(e.into()),
+            }
+        }
+        if parts.iter().all(Option::is_none) {
+            Ok("absent".into())
+        } else {
+            Ok(format!("native:{}", serde_json::to_string(&parts)?))
+        }
+    }
     fn scope_for(plugin_id: &str, key: &str) -> String {
         format!("plugin:{plugin_id}:setting:{key}")
     }
@@ -685,8 +818,8 @@ impl PluginSettingsRepository {
         let secrets = self.read_secrets_map(plugin_id)?;
         for (key, env) in secrets {
             let scope = Self::scope_for(plugin_id, &key);
-            if let Ok(plain) = decrypt_secure_value(&scope, &env) {
-                merged.insert(key, Value::String(plain));
+            if let Ok(value) = env.read(&scope) {
+                merged.insert(key, value);
             }
         }
         Ok(merged)
@@ -696,8 +829,7 @@ impl PluginSettingsRepository {
         let secrets = self.read_secrets_map(plugin_id)?;
         if let Some(env) = secrets.get(key) {
             let scope = Self::scope_for(plugin_id, key);
-            let plain = decrypt_secure_value(&scope, env)?;
-            return Ok(Some(Value::String(plain)));
+            return env.read(&scope).map(Some);
         }
         let plain = self.read_plain_map(plugin_id)?;
         Ok(plain.get(key).cloned())
@@ -705,20 +837,13 @@ impl PluginSettingsRepository {
 
     pub fn set(&self, plugin_id: &str, key: &str, value: Value, is_secret: bool) -> Result<()> {
         if is_secret {
+            if value.is_null() {
+                return self.delete(plugin_id, key);
+            }
             let s = value.as_str().ok_or_else(|| {
                 PluginError::InvalidInput(format!("secret setting `{key}` must be a string"))
             })?;
-            let scope = Self::scope_for(plugin_id, key);
-            let env = encrypt_secure_value(&scope, s)?;
-            let mut secrets = self.read_secrets_map(plugin_id)?;
-            secrets.insert(key.to_string(), env);
-            self.write_secrets_map(plugin_id, &secrets)?;
-
-            let mut plain = self.read_plain_map(plugin_id)?;
-            if plain.remove(key).is_some() {
-                self.write_plain_map(plugin_id, &plain)?;
-            }
-            return Ok(());
+            return self.write_protected(plugin_id,key,s,false);
         }
 
         let mut plain = self.read_plain_map(plugin_id)?;
@@ -736,6 +861,30 @@ impl PluginSettingsRepository {
         Ok(())
     }
 
+    fn write_protected(&self,plugin_id:&str,key:&str,s:&str,json:bool)->Result<()> {
+            let scope = Self::scope_for(plugin_id, key);
+            let env = StoredSetting{envelope:encrypt_secure_value(&scope, s)?,json};
+            let mut secrets = self.read_secrets_map(plugin_id)?;
+            secrets.insert(key.to_string(), env);
+            self.write_secrets_map(plugin_id, &secrets)?;
+
+            let mut plain = self.read_plain_map(plugin_id)?;
+            if plain.remove(key).is_some() {
+                self.write_plain_map(plugin_id, &plain)?;
+            }
+            Ok(())
+    }
+
+    /// Provider settings may contain nested cookies or account tokens; preserve the
+    /// original JavaScript value type without persisting the object as plaintext.
+    pub(crate) fn set_from_plugin(&self,plugin_id:&str,key:&str,value:Value,declared_secret:bool)->Result<()>{
+        if (value.is_object()||value.is_array()) && (is_sensitive_storage_key(key)||contains_credential_key(&value)){
+            return self.write_protected(plugin_id,key,&serde_json::to_string(&value)?,true);
+        }
+        let secret=declared_secret || (value.is_string() && is_sensitive_storage_key(key));
+        self.set(plugin_id,key,value,secret)
+    }
+
     /// Saves a batch of settings according to the plugin's declared `PluginSettingField` schema.
     pub fn set_many_with_schema(
         &self,
@@ -750,7 +899,9 @@ impl PluginSettingsRepository {
             .collect();
 
         for (k, v) in values {
-            self.set(plugin_id, k, v.clone(), secret_keys.contains(k.as_str()))?;
+            let is_secret =
+                secret_keys.contains(k.as_str()) || (v.is_string() && is_sensitive_storage_key(k));
+            self.set(plugin_id, k, v.clone(), is_secret)?;
         }
         Ok(())
     }
@@ -800,20 +951,20 @@ impl PluginSettingsRepository {
         atomic_write_text(&path, &serde_json::to_string_pretty(map)?)
     }
 
-    fn read_secrets_map(&self, plugin_id: &str) -> Result<BTreeMap<String, SecureValueEnvelope>> {
+    fn read_secrets_map(&self, plugin_id: &str) -> Result<BTreeMap<String, StoredSetting>> {
         let path = self.secrets_file(plugin_id);
         if !path.exists() {
             return Ok(BTreeMap::new());
         }
         let text = fs::read_to_string(path)?;
-        let parsed: BTreeMap<String, SecureValueEnvelope> = serde_json::from_str(&text)?;
+        let parsed: BTreeMap<String, StoredSetting> = serde_json::from_str(&text)?;
         Ok(parsed)
     }
 
     fn write_secrets_map(
         &self,
         plugin_id: &str,
-        map: &BTreeMap<String, SecureValueEnvelope>,
+        map: &BTreeMap<String, StoredSetting>,
     ) -> Result<()> {
         let path = self.secrets_file(plugin_id);
         atomic_write_text(&path, &serde_json::to_string_pretty(map)?)
