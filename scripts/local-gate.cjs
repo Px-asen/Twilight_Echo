@@ -374,6 +374,10 @@ function executeGate(opts) {
     }
   }
 
+  if (!runStep('verify embedded portable programs', ['scripts/build-native-metadata.cjs', '--check'])) return 1
+  if (!runStep('verify portable personal-backup schema', ['--disable-warning=MODULE_TYPELESS_PACKAGE_JSON','--disable-warning=ExperimentalWarning','--experimental-strip-types','scripts/build-gpui-personal-schema.mjs','--check'])) return 1
+  if (!runStep('verify embedded playlist readers', ['scripts/build-gpui-playlist-reader.cjs', '--check'])) return 1
+
   // 2. Fast static boundary & contract tests (~2s)
   if (
     !runStep('static architecture & contract checks', [

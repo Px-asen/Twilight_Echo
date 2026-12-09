@@ -1,26 +1,31 @@
 'use strict'
-const { basename, join } = require('node:path')
+const { basename, extname, join } = require('node:path')
 
 const roles = {
-  'musicCore.cjs': 'twilight-core',
-  'audioEngineService.cjs': 'twilight-audio',
-  'audioAnalysisService.cjs': 'twilight-analysis',
-  'libraryDatabaseService.cjs': 'twilight-database',
-  'libraryScanService.cjs': 'twilight-scan',
-  'modelPackWorker.cjs': 'twilight-model-install',
-  'pluginHost.cjs': 'twilight-plugin'
+  musicCore: 'twilight-core',
+  audioEngineService: 'twilight-audio',
+  audioAnalysisService: 'twilight-analysis',
+  libraryDatabaseService: 'twilight-database',
+  libraryScanService: 'twilight-scan',
+  modelPackWorker: 'twilight-model-install',
+  pluginHost: 'twilight-plugin'
 }
 
 function observeNodeSpawns({ childProcess, scriptsRoot, sampleDir, observe, codec }) {
   const spawn = childProcess.spawn
   const wrapped = (executable, args, options = {}) => {
+    const stable = options.env?.TWILIGHT_DESKTOP_NODE_HOST === '1'
+    const electronNode = stable && options.env?.ELECTRON_RUN_AS_NODE === '1'
     const index = Array.isArray(args)
-      ? args.findIndex((arg) => basename(arg) === 'bootstrap.cjs')
+      ? args.findIndex((arg) => basename(arg) === 'bootstrap.cjs' ||
+          (electronNode && basename(arg) === 'bootstrap.js'))
       : -1
-    const role = index >= 0 ? roles[basename(args[index + 1] ?? '')] : null
+    const extension = index >= 0 ? extname(args[index]) : null
+    const entry = args?.[index + 1] ?? ''
+    const name = extension && extname(entry) === extension ? basename(entry, extension) : ''
+    const role = Object.hasOwn(roles, name) ? roles[name] : null
     if (!role) return spawn(executable, args, options)
     const bootstrap = args[index]
-    const stable = options.env?.TWILIGHT_DESKTOP_NODE_HOST === '1'
     if (stable && !codec) throw new Error('Desktop Node measurement requires its supervision codec')
     const instrumented = [...args]
     instrumented[index] = join(scriptsRoot, 'memory-node-wrapper.cjs')

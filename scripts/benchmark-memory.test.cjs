@@ -129,10 +129,12 @@ test('steady residency is an explicit workload and preserves configured dwell ti
 })
 
 test('Node comparison is an explicit host selection without changing the accepted workload', () => {
-  const options = parseArgs(['--core-host', 'node'])
-  assert.equal(options.coreHost, 'node')
-  assert.equal(options.scenario, 'full')
-  assert.equal(options.diagnosticNoSandbox, undefined)
+  for (const host of ['node', 'electron-node']) {
+    const options = parseArgs(['--core-host', host])
+    assert.equal(options.coreHost, host)
+    assert.equal(options.scenario, 'full')
+    assert.equal(options.diagnosticNoSandbox, undefined)
+  }
 })
 
 test('an explicitly installed Electron path leaves sandbox and workload requirements intact', () => {

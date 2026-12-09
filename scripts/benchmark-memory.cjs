@@ -43,8 +43,8 @@ function parseArgs(args) {
     else throw Error(`Unknown option ${key}`)
   }
   if (!['full', 'steady'].includes(options.scenario)) throw Error('Scenario must be full or steady')
-  if (!['electron', 'node'].includes(options.coreHost))
-    throw Error('Core host must be electron or node')
+  if (!['electron', 'electron-node', 'node'].includes(options.coreHost))
+    throw Error('Core host must be electron, electron-node or node')
   for (const n of [
     ...options.sizes,
     options.runs,
@@ -307,7 +307,7 @@ async function main() {
   const options = parseArgs(process.argv.slice(2))
   if (options.help) {
     console.log(
-      'pnpm benchmark:memory -- --build-root <directory containing out/ and resources/audio-engine/> --output <new report directory> --sizes 1057,10000,100000 --runs 3 --cycles 50 --soak-seconds 1800 --settle-seconds 120\nRuns are sequential; stops below 1 GiB available physical memory. No forced GC. GPU memory is reported separately. Test profiles contain synthetic data only.\n--core-host electron|node selects the desktop worker runtime (default: electron). Node requires the staged out/desktop-core runtime under the selected build root.\n--scenario steady measures idle, sustained playback and paused residency without navigation screenshots; it does not replace full scenario acceptance.\n--diagnostic-no-sandbox is only for isolated harness troubleshooting; these runs are ineligible for production acceptance.'
+      'pnpm benchmark:memory -- --build-root <directory containing out/ and resources/audio-engine/> --output <new report directory> --sizes 1057,10000,100000 --runs 3 --cycles 50 --soak-seconds 1800 --settle-seconds 120\nRuns are sequential; stops below 1 GiB available physical memory. No forced GC. GPU memory is reported separately. Test profiles contain synthetic data only.\n--core-host electron|electron-node|node selects the worker runtime (benchmark default: electron). Use electron-node to match the desktop app default. Node requires the staged out/desktop-core runtime under the selected build root.\n--scenario steady measures idle, sustained playback and paused residency without navigation screenshots; it does not replace full scenario acceptance.\n--diagnostic-no-sandbox is only for isolated harness troubleshooting; these runs are ineligible for production acceptance.'
     )
     return
   }
@@ -331,7 +331,7 @@ async function main() {
   if (existsSync(options.output))
     throw Error('Choose a new --output directory to preserve earlier evidence')
   mkdirSync(options.output, { recursive: true })
-  if (options.coreHost === 'node') {
+  if (options.coreHost !== 'electron') {
     const { createRequire } = require('node:module')
     const { buildSync } = createRequire(require.resolve('vite/package.json'))('esbuild')
     options.supervisionCodecPath = join(options.output, 'supervisionCodec.cjs')

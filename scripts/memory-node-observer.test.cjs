@@ -109,19 +109,20 @@ test('Node benchmark wrapper samples the actual process and preserves bootstrap 
   assert.equal((await exited)[0], 0)
 })
 
-test('desktop supervision instrumentation decodes requests and replies without changing wire transport', () => {
+for (const [exe, entryExtension, extraEnv] of [
+  ['node', 'cjs', {}],
+  ['electron.exe', 'js', { ELECTRON_RUN_AS_NODE: '1' }]
+]) test(`${exe} supervision instrumentation decodes requests and replies without changing wire transport`, () => {
   const sent = []
+  const launched = []
   const child = {
     send: (...args) => {
       sent.push(args)
       return true
     }
   }
-  const processes = { spawn: () => child }
-  const codec = {
-    encodeSupervisionMessage: (value) => ({ version: 1, fixture: structuredClone(value) }),
-    decodeSupervisionMessage: (value) => structuredClone(value.fixture)
-  }
+  const processes = { spawn: (...args) => { launched.push(args); return child } }
+  const codec = require('../src/main/server/supervisionCodec.ts')
   let peer, decode
   const dispose = observeNodeSpawns({
     childProcess: processes,
@@ -136,10 +137,22 @@ test('desktop supervision instrumentation decodes requests and replies without c
       })
     }
   })
-  processes.spawn('/runtime/node', ['/runtime/bootstrap.cjs', '/runtime/musicCore.cjs'], {
-    env: { TWILIGHT_DESKTOP_NODE_HOST: '1' },
+  const binary = `/runtime/${exe}`
+  const bootstrap = `/runtime/bootstrap.${entryExtension}`
+  const entry = `/runtime/musicCore.${entryExtension}`
+  const env = { TWILIGHT_DESKTOP_NODE_HOST: '1', ...extraEnv }
+  if (entryExtension === 'js') {
+    processes.spawn(binary, [bootstrap, entry], { env: {} })
+    assert.deepEqual(launched.pop()[1], [bootstrap, entry], 'ordinary Electron launches stay untouched')
+    assert.equal(peer, undefined)
+  }
+  processes.spawn(binary, [bootstrap, entry], {
+    env,
     serialization: 'json'
   })
+  assert.deepEqual(launched[0][1], [join('/harness', 'memory-node-wrapper.cjs'), entry])
+  assert.equal(launched[0][2].env.TWILIGHT_MEMORY_ORIGINAL_BOOTSTRAP, bootstrap)
+  assert.equal(launched[0][2].env.ELECTRON_RUN_AS_NODE, env.ELECTRON_RUN_AS_NODE)
   const handle = {},
     callback = () => {}
   child.send(

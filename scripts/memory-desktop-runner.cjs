@@ -210,7 +210,7 @@ require('./memory-node-observer.cjs').observeNodeSpawns({
   scriptsRoot: join(config.root, 'scripts'),
   sampleDir,
   observe: observeChild,
-  codec: config.coreHost === 'node' ? require(config.supervisionCodecPath) : undefined
+  codec: config.supervisionCodecPath ? require(config.supervisionCodecPath) : undefined
 })
 function observeChild(child, role, peer, intercept, decode = (value) => value) {
   children.add(child)
