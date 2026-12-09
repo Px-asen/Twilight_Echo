@@ -173,13 +173,35 @@ fn seeded_bundle_and_canonical_routes_and_modals_are_complete() {
     assert!(!bundle.plugins.installed.is_empty());
 
     let nav_entries = build_navigation_entries();
-    assert_eq!(nav_entries.len(), 18);
+    // The Electron sidebar has these 16 built-ins; Zones is a palette target, not an extra sidebar item.
+    let mut actual: Vec<_> = nav_entries.iter().map(|n| n.id.as_str()).collect();
+    let mut expected = [
+        "local-home",
+        "streaming-home",
+        "discover",
+        "library",
+        "cloud",
+        "allSongs",
+        "albums",
+        "artists",
+        "playlists",
+        "folders",
+        "genres",
+        "search",
+        "recent",
+        "analytics",
+        "radio",
+        "network",
+    ];
+    actual.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(actual, expected);
     assert!(build_palette_pages().len() >= 17);
-    assert_eq!(ALL_MODAL_DIALOG_KINDS.len(), 26);
+    assert_eq!(ALL_MODAL_DIALOG_KINDS.len(), 28);
     assert_eq!(BUILT_IN_THEME_PRESET_IDS.len(), 7);
     assert_eq!(ALL_SETTINGS_SECTIONS.len(), 12);
     assert_eq!(DSP_NODE_CATALOG.len(), 17);
-    assert_eq!(ALL_APPEARANCE_PARTS.len(), 12);
+    assert_eq!(ALL_APPEARANCE_PARTS.len(), 11);
 
     let eq_pts = compute_composite_response(
         &bundle.dsp_workspace.eq_bands,

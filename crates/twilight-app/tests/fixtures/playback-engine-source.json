@@ -1,0 +1,174 @@
+{
+  "source": "src/shared/audioOutputConfig.ts",
+  "cases": [
+    {
+      "input": {},
+      "expected": {
+        "preferredBufferSize": 0,
+        "asioOutputChannelStart": 0,
+        "wasapiExclusivePushMode": false,
+        "upmixCenterGain": 0.7071,
+        "upmixLfeGain": 0.5,
+        "upmixLfeLowpassHz": 120,
+        "upmixSurroundGain": 0.5,
+        "upmixSideGain": 0.3,
+        "upmixSurroundDelayMs": 0
+      }
+    },
+    {
+      "input": {
+        "preferredBufferSize": 65536,
+        "asioOutputChannelStart": 900,
+        "wasapiExclusivePushMode": true
+      },
+      "expected": {
+        "preferredBufferSize": 32768,
+        "asioOutputChannelStart": 255,
+        "wasapiExclusivePushMode": true,
+        "upmixCenterGain": 0.7071,
+        "upmixLfeGain": 0.5,
+        "upmixLfeLowpassHz": 120,
+        "upmixSurroundGain": 0.5,
+        "upmixSideGain": 0.3,
+        "upmixSurroundDelayMs": 0
+      }
+    },
+    {
+      "input": {
+        "asioOutputChannelStart": -5
+      },
+      "expected": {
+        "preferredBufferSize": 0,
+        "asioOutputChannelStart": 0,
+        "wasapiExclusivePushMode": false,
+        "upmixCenterGain": 0.7071,
+        "upmixLfeGain": 0.5,
+        "upmixLfeLowpassHz": 120,
+        "upmixSurroundGain": 0.5,
+        "upmixSideGain": 0.3,
+        "upmixSurroundDelayMs": 0
+      }
+    },
+    {
+      "input": {
+        "asioOutputChannelStart": 6.9
+      },
+      "expected": {
+        "preferredBufferSize": 0,
+        "asioOutputChannelStart": 6,
+        "wasapiExclusivePushMode": false,
+        "upmixCenterGain": 0.7071,
+        "upmixLfeGain": 0.5,
+        "upmixLfeLowpassHz": 120,
+        "upmixSurroundGain": 0.5,
+        "upmixSideGain": 0.3,
+        "upmixSurroundDelayMs": 0
+      }
+    },
+    {
+      "input": {
+        "upmixCenterGain": -10,
+        "upmixLfeGain": -10,
+        "upmixLfeLowpassHz": -10,
+        "upmixSurroundGain": -10,
+        "upmixSideGain": -10,
+        "upmixSurroundDelayMs": -10
+      },
+      "expected": {
+        "preferredBufferSize": 0,
+        "asioOutputChannelStart": 0,
+        "wasapiExclusivePushMode": false,
+        "upmixCenterGain": 0,
+        "upmixLfeGain": 0,
+        "upmixLfeLowpassHz": 20,
+        "upmixSurroundGain": 0,
+        "upmixSideGain": 0,
+        "upmixSurroundDelayMs": 0
+      }
+    },
+    {
+      "input": {
+        "upmixCenterGain": 0,
+        "upmixLfeGain": 0,
+        "upmixLfeLowpassHz": 0,
+        "upmixSurroundGain": 0,
+        "upmixSideGain": 0,
+        "upmixSurroundDelayMs": 0
+      },
+      "expected": {
+        "preferredBufferSize": 0,
+        "asioOutputChannelStart": 0,
+        "wasapiExclusivePushMode": false,
+        "upmixCenterGain": 0,
+        "upmixLfeGain": 0,
+        "upmixLfeLowpassHz": 20,
+        "upmixSurroundGain": 0,
+        "upmixSideGain": 0,
+        "upmixSurroundDelayMs": 0
+      }
+    },
+    {
+      "input": {
+        "upmixCenterGain": 0.7071,
+        "upmixLfeGain": 0.7071,
+        "upmixLfeLowpassHz": 0.7071,
+        "upmixSurroundGain": 0.7071,
+        "upmixSideGain": 0.7071,
+        "upmixSurroundDelayMs": 0.7071
+      },
+      "expected": {
+        "preferredBufferSize": 0,
+        "asioOutputChannelStart": 0,
+        "wasapiExclusivePushMode": false,
+        "upmixCenterGain": 0.7071,
+        "upmixLfeGain": 0.7071,
+        "upmixLfeLowpassHz": 20,
+        "upmixSurroundGain": 0.7071,
+        "upmixSideGain": 0.7071,
+        "upmixSurroundDelayMs": 0.7071
+      }
+    },
+    {
+      "input": {
+        "upmixCenterGain": 2,
+        "upmixLfeGain": 2,
+        "upmixLfeLowpassHz": 2,
+        "upmixSurroundGain": 2,
+        "upmixSideGain": 2,
+        "upmixSurroundDelayMs": 2
+      },
+      "expected": {
+        "preferredBufferSize": 0,
+        "asioOutputChannelStart": 0,
+        "wasapiExclusivePushMode": false,
+        "upmixCenterGain": 2,
+        "upmixLfeGain": 2,
+        "upmixLfeLowpassHz": 20,
+        "upmixSurroundGain": 2,
+        "upmixSideGain": 2,
+        "upmixSurroundDelayMs": 2
+      }
+    },
+    {
+      "input": {
+        "upmixCenterGain": 900,
+        "upmixLfeGain": 900,
+        "upmixLfeLowpassHz": 900,
+        "upmixSurroundGain": 900,
+        "upmixSideGain": 900,
+        "upmixSurroundDelayMs": 900
+      },
+      "expected": {
+        "preferredBufferSize": 0,
+        "asioOutputChannelStart": 0,
+        "wasapiExclusivePushMode": false,
+        "upmixCenterGain": 2,
+        "upmixLfeGain": 2,
+        "upmixLfeLowpassHz": 500,
+        "upmixSurroundGain": 2,
+        "upmixSideGain": 2,
+        "upmixSurroundDelayMs": 100
+      }
+    }
+  ]
+}

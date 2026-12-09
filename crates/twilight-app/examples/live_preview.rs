@@ -116,7 +116,6 @@ struct PreviewController {
     fluid_transition: FluidCoverTransition,
     last_fluid_key: String,
     last_tick: Instant,
-    muted_restore_volume: Option<f64>,
     event_queue: SharedEventQueue,
 }
 
@@ -203,7 +202,6 @@ impl PreviewController {
             fluid_transition: FluidCoverTransition::new(fallback_cover),
             last_fluid_key: String::new(),
             last_tick: Instant::now(),
-            muted_restore_volume: None,
             event_queue,
         };
         controller.set_filter(TrackFilter::All);
@@ -368,6 +366,7 @@ impl PreviewController {
                                 None => (item.track_id.clone(), String::new(), None),
                             };
                             QueueRowViewModel {
+                                unavailable: item.track.is_none() && item.snapshot_json.is_none(),
                                 index: item.position,
                                 track_id: item.track_id,
                                 queue_entry_id: item.entry_id,
@@ -400,6 +399,7 @@ impl PreviewController {
         };
 
         shell.model.playback = ShellPlaybackState {
+            artist_credits:Vec::new(),
             track_id: cur_entry.map(|e| e.track_id.clone()),
             title: cur_track
                 .map(|t| t.title.clone())
@@ -417,7 +417,7 @@ impl PreviewController {
             position_sec: pb_state.clock.position,
             duration_sec,
             volume: pb_state.volume as f32,
-            muted: self.muted_restore_volume.is_some() && pb_state.volume <= 0.0001,
+            muted: pb_state.volume <= 0.0001,
             play_mode: to_shell_play_mode(pb_state.play_mode),
             desktop_lyrics_on: false,
             attached_lyric_mode: false,
@@ -698,26 +698,14 @@ impl LivePreviewRoot {
                         .seek(dur * f64::from(ratio.clamp(0.0, 1.0)));
                 }
             }
-            ShellAction::SetVolume(vol) => {
-                let mut ctrl = self.state.lock().expect("controller lock");
-                ctrl.muted_restore_volume = None;
-                let _ = ctrl.core.playback().set_volume(f64::from(vol));
+            ShellAction::SetVolume(vol) => { let _ = self.state.lock().unwrap().core.playback().set_volume(f64::from(vol)); }
+            ShellAction::SetVolumeUnity => { let _ = self.state.lock().unwrap().core.playback().set_volume(1.); }
+            ShellAction::StepVolume(steps) => {
+                let ctrl = self.state.lock().unwrap();
+                let p = ctrl.core.playback();
+                let _ = p.set_volume(((p.snapshot().volume * 100.).round() + f64::from(steps)) / 100.);
             }
-            ShellAction::SetVolumeUnity => {
-                let mut ctrl = self.state.lock().expect("controller lock");
-                ctrl.muted_restore_volume = None;
-                let _ = ctrl.core.playback().set_volume(1.0);
-            }
-            ShellAction::ToggleMute => {
-                let mut ctrl = self.state.lock().expect("controller lock");
-                if let Some(prev) = ctrl.muted_restore_volume.take() {
-                    let _ = ctrl.core.playback().set_volume(prev);
-                } else {
-                    let cur = ctrl.core.playback().snapshot().volume;
-                    ctrl.muted_restore_volume = Some(if cur > 0.01 { cur } else { 0.72 });
-                    let _ = ctrl.core.playback().set_volume(0.0);
-                }
-            }
+            ShellAction::ToggleMute => { let _ = self.state.lock().unwrap().core.playback().toggle_user_mute(); }
             ShellAction::CyclePlayMode => {
                 let ctrl = self.state.lock().expect("controller lock");
                 let next = match ctrl.core.playback().snapshot().play_mode {
