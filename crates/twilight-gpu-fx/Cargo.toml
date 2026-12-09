@@ -15,9 +15,12 @@ workspace = true
 anyhow.workspace = true
 bytemuck.workspace = true
 gpui.workspace = true
+glam = "=0.30.9"
+gltf = { version = "=1.4.1", default-features = false, features = ["utils", "names", "extensions", "KHR_materials_ior", "KHR_materials_transmission", "KHR_materials_volume"] }
 image = { version = "0.25.1", default-features = false, features = ["png", "jpeg", "webp"] }
 parking_lot = "0.12.1"
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 windows-core = "0.62"
@@ -37,3 +40,7 @@ windows = { version = "0.62", features = [
 
 [build-dependencies]
 windows-registry = "0.6.0"
+
+[dev-dependencies]
+# Reuse the exact parser revision already locked by the GPUI WGPU backend.
+naga = { git = "https://github.com/gfx-rs/wgpu", rev = "cddb2f5d80dc0009b2ef6767635140cacf90a007", features = ["wgsl-in"] }

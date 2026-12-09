@@ -1,13 +1,29 @@
 //! Custom Direct3D 11 GPU shaders, optical materials, cover mastering, AMLL lyric
 //! physics/effects, and Media Foundation video decoding for Twilight Echo GPUI.
 
+pub mod stage_handoff;
+pub mod appearance_preview;
+pub mod rhine;
+pub mod ambient;
+pub mod welcome_sky;
+pub mod backdrop_blur;
 pub mod color;
+pub mod cover_mipmap;
 pub mod dx11;
 pub mod fluid_backdrop;
 pub mod liquid_glass;
 pub mod lyric_fx;
+pub mod lyric_viewport_mask;
 pub mod lyric_spring;
+mod mv_stream;
+pub use mv_stream::MvReadAt;
 pub mod mv_video;
+pub mod wallpaper_backdrop;
+
+pub use wallpaper_backdrop::{
+    Dx11WallpaperBackdropRenderer, WallpaperBackdropCache, WallpaperBackdropParams,
+    WallpaperBackdropSurface, WallpaperImageBitmap,
+};
 
 pub use color::{
     ADAPTIVE_TONE_LUMINANCE_THRESHOLD, LiquidGlassContext, LiquidGlassEnvironment, MaterialTone,
@@ -46,7 +62,7 @@ pub use lyric_fx::{
     LYRIC_OPACITY_PRESENTED, LYRIC_OPACITY_SINGING, LYRIC_SCALE_ACTIVE, LYRIC_SCALE_BACKGROUND,
     LYRIC_SCALE_INACTIVE, LYRIC_SCALE_PRESENTED, LyricAlignAnchor, LyricDirection, LyricLayoutLine,
     LyricLayoutOptions, LyricLayoutResult, LyricLineTarget, LyricVoiceRole, blur_px_for_distance,
-    build_emphasis_keyframes, build_karaoke_mask_plan, compute_emphasis_strength,
+    build_emphasis_keyframes, build_karaoke_line_mask_plans, build_karaoke_mask_plan, compute_emphasis_strength,
     compute_lyric_layout, cubic_bezier, emphasis_easing, mask_alpha_for_scale,
     resolve_cascade_speed_factor, should_emphasize_word,
 };
@@ -54,7 +70,7 @@ pub use lyric_spring::{
     LYRIC_BG_SCALE_SPRING, LYRIC_POS_Y_SPRING, LYRIC_SCALE_SPRING, LyricSpring, LyricSpringParams,
 };
 pub use mv_video::{
-    Dx11MvRenderer, MvDecodedFrame, MvDecodedPixels, MvDisplayMode, MvSyncController,
+    Dx11MvRenderer, MvDecodedFrame, MvDecodedPixels, MvDisplayMode, MvFrameCursor, MvSyncController,
     MvSyncDecision, MvVideoDecoder, MvVideoSurface, ensure_media_foundation_started,
     synthesize_test_nv12_frame,
 };

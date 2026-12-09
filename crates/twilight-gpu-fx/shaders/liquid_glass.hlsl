@@ -190,3 +190,11 @@ float4 liquid_glass_composite_ps(FullscreenVSOut input) : SV_Target {
     float3 final_rgb = transmitted + (1.0f - transmitted) * spec_alpha;
     return float4(saturate(final_rgb), edge_aa);
 }
+
+float4 liquid_glass_backdrop_sample_ps(FullscreenVSOut input) : SV_Target {
+    float2 vp = max(viewport_and_elastic.xy, float2(1.0f, 1.0f));
+    float2 min_uv = surface_rect_px.xy / vp;
+    float2 max_uv = (surface_rect_px.xy + surface_rect_px.zw) / vp;
+    float2 uv = clamp(lerp(min_uv, max_uv, input.uv), 0.001f, 0.999f);
+    return t_backdrop_sharp.SampleLevel(s_linear, uv, 0);
+}

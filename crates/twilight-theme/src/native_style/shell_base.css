@@ -1,0 +1,3757 @@
+/* Generated from the original shell components by scripts/generate-native-shell-cascade.cjs. */
+/* base.css: caption disabled controls, preserving original specificity */
+:where(button, [role='button'], [role='switch'], [data-te-interactive]):is(
+  :disabled,
+  [aria-disabled='true']
+):where([data-v-te-title-bar]) {
+  cursor: not-allowed;
+  opacity: 0.52;
+}
+/* base.css: caption press feedback, preserving original specificity */
+:where(button, [role='button'], [role='switch'], [data-te-interactive]):where(
+    :not(:disabled, [aria-disabled='true'], .lyric-row)
+  ):active:not(
+    :has(:where(button, [role='button'], [role='switch'], [data-te-interactive]):active)
+  ):where([data-v-te-title-bar]) {
+  opacity: 0.8;
+}
+/* base.css: shared caption material */
+:root{--te-chrome-frosted-solid: rgb(250 251 253);
+--te-chrome-frosted-surface: rgb(250 251 253 / 80%);}
+/* base.css: shared caption material */
+:root[data-theme='dark']{--te-chrome-frosted-solid: rgb(16 17 19);
+--te-chrome-frosted-surface: rgb(16 17 19 / 72%);}
+/* PlayerBar.vue: data-v-te-player-bar */
+@import './PlaybackQueueDrawer.css';
+
+/* ===== Shell =====
+   The viewport owns player geometry. Navigation keeps its surface behind the
+   player and clears its tools only when the painted bar overlaps them.
+   Keep this shell free of transforms and filters so fixed HiFi and dismiss
+   overlays retain the viewport as their containing block. */
+.player-bar-shell[data-v-te-player-bar] {
+  position: fixed;
+  bottom: 14px;
+  left: 18px;
+  right: 18px;
+  z-index: 1002;
+  pointer-events: none;
+}
+.player-panel-dismiss[data-v-te-player-bar] {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  pointer-events: auto;
+  cursor: default;
+}
+
+/* ===== Volume Drawer ===== */
+.volume-anchor[data-v-te-player-bar] {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.volume-control-button[data-v-te-player-bar] {
+  width: 32px;
+  border-radius: 10px;
+}
+.sleep-timer-select[data-v-te-player-bar] {
+  max-width: 120px;
+  min-height: 30px;
+  border: 1px solid var(--border-color, var(--te-card-border));
+  border-radius: 4px;
+  background: var(--bg-secondary, #f7f8fa);
+  color: inherit;
+  font-size: calc(var(--te-font-size-body, 14px) * 12 / 14);
+}
+.sleep-timer-status[data-v-te-player-bar] {
+  max-width: 108px;
+  overflow: hidden;
+  color: var(--text-secondary, #64748b);
+  font-size: calc(var(--te-font-size-body, 14px) * 11 / 14);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.volume-drawer[data-v-te-player-bar] {
+  position: absolute;
+  bottom: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  margin-bottom: 10px;
+  z-index: 2;
+  background: var(--te-card-bg);
+  border: 1px solid #e2e8f0;
+  border-radius: 14px;
+  box-shadow: 0 18px 55px rgba(15, 23, 42, 0.12);
+  padding: 8px 8px 7px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+.volume-drawer.drawer-glass[data-v-te-player-bar] {
+  background: #151a24;
+  border-color: #303848;
+  box-shadow:
+    0 22px 56px rgba(0, 0, 0, 0.34),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+.volume-drawer-slider-wrap[data-v-te-player-bar] {
+  position: relative;
+  width: 28px;
+  height: 96px;
+  flex-shrink: 0;
+}
+.volume-drawer-slider[data-v-te-player-bar] {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 96px;
+  height: 28px;
+  appearance: none;
+  -webkit-appearance: none;
+  background: transparent;
+  cursor: pointer;
+  transform: translate(-50%, -50%) rotate(-90deg);
+}
+.volume-drawer-slider[data-v-te-player-bar]::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 999px;
+  background:
+    linear-gradient(90deg, var(--accent-color, #1a73e8), var(--accent-color, #1a73e8)) 0 /
+      var(--range-value, 70%) 100% no-repeat,
+    color-mix(in srgb, var(--accent-color, #1a73e8) 18%, transparent);
+}
+.drawer-glass .volume-drawer-slider[data-v-te-player-bar]::-webkit-slider-runnable-track {
+  background:
+    linear-gradient(90deg, var(--accent-color, #3b82f6), var(--accent-color, #3b82f6)) 0 /
+      var(--range-value, 70%) 100% no-repeat,
+    rgba(255, 255, 255, 0.22);
+}
+.volume-drawer-slider[data-v-te-player-bar]::-webkit-slider-thumb {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 0;
+  height: 0;
+}
+.volume-drawer-slider[data-v-te-player-bar]::-moz-range-track {
+  height: 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent-color, #1a73e8) 18%, transparent);
+}
+.volume-drawer-slider[data-v-te-player-bar]::-moz-range-progress {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--accent-color, #1a73e8);
+}
+.volume-drawer-slider[data-v-te-player-bar]::-moz-range-thumb {
+  width: 0;
+  height: 0;
+  border: 0;
+}
+.volume-drawer-val[data-v-te-player-bar] {
+  font-size: calc(var(--te-font-size-body, 14px) * 11 / 14);
+  color: #888;
+  font-variant-numeric: tabular-nums;
+}
+.volume-unity-btn[data-v-te-player-bar] {
+  appearance: none;
+  border: 1px solid color-mix(in srgb, var(--te-primary, #6366f1) 28%, transparent);
+  background: color-mix(in srgb, var(--te-primary, #6366f1) 10%, transparent);
+  color: var(--te-primary, #6366f1);
+  border-radius: 8px;
+  padding: 2px 8px;
+  font-size: calc(var(--te-font-size-body, 14px) * 10 / 14);
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  line-height: 1.4;
+}
+.volume-unity-btn.accent[data-v-te-player-bar] {
+  border-color: color-mix(in srgb, #f59e0b 40%, transparent);
+  background: color-mix(in srgb, #f59e0b 14%, transparent);
+  color: #d97706;
+}
+.volume-unity-btn[data-v-te-player-bar]:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.volume-unity-btn[data-v-te-player-bar]:hover:not(:disabled) {
+  filter: brightness(1.05);
+}
+.drawer-glass .volume-drawer-val[data-v-te-player-bar] {
+  color: #d8dee8;
+}
+
+/* ===== Player Bar ===== */
+.player-bar[data-v-te-player-bar] {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: minmax(0, 280px) minmax(460px, 1fr) minmax(0, 280px);
+  align-items: center;
+  column-gap: 22px;
+  height: 72px;
+  max-width: 1180px;
+  margin: 0 auto;
+  border-radius: 22px;
+  background:
+    linear-gradient(145deg, rgba(255, 255, 255, 0.66), rgba(248, 245, 255, 0.42)),
+    rgba(255, 255, 255, 0.48);
+  border: 1px solid rgba(255, 255, 255, 0.68);
+  padding: 0 22px;
+  box-shadow:
+    0 24px 80px rgba(15, 23, 42, 0.12),
+    inset 0 1px 0 rgba(255, 255, 255, 0.72);
+  backdrop-filter: blur(24px) saturate(160%);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  pointer-events: auto;
+  transition:
+    background 0.3s,
+    border-color 0.3s,
+    box-shadow 0.3s;
+}
+
+/* Keep transport and seeking together in the middle column, with concentric
+   artwork corners and clear padding inside the rounded panel. */
+.player-bar[data-v-te-player-bar]:not(.player-bar-mini):not(.player-bar-compact) {
+  --te-player-progress-height: 5px;
+  --te-standard-play-height: calc(var(--te-player-play-size, 44px) * 8 / 11);
+  --te-standard-progress-label-height: calc(var(--te-font-size-body, 14px) * 11 / 14 * 1.65);
+  --te-standard-progress-row-height: max(
+    22px,
+    calc(var(--te-standard-progress-label-height) + 4px)
+  );
+  --te-standard-bar-height: calc(
+    max(var(--te-standard-play-height), var(--te-player-control-size, 32px)) +
+      var(--te-standard-progress-row-height) + 18px
+  );
+  --te-standard-cover-size: calc(var(--te-standard-bar-height) - 20px);
+  --te-standard-cover-radius: 10px;
+  /* Reserve the real utility width on narrow windows instead of letting its
+     hit targets spill backwards into the seeking column. */
+  grid-template-columns: minmax(0, 1fr) minmax(220px, 1.8fr) minmax(max-content, 1fr);
+  height: var(--te-standard-bar-height);
+  border-radius: 20px;
+  /* A 1px border snaps differently at fractional DPI; fixed -1px optical insets
+     then overshoot it. Reserve the same content space with padding and align all
+     optical layers directly to this borderless outer box. */
+  border: 0;
+  box-shadow: var(--te-bohr-contact), var(--te-bohr-elevation);
+  padding: 1px 10px;
+}
+.player-bar:not(.player-bar-mini):not(.player-bar-compact) > .player-center[data-v-te-player-bar] {
+  padding-top: 0;
+  /* Center the whole visible group, including the time labels. Its envelope
+     matches the cover; the transparent seek target still has its full height. */
+  transform: translateY(
+    calc((var(--te-standard-progress-row-height) - var(--te-standard-progress-label-height)) / 4)
+  );
+}
+.player-bar[data-v-te-player-bar]:not(.player-bar-mini):not(.player-bar-compact) .progress-area {
+  height: var(--te-standard-progress-row-height);
+  min-height: 0;
+  position: relative;
+  top: 3px;
+}
+.player-bar[data-v-te-player-bar]:not(.player-bar-mini):not(.player-bar-compact) .time-label {
+  line-height: 1.65;
+  padding-block: 0;
+}
+.player-bar:not(.player-bar-mini):not(.player-bar-compact) .player-controls[data-v-te-player-bar] {
+  transform: none;
+  gap: calc(var(--te-player-control-gap, 12px) * 5 / 6);
+}
+
+/* Keep the standard utility icons on one evenly spaced row. */
+.player-bar:not(.player-bar-mini):not(.player-bar-compact) .player-right[data-v-te-player-bar] {
+  gap: 4px;
+}
+.player-bar:not(.player-bar-mini):not(.player-bar-compact)
+  .player-right[data-v-te-player-bar]
+  :is(.icon-btn, .mode-btn-right) {
+  font-size: 18px;
+}
+.player-bar > .player-left[data-v-te-player-bar] {
+  grid-area: 1 / 1;
+}
+.player-bar > .player-center[data-v-te-player-bar] {
+  grid-area: 1 / 2;
+}
+.player-bar > .player-right[data-v-te-player-bar] {
+  grid-area: 1 / 3;
+}
+.player-bar-glass[data-v-te-player-bar] {
+  --te-chrome-frosted-solid: rgb(16 17 19);
+  --te-chrome-frosted-surface: rgb(16 17 19 / 72%);
+  --te-regular-solid: var(--te-playback-bar-solid, rgb(16 17 19));
+  background:
+    linear-gradient(145deg, rgba(255, 255, 255, 0.08), rgba(255, 255, 255, 0.035)),
+    rgba(14, 14, 14, 0.86);
+  border-color: rgba(255, 255, 255, 0.12);
+  border-top-color: rgba(255, 255, 255, 0.14);
+  box-shadow:
+    0 -18px 62px rgba(0, 0, 0, 0.34),
+    inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(28px) saturate(145%);
+  -webkit-backdrop-filter: blur(28px) saturate(145%);
+}
+
+/* Regular material diffuses artwork without obscuring its hue. Keep the lens
+   variant and the compact layouts on their own recipes. */
+html[data-theme='pureWhite']
+  .player-bar[data-v-te-player-bar]:not(.player-bar-liquid):not(.player-bar-mini):not(.player-bar-compact):not(
+    .player-bar-glass
+  ) {
+  background: var(--te-chrome-frosted-surface, rgb(250 251 253 / 80%));
+  border-color: transparent;
+  box-shadow: var(--te-bohr-contact), var(--te-bohr-elevation);
+  backdrop-filter: blur(var(--te-chrome-frosted-blur, 24px))
+    saturate(var(--te-chrome-frosted-saturation, 124%));
+  -webkit-backdrop-filter: blur(var(--te-chrome-frosted-blur, 24px))
+    saturate(var(--te-chrome-frosted-saturation, 124%));
+}
+html[data-theme='dark']
+  .player-bar[data-v-te-player-bar]:not(.player-bar-liquid):not(.player-bar-mini):not(.player-bar-compact),
+.player-bar.player-bar-glass[data-v-te-player-bar]:not(.player-bar-liquid):not(.player-bar-mini):not(
+    .player-bar-compact
+  ) {
+  background: var(--te-playback-bar-surface, var(--te-chrome-frosted-surface, rgb(16 17 19 / 72%)));
+  border-color: transparent;
+  box-shadow: var(--te-bohr-contact), var(--te-bohr-elevation);
+  backdrop-filter: blur(var(--te-chrome-frosted-blur, 24px))
+    saturate(var(--te-chrome-frosted-saturation, 124%));
+  -webkit-backdrop-filter: blur(var(--te-chrome-frosted-blur, 24px))
+    saturate(var(--te-chrome-frosted-saturation, 124%));
+}
+body.te-no-blur .player-bar[data-v-te-player-bar]:not(.player-bar-liquid):not(.player-bar-mini):not(.player-bar-compact),
+html[data-te-effects-mode='reduced']
+  .player-bar[data-v-te-player-bar]:not(.player-bar-liquid):not(.player-bar-mini):not(.player-bar-compact) {
+  background: rgb(
+    from var(--te-regular-solid, var(--te-card-bg-solid, var(--te-card-bg))) r g b / 1
+  ) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+.player-bar[data-v-te-player-bar]:not(.player-bar-liquid):not(.player-bar-mini):not(.player-bar-compact) {
+    background: rgb(
+      from var(--te-regular-solid, var(--te-card-bg-solid, var(--te-card-bg))) r g b / 1
+    ) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+}
+}
+@media (forced-colors: active) {
+body .player-bar[data-v-te-player-bar]:not(.player-bar-liquid):not(.player-bar-mini):not(.player-bar-compact) {
+    background: Canvas !important;
+    border-color: CanvasText !important;
+    box-shadow: none !important;
+}
+}
+.player-bar-glass .player-title[data-v-te-player-bar] {
+  color: var(--te-playback-page-text, #fff);
+}
+.player-bar-glass .player-artist[data-v-te-player-bar] {
+  color: var(--te-playback-page-muted, rgba(255, 255, 255, 0.7));
+}
+.player-bar-glass .ctrl-btn[data-v-te-player-bar] {
+  color: var(--te-playback-control-text, rgba(255, 255, 255, 0.8));
+}
+.player-bar-glass .ctrl-btn[data-v-te-player-bar]:hover {
+  background: var(--te-playback-control-hover-surface, rgba(255, 255, 255, 0.1));
+}
+.player-bar-glass .ctrl-btn img[data-v-te-player-bar] {
+  filter: var(--te-playback-icon-filter, brightness(0) invert(1));
+  opacity: 0.82;
+}
+.player-bar-glass .btn-play[data-v-te-player-bar] {
+  background: var(
+    --te-player-bar-play-surface,
+    var(--play-button-color, var(--accent-color, var(--te-primary-500)))
+  );
+  color: #fff;
+  box-shadow: none;
+}
+.player-bar-glass .btn-play[data-v-te-player-bar]:hover {
+  background: var(
+    --te-player-bar-play-hover-surface,
+    var(
+      --te-player-bar-play-surface,
+      var(--play-button-color, var(--accent-color, var(--te-primary-500)))
+    )
+  );
+  box-shadow: none;
+}
+.player-bar-glass .mode-btn-right[data-v-te-player-bar] {
+  color: var(--te-playback-control-text, rgba(255, 255, 255, 0.6));
+}
+.player-bar-glass .mode-btn-right img[data-v-te-player-bar] {
+  filter: var(--te-playback-icon-filter, brightness(0) invert(1));
+  opacity: 0.55;
+}
+.player-bar-glass[data-v-te-player-bar] .time-label {
+  color: var(--te-playback-page-muted, rgba(255, 255, 255, 0.5));
+}
+.player-bar-glass .player-cover-placeholder[data-v-te-player-bar] {
+  background: rgba(255, 255, 255, 0.1);
+}
+.player-bar-glass .player-cover-placeholder[data-v-te-player-bar]:hover {
+  background: rgba(255, 255, 255, 0.18);
+}
+.player-bar-glass .player-cover-placeholder i[data-v-te-player-bar] {
+  color: var(--te-playback-cover-placeholder-text, rgba(255, 255, 255, 0.4));
+}
+.player-bar-glass .icon-btn[data-v-te-player-bar] {
+  color: var(--te-playback-control-text, rgba(255, 255, 255, 0.6));
+}
+.player-bar-glass .icon-btn[data-v-te-player-bar]:hover {
+  background: var(--te-playback-control-hover-surface, rgba(255, 255, 255, 0.1));
+  color: var(--te-playback-control-hover-text, rgba(255, 255, 255, 0.9));
+}
+.player-bar-glass .icon-btn.active[data-v-te-player-bar] {
+  color: var(--accent-color, #1a73e8);
+  background: rgba(26, 115, 232, 0.15);
+}
+.player-bar-glass .ctrl-btn[data-v-te-player-bar]:active,
+.player-bar-glass .icon-btn[data-v-te-player-bar]:active,
+.player-bar-glass .mode-btn-right[data-v-te-player-bar]:active {
+  background: var(--te-playback-control-hover-surface, rgba(255, 255, 255, 0.16));
+}
+.player-bar-glass[data-v-te-player-bar] .progress-track {
+  background: color-mix(in srgb, var(--accent-color, #1a73e8) 12%, transparent);
+}
+.player-bar-glass[data-v-te-player-bar] .progress-fill {
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.7), rgba(255, 255, 255, 0.7));
+}
+.player-bar-glass[data-v-te-player-bar] .progress-fill.live {
+  background: var(
+    --te-player-bar-progress-fill,
+    linear-gradient(90deg, rgba(255, 255, 255, 0.55), rgba(255, 255, 255, 0.85))
+  );
+}
+
+/* ===== Player Left ===== */
+.player-left[data-v-te-player-bar] {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  max-width: 100%;
+}
+.player-cover-slot[data-v-te-player-bar] {
+  width: var(--te-standard-cover-size, 48px);
+  height: var(--te-standard-cover-size, 48px);
+  flex-shrink: 0;
+  cursor: pointer;
+  border-radius: var(--te-standard-cover-radius, 12px);
+  overflow: hidden;
+  background: rgba(15, 23, 42, 0.04);
+}
+.player-cover-slot img.player-cover[data-v-te-player-bar],
+.player-cover-slot[data-v-te-player-bar] img.player-cover,
+.player-cover[data-v-te-player-bar] {
+  width: var(--te-standard-cover-size, 48px);
+  height: var(--te-standard-cover-size, 48px);
+  border-radius: var(--te-standard-cover-radius, 12px);
+  object-fit: cover;
+  flex-shrink: 0;
+  cursor: pointer;
+  display: block;
+  transition:
+    transform 0.22s var(--te-ease-soft),
+    box-shadow 0.22s,
+    filter 0.22s;
+  box-shadow: 0 14px 32px rgba(15, 23, 42, 0.12);
+}
+/* The slot owns the rounded crop, including hover motion. Rounding its image a
+   second time multiplies edge coverage and darkens partially covered pixels. */
+.player-cover-slot img.player-cover[data-v-te-player-bar],
+.player-cover-slot[data-v-te-player-bar] img.player-cover,
+.player-cover-slot > .player-cover-placeholder[data-v-te-player-bar] {
+  border-radius: 0;
+}
+.player-cover-slot:hover img.player-cover[data-v-te-player-bar],
+.player-cover-slot[data-v-te-player-bar]:hover img.player-cover,
+.player-cover-slot:hover .player-cover[data-v-te-player-bar] {
+  transform: translateY(-2px) scale(1.05);
+  box-shadow: 0 20px 45px rgba(15, 23, 42, 0.16);
+  filter: saturate(1.08);
+}
+.player-cover-placeholder[data-v-te-player-bar] {
+  width: var(--te-standard-cover-size, 48px);
+  height: var(--te-standard-cover-size, 48px);
+  border-radius: var(--te-standard-cover-radius, 12px);
+  background:
+    radial-gradient(circle at 35% 30%, rgba(255, 255, 255, 0.9), transparent 36%),
+    linear-gradient(135deg, rgba(37, 99, 235, 0.16), rgba(13, 148, 136, 0.12));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+.player-cover-placeholder[data-v-te-player-bar]:hover {
+  background: #eee;
+}
+.player-cover-placeholder i[data-v-te-player-bar] {
+  color: #bbb;
+}
+
+/* Dark theme — non-glass playbar cover slot / placeholder */
+html[data-theme='dark'] .player-bar:not(.player-bar-glass) .player-cover-slot[data-v-te-player-bar] {
+  background: rgba(255, 255, 255, 0.04);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+}
+html[data-theme='dark'] .player-bar:not(.player-bar-glass) .player-cover-slot img.player-cover[data-v-te-player-bar],
+html[data-theme='dark'] .player-bar:not(.player-bar-glass) .player-cover[data-v-te-player-bar] {
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.45);
+}
+html[data-theme='dark']
+  .player-bar:not(.player-bar-glass)
+  .player-cover-slot:hover
+  img.player-cover[data-v-te-player-bar],
+html[data-theme='dark'] .player-bar:not(.player-bar-glass) .player-cover-slot:hover .player-cover[data-v-te-player-bar] {
+  box-shadow: 0 20px 45px rgba(0, 0, 0, 0.55);
+}
+html[data-theme='dark'] .player-bar:not(.player-bar-glass) .player-cover-placeholder[data-v-te-player-bar] {
+  background:
+    radial-gradient(circle at 35% 30%, rgba(255, 255, 255, 0.12), transparent 40%),
+    linear-gradient(135deg, rgba(56, 189, 248, 0.14), rgba(99, 102, 241, 0.12));
+}
+html[data-theme='dark'] .player-bar:not(.player-bar-glass) .player-cover-placeholder[data-v-te-player-bar]:hover {
+  background:
+    radial-gradient(circle at 35% 30%, rgba(255, 255, 255, 0.16), transparent 42%),
+    linear-gradient(135deg, rgba(56, 189, 248, 0.2), rgba(99, 102, 241, 0.16));
+}
+html[data-theme='dark'] .player-bar:not(.player-bar-glass) .player-cover-placeholder i[data-v-te-player-bar] {
+  color: rgba(148, 163, 184, 0.72);
+}
+.player-track-info[data-v-te-player-bar] {
+  overflow: hidden;
+  min-width: 0;
+  max-width: 100%;
+}
+.player-title-row[data-v-te-player-bar] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.player-title[data-v-te-player-bar] {
+  font-family: var(--te-font-rounded);
+  font-size: calc(var(--te-font-size-body, 14px) * 16 / 14);
+  font-weight: 900;
+  line-height: 1.28;
+  color: var(--te-chrome-text, var(--te-neutral-900));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+/* When no cover is placed, the title becomes the way into the now-playing page.
+   It is still the same line of text, so this only strips what the UA adds to a
+   <button> that the <div> never had — box, centring, and the pointer. Same
+   approach as `.player-artist`, which has always been a button styled as text.
+   Both stay on `.player-title`, so every preset theme layout that restyles the
+   title keeps reaching it. */
+.player-title-button[data-v-te-player-bar] {
+  display: block;
+  max-width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  text-align: inherit;
+  cursor: pointer;
+  transition: color 0.16s ease;
+}
+.player-title-button[data-v-te-player-bar]:hover,
+.player-title-button[data-v-te-player-bar]:focus-visible {
+  color: var(--accent-color, var(--te-primary-500));
+}
+.player-title-button[data-v-te-player-bar]:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent-color, var(--te-primary-500)) 52%, transparent);
+  outline-offset: 2px;
+}
+.player-bar-glass .player-title-button[data-v-te-player-bar]:hover,
+.player-bar-glass .player-title-button[data-v-te-player-bar]:focus-visible {
+  color: var(--te-playback-page-text, #fff);
+}
+.live-badge[data-v-te-player-bar] {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, #ef4444 88%, #7f1d1d);
+  color: #fff;
+  font-size: calc(var(--te-font-size-body, 14px) * 10 / 14);
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  line-height: 1.5;
+  text-transform: uppercase;
+  box-shadow: 0 0 0 1px rgba(239, 68, 68, 0.25);
+}
+.live-badge[data-v-te-player-bar]::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 0 0 rgba(255, 255, 255, 0.7);
+  animation: live-pulse-te-player-bar 1.4s ease-out infinite;
+}
+.live-badge.buffering[data-v-te-player-bar] {
+  background: color-mix(in srgb, #f59e0b 88%, #78350f);
+  box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.25);
+  letter-spacing: 0.04em;
+}
+.live-badge.buffering[data-v-te-player-bar]::before {
+  animation: live-pulse-te-player-bar 0.9s ease-out infinite;
+}
+@keyframes live-pulse-te-player-bar {
+0% {
+    box-shadow: 0 0 0 0 rgba(255, 255, 255, 0.55);
+}
+70% {
+    box-shadow: 0 0 0 6px rgba(255, 255, 255, 0);
+}
+100% {
+    box-shadow: 0 0 0 0 rgba(255, 255, 255, 0);
+}
+}
+.player-bar-glass .live-badge[data-v-te-player-bar] {
+  background: color-mix(in srgb, #ef4444 75%, transparent);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.12);
+}
+.player-bar-glass .live-badge.buffering[data-v-te-player-bar] {
+  background: color-mix(in srgb, #f59e0b 72%, transparent);
+}
+.player-artists[data-v-te-player-bar] {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+}
+.player-artist-separator[data-v-te-player-bar] {
+  flex: none;
+  color: #999;
+}
+.player-artist[data-v-te-player-bar] {
+  display: block;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  margin: 2px 0 0;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  font-family: var(--te-font-rounded);
+  font-size: calc(var(--te-font-size-body, 14px) * 12 / 14);
+  font-weight: 700;
+  line-height: 1.35;
+  color: #999;
+  text-align: inherit;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition: color 0.16s ease;
+}
+.player-artist[data-v-te-player-bar]:not(:disabled):hover,
+.player-artist[data-v-te-player-bar]:not(:disabled):focus-visible {
+  color: var(--accent-color, var(--te-primary-500));
+}
+.player-artist[data-v-te-player-bar]:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent-color, var(--te-primary-500)) 52%, transparent);
+  outline-offset: 2px;
+}
+.player-artist[data-v-te-player-bar]:disabled {
+  cursor: default;
+}
+.player-bar-glass .player-artist[data-v-te-player-bar]:not(:disabled):hover,
+.player-bar-glass .player-artist[data-v-te-player-bar]:not(:disabled):focus-visible {
+  color: var(--te-playback-page-text, #fff);
+}
+.player-stream-now-playing[data-v-te-player-bar] {
+  font-family: var(--te-font-rounded);
+  font-size: calc(var(--te-font-size-body, 14px) * 11 / 14);
+  font-weight: 700;
+  color: #7c8aa5;
+  margin-top: 1px;
+  max-width: 260px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.player-playback-diagnostic[data-v-te-player-bar] {
+  max-width: 260px;
+  margin-top: 2px;
+  padding: 2px 7px;
+  border: 1px solid rgba(225, 29, 72, 0.18);
+  border-radius: 999px;
+  background: rgba(225, 29, 72, 0.08);
+  color: #be123c;
+  font-size: calc(var(--te-font-size-body, 14px) * 11 / 14);
+  font-weight: 800;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.player-playback-diagnostic.recovery[data-v-te-player-bar] {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 360px;
+  border-color: rgba(37, 99, 235, 0.2);
+  background: rgba(37, 99, 235, 0.08);
+  color: #1d4ed8;
+}
+.player-playback-diagnostic.recovery span[data-v-te-player-bar] {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.player-playback-diagnostic.recovery button[data-v-te-player-bar] {
+  flex: 0 0 auto;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(37, 99, 235, 0.12);
+  color: inherit;
+  font: inherit;
+  font-size: calc(var(--te-font-size-body, 14px) * 10 / 14);
+  font-weight: 900;
+  line-height: 1;
+  padding: 3px 6px;
+  cursor: pointer;
+}
+
+/* ===== Player Center ===== */
+.player-center[data-v-te-player-bar] {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0;
+  min-width: 0;
+  width: 100%;
+  justify-self: center;
+  transform: translateY(2px);
+}
+.player-controls[data-v-te-player-bar] {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 0;
+  flex-shrink: 0;
+}
+.ctrl-btn[data-v-te-player-bar] {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  padding: 6px;
+  border-radius: var(--te-control-radius-pill);
+  transition:
+    background var(--te-motion-hover) var(--te-ease-soft),
+    transform var(--te-motion-panel) var(--te-ease-soft);
+  color: #555;
+}
+.ctrl-btn[data-v-te-player-bar]:hover {
+  background: #f0f0f0;
+}
+.ctrl-btn[data-v-te-player-bar]:active {
+  transition-duration: 0.1s;
+}
+.ctrl-btn img[data-v-te-player-bar] {
+  width: 18px;
+  height: 18px;
+  object-fit: contain;
+  opacity: 0.8;
+  pointer-events: none;
+  user-select: none;
+}
+.btn-play[data-v-te-player-bar] {
+  width: 44px;
+  height: 44px;
+  background: var(
+    --te-player-bar-play-surface,
+    var(--play-button-color, var(--accent-color, var(--te-primary-500)))
+  );
+  color: #fff;
+  padding: 10px;
+  box-shadow: none;
+  transition:
+    transform 0.28s var(--te-ease-soft),
+    background 0.2s ease;
+}
+.btn-play[data-v-te-player-bar]:hover {
+  background: var(
+    --te-player-bar-play-hover-surface,
+    var(
+      --te-player-bar-play-surface,
+      var(--play-button-color, var(--accent-color, var(--te-primary-500)))
+    )
+  );
+  box-shadow: none;
+}
+.btn-play i[data-v-te-player-bar] {
+  font-size: calc(var(--te-font-size-body, 14px) * 18 / 14);
+  line-height: 1;
+  color: #fff;
+}
+.btn-play img[data-v-te-player-bar] {
+  width: 21px;
+  height: 21px;
+  opacity: 1;
+  filter: brightness(0) invert(1);
+}
+
+/* ===== Progress ===== */
+[data-v-te-player-bar] .progress-area {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 24px;
+  min-width: 0;
+}
+[data-v-te-player-bar] .time-label {
+  font-size: calc(var(--te-font-size-body, 14px) * 11 / 14);
+  color: #999;
+  min-width: max(36px, calc(var(--te-progress-time-characters, 4) * 1ch + 12px));
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+[data-v-te-player-bar] .progress-slider-wrap {
+  position: relative;
+  flex: 1;
+  height: 22px;
+  min-width: 0;
+  z-index: 3;
+}
+/* Real DOM track/fill — Chromium does not reliably repaint
+   ::-webkit-slider-runnable-track when only a CSS custom property changes. */
+[data-v-te-player-bar] .progress-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: calc(var(--te-player-progress-height, 5px) * 0.6);
+  transform: translateY(-50%);
+  transition: height 120ms ease-out;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent-color, #1a73e8) 18%, transparent);
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 0;
+}
+[data-v-te-player-bar] .progress-fill {
+  height: 100%;
+  width: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--accent-color, #2563eb), #0d9488);
+  transform: scaleX(0);
+  transform-origin: 0 50%;
+  will-change: transform;
+  transition: none;
+}
+[data-v-te-player-bar] .progress-fill.live {
+  background: linear-gradient(90deg, #38bdf8, #0ea5e9 50%, #6366f1);
+}
+[data-v-te-player-bar] .ab-loop-range {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  height: calc(var(--te-player-progress-height, 5px) * 0.6);
+  transform: translateY(-50%);
+  transition: height 120ms ease-out;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent-color, #f59e0b) 55%, transparent);
+  pointer-events: none;
+  z-index: 1;
+}
+[data-v-te-player-bar] .progress-slider {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 22px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  appearance: none;
+  -webkit-appearance: none;
+  background: transparent;
+  cursor: pointer;
+  touch-action: none;
+  z-index: 2;
+}
+[data-v-te-player-bar] .progress-slider-wrap:not(.is-disabled):hover .progress-track,[data-v-te-player-bar] .progress-area.is-keyboard-focus .progress-track,[data-v-te-player-bar] .progress-area.is-scrubbing .progress-track,[data-v-te-player-bar] .progress-slider-wrap:not(.is-disabled):hover .ab-loop-range,[data-v-te-player-bar] .progress-area.is-scrubbing .ab-loop-range {
+  height: calc(var(--te-player-progress-height, 5px) * 1.4);
+}
+[data-v-te-player-bar] .progress-slider:focus {
+  outline: none;
+}
+[data-v-te-player-bar] .progress-area.is-keyboard-focus .progress-track {
+  outline: 2px solid var(--accent-color, #2563eb);
+  outline-offset: 3px;
+}
+[data-v-te-player-bar] .progress-slider:disabled {
+  cursor: default;
+}
+@media (prefers-reduced-motion: reduce) {
+[data-v-te-player-bar] .progress-track,[data-v-te-player-bar] .ab-loop-range {
+    transition: none;
+}
+}
+html[data-te-motion='reduced'] .player-bar[data-v-te-player-bar] .progress-track,
+html[data-te-motion='off'] .player-bar[data-v-te-player-bar] .progress-track,
+html[data-te-motion='reduced'] .player-bar[data-v-te-player-bar] .ab-loop-range,
+html[data-te-motion='off'] .player-bar[data-v-te-player-bar] .ab-loop-range {
+  transition: none;
+}
+[data-v-te-player-bar] .progress-slider.live {
+  cursor: default;
+  opacity: 0.85;
+}
+[data-v-te-player-bar] .progress-slider.live:disabled {
+  cursor: default;
+}
+.resume-offer[data-v-te-player-bar] {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 0 auto 2px;
+  max-width: 360px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent-color, #2563eb) 12%, rgba(0, 0, 0, 0.04));
+  color: #555;
+  font-size: calc(var(--te-font-size-body, 14px) * 11 / 14);
+  line-height: 1.2;
+}
+.resume-offer__text[data-v-te-player-bar] {
+  white-space: nowrap;
+}
+.resume-offer__action[data-v-te-player-bar],
+.resume-offer__dismiss[data-v-te-player-bar] {
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 6px;
+  font-size: calc(var(--te-font-size-body, 14px) * 11 / 14);
+  font-weight: 600;
+  color: var(--accent-color, #2563eb);
+}
+.resume-offer__action[data-v-te-player-bar]:hover {
+  background: color-mix(in srgb, var(--accent-color, #2563eb) 16%, transparent);
+}
+.resume-offer__dismiss[data-v-te-player-bar] {
+  color: #888;
+  font-weight: 500;
+}
+.resume-offer__dismiss[data-v-te-player-bar]:hover {
+  background: rgba(0, 0, 0, 0.06);
+  color: #555;
+}
+.player-bar-glass .resume-offer[data-v-te-player-bar] {
+  background: rgba(255, 255, 255, 0.12);
+  color: rgba(255, 255, 255, 0.9);
+}
+.player-bar-glass .resume-offer__action[data-v-te-player-bar] {
+  color: #fff;
+}
+.player-bar-glass .resume-offer__dismiss[data-v-te-player-bar] {
+  color: rgba(255, 255, 255, 0.7);
+}
+.player-bar-glass .resume-offer__dismiss[data-v-te-player-bar]:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+}
+
+/* Transparent native track — fill is drawn by :deep(.progress-fill) above. */
+[data-v-te-player-bar] .progress-slider::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 999px;
+  background: transparent;
+}
+[data-v-te-player-bar] .progress-slider::-webkit-slider-thumb {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 0;
+  height: 0;
+}
+[data-v-te-player-bar] .progress-slider::-moz-range-track {
+  height: 6px;
+  border-radius: 999px;
+  background: transparent;
+}
+[data-v-te-player-bar] .progress-slider::-moz-range-progress {
+  height: 6px;
+  border-radius: 999px;
+  background: transparent;
+}
+[data-v-te-player-bar] .progress-slider::-moz-range-thumb {
+  width: 0;
+  height: 0;
+  border: 0;
+}
+
+/* ===== Player Right ===== */
+.player-right[data-v-te-player-bar] {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  justify-content: flex-end;
+}
+.mode-btn-right[data-v-te-player-bar] {
+  width: 32px;
+  height: 32px;
+  padding: 3px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  border-radius: 50%;
+  transition:
+    background 0.15s,
+    transform 0.24s var(--te-ease-soft);
+  color: #999;
+  flex-shrink: 0;
+}
+.mode-btn-right[data-v-te-player-bar]:hover {
+  background: #f0f0f0;
+}
+.mode-btn-right img[data-v-te-player-bar] {
+  width: 19px;
+  height: 19px;
+  object-fit: contain;
+  opacity: 0.58;
+  pointer-events: none;
+  user-select: none;
+}
+.mode-btn-right[data-v-te-player-bar]:active {
+  transition-duration: 0.1s;
+}
+.mode-btn-right.heart-mode-active[data-v-te-player-bar],
+.mode-btn-right.heart-mode-active[data-v-te-player-bar]:hover,
+.player-bar-glass .mode-btn-right.heart-mode-active[data-v-te-player-bar] {
+  background: color-mix(in srgb, var(--te-favorite-500, #ef4444) 16%, transparent);
+}
+.mode-btn-right.heart-mode-active img[data-v-te-player-bar] {
+  opacity: 0.95;
+}
+.icon-btn[data-v-te-player-bar] {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--te-control-height-md);
+  height: var(--te-control-height-md);
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  border-radius: var(--te-control-radius-pill);
+  font-size: var(--te-control-font-size);
+  color: #888;
+  transition:
+    background var(--te-motion-hover) var(--te-ease-soft),
+    color var(--te-motion-hover) var(--te-ease-soft),
+    transform var(--te-motion-panel) var(--te-ease-soft);
+}
+.icon-btn[data-v-te-player-bar]:hover {
+  background: rgba(37, 99, 235, 0.1);
+  color: var(--te-primary-500);
+}
+.icon-btn.active[data-v-te-player-bar] {
+  color: var(--accent-color, #2563eb);
+  background: color-mix(in srgb, var(--accent-color, #2563eb) 12%, transparent);
+}
+.icon-btn[data-v-te-player-bar]:disabled {
+  cursor: not-allowed;
+  opacity: 0.62;
+}
+.favorite-btn[data-v-te-player-bar],
+.favorite-btn[data-v-te-player-bar]:hover,
+.favorite-btn[data-v-te-player-bar]:focus,
+.favorite-btn[data-v-te-player-bar]:focus-visible,
+.favorite-btn.active[data-v-te-player-bar],
+.favorite-btn.active[data-v-te-player-bar]:hover,
+.player-bar-glass .favorite-btn[data-v-te-player-bar],
+.player-bar-glass .favorite-btn[data-v-te-player-bar]:hover,
+.player-bar-glass .favorite-btn[data-v-te-player-bar]:focus,
+.player-bar-glass .favorite-btn[data-v-te-player-bar]:focus-visible,
+.player-bar-glass .favorite-btn.active[data-v-te-player-bar],
+.player-bar-glass .favorite-btn.active[data-v-te-player-bar]:hover {
+  background: transparent !important;
+  box-shadow: none !important;
+}
+.favorite-btn.active[data-v-te-player-bar],
+.favorite-btn.active[data-v-te-player-bar]:hover,
+.player-bar-glass .favorite-btn.active[data-v-te-player-bar],
+.player-bar-glass .favorite-btn.active[data-v-te-player-bar]:hover {
+  color: var(--te-favorite-500, #ef4444);
+}
+.desktop-lyrics-icon[data-v-te-player-bar] {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  font-family: var(--te-font-sans);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1;
+}
+.desktop-lyrics-btn[data-v-te-player-bar],
+.desktop-lyrics-btn[data-v-te-player-bar]:hover,
+.desktop-lyrics-btn[data-v-te-player-bar]:focus,
+.desktop-lyrics-btn[data-v-te-player-bar]:focus-visible,
+.desktop-lyrics-btn.active[data-v-te-player-bar],
+.desktop-lyrics-btn.active[data-v-te-player-bar]:hover,
+.player-bar-glass .desktop-lyrics-btn[data-v-te-player-bar],
+.player-bar-glass .desktop-lyrics-btn[data-v-te-player-bar]:hover,
+.player-bar-glass .desktop-lyrics-btn[data-v-te-player-bar]:focus,
+.player-bar-glass .desktop-lyrics-btn[data-v-te-player-bar]:focus-visible,
+.player-bar-glass .desktop-lyrics-btn.active[data-v-te-player-bar],
+.player-bar-glass .desktop-lyrics-btn.active[data-v-te-player-bar]:hover {
+  background: transparent !important;
+  box-shadow: none !important;
+}
+.icon-btn[data-v-te-player-bar]:active {
+  transition-duration: 0.1s;
+}
+@media (max-width: 900px) {
+.player-bar[data-v-te-player-bar] {
+    grid-template-columns: minmax(0, 0.72fr) minmax(360px, 1.8fr) minmax(0, 0.72fr);
+    column-gap: 12px;
+    padding: 0 14px;
+}
+.player-right[data-v-te-player-bar] {
+    gap: 2px;
+}
+[data-v-te-player-bar] .progress-area {
+    gap: 6px;
+}
+}
+@media (max-width: 680px) {
+.player-bar[data-v-te-player-bar] {
+    grid-template-columns: minmax(0, 0.55fr) minmax(320px, 2fr) minmax(0, 0.55fr);
+    column-gap: 8px;
+}
+.player-left[data-v-te-player-bar] {
+    gap: 8px;
+}
+.player-controls[data-v-te-player-bar] {
+    margin-top: 0;
+}
+[data-v-te-player-bar] .time-label {
+    min-width: max(32px, calc(var(--te-progress-time-characters, 4) * 1ch + 12px));
+}
+}
+
+/* ===== HiFi Right Overlay — modern glass console ===== */
+.hifi-overlay[data-v-te-player-bar] {
+  position: fixed;
+  top: var(--te-titlebar-inset, 32px);
+  right: 0;
+  bottom: 0;
+  z-index: 1100;
+  width: 440px;
+  max-width: 100vw;
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 24px 0 0 0;
+  background:
+    radial-gradient(ellipse 80% 45% at 100% -5%, rgba(56, 189, 248, 0.14), transparent 52%),
+    radial-gradient(ellipse 55% 35% at 0% 100%, rgba(99, 102, 241, 0.06), transparent 48%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.92) 0%, rgba(248, 250, 252, 0.96) 100%);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  border-right: 0;
+  box-shadow:
+    -20px 0 60px rgba(15, 23, 42, 0.1),
+    inset 1px 0 0 rgba(255, 255, 255, 0.85);
+  backdrop-filter: blur(32px) saturate(160%);
+  -webkit-backdrop-filter: blur(32px) saturate(160%);
+  /* Resizing tracks the pointer directly. Opacity/transform handle returning
+     from lyric customization; MotionTransition owns opening and closing. */
+  transition:
+    opacity var(--te-motion-panel) var(--te-ease-out-strong),
+    transform var(--te-motion-panel) var(--te-ease-soft);
+}
+.hifi-overlay.glass[data-v-te-player-bar] {
+  background:
+    radial-gradient(ellipse 80% 45% at 100% -5%, rgba(56, 189, 248, 0.16), transparent 52%),
+    radial-gradient(ellipse 55% 35% at 0% 100%, rgba(99, 102, 241, 0.1), transparent 48%),
+    linear-gradient(180deg, rgba(15, 23, 42, 0.94) 0%, rgba(2, 6, 23, 0.96) 100%);
+  border-color: rgba(148, 163, 184, 0.12);
+  box-shadow:
+    -24px 0 70px rgba(0, 0, 0, 0.45),
+    inset 1px 0 0 rgba(255, 255, 255, 0.05);
+}
+
+/* The lyrics customizer is a left-edge drawer for tuning the lyrics that this
+   deck sits on top of, so the deck steps aside while it is open. It stays
+   mounted — the customizer is Teleported from inside it, so unmounting the deck
+   would take the drawer down too — and is merely made invisible, inert and
+   unreachable by keyboard (`visibility: hidden` also drops its focusables). */
+.hifi-overlay.is-lyrics-customizing[data-v-te-player-bar] {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateX(28px);
+  transition:
+    opacity var(--te-motion-hover) var(--te-ease-out-strong),
+    transform var(--te-motion-panel) var(--te-ease-out-strong),
+    visibility 0s linear var(--te-motion-panel);
+}
+
+/* HiFi 侧边栏宽度调整手柄 */
+.hifi-resize-handle[data-v-te-player-bar] {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  cursor: ew-resize;
+  z-index: 10;
+  transition: background 0.2s ease;
+}
+.hifi-resize-handle[data-v-te-player-bar]:hover,
+.hifi-resize-handle[data-v-te-player-bar]:active {
+  background: linear-gradient(to right, rgba(99, 102, 241, 0.3), transparent);
+}
+.hifi-resize-handle[data-v-te-player-bar]::after {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 2px;
+  height: 40px;
+  border-radius: 1px;
+  background: rgba(99, 102, 241, 0.4);
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+.hifi-resize-handle[data-v-te-player-bar]:hover::after {
+  opacity: 1;
+}
+
+/* ===== Tokens ===== */
+
+/* ===== Tabs ===== */
+
+/* ===== Body ===== */
+
+/* ===== Chips / text ===== */
+
+/* ===== Meta / quality ===== */
+
+/* ===== Toggle cards ===== */
+
+/* ===== Controls / fields ===== */
+
+/* ===== Devices ===== */
+
+/* ===== Master / modules ===== */
+
+/* ===== Switch ===== */
+
+/* ===== Actions ===== */
+
+/* ===== Extensions ===== */
+
+/* ===== Theme P4: host-owned player presentation ===== */
+.player-bar .player-controls[data-v-te-player-bar] {
+  gap: var(--te-player-control-gap, 12px);
+}
+.player-bar .ctrl-btn[data-v-te-player-bar],
+.player-bar .icon-btn[data-v-te-player-bar] {
+  width: var(--te-player-control-size, 32px);
+  height: var(--te-player-control-size, 32px);
+  border: var(--te-player-control-border-width, 0) solid var(--te-playback-control-border);
+  border-radius: var(--te-player-control-radius, 999px);
+}
+.player-bar .btn-play[data-v-te-player-bar] {
+  width: var(--te-player-play-size, 44px);
+  height: var(--te-player-play-size, 44px);
+}
+
+/* Keep the Windows transport easy to hit without a prominent colored disc. */
+.player-bar:not(.player-bar-mini):not(.player-bar-compact) .btn-play[data-v-te-player-bar] {
+  width: calc(var(--te-standard-play-height) * 15 / 8);
+  height: var(--te-standard-play-height);
+  padding: 8px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--te-player-bar-play-surface, var(--te-transport-play-surface));
+  color: var(--te-player-bar-play-text, var(--te-transport-play-text));
+}
+.player-bar:not(.player-bar-mini):not(.player-bar-compact) .btn-play .playback-icon[data-v-te-player-bar] {
+  width: 18px;
+  height: 18px;
+}
+.player-bar:not(.player-bar-mini):not(.player-bar-compact).player-bar-glass[data-v-te-player-bar] {
+  --te-transport-play-text: var(--te-playback-page-text, #fff);
+  --te-transport-play-surface: var(--te-playback-control-surface, rgba(255, 255, 255, 0.08));
+  --te-transport-play-hover-surface: var(
+    --te-playback-control-hover-surface,
+    rgba(255, 255, 255, 0.13)
+  );
+}
+.player-bar:not(.player-bar-mini):not(.player-bar-compact) .btn-play[data-v-te-player-bar]:hover,
+.player-bar:not(.player-bar-mini):not(.player-bar-compact) .btn-play[data-v-te-player-bar]:active {
+  background: var(
+    --te-player-bar-play-hover-surface,
+    var(--te-player-bar-play-surface, var(--te-transport-play-hover-surface))
+  );
+  color: var(
+    --te-player-bar-play-hover-text,
+    var(--te-player-bar-play-text, var(--te-transport-play-text))
+  );
+}
+.player-bar:not(.player-bar-mini):not(.player-bar-compact) .btn-play[data-v-te-player-bar]:focus-visible {
+  outline: 2px solid var(--te-primary-500);
+  outline-offset: 3px;
+}
+.player-bar[data-v-te-player-bar] .progress-track {
+  border-radius: var(--te-player-progress-radius, 999px);
+  background: var(--te-player-bar-progress-track, var(--te-player-progress-track));
+}
+.player-bar[data-v-te-player-bar] .progress-fill {
+  border-radius: var(--te-player-progress-radius, 999px);
+  background: var(--te-player-bar-progress-fill, var(--te-player-progress-fill));
+}
+.player-bar[data-v-te-player-bar] .progress-slider::-webkit-slider-runnable-track {
+  height: var(--te-player-progress-height, 6px);
+  border-radius: var(--te-player-progress-radius, 999px);
+}
+.player-bar[data-v-te-player-bar] .time-label {
+  padding: 3px 6px;
+  border-radius: var(--te-player-time-radius, 8px);
+  background: color-mix(
+    in srgb,
+    var(--te-player-time-surface) var(--te-player-time-opacity),
+    transparent
+  );
+}
+@media (prefers-reduced-motion: reduce) {
+.player-bar .ctrl-btn[data-v-te-player-bar],
+  .player-bar .icon-btn[data-v-te-player-bar] {
+    transition: none;
+}
+}
+
+/* ===== Liquid glass material =====
+   The playbar gets a real warp element rather than a pseudo-element: it is one
+   surface, so it can carry its own element-relative light source and the wide-strip
+   displacement map (te-lg-playbar) instead of the near-square card map.
+
+   The layer is absolute so it stays out of the grid flow, and sits behind content so
+   the filter never displaces controls or text. --te-lg-angle is written onto this
+   element by the component's pointer tracker; cards read the shared root value.
+
+   Colour bases are hoisted into RGB triplets so each tone declares them once and the
+   layers below stay parameterised rather than repeating literals. */
+.player-bar-liquid[data-v-te-player-bar] {
+  --te-lg-sheen-rgb: 255, 255, 255;
+  --te-lg-surface-rgb: var(--te-lg-context-rgb, 241, 245, 249);
+  /* Shade and drop are *ink*, and must not be read from the context label.
+     `--te-lg-context-label-rgb` is the text colour the sampler picked for
+     legibility, so over a dark backdrop it flips to near-white — which turned the
+     bottom lip and the 70px drop shadow into a white halo and was a large part of
+     why the surface read as a grey slab instead of glass. */
+  --te-lg-shade-rgb: 15, 23, 42;
+  --te-lg-drop-rgb: 15, 23, 42;
+  /* Color form of the shade base for the color-mix rim light below; defined once
+     here so the gradient layers need no literal color functions. */
+  --te-lg-shade: rgb(15 23 42);
+  /* Body opacity stays exactly the user's tint. It is the crudest way to buy
+     legibility and the first thing that kills both the refraction and the colour
+     behind the glass; the transmission pair below does that job instead. */
+  --te-lg-surface-alpha: var(--te-lg-tint, 0.12);
+  /* How the backdrop is *transmitted*, rather than how much of it is covered.
+     Contrast is compressed toward the middle and the whole range is then shifted
+     away from the label colour — up toward white under this tone's dark labels,
+     down toward black in the dark-tone override. Every shape and hue behind the
+     glass survives, muted, so it reads as tinted glass rather than frosted
+     plastic, and unlike opacity it costs the refraction nothing.
+
+     Keyed off the theme tone rather than the sampled backdrop luminance: the
+     playbar's labels come from the tone, so a bright wallpaper under a dark theme
+     must still transmit *darker*, not lighter. Tying this to the sample instead
+     made white labels sit on a brightened wash.
+
+     The light tone also pulls saturation down. Ink on a saturated pastel is the
+     worst case for legibility, and desaturating what the glass transmits is what
+     macOS's light material does — shapes and hue stay readable, the chroma stops
+     competing with the text. The dark tone keeps full chroma: darkening already
+     separates the labels, and vivid art under smoked glass is the look. */
+  --te-lg-transmit: 0.5;
+  --te-lg-transmit-sat: 0.62;
+  --te-lg-luma: 1.4;
+  --te-lg-rim-strength: 0.55;
+  --te-lg-top-wash-alpha: 0.11;
+  --te-lg-bottom-density-alpha: 0.1;
+  --te-lg-shade-alpha: 0.08;
+  --te-lg-drop-near-alpha: 0.07;
+  --te-lg-drop-alpha: var(--te-lg-context-shadow-alpha, 0.16);
+  --te-lg-press-color: transparent;
+  background: transparent !important;
+  border-color: transparent !important;
+  /* Refraction stays below the controls; elevation comes from the outer shadow. */
+  box-shadow: var(--te-bohr-contact), var(--te-bohr-elevation) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+.player-bar-liquid .player-bar-warp[data-v-te-player-bar] {
+  position: absolute;
+  /* Match the borderless outer box at every physical pixel density. */
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  /* Elasticity lets the playbar reach toward the cursor; 0 keeps it pinned. */
+  transform: translate(var(--te-lg-elastic-x, 0px), var(--te-lg-elastic-y, 0px));
+  /* Keep transmission and diffusion, without a painted rim or edge sheen. */
+  background: rgba(var(--te-lg-surface-rgb), var(--te-lg-surface-alpha, 0.12));
+  /* The SVG chain belongs in the *backdrop* list, not in `filter`. `filter` only
+     ever sees this element's own rendering — the gradient layers above — and
+     displacing a smooth gradient resamples to nearly the same colour, so the
+     refraction was mathematically real and visually absent. The backdrop is the
+     only input that carries the scrolling content there is something to bend.
+
+     The lens runs before blur so it receives the sharp backdrop. Linux uses the
+     CSS-only fallback below: its offscreen Chromium compositor rejects the
+     feImage chain in either order, including the required blur.
+
+     The gradients stay as this element's own background, painted over the
+     refracted backdrop, so the sheen and rim light read crisp instead of being
+     displaced along with everything else. */
+  backdrop-filter: url(#te-lg-playbar) blur(var(--te-lg-blur, 16px))
+    saturate(var(--te-lg-saturate, 140%)) saturate(var(--te-lg-transmit-sat, 1))
+    contrast(var(--te-lg-transmit, 1)) brightness(var(--te-lg-luma, 1));
+  -webkit-backdrop-filter: url(#te-lg-playbar) blur(var(--te-lg-blur, 16px))
+    saturate(var(--te-lg-saturate, 140%)) saturate(var(--te-lg-transmit-sat, 1))
+    contrast(var(--te-lg-transmit, 1)) brightness(var(--te-lg-luma, 1));
+}
+
+/* Preserve blur on Linux even when feImage backdrop chains are unsupported.
+   Reduced/transparent-window/accessibility overrides below still take priority. */
+html[data-platform='linux'] .player-bar-liquid .player-bar-warp[data-v-te-player-bar] {
+  backdrop-filter: blur(var(--te-lg-blur, 16px)) saturate(var(--te-lg-saturate, 140%))
+    saturate(var(--te-lg-transmit-sat, 1)) contrast(var(--te-lg-transmit, 1))
+    brightness(var(--te-lg-luma, 1));
+  -webkit-backdrop-filter: blur(var(--te-lg-blur, 16px)) saturate(var(--te-lg-saturate, 140%))
+    saturate(var(--te-lg-transmit-sat, 1)) contrast(var(--te-lg-transmit, 1))
+    brightness(var(--te-lg-luma, 1));
+}
+
+/* A solid app background gives the environment sampler no image to read, but it
+   says nothing about the bar's own backdrop: the window content behind a floating
+   playbar is still real, still scrolls, and both the blur and the lens work on it.
+
+   This rule used to replace the whole background with `--te-lg-context-material` —
+   the sampled colour at `--te-lg-context-surface-alpha`, which resolves to ~0.49
+   over a dark app background. A 49%-opaque fill sits on top of everything the
+   filter produced, so refraction, tint and specular were all invisible and no
+   tuning slider could move the result: the surface read as a flat grey slab.
+
+   Solid mode therefore only thickens the material slightly, on top of the
+   luminance-driven density the base rule already applies, because a sampler with
+   no image to read is working from the app's flat background colour alone.
+   This density adjustment does not paint an edge highlight. */
+html[data-te-liquid-glass-source='solid'] .player-bar-liquid .player-bar-warp[data-v-te-player-bar] {
+  background-color: rgba(var(--te-lg-surface-rgb), calc(var(--te-lg-surface-alpha, 0.12) + 0.02));
+}
+
+/* Grid children are not positioned by default, so they would paint below a z-index 0
+   sibling. Lifting them keeps every control above the warp layer. */
+.player-bar-liquid[data-v-te-player-bar] > *:not(.player-bar-warp) {
+  position: relative;
+  z-index: 1;
+}
+.player-bar-liquid[data-v-te-player-bar]:active {
+  --te-lg-press-color: color-mix(in srgb, var(--te-lg-context-rim) 52%, transparent);
+  transition-duration: 90ms;
+}
+
+/* Dark tone only needs to move the bases: the sheen stays light because it is a
+   specular highlight, while the surface tint goes cool and the drop shadow deepens.
+
+   These four rules must NOT wrap the ancestor in `:global()`. Vue's scoped
+   transform rewrites only the last compound of a selector, so `:global(A) B C`
+   compiles to bare `A` — the declarations land on <html>/<body> and never reach
+   `.player-bar-warp`. Both `.player-bar-liquid` and `.player-bar-warp` belong to
+   this component, so a plain descendant selector is already correct: scoping
+   appends the id to the subject and leaves the document-level ancestor alone. */
+html[data-theme='dark'] .player-bar-liquid[data-v-te-player-bar] {
+  /* Black rather than the shared ink: on a near-black shell a navy-tinted drop
+     shadow reads as a grey ring, while black just deepens. */
+  --te-lg-drop-rgb: 0, 0, 0;
+  /* Labels are light here, so the backdrop is transmitted *down* — smoked glass.
+     Bright album art behind the bar keeps its hues and shapes but lands in a
+     narrow dark band that white text sits on cleanly, so chroma stays at full
+     strength. */
+  --te-lg-transmit: 0.6;
+  --te-lg-transmit-sat: 1;
+  --te-lg-luma: 0.66;
+  /* Apple's dark glass reads clear, not smoked: legibility comes from blur and
+     the saturated backdrop, so the density/shade stack stays restrained while
+     the rim brightens. */
+  --te-lg-rim-strength: 0.5;
+  --te-lg-top-wash-alpha: 0.05;
+  --te-lg-bottom-density-alpha: 0.1;
+  --te-lg-shade-alpha: 0.16;
+  --te-lg-drop-near-alpha: 0.16;
+  --te-lg-drop-alpha: 0.36;
+}
+
+/* Degradation mirrors the card contracts. The chain itself now lives in
+   `backdrop-filter`, which `body.te-no-blur *` already clears globally in
+   base.css, so this rule only keeps the legacy `filter` slot clean for surfaces
+   that still carry one. */
+body.te-no-blur .player-bar-liquid .player-bar-warp[data-v-te-player-bar] {
+  filter: none !important;
+}
+html[data-te-effects-mode='reduced'] .player-bar-liquid .player-bar-warp[data-v-te-player-bar] {
+  filter: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+html[data-window-transparent='on'][data-platform='linux'] .player-bar-liquid .player-bar-warp[data-v-te-player-bar] {
+  filter: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+.player-bar-liquid .player-bar-warp[data-v-te-player-bar] {
+    background: var(--te-lg-context-surface-solid);
+    filter: none;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+}
+}
+@media (forced-colors: active) {
+.player-bar-liquid[data-v-te-player-bar] {
+    border-color: CanvasText !important;
+    box-shadow: none !important;
+}
+.player-bar-liquid .player-bar-warp[data-v-te-player-bar] {
+    background: Canvas;
+    filter: none;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+}
+}
+.player-bar[data-v-te-player-bar]:not(.player-bar-mini):not(.player-bar-compact)
+  > :is(.player-left, .player-center, .player-right) {
+  position: relative;
+  z-index: 1;
+}
+
+/* ===== Flat strip surface language =====
+
+   Mini and compact are both flat control strips, and they deliberately share one
+   surface: the same playing-page fill, the same control colours, the same hover.
+   Declaring the values once keeps the two shapes from drifting apart, and keeps
+   the artwork stage's dark defaults in one place. A custom playback background
+   supplies its own surface and foreground palette through appearance.css.
+
+   `--te-flat-bar-dark-lift` is a `color-mix` over a token, which resolves at use
+   time, so it still follows whatever `--te-card-bg` the active theme sets. */
+.player-bar.player-bar-mini[data-v-te-player-bar],
+.player-bar.player-bar-compact[data-v-te-player-bar] {
+  --te-flat-bar-glass-bg: var(--te-playback-bar-flat-surface, #141722);
+  --te-flat-bar-glass-text: rgba(255, 255, 255, 0.86);
+  --te-flat-bar-control: rgba(255, 255, 255, 0.78);
+  --te-flat-bar-control-hover-bg: rgba(255, 255, 255, 0.1);
+  --te-flat-bar-control-hover-text: rgba(255, 255, 255, 0.98);
+  --te-flat-bar-muted: rgba(255, 255, 255, 0.56);
+  --te-flat-bar-dark-lift: color-mix(in srgb, var(--te-card-bg) 95%, #fff 5%);
+}
+
+/* ===== Mini shape =====
+
+   Geometry is keyed off the shell's data attribute so it can out-specify preset
+   theme layouts. A preset sheet rewrites the playbar from
+   `html[…] body .player-bar-shell.menu-open .player-bar.player-bar` — (0,5,2) —
+   and sets at least the properties mini needs (height, max-width, padding,
+   grid-template-columns). Repeating `.player-bar-mini` lands these rules at
+   (0,6,0), which wins on class count without `!important`; going the
+   `!important` route would force every mini rule below to match it.
+
+   Motion tiers need no variants here: base.css already collapses transition
+   durations under html[data-te-motion='reduced'|'off'] for every element. */
+.player-bar-shell[data-te-playbar-mode='mini']
+  .player-bar.player-bar-mini.player-bar-mini.player-bar-mini[data-v-te-player-bar] {
+  height: 40px;
+  width: calc(100% - 24px);
+  max-width: min(1120px, 100%);
+  margin: 0 auto;
+  /* Playback stays at the far left, the progress rail stretches through the middle. */
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  column-gap: 10px;
+  padding: 0 10px;
+  /* No hairline on any side. On a 40px strip a 1px light border reads as an
+     outline drawn around the bar rather than as its edge — the surface and its
+     rounding carry the shape instead. */
+  border: 0;
+  border-radius: 16px;
+  background: var(--te-card-bg, #fff);
+  background-image: none;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  /* Not `overflow: hidden`, even though the 16px rounding invites it: the volume
+     drawer is a child of the bar and opens *upward* out of it, so clipping here
+     cut the drawer away entirely on a mini bar. Nothing else needs the clip —
+     `.mini-progress-track` rounds and clips its own fill, and no child reaches
+     the rounded corners. */
+  transition:
+    background 0.3s,
+    border-color 0.3s,
+    box-shadow 0.3s,
+    transform var(--te-motion-panel) var(--te-ease-soft),
+    opacity var(--te-motion-panel) ease;
+}
+
+/* Forced colors replaces the flat surface with a system colour, so the strip
+   needs an outline back or it dissolves into the page. This is the one mode
+   where an edge is wanted: the palette is the user's, not ours. */
+@media (forced-colors: active) {
+.player-bar-shell[data-te-playbar-mode='mini']
+    .player-bar.player-bar-mini.player-bar-mini.player-bar-mini[data-v-te-player-bar] {
+    border: 1px solid CanvasText;
+}
+}
+
+/* Auto-hide tucks the bar below the viewport. Layout height is unchanged by a
+   transform, so `useSideMenuClearance` / `measurePlaybarReservedPx` read the
+   shell's data-te-playbar-hidden flag instead of measuring. pointer-events must
+   go too, or the tucked bar keeps swallowing clicks along the bottom edge.
+
+   Shape-agnostic, like the fully-hidden rule below: auto-hide resolves for every
+   shape that carries its own progress readout, so naming one shape here left the
+   compact strip with the flag set and nothing moving. The repeated class beats
+   the preset theme layouts, same trick as the shape geometry rules. */
+.player-bar-shell[data-te-playbar-hidden='true'] .player-bar.player-bar.player-bar[data-v-te-player-bar] {
+  transform: translateY(calc(100% + 24px));
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* The flat progress rails explicitly opt into `pointer-events: auto`, which
+   otherwise overrides `.player-bar`'s `none` and can catch the pointer mid-slide
+   to re-trigger `pointerenter` when the compact visualizer stage is turned off. */
+.player-bar-shell[data-te-playbar-hidden='true'] .player-bar > .compact-progress-rail[data-v-te-player-bar],
+.player-bar-shell[data-te-playbar-hidden='true'] .player-bar .mini-progress-rail[data-v-te-player-bar] {
+  pointer-events: none;
+}
+
+/* Fully hidden ("完全隐藏") is the third visibility step and a different thing
+   from auto-hide: there is no reveal gesture, so the bar must also leave the tab
+   order and the accessibility tree — `opacity: 0` alone still lets Tab land on
+   invisible transport buttons. `visibility` does that while keeping the element
+   in the DOM, which is what the two geometry consumers query for the flag.
+
+   Unlike the rule above this one is shape-agnostic: a standard bar can be hidden
+   outright because nothing has to be revealed, so nothing is lost. The class is
+   repeated to out-specify the preset theme layouts, same as mini geometry. */
+.player-bar-shell[data-te-playbar-visibility='hidden'] .player-bar.player-bar.player-bar[data-v-te-player-bar] {
+  transform: translateY(calc(100% + 24px));
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* The shell keeps its box (grid area, clearance measurement) but must not
+   intercept anything either. It is already `pointer-events: none` in the default
+   layout; the custom shell layout re-asserts `auto` on it, and App.vue carries
+   the matching override for that case. */
+.player-bar-shell[data-te-playbar-visibility='hidden'][data-v-te-player-bar] {
+  pointer-events: none;
+}
+
+/* Mini's play button and long rail live inside the region wrappers now — every
+   shape renders `.player-left` / `.player-center` / `.player-right` so the
+   layout contract can move controls between them — so the region class sits in
+   the selector where a direct `>` child of `.player-bar` used to. */
+.player-bar-shell[data-te-playbar-mode='mini']
+  .player-bar-mini.player-bar-mini.player-bar-mini
+  .player-left[data-v-te-player-bar] {
+  align-self: center;
+  gap: 4px;
+}
+.player-bar-shell[data-te-playbar-mode='mini']
+  .player-bar-mini.player-bar-mini.player-bar-mini
+  .player-center[data-v-te-player-bar] {
+  flex-direction: row;
+  align-items: center;
+  height: 100%;
+  transform: none;
+}
+.player-bar-shell[data-te-playbar-mode='mini']
+  .player-bar-mini.player-bar-mini.player-bar-mini
+  .player-left
+  > .mini-play-button[data-v-te-player-bar] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: var(--te-player-bar-play-surface, transparent);
+  color: var(--te-shell-control-text, #475569);
+  cursor: pointer;
+  transition:
+    color var(--te-motion-hover) ease,
+    background var(--te-motion-hover) ease;
+}
+.player-bar-shell[data-te-playbar-mode='mini']
+  .player-bar-mini.player-bar-mini.player-bar-mini
+  .player-left
+  > .mini-play-button[data-v-te-player-bar]:hover {
+  background: var(
+    --te-player-bar-play-hover-surface,
+    var(
+      --te-player-bar-play-surface,
+      color-mix(in srgb, var(--te-shell-control-text, #475569) 8%, transparent)
+    )
+  );
+}
+.mini-play-button i[data-v-te-player-bar] {
+  font-size: calc(var(--te-font-size-body, 14px) * 12 / 14);
+  line-height: 1;
+}
+
+/* ===== Mini long progress rail =====
+
+   The rail owns the flexible middle grid column and spans nearly the full pill
+   width. Its visible line is intentionally flat and quiet; the larger wrapper
+   preserves a comfortable hit target for seeking. The compound
+   `.player-bar.player-bar-mini .player-center >` prefix out-specifies
+   `.player-center`'s own `position: relative` / column flow, which would
+   otherwise leave the rail stacked instead of stretched. */
+.player-bar.player-bar-mini .player-center > .mini-progress-rail[data-v-te-player-bar] {
+  position: relative;
+  left: auto;
+  right: auto;
+  bottom: auto;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  pointer-events: auto;
+}
+
+/* Real DOM track/fill for the same reason as :deep(.progress-track): Chromium does not
+   reliably repaint ::-webkit-slider-runnable-track on a custom-property change. */
+.mini-progress-track[data-v-te-player-bar] {
+  position: absolute;
+  left: 0;
+  right: 82px;
+  top: 50%;
+  height: 2px;
+  transform: translateY(-50%);
+  border-radius: 1px;
+  background: var(
+    --te-player-bar-progress-track,
+    color-mix(in srgb, var(--accent-color, #1a73e8) 24%, transparent)
+  );
+  overflow: hidden;
+  pointer-events: none;
+}
+.mini-progress-fill[data-v-te-player-bar] {
+  height: 100%;
+  width: 100%;
+  border-radius: 1px;
+  background: var(--te-player-bar-progress-fill, var(--accent-color, #2563eb));
+  transform: scaleX(0);
+  transform-origin: 0 50%;
+  will-change: transform;
+  transition: none;
+}
+.mini-progress-time[data-v-te-player-bar] {
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  z-index: 2;
+  transform: translateY(-50%);
+  color: color-mix(in srgb, var(--te-shell-control-text, #475569) 58%, transparent);
+  font-size: calc(var(--te-font-size-body, 14px) * 9 / 14);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.mini-progress-slider[data-v-te-player-bar] {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 24px;
+  margin: 0;
+  appearance: none;
+  -webkit-appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+.mini-progress-slider[data-v-te-player-bar]:disabled {
+  cursor: default;
+}
+.mini-progress-slider[data-v-te-player-bar]::-webkit-slider-runnable-track {
+  height: 24px;
+  background: transparent;
+}
+.mini-progress-slider[data-v-te-player-bar]::-webkit-slider-thumb {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 0;
+  height: 0;
+}
+.mini-progress-slider[data-v-te-player-bar]::-moz-range-track {
+  height: 24px;
+  background: transparent;
+}
+.mini-progress-slider[data-v-te-player-bar]::-moz-range-progress {
+  height: 24px;
+  background: transparent;
+}
+.mini-progress-slider[data-v-te-player-bar]::-moz-range-thumb {
+  width: 0;
+  height: 0;
+  border: 0;
+}
+.mini-progress-slider[data-v-te-player-bar]:focus-visible {
+  outline: 2px solid var(--accent-color, var(--te-primary-500));
+  outline-offset: 2px;
+  border-radius: 999px;
+}
+.player-bar-shell[data-te-playbar-mode='mini']
+  .player-bar-mini.player-bar-mini.player-bar-mini
+  .player-right[data-v-te-player-bar] {
+  gap: 2px;
+  align-self: center;
+}
+.player-bar-shell[data-te-playbar-mode='mini']
+  .player-bar-mini.player-bar-mini.player-bar-mini
+  .player-right
+  .mode-btn-right[data-v-te-player-bar] {
+  order: 1;
+}
+.player-bar-shell[data-te-playbar-mode='mini']
+  .player-bar-mini.player-bar-mini.player-bar-mini
+  .player-right
+  .track-menu-button[data-v-te-player-bar] {
+  order: 2;
+}
+.player-bar-shell[data-te-playbar-mode='mini']
+  .player-bar-mini.player-bar-mini.player-bar-mini
+  .player-right
+  .hifi-toggle-button[data-v-te-player-bar] {
+  order: 3;
+}
+.player-bar-shell[data-te-playbar-mode='mini']
+  .player-bar-mini.player-bar-mini.player-bar-mini
+  .player-right
+  .volume-anchor[data-v-te-player-bar] {
+  order: 4;
+}
+.player-bar-shell[data-te-playbar-mode='mini']
+  .player-bar-mini.player-bar-mini.player-bar-mini
+  .player-right
+  .playing-page-exit-button[data-v-te-player-bar] {
+  order: 5;
+}
+.player-bar-shell[data-te-playbar-mode='mini']
+  .player-bar-mini.player-bar-mini.player-bar-mini
+  .player-right
+  .icon-btn[data-v-te-player-bar],
+.player-bar-shell[data-te-playbar-mode='mini']
+  .player-bar-mini.player-bar-mini.player-bar-mini
+  .player-right
+  .mode-btn-right[data-v-te-player-bar] {
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  color: var(--te-shell-control-text, #475569);
+}
+.player-bar-shell[data-te-playbar-mode='mini']
+  .player-bar-mini.player-bar-mini.player-bar-mini
+  .player-right
+  .icon-btn[data-v-te-player-bar]:hover,
+.player-bar-shell[data-te-playbar-mode='mini']
+  .player-bar-mini.player-bar-mini.player-bar-mini
+  .player-right
+  .mode-btn-right[data-v-te-player-bar]:hover {
+  background: color-mix(in srgb, var(--te-shell-control-text, #475569) 8%, transparent);
+  color: var(--te-shell-control-text, #475569);
+}
+
+/* Under a dark theme, 22% accent over transparent leaves the unfilled part of
+   the rail barely there, so both flat shapes lift their track the same way. */
+html[data-theme='dark'] .player-bar-compact .compact-progress-track[data-v-te-player-bar],
+html[data-theme='dark'] .player-bar-mini .mini-progress-track[data-v-te-player-bar] {
+  background: var(
+    --te-player-bar-progress-track,
+    color-mix(in srgb, var(--accent-color, #60a5fa) 30%, rgba(255, 255, 255, 0.14))
+  );
+}
+.player-bar-glass .compact-progress-track[data-v-te-player-bar],
+.player-bar-glass .mini-progress-track[data-v-te-player-bar] {
+  background: var(--te-player-bar-progress-track, rgba(255, 255, 255, 0.28));
+}
+.player-bar-glass .compact-progress-fill[data-v-te-player-bar],
+.player-bar-glass .mini-progress-fill[data-v-te-player-bar] {
+  background: var(--te-player-bar-progress-fill, rgba(255, 255, 255, 0.9));
+}
+
+/* Shared transport glyphs inherit color directly; SVG images' invert filters do not apply. */
+.player-controls .playback-icon[data-v-te-player-bar] {
+  width: 18px;
+  height: 18px;
+  opacity: 0.8;
+}
+.player-controls .btn-play .playback-icon[data-v-te-player-bar] {
+  width: 21px;
+  height: 21px;
+  color: inherit;
+  opacity: 1;
+}
+.mini-play-button .playback-icon[data-v-te-player-bar] {
+  font-size: calc(var(--te-font-size-body, 14px) * 12 / 14);
+}
+.player-bar-compact .player-controls .ctrl-btn .playback-icon[data-v-te-player-bar] {
+  width: 17px;
+  height: 17px;
+}
+.player-bar-compact .player-controls .btn-play .playback-icon[data-v-te-player-bar] {
+  width: 16px;
+  height: 16px;
+}
+
+/* Dark themes park the card colour a step or two from the page background —
+   #181818 on #17181a in the built-in preset — so the hairline used to be the
+   only thing separating the strip. With it gone the fill has to do that job:
+   lift it just enough to read as a surface, roughly the same distance the
+   playing-page rule below sits from its own backdrop. */
+html[data-theme='dark']
+  .player-bar-shell[data-te-playbar-mode='mini']
+  .player-bar.player-bar-mini.player-bar-mini.player-bar-mini[data-v-te-player-bar]:not(.player-bar-glass) {
+  background: var(--te-flat-bar-dark-lift);
+}
+html[data-theme='dark']
+  .player-bar-shell[data-te-playbar-mode='compact']
+  .player-bar.player-bar-compact.player-bar-compact.player-bar-compact[data-v-te-player-bar]:not(.player-bar-glass) {
+  background: var(--te-flat-bar-dark-lift);
+}
+
+/* PlayingMusic supplies `glass=true` even when the app theme is light. Mini
+   still needs the playing-page dark surface; otherwise the flat mini rule's
+   card token wins and turns the bar white. No border here either: the fill is
+   what separates the strip from the page. */
+.player-bar-shell[data-te-playbar-mode='mini']
+  .player-bar.player-bar-glass.player-bar-mini.player-bar-mini.player-bar-mini[data-v-te-player-bar] {
+  background: var(--te-flat-bar-glass-bg);
+  background-image: none;
+  color: var(--te-flat-bar-glass-text);
+}
+.player-bar-shell[data-te-playbar-mode='mini']
+  .player-bar.player-bar-glass.player-bar-mini.player-bar-mini.player-bar-mini
+  .player-left
+  > .mini-play-button[data-v-te-player-bar],
+.player-bar-shell[data-te-playbar-mode='mini']
+  .player-bar.player-bar-glass.player-bar-mini.player-bar-mini.player-bar-mini
+  .player-right
+  .icon-btn[data-v-te-player-bar],
+.player-bar-shell[data-te-playbar-mode='mini']
+  .player-bar.player-bar-glass.player-bar-mini.player-bar-mini.player-bar-mini
+  .player-right
+  .mode-btn-right[data-v-te-player-bar] {
+  color: var(--te-flat-bar-control);
+}
+
+/* Keep a direct descendant form for the shared strip contract. The shell-scoped
+   selectors above carry the stronger geometry specificity; these declarations
+   make the control colour invariant explicit for both flat shapes. */
+.player-bar.player-bar-glass.player-bar-mini.player-bar-mini.player-bar-mini
+  .player-right
+  .icon-btn[data-v-te-player-bar],
+.player-bar.player-bar-glass.player-bar-compact.player-bar-compact.player-bar-compact
+  .player-right
+  .icon-btn[data-v-te-player-bar] {
+  color: var(--te-flat-bar-control);
+}
+.player-bar-shell[data-te-playbar-mode='mini']
+  .player-bar.player-bar-glass.player-bar-mini.player-bar-mini.player-bar-mini
+  .player-right
+  .icon-btn[data-v-te-player-bar]:hover,
+.player-bar-shell[data-te-playbar-mode='mini']
+  .player-bar.player-bar-glass.player-bar-mini.player-bar-mini.player-bar-mini
+  .player-right
+  .mode-btn-right[data-v-te-player-bar]:hover {
+  background: var(--te-flat-bar-control-hover-bg);
+  color: var(--te-flat-bar-control-hover-text);
+}
+.player-bar-shell[data-te-playbar-mode='mini']
+  .player-bar.player-bar-glass.player-bar-mini.player-bar-mini.player-bar-mini
+  .player-left
+  > .mini-play-button[data-v-te-player-bar]:hover {
+  background: var(
+    --te-player-bar-play-hover-surface,
+    var(--te-player-bar-play-surface, var(--te-flat-bar-control-hover-bg))
+  );
+  color: var(--te-flat-bar-control-hover-text);
+}
+.player-bar-shell[data-te-playbar-mode='mini']
+  .player-bar.player-bar-glass.player-bar-mini.player-bar-mini.player-bar-mini
+  .mini-progress-time[data-v-te-player-bar] {
+  color: var(--te-flat-bar-muted);
+}
+@media (max-width: 680px) {
+.player-bar-shell[data-te-playbar-mode='mini']
+    .player-bar.player-bar-mini.player-bar-mini.player-bar-mini[data-v-te-player-bar] {
+    width: calc(100% - 12px);
+    padding-inline: 6px;
+    column-gap: 6px;
+}
+.player-bar-shell[data-te-playbar-mode='mini']
+    .player-bar-mini.player-bar-mini.player-bar-mini
+    .player-right[data-v-te-player-bar] {
+    gap: 1px;
+}
+.player-bar-shell[data-te-playbar-mode='mini']
+    .player-bar-mini.player-bar-mini.player-bar-mini
+    .player-right
+    .icon-btn[data-v-te-player-bar],
+  .player-bar-shell[data-te-playbar-mode='mini']
+    .player-bar-mini.player-bar-mini.player-bar-mini
+    .player-right
+    .mode-btn-right[data-v-te-player-bar] {
+    width: 22px;
+    height: 22px;
+}
+.player-bar.player-bar-mini .player-center > .mini-progress-rail .mini-progress-track[data-v-te-player-bar] {
+    right: 72px;
+}
+.mini-progress-time[data-v-te-player-bar] {
+    right: 8px;
+    font-size: 8px;
+}
+}
+
+/* ===== Compact shape =====
+
+   A strip that spans the window edge to edge, flush with the bottom, with its
+   progress readout as a hairline along its own top edge. That hairline is also
+   the bar's edge: like mini it carries no border, because a 1px light line on a
+   flat strip reads as an outline drawn around the bar rather than as its top.
+
+   Geometry repeats `.player-bar-compact` for the same reason mini does — a
+   preset sheet rewrites the playbar from
+   `html[…] body .player-bar-shell .player-bar.player-bar` and sets exactly the
+   four properties below, so compact has to win all four on class count without
+   `!important`.
+
+   Motion tiers need no variants here: base.css already collapses transition
+   durations under html[data-te-motion='reduced'|'off'] for every element. */
+
+/* Compact also claims the shell's insets, which mini never does: the strip is
+   meant to sit against the window edges and four of the six preset layouts move
+   the shell away from them. Three `.player-bar-shell` compounds plus the
+   attribute land at (0,4,0), beating a preset sheet's
+   `html[…] body .player-bar-shell.player-bar-shell` at (0,3,2) on class count.
+
+   `html[data-te-shell-layout='custom']` in App.vue overrides this with
+   `inset: auto !important`, which is correct: in a theme-supplied shell the
+   playbar is a grid row that already spans the width, so it must not go back to
+   being fixed to the viewport. */
+.player-bar-shell[data-te-playbar-mode='compact'].player-bar-shell.player-bar-shell[data-v-te-player-bar] {
+  left: 0;
+  right: 0;
+  bottom: 0;
+}
+.player-bar-shell[data-te-playbar-mode='compact'].compact-visualizer-active[data-v-te-player-bar] {
+  --te-compact-visualizer-height: 138px;
+}
+.player-bar-shell[data-te-playbar-mode='compact'].compact-visualizer-active .playlist-panel[data-v-te-player-bar] {
+  margin-bottom: calc(12px - var(--te-compact-visualizer-height));
+  z-index: 3;
+}
+.player-bar-shell[data-te-playbar-mode='compact']
+  .player-bar.player-bar-compact.player-bar-compact.player-bar-compact[data-v-te-player-bar] {
+  --te-compact-visualizer-height: 138px;
+  position: relative;
+  height: 216px;
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 0 18px;
+  /* Metadata left, transport centred against the window, tools right. The two
+     1fr side columns are what keeps the centre cluster actually centred rather
+     than merely between the other two. */
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  column-gap: 16px;
+  border: 0;
+  border-radius: 0;
+  background: var(--te-neutral-100);
+  background-image: none;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  /* Deliberately not `overflow: hidden` (mini's choice): the volume drawer opens
+     upward out of the bar and would be clipped away. Nothing here overflows —
+     the rail sits inside the top edge and the corners are square. */
+  transition:
+    background 0.3s,
+    border-color 0.3s,
+    box-shadow 0.3s,
+    transform var(--te-motion-panel) var(--te-ease-soft),
+    opacity var(--te-motion-panel) ease;
+}
+
+/* Forced colors replaces the flat surface with a system colour, so the strip
+   needs an edge back or it dissolves into the page — the one mode where an
+   outline is wanted, because the palette is the user's, not ours. */
+@media (forced-colors: active) {
+.player-bar-shell[data-te-playbar-mode='compact']
+    .player-bar.player-bar-compact.player-bar-compact.player-bar-compact[data-v-te-player-bar] {
+    border-top: 1px solid CanvasText;
+}
+}
+
+/* ===== Compact top-edge progress rail =====
+
+   The visible line is 2px; the wrapper is taller so seeking has a real hit
+   target. Real DOM track/fill for the same reason as `:deep(.progress-track)` and
+   `.mini-progress-track`: Chromium does not reliably repaint
+   ::-webkit-slider-runnable-track when only a custom property changes. */
+.player-bar.player-bar-compact > .compact-progress-rail[data-v-te-player-bar] {
+  position: absolute;
+  top: var(--te-compact-visualizer-height, 138px);
+  left: 0;
+  right: 0;
+  height: 9px;
+  z-index: 4;
+  pointer-events: auto;
+}
+
+/* The volume drawer is the one floating panel that lives *inside* the bar (the
+   queue panel and the HiFi overlay are siblings of it), and it opens upward with
+   its bottom edge tucked a few px into the bar — every shape does that. On a
+   compact bar those px land inside the rail's 9px hit band, and the rail is the
+   higher layer: the 2px progress line drew across the drawer, and a click near
+   the drawer's bottom scrubbed the track instead. `.volume-anchor` is already
+   `position: relative`, and neither it nor `.player-right` establishes a
+   stacking context, so z-index here competes directly with the rail inside
+   `.player-bar` — lifting the anchor takes the whole drawer above the line. */
+.player-bar.player-bar-compact .volume-anchor[data-v-te-player-bar] {
+  z-index: 5;
+}
+
+/* The visualizer is an explicit z=0 layer. Raise only the region contents, not
+   the region wrappers: `.volume-anchor` must keep competing with the z=4 seek
+   rail in the bar's own stacking context so its upward drawer stays on top. */
+.player-bar-shell[data-te-playbar-mode='compact']
+  .player-bar-compact.player-bar-compact.player-bar-compact
+  .player-left[data-v-te-player-bar]
+  > *,
+.player-bar-shell[data-te-playbar-mode='compact']
+  .player-bar-compact.player-bar-compact.player-bar-compact
+  .player-center[data-v-te-player-bar]
+  > *,
+.player-bar-shell[data-te-playbar-mode='compact']
+  .player-bar-compact.player-bar-compact.player-bar-compact
+  .player-right[data-v-te-player-bar]
+  > :not(.volume-anchor) {
+  position: relative;
+  z-index: 1;
+}
+.compact-progress-track[data-v-te-player-bar] {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: var(
+    --te-player-bar-progress-track,
+    color-mix(in srgb, var(--accent-color, var(--te-primary-500)) 22%, transparent)
+  );
+  overflow: hidden;
+  pointer-events: none;
+}
+.compact-progress-fill[data-v-te-player-bar] {
+  height: 100%;
+  width: 100%;
+  background: var(--te-player-bar-progress-fill, var(--accent-color, var(--te-primary-500)));
+  transform: scaleX(0);
+  transform-origin: 0 50%;
+  will-change: transform;
+  transition: none;
+}
+.compact-progress-slider[data-v-te-player-bar] {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  appearance: none;
+  -webkit-appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+.compact-progress-slider[data-v-te-player-bar]:disabled {
+  cursor: default;
+}
+.compact-progress-slider[data-v-te-player-bar]::-webkit-slider-runnable-track {
+  height: 100%;
+  background: transparent;
+}
+.compact-progress-slider[data-v-te-player-bar]::-webkit-slider-thumb {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 0;
+  height: 0;
+}
+.compact-progress-slider[data-v-te-player-bar]::-moz-range-track {
+  height: 100%;
+  background: transparent;
+}
+.compact-progress-slider[data-v-te-player-bar]::-moz-range-progress {
+  height: 0;
+  background: transparent;
+}
+.compact-progress-slider[data-v-te-player-bar]::-moz-range-thumb {
+  width: 0;
+  height: 0;
+  border: 0;
+  background: transparent;
+}
+.compact-progress-slider[data-v-te-player-bar]:focus-visible {
+  outline: 2px solid var(--accent-color, var(--te-primary-500));
+  outline-offset: -2px;
+}
+
+/* Every compact region is centred within its control deck. The visualizer state
+   creates that deck with top padding below, so these rules work identically on
+   the home page and the lyrics page. */
+.player-bar-shell[data-te-playbar-mode='compact']
+  .player-bar-compact.player-bar-compact.player-bar-compact
+  .player-left[data-v-te-player-bar],
+.player-bar-shell[data-te-playbar-mode='compact']
+  .player-bar-compact.player-bar-compact.player-bar-compact
+  .player-center[data-v-te-player-bar],
+.player-bar-shell[data-te-playbar-mode='compact']
+  .player-bar-compact.player-bar-compact.player-bar-compact
+  .player-right[data-v-te-player-bar] {
+  align-self: center;
+  margin-block: 0;
+  min-width: 0;
+}
+.player-bar-shell[data-te-playbar-mode='compact']
+  .player-bar-compact.player-bar-compact.player-bar-compact
+  .player-left[data-v-te-player-bar] {
+  gap: 12px;
+}
+
+/* A row, not the standard bar's column: compact has no inline progress area to
+   stack underneath the transport cluster. */
+.player-bar-shell[data-te-playbar-mode='compact']
+  .player-bar-compact.player-bar-compact.player-bar-compact
+  .player-center[data-v-te-player-bar] {
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  width: auto;
+  transform: none;
+}
+.player-bar-shell[data-te-playbar-mode='compact']
+  .player-bar-compact.player-bar-compact.player-bar-compact
+  .player-right[data-v-te-player-bar] {
+  gap: 6px;
+}
+
+/* Two tight lines rather than the standard bar's three-line block. */
+.player-bar-shell[data-te-playbar-mode='compact']
+  .player-bar-compact.player-bar-compact.player-bar-compact
+  .player-title[data-v-te-player-bar] {
+  font-size: calc(var(--te-font-size-body, 14px) * 14 / 14);
+  font-weight: 800;
+  line-height: 1.25;
+}
+.player-bar-shell[data-te-playbar-mode='compact']
+  .player-bar-compact.player-bar-compact.player-bar-compact
+  .player-artist[data-v-te-player-bar] {
+  margin-top: 2px;
+  font-size: calc(var(--te-font-size-body, 14px) * 12 / 14);
+  font-weight: 600;
+}
+
+/* The artwork the shape leads with. Smaller than the standard bar's 48px so it
+   stays visually subordinate to the full-width spectrum stage above.
+   All three selectors are needed — the slot, a loaded image, and the placeholder
+   each carry their own box in the base rules. */
+.player-bar-shell[data-te-playbar-mode='compact']
+  .player-bar-compact.player-bar-compact.player-bar-compact
+  .player-cover-slot[data-v-te-player-bar],
+.player-bar-shell[data-te-playbar-mode='compact']
+  .player-bar-compact.player-bar-compact.player-bar-compact
+  .player-cover[data-v-te-player-bar],
+.player-bar-shell[data-te-playbar-mode='compact']
+  .player-bar-compact.player-bar-compact.player-bar-compact
+  .player-cover-placeholder[data-v-te-player-bar] {
+  width: 46px;
+  height: 46px;
+  border-radius: 12px;
+}
+.player-bar-shell[data-te-playbar-mode='compact']
+  .player-bar-compact.player-bar-compact.player-bar-compact
+  .player-controls[data-v-te-player-bar] {
+  gap: 8px;
+}
+.player-bar-shell[data-te-playbar-mode='compact']
+  .player-bar-compact.player-bar-compact.player-bar-compact
+  .player-controls
+  .ctrl-btn[data-v-te-player-bar] {
+  width: 34px;
+  height: 34px;
+  padding: 7px;
+}
+.player-bar-shell[data-te-playbar-mode='compact']
+  .player-bar-compact.player-bar-compact.player-bar-compact
+  .player-controls
+  .ctrl-btn
+  img[data-v-te-player-bar] {
+  width: 17px;
+}
+
+/* The filled circle the shape is recognised by: bigger than its neighbours, and
+   the only control carrying the accent fill. */
+.player-bar-shell[data-te-playbar-mode='compact']
+  .player-bar-compact.player-bar-compact.player-bar-compact
+  .player-controls
+  .btn-play[data-v-te-player-bar] {
+  width: 40px;
+  height: 40px;
+  padding: 10px;
+}
+.player-bar-shell[data-te-playbar-mode='compact']
+  .player-bar-compact.player-bar-compact.player-bar-compact
+  .player-controls
+  .btn-play
+  img[data-v-te-player-bar] {
+  width: 16px;
+}
+.player-bar-shell[data-te-playbar-mode='compact']
+  .player-bar-compact.player-bar-compact.player-bar-compact
+  .icon-btn[data-v-te-player-bar],
+.player-bar-shell[data-te-playbar-mode='compact']
+  .player-bar-compact.player-bar-compact.player-bar-compact
+  .mode-btn-right[data-v-te-player-bar] {
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+}
+.player-bar-shell[data-te-playbar-mode='compact']
+  .player-bar-compact.player-bar-compact.player-bar-compact
+  .mini-play-button[data-v-te-player-bar] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: var(--te-player-bar-play-surface, transparent);
+  color: var(--te-shell-control-text);
+  cursor: pointer;
+}
+.player-bar-shell[data-te-playbar-mode='compact']
+  .player-bar-compact.player-bar-compact.player-bar-compact
+  .mini-play-button[data-v-te-player-bar]:hover {
+  background: var(
+    --te-player-bar-play-hover-surface,
+    var(--te-player-bar-play-surface, transparent)
+  );
+}
+.player-time-readout[data-v-te-player-bar] {
+  font-size: calc(var(--te-font-size-body, 14px) * 12 / 14);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
+  color: color-mix(in srgb, var(--te-shell-control-text) 62%, transparent);
+}
+
+/* PlayingMusic supplies `glass=true` even under a light app theme, so compact
+   follows the playback surface instead of the flat rule's card token. */
+.player-bar-shell[data-te-playbar-mode='compact']
+  .player-bar.player-bar-glass.player-bar-compact.player-bar-compact.player-bar-compact[data-v-te-player-bar] {
+  background: var(--te-flat-bar-glass-bg);
+  background-image: none;
+  color: var(--te-flat-bar-glass-text);
+}
+.player-bar-shell[data-te-playbar-mode='compact']
+  .player-bar.player-bar-glass.player-bar-compact.player-bar-compact.player-bar-compact
+  .icon-btn[data-v-te-player-bar],
+.player-bar-shell[data-te-playbar-mode='compact']
+  .player-bar.player-bar-glass.player-bar-compact.player-bar-compact.player-bar-compact
+  .mode-btn-right[data-v-te-player-bar],
+.player-bar-shell[data-te-playbar-mode='compact']
+  .player-bar.player-bar-glass.player-bar-compact.player-bar-compact.player-bar-compact
+  .mini-play-button[data-v-te-player-bar] {
+  color: var(--te-flat-bar-control);
+}
+.player-bar-shell[data-te-playbar-mode='compact']
+  .player-bar.player-bar-glass.player-bar-compact.player-bar-compact.player-bar-compact
+  .icon-btn[data-v-te-player-bar]:hover,
+.player-bar-shell[data-te-playbar-mode='compact']
+  .player-bar.player-bar-glass.player-bar-compact.player-bar-compact.player-bar-compact
+  .mode-btn-right[data-v-te-player-bar]:hover {
+  background: var(--te-flat-bar-control-hover-bg);
+  color: var(--te-flat-bar-control-hover-text);
+}
+.player-bar-shell[data-te-playbar-mode='compact']
+  .player-bar.player-bar-glass.player-bar-compact.player-bar-compact.player-bar-compact
+  .mini-play-button[data-v-te-player-bar]:hover {
+  background: var(
+    --te-player-bar-play-hover-surface,
+    var(--te-player-bar-play-surface, var(--te-flat-bar-control-hover-bg))
+  );
+  color: var(--te-flat-bar-control-hover-text);
+}
+.player-bar-shell[data-te-playbar-mode='compact']
+  .player-bar.player-bar-glass.player-bar-compact.player-bar-compact.player-bar-compact
+  .player-time-readout[data-v-te-player-bar] {
+  color: var(--te-flat-bar-muted);
+}
+@media (max-width: 760px) {
+.player-bar-shell[data-te-playbar-mode='compact'].compact-visualizer-active[data-v-te-player-bar] {
+    --te-compact-visualizer-height: 96px;
+}
+.player-bar-shell[data-te-playbar-mode='compact']
+    .player-bar.player-bar-compact.player-bar-compact.player-bar-compact[data-v-te-player-bar] {
+    --te-compact-visualizer-height: 96px;
+    height: 174px;
+    padding: 0 10px;
+    column-gap: 8px;
+}
+.player-bar-shell[data-te-playbar-mode='compact']
+    .player-bar-compact.player-bar-compact.player-bar-compact
+    .player-right[data-v-te-player-bar] {
+    gap: 2px;
+}
+.player-bar-shell[data-te-playbar-mode='compact']
+    .player-bar-compact.player-bar-compact.player-bar-compact
+    .icon-btn[data-v-te-player-bar],
+  .player-bar-shell[data-te-playbar-mode='compact']
+    .player-bar-compact.player-bar-compact.player-bar-compact
+    .mode-btn-right[data-v-te-player-bar] {
+    width: 28px;
+    height: 28px;
+}
+}
+
+/* The expanded stage is only part of the lyrics-page presentation. Its top
+   padding reserves the visualizer while the remaining 78px grid content box
+   keeps exactly the same three-column layout and vertical centring as home.
+   Repeating the state class keeps the stage transparent over glass themes. */
+.player-bar-shell[data-te-playbar-mode='compact']
+  .player-bar.player-bar-compact.player-bar-compact.player-bar-compact.player-bar-compact-visualizer.player-bar-compact-visualizer[data-v-te-player-bar] {
+  height: 216px;
+  padding-top: var(--te-compact-visualizer-height, 138px);
+  background: transparent;
+  background-image: none;
+  pointer-events: none;
+  transition:
+    transform var(--te-motion-hover) var(--te-ease-soft),
+    opacity var(--te-motion-hover) var(--te-ease-soft);
+}
+
+/* Auto-hide removes the compact controls but keeps the lyrics-page visualizer
+   stage anchored at the bottom. The fully-hidden state intentionally does not
+   use this override, so it can still remove the visualizer altogether. */
+.player-bar-shell[data-te-playbar-hidden='true'][data-te-playbar-visibility='auto']
+  .player-bar.player-bar-compact.player-bar-compact.player-bar-compact-visualizer[data-v-te-player-bar] {
+  transform: translateY(calc(100% - var(--te-compact-visualizer-height, 138px)));
+  opacity: 1;
+  pointer-events: none;
+}
+.player-bar.player-bar-compact.player-bar-compact.player-bar-compact-visualizer[data-v-te-player-bar]
+  > :not(.compact-visualizer) {
+  pointer-events: auto;
+  transition:
+    opacity var(--te-motion-hover) var(--te-ease-soft),
+    visibility 0s;
+}
+.player-bar-shell[data-te-playbar-hidden='true'][data-te-playbar-visibility='auto']
+  .player-bar.player-bar-compact.player-bar-compact.player-bar-compact-visualizer[data-v-te-player-bar]
+  > :not(.compact-visualizer) {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    opacity var(--te-motion-hover) var(--te-ease-soft),
+    visibility 0s var(--te-motion-hover);
+}
+html[data-te-motion='reduced']
+  .player-bar.player-bar-compact.player-bar-compact-visualizer[data-v-te-player-bar]
+  > :not(.compact-visualizer) {
+  transition:
+    opacity 120ms var(--te-ease-soft),
+    visibility 0s !important;
+}
+html[data-te-motion='reduced']
+  .player-bar-shell[data-te-playbar-hidden='true'][data-te-playbar-visibility='auto']
+  .player-bar.player-bar-compact.player-bar-compact-visualizer[data-v-te-player-bar]
+  > :not(.compact-visualizer) {
+  transition:
+    opacity 120ms var(--te-ease-soft),
+    visibility 0s 120ms !important;
+}
+
+/* Without the stage, compact is just the normal 72px transport strip. The
+   boundary rail remains useful, but it belongs on the strip's top edge. */
+.player-bar-shell[data-te-playbar-mode='compact']
+  .player-bar.player-bar-compact.player-bar-compact.player-bar-compact[data-v-te-player-bar]:not(
+    .player-bar-compact-visualizer
+  ) {
+  height: 72px;
+}
+.player-bar.player-bar-compact:not(.player-bar-compact-visualizer) > .compact-progress-rail[data-v-te-player-bar] {
+  top: 0;
+}
+@media (max-width: 760px) {
+.player-bar-shell[data-te-playbar-mode='compact']
+    .player-bar.player-bar-compact.player-bar-compact.player-bar-compact.player-bar-compact-visualizer[data-v-te-player-bar] {
+    height: 174px;
+}
+.player-bar-shell[data-te-playbar-mode='compact']
+    .player-bar.player-bar-compact.player-bar-compact.player-bar-compact[data-v-te-player-bar]:not(
+      .player-bar-compact-visualizer
+    ) {
+    height: 72px;
+}
+}
+
+/* Responsive fixes selected from PR #115; desktop styling stays in the rules above. */
+@media (max-width: 900px) {
+.player-bar[data-v-te-player-bar] {
+    grid-template-columns: minmax(0, 0.72fr) minmax(360px, 1.8fr) minmax(0, 0.72fr);
+    column-gap: 12px;
+    padding: 0 12px;
+}
+.player-right[data-v-te-player-bar] {
+    gap: 2px;
+}
+[data-v-te-player-bar] .progress-area {
+    gap: 6px;
+}
+}
+.player-bar-idle[data-v-te-player-bar] :is(.player-cover-placeholder, .ctrl-btn:disabled) {
+  cursor: default;
+}
+.player-bar-idle .ctrl-btn[data-v-te-player-bar]:disabled {
+  opacity: 0.5;
+}
+.player-bar .volume-drawer-slider[data-v-te-player-bar]:focus-visible {
+  outline: 2px solid var(--te-primary-500);
+  outline-offset: 3px;
+  border-radius: 8px;
+}
+
+/* SideMenu.vue: data-v-te-side-menu */
+
+.side-menu[data-v-te-side-menu] {
+  position: fixed;
+  display: flex;
+  flex-direction: column;
+  top: var(--te-titlebar-inset, 40px);
+  left: 0;
+  /* The sidebar surface reaches the window bottom behind the player. Its
+     footer clears the painted bar; custom shells can reserve a playback row. */
+  bottom: var(--te-side-menu-bottom, 0px);
+  width: var(--te-menu-width);
+  /* Diffuse the shared wallpaper without adding a default dark tint. */
+  background: var(--te-chrome-navigation-surface, transparent);
+  border-right: 0;
+  border-radius: 0 var(--te-navigation-radius) var(--te-navigation-radius) 0;
+  z-index: 1000;
+  overflow: hidden;
+  box-shadow: var(--te-chrome-navigation-elevation, var(--te-navigation-shadow));
+  backdrop-filter: blur(var(--te-chrome-frosted-blur, 24px))
+    saturate(var(--te-chrome-frosted-saturation, 124%));
+  -webkit-backdrop-filter: blur(var(--te-chrome-frosted-blur, 24px))
+    saturate(var(--te-chrome-frosted-saturation, 124%));
+  transform: translate3d(-100%, 0, 0);
+  transform-origin: left center;
+  will-change: transform;
+  transition: transform var(--te-motion-panel) var(--te-ease-soft);
+  font-family: var(--te-font-sans);
+}
+.side-menu.open[data-v-te-side-menu] {
+  transform: translate3d(0, 0, 0);
+}
+html[data-theme='dark'] .side-menu:not(.side-menu-liquid) {
+  border-right-color: var(--te-navigation-border);
+  background: var(--te-chrome-navigation-surface, transparent);
+}
+html[data-te-navigation-style='expanded'] {
+  --te-menu-width: clamp(
+    calc(var(--te-font-size-body, 14px) * 208 / 14),
+    16vw,
+    calc(var(--te-font-size-body, 14px) * 236 / 14)
+  ) !important;
+}
+html[data-te-navigation-style='compact'] {
+  --te-menu-width: calc(var(--te-font-size-body, 14px) * 192 / 14) !important;
+}
+html[data-te-navigation-style='rail'] {
+  --te-menu-width: 72px !important;
+}
+.navigation-brand[data-v-te-side-menu] {
+  display: none;
+  height: 56px;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--te-navigation-border);
+  color: var(--te-navigation-text);
+  font-size: calc(var(--te-font-size-body, 14px) * 0.85714);
+  font-weight: 700;
+  white-space: nowrap;
+}
+.navigation-brand img[data-v-te-side-menu] {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+}
+html[data-te-navigation-logo='show'] .navigation-brand {
+  display: flex;
+}
+.side-menu .menu-items[data-v-te-side-menu] {
+  transform: none;
+  opacity: 1;
+}
+.menu-items[data-v-te-side-menu] {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  overflow: hidden;
+  height: auto;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  padding: 16px 12px 0;
+}
+.menu-nav[data-v-te-side-menu] {
+  position: relative;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.navigation-indicator[data-v-te-side-menu] {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  transform-origin: 0 0;
+  background: var(--te-navigation-active);
+  pointer-events: none;
+  z-index: 0;
+}
+.navigation-indicator[hidden][data-v-te-side-menu] {
+  display: none;
+}
+.menu-nav .menu-item[data-v-te-side-menu] {
+  z-index: 1;
+}
+.menu-nav .menu-item.active[data-v-te-side-menu] {
+  /* The moving surface owns the fill, including under preset layout rules. */
+  background: transparent !important;
+}
+.menu-nav .menu-item.active[data-v-te-side-menu]::before {
+  display: none;
+}
+.menu-group[data-v-te-side-menu] {
+  flex-shrink: 0;
+}
+.menu-widgets[data-v-te-side-menu] {
+  flex-shrink: 0;
+  margin-top: auto;
+  padding-top: 12px;
+}
+.menu-group-toggle .item-label[data-v-te-side-menu] {
+  font-weight: 600;
+}
+.group-chevron[data-v-te-side-menu] {
+  margin-left: auto;
+  flex-shrink: 0;
+  color: var(--te-navigation-icon);
+  font-size: 14px;
+}
+.contains-active .menu-group-toggle[data-v-te-side-menu],
+.contains-active .menu-group-toggle .item-icon[data-v-te-side-menu] {
+  color: var(--te-navigation-active-text);
+}
+.menu-children[data-v-te-side-menu] {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-block: 4px 8px;
+}
+.menu-children[data-v-te-side-menu]::before {
+  content: '';
+  position: absolute;
+  top: 8px;
+  bottom: 12px;
+  left: 23px;
+  width: 1px;
+  background: var(--te-navigation-border);
+}
+.menu-item.menu-child[data-v-te-side-menu] {
+  width: calc(100% - 32px);
+  margin-left: 32px;
+  padding-inline: 10px;
+  gap: 10px;
+  height: 36px;
+  min-height: calc(var(--te-font-size-body, 14px) * 2.3);
+}
+.menu-child .item-label[data-v-te-side-menu] {
+  font-size: calc(var(--te-font-size-body, 14px) * 0.92857);
+}
+.menu-child > .item-icon[data-v-te-side-menu] {
+  display: none;
+}
+.menu-child.active[data-v-te-side-menu]::before {
+  left: -10px;
+}
+.menu-toolbar[data-v-te-side-menu] {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.menu-item.toolbar-item[data-v-te-side-menu] {
+  color: var(--te-navigation-icon);
+}
+.toolbar-item .item-label[data-v-te-side-menu] {
+  font-size: calc(var(--te-font-size-body, 14px) * 0.92857);
+}
+.menu-bottom[data-v-te-side-menu] {
+  flex-shrink: 0;
+  margin-top: auto;
+  padding: 0 12px max(12px, var(--te-side-menu-tools-clearance, 0px));
+}
+.menu-item[data-v-te-side-menu] {
+  position: relative;
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  height: 40px;
+  width: 100%;
+  padding: 0 12px;
+  margin-left: 0;
+  border: 0;
+  cursor: pointer;
+  border-radius: var(--te-radius-global);
+  gap: 10px;
+  white-space: nowrap;
+  color: var(--te-chrome-text, var(--te-navigation-text));
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  transition:
+    background var(--te-motion-hover) var(--te-ease-enter),
+    color var(--te-motion-hover) var(--te-ease-enter),
+    transform var(--te-motion-hover) var(--te-ease-enter);
+}
+.menu-item[data-v-te-side-menu]:focus-visible {
+  outline: 2px solid var(--te-navigation-indicator);
+  outline-offset: -2px;
+}
+.menu-item[data-v-te-side-menu]:hover {
+  background: var(--te-navigation-hover);
+  color: var(--te-navigation-hover-text);
+  transform: none;
+}
+.menu-item.active[data-v-te-side-menu] {
+  background: var(--te-navigation-active);
+  color: var(--te-navigation-active-text);
+  font-weight: 600;
+}
+.menu-item.active[data-v-te-side-menu]::before {
+  content: '';
+  position: absolute;
+  left: -6px;
+  top: 10px;
+  bottom: 10px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--te-navigation-indicator);
+  opacity: 0.8;
+}
+.item-icon[data-v-te-side-menu] {
+  width: 22px;
+  height: 22px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--te-navigation-icon);
+  font-size: calc(var(--te-font-size-body, 14px) * 18 / 14);
+  transition: color var(--te-motion-hover) var(--te-ease-enter);
+}
+html[data-te-navigation-icon-scale='sm'] .item-icon {
+  font-size: calc(var(--te-font-size-body, 14px) * 1);
+}
+html[data-te-navigation-icon-scale='lg'] .item-icon {
+  font-size: calc(var(--te-font-size-body, 14px) * 1.42857);
+}
+.menu-item:hover .item-icon[data-v-te-side-menu] {
+  color: var(--te-navigation-hover-text);
+}
+.menu-item.active .item-icon[data-v-te-side-menu] {
+  color: inherit;
+}
+.item-label[data-v-te-side-menu] {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: calc(var(--te-font-size-body, 14px) * 1);
+  font-weight: var(--te-control-font-weight, 500);
+  color: currentColor;
+  opacity: 0;
+  letter-spacing: normal;
+  transition: opacity 0.2s ease;
+}
+.open .item-label[data-v-te-side-menu] {
+  opacity: 1;
+}
+html[data-te-navigation-style='compact'] .menu-items {
+  padding-right: 8px;
+}
+html[data-te-navigation-style='compact'] .menu-item {
+  gap: 10px;
+  padding-inline: 12px;
+}
+html[data-te-navigation-style='compact'] .item-label {
+  font-size: calc(var(--te-font-size-body, 14px) * 0.85714);
+}
+html[data-te-navigation-style='compact'] .menu-item.menu-child {
+  margin-left: 36px;
+  width: calc(100% - 36px);
+  padding-inline: 8px;
+  gap: 8px;
+}
+html[data-te-navigation-style='compact'] .menu-children::before {
+  left: 28px;
+}
+html[data-te-navigation-style='compact'] .menu-heading {
+  padding-left: 12px;
+}
+html[data-te-navigation-style='rail'] .menu-items {
+  min-width: 0;
+  max-width: 100%;
+  padding: 12px 8px 0;
+}
+html[data-te-navigation-style='rail'] .menu-bottom {
+  padding: 0 8px max(12px, var(--te-side-menu-tools-clearance, 0px));
+}
+html[data-te-navigation-style='rail'] .menu-nav {
+  gap: 5px;
+}
+html[data-te-navigation-style='rail'] .menu-item {
+  width: 44px;
+  margin-left: 6px;
+  padding: 0;
+  justify-content: center;
+}
+html[data-te-navigation-style='rail'] .menu-item.menu-child {
+  margin-left: 10px;
+  width: 40px;
+  padding: 0;
+}
+html[data-te-navigation-style='rail'] .menu-child > .item-icon {
+  display: inline-grid;
+}
+html[data-te-navigation-style='rail'] .menu-children::before {
+  left: 5px;
+}
+html[data-te-navigation-style='rail'] .menu-toolbar {
+  gap: 5px;
+}
+html[data-te-navigation-style='rail'] .menu-heading {
+  display: none;
+}
+html[data-te-navigation-style='rail'] .menu-caption,html[data-te-navigation-style='rail'] .group-chevron {
+  display: none;
+}
+html[data-te-navigation-style='rail'] .menu-item:hover {
+  transform: none;
+}
+html[data-te-navigation-style='rail'] .menu-item.active::before {
+  left: -6px;
+}
+html[data-te-navigation-style='rail'] .item-label,html[data-te-navigation-style='rail'] .navigation-brand span {
+  display: none;
+}
+html[data-te-navigation-style='rail'] .navigation-brand {
+  justify-content: center;
+  padding-inline: 8px;
+}
+html[data-te-navigation-style='rail'] .menu-separator {
+  margin-inline: 8px;
+}
+.menu-separator[data-v-te-side-menu] {
+  height: 1px;
+  margin: 12px 12px 12px 24px;
+  background: var(--te-navigation-border);
+}
+.scanning-text[data-v-te-side-menu] {
+  display: block;
+  padding: 8px 16px;
+  color: var(--te-navigation-icon);
+  font-size: calc(var(--te-font-size-body, 14px) * 0.85714);
+  font-weight: 500;
+}
+.side-menu-liquid[data-v-te-side-menu] {
+  background: transparent;
+  /* The pseudo surface owns the only backdrop pass. */
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  isolation: isolate;
+  border-right-color: color-mix(in srgb, var(--te-lg-context-label) 6%, transparent);
+  box-shadow: var(--te-chrome-navigation-elevation);
+}
+.side-menu-liquid[data-v-te-side-menu]::before {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--te-lg-context-material) 72%, transparent);
+  content: '';
+  pointer-events: none;
+  backdrop-filter: blur(var(--te-chrome-frosted-blur, 24px))
+    saturate(var(--te-chrome-frosted-saturation, 124%));
+  -webkit-backdrop-filter: blur(var(--te-chrome-frosted-blur, 24px))
+    saturate(var(--te-chrome-frosted-saturation, 124%));
+}
+.side-menu-liquid[data-v-te-side-menu] :is(.navigation-brand, .menu-item, .scanning-text) {
+  color: var(--te-lg-context-label);
+}
+.side-menu-liquid .menu-item[data-v-te-side-menu]:not(.active):hover {
+  background: color-mix(in srgb, var(--te-lg-context-rim) 28%, transparent);
+}
+.side-menu-liquid .menu-nav .navigation-indicator[data-v-te-side-menu] {
+  background: color-mix(in srgb, var(--te-lg-context-rim) 40%, transparent);
+}
+.side-menu-liquid .menu-item[data-v-te-side-menu] {
+  overflow: hidden;
+}
+.side-menu-liquid .menu-item[data-v-te-side-menu]::after {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: radial-gradient(
+    circle at var(--te-lg-press-x, 50%) var(--te-lg-press-y, 50%),
+    color-mix(in srgb, var(--te-lg-context-rim) 58%, transparent),
+    transparent 62%
+  );
+  content: '';
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 150ms ease-out;
+}
+.side-menu-liquid .menu-item[data-v-te-side-menu]:active {
+  transform: scale(0.97);
+  transition-duration: 90ms;
+}
+.side-menu-liquid .menu-item[data-v-te-side-menu]:active::after {
+  opacity: 1;
+}
+
+/* Keep regular navigation readable when diffusion is disabled. */
+body.te-no-blur .side-menu[data-v-te-side-menu]:not(.side-menu-liquid),
+html[data-te-effects-mode='reduced'] .side-menu[data-v-te-side-menu]:not(.side-menu-liquid) {
+  background: var(--te-chrome-frosted-solid, var(--te-navigation-bg));
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+body.te-no-blur .side-menu-liquid[data-v-te-side-menu]::before,
+html[data-te-effects-mode='reduced'] .side-menu-liquid[data-v-te-side-menu]::before {
+  background: var(--te-lg-context-surface-solid, var(--te-chrome-material-solid)) !important;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+.side-menu[data-v-te-side-menu]:not(.side-menu-liquid) {
+    background: var(--te-chrome-frosted-solid, var(--te-navigation-bg));
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+}
+.side-menu-liquid[data-v-te-side-menu]::before {
+    background: var(--te-lg-context-surface-solid) !important;
+    border-right: 1px solid var(--te-lg-context-label);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+}
+}
+@media (forced-colors: active) {
+.side-menu[data-v-te-side-menu]:not(.side-menu-liquid) {
+    background: Canvas !important;
+    border-right: 1px solid CanvasText;
+    box-shadow: none;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+}
+.side-menu-liquid[data-v-te-side-menu]::before {
+    background: Canvas !important;
+    border-right: 1px solid CanvasText;
+    box-shadow: none;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+}
+}
+
+/* TitleBar.vue: data-v-te-title-bar */
+
+.notification-btn[data-v-te-title-bar] {
+  position: relative;
+}
+.notification-icon[data-v-te-title-bar] {
+  width: var(--te-titlebar-icon-size, 16px);
+  height: var(--te-titlebar-icon-size, 16px);
+  stroke: currentColor;
+  stroke-width: 1.65;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 280ms var(--te-ease-soft);
+}
+.notification-dot[data-v-te-title-bar] {
+  position: absolute;
+  top: calc(50% - 9px);
+  right: 12px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--te-primary-500);
+  box-shadow: none;
+}
+.notification-dot--busy[data-v-te-title-bar] {
+  background: currentColor;
+  opacity: 0.55;
+}
+.notification-dot-enter-active[data-v-te-title-bar],
+.notification-dot-leave-active[data-v-te-title-bar] {
+  transition:
+    opacity 180ms ease,
+    transform 240ms var(--te-ease-soft);
+}
+.notification-dot-enter-from[data-v-te-title-bar],
+.notification-dot-leave-to[data-v-te-title-bar] {
+  opacity: 0;
+  transform: scale(0);
+}
+.title-bar[data-v-te-title-bar] {
+  --te-titlebar-height: 40px;
+  --te-titlebar-material-surface: var(--te-chrome-frosted-solid, var(--te-app-bg));
+  --te-titlebar-frosted-surface: var(
+    --te-chrome-frosted-surface,
+    color-mix(in srgb, var(--te-titlebar-material-surface) 80%, transparent)
+  );
+  --te-titlebar-material-ink: var(--te-shell-control-text);
+  --te-titlebar-icon-size: 16px;
+  --te-titlebar-control-width: 46px;
+  font-family: var(--te-font-sans);
+  font-weight: var(--te-control-font-weight, 500);
+  letter-spacing: normal;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 40px;
+  min-height: 40px;
+  max-height: 40px;
+  box-sizing: border-box;
+  flex-shrink: 0;
+  background: transparent !important;
+  user-select: none;
+  position: fixed;
+  isolation: isolate;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 9999;
+  overflow: hidden;
+  border-bottom: 0;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  transition:
+    border-color 0.3s,
+    box-shadow 0.3s;
+}
+.title-bar-background[data-v-te-title-bar] {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 0;
+  pointer-events: none;
+  background: var(--te-titlebar-frosted-surface);
+  box-shadow: none;
+  backdrop-filter: blur(var(--te-chrome-frosted-blur, 24px))
+    saturate(var(--te-chrome-frosted-saturation, 124%));
+  -webkit-backdrop-filter: blur(var(--te-chrome-frosted-blur, 24px))
+    saturate(var(--te-chrome-frosted-saturation, 124%));
+}
+.title-bar[data-v-te-title-bar]::before {
+  display: none;
+}
+.title-bar-glass[data-v-te-title-bar] {
+  --te-titlebar-material-surface: #17181a;
+  --te-titlebar-frosted-surface: rgb(23 24 26 / 72%);
+  --te-titlebar-material-ink: #fff;
+}
+
+/* Playback paints one continuous backdrop, including the caption strip. */
+.title-bar-immersive[data-v-te-title-bar] {
+  --te-shell-control-text: var(--te-playback-page-text, #f4f7fb);
+  --te-shell-control-hover: color-mix(in srgb, var(--te-shell-control-text) 8%, transparent);
+  --te-titlebar-material-surface: var(--te-player-bg);
+  --te-titlebar-material-ink: var(--te-shell-control-text);
+  /* Presets must not tint the artwork again behind the caption controls. */
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+.title-bar-immersive .title-bar-background[data-v-te-title-bar] {
+  background: transparent !important;
+  box-shadow: none;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+.title-bar-start[data-v-te-title-bar],
+.title-bar-back[data-v-te-title-bar],
+.title-bar-tools[data-v-te-title-bar] {
+  --te-titlebar-icon-size: 18px;
+}
+.title-bar-start[data-v-te-title-bar] {
+  display: flex;
+  flex-shrink: 0;
+  height: 100%;
+  position: relative;
+  z-index: 1;
+}
+.title-bar-back[data-v-te-title-bar] {
+  display: flex;
+  align-items: center;
+  width: var(--te-titlebar-control-width, 46px);
+  height: 100%;
+  overflow: hidden;
+  position: relative;
+  z-index: 1;
+  flex-shrink: 0;
+}
+.back-btn[data-v-te-title-bar] {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--te-titlebar-control-width, 46px);
+  min-width: var(--te-titlebar-control-width, 46px);
+  height: 100%;
+  border: none;
+  background: transparent;
+  color: var(--te-shell-control-text);
+  cursor: pointer;
+  transition: background 0.15s;
+  padding: 0;
+  font-size: calc(var(--te-font-size-body, 14px) * 14 / 14);
+}
+.back-btn[data-v-te-title-bar]:hover {
+  background: var(--te-shell-control-hover);
+}
+.title-bar-glass .back-btn[data-v-te-title-bar] {
+  color: var(--te-on-accent);
+}
+.menu-btn[data-v-te-title-bar] {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--te-titlebar-control-width, 46px);
+  height: 100%;
+  border: none;
+  background: transparent;
+  color: var(--te-shell-control-text);
+  cursor: pointer;
+  transition: background 0.15s;
+  padding: 0;
+  flex-shrink: 0;
+}
+.settings-btn[data-v-te-title-bar] {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--te-titlebar-control-width, 46px);
+  height: 100%;
+  border: none;
+  background: transparent;
+  color: var(--te-shell-control-text);
+  cursor: pointer;
+  transition: background 0.15s;
+  padding: 0;
+  flex-shrink: 0;
+  font-size: calc(var(--te-font-size-body, 14px) * 14 / 14);
+}
+.plugins-btn[data-v-te-title-bar] {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--te-titlebar-control-width, 46px);
+  height: 100%;
+  border: none;
+  background: transparent;
+  color: var(--te-shell-control-text);
+  cursor: pointer;
+  transition: background 0.15s;
+  padding: 0;
+  flex-shrink: 0;
+  font-size: calc(var(--te-font-size-body, 14px) * 17 / 14);
+}
+.plugin-titlebar-btn[data-v-te-title-bar] {
+  font-size: calc(var(--te-font-size-body, 14px) * 15 / 14);
+}
+.plugin-titlebar-icon[data-v-te-title-bar] {
+  display: block;
+  width: var(--te-titlebar-icon-size, 17px);
+  height: var(--te-titlebar-icon-size, 17px);
+  fill: currentColor;
+  stroke: none;
+}
+.login-btn[data-v-te-title-bar] {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--te-titlebar-control-width, 46px);
+  height: 100%;
+  border: none;
+  background: transparent;
+  color: var(--te-shell-control-text);
+  cursor: pointer;
+  transition: background 0.15s;
+  padding: 0;
+  flex-shrink: 0;
+  font-size: calc(var(--te-font-size-body, 14px) * 14 / 14);
+}
+
+/* Use a neutral wash for dark caption feedback so album accents cannot tint the chrome. */
+html[data-theme='dark'] .title-bar .control-btn[data-v-te-title-bar]:not(.notification-btn):not(.close):hover {
+  background: color-mix(in srgb, var(--te-shell-control-text) 6%, transparent);
+}
+.user-avatar[data-v-te-title-bar] {
+  width: var(--te-titlebar-icon-size, 18px);
+  height: var(--te-titlebar-icon-size, 18px);
+  border-radius: 50%;
+  object-fit: cover;
+}
+.title-bar-glass[data-v-te-title-bar] :is(.menu-btn, .settings-btn, .plugins-btn) {
+  color: #fff;
+}
+.title-bar-glass .login-btn[data-v-te-title-bar] {
+  color: #fff;
+}
+.title-bar-controls[data-v-te-title-bar] {
+  display: flex;
+  flex-shrink: 1;
+  min-width: 0;
+  height: 100%;
+  margin-left: auto;
+  position: relative;
+  z-index: 1;
+}
+.title-bar-tools[data-v-te-title-bar],
+.title-bar-window-controls[data-v-te-title-bar] {
+  display: flex;
+  align-items: center;
+  height: 100%;
+}
+.title-bar-window-controls[data-v-te-title-bar] {
+  flex-shrink: 0;
+  margin-left: 12px;
+}
+.title-bar-tools[data-v-te-title-bar] {
+  min-width: 0;
+}
+.title-bar-tools > button[data-v-te-title-bar] {
+  flex-shrink: 0;
+}
+.title-bar-close-only .title-bar-window-controls[data-v-te-title-bar] {
+  margin-left: 0;
+}
+html .title-bar.title-bar-close-only[data-v-te-title-bar] {
+  background: transparent !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+.title-bar-tools[data-v-te-title-bar]::after {
+  content: '';
+  width: 1px;
+  height: 16px;
+  background: color-mix(in srgb, var(--te-shell-control-text) 12%, transparent);
+  pointer-events: none;
+}
+.title-bar[data-v-te-title-bar] :is(.menu-btn, .back-btn, .settings-btn, .plugins-btn, .login-btn):focus-visible {
+  outline: 2px solid var(--te-primary-500);
+  outline-offset: -3px;
+}
+.control-btn[data-v-te-title-bar] {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--te-titlebar-control-width, 46px);
+  min-width: var(--te-titlebar-control-width, 46px);
+  height: 100%;
+  flex-shrink: 0;
+  border: none;
+  border-radius: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--te-shell-control-text);
+  font-size: calc(var(--te-font-size-body, 14px) * 16 / 14);
+  cursor: pointer;
+  transition:
+    background 0.15s,
+    color 0.3s,
+    transform 0.24s var(--te-ease-soft);
+}
+.control-btn[data-v-te-title-bar]:active {
+  transition-duration: 0.1s;
+}
+.control-btn[data-v-te-title-bar]:focus-visible {
+  outline: 2px solid var(--te-primary-500);
+  outline-offset: -2px;
+}
+.window-control-icon[data-v-te-title-bar] {
+  display: block;
+  width: var(--te-titlebar-icon-size, 16px);
+  height: var(--te-titlebar-icon-size, 16px);
+  flex-shrink: 0;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1;
+  stroke-linecap: butt;
+  stroke-linejoin: miter;
+}
+.title-bar-glass .control-btn[data-v-te-title-bar] {
+  color: #fff;
+}
+.title-bar-glass .control-btn[data-v-te-title-bar]:not(.notification-btn):hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+.control-btn[data-v-te-title-bar]:not(.notification-btn):hover {
+  background: var(--te-shell-control-hover);
+}
+.control-btn.close[data-v-te-title-bar]:hover,
+html[data-theme='pureWhite'] .title-bar .control-btn.close[data-v-te-title-bar]:hover,
+.title-bar-liquid .control-btn.close[data-v-te-title-bar]:hover {
+  background: #e81123;
+  color: #fff;
+}
+html
+  .title-bar-immersive[data-v-te-title-bar]
+  :is(.menu-btn, .back-btn, .settings-btn, .plugins-btn, .login-btn, .control-btn) {
+  color: var(--te-shell-control-text);
+  /* Match the playback surface as soon as it appears, without a light-theme tween. */
+  transition-property: background-color;
+}
+html
+  .title-bar-immersive[data-v-te-title-bar]
+  :is(.menu-btn, .back-btn, .settings-btn, .plugins-btn, .login-btn, .control-btn):not(
+    .close
+  ):hover {
+  color: var(--te-shell-control-text);
+  transform: none;
+}
+html
+  .title-bar-immersive[data-v-te-title-bar]
+  :is(.menu-btn, .back-btn, .settings-btn, .plugins-btn, .login-btn, .control-btn):focus-visible {
+  outline-color: var(--te-shell-control-text);
+}
+.title-bar-liquid[data-v-te-title-bar] {
+  isolation: isolate;
+  color: var(--te-lg-context-label);
+}
+.title-bar-liquid .title-bar-background[data-v-te-title-bar] {
+  display: block;
+  background: color-mix(in srgb, var(--te-lg-context-material) 72%, transparent);
+  box-shadow: none;
+  backdrop-filter: blur(var(--te-chrome-frosted-blur, 24px))
+    saturate(var(--te-chrome-frosted-saturation, 124%));
+  -webkit-backdrop-filter: blur(var(--te-chrome-frosted-blur, 24px))
+    saturate(var(--te-chrome-frosted-saturation, 124%));
+}
+.title-bar-liquid[data-v-te-title-bar] :is(.menu-btn, .back-btn, .settings-btn, .plugins-btn, .login-btn, .control-btn) {
+  position: relative;
+  overflow: hidden;
+  color: inherit;
+}
+.title-bar-liquid[data-v-te-title-bar]
+  :is(.menu-btn, .back-btn, .settings-btn, .plugins-btn, .login-btn, .control-btn)::after {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(
+    circle at var(--te-lg-press-x, 50%) var(--te-lg-press-y, 50%),
+    color-mix(in srgb, var(--te-lg-context-rim) 56%, transparent),
+    transparent 58%
+  );
+  content: '';
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 160ms ease-out;
+}
+.title-bar-liquid[data-v-te-title-bar]
+  :is(.menu-btn, .back-btn, .settings-btn, .plugins-btn, .login-btn, .control-btn):active {
+  transform: scale(0.94);
+  transition-duration: 90ms;
+}
+.title-bar-liquid[data-v-te-title-bar]
+  :is(.menu-btn, .back-btn, .settings-btn, .plugins-btn, .login-btn, .control-btn):active::after {
+  opacity: 1;
+}
+
+/* Inset feedback shares the caption material; the full 46 × 40 hit area stays intact. */
+html
+  .title-bar[data-v-te-title-bar]
+  :is(.menu-btn, .back-btn, .settings-btn, .plugins-btn, .login-btn, .notification-btn) {
+  position: relative;
+  isolation: isolate;
+  border-radius: 0;
+  background: transparent;
+  --te-titlebar-feedback: transparent;
+  transition:
+    background-color 160ms ease-out,
+    color 160ms ease-out,
+    opacity 100ms ease-out;
+}
+html
+  .title-bar[data-v-te-title-bar]
+  :is(.menu-btn, .back-btn, .settings-btn, .plugins-btn, .login-btn, .notification-btn)::before {
+  content: '';
+  position: absolute;
+  inset: 5px 7px;
+  border-radius: 9px;
+  z-index: -1;
+  pointer-events: none;
+  background: var(--te-titlebar-feedback);
+  transition: background-color 160ms ease-out;
+}
+html
+  .title-bar-immersive[data-v-te-title-bar]
+  :is(.menu-btn, .back-btn, .settings-btn, .plugins-btn, .login-btn, .notification-btn) {
+  transition-property: background-color, opacity;
+}
+html
+  .title-bar[data-v-te-title-bar]
+  :is(
+    .menu-btn,
+    .back-btn,
+    .settings-btn,
+    .plugins-btn,
+    .login-btn,
+    .notification-btn
+  ):focus-visible::before {
+  outline: 2px solid var(--te-primary-500);
+  outline-offset: 1px;
+}
+html
+  .title-bar[data-v-te-title-bar]
+  :is(.menu-btn, .back-btn, .settings-btn, .plugins-btn, .login-btn, .notification-btn):not(
+    :disabled
+  ):hover {
+  --te-titlebar-feedback: color-mix(in srgb, var(--te-shell-control-text) 6%, transparent);
+}
+html
+  .title-bar[data-v-te-title-bar]
+  :is(
+    .settings-btn[aria-pressed='true'],
+    .plugins-btn[aria-pressed='true'],
+    .notification-btn[aria-expanded='true']
+  ) {
+  --te-titlebar-feedback: color-mix(in srgb, var(--te-shell-control-text) 12%, transparent);
+  color: var(--te-primary-500);
+}
+html[data-theme='dark']
+  .title-bar[data-v-te-title-bar]
+  :is(
+    .settings-btn[aria-pressed='true'],
+    .plugins-btn[aria-pressed='true'],
+    .notification-btn[aria-expanded='true']
+  ) {
+  color: var(--te-primary-400);
+}
+html
+  .title-bar[data-v-te-title-bar]
+  :is(
+    .settings-btn[aria-pressed='true'],
+    .plugins-btn[aria-pressed='true'],
+    .notification-btn[aria-expanded='true']
+  ):not(:disabled):hover {
+  --te-titlebar-feedback: color-mix(in srgb, var(--te-shell-control-text) 16%, transparent);
+}
+html
+  .title-bar[data-v-te-title-bar]
+  :is(
+    .menu-btn,
+    .back-btn,
+    .settings-btn,
+    .plugins-btn,
+    .login-btn,
+    .notification-btn
+  ):focus-visible {
+  outline: none;
+}
+html
+  .title-bar[data-v-te-title-bar]
+  :is(.menu-btn, .back-btn, .settings-btn, .plugins-btn, .login-btn, .notification-btn):active {
+  transform: none;
+  opacity: 0.8;
+}
+.title-bar-liquid[data-v-te-title-bar]
+  :is(.menu-btn, .back-btn, .settings-btn, .plugins-btn, .login-btn, .notification-btn)::after {
+  inset: 5px 7px;
+  border-radius: 9px;
+}
+@media (prefers-contrast: more) {
+html[data-theme]
+    .title-bar[data-v-te-title-bar]
+    :is(
+      .settings-btn[aria-pressed='true'],
+      .plugins-btn[aria-pressed='true'],
+      .notification-btn[aria-expanded='true']
+    ),
+  html[data-theme]
+    .title-bar[data-v-te-title-bar]
+    :is(
+      .settings-btn[aria-pressed='true'],
+      .plugins-btn[aria-pressed='true'],
+      .notification-btn[aria-expanded='true']
+    ):hover {
+    --te-titlebar-feedback: color-mix(in srgb, var(--te-shell-control-text) 22%, transparent);
+    color: var(--te-shell-control-text);
+}
+}
+@media (forced-colors: active) {
+html[data-theme]
+    .title-bar[data-v-te-title-bar]
+    :is(
+      .settings-btn[aria-pressed='true'],
+      .plugins-btn[aria-pressed='true'],
+      .notification-btn[aria-expanded='true']
+    ),
+  html[data-theme]
+    .title-bar[data-v-te-title-bar]
+    :is(
+      .settings-btn[aria-pressed='true'],
+      .plugins-btn[aria-pressed='true'],
+      .notification-btn[aria-expanded='true']
+    ):hover {
+    --te-titlebar-feedback: Highlight;
+    color: HighlightText;
+    forced-color-adjust: none;
+}
+html
+    .title-bar[data-v-te-title-bar]
+    :is(
+      .menu-btn,
+      .back-btn,
+      .settings-btn,
+      .plugins-btn,
+      .login-btn,
+      .notification-btn
+    ):focus-visible::before {
+    outline-color: Highlight;
+}
+}
+html:is([data-te-motion='reduced'], [data-te-motion='off']) .title-bar button[data-v-te-title-bar],
+html:is([data-te-motion='reduced'], [data-te-motion='off']) .title-bar button[data-v-te-title-bar]::before {
+  transition: none;
+}
+@media (prefers-reduced-motion: reduce) {
+.title-bar button[data-v-te-title-bar],
+  .title-bar button[data-v-te-title-bar]::before {
+    transition: none;
+}
+}
+
+/* All effect switches target the painter, rather than its transparent host. */
+html[data-te-effects-mode='reduced'] .title-bar .title-bar-background[data-v-te-title-bar],
+body.te-no-blur .title-bar .title-bar-background[data-v-te-title-bar] {
+  background: var(--te-titlebar-material-surface) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+.title-bar-background[data-v-te-title-bar] {
+    background: var(--te-titlebar-material-surface) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+}
+.title-bar-liquid .title-bar-background[data-v-te-title-bar] {
+    background: var(--te-lg-context-surface-solid) !important;
+    border-bottom: 1px solid var(--te-lg-context-label);
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+}
+}
+@media (forced-colors: active) {
+html .title-bar.title-bar-immersive[data-v-te-title-bar] {
+    --te-shell-control-text: CanvasText;
+    background: Canvas !important;
+}
+.title-bar .title-bar-background[data-v-te-title-bar] {
+    background: Canvas !important;
+    border-bottom: 1px solid CanvasText;
+    box-shadow: none;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+}
+}
+
+/* PageDock.vue: data-v-te-page-dock */
+
+.page-dock[data-v-te-page-dock] {
+  translate: 0 1px;
+  display: flex;
+  align-items: center;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 440px;
+  height: 32px;
+  gap: 10px;
+  margin-inline: 12px 4px;
+  color: var(--te-shell-control-text);
+  background: transparent;
+  font-family: var(--te-font-sans);
+  line-height: 1;
+}
+.page-dock-divider[data-v-te-page-dock] {
+  flex: 0 0 1px;
+  height: 16px;
+  background: color-mix(in srgb, currentColor 18%, transparent);
+}
+.page-dock-actions[data-v-te-page-dock] {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.page-dock-action[data-v-te-page-dock] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  gap: 6px;
+  min-width: 28px;
+  height: 30px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.page-dock-action[data-v-te-page-dock] .theme-icon {
+  font-size: 16px;
+  align-self: center;
+}
+.page-dock-action-label[data-v-te-page-dock] {
+  display: block;
+  line-height: 16px;
+}
+.page-dock-action[data-v-te-page-dock]:not(:disabled):hover {
+  background: var(--te-chrome-control-hover);
+}
+.page-dock-action[aria-pressed='true'][data-v-te-page-dock] {
+  background: var(--te-chrome-control-selected);
+}
+.page-dock-action[aria-pressed='true'][data-v-te-page-dock]:not(:disabled):hover {
+  background: var(--te-chrome-control-selected-hover);
+}
+.page-dock-action[data-v-te-page-dock]:not(:disabled):active {
+  opacity: 0.75;
+}
+.page-dock-action[data-v-te-page-dock]:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.page-dock-action[data-v-te-page-dock]:focus-visible {
+  outline: 2px solid var(--te-control-focus-color);
+  outline-offset: -2px;
+}
+@media (max-width: 1020px) {
+.page-dock-action-label[data-v-te-page-dock] {
+    display: none;
+}
+}
+@media (max-width: 640px) {
+.page-dock[data-v-te-page-dock] {
+    margin-inline: 4px 6px;
+}
+}
+@media (forced-colors: active) {
+.page-dock-action[data-v-te-page-dock]:focus-visible {
+    outline-color: Highlight;
+}
+}
+
+/* icons/TitleBarIcon.vue: data-v-te-title-bar-icon */
+
+.title-bar-icon[data-v-te-title-bar-icon] {
+  display: inline-grid;
+  flex: 0 0 auto;
+  width: var(--te-titlebar-icon-size, 16px);
+  height: var(--te-titlebar-icon-size, 16px);
+  font-size: var(--te-titlebar-icon-size, 16px);
+}

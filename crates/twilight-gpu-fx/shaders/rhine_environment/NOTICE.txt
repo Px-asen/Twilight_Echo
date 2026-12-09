@@ -1,0 +1,19 @@
+Rhine native environment lighting
+
+Source: three.js 0.183.2, MIT (LICENSE.txt). The fixed Rhine Lab package
+com.twilightecho.experience.rhine-lab 0.2.9 at commit 08f3719 constructs
+RoomEnvironment with PMREMGenerator.fromScene(room, 0.04).
+
+room-pmrem.rgba16f: 768 x 1024 RGBA IEEE754 half floats, little endian,
+original WebGL lower-row-first CubeUV layout, max mip 8, 6 MiB.
+Generated on NVIDIA GeForce GTX 1050 Ti by the unchanged Three.js
+RoomEnvironment/PMREMGenerator. Native sampling retains the original CubeUV
+coordinate convention without flipping the stored rows.
+
+dfg.rg16f: 16 x 16 RG IEEE754 half floats, little endian, 1024 bytes.
+Exact table from three.js src/renderers/shaders/DFGLUTData.js.
+
+The sampling, energy compensation, ACES output and Bokeh routines in
+rhine.hlsl are native HLSL ports of corresponding Three.js shader chunks.
+Capture recipe: .cache/rhine-migration-20261126/export-environment.cjs.
+Source implementation and licenses remain read-only.

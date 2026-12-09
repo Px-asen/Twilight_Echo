@@ -1,0 +1,408 @@
+[
+  {
+    "name": "forward-fallback",
+    "project": {
+      "schemaVersion": 1,
+      "id": "00000000-0000-0000-0000-000000000069",
+      "revision": 0,
+      "name": "forward-fallback",
+      "author": "",
+      "description": "",
+      "version": "1.0.0",
+      "updatedAt": "2026-11-28T06:25:51.742Z",
+      "base": {
+        "author": "",
+        "license": "UNLICENSED",
+        "css": "\n    :root { --te-app-bg:var(--later); --ink:var(--missing,var(--fallback)); --fallback:#dcedfe; --later:#123456; }\n    .app-shell { background:var(--te-app-bg); color:var(--ink); }\n    .settings-section { background:var(--none,var(--later)); border:3px solid var(--ink); border-radius:19px; }\n  ",
+        "variables": {}
+      },
+      "values": {
+        "pureWhite": {},
+        "dark": {}
+      },
+      "tokens": {
+        "pureWhite": {},
+        "dark": {}
+      },
+      "css": ""
+    },
+    "compiled": {
+      "css": "\n    :root { --te-app-bg:var(--later); --ink:var(--missing,var(--fallback)); --fallback:#dcedfe; --later:#123456; }\n    .app-shell { background:var(--te-app-bg); color:var(--ink); }\n    .settings-section { background:var(--none,var(--later)); border:3px solid var(--ink); border-radius:19px; }\n  \nhtml[data-theme='pureWhite'] {}\nhtml[data-theme='dark'] {}\n\n",
+      "structured": {
+        "schemaVersion": 3,
+        "variants": {
+          "pureWhite": {
+            "tokens": {}
+          },
+          "dark": {
+            "tokens": {}
+          }
+        }
+      },
+      "variables": {}
+    },
+    "expected": {
+      "shell": {
+        "backgroundColor": "rgb(18, 52, 86)",
+        "color": "rgb(220, 237, 254)"
+      },
+      "card": {
+        "backgroundColor": "rgb(18, 52, 86)",
+        "borderTopWidth": "3px",
+        "borderTopLeftRadius": "19px"
+      }
+    }
+  },
+  {
+    "name": "cycles-invalid-inheritance",
+    "project": {
+      "schemaVersion": 1,
+      "id": "00000000-0000-0000-0000-000000000069",
+      "revision": 0,
+      "name": "cycles-invalid-inheritance",
+      "author": "",
+      "description": "",
+      "version": "1.0.0",
+      "updatedAt": "2026-11-28T06:25:51.743Z",
+      "base": {
+        "author": "",
+        "license": "UNLICENSED",
+        "css": "\n    :root { --a:var(--b,#112233); --b:var(--a,#445566); --te-app-bg:var(--a,#246844); --te-settings-bg:#ff0000; --te-settings-bg:var(--missing); --empty: ; --parent:#177535; --inherited:var(--parent); }\n    .app-shell { background:var(--te-app-bg); }\n    .settings-section { --parent:#0000ff; background:var(--te-settings-bg,#abcdef); color:var(--inherited); }\n    .primary-button { background:#ff0000; background:var(--empty,#0000ff); }\n  ",
+        "variables": {}
+      },
+      "values": {
+        "pureWhite": {},
+        "dark": {}
+      },
+      "tokens": {
+        "pureWhite": {},
+        "dark": {}
+      },
+      "css": ""
+    },
+    "compiled": {
+      "css": "\n    :root { --a:var(--b,#112233); --b:var(--a,#445566); --te-app-bg:var(--a,#246844); --te-settings-bg:#ff0000; --te-settings-bg:var(--missing); --empty: ; --parent:#177535; --inherited:var(--parent); }\n    .app-shell { background:var(--te-app-bg); }\n    .settings-section { --parent:#0000ff; background:var(--te-settings-bg,#abcdef); color:var(--inherited); }\n    .primary-button { background:#ff0000; background:var(--empty,#0000ff); }\n  \nhtml[data-theme='pureWhite'] {}\nhtml[data-theme='dark'] {}\n\n",
+      "structured": {
+        "schemaVersion": 3,
+        "variants": {
+          "pureWhite": {
+            "tokens": {}
+          },
+          "dark": {
+            "tokens": {}
+          }
+        }
+      },
+      "variables": {}
+    },
+    "expected": {
+      "shell": {
+        "backgroundColor": "rgb(36, 104, 68)"
+      },
+      "card": {
+        "backgroundColor": "rgb(171, 205, 239)",
+        "color": "rgb(23, 117, 53)"
+      },
+      "primary": {
+        "backgroundColor": "rgba(0, 0, 0, 0)"
+      }
+    }
+  },
+  {
+    "name": "compiled-parameters",
+    "project": {
+      "schemaVersion": 1,
+      "id": "00000000-0000-0000-0000-000000000069",
+      "revision": 0,
+      "name": "compiled-parameters",
+      "author": "",
+      "description": "",
+      "version": "1.0.0",
+      "updatedAt": "2026-11-28T06:25:51.743Z",
+      "base": {
+        "author": "",
+        "license": "UNLICENSED",
+        "css": "\n    :root { --te-app-bg:#ff0000; --workshop-card:#ff0000; }\n    .app-shell { background:var(--te-app-bg); }\n    .settings-section { background:var(--workshop-card); border-radius:var(--radius); }\n  ",
+        "variables": {
+          "--radius": "23px"
+        },
+        "editor": {
+          "schemaVersion": 1,
+          "controls": [
+            {
+              "id": "card",
+              "label": "卡片底色",
+              "group": "样式",
+              "type": "color",
+              "variable": "--workshop-card",
+              "defaults": {
+                "pureWhite": "#aaccee",
+                "dark": "#112233"
+              }
+            }
+          ]
+        }
+      },
+      "values": {
+        "pureWhite": {},
+        "dark": {
+          "card": "#2c4d63"
+        }
+      },
+      "tokens": {
+        "pureWhite": {},
+        "dark": {
+          "surface.app": "#123456"
+        }
+      },
+      "css": ":root { --te-app-bg:#00ff00; --workshop-card:#00ff00; }"
+    },
+    "compiled": {
+      "css": "\n    :root { --te-app-bg:#ff0000; --workshop-card:#ff0000; }\n    .app-shell { background:var(--te-app-bg); }\n    .settings-section { background:var(--workshop-card); border-radius:var(--radius); }\n  \nhtml[data-theme='pureWhite'] {--radius:23px !important}\nhtml[data-theme='dark'] {--radius:23px !important;--te-app-bg:#123456 !important}\nhtml[data-theme='dark'] {--workshop-card:#2c4d63 !important}\n\n:root { --te-app-bg:#00ff00; --workshop-card:#00ff00; }",
+      "structured": {
+        "schemaVersion": 3,
+        "variants": {
+          "pureWhite": {
+            "tokens": {}
+          },
+          "dark": {
+            "tokens": {
+              "surface.app": "#123456"
+            }
+          }
+        }
+      },
+      "variables": {}
+    },
+    "expected": {
+      "shell": {
+        "backgroundColor": "rgb(18, 52, 86)"
+      },
+      "card": {
+        "backgroundColor": "rgb(44, 77, 99)",
+        "borderTopLeftRadius": "23px"
+      }
+    }
+  },
+  {
+    "name": "draft-important",
+    "project": {
+      "schemaVersion": 1,
+      "id": "00000000-0000-0000-0000-000000000069",
+      "revision": 0,
+      "name": "draft-important",
+      "author": "",
+      "description": "",
+      "version": "1.0.0",
+      "updatedAt": "2026-11-28T06:25:51.744Z",
+      "base": {
+        "author": "",
+        "license": "UNLICENSED",
+        "css": ":root { --te-app-bg:#ff0000; } .app-shell {background:var(--te-app-bg)}",
+        "variables": {}
+      },
+      "values": {
+        "pureWhite": {},
+        "dark": {}
+      },
+      "tokens": {
+        "pureWhite": {},
+        "dark": {
+          "surface.app": "#123456"
+        }
+      },
+      "css": "\n    html[data-theme='dark'] { --te-app-bg:#437865!important; }\n    :where(.settings-page) .settings-section { background:#112233; }\n    .settings-section { background:#654321; }\n  "
+    },
+    "compiled": {
+      "css": ":root { --te-app-bg:#ff0000; } .app-shell {background:var(--te-app-bg)}\nhtml[data-theme='pureWhite'] {}\nhtml[data-theme='dark'] {--te-app-bg:#123456 !important}\n\n\n    html[data-theme='dark'] { --te-app-bg:#437865!important; }\n    :where(.settings-page) .settings-section { background:#112233; }\n    .settings-section { background:#654321; }\n  ",
+      "structured": {
+        "schemaVersion": 3,
+        "variants": {
+          "pureWhite": {
+            "tokens": {}
+          },
+          "dark": {
+            "tokens": {
+              "surface.app": "#123456"
+            }
+          }
+        }
+      },
+      "variables": {}
+    },
+    "expected": {
+      "shell": {
+        "backgroundColor": "rgb(67, 120, 101)"
+      },
+      "card": {
+        "backgroundColor": "rgb(101, 67, 33)"
+      }
+    }
+  },
+  {
+    "name": "tone-local-states",
+    "project": {
+      "schemaVersion": 1,
+      "id": "00000000-0000-0000-0000-000000000069",
+      "revision": 0,
+      "name": "tone-local-states",
+      "author": "",
+      "description": "",
+      "version": "1.0.0",
+      "updatedAt": "2026-11-28T06:25:51.745Z",
+      "base": {
+        "author": "",
+        "license": "UNLICENSED",
+        "css": "\n    :root { --panel:#eef4ed; --ink:#112233; }\n    html[data-theme='dark'] { --panel:#162d38; --ink:#dcedfe; }\n    .app-shell { background:var(--panel); color:var(--ink); }\n    :is(.settings-page,.unused) > .settings-section { --panel:#2c5044; background:var(--panel); border:2px solid #92bd76; border-radius:17px; padding:20px; }\n    .song-list { background:var(--panel); }\n    .settings-section button { background:#445566; color:#ffffff; border:2px solid #abcdef; border-radius:13px; }\n    .settings-section button:disabled { opacity:0.35; }\n    .settings-section button:not(:disabled):hover { background:#7152a3; }\n    .settings-section input:not([type]) { background:#263b55; color:#f0e4c1; border:2px solid #6688aa; border-radius:7px; padding:9px; }\n  ",
+        "variables": {}
+      },
+      "values": {
+        "pureWhite": {},
+        "dark": {}
+      },
+      "tokens": {
+        "pureWhite": {},
+        "dark": {}
+      },
+      "css": ""
+    },
+    "compiled": {
+      "css": "\n    :root { --panel:#eef4ed; --ink:#112233; }\n    html[data-theme='dark'] { --panel:#162d38; --ink:#dcedfe; }\n    .app-shell { background:var(--panel); color:var(--ink); }\n    :is(.settings-page,.unused) > .settings-section { --panel:#2c5044; background:var(--panel); border:2px solid #92bd76; border-radius:17px; padding:20px; }\n    .song-list { background:var(--panel); }\n    .settings-section button { background:#445566; color:#ffffff; border:2px solid #abcdef; border-radius:13px; }\n    .settings-section button:disabled { opacity:0.35; }\n    .settings-section button:not(:disabled):hover { background:#7152a3; }\n    .settings-section input:not([type]) { background:#263b55; color:#f0e4c1; border:2px solid #6688aa; border-radius:7px; padding:9px; }\n  \nhtml[data-theme='pureWhite'] {}\nhtml[data-theme='dark'] {}\n\n",
+      "structured": {
+        "schemaVersion": 3,
+        "variants": {
+          "pureWhite": {
+            "tokens": {}
+          },
+          "dark": {
+            "tokens": {}
+          }
+        }
+      },
+      "variables": {}
+    },
+    "expected": {
+      "shell": {
+        "backgroundColor": "rgb(22, 45, 56)"
+      },
+      "card": {
+        "backgroundColor": "rgb(44, 80, 68)",
+        "borderTopLeftRadius": "17px",
+        "paddingTop": "20px"
+      },
+      "sibling": {
+        "backgroundColor": "rgb(22, 45, 56)"
+      },
+      "disabled": {
+        "opacity": "0.35"
+      },
+      "input": {
+        "backgroundColor": "rgb(38, 59, 85)",
+        "paddingTop": "9px"
+      }
+    }
+  },
+  {
+    "name": "cascade-layers",
+    "project": {
+      "schemaVersion": 1,
+      "id": "00000000-0000-0000-0000-000000000069",
+      "revision": 0,
+      "name": "cascade-layers",
+      "author": "",
+      "description": "",
+      "version": "1.0.0",
+      "updatedAt": "2026-11-28T06:25:51.746Z",
+      "base": {
+        "author": "",
+        "license": "UNLICENSED",
+        "css": "\n    @layer first, second;\n    @layer first { :root { --normal:#112233; --priority:#215c35!important; } }\n    @layer second { :root { --normal:#445566; --priority:#ff0000!important; } }\n    :root { --normal:#163e68; --priority:#0000ff!important; }\n    .app-shell { background:var(--normal); }\n    .settings-section { background:var(--priority); }\n  ",
+        "variables": {}
+      },
+      "values": {
+        "pureWhite": {},
+        "dark": {}
+      },
+      "tokens": {
+        "pureWhite": {},
+        "dark": {}
+      },
+      "css": ""
+    },
+    "compiled": {
+      "css": "\n    @layer first, second;\n    @layer first { :root { --normal:#112233; --priority:#215c35!important; } }\n    @layer second { :root { --normal:#445566; --priority:#ff0000!important; } }\n    :root { --normal:#163e68; --priority:#0000ff!important; }\n    .app-shell { background:var(--normal); }\n    .settings-section { background:var(--priority); }\n  \nhtml[data-theme='pureWhite'] {}\nhtml[data-theme='dark'] {}\n\n",
+      "structured": {
+        "schemaVersion": 3,
+        "variants": {
+          "pureWhite": {
+            "tokens": {}
+          },
+          "dark": {
+            "tokens": {}
+          }
+        }
+      },
+      "variables": {}
+    },
+    "expected": {
+      "shell": {
+        "backgroundColor": "rgb(22, 62, 104)"
+      },
+      "card": {
+        "backgroundColor": "rgb(33, 92, 53)"
+      }
+    }
+  },
+  {
+    "name": "cycle-members-and-token-boundaries",
+    "project": {
+      "schemaVersion": 1,
+      "id": "00000000-0000-0000-0000-000000000069",
+      "revision": 0,
+      "name": "cycle-members-and-token-boundaries",
+      "author": "",
+      "description": "",
+      "version": "1.0.0",
+      "updatedAt": "2026-11-28T06:25:51.746Z",
+      "base": {
+        "author": "",
+        "license": "UNLICENSED",
+        "css": "\n    :root { --a:var(--b) var(--c); --b:var(--a); --c:var(--b,#ff0000); --good:#456789; --unused:var(--good,var(--loop)); --loop:var(--unused); --n:10; }\n    .app-shell { background:var(--unused,#123456); }\n    .settings-section { background:var(--c,#246844); border:5px solid #abcdef; border-width:var(--n)px; }\n  ",
+        "variables": {}
+      },
+      "values": {
+        "pureWhite": {},
+        "dark": {}
+      },
+      "tokens": {
+        "pureWhite": {},
+        "dark": {}
+      },
+      "css": ""
+    },
+    "compiled": {
+      "css": "\n    :root { --a:var(--b) var(--c); --b:var(--a); --c:var(--b,#ff0000); --good:#456789; --unused:var(--good,var(--loop)); --loop:var(--unused); --n:10; }\n    .app-shell { background:var(--unused,#123456); }\n    .settings-section { background:var(--c,#246844); border:5px solid #abcdef; border-width:var(--n)px; }\n  \nhtml[data-theme='pureWhite'] {}\nhtml[data-theme='dark'] {}\n\n",
+      "structured": {
+        "schemaVersion": 3,
+        "variants": {
+          "pureWhite": {
+            "tokens": {}
+          },
+          "dark": {
+            "tokens": {}
+          }
+        }
+      },
+      "variables": {}
+    },
+    "expected": {
+      "shell": {
+        "backgroundColor": "rgb(69, 103, 137)"
+      },
+      "card": {
+        "backgroundColor": "rgb(255, 0, 0)",
+        "borderTopWidth": "3px"
+      }
+    }
+  }
+]

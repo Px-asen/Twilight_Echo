@@ -1,0 +1,11 @@
+{
+  "package": "com.twilightecho.experience.rhine-lab",
+  "version": "0.2.9",
+  "source": "dist/assets/music-app-BVvtovYj.js, class Dr (Three.js RectAreaLightTexturesLib)",
+  "format": "64x64 RGBA float32 little endian, original row order",
+  "license": "MIT, three.js authors; see LICENSE.txt",
+  "files": [
+    "ltc-1.rgba32f",
+    "ltc-2.rgba32f"
+  ]
+}

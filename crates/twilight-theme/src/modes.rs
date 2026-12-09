@@ -455,6 +455,49 @@ pub fn resolve_app_accent_color(color: &str) -> String {
     color.trim().to_string()
 }
 
+/// Normalizes a settings accent color (`violet`/`blue`/etc. or `#rrggbb`), falling back to `fallback`.
+pub fn normalize_app_accent_color(raw: Option<&str>, fallback: &str) -> String {
+    let trimmed = raw.unwrap_or("").trim();
+    if APP_ACCENT_COLORS.iter().any(|&(name, _)| name == trimmed) {
+        return trimmed.to_string();
+    }
+    let candidate = trimmed.strip_prefix('#').unwrap_or(trimmed);
+    if candidate.len() == 6 && candidate.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return format!("#{}", candidate.to_ascii_lowercase());
+    }
+    fallback.to_string()
+}
+
+/// Built-in global UI font choices (`APP_FONT_FAMILIES` in `src/shared/appFont.ts`).
+pub const APP_FONT_FAMILIES: &[&str] = &["system", "inter", "lxgw", "sarasa", "comic"];
+
+/// Normalizes a global UI font setting (`"system"`, built-in id, or `"local:<name>"`).
+pub fn normalize_app_font_family(value: Option<&str>) -> String {
+    let Some(raw) = value else {
+        return "system".to_string();
+    };
+    if let Some(local_name) = raw.strip_prefix("local:") {
+        let trimmed = local_name.trim();
+        let char_count = local_name.chars().count();
+        if (1..=96).contains(&char_count)
+            && !trimmed.is_empty()
+            && !raw.chars().any(|c| {
+                ['"', '\'', '\\', ';', '{', '}'].contains(&c)
+                    || (c as u32) < 32
+                    || (c as u32) == 127
+            })
+        {
+            return format!("local:{trimmed}");
+        }
+    }
+    let trimmed = raw.trim();
+    if APP_FONT_FAMILIES.contains(&trimmed) {
+        trimmed.to_string()
+    } else {
+        "system".to_string()
+    }
+}
+
 /// Font rendering hint (`auto | crisp | smooth`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -489,21 +532,14 @@ pub fn app_font_css_variables(family: Option<&str>) -> IndexMap<String, String> 
 
 /// Resolves `resolveAppFontStack` (`None` means leave theme typography untouched).
 pub fn resolve_app_font_stack(value: Option<&str>) -> Option<String> {
-    let raw = value?.trim();
-    if let Some(local_name) = raw.strip_prefix("local:") {
-        let trimmed = local_name.trim();
-        if !trimmed.is_empty()
-            && raw.chars().count() <= 102
-            && !raw.chars().any(|c| {
-                ['"', '\'', '\\', ';', '{', '}'].contains(&c)
-                    || (c as u32) < 32
-                    || (c as u32) == 127
-            })
-        {
-            return Some(format!("\"{trimmed}\", {FALLBACK_APP_FONT_STACK}"));
-        }
+    let normalized = normalize_app_font_family(value);
+    if normalized == "system" {
+        return None;
     }
-    match raw {
+    if let Some(local_name) = normalized.strip_prefix("local:") {
+        return Some(format!("\"{local_name}\", {FALLBACK_APP_FONT_STACK}"));
+    }
+    match normalized.as_str() {
         "inter" => Some(format!(
             "'Inter', 'Plus Jakarta Sans', 'Roboto', {FALLBACK_APP_FONT_STACK}"
         )),

@@ -145,7 +145,7 @@ pub enum SkinFitMode {
 
 /// Per-scope material parameters (`ComponentMaterialSettings`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct ComponentMaterialSettings {
     pub mode: ComponentMaterialMode,
     pub color_source: ComponentMaterialColorSource,
@@ -154,6 +154,12 @@ pub struct ComponentMaterialSettings {
     pub blur: f64,
     pub saturation: f64,
     pub refraction: f64,
+}
+
+impl Default for ComponentMaterialSettings {
+    fn default() -> Self {
+        Self::default_for(AppearanceLayerTone::Light)
+    }
 }
 
 impl ComponentMaterialSettings {
@@ -176,16 +182,26 @@ impl ComponentMaterialSettings {
 
 /// Base body color overlay layer (`AppearanceBodyLayer`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct AppearanceBodyLayer {
     pub enabled: bool,
     pub color: String,
     pub opacity: f64,
 }
 
+impl Default for AppearanceBodyLayer {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            color: "#ffffff".into(),
+            opacity: 100.0,
+        }
+    }
+}
+
 /// Glow / halo effect layer (`AppearanceEffectLayer`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct AppearanceEffectLayer {
     pub enabled: bool,
     pub color: String,
@@ -200,9 +216,27 @@ pub struct AppearanceEffectLayer {
     pub placement: LayerPlacement,
 }
 
+impl Default for AppearanceEffectLayer {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            color: "#637695".into(),
+            opacity: 30.0,
+            image: String::new(),
+            image_scale: 100.0,
+            image_x: 0.0,
+            image_y: 0.0,
+            spread: 6.0,
+            blur: 16.0,
+            motion: AppearanceEffectMotion::None,
+            placement: LayerPlacement::Outside,
+        }
+    }
+}
+
 /// 9-slice outward extension percentages (`0..=45%`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct SkinFrameInsets {
     pub top: f64,
     pub right: f64,
@@ -212,7 +246,7 @@ pub struct SkinFrameInsets {
 
 /// Custom graphic skin layer (`AppearanceSkinLayer`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct AppearanceSkinLayer {
     pub enabled: bool,
     pub image: String,
@@ -225,14 +259,36 @@ pub struct AppearanceSkinLayer {
     pub frame: SkinFrameInsets,
 }
 
+impl Default for AppearanceSkinLayer {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            image: String::new(),
+            opacity: 100.0,
+            scale: 100.0,
+            x: 0.0,
+            y: 0.0,
+            placement: LayerPlacement::Outside,
+            fit: SkinFitMode::Fill,
+            frame: SkinFrameInsets::default(),
+        }
+    }
+}
+
 /// All 4 visual channels for one scope and tone (`material`, `body`, `effect`, `skin`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct AppearanceControlLayers {
     pub material: ComponentMaterialSettings,
     pub body: AppearanceBodyLayer,
     pub effect: AppearanceEffectLayer,
     pub skin: AppearanceSkinLayer,
+}
+
+impl Default for AppearanceControlLayers {
+    fn default() -> Self {
+        Self::default_for(AppearanceLayerTone::Light)
+    }
 }
 
 impl AppearanceControlLayers {
@@ -283,7 +339,7 @@ impl AppearanceControlLayers {
 
 /// Light and dark `AppearanceControlLayers` pair stored per scope.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct AppearanceScopeTones {
     pub light: AppearanceControlLayers,
     pub dark: AppearanceControlLayers,
@@ -300,7 +356,7 @@ impl Default for AppearanceScopeTones {
 
 /// Full `7 scopes x 2 tones` appearance layers configuration (`version: 1`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct AppearanceLayersSettings {
     pub version: u32,
     pub inner_radius: f64,
@@ -660,7 +716,7 @@ pub const LIQUID_GLASS_BOUNDS: LiquidGlassBounds = LiquidGlassBounds {
 
 /// Optical glass parameters for a single tone (`LiquidGlassTheme`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct LiquidGlassTheme {
     pub displacement_scale: f64,
     pub blur_amount: f64,
@@ -669,6 +725,12 @@ pub struct LiquidGlassTheme {
     pub elasticity: f64,
     pub specular_opacity: f64,
     pub tint_opacity: f64,
+}
+
+impl Default for LiquidGlassTheme {
+    fn default() -> Self {
+        DEFAULT_LIQUID_GLASS_LIGHT
+    }
 }
 
 /// Default light-tone Liquid Glass profile (`DEFAULT_LIQUID_GLASS_LIGHT`).
@@ -695,7 +757,7 @@ pub const DEFAULT_LIQUID_GLASS_DARK: LiquidGlassTheme = LiquidGlassTheme {
 
 /// Legacy homepage hero cards liquid glass settings (`LiquidGlassHomeCardsSettings`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct LiquidGlassHomeCardsSettings {
     pub enabled: bool,
     pub over_light: bool,
@@ -716,7 +778,7 @@ impl Default for LiquidGlassHomeCardsSettings {
 
 /// Complete Liquid Glass configuration (`LiquidGlassSettings`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct LiquidGlassSettings {
     pub coverage: LiquidGlassCoverage,
     pub follow_pointer: bool,
@@ -1098,7 +1160,7 @@ pub enum BackgroundTextTone {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct AppBackgroundEffect {
     pub blur: f64,
     pub brightness: f64,
@@ -1123,8 +1185,8 @@ impl Default for AppBackgroundEffect {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct AppBackgroundImagePalette {
     pub image: String,
     pub average: String,
@@ -1134,14 +1196,14 @@ pub struct AppBackgroundImagePalette {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct ToneEffectPair {
     pub light: AppBackgroundEffect,
     pub dark: AppBackgroundEffect,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct AppBackgroundColorPair {
     pub light: String,
     pub dark: String,
@@ -1153,6 +1215,12 @@ pub struct AppBackgroundColorPair {
     pub customized: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effects: Option<ToneEffectPair>,
+}
+
+impl Default for AppBackgroundColorPair {
+    fn default() -> Self {
+        Self::default_for(None)
+    }
 }
 
 impl AppBackgroundColorPair {
@@ -1177,15 +1245,24 @@ impl AppBackgroundColorPair {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct AppBackgroundPageOverride {
     #[serde(flatten)]
     pub base: AppBackgroundColorPair,
     pub inherit: bool,
 }
 
+impl Default for AppBackgroundPageOverride {
+    fn default() -> Self {
+        Self {
+            base: AppBackgroundColorPair::default_for(None),
+            inherit: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct AppBackgroundSettings {
     pub global: AppBackgroundColorPair,
     pub pages: IndexMap<AppBackgroundPage, AppBackgroundPageOverride>,
@@ -1231,7 +1308,7 @@ pub enum CardHoverEffect {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct CardAppearanceTheme {
     pub blur_radius: f64,
     pub blur_saturation: f64,
@@ -1244,6 +1321,12 @@ pub struct CardAppearanceTheme {
     pub shadow_strength: CardShadowStrength,
     pub hover_effect: CardHoverEffect,
     pub glass_highlight: bool,
+}
+
+impl Default for CardAppearanceTheme {
+    fn default() -> Self {
+        Self::default_for(AppearanceLayerTone::Light)
+    }
 }
 
 impl CardAppearanceTheme {
@@ -1274,7 +1357,7 @@ impl CardAppearanceTheme {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct BackgroundEffectTheme {
     pub blur: f64,
     pub brightness: f64,
@@ -1282,7 +1365,7 @@ pub struct BackgroundEffectTheme {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct LegacyBackgroundEffectSettings {
     pub enabled: bool,
     pub light: BackgroundEffectTheme,
@@ -1305,7 +1388,7 @@ impl Default for LegacyBackgroundEffectSettings {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct CardAppearanceSettings {
     pub enabled: bool,
     pub light: CardAppearanceTheme,
@@ -1326,7 +1409,7 @@ impl Default for CardAppearanceSettings {
 
 /// Optional page-level appearance payload embedded inside `StructuredPluginThemeV3`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct AppearanceDraft {
     pub app_background: AppBackgroundSettings,
     pub card_appearance: CardAppearanceSettings,
@@ -1957,4 +2040,442 @@ fn adjust_brightness_dim(hex: &str, brightness: f64, dim: f64) -> String {
         (rgb[1] * brightness / 100.0).min(255.0) * dim_factor,
         (rgb[2] * brightness / 100.0).min(255.0) * dim_factor,
     ])
+}
+
+// ---------------------------------------------------------------------------
+// Typed Normalizers, Palette Extraction & Transparent Recipe
+// ---------------------------------------------------------------------------
+
+fn clamp_f64(value: f64, min: f64, max: f64, fallback: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(min, max)
+    } else {
+        fallback
+    }
+}
+
+/// Clamps and enforces functional coverage policy on a typed `LiquidGlassSettings`.
+pub fn clamp_liquid_glass_settings(mut settings: LiquidGlassSettings) -> LiquidGlassSettings {
+    let clamp_theme = |t: LiquidGlassTheme, def: LiquidGlassTheme| LiquidGlassTheme {
+        displacement_scale: clamp_f64(
+            t.displacement_scale,
+            LIQUID_GLASS_BOUNDS.displacement_scale.min,
+            LIQUID_GLASS_BOUNDS.displacement_scale.max,
+            def.displacement_scale,
+        ),
+        blur_amount: clamp_f64(
+            t.blur_amount,
+            LIQUID_GLASS_BOUNDS.blur_amount.min,
+            LIQUID_GLASS_BOUNDS.blur_amount.max,
+            def.blur_amount,
+        ),
+        saturation: clamp_f64(
+            t.saturation,
+            LIQUID_GLASS_BOUNDS.saturation.min,
+            LIQUID_GLASS_BOUNDS.saturation.max,
+            def.saturation,
+        ),
+        aberration_intensity: clamp_f64(
+            t.aberration_intensity,
+            LIQUID_GLASS_BOUNDS.aberration_intensity.min,
+            LIQUID_GLASS_BOUNDS.aberration_intensity.max,
+            def.aberration_intensity,
+        ),
+        elasticity: clamp_f64(
+            t.elasticity,
+            LIQUID_GLASS_BOUNDS.elasticity.min,
+            LIQUID_GLASS_BOUNDS.elasticity.max,
+            def.elasticity,
+        ),
+        specular_opacity: clamp_f64(
+            t.specular_opacity,
+            LIQUID_GLASS_BOUNDS.specular_opacity.min,
+            LIQUID_GLASS_BOUNDS.specular_opacity.max,
+            def.specular_opacity,
+        ),
+        tint_opacity: clamp_f64(
+            t.tint_opacity,
+            LIQUID_GLASS_BOUNDS.tint_opacity.min,
+            LIQUID_GLASS_BOUNDS.tint_opacity.max,
+            def.tint_opacity,
+        ),
+    };
+    settings.light = clamp_theme(settings.light, DEFAULT_LIQUID_GLASS_LIGHT);
+    settings.dark = clamp_theme(settings.dark, DEFAULT_LIQUID_GLASS_DARK);
+    settings.home_cards.light = clamp_theme(settings.home_cards.light, DEFAULT_LIQUID_GLASS_LIGHT);
+    settings.home_cards.dark = clamp_theme(settings.home_cards.dark, DEFAULT_LIQUID_GLASS_DARK);
+    functional_liquid_glass_settings(settings)
+}
+
+/// Normalizes a typed `AppBackgroundEffect` (`blur 0..=30`, `dim 0..=80`, `brightness 50..=120`, `scale 1..=3`, `position 0..=100`).
+pub fn normalize_background_effect(effect: AppBackgroundEffect) -> AppBackgroundEffect {
+    AppBackgroundEffect {
+        blur: clamp_f64(effect.blur, 0.0, 30.0, 0.0),
+        brightness: clamp_f64(effect.brightness, 50.0, 120.0, 100.0),
+        dim: clamp_f64(effect.dim, 0.0, 80.0, 0.0),
+        scale: clamp_f64(effect.scale, 1.0, 3.0, 1.0),
+        position_x: clamp_f64(effect.position_x, 0.0, 100.0, 50.0),
+        position_y: clamp_f64(effect.position_y, 0.0, 100.0, 50.0),
+        text_tone: effect.text_tone,
+    }
+}
+
+fn normalize_background_pair(
+    pair: &AppBackgroundColorPair,
+    page: Option<AppBackgroundPage>,
+) -> AppBackgroundColorPair {
+    let defaults = AppBackgroundColorPair::default_for(page);
+    let light = normalize_strict_six_hex(Some(pair.light.trim()), &defaults.light);
+    let dark = normalize_strict_six_hex(Some(pair.dark.trim()), &defaults.dark);
+    let image = if is_background_scheme_ref(&pair.image) || is_theme_image_source(&pair.image) {
+        pair.image.clone()
+    } else {
+        String::new()
+    };
+    let image_palette = pair.image_palette.as_ref().and_then(|p| {
+        if !image.is_empty()
+            && p.image == image
+            && is_strict_six_hex(&p.average)
+            && is_strict_six_hex(&p.accent)
+        {
+            Some(AppBackgroundImagePalette {
+                image: image.clone(),
+                average: p.average.to_ascii_lowercase(),
+                accent: p.accent.to_ascii_lowercase(),
+                opacity: Some(clamp_f64(p.opacity.unwrap_or(1.0), 0.0, 1.0, 1.0)),
+            })
+        } else {
+            None
+        }
+    });
+    let effects = pair
+        .effects
+        .as_ref()
+        .map(|e| ToneEffectPair {
+            light: normalize_background_effect(e.light),
+            dark: normalize_background_effect(e.dark),
+        })
+        .unwrap_or_default();
+    let customized = pair.kind != AppBackgroundKind::Theme
+        && (pair.customized == Some(true) || light != defaults.light || dark != defaults.dark);
+    AppBackgroundColorPair {
+        light,
+        dark,
+        kind: pair.kind,
+        image,
+        image_palette,
+        customized: Some(customized),
+        effects: Some(effects),
+    }
+}
+
+/// Normalizes a typed `AppBackgroundSettings`, ensuring all 4 page entries exist and values are bounded.
+pub fn normalize_app_background_settings(raw: &AppBackgroundSettings) -> AppBackgroundSettings {
+    let global = normalize_background_pair(&raw.global, None);
+    let mut pages = IndexMap::new();
+    for &page in BACKGROUND_PAGES {
+        let ov = raw.pages.get(&page);
+        pages.insert(
+            page,
+            AppBackgroundPageOverride {
+                base: ov
+                    .map(|p| normalize_background_pair(&p.base, Some(page)))
+                    .unwrap_or_else(|| AppBackgroundColorPair::default_for(Some(page))),
+                inherit: ov.is_none_or(|p| p.inherit),
+            },
+        );
+    }
+    AppBackgroundSettings { global, pages }
+}
+
+/// Normalizes a typed `CardAppearanceSettings`.
+pub fn normalize_card_appearance_settings(raw: &CardAppearanceSettings) -> CardAppearanceSettings {
+    let norm_theme = |t: &CardAppearanceTheme, tone: AppearanceLayerTone| {
+        let def = CardAppearanceTheme::default_for(tone);
+        CardAppearanceTheme {
+            blur_radius: clamp_f64(t.blur_radius, 0.0, 40.0, def.blur_radius),
+            blur_saturation: clamp_f64(t.blur_saturation, 80.0, 180.0, def.blur_saturation),
+            background_color: normalize_strict_six_hex(
+                Some(t.background_color.trim()),
+                &def.background_color,
+            ),
+            background_opacity: clamp_f64(
+                t.background_opacity,
+                0.0,
+                100.0,
+                def.background_opacity,
+            ),
+            border_color: normalize_strict_six_hex(Some(t.border_color.trim()), &def.border_color),
+            border_opacity: clamp_f64(t.border_opacity, 0.0, 100.0, def.border_opacity),
+            border_width: clamp_f64(t.border_width, 0.0, 3.0, def.border_width),
+            border_radius: clamp_f64(t.border_radius, 0.0, 24.0, def.border_radius),
+            shadow_strength: t.shadow_strength,
+            hover_effect: t.hover_effect,
+            glass_highlight: t.glass_highlight,
+        }
+    };
+    let norm_bg_theme = |t: BackgroundEffectTheme| BackgroundEffectTheme {
+        blur: clamp_f64(t.blur, 0.0, 30.0, 0.0),
+        brightness: clamp_f64(t.brightness, 50.0, 120.0, 100.0),
+        dim: clamp_f64(t.dim, 0.0, 80.0, 0.0),
+    };
+    CardAppearanceSettings {
+        enabled: raw.enabled,
+        light: norm_theme(&raw.light, AppearanceLayerTone::Light),
+        dark: norm_theme(&raw.dark, AppearanceLayerTone::Dark),
+        background: LegacyBackgroundEffectSettings {
+            enabled: raw.background.enabled,
+            light: norm_bg_theme(raw.background.light),
+            dark: norm_bg_theme(raw.background.dark),
+        },
+    }
+}
+
+/// Normalizes a typed `AppearanceLayersSettings`, ensuring all 7 scopes exist and bounds hold.
+pub fn normalize_appearance_layers_settings(
+    raw: &AppearanceLayersSettings,
+) -> AppearanceLayersSettings {
+    if let Ok(val) = serde_json::to_value(raw) {
+        normalize_appearance_layers_json(&val)
+    } else {
+        default_appearance_layers()
+    }
+}
+
+/// Extracts dominant average color, vibrant accent color, and average opacity from RGBA8 pixels,
+/// matching `backgroundImagePaletteFromPixels` in `src/renderer/src/utils/backgroundImagePalette.ts`.
+pub fn extract_image_palette_from_rgba(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    image: &str,
+) -> Option<AppBackgroundImagePalette> {
+    if width == 0 || height == 0 || image.trim().is_empty() {
+        return None;
+    }
+    if !(is_background_scheme_ref(image)
+        || is_theme_image_source(image)
+        || image.starts_with("app-background://"))
+    {
+        return None;
+    }
+    let expected_len = (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(4)?;
+    if rgba.len() < expected_len {
+        return None;
+    }
+
+    #[derive(Default, Clone, Copy)]
+    struct Bucket {
+        red: f64,
+        green: f64,
+        blue: f64,
+        weight: f64,
+    }
+
+    let sample_w = width.min(48) as usize;
+    let sample_h = height.min(48) as usize;
+    let total_samples = sample_w * sample_h;
+
+    let mut red = 0.0f64;
+    let mut green = 0.0f64;
+    let mut blue = 0.0f64;
+    let mut total_alpha = 0.0f64;
+    let mut buckets: IndexMap<u16, Bucket> = IndexMap::new();
+
+    for sy in 0..sample_h {
+        let y = if height <= 48 {
+            sy
+        } else {
+            (sy * height as usize) / sample_h
+        };
+        for sx in 0..sample_w {
+            let x = if width <= 48 {
+                sx
+            } else {
+                (sx * width as usize) / sample_w
+            };
+            let idx = (y * width as usize + x) * 4;
+            let r = rgba[idx];
+            let g = rgba[idx + 1];
+            let b = rgba[idx + 2];
+            let a = rgba[idx + 3];
+            let alpha = f64::from(a) / 255.0;
+
+            red += f64::from(r) * alpha;
+            green += f64::from(g) * alpha;
+            blue += f64::from(b) * alpha;
+            total_alpha += alpha;
+
+            let maximum = r.max(g).max(b);
+            let minimum = r.min(g).min(b);
+            if alpha < 0.04 || maximum - minimum < 20 || maximum < 24 || minimum > 240 {
+                continue;
+            }
+            let key =
+                (u16::from(r / 16) << 8) | (u16::from(g / 16) << 4) | u16::from(b / 16);
+            let weight = alpha * (0.25 + (f64::from(maximum - minimum) / 255.0) * 0.75);
+            let entry = buckets.entry(key).or_default();
+            entry.red += f64::from(r) * weight;
+            entry.green += f64::from(g) * weight;
+            entry.blue += f64::from(b) * weight;
+            entry.weight += weight;
+        }
+    }
+
+    let average = if total_alpha > 0.0 {
+        rgb_f64_to_hex([red / total_alpha, green / total_alpha, blue / total_alpha])
+    } else {
+        "#000000".to_string()
+    };
+    let dominant = buckets
+        .values()
+        .max_by(|a, b| a.weight.total_cmp(&b.weight))
+        .copied();
+    let accent = dominant
+        .filter(|d| d.weight > 0.0)
+        .map(|d| rgb_f64_to_hex([d.red / d.weight, d.green / d.weight, d.blue / d.weight]))
+        .unwrap_or_else(|| average.clone());
+    let opacity = ((total_alpha / total_samples as f64) * 10000.0).round() / 10000.0;
+
+    Some(AppBackgroundImagePalette {
+        image: image.to_string(),
+        average,
+        accent,
+        opacity: Some(opacity),
+    })
+}
+
+/// Recommended transparent-mode text tone & dim strength for a background image
+/// (`recommendTransparentAppearance` in `src/renderer/src/utils/transparentAppearanceRecipe.ts`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransparentAppearanceRecipe {
+    pub text_tone: BackgroundTextTone,
+    pub dim: f64,
+}
+
+fn srgb_luma_u8(r: u8, g: u8, b: u8) -> f64 {
+    let linear = |ch: u8| -> f64 {
+        let v = f64::from(ch) / 255.0;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    linear(r) * 0.2126 + linear(g) * 0.7152 + linear(b) * 0.0722
+}
+
+/// Analyzes an RGBA8 wallpaper across global + 4x4 spatial regions to recommend a WCAG-readable
+/// text tone and dimming percentage (`0..=80` in steps of 5).
+pub fn recommend_transparent_appearance(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+) -> TransparentAppearanceRecipe {
+    if width == 0
+        || height == 0
+        || rgba.len()
+            < (width as usize)
+                .saturating_mul(height as usize)
+                .saturating_mul(4)
+    {
+        return TransparentAppearanceRecipe {
+            text_tone: BackgroundTextTone::Light,
+            dim: 70.0,
+        };
+    }
+
+    let sample_w = width.min(48) as usize;
+    let sample_h = height.min(48) as usize;
+    let mut samples: Vec<[u8; 3]> = Vec::with_capacity(sample_w * sample_h);
+    let mut regions: [Vec<[u8; 3]>; 16] = Default::default();
+
+    for sy in 0..sample_h {
+        let y = if height <= 48 {
+            sy
+        } else {
+            (sy * height as usize) / sample_h
+        };
+        let row = ((sy * 4) / sample_h).min(3);
+        for sx in 0..sample_w {
+            let x = if width <= 48 {
+                sx
+            } else {
+                (sx * width as usize) / sample_w
+            };
+            let idx = (y * width as usize + x) * 4;
+            if rgba[idx + 3] < 128 {
+                continue;
+            }
+            let px = [rgba[idx], rgba[idx + 1], rgba[idx + 2]];
+            samples.push(px);
+            let col = ((sx * 4) / sample_w).min(3);
+            regions[row * 4 + col].push(px);
+        }
+    }
+
+    if samples.is_empty() {
+        return TransparentAppearanceRecipe {
+            text_tone: BackgroundTextTone::Light,
+            dim: 70.0,
+        };
+    }
+
+    let light_fg = [
+        srgb_luma_u8(0xf4, 0xf7, 0xfb),
+        srgb_luma_u8(0xc4, 0xcb, 0xd5),
+    ];
+    let dark_fg = [
+        srgb_luma_u8(0x1a, 0x20, 0x2c),
+        srgb_luma_u8(0x4b, 0x55, 0x63),
+    ];
+
+    let readable = |fg_lumas: [f64; 2], dim: f64| -> bool {
+        let mult = 1.0 - dim / 100.0;
+        let check_group = |group: &[[u8; 3]]| -> bool {
+            if group.is_empty() {
+                return true;
+            }
+            let required = (group.len() as f64 * 0.9).ceil() as usize;
+            let mut count = 0usize;
+            for &[r, g, b] in group {
+                let bg = srgb_luma_u8(
+                    (f64::from(r) * mult).round().clamp(0.0, 255.0) as u8,
+                    (f64::from(g) * mult).round().clamp(0.0, 255.0) as u8,
+                    (f64::from(b) * mult).round().clamp(0.0, 255.0) as u8,
+                );
+                if fg_lumas
+                    .iter()
+                    .all(|&fg| (fg.max(bg) + 0.05) / (fg.min(bg) + 0.05) >= 4.5)
+                {
+                    count += 1;
+                }
+            }
+            count >= required
+        };
+        check_group(&samples) && regions.iter().all(|reg| check_group(reg))
+    };
+
+    if readable(dark_fg, 0.0) {
+        return TransparentAppearanceRecipe {
+            text_tone: BackgroundTextTone::Dark,
+            dim: 0.0,
+        };
+    }
+    for dim_step in (0..=80).step_by(5) {
+        let dim = f64::from(dim_step);
+        if readable(light_fg, dim) {
+            return TransparentAppearanceRecipe {
+                text_tone: BackgroundTextTone::Light,
+                dim,
+            };
+        }
+    }
+    TransparentAppearanceRecipe {
+        text_tone: BackgroundTextTone::Light,
+        dim: 80.0,
+    }
 }

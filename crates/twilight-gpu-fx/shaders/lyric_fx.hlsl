@@ -46,25 +46,72 @@ LyricVSOut lyric_karaoke_vs(uint vertex_id : SV_VertexID) {
     return o;
 }
 
-float4 lyric_blur_ps(LyricVSOut input) : SV_Target {
-    if (radius_px <= 0.01f) {
-        return t_lyric_tex.Sample(s_lyric_linear, clamp(input.uv, 0.001f, 0.999f));
+float4 gaussian_sample(LyricVSOut input, float2 step_uv, float sigma_px, float kernel) {
+    float4 result = t_lyric_tex.SampleLevel(s_lyric_linear, saturate(input.uv), 0);
+    if (kernel > 0.01f) {
+        float s = max(sigma_px, 0.25f);
+        float inv_two_s2 = 1.0f / (2.0f * s * s);
+        float4 acc = 0.0f;
+        float w_sum = 0.0f;
+        [unroll]
+        for (int i = -6; i <= 6; i++) {
+            float offset = float(i) * (kernel / 6.0f);
+            float w = exp(-(offset * offset) * inv_two_s2);
+            float2 uv = clamp(input.uv + step_uv * offset, 0.001f, 0.999f);
+            acc += t_lyric_tex.SampleLevel(s_lyric_linear, uv, 0) * w;
+            w_sum += w;
+        }
+        result = acc / max(w_sum, 1e-5f);
     }
+    return result;
+}
 
-    float s = max(sigma, 0.25f);
-    float inv_two_s2 = 1.0f / (2.0f * s * s);
-    float4 acc = float4(0.0f, 0.0f, 0.0f, 0.0f);
-    float w_sum = 0.0f;
+float4 lyric_blur_ps(LyricVSOut input) : SV_Target {
+    return gaussian_sample(input, texel_step, sigma, radius_px);
+}
 
+// Clip and saturate only the composited output. Neighbouring samples still contribute
+// to the blurred backdrop; text and icons painted after this pass stay sharp.
+cbuffer BackdropFilterParams : register(b0) {
+    float4 filter_kernel;
+    float4 filter_rect;
+    float4 filter_style; // radius, saturation, clamp samples to rect
+    float4 filter_viewport;
+};
+float4 backdrop_sample(LyricVSOut input) {
+    float4 result = gaussian_sample(input, filter_kernel.xy, filter_kernel.z, filter_kernel.w);
+    if (filter_style.z >= 0.5f) {
+    // Interior pixel centres avoid sampling the antialiased outer contour.
+    // Extend those edge pixels for both passes so a narrow isolated row cannot
+    // acquire the neighbouring header or row colour through the Gaussian kernel.
+    float2 low = (ceil(filter_rect.xy) + 0.5f) / filter_viewport.xy;
+    float2 high = max(low, (floor(filter_rect.xy + filter_rect.zw) - 0.5f) / filter_viewport.xy);
+    float4 acc = 0.0f;
+    float weight_sum = 0.0f;
+    float s = max(filter_kernel.z, 0.25f);
     [unroll]
     for (int i = -6; i <= 6; i++) {
-        float offset = float(i) * (radius_px / 6.0f);
-        float w = exp(-(offset * offset) * inv_two_s2);
-        float2 uv = clamp(input.uv + texel_step * offset, 0.001f, 0.999f);
-        acc += t_lyric_tex.Sample(s_lyric_linear, uv) * w;
-        w_sum += w;
+        float offset = float(i) * (filter_kernel.w / 6.0f);
+        float weight = exp(-(offset * offset) / (2.0f * s * s));
+        float2 uv = clamp(input.uv + filter_kernel.xy * offset, low, high);
+        acc += t_lyric_tex.SampleLevel(s_lyric_linear, uv, 0) * weight;
+        weight_sum += weight;
     }
-    return acc / max(w_sum, 1e-5f);
+        result = acc / max(weight_sum, 1e-5f);
+    }
+    return result;
+}
+float4 backdrop_blur_ps(LyricVSOut input) : SV_Target {
+    return backdrop_sample(input);
+}
+float4 backdrop_filter_ps(LyricVSOut input) : SV_Target {
+    float2 half_size = filter_rect.zw * 0.5f;
+    float r = min(filter_style.x, min(half_size.x, half_size.y));
+    float2 d = abs(input.position.xy - filter_rect.xy - half_size) - half_size + r;
+    clip(r - length(max(d, 0.0f)));
+    float4 c = backdrop_sample(input);
+    float y = dot(c.rgb, float3(0.213f, 0.715f, 0.072f));
+    return float4(saturate(lerp(y.xxx, c.rgb, filter_style.y)), c.a);
 }
 
 float4 lyric_karaoke_ps(LyricVSOut input) : SV_Target {

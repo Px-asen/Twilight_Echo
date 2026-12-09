@@ -17,6 +17,40 @@ struct ShaderEntry {
 }
 
 const SHADERS: &[ShaderEntry] = &[
+    ShaderEntry { file:"shaders/welcome_sky.hlsl", entry:"welcome_sky_ps", target:"ps_4_1", const_name:"WELCOME_SKY_PS" },
+    ShaderEntry { file: "shaders/cover_mipmap.hlsl", entry: "cover_mipmap_vs", target: "vs_4_1", const_name: "COVER_MIPMAP_VS" },
+    ShaderEntry { file: "shaders/cover_mipmap.hlsl", entry: "cover_mipmap_ps", target: "ps_4_1", const_name: "COVER_MIPMAP_PS" },
+    ShaderEntry { file: "shaders/lyric_viewport_mask.hlsl", entry: "lyric_viewport_mask_ps", target: "ps_4_1", const_name: "LYRIC_VIEWPORT_MASK_PS" },
+    ShaderEntry { file: "shaders/appearance_preview.hlsl", entry: "appearance_preview_ps", target: "ps_4_1", const_name: "APPEARANCE_PREVIEW_PS" },
+    ShaderEntry { file: "shaders/rhine.hlsl", entry: "rhine_mesh_vs", target: "vs_4_1", const_name: "RHINE_MESH_VS" },
+    ShaderEntry { file: "shaders/rhine.hlsl", entry: "rhine_mesh_ps", target: "ps_4_1", const_name: "RHINE_MESH_PS" },
+    ShaderEntry { file: "shaders/rhine.hlsl", entry: "rhine_shadow_vs", target: "vs_4_1", const_name: "RHINE_SHADOW_VS" },
+    ShaderEntry { file: "shaders/rhine.hlsl", entry: "rhine_shadow_ps", target: "ps_4_1", const_name: "RHINE_SHADOW_PS" },
+    ShaderEntry { file: "shaders/rhine.hlsl", entry: "rhine_quad_vs", target: "vs_4_1", const_name: "RHINE_QUAD_VS" },
+    ShaderEntry { file: "shaders/rhine.hlsl", entry: "rhine_present_ps", target: "ps_4_1", const_name: "RHINE_PRESENT_PS" },
+    ShaderEntry { file: "shaders/rhine.hlsl", entry: "rhine_copy_ps", target: "ps_4_1", const_name: "RHINE_COPY_PS" },
+    ShaderEntry { file: "shaders/rhine.hlsl", entry: "rhine_ao_ps", target: "ps_4_1", const_name: "RHINE_AO_PS" },
+    ShaderEntry { file: "shaders/rhine_smaa.hlsl", entry: "rhine_smaa_edges_ps", target: "ps_4_1", const_name: "RHINE_SMAA_EDGES_PS" },
+    ShaderEntry { file: "shaders/rhine_smaa.hlsl", entry: "rhine_smaa_weights_ps", target: "ps_4_1", const_name: "RHINE_SMAA_WEIGHTS_PS" },
+    ShaderEntry { file: "shaders/rhine_smaa.hlsl", entry: "rhine_smaa_blend_ps", target: "ps_4_1", const_name: "RHINE_SMAA_BLEND_PS" },
+    ShaderEntry {
+        file: "shaders/stage_handoff.hlsl",
+        entry: "stage_handoff_ps",
+        target: "ps_4_1",
+        const_name: "STAGE_HANDOFF_PS",
+    },
+    ShaderEntry {
+        file: "shaders/ambient.hlsl",
+        entry: "ambient_vs",
+        target: "vs_4_1",
+        const_name: "AMBIENT_VS",
+    },
+    ShaderEntry {
+        file: "shaders/ambient.hlsl",
+        entry: "ambient_ps",
+        target: "ps_4_1",
+        const_name: "AMBIENT_PS",
+    },
     ShaderEntry {
         file: "shaders/liquid_glass.hlsl",
         entry: "fullscreen_quad_vs",
@@ -46,6 +80,24 @@ const SHADERS: &[ShaderEntry] = &[
         entry: "liquid_glass_composite_ps",
         target: "ps_4_1",
         const_name: "LIQUID_GLASS_COMPOSITE_PS",
+    },
+    ShaderEntry {
+        file: "shaders/liquid_glass.hlsl",
+        entry: "liquid_glass_backdrop_sample_ps",
+        target: "ps_4_1",
+        const_name: "LIQUID_GLASS_BACKDROP_SAMPLE_PS",
+    },
+    ShaderEntry {
+        file: "shaders/wallpaper_backdrop.hlsl",
+        entry: "wallpaper_quad_vs",
+        target: "vs_4_1",
+        const_name: "WALLPAPER_QUAD_VS",
+    },
+    ShaderEntry {
+        file: "shaders/wallpaper_backdrop.hlsl",
+        entry: "wallpaper_backdrop_ps",
+        target: "ps_4_1",
+        const_name: "WALLPAPER_BACKDROP_PS",
     },
     ShaderEntry {
         file: "shaders/fluid_backdrop.hlsl",
@@ -97,6 +149,18 @@ const SHADERS: &[ShaderEntry] = &[
     },
     ShaderEntry {
         file: "shaders/lyric_fx.hlsl",
+        entry: "backdrop_blur_ps",
+        target: "ps_4_1",
+        const_name: "BACKDROP_BLUR_PS",
+    },
+    ShaderEntry {
+        file: "shaders/lyric_fx.hlsl",
+        entry: "backdrop_filter_ps",
+        target: "ps_4_1",
+        const_name: "BACKDROP_FILTER_PS",
+    },
+    ShaderEntry {
+        file: "shaders/lyric_fx.hlsl",
         entry: "lyric_karaoke_ps",
         target: "ps_4_1",
         const_name: "LYRIC_KARAOKE_PS",
@@ -117,10 +181,9 @@ const SHADERS: &[ShaderEntry] = &[
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=shaders/liquid_glass.hlsl");
-    println!("cargo:rerun-if-changed=shaders/fluid_backdrop.hlsl");
-    println!("cargo:rerun-if-changed=shaders/lyric_fx.hlsl");
-    println!("cargo:rerun-if-changed=shaders/mv_video.hlsl");
+    for shader in SHADERS {
+        println!("cargo:rerun-if-changed={}", shader.file);
+    }
 
     let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());

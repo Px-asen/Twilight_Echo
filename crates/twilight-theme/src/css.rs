@@ -1,6 +1,9 @@
 //! CSS parsing, `--te-*` custom property extraction, `data:` URI extraction,
 //! and Workshop CSS static diagnostics powered by `lightningcss`.
 
+#[path = "container_syntax.rs"]
+pub(crate) mod container_syntax;
+
 use crate::assets::{
     is_valid_asset_magic_bytes, is_valid_woff2_container, parse_font_data_url, parse_image_data_url,
 };
@@ -162,9 +165,63 @@ pub fn diagnose_workshop_css(css: &str, source: CssDiagnosticSource) -> Vec<CssD
 }
 
 fn extract_theme_css_with_source(css: &str, source: CssDiagnosticSource) -> ExtractedThemeCss {
-    let mut extracted = ExtractedThemeCss::default();
     if css.trim().is_empty() {
-        return extracted;
+        return ExtractedThemeCss::default();
+    }
+    on_parser_worker(|| parse_theme_css(css, source)).unwrap_or_else(|error| {
+        let mut result = ExtractedThemeCss::default();
+        push_unique_diagnostic(
+            &mut result.diagnostics,
+            "css.parser",
+            &format!("CSS 解析工作线程不可用：{error}"),
+            source,
+            1,
+            1,
+        );
+        result
+    })
+}
+
+/// Both the importer and native Studio must keep Lightning CSS off the Windows window stack.
+pub(super) fn on_parser_worker<T: Send>(parse: impl FnOnce() -> T + Send) -> std::io::Result<T> {
+    #[cfg(windows)]
+    {
+        std::thread::scope(|scope| {
+            let thread = std::thread::Builder::new()
+                .name("twilight-theme-css".into())
+                .stack_size(8 * 1024 * 1024)
+                .spawn_scoped(scope, parse)?;
+            Ok(thread
+                .join()
+                .unwrap_or_else(|cause| std::panic::resume_unwind(cause)))
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(parse())
+    }
+}
+
+fn parse_theme_css(css: &str, source: CssDiagnosticSource) -> ExtractedThemeCss {
+    let mut extracted = ExtractedThemeCss::default();
+    for (offset, message) in container_syntax::entry_errors(css) {
+        let before = &css[..offset];
+        let line = before.bytes().filter(|c| *c == b'\n').count() as u32 + 1;
+        let column = before
+            .rsplit('\n')
+            .next()
+            .unwrap_or_default()
+            .encode_utf16()
+            .count() as u32
+            + 1;
+        push_unique_diagnostic(
+            &mut extracted.diagnostics,
+            "css.syntax",
+            message,
+            source,
+            line,
+            column,
+        );
     }
 
     let warnings = Arc::new(RwLock::new(Vec::new()));
@@ -180,38 +237,14 @@ fn extract_theme_css_with_source(css: &str, source: CssDiagnosticSource) -> Extr
     let mut stylesheet = match StyleSheet::parse(css, options) {
         Ok(sheet) => sheet,
         Err(err) => {
-            let (line, column) = err
-                .loc
-                .as_ref()
-                .map(|l| (l.line + 1, l.column))
-                .unwrap_or((1, 1));
-            push_unique_diagnostic(
-                &mut extracted.diagnostics,
-                "css.syntax",
-                &err.to_string(),
-                source,
-                line,
-                column,
-            );
+            report_parse_diagnostic(css, &mut extracted.diagnostics, source, &err);
             return extracted;
         }
     };
 
     if let Ok(guard) = warnings.read() {
         for warn in guard.iter() {
-            let (line, column) = warn
-                .loc
-                .as_ref()
-                .map(|l| (l.line + 1, l.column))
-                .unwrap_or((1, 1));
-            push_unique_diagnostic(
-                &mut extracted.diagnostics,
-                "css.syntax",
-                &warn.to_string(),
-                source,
-                line,
-                column,
-            );
+            report_parse_diagnostic(css, &mut extracted.diagnostics, source, warn);
         }
     }
 
@@ -412,6 +445,25 @@ fn inspect_data_uri(uri: &str) -> ExtractedDataUri {
         valid_magic_bytes: false,
         decoded_bytes_len: 0,
     }
+}
+
+/// Lightning CSS rejects a late import before adding it to the stylesheet.
+/// Its parser cursor is after the at-keyword; the author needs the start of
+/// the forbidden directive, just like a successfully parsed import. Only
+/// remap this specific parser error, never syntax errors from other rules.
+fn report_parse_diagnostic(css:&str,out:&mut Vec<CssDiagnostic>,source:CssDiagnosticSource,err:&lightningcss::error::Error<lightningcss::error::ParserError<'_>>){
+    let (line,column)=err.loc.as_ref().map(|p|(p.line+1,p.column)).unwrap_or((1,1));
+    if matches!(err.kind,lightningcss::error::ParserError::UnexpectedImportRule){
+        let mut units=0;let mut at=None;
+        if let Some(text)=css.split('\n').nth(line.saturating_sub(1) as usize){
+            for ch in text.chars(){
+                if units>=column.saturating_sub(1){break}
+                if ch=='@'{at=Some(units+1);}
+                units+=ch.len_utf16() as u32;
+            }
+        }
+        push_unique_diagnostic(out,"css.import","独立主题不能使用 @import，请将样式合并到此项目",source,line,at.unwrap_or(column));
+    }else{push_unique_diagnostic(out,"css.syntax",&err.to_string(),source,line,column);}
 }
 
 fn push_unique_diagnostic(

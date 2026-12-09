@@ -907,3 +907,163 @@ fn workshop_repairs_background_palettes_and_profile_history() {
     };
     assert!(legacy.to_json_pretty().unwrap().contains("#2563eb"));
 }
+
+#[test]
+fn partial_json_deserialization_font_normalization_and_image_palette_recipe() {
+    // 1. Partial/legacy JSON deserialization succeeds via #[serde(default)]
+    let bg: AppBackgroundSettings = serde_json::from_str(r##"{"global":{"light":"#abcdef"}}"##)
+        .expect("partial AppBackgroundSettings");
+    assert_eq!(bg.global.light, "#abcdef");
+    assert_eq!(bg.global.dark, "#17181a");
+    let norm_bg = normalize_app_background_settings(&bg);
+    assert_eq!(norm_bg.pages.len(), 4);
+    assert!(norm_bg.pages[&AppBackgroundPage::Local].inherit);
+
+    let card: CardAppearanceSettings =
+        serde_json::from_str(r#"{"enabled":true,"light":{"blurRadius":99}}"#)
+            .expect("partial CardAppearanceSettings");
+    assert!(card.enabled);
+    let norm_card = normalize_card_appearance_settings(&card);
+    assert_eq!(norm_card.light.blur_radius, 40.0);
+    assert_eq!(norm_card.dark.border_radius, 16.0);
+
+    let lg: LiquidGlassSettings = serde_json::from_str(
+        r#"{"coverage":"expanded","homeCards":{"enabled":true},"light":{"blurAmount":200}}"#,
+    )
+    .expect("partial LiquidGlassSettings");
+    let clamped_lg = clamp_liquid_glass_settings(lg);
+    assert_eq!(clamped_lg.coverage, LiquidGlassCoverage::Functional);
+    assert!(!clamped_lg.home_cards.enabled);
+    assert_eq!(clamped_lg.light.blur_amount, 40.0);
+
+    let layers: AppearanceLayersSettings = serde_json::from_str(
+        r#"{"innerRadius":12,"scopes":{"card":{"dark":{"body":{"enabled":true}}}}}"#,
+    )
+    .expect("partial AppearanceLayersSettings");
+    let norm_layers = normalize_appearance_layers_settings(&layers);
+    assert_eq!(norm_layers.scopes.len(), 7);
+    assert!(
+        norm_layers.scopes[&AppearanceLayerScope::Card]
+            .dark
+            .body
+            .enabled
+    );
+
+    // 2. normalize_app_font_family & normalize_app_accent_color
+    assert_eq!(normalize_app_font_family(Some("inter")), "inter");
+    assert_eq!(
+        normalize_app_font_family(Some("local:  LXGW WenKai  ")),
+        "local:LXGW WenKai"
+    );
+    assert_eq!(normalize_app_font_family(Some("local:bad;css")), "system");
+    assert_eq!(normalize_app_font_family(Some("unknown")), "system");
+    assert_eq!(normalize_app_accent_color(Some("violet"), "blue"), "violet");
+    assert_eq!(
+        normalize_app_accent_color(Some("#ABCDEF"), "blue"),
+        "#abcdef"
+    );
+    assert_eq!(normalize_app_accent_color(Some("invalid"), "blue"), "blue");
+
+    // 3. extract_image_palette_from_rgba (vibrant blue + neutral gray fallback)
+    let mut blue_pixels = Vec::with_capacity(4 * 4 * 4);
+    for _ in 0..16 {
+        blue_pixels.extend_from_slice(&[30, 120, 240, 255]);
+    }
+    let pal = extract_image_palette_from_rgba(&blue_pixels, 4, 4, "background://wall.png")
+        .expect("palette extracted");
+    assert_eq!(pal.image, "background://wall.png");
+    assert_eq!(pal.average, "#1e78f0");
+    assert_eq!(pal.accent, "#1e78f0");
+    assert_eq!(pal.opacity, Some(1.0));
+
+    let gray_pixels: Vec<u8> = [120, 120, 120, 128].repeat(4);
+    let gray_pal = extract_image_palette_from_rgba(&gray_pixels, 2, 2, "background://gray.png")
+        .expect("gray palette extracted");
+    assert_eq!(gray_pal.average, "#787878");
+    assert_eq!(gray_pal.accent, "#787878");
+
+    // 4. recommend_transparent_appearance
+    let bright_white = [250u8, 250, 250, 255].repeat(16);
+    let bright_recipe = recommend_transparent_appearance(&bright_white, 4, 4);
+    assert_eq!(bright_recipe.text_tone, BackgroundTextTone::Dark);
+    assert_eq!(bright_recipe.dim, 0.0);
+
+    let dark_navy = [15u8, 20, 30, 255].repeat(16);
+    let dark_recipe = recommend_transparent_appearance(&dark_navy, 4, 4);
+    assert_eq!(dark_recipe.text_tone, BackgroundTextTone::Light);
+    assert_eq!(dark_recipe.dim, 0.0);
+
+    // Patchy bright quadrant should force dim > 0 with Light text
+    let mut patchy = vec![20u8; 64 * 4];
+    for idx in 0..16 {
+        patchy[idx * 4] = 240;
+        patchy[idx * 4 + 1] = 240;
+        patchy[idx * 4 + 2] = 240;
+        patchy[idx * 4 + 3] = 255;
+    }
+    for idx in 16..64 {
+        patchy[idx * 4 + 3] = 255;
+    }
+    let patchy_recipe = recommend_transparent_appearance(&patchy, 8, 8);
+    assert_eq!(patchy_recipe.text_tone, BackgroundTextTone::Light);
+    assert!(patchy_recipe.dim > 0.0);
+}
+
+#[test]
+fn all_7_builtin_preset_ids_have_single_builtin_prefix_and_resolve() {
+    assert_eq!(BUILT_IN_PRESET_SPECS.len(), 7);
+    assert_eq!(BUILT_IN_THEME_PRESETS.len(), 7);
+    assert_eq!(BUILT_IN_THEME_PRESET_IDS.len(), 7);
+
+    for (spec, materialized) in BUILT_IN_PRESET_SPECS
+        .iter()
+        .zip(BUILT_IN_THEME_PRESETS.iter())
+    {
+        assert_eq!(spec.id, materialized.id);
+        assert_eq!(spec.name, materialized.name);
+        assert!(
+            spec.id.starts_with("builtin:"),
+            "preset id must start with `builtin:`: {}",
+            spec.id
+        );
+        assert!(
+            !spec.id.starts_with("builtin:builtin:"),
+            "preset id must never double-prefix `builtin:`: {}",
+            spec.id
+        );
+        assert!(is_built_in_theme_preset_id(spec.id));
+        assert!(BuiltInThemePresetId::from_str_id(spec.id).is_some());
+
+        let resolved = get_built_in_theme_preset(spec.id)
+            .unwrap_or_else(|| panic!("get_built_in_theme_preset failed for {}", spec.id));
+        assert_eq!(resolved.id, spec.id);
+        assert_eq!(resolved.name, spec.name);
+
+        let double_prefixed = format!("builtin:{}", spec.id);
+        assert!(
+            get_built_in_theme_preset(&double_prefixed).is_none(),
+            "double-prefixed id `{double_prefixed}` must not resolve as a canonical built-in id"
+        );
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn workshop_css_is_independent_of_the_window_thread_stack() {
+    std::thread::Builder::new().stack_size(256 * 1024).spawn(|| {
+        let css = "html[data-theme='dark'] { --te-primary-500: #60a5fa; } .track { background: url(relative.png); }";
+        let extracted = extract_theme_css(css);
+        assert_eq!(extracted.te_tokens_dark["color.primary.500"], "#60a5fa");
+        assert!(extracted.diagnostics.iter().any(|d|d.code=="css.resource"));
+    }).unwrap().join().unwrap();
+}
+
+
+#[test]
+fn workshop_locates_late_import_at_utf16_at_keyword() {
+    use twilight_theme::{CssDiagnosticSource,diagnose_workshop_css};
+    let css=".合法{}\n/* 😀 @ */ @IMPORT \"sheet.css\";";
+    let expected=css.lines().nth(1).unwrap().split("@IMPORT").next().unwrap().encode_utf16().count() as u32+1;
+    let issues=diagnose_workshop_css(css,CssDiagnosticSource::Base);
+    assert!(issues.iter().any(|e|e.code=="css.import"&&e.line==2&&e.column==expected&&e.source==CssDiagnosticSource::Base),"{issues:?}");
+}

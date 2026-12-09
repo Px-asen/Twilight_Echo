@@ -5,12 +5,15 @@ pub mod archive;
 pub mod assets;
 pub mod color;
 pub mod css;
+pub mod native_css;
+pub mod native_style;
 pub mod error;
 pub mod layout;
 pub mod modes;
 pub mod presets;
 pub mod tokens;
 pub mod workshop;
+pub mod workshop_base;
 
 pub use appearance::{
     APPEARANCE_LAYER_SCOPES, AppBackgroundColorPair, AppBackgroundEffect,
@@ -26,12 +29,15 @@ pub use appearance::{
     LiquidGlassHomeCardsSettings, LiquidGlassSettings, LiquidGlassTheme, LiquidGlassTone,
     LiquidGlassTransmissionProfile, MIN_READING_FADE, MaterialContext, MaterialRole,
     ResolvedBackgroundAppearance, ResolvedBackgroundPalette, SkinFitMode, SkinFrameInsets,
-    SurfaceMaterial, apply_appearance_preset, background_blur_tier, background_css_variables,
-    background_display_url, card_css_variables, default_appearance_layers,
-    displacement_scale_for_radius, functional_liquid_glass_settings, liquid_glass_css_variables,
+    SurfaceMaterial, TransparentAppearanceRecipe, apply_appearance_preset, background_blur_tier,
+    background_css_variables, background_display_url, card_css_variables,
+    clamp_liquid_glass_settings, default_appearance_layers, displacement_scale_for_radius,
+    extract_image_palette_from_rgba, functional_liquid_glass_settings, liquid_glass_css_variables,
     liquid_glass_expanded_css_variables, liquid_glass_home_card_css_variables,
-    liquid_glass_transmission, liquid_rel, normalize_appearance_layers_json,
-    normalize_liquid_glass_json, reading_material_treatment, resolve_aberration_blur,
+    liquid_glass_transmission, liquid_rel, normalize_app_background_settings,
+    normalize_appearance_layers_json, normalize_appearance_layers_settings,
+    normalize_background_effect, normalize_card_appearance_settings, normalize_liquid_glass_json,
+    reading_material_treatment, recommend_transparent_appearance, resolve_aberration_blur,
     resolve_background, resolve_background_appearance, resolve_background_palette,
     resolve_channel_scales, resolve_expanded_liquid_glass_theme, resolve_liquid_glass_tone,
     resolve_material_mode, resolve_specular_map_strength, rounded_rect_sdf,
@@ -69,10 +75,10 @@ pub use layout::{
     theme_shell_layout_to_data_attributes,
 };
 pub use modes::{
-    APP_ACCENT_COLORS, AppFontRendering, AppearanceModeSettings, ArtworkModeSettings,
-    BUILT_IN_THEME_FONTS, BuiltInFontCategory, BuiltInThemeFont, DEFAULT_THEME_TONE_SCHEDULE,
-    EqualizerModeSettings, IconModeSettings, LIGHT_FONT, LibraryModeSettings,
-    NavigationModeSettings, PlayerModeSettings, THEME_ACCENT_PALETTE_DARK,
+    APP_ACCENT_COLORS, APP_FONT_FAMILIES, AppFontRendering, AppearanceModeSettings,
+    ArtworkModeSettings, BUILT_IN_THEME_FONTS, BuiltInFontCategory, BuiltInThemeFont,
+    DEFAULT_THEME_TONE_SCHEDULE, EqualizerModeSettings, IconModeSettings, LIGHT_FONT,
+    LibraryModeSettings, NavigationModeSettings, PlayerModeSettings, THEME_ACCENT_PALETTE_DARK,
     THEME_ACCENT_PALETTE_PURE_WHITE, THEME_BACKGROUND_PALETTE_DARK,
     THEME_BACKGROUND_PALETTE_PURE_WHITE, THEME_ICON_SLOT_REGISTRY, THEME_MODE_DEFINITIONS,
     THEME_VISIBILITY_SLOT_IDS, ThemeAppearanceAccentSource, ThemeArtworkFrame, ThemeArtworkShadow,
@@ -87,10 +93,11 @@ pub use modes::{
     ThemeTitleCase, ThemeTitleColorStyle, ThemeToneSchedule, ThemeToneScheduling,
     ThemeVisibilitySlotId, TypographyModeSettings, app_font_css_variables,
     app_font_rendering_css_variables, default_theme_modes, find_unsupported_theme_mode_ids,
-    normalize_app_font_rendering, normalize_theme_modes_json, normalize_theme_tone_schedule,
-    resolve_app_accent_color, resolve_app_font_stack, resolve_scheduled_theme_tone,
-    resolve_theme_icon_classes, resolve_theme_modes, theme_accent_palettes,
-    theme_background_palettes, theme_modes_to_data_attributes,
+    normalize_app_accent_color, normalize_app_font_family, normalize_app_font_rendering,
+    normalize_theme_modes_json, normalize_theme_tone_schedule, resolve_app_accent_color,
+    resolve_app_font_stack, resolve_scheduled_theme_tone, resolve_theme_icon_classes,
+    resolve_theme_modes, theme_accent_palettes, theme_background_palettes,
+    theme_modes_to_data_attributes,
 };
 pub use presets::{
     BUILT_IN_PRESET_SPECS, BUILT_IN_THEME_PRESET_IDS, BUILT_IN_THEME_PRESETS, BuiltInThemePresetId,

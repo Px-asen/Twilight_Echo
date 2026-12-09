@@ -891,7 +891,7 @@ fn validate_plugin_manifest_json(raw: &serde_json::Value) -> ThemeResult<PluginM
     })
 }
 
-fn normalize_theme_contribution_json(
+pub(crate) fn normalize_theme_contribution_json(
     api_version: u32,
     plugin_types: &[String],
     raw: &serde_json::Value,

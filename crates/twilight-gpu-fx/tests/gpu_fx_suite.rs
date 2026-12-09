@@ -49,6 +49,210 @@ fn make_ctx(
     }
 }
 
+#[path = "support/mv_fixture.rs"]
+mod mv_fixture;
+
+/// Decode an actual H.264 movie off the creating thread, then read the GPUI shader's
+/// pixels. A timestamp-only check cannot distinguish a proper seek from a frozen frame.
+#[test]
+fn movie_follows_clock_and_renders_the_correct_film_frame() -> anyhow::Result<()> {
+    let tmp = std::env::temp_dir().join(format!(
+        "twilight-mv-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos()
+    ));
+    std::fs::create_dir(&tmp)?;
+    let path = tmp.join("film.mp4");
+    let result = (|| -> anyhow::Result<()> {
+        mv_fixture::clip(&path)?;
+        struct Clip(Vec<u8>);
+        impl MvReadAt for Clip {
+            fn byte_len(&self) -> u64 {
+                self.0.len() as u64
+            }
+            fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<usize> {
+                use std::io::Read;
+                // Force the adapter to handle legitimate partial reads.
+                let max = buf.len().min(997);
+                self.0
+                    .get(offset as usize..)
+                    .unwrap_or_default()
+                    .read(&mut buf[..max])
+            }
+        }
+        let bytes = Clip(std::fs::read(&path)?);
+        let frames = std::thread::spawn(move || -> anyhow::Result<_> {
+            let mut cursor =
+                MvFrameCursor::new(MvVideoDecoder::open_stream(Arc::new(bytes), None)?);
+            assert!((cursor.duration_seconds() - 8.).abs() < 0.15);
+            let mut frames = Vec::new();
+            for time in [1., 1., 5., 1.5, 1.55] {
+                let frame = cursor.frame_at(time)?.expect("movie picture").clone();
+                assert!(
+                    frame.pts_seconds <= time + 0.000_001 && time - frame.pts_seconds < 0.045,
+                    "{time}: {}",
+                    frame.pts_seconds
+                );
+                frames.push(frame);
+            }
+            if let (Some(a), Some(b)) = (frames[0].pixels.nv12(), frames[1].pixels.nv12()) {
+                assert!(
+                    Arc::ptr_eq(&a.y_plane, &b.y_plane),
+                    "frozen clock decoded a second sample"
+                );
+            } else if let (MvDecodedPixels::Rgba(a), MvDecodedPixels::Rgba(b)) =
+                (&frames[0].pixels, &frames[1].pixels)
+            {
+                assert!(Arc::ptr_eq(&a.pixels, &b.pixels));
+            } else {
+                panic!("format changed at rest");
+            }
+            Ok(frames)
+        })
+        .join()
+        .expect("decoder thread")?;
+        let dx = Dx11Context::new_headless()?;
+        let mut target = None;
+        let target = OffscreenTarget::ensure(
+            &mut target,
+            &dx.device,
+            160,
+            160,
+            DXGI_FORMAT_B8G8R8A8_UNORM,
+        )?;
+        let ctx = make_ctx(&dx, &target.rtv, None, 160, 160, 0.);
+        let mut renderer = Dx11MvRenderer::new(&dx.device)?;
+        for (i, frame) in frames.iter().enumerate() {
+            let image = renderer.render_to_offscreen(
+                &dx.context,
+                &ctx,
+                &frame.pixels,
+                MvDisplayMode::Cinema,
+            )?;
+            let pixels = dx.readback_rgba(&image)?;
+            let c = pixels.get_pixel(80, 80).0;
+            assert_eq!(pixels.get_pixel(80, 20).0, [0, 0, 0, 255]);
+            if i == 2 {
+                // Reference player: SMPTE170M matrix, primaries and video range.
+                let expected=[65u8,165,221];
+                assert!(c[..3].iter().zip(expected).all(|(&channel,v)|channel.abs_diff(v)<=4),"incorrect SD film color: {c:?}");
+            } else {
+                assert!(
+                    i16::from(c[0]) - i16::from(c[2]) > 90,
+                    "expected warm half: {c:?}"
+                );
+            }
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_file(tmp.join("film.mp4"));
+    let _ = std::fs::remove_dir(tmp);
+    result
+}
+
+#[test]
+fn stage_handoff_scales_and_fades_the_composited_image() -> anyhow::Result<()> {
+    use twilight_gpu_fx::stage_handoff::{HandoffCache, HandoffSurface};
+    let dx = Dx11Context::new_headless()?;
+    let (w, h) = (100, 80);
+    let pixels = (0..h)
+        .flat_map(|y| {
+            (0..w).flat_map(move |x| {
+                if x >= 50 && y >= 40 {
+                    [220u8, 120, 80, 255]
+                } else {
+                    [30, 50, 90, 255]
+                }
+            })
+        })
+        .collect::<Vec<_>>();
+    let (_texture, source) = create_rgba_texture(&dx.device, w, h, &pixels)?;
+    let mut slot = None;
+    let output = OffscreenTarget::ensure(&mut slot, &dx.device, w, h, DXGI_FORMAT_B8G8R8A8_UNORM)?;
+    let ctx = make_ctx(&dx, &output.rtv, Some(&source), w, h, 0.);
+    let s = HandoffSurface {
+        cache: HandoffCache::default(),
+        zoom: 0.8,
+        offset_px: 8.,
+        opacity: 0.5,
+        background: 0x14283c,
+    };
+    s.paint_dx11(&ctx)?;
+    let img = dx.readback_rgba(&output.texture)?;
+    assert_eq!(img.get_pixel(5, 5).0, [20, 40, 60, 255]);
+    assert_eq!(img.get_pixel(75, 46).0, [25, 45, 75, 255]);
+    assert_eq!(img.get_pixel(75, 50).0, [120, 80, 70, 255]);
+    Ok(())
+}
+
+#[test]
+fn neutral_backdrop_blur_respects_clip_and_preserves_colour_and_alpha() -> anyhow::Result<()> {
+    use twilight_gpu_fx::backdrop_blur::{BackdropBlurCache, BackdropBlurSurface};
+
+    let dx = Dx11Context::new_headless()?;
+    let (w, h) = (96, 72);
+    let dark = [24, 42, 60, 160];
+    let light = [120, 102, 84, 160];
+    let pixels: Vec<_> = (0..h)
+        .flat_map(|y| (0..w).flat_map(move |x| if x >= 48 && y >= 36 { light } else { dark }))
+        .collect();
+    let (_texture, source) = create_rgba_texture(&dx.device, w, h, &pixels)?;
+    let mut slot = None;
+    let output = OffscreenTarget::ensure(&mut slot, &dx.device, w, h, DXGI_FORMAT_B8G8R8A8_UNORM)?;
+    // SAFETY: same-device live RTV; make pixels untouched by the surface distinguishable.
+    unsafe { dx.context.ClearRenderTargetView(&output.rtv, &[0.; 4]) };
+    let mut ctx = make_ctx(&dx, &output.rtv, Some(&source), w, h, 0.);
+    ctx.bounds.origin.x = ScaledPixels(8.);
+    ctx.content_mask.bounds.origin.y = ScaledPixels(10.);
+    let fx = BackdropBlurSurface::new(4., BackdropBlurCache::default());
+    assert!(fx.is_optional() && fx.needs_backdrop());
+    fx.paint_dx11(&ctx)?;
+    let img = dx.readback_rgba(&output.texture)?;
+    assert_eq!(img.get_pixel(7, 30).0, [0; 4]); // outside element
+    assert_eq!(img.get_pixel(50, 9).0, [0; 4]); // outside content mask
+    assert_eq!(img.get_pixel(22, 27).0, dark); // constant areas must not change hue or alpha
+    assert_eq!(img.get_pixel(80, 60).0, light);
+    // Both horizontal and vertical edges diffuse outward, and remain monotonic.
+    for (outer, near, inner) in [
+        ((42, 60), (46, 60), (50, 60)),
+        ((76, 30), (76, 34), (76, 38)),
+    ] {
+        let red = |(x, y)| img.get_pixel(x, y).0[0];
+        assert!(dark[0] < red(outer) && red(outer) < red(near));
+        assert!(red(near) < red(inner) && red(inner) < light[0]);
+        assert_eq!(img.get_pixel(near.0, near.1).0[3], 160);
+    }
+    Ok(())
+}
+
+#[test]
+fn rounded_backdrop_filter_keeps_corners_clear_and_saturates_even_with_zero_blur()
+-> anyhow::Result<()> {
+    use twilight_gpu_fx::backdrop_blur::{BackdropBlurCache, BackdropBlurSurface};
+    let dx = Dx11Context::new_headless()?;
+    let (w, h) = (60, 30);
+    let pixels = [130, 80, 50, 200].repeat((w * h) as usize);
+    let (_texture, source) = create_rgba_texture(&dx.device, w, h, &pixels)?;
+    let mut slot = None;
+    let output = OffscreenTarget::ensure(&mut slot, &dx.device, w, h, DXGI_FORMAT_B8G8R8A8_UNORM)?;
+    unsafe {
+        dx.context.ClearRenderTargetView(&output.rtv, &[0.; 4]);
+    }
+    let ctx = make_ctx(&dx, &output.rtv, Some(&source), w, h, 0.);
+    BackdropBlurSurface::new(0., BackdropBlurCache::default())
+        .rounded_filter(15., 1.4)
+        .paint_dx11(&ctx)?;
+    let im = dx.readback_rgba(&output.texture)?;
+    assert_eq!(im.get_pixel(1, 1).0, [0; 4]);
+    assert_eq!(im.get_pixel(w - 2, h - 2).0, [0; 4]);
+    let [r, g, b, a] = im.get_pixel(w / 2, h / 2).0;
+    assert!(r > 140 && g < 80 && b < 40, "filtered: {r}, {g}, {b}");
+    assert_eq!(a, 200);
+    Ok(())
+}
+
 #[test]
 fn oklab_roundtrip_and_gamut_clip() {
     let samples = [
@@ -401,7 +605,10 @@ fn mv_sync_and_media_foundation_init() {
 
     let sync = MvSyncController::default();
     assert_eq!(MvDisplayMode::Ambient.video_opacity(), 0.24);
-    assert_eq!(MvDisplayMode::Lyrics.video_opacity(), 0.72);
+    assert_eq!(
+        MvDisplayMode::Lyrics.video_opacity(),
+        MvDisplayMode::Ambient.video_opacity()
+    );
     assert_eq!(MvDisplayMode::Cinema.video_opacity(), 1.0);
 
     // Muted drift <= 0.09 -> no seek, rate 1.0
@@ -653,6 +860,26 @@ fn dx11_gpu_executes_liquid_glass_fluid_lyric_and_mv_shaders() {
     assert!(blue_bar[2] > 200 && blue_bar[0] < 40 && blue_bar[1] < 40);
 
     // ------------------------------------------------------------------------
+    // 2:1 film in a square viewport: cinema letterboxes, ambient center-crops.
+    let square = make_ctx(&dx, &dummy.rtv, None, 64, 64, 0.);
+    let film = MvDecodedPixels::Nv12(synthesize_test_nv12_frame(128, 64, 0));
+    let square_pixels = |renderer: &mut Dx11MvRenderer, mode| {
+        let texture = renderer
+            .render_to_offscreen(&dx.context, &square, &film, mode)
+            .unwrap();
+        dx.readback_rgba(&texture).unwrap()
+    };
+    let cinema = square_pixels(&mut mv_renderer, MvDisplayMode::Cinema);
+    for y in [0, 15, 48, 63] {
+        assert_eq!(cinema.get_pixel(8, y).0, [0, 0, 0, 255]);
+    }
+    assert!(cinema.get_pixel(8, 16)[0] > 230);
+    let ambient = square_pixels(&mut mv_renderer, MvDisplayMode::Ambient);
+    let left = ambient.get_pixel(8, 0).0; // yellow, not the outer white band
+    let right = ambient.get_pixel(56, 63).0; // red, not the outer blue band
+    assert!(left[0] > 25 && left[1] > 25 && left[2] < 12, "{left:?}");
+    assert!(right[0] > 35 && right[1] < 12 && right[2] < 12, "{right:?}");
+
     // 5. Polymorphic gpui::CustomGpuSurface Trait Integration
     // ------------------------------------------------------------------------
     let custom_fluid = FluidBackdropSurface::new(FluidBackdropState::default());
@@ -716,4 +943,192 @@ fn dx11_gpu_executes_liquid_glass_fluid_lyric_and_mv_shaders() {
     });
     scene.finish();
     assert_eq!(scene.surfaces.len(), 2);
+}
+
+#[test]
+fn wallpaper_backdrop_applies_blur_dim_brightness_scale_and_position() {
+    let dx = Dx11Context::new_headless().expect("DX11 headless");
+    let mut dummy_rtv = None;
+    let dummy = OffscreenTarget::ensure(
+        &mut dummy_rtv,
+        &dx.device,
+        64,
+        64,
+        windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
+    )
+    .expect("dummy target");
+    let ctx = make_ctx(&dx, &dummy.rtv, None, 64, 64, 0.0);
+
+    // 128x64 image: left half pure red, right half pure blue
+    let mut img_rgba = vec![0u8; 128 * 64 * 4];
+    for y in 0..64 {
+        for x in 0..128 {
+            let p = (y * 128 + x) * 4;
+            if x < 64 {
+                img_rgba[p] = 240;
+                img_rgba[p + 1] = 20;
+                img_rgba[p + 2] = 20;
+            } else {
+                img_rgba[p] = 20;
+                img_rgba[p + 1] = 20;
+                img_rgba[p + 2] = 240;
+            }
+            img_rgba[p + 3] = 255;
+        }
+    }
+    let bmp = WallpaperImageBitmap {
+        cache_key: "test-split".into(),
+        width: 128,
+        height: 64,
+        rgba_pixels: Arc::from(img_rgba),
+    };
+
+    let mut renderer = Dx11WallpaperBackdropRenderer::new(&dx.device).expect("wallpaper renderer");
+
+    // Left position -> samples red half
+    let left_tex = renderer
+        .render_to_offscreen(
+            &dx.context,
+            &ctx,
+            &WallpaperBackdropParams {
+                image: Some(bmp.clone()),
+                position_x: 0.0,
+                position_y: 0.5,
+                scale: 1.0,
+                ..Default::default()
+            },
+        )
+        .expect("left render");
+    let left_img = dx.readback_rgba(&left_tex).expect("readback left");
+    let c_left = left_img.get_pixel(32, 32).0;
+    assert!(c_left[0] > 200 && c_left[2] < 40, "expected red: {c_left:?}");
+
+    // Right position -> samples blue half
+    let right_tex = renderer
+        .render_to_offscreen(
+            &dx.context,
+            &ctx,
+            &WallpaperBackdropParams {
+                image: Some(bmp.clone()),
+                position_x: 1.0,
+                position_y: 0.5,
+                scale: 1.0,
+                ..Default::default()
+            },
+        )
+        .expect("right render");
+    let right_img = dx.readback_rgba(&right_tex).expect("readback right");
+    let c_right = right_img.get_pixel(32, 32).0;
+    assert!(
+        c_right[2] > 200 && c_right[0] < 40,
+        "expected blue: {c_right:?}"
+    );
+
+    // Dim + brightness cuts luminance
+    let dim_tex = renderer
+        .render_to_offscreen(
+            &dx.context,
+            &ctx,
+            &WallpaperBackdropParams {
+                image: Some(bmp.clone()),
+                position_x: 0.0,
+                brightness: 0.5,
+                dim: 0.5,
+                ..Default::default()
+            },
+        )
+        .expect("dim render");
+    let dim_img = dx.readback_rgba(&dim_tex).expect("readback dim");
+    let c_dim = dim_img.get_pixel(32, 32).0;
+    assert!(
+        c_dim[0] < 80 && c_dim[0] > 30,
+        "expected dimmed red (~60): {c_dim:?}"
+    );
+
+    // Center position + blur softens boundary between red and blue
+    let blur_tex = renderer
+        .render_to_offscreen(
+            &dx.context,
+            &ctx,
+            &WallpaperBackdropParams {
+                image: Some(bmp),
+                position_x: 0.5,
+                blur_px: 12.0,
+                ..Default::default()
+            },
+        )
+        .expect("blur render");
+    let blur_img = dx.readback_rgba(&blur_tex).expect("readback blur");
+    let c_center = blur_img.get_pixel(32, 32).0;
+    assert!(
+        c_center[0] > 70 && c_center[2] > 70,
+        "expected blurred purple boundary mix: {c_center:?}"
+    );
+}
+
+#[test]
+fn liquid_glass_live_backdrop_sampling_drives_adaptive_tone() {
+    let dx = Dx11Context::new_headless().expect("DX11 headless");
+    let mut target = None;
+    let dst = OffscreenTarget::ensure(
+        &mut target,
+        &dx.device,
+        64,
+        64,
+        windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
+    )
+    .expect("target");
+    let white_bg = vec![245u8; 64 * 64 * 4];
+    let (_bg_tex, bg_srv) = create_rgba_texture(&dx.device, 64, 64, &white_bg).expect("bg");
+
+    let mut params = LiquidGlassSurfaceParams::default();
+    params.app_tone = MaterialTone::Light;
+    params.settings.adaptive_tone = true;
+    params.settings.over_light = false;
+    params.sampled_luminance = None;
+
+    let surface = LiquidGlassSurface::new(params);
+    assert!(surface.sampled_luminance().is_none());
+
+    let ctx = make_ctx(&dx, &dst.rtv, Some(&bg_srv), 64, 64, 12.0);
+    surface
+        .paint_dx11(&ctx)
+        .expect("LiquidGlassSurface paint_dx11 with live backdrop sampling");
+
+    let luma = surface
+        .sampled_luminance()
+        .expect("DX11 adaptive_tone should sample backdrop luminance");
+    assert!(
+        luma > ADAPTIVE_TONE_LUMINANCE_THRESHOLD,
+        "expected bright white backdrop luminance > 0.62, got {luma}"
+    );
+}
+
+#[test]
+fn wallpaper_presentation_applies_object_fit_scrim_perspective_and_quality_on_dx11()->anyhow::Result<()>{
+ use twilight_gpu_fx::mv_video::{WallpaperPresentation as P,WallpaperFit as Fit};
+ let dx=Dx11Context::new_headless()?;let mut storage=None;
+ let target=OffscreenTarget::ensure(&mut storage,&dx.device,200,180,DXGI_FORMAT_B8G8R8A8_UNORM)?;
+ let ctx=make_ctx(&dx,&target.rtv,None,200,180,0.);
+ let surface=MvVideoSurface::new(MvDisplayMode::Wallpaper);
+ let paint=|layout:P|->anyhow::Result<Vec<u8>>{surface.set_wallpaper_layout(layout);surface.paint_dx11(&ctx)?;Ok(dx.readback_rgba(&target.texture)?.into_raw())};
+ let picture=|w:u32,h:u32,bytes:Vec<u8>|MvDecodedPixels::Rgba(gpui::SurfaceRgbaFrame{width:w,height:h,pixels:bytes.into(),is_bgra:false,opacity:1.,uv_origin:[0.,0.],uv_size:[1.,1.]});
+ let mut bars=vec![];for _ in 0..10{for x in 0..40{bars.extend_from_slice(if x<10||x>=30{&[250,0,0,255]}else{&[0,240,0,255]});}}
+ surface.set_picture(Some(picture(40,10,bars)));
+ let pixel=|image:&[u8],x:usize,y:usize|<[u8;4]>::try_from(&image[(200*y+x)*4..(200*y+x+1)*4]).unwrap();
+ let base=P{darkening:0.,..Default::default()};
+ let cover=paint(base)?;assert!(pixel(&cover,2,90)[1]>200);
+ let fill=paint(P{fit:Fit::Fill,..base})?;assert!(pixel(&fill,2,90)[0]>220);
+ let contain=paint(P{fit:Fit::Contain,darkening:0.5,..base})?;assert!(pixel(&contain,100,3)[..3].iter().all(|c|*c<3));assert!((114..=125).contains(&pixel(&contain,100,90)[1]));
+ let moved=paint(P{fit:Fit::Contain,x:0.4,y:0.4,z:150.,zoom:0.5,..base})?;assert!(pixel(&moved,100,90)[..3].iter().all(|c|*c<3));
+ // A comb above the 720p raster frequency distinguishes actual sampling from a settings-only switch.
+ let mut comb=Vec::with_capacity(36*1440*4);
+ for y in 0..1440{for _ in 0..36{let c=if y%2==0{0}else{240};comb.extend([c,c,c,255]);}}
+ surface.set_picture(Some(picture(36,1440,comb)));
+ let native=paint(P{fit:Fit::Fill,..base})?;let low=paint(P{fit:Fit::Fill,raster_height:720,..base})?;
+ let mean=|v:&[u8]|(0..180).map(|y|pixel(v,100,y)[0] as i32).collect::<Vec<_>>();
+ // The actual presentations can coincide at an exactly 8:1 viewport. Shift the
+ // element by a fractional device pixel to reveal the original signal's phase.
+ let shifted=paint(P{fit:Fit::Fill,y:0.001,..base})?;let shifted_low=paint(P{fit:Fit::Fill,y:0.001,raster_height:720,..base})?;
+ assert!(mean(&low).iter().all(|v|(110..=130).contains(v)));assert!(mean(&shifted).iter().zip(mean(&shifted_low)).filter(|(a,b)|(**a-*b).abs()>20).count()>140);assert_eq!(native.len(),low.len());Ok(())
 }
