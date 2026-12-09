@@ -154,6 +154,8 @@
 
 ## 下载与安装
 
+**Windows GPUI 便携预览版**使用独立资料目录，可与 Electron 原版并存。此分支提供源码，Windows x64 的构建、打包、启动和回退步骤见[便携版指南](./docs/GPUI_PORTABLE.md)。下方下载链接为原版客户端。
+
 **[前往 GitHub Releases 下载最新版本 →](https://github.com/Px-asen/Twilight_Echo/releases/latest)**
 
 | 平台 | 推荐安装包 | 安装说明 |

@@ -154,6 +154,8 @@ Dynamic cover-art ambient lighting blends seamlessly with bilingual synchronized
 
 ## Download & Installation
 
+**Windows GPUI portable preview** uses a separate profile alongside Electron. Build the Windows x64 preview from this branch using the [build, packaging and rollback guide](./docs/GPUI_PORTABLE.md). The downloads below are for the original client.
+
 **[Download the Latest Release from GitHub Releases →](https://github.com/Px-asen/Twilight_Echo/releases/latest)**
 
 | Platform | Recommended Package | Installation Notes |
