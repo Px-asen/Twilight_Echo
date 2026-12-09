@@ -1,0 +1,61 @@
+{
+  "genres": [
+    ["波萨诺瓦", "Bossa nova"],
+    ["室内流行", "Chamber pop"],
+    ["昆比亚", "Cumbia"],
+    ["回响", "Dub"],
+    ["梦幻流行", "Dream Pop"],
+    ["弗拉门戈", "Flamenco"],
+    ["脚步舞曲", "Footwork"],
+    ["车库", "Garage"],
+    ["戈姆", "Gqom"],
+    ["高生命", "Highlife"],
+    ["泽西俱乐部", "Jersey club"],
+    ["德国实验摇滚", "Krautrock"],
+    ["夸伊托", "Kwaito"],
+    ["数学摇滚", "Math rock"],
+    ["新灵魂", "Neo-soul"],
+    ["后摇滚", "Post-rock"],
+    ["自赏", "Shoegaze"],
+    ["苏库斯", "Soukous"],
+    ["塔拉布", "Taarab"],
+    ["探戈", "Tango"],
+    ["热带主义", "Tropicália"],
+    ["祖克", "Zouk"]
+  ],
+  "evidence": [
+    [
+      "夜航",
+      "本地音轨",
+      "local",
+      [
+        "Night Jazz",
+        "Night Jazz",
+        "Cloud Pop",
+        "Light Folk",
+        "Late Ambient",
+        "Drift",
+        "Pulse",
+        "City Lights",
+        "Wave",
+        "Soft Focus",
+        "Nocturne",
+        "Sleepy",
+        "Dream Scene",
+        "Post Night",
+        "Slow Breaks",
+        "Bright Folk",
+        "Cloud Notes",
+        "Evening",
+        "Warm Tape",
+        "Road Song",
+        "Mono Loop",
+        "Daylight",
+        "Garden",
+        "Moonlit",
+        "Dusk"
+      ]
+    ],
+    ["雾都", "流媒体", "qq", ["Night Jazz", "Cloud Pop"]]
+  ]
+}

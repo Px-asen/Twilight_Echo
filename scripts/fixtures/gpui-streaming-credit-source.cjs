@@ -1,0 +1,10 @@
+'use strict'
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path')
+module.exports=async({ask,evalPage,wait,win,out})=>{
+ const pause=()=>evalPage(`(()=>{for(const a of document.getAnimations())if(a.animationName?.startsWith('home-rise')){a.pause();a.currentTime=260}return true})()`)
+ const find=ix=>`[...document.querySelectorAll('.chart-row')][0].querySelectorAll('.artist-link')[${ix}]`
+ const scroll=async expr=>{const box=await evalPage(`(()=>{const e=${expr};e.scrollIntoView({block:'center'});const b=e.getBoundingClientRect();return [b.x,b.y,b.width,b.height]})()`);return {x:box[0]+box[2]/2,y:box[1]+box[3]/2}}
+ const click=async p=>{for(const type of ['mouseMove','mouseDown','mouseUp'])await win.webContents.sendInputEvent({type,...p})}
+ await pause();const point=await scroll(find(1));fs.writeFileSync(path.join(out,'chart-credits.png'),(await win.webContents.capturePage()).toPNG());await click(point);await wait('document.querySelector("#back")');let events=await evalPage('flowFixture.events()');assert.deepEqual(events.map(e=>[e.type,e.artist.id]),[['artist','credit-42']]);
+ await evalPage('document.querySelector("#back").click()');await wait('document.querySelector(".chart-row")');await pause();await scroll(find(0));await ask('Emulation.setFocusEmulationEnabled',{enabled:true});await evalPage(`${find(0)}.focus()`);for(const type of ['rawKeyDown','char','keyUp'])await ask('Input.dispatchKeyEvent',{type,key:'Enter',code:'Enter',text:type==='char'?'\r':'',windowsVirtualKeyCode:13,nativeVirtualKeyCode:13});await wait('document.querySelector("#back")');await evalPage('document.querySelector("#back").click()');await wait('document.querySelector(".chart-row")');await pause();await click(await scroll('document.querySelector(".chart-row .chart-duration")'));events=await evalPage('flowFixture.events()');assert.deepEqual(events.map(e=>e.type),['artist','artist','play']);assert.equal(events[1].artist.name,'Meridian Ensemble');assert.equal(events[2].total,225);return {completed:true,pointer:point,events}
+}

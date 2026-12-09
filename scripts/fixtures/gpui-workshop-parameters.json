@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "controls": [
+    {"id":"sample-number","label":"示例距离","group":"验收参数","type":"number","variable":"--sample-number","defaults":{"pureWhite":"12px","dark":"24px"},"min":0,"max":50,"step":0.5,"description":"保留来源值单位；可输入精确数值。"},
+    {"id":"sample-flag","label":"示例开关","group":"验收参数","type":"boolean","variable":"--sample-flag","defaults":{"pureWhite":"off","dark":"on"},"checkedValue":"on","uncheckedValue":"off"},
+    {"id":"sample-select","label":"示例样式","group":"验收参数","type":"select","variable":"--sample-select","defaults":{"pureWhite":"soft","dark":"strong"},"options":["none","soft","strong"]},
+    {"id":"sample-text","label":"示例文字","group":"验收参数","type":"text","variable":"--sample-text","defaults":{"pureWhite":"sample","dark":"dark sample"}},
+    {"id":"sample-color","label":"示例颜色","group":"验收参数","type":"color","variable":"--sample-color","defaults":{"pureWhite":"rgba(18,52,86,0.6)","dark":"#abcdef"}}
+  ]
+}

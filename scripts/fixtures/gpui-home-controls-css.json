@@ -1,0 +1,11 @@
+[
+  {"name":"baseline","width":1180,"css":""},
+  {"name":"normal-loses","width":1180,"css":".transport-play{background-color:#a83465;color:#123456;border-radius:4px}.empty-cta{color:#123456}"},
+  {"name":"variables","width":1180,"css":".home{--home-ink:#28564e!important;--home-muted:#864467!important;--home-card:#e4eee8!important;--home-line:#87a996!important;--home-radius-lg:12px!important;--home-accent:#ad5a90!important}"},
+  {"name":"button-authored","width":1180,"css":".home .hero-actions{gap:24px!important;margin-top:32px!important}.home button.transport-play{background-color:#365e75!important;color:#ffedbc!important;border-radius:12px!important;height:50px!important}.home .transport-play-label{letter-spacing:1px!important}.home .hero-secondary{color:#78466c!important;border-color:#a4749e!important;background-color:#eee4ed!important;border-radius:12px!important}.home .hero-secondary span{font-size:16px!important}"},
+  {"name":"button-narrow","width":640,"css":".home .hero-actions{gap:16px!important}.home button.transport-play{background-color:#365e75!important;color:#ffedbc!important;border-radius:12px!important}.home .hero-secondary{border-color:#a4749e!important;color:#78466c!important}"},
+  {"name":"empty-baseline","width":1180,"state":"empty","css":""},
+  {"name":"empty-authored","width":1180,"state":"empty","css":".home{--home-ink:#28564e!important;--home-line:#87a996!important;--home-card:#e4eee8!important}.home .empty-stage{border-radius:12px!important}.home .empty-title{font-size:34px!important;color:#78466c!important}.home button.empty-cta{background-color:#365e75!important;color:#ffedbc!important;border-radius:12px!important}.empty-chips span{background-color:#ece5ef!important;color:#754d83!important}"},
+  {"name":"empty-narrow","width":640,"state":"empty","css":".home .empty-title{font-size:30px!important}.home .empty-cta{color:#ffedbc!important;background-color:#365e75!important}.empty-chips span{border-color:#a4749e!important}"},
+  {"name":"restored","width":1180,"css":""}
+]

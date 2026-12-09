@@ -1,0 +1,5739 @@
+{
+  "schemaVersion": 1,
+  "project": {
+    "schemaVersion": 1,
+    "id": "4ce12c82-11c9-48be-af4d-b9c507c01910",
+    "revision": 0,
+    "name": "色板与基础更新验收",
+    "author": "",
+    "description": "Twilight Echo 的基准外观与完整功能可见性。",
+    "version": "1.0.0",
+    "updatedAt": "2026-11-28T00:00:00.000Z",
+    "base": {
+      "author": "来源作者",
+      "license": "MIT",
+      "css": "\nhtml:root[data-theme]{--te-font-stroke:0px!important;--te-font-smoothing:auto!important;--te-font-rendering:auto!important}\n\n.side-menu{background-color:#e5edf5!important}",
+      "variables": {},
+      "structured": {
+        "schemaVersion": 3,
+        "variants": {
+          "pureWhite": {
+            "tokens": {
+              "color.primary.500": "#2563eb",
+              "color.primary.400": "#3f76ed",
+              "color.primary.300": "#789ef3",
+              "color.primary.rgb": "37, 99, 235",
+              "color.favorite": "#db2777",
+              "color.success": "#16a34a",
+              "color.warning": "#d97706",
+              "color.info": "#2563eb",
+              "color.accentCyan": "#0891b2",
+              "color.neutral.50": "#ffffff",
+              "color.neutral.100": "#f8fafc",
+              "color.neutral.200": "#e5e7eb",
+              "color.neutral.300": "#d1d5db",
+              "color.neutral.500": "#64748b",
+              "color.neutral.700": "#334155",
+              "color.neutral.900": "#0f172a",
+              "surface.app": "#f4f4f7",
+              "surface.local": "#f4f4f7",
+              "surface.settings": "#f5f6f8",
+              "surface.streaming": "#f4f4f7",
+              "surface.player": "#f4f4f7",
+              "background.gradientStart": "#eff6ff",
+              "background.gradientEnd": "#f5f3ff",
+              "background.gradientAngle": "135deg",
+              "background.coverBlur": "28px",
+              "background.overlayOpacity": "12%",
+              "shell.control.text": "#0f172a",
+              "shell.control.hoverSurface": "rgba(37, 99, 235, 0.08)",
+              "settings.text.primary": "#1a1a1a",
+              "settings.text.muted": "#626b78",
+              "settings.control.surface": "#ffffff",
+              "settings.control.border": "rgba(15, 23, 42, 0.06)",
+              "settings.panel.border": "transparent",
+              "settings.navigation.text": "#5c6370",
+              "settings.navigation.hoverSurface": "rgba(15, 23, 42, 0.04)",
+              "settings.navigation.activeSurface": "#ffffff",
+              "navigation.surface": "rgba(255, 255, 255, 0.94)",
+              "navigation.border": "rgba(0, 0, 0, 0.05)",
+              "navigation.shadow": "4px 0 24px rgba(15, 23, 42, 0.03)",
+              "navigation.text": "#475569",
+              "navigation.icon": "#64748b",
+              "navigation.hoverSurface": "rgba(15, 23, 42, 0.04)",
+              "navigation.hoverText": "#0f172a",
+              "navigation.activeSurface": "rgba(37, 99, 235, 0.08)",
+              "navigation.activeText": "#2563eb",
+              "navigation.indicator": "#2563eb",
+              "navigation.opacity": "94%",
+              "navigation.radius": "0px",
+              "library.page.surface": "linear-gradient(180deg, rgba(255, 255, 255, 0.96), rgba(255, 255, 255, 0.9))",
+              "library.table.surface": "rgba(255, 255, 255, 0.16)",
+              "library.table.border": "rgba(255, 255, 255, 0.52)",
+              "library.table.shadow": "0 26px 78px rgba(86, 70, 160, 0.1)",
+              "library.row.text": "#334155",
+              "library.row.hoverSurface": "rgba(255, 255, 255, 0.22)",
+              "library.selection.surface": "rgba(15, 23, 42, 0.045)",
+              "library.selection.hoverSurface": "rgba(15, 23, 42, 0.07)",
+              "library.selection.indicator": "rgba(15, 23, 42, 0.55)",
+              "library.icon": "#64748b",
+              "library.iconSize": "18px",
+              "library.selection.radius": "10px",
+              "library.selection.inlineInset": "0px",
+              "library.coverRadius": "8px",
+              "library.titleOverlayOpacity": "72%",
+              "library.actionSurface": "rgba(37, 99, 235, 0.08)",
+              "library.actionRadius": "12px",
+              "surface.card": "#ffffff",
+              "surface.cardBorder": "rgba(15, 23, 42, 0.08)",
+              "surface.subtle": "#f8fafc",
+              "surface.hover": "#f3f4f6",
+              "surface.active": "rgba(37, 99, 235, 0.1)",
+              "material.glass": "rgba(255, 255, 255, 0.94)",
+              "material.glassStrong": "rgba(255, 255, 255, 0.98)",
+              "material.glassBorder": "rgba(15, 23, 42, 0.1)",
+              "material.glassShadow": "0 16px 42px rgba(15, 23, 42, 0.08)",
+              "material.surfaceOpacity": "100%",
+              "material.glowMain": "rgba(37, 99, 235, 0.14)",
+              "material.glowSoft": "rgba(59, 130, 246, 0.08)",
+              "material.glowCyan": "rgba(8, 145, 178, 0.08)",
+              "typography.sans": "'Inter', 'Plus Jakarta Sans', 'MiSans', 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Hiragino Sans GB', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
+              "typography.display": "'Inter', 'Plus Jakarta Sans', 'MiSans', 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Hiragino Sans GB', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
+              "typography.rounded": "'Inter', 'Plus Jakarta Sans', 'MiSans', 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Hiragino Sans GB', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
+              "typography.titleWeight": "700",
+              "typography.bodyWeight": "500",
+              "typography.metaWeight": "400",
+              "typography.bodySize": "14px",
+              "typography.chromeText": "#475569",
+              "shape.cardRadius": "16px",
+              "shape.globalRadius": "10px",
+              "shape.dialogRadius": "8px",
+              "shape.searchRadius": "10px",
+              "shape.toastRadius": "8px",
+              "shape.trackTitleRadius": "6px",
+              "material.trackTitleOpacity": "0%",
+              "shape.cardBorderWidth": "1px",
+              "material.cardBlur": "20px",
+              "material.cardSaturation": "150%",
+              "layout.uiScale": "0.94",
+              "layout.menuWidth": "clamp(224px, 18vw, 260px)",
+              "playback.text.page": "#f4f7fb",
+              "playback.accent": "#2563eb",
+              "playback.backdrop.filter": "blur(58px) saturate(1.22) brightness(0.52)",
+              "playback.backdrop.scrim": "linear-gradient(180deg, rgba(5, 7, 11, 0.72) 0%, rgba(5, 7, 11, 0.74) 52%, rgba(5, 7, 11, 0.78) 100%)",
+              "playback.backdrop.highlight": "rgba(255, 255, 255, 0.12)",
+              "playback.backdrop.fluid": "linear-gradient(135deg, #0f172a, #1e3a5f, #312e81, #1e3a5f, #0f172a)",
+              "playback.backdrop.tempo": "18s",
+              "playback.cover.scale": "100%",
+              "playback.stage.spread": "40px",
+              "playback.stage.span": "820px",
+              "playback.cover.surface": "rgba(15, 23, 42, 0.08)",
+              "playback.cover.shadow": "0 26px 70px rgba(15, 23, 42, 0.28)",
+              "playback.cover.border": "rgba(255, 255, 255, 0.14)",
+              "playback.cover.radius": "26px",
+              "playback.cover.placeholderText": "rgba(255, 255, 255, 0.34)",
+              "playback.track.title": "#ffffff",
+              "playback.track.artist": "rgba(255, 255, 255, 0.78)",
+              "playback.track.album": "rgba(255, 255, 255, 0.48)",
+              "playback.lyrics.text": "rgba(255, 255, 255, 0.42)",
+              "playback.lyrics.hoverText": "rgba(255, 255, 255, 0.74)",
+              "playback.lyrics.activeText": "#ffffff",
+              "playback.lyrics.karaoke": "#ffffff",
+              "playback.lyrics.activeSurface": "rgba(255, 255, 255, 0.08)",
+              "playback.lyrics.activeBorder": "rgba(255, 255, 255, 0.1)",
+              "playback.lyrics.activeShadow": "0 14px 28px rgba(0, 0, 0, 0.18)",
+              "playback.lyrics.translation": "rgba(255, 255, 255, 0.58)",
+              "playback.lyrics.translationActive": "rgba(255, 255, 255, 0.82)",
+              "playback.lyrics.romanization": "rgba(255, 255, 255, 0.46)",
+              "playback.lyrics.romanizationActive": "rgba(255, 255, 255, 0.72)",
+              "playback.lyrics.density": "10px",
+              "playback.lyrics.activeScale": "102%",
+              "playback.lyrics.inactiveOpacity": "66%",
+              "playback.lyrics.inactiveBlur": "0.8px",
+              "playback.control.surface": "rgba(255, 255, 255, 0.08)",
+              "playback.control.border": "rgba(255, 255, 255, 0.1)",
+              "playback.control.text": "rgba(255, 255, 255, 0.7)",
+              "playback.control.hoverSurface": "rgba(255, 255, 255, 0.14)",
+              "playback.control.hoverBorder": "rgba(255, 255, 255, 0.16)",
+              "playback.control.hoverText": "rgba(255, 255, 255, 0.92)",
+              "playback.control.hoverShadow": "0 4px 12px rgba(0, 0, 0, 0.18)",
+              "playback.cover.size": "100%",
+              "playback.artwork.listRadius": "12px",
+              "playback.control.size": "32px",
+              "playback.control.playSize": "44px",
+              "playback.control.gap": "12px",
+              "playback.control.radius": "999px",
+              "playback.control.borderWidth": "0px",
+              "playback.progress.track": "rgba(37, 99, 235, 0.16)",
+              "playback.progress.fill": "linear-gradient(90deg, #2563eb, #0d9488)",
+              "playback.progress.height": "6px",
+              "playback.progress.radius": "999px",
+              "playback.progress.thumbSize": "12px",
+              "playback.time.surface": "rgba(37, 99, 235, 0.08)",
+              "playback.time.radius": "8px",
+              "playback.time.opacity": "0%",
+              "playback.equalizer.panelSurface": "#ffffff",
+              "playback.equalizer.panelBorder": "rgba(15, 23, 42, 0.08)",
+              "playback.equalizer.panelRadius": "20px",
+              "playback.equalizer.sliderTrack": "rgba(15, 23, 42, 0.06)",
+              "playback.equalizer.sliderFill": "linear-gradient(to top, #2563eb, #14b8a6)",
+              "playback.equalizer.sliderThumb": "#ffffff",
+              "playback.equalizer.sliderThumbSize": "20px",
+              "playback.equalizer.grid": "rgba(15, 23, 42, 0.07)",
+              "playback.equalizer.guide": "rgba(37, 99, 235, 0.45)",
+              "playback.equalizer.spectrum": "#2563eb",
+              "playback.equalizer.buttonSurface": "rgba(37, 99, 235, 0.08)",
+              "playback.equalizer.buttonRadius": "10px",
+              "playback.equalizer.knobSize": "18px",
+              "motion.enter": "cubic-bezier(0.4, 0, 0.2, 1)",
+              "motion.soft": "cubic-bezier(0.22, 1, 0.36, 1)"
+            }
+          },
+          "dark": {
+            "tokens": {
+              "color.primary.500": "#2563eb",
+              "color.primary.400": "#4c7fef",
+              "color.primary.300": "#85a8f4",
+              "color.primary.rgb": "37, 99, 235",
+              "color.favorite": "#d94f7d",
+              "color.success": "#14b881",
+              "color.warning": "#f59e0b",
+              "color.info": "#38bdf8",
+              "color.accentCyan": "#2dd4bf",
+              "color.neutral.50": "#050505",
+              "color.neutral.100": "#111111",
+              "color.neutral.200": "#1f1f1f",
+              "color.neutral.300": "#343434",
+              "color.neutral.500": "#9b9b9b",
+              "color.neutral.700": "#d8d8d8",
+              "color.neutral.900": "#f7f7f2",
+              "surface.app": "#17181a",
+              "surface.local": "#17181a",
+              "surface.settings": "#17181a",
+              "surface.streaming": "#17181a",
+              "surface.player": "#17181a",
+              "background.gradientStart": "#111827",
+              "background.gradientEnd": "#1d1728",
+              "background.gradientAngle": "135deg",
+              "background.coverBlur": "36px",
+              "background.overlayOpacity": "38%",
+              "shell.control.text": "#f7f7f2",
+              "shell.control.hoverSurface": "rgba(245, 158, 11, 0.12)",
+              "settings.text.primary": "#f7f7f2",
+              "settings.text.muted": "#9b9b9b",
+              "settings.control.surface": "#181818",
+              "settings.control.border": "rgba(255, 255, 255, 0.1)",
+              "settings.panel.border": "transparent",
+              "settings.navigation.text": "#d8d8d8",
+              "settings.navigation.hoverSurface": "rgba(255, 255, 255, 0.065)",
+              "settings.navigation.activeSurface": "rgba(255, 255, 255, 0.1)",
+              "navigation.surface": "#17181a",
+              "navigation.border": "transparent",
+              "navigation.shadow": "none",
+              "navigation.text": "#d8d8d8",
+              "navigation.icon": "#9b9b9b",
+              "navigation.hoverSurface": "rgba(255, 255, 255, 0.065)",
+              "navigation.hoverText": "#f7f7f2",
+              "navigation.activeSurface": "rgba(37, 99, 235, 0.14)",
+              "navigation.activeText": "#85a8f4",
+              "navigation.indicator": "#2563eb",
+              "navigation.opacity": "100%",
+              "navigation.radius": "0px",
+              "library.page.surface": "linear-gradient(180deg, rgba(255, 255, 255, 0.96), rgba(255, 255, 255, 0.9))",
+              "library.table.surface": "rgba(255, 255, 255, 0.16)",
+              "library.table.border": "rgba(255, 255, 255, 0.52)",
+              "library.table.shadow": "0 26px 78px rgba(86, 70, 160, 0.1)",
+              "library.row.text": "#d8d8d8",
+              "library.row.hoverSurface": "rgba(255, 255, 255, 0.065)",
+              "library.selection.surface": "rgba(255, 255, 255, 0.06)",
+              "library.selection.hoverSurface": "rgba(255, 255, 255, 0.09)",
+              "library.selection.indicator": "rgba(255, 255, 255, 0.72)",
+              "library.icon": "#b8b8b2",
+              "library.iconSize": "18px",
+              "library.selection.radius": "10px",
+              "library.selection.inlineInset": "0px",
+              "library.coverRadius": "8px",
+              "library.titleOverlayOpacity": "72%",
+              "library.actionSurface": "rgba(56, 189, 248, 0.12)",
+              "library.actionRadius": "12px",
+              "surface.card": "#181818",
+              "surface.cardBorder": "rgba(255, 255, 255, 0.1)",
+              "surface.subtle": "#121212",
+              "surface.hover": "rgba(255, 255, 255, 0.065)",
+              "surface.active": "rgba(37, 99, 235, 0.16)",
+              "material.glass": "rgba(24, 24, 24, 0.82)",
+              "material.glassStrong": "rgba(29, 29, 29, 0.94)",
+              "material.glassBorder": "rgba(255, 255, 255, 0.09)",
+              "material.glassShadow": "0 18px 54px rgba(0, 0, 0, 0.34)",
+              "material.surfaceOpacity": "100%",
+              "material.glowMain": "rgba(37, 99, 235, 0.2)",
+              "material.glowSoft": "rgba(217, 79, 125, 0.12)",
+              "material.glowCyan": "rgba(45, 212, 191, 0.1)",
+              "typography.sans": "'Inter', 'Plus Jakarta Sans', 'MiSans', 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Hiragino Sans GB', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
+              "typography.display": "'Inter', 'Plus Jakarta Sans', 'MiSans', 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Hiragino Sans GB', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
+              "typography.rounded": "'Inter', 'Plus Jakarta Sans', 'MiSans', 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Hiragino Sans GB', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
+              "typography.titleWeight": "700",
+              "typography.bodyWeight": "500",
+              "typography.metaWeight": "400",
+              "typography.bodySize": "14px",
+              "typography.chromeText": "#d8d8d8",
+              "shape.cardRadius": "16px",
+              "shape.globalRadius": "10px",
+              "shape.dialogRadius": "8px",
+              "shape.searchRadius": "10px",
+              "shape.toastRadius": "8px",
+              "shape.trackTitleRadius": "6px",
+              "material.trackTitleOpacity": "0%",
+              "shape.cardBorderWidth": "1px",
+              "material.cardBlur": "20px",
+              "material.cardSaturation": "150%",
+              "layout.uiScale": "0.94",
+              "layout.menuWidth": "clamp(224px, 18vw, 260px)",
+              "playback.text.page": "#f4f7fb",
+              "playback.accent": "#2563eb",
+              "playback.backdrop.filter": "blur(58px) saturate(1.32) brightness(1)",
+              "playback.backdrop.scrim": "linear-gradient(180deg, rgba(5, 7, 11, 0.72) 0%, rgba(5, 7, 11, 0.74) 52%, rgba(5, 7, 11, 0.78) 100%)",
+              "playback.backdrop.highlight": "rgba(255, 255, 255, 0.12)",
+              "playback.backdrop.fluid": "linear-gradient(135deg, #0f172a, #1e3a5f, #312e81, #1e3a5f, #0f172a)",
+              "playback.backdrop.tempo": "18s",
+              "playback.cover.scale": "100%",
+              "playback.stage.spread": "40px",
+              "playback.stage.span": "820px",
+              "playback.cover.surface": "rgba(15, 23, 42, 0.45)",
+              "playback.cover.shadow": "0 26px 70px rgba(0, 0, 0, 0.55), inset 0 0 0 1px rgba(255, 255, 255, 0.06)",
+              "playback.cover.border": "rgba(255, 255, 255, 0.14)",
+              "playback.cover.radius": "26px",
+              "playback.cover.placeholderText": "rgba(148, 163, 184, 0.55)",
+              "playback.track.title": "#ffffff",
+              "playback.track.artist": "rgba(255, 255, 255, 0.78)",
+              "playback.track.album": "rgba(255, 255, 255, 0.48)",
+              "playback.lyrics.text": "rgba(255, 255, 255, 0.42)",
+              "playback.lyrics.hoverText": "rgba(255, 255, 255, 0.74)",
+              "playback.lyrics.activeText": "#ffffff",
+              "playback.lyrics.karaoke": "#ffffff",
+              "playback.lyrics.activeSurface": "rgba(255, 255, 255, 0.08)",
+              "playback.lyrics.activeBorder": "rgba(255, 255, 255, 0.1)",
+              "playback.lyrics.activeShadow": "0 14px 28px rgba(0, 0, 0, 0.18)",
+              "playback.lyrics.translation": "rgba(255, 255, 255, 0.58)",
+              "playback.lyrics.translationActive": "rgba(255, 255, 255, 0.82)",
+              "playback.lyrics.romanization": "rgba(255, 255, 255, 0.46)",
+              "playback.lyrics.romanizationActive": "rgba(255, 255, 255, 0.72)",
+              "playback.lyrics.density": "10px",
+              "playback.lyrics.activeScale": "102%",
+              "playback.lyrics.inactiveOpacity": "66%",
+              "playback.lyrics.inactiveBlur": "0.8px",
+              "playback.control.surface": "rgba(255, 255, 255, 0.08)",
+              "playback.control.border": "rgba(255, 255, 255, 0.1)",
+              "playback.control.text": "rgba(255, 255, 255, 0.7)",
+              "playback.control.hoverSurface": "rgba(255, 255, 255, 0.14)",
+              "playback.control.hoverBorder": "rgba(255, 255, 255, 0.16)",
+              "playback.control.hoverText": "rgba(255, 255, 255, 0.92)",
+              "playback.control.hoverShadow": "0 4px 12px rgba(0, 0, 0, 0.18)",
+              "playback.cover.size": "100%",
+              "playback.artwork.listRadius": "12px",
+              "playback.control.size": "32px",
+              "playback.control.playSize": "44px",
+              "playback.control.gap": "12px",
+              "playback.control.radius": "999px",
+              "playback.control.borderWidth": "0px",
+              "playback.progress.track": "rgba(255, 255, 255, 0.14)",
+              "playback.progress.fill": "linear-gradient(90deg, rgba(255, 255, 255, 0.72), rgba(255, 255, 255, 0.88))",
+              "playback.progress.height": "6px",
+              "playback.progress.radius": "999px",
+              "playback.progress.thumbSize": "12px",
+              "playback.time.surface": "rgba(255, 255, 255, 0.08)",
+              "playback.time.radius": "8px",
+              "playback.time.opacity": "0%",
+              "playback.equalizer.panelSurface": "#181818",
+              "playback.equalizer.panelBorder": "rgba(255, 255, 255, 0.1)",
+              "playback.equalizer.panelRadius": "20px",
+              "playback.equalizer.sliderTrack": "rgba(255, 255, 255, 0.1)",
+              "playback.equalizer.sliderFill": "linear-gradient(to top, #38bdf8, #a78bfa)",
+              "playback.equalizer.sliderThumb": "#f8fafc",
+              "playback.equalizer.sliderThumbSize": "20px",
+              "playback.equalizer.grid": "rgba(255, 255, 255, 0.1)",
+              "playback.equalizer.guide": "rgba(56, 189, 248, 0.55)",
+              "playback.equalizer.spectrum": "#38bdf8",
+              "playback.equalizer.buttonSurface": "rgba(56, 189, 248, 0.12)",
+              "playback.equalizer.buttonRadius": "10px",
+              "playback.equalizer.knobSize": "18px",
+              "motion.enter": "cubic-bezier(0.4, 0, 0.2, 1)",
+              "motion.soft": "cubic-bezier(0.22, 1, 0.36, 1)"
+            }
+          }
+        },
+        "modes": {
+          "appearance": {
+            "accentSource": "fixed",
+            "backgroundTreatment": "solid",
+            "toneScheduling": "manual",
+            "contrastGuard": "warn",
+            "effectsMode": "full"
+          },
+          "navigation": {
+            "style": "expanded",
+            "iconScale": "md",
+            "logo": "hide"
+          },
+          "library": {
+            "density": "comfortable",
+            "selection": "fill",
+            "titleOverlay": "off"
+          },
+          "player": {
+            "layout": "standard",
+            "backdrop": "follow",
+            "controls": "standard",
+            "titleAlign": "left",
+            "lyricsAlign": "follow",
+            "lyricHighlight": "minimal",
+            "timeStyle": "pill",
+            "stageAlign": "center",
+            "progress": "line"
+          },
+          "artwork": {
+            "frame": "borderless",
+            "spin": "off",
+            "transition": "fade",
+            "shadow": "on"
+          },
+          "equalizer": {
+            "panel": "neutral",
+            "slider": "ring",
+            "knob": "line",
+            "spectrum": "line",
+            "button": "soft"
+          },
+          "icons": {
+            "family": "outline"
+          },
+          "typography": {
+            "titleCase": "preserve",
+            "lyricAccent": "off",
+            "titleColor": "off"
+          },
+          "visibility": {
+            "playerAlbumArtist": true,
+            "playerArtwork": true,
+            "playerTrackMenu": true,
+            "playerMiscIcons": true,
+            "playerDuration": true,
+            "playerWaveform": true,
+            "playerTrackInfo": true,
+            "equalizerGrid": true,
+            "equalizerFrequencyGuides": true,
+            "equalizerSpectrum": true,
+            "previousButton": true,
+            "nextButton": true,
+            "miniPlayerArtwork": true
+          }
+        },
+        "windowDefaults": {
+          "miniPlayer": {
+            "surfaceColor": "#11121d",
+            "accentColor": "#7c4dff",
+            "primaryTextColor": "#ffffff",
+            "mutedTextColor": "#b8b7c2",
+            "fontFamily": "'Inter', 'Plus Jakarta Sans', 'MiSans', 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Hiragino Sans GB', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
+            "surfaceOpacity": 94,
+            "glassBlur": 18,
+            "cornerRadius": 25,
+            "borderWidth": 1,
+            "borderColor": "#353542",
+            "shadowStrength": 80,
+            "shadowColor": "#000000"
+          },
+          "desktopLyrics": {
+            "fontFamily": "system",
+            "fontSize": 32,
+            "fontWeight": 700,
+            "color": "#ffffff",
+            "highlightColor": "#3b82f6",
+            "backgroundColor": "#000000",
+            "backgroundOpacity": 30,
+            "shadow": true,
+            "shadowBlur": 8,
+            "shadowColor": "#000000"
+          }
+        },
+        "appearance": {
+          "appBackground": {
+            "global": {
+              "light": "#f4f4f7",
+              "dark": "#17181a",
+              "kind": "color",
+              "image": "",
+              "customized": false,
+              "effects": {
+                "light": {
+                  "blur": 0,
+                  "brightness": 100,
+                  "dim": 0,
+                  "scale": 1,
+                  "positionX": 50,
+                  "positionY": 50,
+                  "textTone": "theme"
+                },
+                "dark": {
+                  "blur": 0,
+                  "brightness": 100,
+                  "dim": 0,
+                  "scale": 1,
+                  "positionX": 50,
+                  "positionY": 50,
+                  "textTone": "theme"
+                }
+              }
+            },
+            "pages": {
+              "local": {
+                "light": "#ffffff",
+                "dark": "#17181a",
+                "kind": "color",
+                "image": "",
+                "customized": false,
+                "effects": {
+                  "light": {
+                    "blur": 0,
+                    "brightness": 100,
+                    "dim": 0,
+                    "scale": 1,
+                    "positionX": 50,
+                    "positionY": 50,
+                    "textTone": "theme"
+                  },
+                  "dark": {
+                    "blur": 0,
+                    "brightness": 100,
+                    "dim": 0,
+                    "scale": 1,
+                    "positionX": 50,
+                    "positionY": 50,
+                    "textTone": "theme"
+                  }
+                },
+                "inherit": true
+              },
+              "settings": {
+                "light": "#f4f4f7",
+                "dark": "#17181a",
+                "kind": "color",
+                "image": "",
+                "customized": false,
+                "effects": {
+                  "light": {
+                    "blur": 0,
+                    "brightness": 100,
+                    "dim": 0,
+                    "scale": 1,
+                    "positionX": 50,
+                    "positionY": 50,
+                    "textTone": "theme"
+                  },
+                  "dark": {
+                    "blur": 0,
+                    "brightness": 100,
+                    "dim": 0,
+                    "scale": 1,
+                    "positionX": 50,
+                    "positionY": 50,
+                    "textTone": "theme"
+                  }
+                },
+                "inherit": true
+              },
+              "streaming": {
+                "light": "#fafbfe",
+                "dark": "#17181a",
+                "kind": "color",
+                "image": "",
+                "customized": false,
+                "effects": {
+                  "light": {
+                    "blur": 0,
+                    "brightness": 100,
+                    "dim": 0,
+                    "scale": 1,
+                    "positionX": 50,
+                    "positionY": 50,
+                    "textTone": "theme"
+                  },
+                  "dark": {
+                    "blur": 0,
+                    "brightness": 100,
+                    "dim": 0,
+                    "scale": 1,
+                    "positionX": 50,
+                    "positionY": 50,
+                    "textTone": "theme"
+                  }
+                },
+                "inherit": true
+              },
+              "player": {
+                "light": "#080e17",
+                "dark": "#17181a",
+                "kind": "color",
+                "image": "",
+                "customized": false,
+                "effects": {
+                  "light": {
+                    "blur": 0,
+                    "brightness": 100,
+                    "dim": 0,
+                    "scale": 1,
+                    "positionX": 50,
+                    "positionY": 50,
+                    "textTone": "theme"
+                  },
+                  "dark": {
+                    "blur": 0,
+                    "brightness": 100,
+                    "dim": 0,
+                    "scale": 1,
+                    "positionX": 50,
+                    "positionY": 50,
+                    "textTone": "theme"
+                  }
+                },
+                "inherit": true
+              }
+            }
+          },
+          "cardAppearance": {
+            "enabled": false,
+            "light": {
+              "blurRadius": 20,
+              "blurSaturation": 150,
+              "backgroundColor": "#ffffff",
+              "backgroundOpacity": 100,
+              "borderColor": "#0f172a",
+              "borderOpacity": 8,
+              "borderWidth": 1,
+              "borderRadius": 16,
+              "shadowStrength": "medium",
+              "hoverEffect": "lift",
+              "glassHighlight": true
+            },
+            "dark": {
+              "blurRadius": 20,
+              "blurSaturation": 150,
+              "backgroundColor": "#181818",
+              "backgroundOpacity": 100,
+              "borderColor": "#ffffff",
+              "borderOpacity": 10,
+              "borderWidth": 1,
+              "borderRadius": 16,
+              "shadowStrength": "medium",
+              "hoverEffect": "lift",
+              "glassHighlight": true
+            },
+            "background": {
+              "enabled": false,
+              "light": {
+                "blur": 0,
+                "brightness": 100,
+                "dim": 0
+              },
+              "dark": {
+                "blur": 0,
+                "brightness": 100,
+                "dim": 0
+              }
+            }
+          },
+          "surfaceMaterial": "standard",
+          "liquidGlass": {
+            "coverage": "functional",
+            "followPointer": true,
+            "overLight": false,
+            "adaptiveTone": true,
+            "light": {
+              "displacementScale": 95,
+              "blurAmount": 5,
+              "saturation": 150,
+              "aberrationIntensity": 1.1,
+              "elasticity": 12,
+              "specularOpacity": 74,
+              "tintOpacity": 4
+            },
+            "dark": {
+              "displacementScale": 100,
+              "blurAmount": 5,
+              "saturation": 155,
+              "aberrationIntensity": 1.2,
+              "elasticity": 10,
+              "specularOpacity": 76,
+              "tintOpacity": 4
+            },
+            "navigationEnabled": false,
+            "playbarEnabled": false,
+            "settingsNavigationEnabled": false,
+            "homeCards": {
+              "enabled": false,
+              "overLight": false,
+              "light": {
+                "displacementScale": 95,
+                "blurAmount": 5,
+                "saturation": 150,
+                "aberrationIntensity": 1.1,
+                "elasticity": 12,
+                "specularOpacity": 74,
+                "tintOpacity": 4
+              },
+              "dark": {
+                "displacementScale": 100,
+                "blurAmount": 5,
+                "saturation": 155,
+                "aberrationIntensity": 1.2,
+                "elasticity": 10,
+                "specularOpacity": 76,
+                "tintOpacity": 4
+              }
+            }
+          },
+          "appearanceLayers": {
+            "version": 1,
+            "innerRadius": 8,
+            "scopes": {
+              "inner-panel": {
+                "light": {
+                  "material": {
+                    "colorSource": "auto",
+                    "color": "#ffffff",
+                    "mode": "theme",
+                    "opacity": 58,
+                    "blur": 20,
+                    "saturation": 115,
+                    "refraction": 2
+                  },
+                  "body": {
+                    "enabled": false,
+                    "color": "#ffffff",
+                    "opacity": 100
+                  },
+                  "skin": {
+                    "enabled": false,
+                    "image": "",
+                    "opacity": 100,
+                    "scale": 100,
+                    "x": 0,
+                    "y": 0,
+                    "placement": "outside",
+                    "fit": "fill",
+                    "frame": {
+                      "top": 0,
+                      "right": 0,
+                      "bottom": 0,
+                      "left": 0
+                    }
+                  },
+                  "effect": {
+                    "enabled": false,
+                    "color": "#637695",
+                    "opacity": 30,
+                    "image": "",
+                    "imageScale": 100,
+                    "imageX": 0,
+                    "imageY": 0,
+                    "spread": 6,
+                    "blur": 16,
+                    "motion": "none",
+                    "placement": "outside"
+                  }
+                },
+                "dark": {
+                  "material": {
+                    "colorSource": "auto",
+                    "color": "#202226",
+                    "mode": "theme",
+                    "opacity": 58,
+                    "blur": 20,
+                    "saturation": 115,
+                    "refraction": 2
+                  },
+                  "body": {
+                    "enabled": false,
+                    "color": "#202226",
+                    "opacity": 100
+                  },
+                  "skin": {
+                    "enabled": false,
+                    "image": "",
+                    "opacity": 100,
+                    "scale": 100,
+                    "x": 0,
+                    "y": 0,
+                    "placement": "outside",
+                    "fit": "fill",
+                    "frame": {
+                      "top": 0,
+                      "right": 0,
+                      "bottom": 0,
+                      "left": 0
+                    }
+                  },
+                  "effect": {
+                    "enabled": false,
+                    "color": "#aab6d2",
+                    "opacity": 30,
+                    "image": "",
+                    "imageScale": 100,
+                    "imageX": 0,
+                    "imageY": 0,
+                    "spread": 6,
+                    "blur": 16,
+                    "motion": "none",
+                    "placement": "outside"
+                  }
+                }
+              },
+              "outer-panel": {
+                "light": {
+                  "material": {
+                    "colorSource": "auto",
+                    "color": "#ffffff",
+                    "mode": "theme",
+                    "opacity": 58,
+                    "blur": 20,
+                    "saturation": 115,
+                    "refraction": 2
+                  },
+                  "body": {
+                    "enabled": false,
+                    "color": "#ffffff",
+                    "opacity": 100
+                  },
+                  "skin": {
+                    "enabled": false,
+                    "image": "",
+                    "opacity": 100,
+                    "scale": 100,
+                    "x": 0,
+                    "y": 0,
+                    "placement": "outside",
+                    "fit": "fill",
+                    "frame": {
+                      "top": 0,
+                      "right": 0,
+                      "bottom": 0,
+                      "left": 0
+                    }
+                  },
+                  "effect": {
+                    "enabled": false,
+                    "color": "#637695",
+                    "opacity": 30,
+                    "image": "",
+                    "imageScale": 100,
+                    "imageX": 0,
+                    "imageY": 0,
+                    "spread": 6,
+                    "blur": 16,
+                    "motion": "none",
+                    "placement": "outside"
+                  }
+                },
+                "dark": {
+                  "material": {
+                    "colorSource": "auto",
+                    "color": "#202226",
+                    "mode": "theme",
+                    "opacity": 58,
+                    "blur": 20,
+                    "saturation": 115,
+                    "refraction": 2
+                  },
+                  "body": {
+                    "enabled": false,
+                    "color": "#202226",
+                    "opacity": 100
+                  },
+                  "skin": {
+                    "enabled": false,
+                    "image": "",
+                    "opacity": 100,
+                    "scale": 100,
+                    "x": 0,
+                    "y": 0,
+                    "placement": "outside",
+                    "fit": "fill",
+                    "frame": {
+                      "top": 0,
+                      "right": 0,
+                      "bottom": 0,
+                      "left": 0
+                    }
+                  },
+                  "effect": {
+                    "enabled": false,
+                    "color": "#aab6d2",
+                    "opacity": 30,
+                    "image": "",
+                    "imageScale": 100,
+                    "imageX": 0,
+                    "imageY": 0,
+                    "spread": 6,
+                    "blur": 16,
+                    "motion": "none",
+                    "placement": "outside"
+                  }
+                }
+              },
+              "controls": {
+                "light": {
+                  "material": {
+                    "colorSource": "auto",
+                    "color": "#ffffff",
+                    "mode": "theme",
+                    "opacity": 58,
+                    "blur": 20,
+                    "saturation": 115,
+                    "refraction": 2
+                  },
+                  "body": {
+                    "enabled": false,
+                    "color": "#ffffff",
+                    "opacity": 100
+                  },
+                  "skin": {
+                    "enabled": false,
+                    "image": "",
+                    "opacity": 100,
+                    "scale": 100,
+                    "x": 0,
+                    "y": 0,
+                    "placement": "outside",
+                    "fit": "fill",
+                    "frame": {
+                      "top": 0,
+                      "right": 0,
+                      "bottom": 0,
+                      "left": 0
+                    }
+                  },
+                  "effect": {
+                    "enabled": false,
+                    "color": "#637695",
+                    "opacity": 30,
+                    "image": "",
+                    "imageScale": 100,
+                    "imageX": 0,
+                    "imageY": 0,
+                    "spread": 6,
+                    "blur": 16,
+                    "motion": "none",
+                    "placement": "outside"
+                  }
+                },
+                "dark": {
+                  "material": {
+                    "colorSource": "auto",
+                    "color": "#202226",
+                    "mode": "theme",
+                    "opacity": 58,
+                    "blur": 20,
+                    "saturation": 115,
+                    "refraction": 2
+                  },
+                  "body": {
+                    "enabled": false,
+                    "color": "#202226",
+                    "opacity": 100
+                  },
+                  "skin": {
+                    "enabled": false,
+                    "image": "",
+                    "opacity": 100,
+                    "scale": 100,
+                    "x": 0,
+                    "y": 0,
+                    "placement": "outside",
+                    "fit": "fill",
+                    "frame": {
+                      "top": 0,
+                      "right": 0,
+                      "bottom": 0,
+                      "left": 0
+                    }
+                  },
+                  "effect": {
+                    "enabled": false,
+                    "color": "#aab6d2",
+                    "opacity": 30,
+                    "image": "",
+                    "imageScale": 100,
+                    "imageX": 0,
+                    "imageY": 0,
+                    "spread": 6,
+                    "blur": 16,
+                    "motion": "none",
+                    "placement": "outside"
+                  }
+                }
+              },
+              "navigation": {
+                "light": {
+                  "material": {
+                    "colorSource": "auto",
+                    "color": "#ffffff",
+                    "mode": "theme",
+                    "opacity": 58,
+                    "blur": 20,
+                    "saturation": 115,
+                    "refraction": 2
+                  },
+                  "body": {
+                    "enabled": false,
+                    "color": "#ffffff",
+                    "opacity": 100
+                  },
+                  "skin": {
+                    "enabled": false,
+                    "image": "",
+                    "opacity": 100,
+                    "scale": 100,
+                    "x": 0,
+                    "y": 0,
+                    "placement": "outside",
+                    "fit": "fill",
+                    "frame": {
+                      "top": 0,
+                      "right": 0,
+                      "bottom": 0,
+                      "left": 0
+                    }
+                  },
+                  "effect": {
+                    "enabled": false,
+                    "color": "#637695",
+                    "opacity": 30,
+                    "image": "",
+                    "imageScale": 100,
+                    "imageX": 0,
+                    "imageY": 0,
+                    "spread": 6,
+                    "blur": 16,
+                    "motion": "none",
+                    "placement": "outside"
+                  }
+                },
+                "dark": {
+                  "material": {
+                    "colorSource": "auto",
+                    "color": "#202226",
+                    "mode": "theme",
+                    "opacity": 58,
+                    "blur": 20,
+                    "saturation": 115,
+                    "refraction": 2
+                  },
+                  "body": {
+                    "enabled": false,
+                    "color": "#202226",
+                    "opacity": 100
+                  },
+                  "skin": {
+                    "enabled": false,
+                    "image": "",
+                    "opacity": 100,
+                    "scale": 100,
+                    "x": 0,
+                    "y": 0,
+                    "placement": "outside",
+                    "fit": "fill",
+                    "frame": {
+                      "top": 0,
+                      "right": 0,
+                      "bottom": 0,
+                      "left": 0
+                    }
+                  },
+                  "effect": {
+                    "enabled": false,
+                    "color": "#aab6d2",
+                    "opacity": 30,
+                    "image": "",
+                    "imageScale": 100,
+                    "imageX": 0,
+                    "imageY": 0,
+                    "spread": 6,
+                    "blur": 16,
+                    "motion": "none",
+                    "placement": "outside"
+                  }
+                }
+              },
+              "material": {
+                "light": {
+                  "material": {
+                    "colorSource": "auto",
+                    "color": "#ffffff",
+                    "mode": "theme",
+                    "opacity": 58,
+                    "blur": 20,
+                    "saturation": 115,
+                    "refraction": 2
+                  },
+                  "body": {
+                    "enabled": false,
+                    "color": "#ffffff",
+                    "opacity": 100
+                  },
+                  "skin": {
+                    "enabled": false,
+                    "image": "",
+                    "opacity": 100,
+                    "scale": 100,
+                    "x": 0,
+                    "y": 0,
+                    "placement": "outside",
+                    "fit": "fill",
+                    "frame": {
+                      "top": 0,
+                      "right": 0,
+                      "bottom": 0,
+                      "left": 0
+                    }
+                  },
+                  "effect": {
+                    "enabled": false,
+                    "color": "#637695",
+                    "opacity": 30,
+                    "image": "",
+                    "imageScale": 100,
+                    "imageX": 0,
+                    "imageY": 0,
+                    "spread": 6,
+                    "blur": 16,
+                    "motion": "none",
+                    "placement": "outside"
+                  }
+                },
+                "dark": {
+                  "material": {
+                    "colorSource": "auto",
+                    "color": "#202226",
+                    "mode": "theme",
+                    "opacity": 58,
+                    "blur": 20,
+                    "saturation": 115,
+                    "refraction": 2
+                  },
+                  "body": {
+                    "enabled": false,
+                    "color": "#202226",
+                    "opacity": 100
+                  },
+                  "skin": {
+                    "enabled": false,
+                    "image": "",
+                    "opacity": 100,
+                    "scale": 100,
+                    "x": 0,
+                    "y": 0,
+                    "placement": "outside",
+                    "fit": "fill",
+                    "frame": {
+                      "top": 0,
+                      "right": 0,
+                      "bottom": 0,
+                      "left": 0
+                    }
+                  },
+                  "effect": {
+                    "enabled": false,
+                    "color": "#aab6d2",
+                    "opacity": 30,
+                    "image": "",
+                    "imageScale": 100,
+                    "imageX": 0,
+                    "imageY": 0,
+                    "spread": 6,
+                    "blur": 16,
+                    "motion": "none",
+                    "placement": "outside"
+                  }
+                }
+              },
+              "player-bar": {
+                "light": {
+                  "material": {
+                    "colorSource": "auto",
+                    "color": "#ffffff",
+                    "mode": "theme",
+                    "opacity": 58,
+                    "blur": 20,
+                    "saturation": 115,
+                    "refraction": 2
+                  },
+                  "body": {
+                    "enabled": false,
+                    "color": "#ffffff",
+                    "opacity": 100
+                  },
+                  "skin": {
+                    "enabled": false,
+                    "image": "",
+                    "opacity": 100,
+                    "scale": 100,
+                    "x": 0,
+                    "y": 0,
+                    "placement": "outside",
+                    "fit": "fill",
+                    "frame": {
+                      "top": 0,
+                      "right": 0,
+                      "bottom": 0,
+                      "left": 0
+                    }
+                  },
+                  "effect": {
+                    "enabled": false,
+                    "color": "#637695",
+                    "opacity": 30,
+                    "image": "",
+                    "imageScale": 100,
+                    "imageX": 0,
+                    "imageY": 0,
+                    "spread": 6,
+                    "blur": 16,
+                    "motion": "none",
+                    "placement": "outside"
+                  }
+                },
+                "dark": {
+                  "material": {
+                    "colorSource": "auto",
+                    "color": "#202226",
+                    "mode": "theme",
+                    "opacity": 58,
+                    "blur": 20,
+                    "saturation": 115,
+                    "refraction": 2
+                  },
+                  "body": {
+                    "enabled": false,
+                    "color": "#202226",
+                    "opacity": 100
+                  },
+                  "skin": {
+                    "enabled": false,
+                    "image": "",
+                    "opacity": 100,
+                    "scale": 100,
+                    "x": 0,
+                    "y": 0,
+                    "placement": "outside",
+                    "fit": "fill",
+                    "frame": {
+                      "top": 0,
+                      "right": 0,
+                      "bottom": 0,
+                      "left": 0
+                    }
+                  },
+                  "effect": {
+                    "enabled": false,
+                    "color": "#aab6d2",
+                    "opacity": 30,
+                    "image": "",
+                    "imageScale": 100,
+                    "imageX": 0,
+                    "imageY": 0,
+                    "spread": 6,
+                    "blur": 16,
+                    "motion": "none",
+                    "placement": "outside"
+                  }
+                }
+              },
+              "card": {
+                "light": {
+                  "material": {
+                    "colorSource": "auto",
+                    "color": "#ffffff",
+                    "mode": "theme",
+                    "opacity": 58,
+                    "blur": 20,
+                    "saturation": 115,
+                    "refraction": 2
+                  },
+                  "body": {
+                    "enabled": false,
+                    "color": "#ffffff",
+                    "opacity": 100
+                  },
+                  "skin": {
+                    "enabled": false,
+                    "image": "",
+                    "opacity": 100,
+                    "scale": 100,
+                    "x": 0,
+                    "y": 0,
+                    "placement": "outside",
+                    "fit": "fill",
+                    "frame": {
+                      "top": 0,
+                      "right": 0,
+                      "bottom": 0,
+                      "left": 0
+                    }
+                  },
+                  "effect": {
+                    "enabled": false,
+                    "color": "#637695",
+                    "opacity": 30,
+                    "image": "",
+                    "imageScale": 100,
+                    "imageX": 0,
+                    "imageY": 0,
+                    "spread": 6,
+                    "blur": 16,
+                    "motion": "none",
+                    "placement": "outside"
+                  }
+                },
+                "dark": {
+                  "material": {
+                    "colorSource": "auto",
+                    "color": "#202226",
+                    "mode": "theme",
+                    "opacity": 58,
+                    "blur": 20,
+                    "saturation": 115,
+                    "refraction": 2
+                  },
+                  "body": {
+                    "enabled": false,
+                    "color": "#202226",
+                    "opacity": 100
+                  },
+                  "skin": {
+                    "enabled": false,
+                    "image": "",
+                    "opacity": 100,
+                    "scale": 100,
+                    "x": 0,
+                    "y": 0,
+                    "placement": "outside",
+                    "fit": "fill",
+                    "frame": {
+                      "top": 0,
+                      "right": 0,
+                      "bottom": 0,
+                      "left": 0
+                    }
+                  },
+                  "effect": {
+                    "enabled": false,
+                    "color": "#aab6d2",
+                    "opacity": 30,
+                    "image": "",
+                    "imageScale": 100,
+                    "imageX": 0,
+                    "imageY": 0,
+                    "spread": 6,
+                    "blur": 16,
+                    "motion": "none",
+                    "placement": "outside"
+                  }
+                }
+              }
+            }
+          },
+          "navigationPages": {
+            "version": 1,
+            "order": [],
+            "hidden": []
+          },
+          "playerBar": {
+            "mode": "standard",
+            "modeSource": "theme",
+            "playingPageMode": "inherit",
+            "visibility": "visible",
+            "playingPageVisibility": "inherit",
+            "compactVisualizerEnabled": true,
+            "layout": {
+              "standard": {
+                "left": [
+                  "cover",
+                  "trackInfo"
+                ],
+                "center": [
+                  "transport"
+                ],
+                "right": [
+                  "favorite",
+                  "playMode",
+                  "volume",
+                  "queue",
+                  "miniPlayer",
+                  "desktopLyrics",
+                  "hifi"
+                ]
+              },
+              "mini": {
+                "left": [
+                  "playPause"
+                ],
+                "center": [],
+                "right": [
+                  "playMode",
+                  "volume",
+                  "queue",
+                  "hifi",
+                  "exitPlayingPage"
+                ]
+              },
+              "compact": {
+                "left": [
+                  "cover",
+                  "trackInfo",
+                  "favorite",
+                  "miniPlayer"
+                ],
+                "center": [
+                  "playMode",
+                  "transport",
+                  "equalizer"
+                ],
+                "right": [
+                  "time",
+                  "hifi",
+                  "volume",
+                  "desktopLyrics",
+                  "queue",
+                  "exitPlayingPage"
+                ]
+              }
+            },
+            "revealThresholdPx": 120,
+            "hideDelayMs": 900
+          }
+        },
+        "appearanceLayers": {
+          "version": 1,
+          "innerRadius": 8,
+          "scopes": {
+            "inner-panel": {
+              "light": {
+                "material": {
+                  "colorSource": "auto",
+                  "color": "#ffffff",
+                  "mode": "theme",
+                  "opacity": 58,
+                  "blur": 20,
+                  "saturation": 115,
+                  "refraction": 2
+                },
+                "body": {
+                  "enabled": false,
+                  "color": "#ffffff",
+                  "opacity": 100
+                },
+                "skin": {
+                  "enabled": false,
+                  "image": "",
+                  "opacity": 100,
+                  "scale": 100,
+                  "x": 0,
+                  "y": 0,
+                  "placement": "outside",
+                  "fit": "fill",
+                  "frame": {
+                    "top": 0,
+                    "right": 0,
+                    "bottom": 0,
+                    "left": 0
+                  }
+                },
+                "effect": {
+                  "enabled": false,
+                  "color": "#637695",
+                  "opacity": 30,
+                  "image": "",
+                  "imageScale": 100,
+                  "imageX": 0,
+                  "imageY": 0,
+                  "spread": 6,
+                  "blur": 16,
+                  "motion": "none",
+                  "placement": "outside"
+                }
+              },
+              "dark": {
+                "material": {
+                  "colorSource": "auto",
+                  "color": "#202226",
+                  "mode": "theme",
+                  "opacity": 58,
+                  "blur": 20,
+                  "saturation": 115,
+                  "refraction": 2
+                },
+                "body": {
+                  "enabled": false,
+                  "color": "#202226",
+                  "opacity": 100
+                },
+                "skin": {
+                  "enabled": false,
+                  "image": "",
+                  "opacity": 100,
+                  "scale": 100,
+                  "x": 0,
+                  "y": 0,
+                  "placement": "outside",
+                  "fit": "fill",
+                  "frame": {
+                    "top": 0,
+                    "right": 0,
+                    "bottom": 0,
+                    "left": 0
+                  }
+                },
+                "effect": {
+                  "enabled": false,
+                  "color": "#aab6d2",
+                  "opacity": 30,
+                  "image": "",
+                  "imageScale": 100,
+                  "imageX": 0,
+                  "imageY": 0,
+                  "spread": 6,
+                  "blur": 16,
+                  "motion": "none",
+                  "placement": "outside"
+                }
+              }
+            },
+            "outer-panel": {
+              "light": {
+                "material": {
+                  "colorSource": "auto",
+                  "color": "#ffffff",
+                  "mode": "theme",
+                  "opacity": 58,
+                  "blur": 20,
+                  "saturation": 115,
+                  "refraction": 2
+                },
+                "body": {
+                  "enabled": false,
+                  "color": "#ffffff",
+                  "opacity": 100
+                },
+                "skin": {
+                  "enabled": false,
+                  "image": "",
+                  "opacity": 100,
+                  "scale": 100,
+                  "x": 0,
+                  "y": 0,
+                  "placement": "outside",
+                  "fit": "fill",
+                  "frame": {
+                    "top": 0,
+                    "right": 0,
+                    "bottom": 0,
+                    "left": 0
+                  }
+                },
+                "effect": {
+                  "enabled": false,
+                  "color": "#637695",
+                  "opacity": 30,
+                  "image": "",
+                  "imageScale": 100,
+                  "imageX": 0,
+                  "imageY": 0,
+                  "spread": 6,
+                  "blur": 16,
+                  "motion": "none",
+                  "placement": "outside"
+                }
+              },
+              "dark": {
+                "material": {
+                  "colorSource": "auto",
+                  "color": "#202226",
+                  "mode": "theme",
+                  "opacity": 58,
+                  "blur": 20,
+                  "saturation": 115,
+                  "refraction": 2
+                },
+                "body": {
+                  "enabled": false,
+                  "color": "#202226",
+                  "opacity": 100
+                },
+                "skin": {
+                  "enabled": false,
+                  "image": "",
+                  "opacity": 100,
+                  "scale": 100,
+                  "x": 0,
+                  "y": 0,
+                  "placement": "outside",
+                  "fit": "fill",
+                  "frame": {
+                    "top": 0,
+                    "right": 0,
+                    "bottom": 0,
+                    "left": 0
+                  }
+                },
+                "effect": {
+                  "enabled": false,
+                  "color": "#aab6d2",
+                  "opacity": 30,
+                  "image": "",
+                  "imageScale": 100,
+                  "imageX": 0,
+                  "imageY": 0,
+                  "spread": 6,
+                  "blur": 16,
+                  "motion": "none",
+                  "placement": "outside"
+                }
+              }
+            },
+            "controls": {
+              "light": {
+                "material": {
+                  "colorSource": "auto",
+                  "color": "#ffffff",
+                  "mode": "theme",
+                  "opacity": 58,
+                  "blur": 20,
+                  "saturation": 115,
+                  "refraction": 2
+                },
+                "body": {
+                  "enabled": false,
+                  "color": "#ffffff",
+                  "opacity": 100
+                },
+                "skin": {
+                  "enabled": false,
+                  "image": "",
+                  "opacity": 100,
+                  "scale": 100,
+                  "x": 0,
+                  "y": 0,
+                  "placement": "outside",
+                  "fit": "fill",
+                  "frame": {
+                    "top": 0,
+                    "right": 0,
+                    "bottom": 0,
+                    "left": 0
+                  }
+                },
+                "effect": {
+                  "enabled": false,
+                  "color": "#637695",
+                  "opacity": 30,
+                  "image": "",
+                  "imageScale": 100,
+                  "imageX": 0,
+                  "imageY": 0,
+                  "spread": 6,
+                  "blur": 16,
+                  "motion": "none",
+                  "placement": "outside"
+                }
+              },
+              "dark": {
+                "material": {
+                  "colorSource": "auto",
+                  "color": "#202226",
+                  "mode": "theme",
+                  "opacity": 58,
+                  "blur": 20,
+                  "saturation": 115,
+                  "refraction": 2
+                },
+                "body": {
+                  "enabled": false,
+                  "color": "#202226",
+                  "opacity": 100
+                },
+                "skin": {
+                  "enabled": false,
+                  "image": "",
+                  "opacity": 100,
+                  "scale": 100,
+                  "x": 0,
+                  "y": 0,
+                  "placement": "outside",
+                  "fit": "fill",
+                  "frame": {
+                    "top": 0,
+                    "right": 0,
+                    "bottom": 0,
+                    "left": 0
+                  }
+                },
+                "effect": {
+                  "enabled": false,
+                  "color": "#aab6d2",
+                  "opacity": 30,
+                  "image": "",
+                  "imageScale": 100,
+                  "imageX": 0,
+                  "imageY": 0,
+                  "spread": 6,
+                  "blur": 16,
+                  "motion": "none",
+                  "placement": "outside"
+                }
+              }
+            },
+            "navigation": {
+              "light": {
+                "material": {
+                  "colorSource": "auto",
+                  "color": "#ffffff",
+                  "mode": "theme",
+                  "opacity": 58,
+                  "blur": 20,
+                  "saturation": 115,
+                  "refraction": 2
+                },
+                "body": {
+                  "enabled": false,
+                  "color": "#ffffff",
+                  "opacity": 100
+                },
+                "skin": {
+                  "enabled": false,
+                  "image": "",
+                  "opacity": 100,
+                  "scale": 100,
+                  "x": 0,
+                  "y": 0,
+                  "placement": "outside",
+                  "fit": "fill",
+                  "frame": {
+                    "top": 0,
+                    "right": 0,
+                    "bottom": 0,
+                    "left": 0
+                  }
+                },
+                "effect": {
+                  "enabled": false,
+                  "color": "#637695",
+                  "opacity": 30,
+                  "image": "",
+                  "imageScale": 100,
+                  "imageX": 0,
+                  "imageY": 0,
+                  "spread": 6,
+                  "blur": 16,
+                  "motion": "none",
+                  "placement": "outside"
+                }
+              },
+              "dark": {
+                "material": {
+                  "colorSource": "auto",
+                  "color": "#202226",
+                  "mode": "theme",
+                  "opacity": 58,
+                  "blur": 20,
+                  "saturation": 115,
+                  "refraction": 2
+                },
+                "body": {
+                  "enabled": false,
+                  "color": "#202226",
+                  "opacity": 100
+                },
+                "skin": {
+                  "enabled": false,
+                  "image": "",
+                  "opacity": 100,
+                  "scale": 100,
+                  "x": 0,
+                  "y": 0,
+                  "placement": "outside",
+                  "fit": "fill",
+                  "frame": {
+                    "top": 0,
+                    "right": 0,
+                    "bottom": 0,
+                    "left": 0
+                  }
+                },
+                "effect": {
+                  "enabled": false,
+                  "color": "#aab6d2",
+                  "opacity": 30,
+                  "image": "",
+                  "imageScale": 100,
+                  "imageX": 0,
+                  "imageY": 0,
+                  "spread": 6,
+                  "blur": 16,
+                  "motion": "none",
+                  "placement": "outside"
+                }
+              }
+            },
+            "material": {
+              "light": {
+                "material": {
+                  "colorSource": "auto",
+                  "color": "#ffffff",
+                  "mode": "theme",
+                  "opacity": 58,
+                  "blur": 20,
+                  "saturation": 115,
+                  "refraction": 2
+                },
+                "body": {
+                  "enabled": false,
+                  "color": "#ffffff",
+                  "opacity": 100
+                },
+                "skin": {
+                  "enabled": false,
+                  "image": "",
+                  "opacity": 100,
+                  "scale": 100,
+                  "x": 0,
+                  "y": 0,
+                  "placement": "outside",
+                  "fit": "fill",
+                  "frame": {
+                    "top": 0,
+                    "right": 0,
+                    "bottom": 0,
+                    "left": 0
+                  }
+                },
+                "effect": {
+                  "enabled": false,
+                  "color": "#637695",
+                  "opacity": 30,
+                  "image": "",
+                  "imageScale": 100,
+                  "imageX": 0,
+                  "imageY": 0,
+                  "spread": 6,
+                  "blur": 16,
+                  "motion": "none",
+                  "placement": "outside"
+                }
+              },
+              "dark": {
+                "material": {
+                  "colorSource": "auto",
+                  "color": "#202226",
+                  "mode": "theme",
+                  "opacity": 58,
+                  "blur": 20,
+                  "saturation": 115,
+                  "refraction": 2
+                },
+                "body": {
+                  "enabled": false,
+                  "color": "#202226",
+                  "opacity": 100
+                },
+                "skin": {
+                  "enabled": false,
+                  "image": "",
+                  "opacity": 100,
+                  "scale": 100,
+                  "x": 0,
+                  "y": 0,
+                  "placement": "outside",
+                  "fit": "fill",
+                  "frame": {
+                    "top": 0,
+                    "right": 0,
+                    "bottom": 0,
+                    "left": 0
+                  }
+                },
+                "effect": {
+                  "enabled": false,
+                  "color": "#aab6d2",
+                  "opacity": 30,
+                  "image": "",
+                  "imageScale": 100,
+                  "imageX": 0,
+                  "imageY": 0,
+                  "spread": 6,
+                  "blur": 16,
+                  "motion": "none",
+                  "placement": "outside"
+                }
+              }
+            },
+            "player-bar": {
+              "light": {
+                "material": {
+                  "colorSource": "auto",
+                  "color": "#ffffff",
+                  "mode": "theme",
+                  "opacity": 58,
+                  "blur": 20,
+                  "saturation": 115,
+                  "refraction": 2
+                },
+                "body": {
+                  "enabled": false,
+                  "color": "#ffffff",
+                  "opacity": 100
+                },
+                "skin": {
+                  "enabled": false,
+                  "image": "",
+                  "opacity": 100,
+                  "scale": 100,
+                  "x": 0,
+                  "y": 0,
+                  "placement": "outside",
+                  "fit": "fill",
+                  "frame": {
+                    "top": 0,
+                    "right": 0,
+                    "bottom": 0,
+                    "left": 0
+                  }
+                },
+                "effect": {
+                  "enabled": false,
+                  "color": "#637695",
+                  "opacity": 30,
+                  "image": "",
+                  "imageScale": 100,
+                  "imageX": 0,
+                  "imageY": 0,
+                  "spread": 6,
+                  "blur": 16,
+                  "motion": "none",
+                  "placement": "outside"
+                }
+              },
+              "dark": {
+                "material": {
+                  "colorSource": "auto",
+                  "color": "#202226",
+                  "mode": "theme",
+                  "opacity": 58,
+                  "blur": 20,
+                  "saturation": 115,
+                  "refraction": 2
+                },
+                "body": {
+                  "enabled": false,
+                  "color": "#202226",
+                  "opacity": 100
+                },
+                "skin": {
+                  "enabled": false,
+                  "image": "",
+                  "opacity": 100,
+                  "scale": 100,
+                  "x": 0,
+                  "y": 0,
+                  "placement": "outside",
+                  "fit": "fill",
+                  "frame": {
+                    "top": 0,
+                    "right": 0,
+                    "bottom": 0,
+                    "left": 0
+                  }
+                },
+                "effect": {
+                  "enabled": false,
+                  "color": "#aab6d2",
+                  "opacity": 30,
+                  "image": "",
+                  "imageScale": 100,
+                  "imageX": 0,
+                  "imageY": 0,
+                  "spread": 6,
+                  "blur": 16,
+                  "motion": "none",
+                  "placement": "outside"
+                }
+              }
+            },
+            "card": {
+              "light": {
+                "material": {
+                  "colorSource": "auto",
+                  "color": "#ffffff",
+                  "mode": "theme",
+                  "opacity": 58,
+                  "blur": 20,
+                  "saturation": 115,
+                  "refraction": 2
+                },
+                "body": {
+                  "enabled": false,
+                  "color": "#ffffff",
+                  "opacity": 100
+                },
+                "skin": {
+                  "enabled": false,
+                  "image": "",
+                  "opacity": 100,
+                  "scale": 100,
+                  "x": 0,
+                  "y": 0,
+                  "placement": "outside",
+                  "fit": "fill",
+                  "frame": {
+                    "top": 0,
+                    "right": 0,
+                    "bottom": 0,
+                    "left": 0
+                  }
+                },
+                "effect": {
+                  "enabled": false,
+                  "color": "#637695",
+                  "opacity": 30,
+                  "image": "",
+                  "imageScale": 100,
+                  "imageX": 0,
+                  "imageY": 0,
+                  "spread": 6,
+                  "blur": 16,
+                  "motion": "none",
+                  "placement": "outside"
+                }
+              },
+              "dark": {
+                "material": {
+                  "colorSource": "auto",
+                  "color": "#202226",
+                  "mode": "theme",
+                  "opacity": 58,
+                  "blur": 20,
+                  "saturation": 115,
+                  "refraction": 2
+                },
+                "body": {
+                  "enabled": false,
+                  "color": "#202226",
+                  "opacity": 100
+                },
+                "skin": {
+                  "enabled": false,
+                  "image": "",
+                  "opacity": 100,
+                  "scale": 100,
+                  "x": 0,
+                  "y": 0,
+                  "placement": "outside",
+                  "fit": "fill",
+                  "frame": {
+                    "top": 0,
+                    "right": 0,
+                    "bottom": 0,
+                    "left": 0
+                  }
+                },
+                "effect": {
+                  "enabled": false,
+                  "color": "#aab6d2",
+                  "opacity": 30,
+                  "image": "",
+                  "imageScale": 100,
+                  "imageX": 0,
+                  "imageY": 0,
+                  "spread": 6,
+                  "blur": 16,
+                  "motion": "none",
+                  "placement": "outside"
+                }
+              }
+            }
+          }
+        },
+        "iconAssets": {}
+      },
+      "pluginId": "com.twilightecho.theme.base-contract",
+      "themeId": "base",
+      "version": "1.0.0"
+    },
+    "values": {
+      "pureWhite": {
+        "personal-spacing": "17px"
+      },
+      "dark": {}
+    },
+    "tokens": {
+      "pureWhite": {
+        "navigation.shadow": "1px 2px 3px rgba(1, 2, 3, 0.4)"
+      },
+      "dark": {}
+    },
+    "css": "",
+    "editor": {
+      "schemaVersion": 1,
+      "controls": [
+        {
+          "id": "personal-spacing",
+          "label": "个人留白",
+          "group": "卡片",
+          "type": "number",
+          "variable": "--personal-spacing",
+          "defaults": {
+            "pureWhite": "12px",
+            "dark": "16px"
+          },
+          "min": 0,
+          "max": 50,
+          "step": 1
+        }
+      ]
+    }
+  },
+  "candidate": {
+    "notices": {
+      "LICENSE": "Apache License, Version 2.0 — fixture notice"
+    },
+    "pluginId": "com.twilightecho.theme.base-contract",
+    "themeId": "base",
+    "version": "1.1.0",
+    "digest": "c86b65cf5c88823b99fabeef44c4fca340c22b697e949cb1fcbe82da0922c130",
+    "author": "更新作者",
+    "license": "Apache-2.0",
+    "css": "\nhtml:root[data-theme]{--te-font-stroke:0px!important;--te-font-smoothing:auto!important;--te-font-rendering:auto!important}\n\n.side-menu{background-color:#d8ece2!important}\n:root{--base-contract-image:url('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAEUlEQVR4AWP4z8Dwn4Hh/38AD/kD/dtv74kAAAAASUVORK5CYII=')}",
+    "variables": {
+      "--te-base-contract": "updated"
+    },
+    "structured": {
+      "schemaVersion": 3,
+      "variants": {
+        "pureWhite": {
+          "tokens": {
+            "color.primary.500": "#2563eb",
+            "color.primary.400": "#3f76ed",
+            "color.primary.300": "#789ef3",
+            "color.primary.rgb": "37, 99, 235",
+            "color.favorite": "#db2777",
+            "color.success": "#16a34a",
+            "color.warning": "#d97706",
+            "color.info": "#2563eb",
+            "color.accentCyan": "#0891b2",
+            "color.neutral.50": "#ffffff",
+            "color.neutral.100": "#f8fafc",
+            "color.neutral.200": "#e5e7eb",
+            "color.neutral.300": "#d1d5db",
+            "color.neutral.500": "#64748b",
+            "color.neutral.700": "#334155",
+            "color.neutral.900": "#0f172a",
+            "surface.app": "#f4f4f7",
+            "surface.local": "#f4f4f7",
+            "surface.settings": "#f5f6f8",
+            "surface.streaming": "#f4f4f7",
+            "surface.player": "#f4f4f7",
+            "background.gradientStart": "#eff6ff",
+            "background.gradientEnd": "#f5f3ff",
+            "background.gradientAngle": "135deg",
+            "background.coverBlur": "28px",
+            "background.overlayOpacity": "12%",
+            "shell.control.text": "#0f172a",
+            "shell.control.hoverSurface": "rgba(37, 99, 235, 0.08)",
+            "settings.text.primary": "#1a1a1a",
+            "settings.text.muted": "#626b78",
+            "settings.control.surface": "#ffffff",
+            "settings.control.border": "rgba(15, 23, 42, 0.06)",
+            "settings.panel.border": "transparent",
+            "settings.navigation.text": "#5c6370",
+            "settings.navigation.hoverSurface": "rgba(15, 23, 42, 0.04)",
+            "settings.navigation.activeSurface": "#ffffff",
+            "navigation.surface": "rgba(255, 255, 255, 0.94)",
+            "navigation.border": "rgba(0, 0, 0, 0.05)",
+            "navigation.shadow": "4px 0 24px rgba(15, 23, 42, 0.03)",
+            "navigation.text": "#475569",
+            "navigation.icon": "#64748b",
+            "navigation.hoverSurface": "rgba(15, 23, 42, 0.04)",
+            "navigation.hoverText": "#0f172a",
+            "navigation.activeSurface": "rgba(37, 99, 235, 0.08)",
+            "navigation.activeText": "#2563eb",
+            "navigation.indicator": "#2563eb",
+            "navigation.opacity": "94%",
+            "navigation.radius": "0px",
+            "library.page.surface": "linear-gradient(180deg, rgba(255, 255, 255, 0.96), rgba(255, 255, 255, 0.9))",
+            "library.table.surface": "rgba(255, 255, 255, 0.16)",
+            "library.table.border": "rgba(255, 255, 255, 0.52)",
+            "library.table.shadow": "0 26px 78px rgba(86, 70, 160, 0.1)",
+            "library.row.text": "#334155",
+            "library.row.hoverSurface": "rgba(255, 255, 255, 0.22)",
+            "library.selection.surface": "rgba(15, 23, 42, 0.045)",
+            "library.selection.hoverSurface": "rgba(15, 23, 42, 0.07)",
+            "library.selection.indicator": "rgba(15, 23, 42, 0.55)",
+            "library.icon": "#64748b",
+            "library.iconSize": "18px",
+            "library.selection.radius": "10px",
+            "library.selection.inlineInset": "0px",
+            "library.coverRadius": "8px",
+            "library.titleOverlayOpacity": "72%",
+            "library.actionSurface": "rgba(37, 99, 235, 0.08)",
+            "library.actionRadius": "12px",
+            "surface.card": "#ffffff",
+            "surface.cardBorder": "rgba(15, 23, 42, 0.08)",
+            "surface.subtle": "#f8fafc",
+            "surface.hover": "#f3f4f6",
+            "surface.active": "rgba(37, 99, 235, 0.1)",
+            "material.glass": "rgba(255, 255, 255, 0.94)",
+            "material.glassStrong": "rgba(255, 255, 255, 0.98)",
+            "material.glassBorder": "rgba(15, 23, 42, 0.1)",
+            "material.glassShadow": "0 16px 42px rgba(15, 23, 42, 0.08)",
+            "material.surfaceOpacity": "100%",
+            "material.glowMain": "rgba(37, 99, 235, 0.14)",
+            "material.glowSoft": "rgba(59, 130, 246, 0.08)",
+            "material.glowCyan": "rgba(8, 145, 178, 0.08)",
+            "typography.sans": "'Inter', 'Plus Jakarta Sans', 'MiSans', 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Hiragino Sans GB', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
+            "typography.display": "'Inter', 'Plus Jakarta Sans', 'MiSans', 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Hiragino Sans GB', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
+            "typography.rounded": "'Inter', 'Plus Jakarta Sans', 'MiSans', 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Hiragino Sans GB', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
+            "typography.titleWeight": "700",
+            "typography.bodyWeight": "500",
+            "typography.metaWeight": "400",
+            "typography.bodySize": "14px",
+            "typography.chromeText": "#475569",
+            "shape.cardRadius": "16px",
+            "shape.globalRadius": "10px",
+            "shape.dialogRadius": "8px",
+            "shape.searchRadius": "10px",
+            "shape.toastRadius": "8px",
+            "shape.trackTitleRadius": "6px",
+            "material.trackTitleOpacity": "0%",
+            "shape.cardBorderWidth": "1px",
+            "material.cardBlur": "20px",
+            "material.cardSaturation": "150%",
+            "layout.uiScale": "0.94",
+            "layout.menuWidth": "clamp(224px, 18vw, 260px)",
+            "playback.text.page": "#f4f7fb",
+            "playback.accent": "#2563eb",
+            "playback.backdrop.filter": "blur(58px) saturate(1.22) brightness(0.52)",
+            "playback.backdrop.scrim": "linear-gradient(180deg, rgba(5, 7, 11, 0.72) 0%, rgba(5, 7, 11, 0.74) 52%, rgba(5, 7, 11, 0.78) 100%)",
+            "playback.backdrop.highlight": "rgba(255, 255, 255, 0.12)",
+            "playback.backdrop.fluid": "linear-gradient(135deg, #0f172a, #1e3a5f, #312e81, #1e3a5f, #0f172a)",
+            "playback.backdrop.tempo": "18s",
+            "playback.cover.scale": "100%",
+            "playback.stage.spread": "40px",
+            "playback.stage.span": "820px",
+            "playback.cover.surface": "rgba(15, 23, 42, 0.08)",
+            "playback.cover.shadow": "0 26px 70px rgba(15, 23, 42, 0.28)",
+            "playback.cover.border": "rgba(255, 255, 255, 0.14)",
+            "playback.cover.radius": "26px",
+            "playback.cover.placeholderText": "rgba(255, 255, 255, 0.34)",
+            "playback.track.title": "#ffffff",
+            "playback.track.artist": "rgba(255, 255, 255, 0.78)",
+            "playback.track.album": "rgba(255, 255, 255, 0.48)",
+            "playback.lyrics.text": "rgba(255, 255, 255, 0.42)",
+            "playback.lyrics.hoverText": "rgba(255, 255, 255, 0.74)",
+            "playback.lyrics.activeText": "#ffffff",
+            "playback.lyrics.karaoke": "#ffffff",
+            "playback.lyrics.activeSurface": "rgba(255, 255, 255, 0.08)",
+            "playback.lyrics.activeBorder": "rgba(255, 255, 255, 0.1)",
+            "playback.lyrics.activeShadow": "0 14px 28px rgba(0, 0, 0, 0.18)",
+            "playback.lyrics.translation": "rgba(255, 255, 255, 0.58)",
+            "playback.lyrics.translationActive": "rgba(255, 255, 255, 0.82)",
+            "playback.lyrics.romanization": "rgba(255, 255, 255, 0.46)",
+            "playback.lyrics.romanizationActive": "rgba(255, 255, 255, 0.72)",
+            "playback.lyrics.density": "10px",
+            "playback.lyrics.activeScale": "102%",
+            "playback.lyrics.inactiveOpacity": "66%",
+            "playback.lyrics.inactiveBlur": "0.8px",
+            "playback.control.surface": "rgba(255, 255, 255, 0.08)",
+            "playback.control.border": "rgba(255, 255, 255, 0.1)",
+            "playback.control.text": "rgba(255, 255, 255, 0.7)",
+            "playback.control.hoverSurface": "rgba(255, 255, 255, 0.14)",
+            "playback.control.hoverBorder": "rgba(255, 255, 255, 0.16)",
+            "playback.control.hoverText": "rgba(255, 255, 255, 0.92)",
+            "playback.control.hoverShadow": "0 4px 12px rgba(0, 0, 0, 0.18)",
+            "playback.cover.size": "100%",
+            "playback.artwork.listRadius": "12px",
+            "playback.control.size": "32px",
+            "playback.control.playSize": "44px",
+            "playback.control.gap": "12px",
+            "playback.control.radius": "999px",
+            "playback.control.borderWidth": "0px",
+            "playback.progress.track": "rgba(37, 99, 235, 0.16)",
+            "playback.progress.fill": "linear-gradient(90deg, #2563eb, #0d9488)",
+            "playback.progress.height": "6px",
+            "playback.progress.radius": "999px",
+            "playback.progress.thumbSize": "12px",
+            "playback.time.surface": "rgba(37, 99, 235, 0.08)",
+            "playback.time.radius": "8px",
+            "playback.time.opacity": "0%",
+            "playback.equalizer.panelSurface": "#ffffff",
+            "playback.equalizer.panelBorder": "rgba(15, 23, 42, 0.08)",
+            "playback.equalizer.panelRadius": "20px",
+            "playback.equalizer.sliderTrack": "rgba(15, 23, 42, 0.06)",
+            "playback.equalizer.sliderFill": "linear-gradient(to top, #2563eb, #14b8a6)",
+            "playback.equalizer.sliderThumb": "#ffffff",
+            "playback.equalizer.sliderThumbSize": "20px",
+            "playback.equalizer.grid": "rgba(15, 23, 42, 0.07)",
+            "playback.equalizer.guide": "rgba(37, 99, 235, 0.45)",
+            "playback.equalizer.spectrum": "#2563eb",
+            "playback.equalizer.buttonSurface": "rgba(37, 99, 235, 0.08)",
+            "playback.equalizer.buttonRadius": "10px",
+            "playback.equalizer.knobSize": "18px",
+            "motion.enter": "cubic-bezier(0.4, 0, 0.2, 1)",
+            "motion.soft": "cubic-bezier(0.22, 1, 0.36, 1)"
+          }
+        },
+        "dark": {
+          "tokens": {
+            "color.primary.500": "#2563eb",
+            "color.primary.400": "#4c7fef",
+            "color.primary.300": "#85a8f4",
+            "color.primary.rgb": "37, 99, 235",
+            "color.favorite": "#d94f7d",
+            "color.success": "#14b881",
+            "color.warning": "#f59e0b",
+            "color.info": "#38bdf8",
+            "color.accentCyan": "#2dd4bf",
+            "color.neutral.50": "#050505",
+            "color.neutral.100": "#111111",
+            "color.neutral.200": "#1f1f1f",
+            "color.neutral.300": "#343434",
+            "color.neutral.500": "#9b9b9b",
+            "color.neutral.700": "#d8d8d8",
+            "color.neutral.900": "#f7f7f2",
+            "surface.app": "#17181a",
+            "surface.local": "#17181a",
+            "surface.settings": "#17181a",
+            "surface.streaming": "#17181a",
+            "surface.player": "#17181a",
+            "background.gradientStart": "#111827",
+            "background.gradientEnd": "#1d1728",
+            "background.gradientAngle": "135deg",
+            "background.coverBlur": "36px",
+            "background.overlayOpacity": "38%",
+            "shell.control.text": "#f7f7f2",
+            "shell.control.hoverSurface": "rgba(245, 158, 11, 0.12)",
+            "settings.text.primary": "#f7f7f2",
+            "settings.text.muted": "#9b9b9b",
+            "settings.control.surface": "#181818",
+            "settings.control.border": "rgba(255, 255, 255, 0.1)",
+            "settings.panel.border": "transparent",
+            "settings.navigation.text": "#d8d8d8",
+            "settings.navigation.hoverSurface": "rgba(255, 255, 255, 0.065)",
+            "settings.navigation.activeSurface": "rgba(255, 255, 255, 0.1)",
+            "navigation.surface": "#17181a",
+            "navigation.border": "transparent",
+            "navigation.shadow": "none",
+            "navigation.text": "#d8d8d8",
+            "navigation.icon": "#9b9b9b",
+            "navigation.hoverSurface": "rgba(255, 255, 255, 0.065)",
+            "navigation.hoverText": "#f7f7f2",
+            "navigation.activeSurface": "rgba(37, 99, 235, 0.14)",
+            "navigation.activeText": "#85a8f4",
+            "navigation.indicator": "#2563eb",
+            "navigation.opacity": "100%",
+            "navigation.radius": "0px",
+            "library.page.surface": "linear-gradient(180deg, rgba(255, 255, 255, 0.96), rgba(255, 255, 255, 0.9))",
+            "library.table.surface": "rgba(255, 255, 255, 0.16)",
+            "library.table.border": "rgba(255, 255, 255, 0.52)",
+            "library.table.shadow": "0 26px 78px rgba(86, 70, 160, 0.1)",
+            "library.row.text": "#d8d8d8",
+            "library.row.hoverSurface": "rgba(255, 255, 255, 0.065)",
+            "library.selection.surface": "rgba(255, 255, 255, 0.06)",
+            "library.selection.hoverSurface": "rgba(255, 255, 255, 0.09)",
+            "library.selection.indicator": "rgba(255, 255, 255, 0.72)",
+            "library.icon": "#b8b8b2",
+            "library.iconSize": "18px",
+            "library.selection.radius": "10px",
+            "library.selection.inlineInset": "0px",
+            "library.coverRadius": "8px",
+            "library.titleOverlayOpacity": "72%",
+            "library.actionSurface": "rgba(56, 189, 248, 0.12)",
+            "library.actionRadius": "12px",
+            "surface.card": "#181818",
+            "surface.cardBorder": "rgba(255, 255, 255, 0.1)",
+            "surface.subtle": "#121212",
+            "surface.hover": "rgba(255, 255, 255, 0.065)",
+            "surface.active": "rgba(37, 99, 235, 0.16)",
+            "material.glass": "rgba(24, 24, 24, 0.82)",
+            "material.glassStrong": "rgba(29, 29, 29, 0.94)",
+            "material.glassBorder": "rgba(255, 255, 255, 0.09)",
+            "material.glassShadow": "0 18px 54px rgba(0, 0, 0, 0.34)",
+            "material.surfaceOpacity": "100%",
+            "material.glowMain": "rgba(37, 99, 235, 0.2)",
+            "material.glowSoft": "rgba(217, 79, 125, 0.12)",
+            "material.glowCyan": "rgba(45, 212, 191, 0.1)",
+            "typography.sans": "'Inter', 'Plus Jakarta Sans', 'MiSans', 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Hiragino Sans GB', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
+            "typography.display": "'Inter', 'Plus Jakarta Sans', 'MiSans', 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Hiragino Sans GB', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
+            "typography.rounded": "'Inter', 'Plus Jakarta Sans', 'MiSans', 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Hiragino Sans GB', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
+            "typography.titleWeight": "700",
+            "typography.bodyWeight": "500",
+            "typography.metaWeight": "400",
+            "typography.bodySize": "14px",
+            "typography.chromeText": "#d8d8d8",
+            "shape.cardRadius": "16px",
+            "shape.globalRadius": "10px",
+            "shape.dialogRadius": "8px",
+            "shape.searchRadius": "10px",
+            "shape.toastRadius": "8px",
+            "shape.trackTitleRadius": "6px",
+            "material.trackTitleOpacity": "0%",
+            "shape.cardBorderWidth": "1px",
+            "material.cardBlur": "20px",
+            "material.cardSaturation": "150%",
+            "layout.uiScale": "0.94",
+            "layout.menuWidth": "clamp(224px, 18vw, 260px)",
+            "playback.text.page": "#f4f7fb",
+            "playback.accent": "#2563eb",
+            "playback.backdrop.filter": "blur(58px) saturate(1.32) brightness(1)",
+            "playback.backdrop.scrim": "linear-gradient(180deg, rgba(5, 7, 11, 0.72) 0%, rgba(5, 7, 11, 0.74) 52%, rgba(5, 7, 11, 0.78) 100%)",
+            "playback.backdrop.highlight": "rgba(255, 255, 255, 0.12)",
+            "playback.backdrop.fluid": "linear-gradient(135deg, #0f172a, #1e3a5f, #312e81, #1e3a5f, #0f172a)",
+            "playback.backdrop.tempo": "18s",
+            "playback.cover.scale": "100%",
+            "playback.stage.spread": "40px",
+            "playback.stage.span": "820px",
+            "playback.cover.surface": "rgba(15, 23, 42, 0.45)",
+            "playback.cover.shadow": "0 26px 70px rgba(0, 0, 0, 0.55), inset 0 0 0 1px rgba(255, 255, 255, 0.06)",
+            "playback.cover.border": "rgba(255, 255, 255, 0.14)",
+            "playback.cover.radius": "26px",
+            "playback.cover.placeholderText": "rgba(148, 163, 184, 0.55)",
+            "playback.track.title": "#ffffff",
+            "playback.track.artist": "rgba(255, 255, 255, 0.78)",
+            "playback.track.album": "rgba(255, 255, 255, 0.48)",
+            "playback.lyrics.text": "rgba(255, 255, 255, 0.42)",
+            "playback.lyrics.hoverText": "rgba(255, 255, 255, 0.74)",
+            "playback.lyrics.activeText": "#ffffff",
+            "playback.lyrics.karaoke": "#ffffff",
+            "playback.lyrics.activeSurface": "rgba(255, 255, 255, 0.08)",
+            "playback.lyrics.activeBorder": "rgba(255, 255, 255, 0.1)",
+            "playback.lyrics.activeShadow": "0 14px 28px rgba(0, 0, 0, 0.18)",
+            "playback.lyrics.translation": "rgba(255, 255, 255, 0.58)",
+            "playback.lyrics.translationActive": "rgba(255, 255, 255, 0.82)",
+            "playback.lyrics.romanization": "rgba(255, 255, 255, 0.46)",
+            "playback.lyrics.romanizationActive": "rgba(255, 255, 255, 0.72)",
+            "playback.lyrics.density": "10px",
+            "playback.lyrics.activeScale": "102%",
+            "playback.lyrics.inactiveOpacity": "66%",
+            "playback.lyrics.inactiveBlur": "0.8px",
+            "playback.control.surface": "rgba(255, 255, 255, 0.08)",
+            "playback.control.border": "rgba(255, 255, 255, 0.1)",
+            "playback.control.text": "rgba(255, 255, 255, 0.7)",
+            "playback.control.hoverSurface": "rgba(255, 255, 255, 0.14)",
+            "playback.control.hoverBorder": "rgba(255, 255, 255, 0.16)",
+            "playback.control.hoverText": "rgba(255, 255, 255, 0.92)",
+            "playback.control.hoverShadow": "0 4px 12px rgba(0, 0, 0, 0.18)",
+            "playback.cover.size": "100%",
+            "playback.artwork.listRadius": "12px",
+            "playback.control.size": "32px",
+            "playback.control.playSize": "44px",
+            "playback.control.gap": "12px",
+            "playback.control.radius": "999px",
+            "playback.control.borderWidth": "0px",
+            "playback.progress.track": "rgba(255, 255, 255, 0.14)",
+            "playback.progress.fill": "linear-gradient(90deg, rgba(255, 255, 255, 0.72), rgba(255, 255, 255, 0.88))",
+            "playback.progress.height": "6px",
+            "playback.progress.radius": "999px",
+            "playback.progress.thumbSize": "12px",
+            "playback.time.surface": "rgba(255, 255, 255, 0.08)",
+            "playback.time.radius": "8px",
+            "playback.time.opacity": "0%",
+            "playback.equalizer.panelSurface": "#181818",
+            "playback.equalizer.panelBorder": "rgba(255, 255, 255, 0.1)",
+            "playback.equalizer.panelRadius": "20px",
+            "playback.equalizer.sliderTrack": "rgba(255, 255, 255, 0.1)",
+            "playback.equalizer.sliderFill": "linear-gradient(to top, #38bdf8, #a78bfa)",
+            "playback.equalizer.sliderThumb": "#f8fafc",
+            "playback.equalizer.sliderThumbSize": "20px",
+            "playback.equalizer.grid": "rgba(255, 255, 255, 0.1)",
+            "playback.equalizer.guide": "rgba(56, 189, 248, 0.55)",
+            "playback.equalizer.spectrum": "#38bdf8",
+            "playback.equalizer.buttonSurface": "rgba(56, 189, 248, 0.12)",
+            "playback.equalizer.buttonRadius": "10px",
+            "playback.equalizer.knobSize": "18px",
+            "motion.enter": "cubic-bezier(0.4, 0, 0.2, 1)",
+            "motion.soft": "cubic-bezier(0.22, 1, 0.36, 1)"
+          }
+        }
+      },
+      "modes": {
+        "appearance": {
+          "accentSource": "fixed",
+          "backgroundTreatment": "solid",
+          "toneScheduling": "manual",
+          "contrastGuard": "warn",
+          "effectsMode": "full"
+        },
+        "navigation": {
+          "style": "expanded",
+          "iconScale": "md",
+          "logo": "hide"
+        },
+        "library": {
+          "density": "comfortable",
+          "selection": "fill",
+          "titleOverlay": "off"
+        },
+        "player": {
+          "layout": "standard",
+          "backdrop": "follow",
+          "controls": "standard",
+          "titleAlign": "left",
+          "lyricsAlign": "follow",
+          "lyricHighlight": "minimal",
+          "timeStyle": "pill",
+          "stageAlign": "center",
+          "progress": "line"
+        },
+        "artwork": {
+          "frame": "borderless",
+          "spin": "off",
+          "transition": "fade",
+          "shadow": "on"
+        },
+        "equalizer": {
+          "panel": "neutral",
+          "slider": "ring",
+          "knob": "line",
+          "spectrum": "line",
+          "button": "soft"
+        },
+        "icons": {
+          "family": "outline"
+        },
+        "typography": {
+          "titleCase": "preserve",
+          "lyricAccent": "off",
+          "titleColor": "off"
+        },
+        "visibility": {
+          "playerAlbumArtist": true,
+          "playerArtwork": true,
+          "playerTrackMenu": true,
+          "playerMiscIcons": true,
+          "playerDuration": true,
+          "playerWaveform": true,
+          "playerTrackInfo": true,
+          "equalizerGrid": true,
+          "equalizerFrequencyGuides": true,
+          "equalizerSpectrum": true,
+          "previousButton": true,
+          "nextButton": true,
+          "miniPlayerArtwork": true
+        }
+      },
+      "windowDefaults": {
+        "miniPlayer": {
+          "surfaceColor": "#11121d",
+          "accentColor": "#7c4dff",
+          "primaryTextColor": "#ffffff",
+          "mutedTextColor": "#b8b7c2",
+          "fontFamily": "'Inter', 'Plus Jakarta Sans', 'MiSans', 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Hiragino Sans GB', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
+          "surfaceOpacity": 94,
+          "glassBlur": 18,
+          "cornerRadius": 25,
+          "borderWidth": 1,
+          "borderColor": "#353542",
+          "shadowStrength": 80,
+          "shadowColor": "#000000"
+        },
+        "desktopLyrics": {
+          "fontFamily": "system",
+          "fontSize": 32,
+          "fontWeight": 700,
+          "color": "#ffffff",
+          "highlightColor": "#3b82f6",
+          "backgroundColor": "#000000",
+          "backgroundOpacity": 30,
+          "shadow": true,
+          "shadowBlur": 8,
+          "shadowColor": "#000000"
+        }
+      },
+      "appearance": {
+        "appBackground": {
+          "global": {
+            "light": "#f4f4f7",
+            "dark": "#17181a",
+            "kind": "color",
+            "image": "",
+            "customized": false,
+            "effects": {
+              "light": {
+                "blur": 0,
+                "brightness": 100,
+                "dim": 0,
+                "scale": 1,
+                "positionX": 50,
+                "positionY": 50,
+                "textTone": "theme"
+              },
+              "dark": {
+                "blur": 0,
+                "brightness": 100,
+                "dim": 0,
+                "scale": 1,
+                "positionX": 50,
+                "positionY": 50,
+                "textTone": "theme"
+              }
+            }
+          },
+          "pages": {
+            "local": {
+              "light": "#ffffff",
+              "dark": "#17181a",
+              "kind": "color",
+              "image": "",
+              "customized": false,
+              "effects": {
+                "light": {
+                  "blur": 0,
+                  "brightness": 100,
+                  "dim": 0,
+                  "scale": 1,
+                  "positionX": 50,
+                  "positionY": 50,
+                  "textTone": "theme"
+                },
+                "dark": {
+                  "blur": 0,
+                  "brightness": 100,
+                  "dim": 0,
+                  "scale": 1,
+                  "positionX": 50,
+                  "positionY": 50,
+                  "textTone": "theme"
+                }
+              },
+              "inherit": true
+            },
+            "settings": {
+              "light": "#f4f4f7",
+              "dark": "#17181a",
+              "kind": "color",
+              "image": "",
+              "customized": false,
+              "effects": {
+                "light": {
+                  "blur": 0,
+                  "brightness": 100,
+                  "dim": 0,
+                  "scale": 1,
+                  "positionX": 50,
+                  "positionY": 50,
+                  "textTone": "theme"
+                },
+                "dark": {
+                  "blur": 0,
+                  "brightness": 100,
+                  "dim": 0,
+                  "scale": 1,
+                  "positionX": 50,
+                  "positionY": 50,
+                  "textTone": "theme"
+                }
+              },
+              "inherit": true
+            },
+            "streaming": {
+              "light": "#fafbfe",
+              "dark": "#17181a",
+              "kind": "color",
+              "image": "",
+              "customized": false,
+              "effects": {
+                "light": {
+                  "blur": 0,
+                  "brightness": 100,
+                  "dim": 0,
+                  "scale": 1,
+                  "positionX": 50,
+                  "positionY": 50,
+                  "textTone": "theme"
+                },
+                "dark": {
+                  "blur": 0,
+                  "brightness": 100,
+                  "dim": 0,
+                  "scale": 1,
+                  "positionX": 50,
+                  "positionY": 50,
+                  "textTone": "theme"
+                }
+              },
+              "inherit": true
+            },
+            "player": {
+              "light": "#080e17",
+              "dark": "#17181a",
+              "kind": "color",
+              "image": "",
+              "customized": false,
+              "effects": {
+                "light": {
+                  "blur": 0,
+                  "brightness": 100,
+                  "dim": 0,
+                  "scale": 1,
+                  "positionX": 50,
+                  "positionY": 50,
+                  "textTone": "theme"
+                },
+                "dark": {
+                  "blur": 0,
+                  "brightness": 100,
+                  "dim": 0,
+                  "scale": 1,
+                  "positionX": 50,
+                  "positionY": 50,
+                  "textTone": "theme"
+                }
+              },
+              "inherit": true
+            }
+          }
+        },
+        "cardAppearance": {
+          "enabled": false,
+          "light": {
+            "blurRadius": 20,
+            "blurSaturation": 150,
+            "backgroundColor": "#ffffff",
+            "backgroundOpacity": 100,
+            "borderColor": "#0f172a",
+            "borderOpacity": 8,
+            "borderWidth": 1,
+            "borderRadius": 16,
+            "shadowStrength": "medium",
+            "hoverEffect": "lift",
+            "glassHighlight": true
+          },
+          "dark": {
+            "blurRadius": 20,
+            "blurSaturation": 150,
+            "backgroundColor": "#181818",
+            "backgroundOpacity": 100,
+            "borderColor": "#ffffff",
+            "borderOpacity": 10,
+            "borderWidth": 1,
+            "borderRadius": 16,
+            "shadowStrength": "medium",
+            "hoverEffect": "lift",
+            "glassHighlight": true
+          },
+          "background": {
+            "enabled": false,
+            "light": {
+              "blur": 0,
+              "brightness": 100,
+              "dim": 0
+            },
+            "dark": {
+              "blur": 0,
+              "brightness": 100,
+              "dim": 0
+            }
+          }
+        },
+        "surfaceMaterial": "standard",
+        "liquidGlass": {
+          "coverage": "functional",
+          "followPointer": true,
+          "overLight": false,
+          "adaptiveTone": true,
+          "light": {
+            "displacementScale": 95,
+            "blurAmount": 5,
+            "saturation": 150,
+            "aberrationIntensity": 1.1,
+            "elasticity": 12,
+            "specularOpacity": 74,
+            "tintOpacity": 4
+          },
+          "dark": {
+            "displacementScale": 100,
+            "blurAmount": 5,
+            "saturation": 155,
+            "aberrationIntensity": 1.2,
+            "elasticity": 10,
+            "specularOpacity": 76,
+            "tintOpacity": 4
+          },
+          "navigationEnabled": false,
+          "playbarEnabled": false,
+          "settingsNavigationEnabled": false,
+          "homeCards": {
+            "enabled": false,
+            "overLight": false,
+            "light": {
+              "displacementScale": 95,
+              "blurAmount": 5,
+              "saturation": 150,
+              "aberrationIntensity": 1.1,
+              "elasticity": 12,
+              "specularOpacity": 74,
+              "tintOpacity": 4
+            },
+            "dark": {
+              "displacementScale": 100,
+              "blurAmount": 5,
+              "saturation": 155,
+              "aberrationIntensity": 1.2,
+              "elasticity": 10,
+              "specularOpacity": 76,
+              "tintOpacity": 4
+            }
+          }
+        },
+        "appearanceLayers": {
+          "version": 1,
+          "innerRadius": 8,
+          "scopes": {
+            "inner-panel": {
+              "light": {
+                "material": {
+                  "colorSource": "auto",
+                  "color": "#ffffff",
+                  "mode": "theme",
+                  "opacity": 58,
+                  "blur": 20,
+                  "saturation": 115,
+                  "refraction": 2
+                },
+                "body": {
+                  "enabled": false,
+                  "color": "#ffffff",
+                  "opacity": 100
+                },
+                "skin": {
+                  "enabled": false,
+                  "image": "",
+                  "opacity": 100,
+                  "scale": 100,
+                  "x": 0,
+                  "y": 0,
+                  "placement": "outside",
+                  "fit": "fill",
+                  "frame": {
+                    "top": 0,
+                    "right": 0,
+                    "bottom": 0,
+                    "left": 0
+                  }
+                },
+                "effect": {
+                  "enabled": false,
+                  "color": "#637695",
+                  "opacity": 30,
+                  "image": "",
+                  "imageScale": 100,
+                  "imageX": 0,
+                  "imageY": 0,
+                  "spread": 6,
+                  "blur": 16,
+                  "motion": "none",
+                  "placement": "outside"
+                }
+              },
+              "dark": {
+                "material": {
+                  "colorSource": "auto",
+                  "color": "#202226",
+                  "mode": "theme",
+                  "opacity": 58,
+                  "blur": 20,
+                  "saturation": 115,
+                  "refraction": 2
+                },
+                "body": {
+                  "enabled": false,
+                  "color": "#202226",
+                  "opacity": 100
+                },
+                "skin": {
+                  "enabled": false,
+                  "image": "",
+                  "opacity": 100,
+                  "scale": 100,
+                  "x": 0,
+                  "y": 0,
+                  "placement": "outside",
+                  "fit": "fill",
+                  "frame": {
+                    "top": 0,
+                    "right": 0,
+                    "bottom": 0,
+                    "left": 0
+                  }
+                },
+                "effect": {
+                  "enabled": false,
+                  "color": "#aab6d2",
+                  "opacity": 30,
+                  "image": "",
+                  "imageScale": 100,
+                  "imageX": 0,
+                  "imageY": 0,
+                  "spread": 6,
+                  "blur": 16,
+                  "motion": "none",
+                  "placement": "outside"
+                }
+              }
+            },
+            "outer-panel": {
+              "light": {
+                "material": {
+                  "colorSource": "auto",
+                  "color": "#ffffff",
+                  "mode": "theme",
+                  "opacity": 58,
+                  "blur": 20,
+                  "saturation": 115,
+                  "refraction": 2
+                },
+                "body": {
+                  "enabled": false,
+                  "color": "#ffffff",
+                  "opacity": 100
+                },
+                "skin": {
+                  "enabled": false,
+                  "image": "",
+                  "opacity": 100,
+                  "scale": 100,
+                  "x": 0,
+                  "y": 0,
+                  "placement": "outside",
+                  "fit": "fill",
+                  "frame": {
+                    "top": 0,
+                    "right": 0,
+                    "bottom": 0,
+                    "left": 0
+                  }
+                },
+                "effect": {
+                  "enabled": false,
+                  "color": "#637695",
+                  "opacity": 30,
+                  "image": "",
+                  "imageScale": 100,
+                  "imageX": 0,
+                  "imageY": 0,
+                  "spread": 6,
+                  "blur": 16,
+                  "motion": "none",
+                  "placement": "outside"
+                }
+              },
+              "dark": {
+                "material": {
+                  "colorSource": "auto",
+                  "color": "#202226",
+                  "mode": "theme",
+                  "opacity": 58,
+                  "blur": 20,
+                  "saturation": 115,
+                  "refraction": 2
+                },
+                "body": {
+                  "enabled": false,
+                  "color": "#202226",
+                  "opacity": 100
+                },
+                "skin": {
+                  "enabled": false,
+                  "image": "",
+                  "opacity": 100,
+                  "scale": 100,
+                  "x": 0,
+                  "y": 0,
+                  "placement": "outside",
+                  "fit": "fill",
+                  "frame": {
+                    "top": 0,
+                    "right": 0,
+                    "bottom": 0,
+                    "left": 0
+                  }
+                },
+                "effect": {
+                  "enabled": false,
+                  "color": "#aab6d2",
+                  "opacity": 30,
+                  "image": "",
+                  "imageScale": 100,
+                  "imageX": 0,
+                  "imageY": 0,
+                  "spread": 6,
+                  "blur": 16,
+                  "motion": "none",
+                  "placement": "outside"
+                }
+              }
+            },
+            "controls": {
+              "light": {
+                "material": {
+                  "colorSource": "auto",
+                  "color": "#ffffff",
+                  "mode": "theme",
+                  "opacity": 58,
+                  "blur": 20,
+                  "saturation": 115,
+                  "refraction": 2
+                },
+                "body": {
+                  "enabled": false,
+                  "color": "#ffffff",
+                  "opacity": 100
+                },
+                "skin": {
+                  "enabled": false,
+                  "image": "",
+                  "opacity": 100,
+                  "scale": 100,
+                  "x": 0,
+                  "y": 0,
+                  "placement": "outside",
+                  "fit": "fill",
+                  "frame": {
+                    "top": 0,
+                    "right": 0,
+                    "bottom": 0,
+                    "left": 0
+                  }
+                },
+                "effect": {
+                  "enabled": false,
+                  "color": "#637695",
+                  "opacity": 30,
+                  "image": "",
+                  "imageScale": 100,
+                  "imageX": 0,
+                  "imageY": 0,
+                  "spread": 6,
+                  "blur": 16,
+                  "motion": "none",
+                  "placement": "outside"
+                }
+              },
+              "dark": {
+                "material": {
+                  "colorSource": "auto",
+                  "color": "#202226",
+                  "mode": "theme",
+                  "opacity": 58,
+                  "blur": 20,
+                  "saturation": 115,
+                  "refraction": 2
+                },
+                "body": {
+                  "enabled": false,
+                  "color": "#202226",
+                  "opacity": 100
+                },
+                "skin": {
+                  "enabled": false,
+                  "image": "",
+                  "opacity": 100,
+                  "scale": 100,
+                  "x": 0,
+                  "y": 0,
+                  "placement": "outside",
+                  "fit": "fill",
+                  "frame": {
+                    "top": 0,
+                    "right": 0,
+                    "bottom": 0,
+                    "left": 0
+                  }
+                },
+                "effect": {
+                  "enabled": false,
+                  "color": "#aab6d2",
+                  "opacity": 30,
+                  "image": "",
+                  "imageScale": 100,
+                  "imageX": 0,
+                  "imageY": 0,
+                  "spread": 6,
+                  "blur": 16,
+                  "motion": "none",
+                  "placement": "outside"
+                }
+              }
+            },
+            "navigation": {
+              "light": {
+                "material": {
+                  "colorSource": "auto",
+                  "color": "#ffffff",
+                  "mode": "theme",
+                  "opacity": 58,
+                  "blur": 20,
+                  "saturation": 115,
+                  "refraction": 2
+                },
+                "body": {
+                  "enabled": false,
+                  "color": "#ffffff",
+                  "opacity": 100
+                },
+                "skin": {
+                  "enabled": false,
+                  "image": "",
+                  "opacity": 100,
+                  "scale": 100,
+                  "x": 0,
+                  "y": 0,
+                  "placement": "outside",
+                  "fit": "fill",
+                  "frame": {
+                    "top": 0,
+                    "right": 0,
+                    "bottom": 0,
+                    "left": 0
+                  }
+                },
+                "effect": {
+                  "enabled": false,
+                  "color": "#637695",
+                  "opacity": 30,
+                  "image": "",
+                  "imageScale": 100,
+                  "imageX": 0,
+                  "imageY": 0,
+                  "spread": 6,
+                  "blur": 16,
+                  "motion": "none",
+                  "placement": "outside"
+                }
+              },
+              "dark": {
+                "material": {
+                  "colorSource": "auto",
+                  "color": "#202226",
+                  "mode": "theme",
+                  "opacity": 58,
+                  "blur": 20,
+                  "saturation": 115,
+                  "refraction": 2
+                },
+                "body": {
+                  "enabled": false,
+                  "color": "#202226",
+                  "opacity": 100
+                },
+                "skin": {
+                  "enabled": false,
+                  "image": "",
+                  "opacity": 100,
+                  "scale": 100,
+                  "x": 0,
+                  "y": 0,
+                  "placement": "outside",
+                  "fit": "fill",
+                  "frame": {
+                    "top": 0,
+                    "right": 0,
+                    "bottom": 0,
+                    "left": 0
+                  }
+                },
+                "effect": {
+                  "enabled": false,
+                  "color": "#aab6d2",
+                  "opacity": 30,
+                  "image": "",
+                  "imageScale": 100,
+                  "imageX": 0,
+                  "imageY": 0,
+                  "spread": 6,
+                  "blur": 16,
+                  "motion": "none",
+                  "placement": "outside"
+                }
+              }
+            },
+            "material": {
+              "light": {
+                "material": {
+                  "colorSource": "auto",
+                  "color": "#ffffff",
+                  "mode": "theme",
+                  "opacity": 58,
+                  "blur": 20,
+                  "saturation": 115,
+                  "refraction": 2
+                },
+                "body": {
+                  "enabled": false,
+                  "color": "#ffffff",
+                  "opacity": 100
+                },
+                "skin": {
+                  "enabled": false,
+                  "image": "",
+                  "opacity": 100,
+                  "scale": 100,
+                  "x": 0,
+                  "y": 0,
+                  "placement": "outside",
+                  "fit": "fill",
+                  "frame": {
+                    "top": 0,
+                    "right": 0,
+                    "bottom": 0,
+                    "left": 0
+                  }
+                },
+                "effect": {
+                  "enabled": false,
+                  "color": "#637695",
+                  "opacity": 30,
+                  "image": "",
+                  "imageScale": 100,
+                  "imageX": 0,
+                  "imageY": 0,
+                  "spread": 6,
+                  "blur": 16,
+                  "motion": "none",
+                  "placement": "outside"
+                }
+              },
+              "dark": {
+                "material": {
+                  "colorSource": "auto",
+                  "color": "#202226",
+                  "mode": "theme",
+                  "opacity": 58,
+                  "blur": 20,
+                  "saturation": 115,
+                  "refraction": 2
+                },
+                "body": {
+                  "enabled": false,
+                  "color": "#202226",
+                  "opacity": 100
+                },
+                "skin": {
+                  "enabled": false,
+                  "image": "",
+                  "opacity": 100,
+                  "scale": 100,
+                  "x": 0,
+                  "y": 0,
+                  "placement": "outside",
+                  "fit": "fill",
+                  "frame": {
+                    "top": 0,
+                    "right": 0,
+                    "bottom": 0,
+                    "left": 0
+                  }
+                },
+                "effect": {
+                  "enabled": false,
+                  "color": "#aab6d2",
+                  "opacity": 30,
+                  "image": "",
+                  "imageScale": 100,
+                  "imageX": 0,
+                  "imageY": 0,
+                  "spread": 6,
+                  "blur": 16,
+                  "motion": "none",
+                  "placement": "outside"
+                }
+              }
+            },
+            "player-bar": {
+              "light": {
+                "material": {
+                  "colorSource": "auto",
+                  "color": "#ffffff",
+                  "mode": "theme",
+                  "opacity": 58,
+                  "blur": 20,
+                  "saturation": 115,
+                  "refraction": 2
+                },
+                "body": {
+                  "enabled": false,
+                  "color": "#ffffff",
+                  "opacity": 100
+                },
+                "skin": {
+                  "enabled": false,
+                  "image": "",
+                  "opacity": 100,
+                  "scale": 100,
+                  "x": 0,
+                  "y": 0,
+                  "placement": "outside",
+                  "fit": "fill",
+                  "frame": {
+                    "top": 0,
+                    "right": 0,
+                    "bottom": 0,
+                    "left": 0
+                  }
+                },
+                "effect": {
+                  "enabled": false,
+                  "color": "#637695",
+                  "opacity": 30,
+                  "image": "",
+                  "imageScale": 100,
+                  "imageX": 0,
+                  "imageY": 0,
+                  "spread": 6,
+                  "blur": 16,
+                  "motion": "none",
+                  "placement": "outside"
+                }
+              },
+              "dark": {
+                "material": {
+                  "colorSource": "auto",
+                  "color": "#202226",
+                  "mode": "theme",
+                  "opacity": 58,
+                  "blur": 20,
+                  "saturation": 115,
+                  "refraction": 2
+                },
+                "body": {
+                  "enabled": false,
+                  "color": "#202226",
+                  "opacity": 100
+                },
+                "skin": {
+                  "enabled": false,
+                  "image": "",
+                  "opacity": 100,
+                  "scale": 100,
+                  "x": 0,
+                  "y": 0,
+                  "placement": "outside",
+                  "fit": "fill",
+                  "frame": {
+                    "top": 0,
+                    "right": 0,
+                    "bottom": 0,
+                    "left": 0
+                  }
+                },
+                "effect": {
+                  "enabled": false,
+                  "color": "#aab6d2",
+                  "opacity": 30,
+                  "image": "",
+                  "imageScale": 100,
+                  "imageX": 0,
+                  "imageY": 0,
+                  "spread": 6,
+                  "blur": 16,
+                  "motion": "none",
+                  "placement": "outside"
+                }
+              }
+            },
+            "card": {
+              "light": {
+                "material": {
+                  "colorSource": "auto",
+                  "color": "#ffffff",
+                  "mode": "theme",
+                  "opacity": 58,
+                  "blur": 20,
+                  "saturation": 115,
+                  "refraction": 2
+                },
+                "body": {
+                  "enabled": false,
+                  "color": "#ffffff",
+                  "opacity": 100
+                },
+                "skin": {
+                  "enabled": false,
+                  "image": "",
+                  "opacity": 100,
+                  "scale": 100,
+                  "x": 0,
+                  "y": 0,
+                  "placement": "outside",
+                  "fit": "fill",
+                  "frame": {
+                    "top": 0,
+                    "right": 0,
+                    "bottom": 0,
+                    "left": 0
+                  }
+                },
+                "effect": {
+                  "enabled": false,
+                  "color": "#637695",
+                  "opacity": 30,
+                  "image": "",
+                  "imageScale": 100,
+                  "imageX": 0,
+                  "imageY": 0,
+                  "spread": 6,
+                  "blur": 16,
+                  "motion": "none",
+                  "placement": "outside"
+                }
+              },
+              "dark": {
+                "material": {
+                  "colorSource": "auto",
+                  "color": "#202226",
+                  "mode": "theme",
+                  "opacity": 58,
+                  "blur": 20,
+                  "saturation": 115,
+                  "refraction": 2
+                },
+                "body": {
+                  "enabled": false,
+                  "color": "#202226",
+                  "opacity": 100
+                },
+                "skin": {
+                  "enabled": false,
+                  "image": "",
+                  "opacity": 100,
+                  "scale": 100,
+                  "x": 0,
+                  "y": 0,
+                  "placement": "outside",
+                  "fit": "fill",
+                  "frame": {
+                    "top": 0,
+                    "right": 0,
+                    "bottom": 0,
+                    "left": 0
+                  }
+                },
+                "effect": {
+                  "enabled": false,
+                  "color": "#aab6d2",
+                  "opacity": 30,
+                  "image": "",
+                  "imageScale": 100,
+                  "imageX": 0,
+                  "imageY": 0,
+                  "spread": 6,
+                  "blur": 16,
+                  "motion": "none",
+                  "placement": "outside"
+                }
+              }
+            }
+          }
+        },
+        "navigationPages": {
+          "version": 1,
+          "order": [],
+          "hidden": []
+        },
+        "playerBar": {
+          "mode": "standard",
+          "modeSource": "theme",
+          "playingPageMode": "inherit",
+          "visibility": "visible",
+          "playingPageVisibility": "inherit",
+          "compactVisualizerEnabled": true,
+          "layout": {
+            "standard": {
+              "left": [
+                "cover",
+                "trackInfo"
+              ],
+              "center": [
+                "transport"
+              ],
+              "right": [
+                "favorite",
+                "playMode",
+                "volume",
+                "queue",
+                "miniPlayer",
+                "desktopLyrics",
+                "hifi"
+              ]
+            },
+            "mini": {
+              "left": [
+                "playPause"
+              ],
+              "center": [],
+              "right": [
+                "playMode",
+                "volume",
+                "queue",
+                "hifi",
+                "exitPlayingPage"
+              ]
+            },
+            "compact": {
+              "left": [
+                "cover",
+                "trackInfo",
+                "favorite",
+                "miniPlayer"
+              ],
+              "center": [
+                "playMode",
+                "transport",
+                "equalizer"
+              ],
+              "right": [
+                "time",
+                "hifi",
+                "volume",
+                "desktopLyrics",
+                "queue",
+                "exitPlayingPage"
+              ]
+            }
+          },
+          "revealThresholdPx": 120,
+          "hideDelayMs": 900
+        }
+      },
+      "appearanceLayers": {
+        "version": 1,
+        "innerRadius": 8,
+        "scopes": {
+          "inner-panel": {
+            "light": {
+              "material": {
+                "colorSource": "auto",
+                "color": "#ffffff",
+                "mode": "theme",
+                "opacity": 58,
+                "blur": 20,
+                "saturation": 115,
+                "refraction": 2
+              },
+              "body": {
+                "enabled": false,
+                "color": "#ffffff",
+                "opacity": 100
+              },
+              "skin": {
+                "enabled": false,
+                "image": "",
+                "opacity": 100,
+                "scale": 100,
+                "x": 0,
+                "y": 0,
+                "placement": "outside",
+                "fit": "fill",
+                "frame": {
+                  "top": 0,
+                  "right": 0,
+                  "bottom": 0,
+                  "left": 0
+                }
+              },
+              "effect": {
+                "enabled": false,
+                "color": "#637695",
+                "opacity": 30,
+                "image": "",
+                "imageScale": 100,
+                "imageX": 0,
+                "imageY": 0,
+                "spread": 6,
+                "blur": 16,
+                "motion": "none",
+                "placement": "outside"
+              }
+            },
+            "dark": {
+              "material": {
+                "colorSource": "auto",
+                "color": "#202226",
+                "mode": "theme",
+                "opacity": 58,
+                "blur": 20,
+                "saturation": 115,
+                "refraction": 2
+              },
+              "body": {
+                "enabled": false,
+                "color": "#202226",
+                "opacity": 100
+              },
+              "skin": {
+                "enabled": false,
+                "image": "",
+                "opacity": 100,
+                "scale": 100,
+                "x": 0,
+                "y": 0,
+                "placement": "outside",
+                "fit": "fill",
+                "frame": {
+                  "top": 0,
+                  "right": 0,
+                  "bottom": 0,
+                  "left": 0
+                }
+              },
+              "effect": {
+                "enabled": false,
+                "color": "#aab6d2",
+                "opacity": 30,
+                "image": "",
+                "imageScale": 100,
+                "imageX": 0,
+                "imageY": 0,
+                "spread": 6,
+                "blur": 16,
+                "motion": "none",
+                "placement": "outside"
+              }
+            }
+          },
+          "outer-panel": {
+            "light": {
+              "material": {
+                "colorSource": "auto",
+                "color": "#ffffff",
+                "mode": "theme",
+                "opacity": 58,
+                "blur": 20,
+                "saturation": 115,
+                "refraction": 2
+              },
+              "body": {
+                "enabled": false,
+                "color": "#ffffff",
+                "opacity": 100
+              },
+              "skin": {
+                "enabled": false,
+                "image": "",
+                "opacity": 100,
+                "scale": 100,
+                "x": 0,
+                "y": 0,
+                "placement": "outside",
+                "fit": "fill",
+                "frame": {
+                  "top": 0,
+                  "right": 0,
+                  "bottom": 0,
+                  "left": 0
+                }
+              },
+              "effect": {
+                "enabled": false,
+                "color": "#637695",
+                "opacity": 30,
+                "image": "",
+                "imageScale": 100,
+                "imageX": 0,
+                "imageY": 0,
+                "spread": 6,
+                "blur": 16,
+                "motion": "none",
+                "placement": "outside"
+              }
+            },
+            "dark": {
+              "material": {
+                "colorSource": "auto",
+                "color": "#202226",
+                "mode": "theme",
+                "opacity": 58,
+                "blur": 20,
+                "saturation": 115,
+                "refraction": 2
+              },
+              "body": {
+                "enabled": false,
+                "color": "#202226",
+                "opacity": 100
+              },
+              "skin": {
+                "enabled": false,
+                "image": "",
+                "opacity": 100,
+                "scale": 100,
+                "x": 0,
+                "y": 0,
+                "placement": "outside",
+                "fit": "fill",
+                "frame": {
+                  "top": 0,
+                  "right": 0,
+                  "bottom": 0,
+                  "left": 0
+                }
+              },
+              "effect": {
+                "enabled": false,
+                "color": "#aab6d2",
+                "opacity": 30,
+                "image": "",
+                "imageScale": 100,
+                "imageX": 0,
+                "imageY": 0,
+                "spread": 6,
+                "blur": 16,
+                "motion": "none",
+                "placement": "outside"
+              }
+            }
+          },
+          "controls": {
+            "light": {
+              "material": {
+                "colorSource": "auto",
+                "color": "#ffffff",
+                "mode": "theme",
+                "opacity": 58,
+                "blur": 20,
+                "saturation": 115,
+                "refraction": 2
+              },
+              "body": {
+                "enabled": false,
+                "color": "#ffffff",
+                "opacity": 100
+              },
+              "skin": {
+                "enabled": false,
+                "image": "",
+                "opacity": 100,
+                "scale": 100,
+                "x": 0,
+                "y": 0,
+                "placement": "outside",
+                "fit": "fill",
+                "frame": {
+                  "top": 0,
+                  "right": 0,
+                  "bottom": 0,
+                  "left": 0
+                }
+              },
+              "effect": {
+                "enabled": false,
+                "color": "#637695",
+                "opacity": 30,
+                "image": "",
+                "imageScale": 100,
+                "imageX": 0,
+                "imageY": 0,
+                "spread": 6,
+                "blur": 16,
+                "motion": "none",
+                "placement": "outside"
+              }
+            },
+            "dark": {
+              "material": {
+                "colorSource": "auto",
+                "color": "#202226",
+                "mode": "theme",
+                "opacity": 58,
+                "blur": 20,
+                "saturation": 115,
+                "refraction": 2
+              },
+              "body": {
+                "enabled": false,
+                "color": "#202226",
+                "opacity": 100
+              },
+              "skin": {
+                "enabled": false,
+                "image": "",
+                "opacity": 100,
+                "scale": 100,
+                "x": 0,
+                "y": 0,
+                "placement": "outside",
+                "fit": "fill",
+                "frame": {
+                  "top": 0,
+                  "right": 0,
+                  "bottom": 0,
+                  "left": 0
+                }
+              },
+              "effect": {
+                "enabled": false,
+                "color": "#aab6d2",
+                "opacity": 30,
+                "image": "",
+                "imageScale": 100,
+                "imageX": 0,
+                "imageY": 0,
+                "spread": 6,
+                "blur": 16,
+                "motion": "none",
+                "placement": "outside"
+              }
+            }
+          },
+          "navigation": {
+            "light": {
+              "material": {
+                "colorSource": "auto",
+                "color": "#ffffff",
+                "mode": "theme",
+                "opacity": 58,
+                "blur": 20,
+                "saturation": 115,
+                "refraction": 2
+              },
+              "body": {
+                "enabled": false,
+                "color": "#ffffff",
+                "opacity": 100
+              },
+              "skin": {
+                "enabled": false,
+                "image": "",
+                "opacity": 100,
+                "scale": 100,
+                "x": 0,
+                "y": 0,
+                "placement": "outside",
+                "fit": "fill",
+                "frame": {
+                  "top": 0,
+                  "right": 0,
+                  "bottom": 0,
+                  "left": 0
+                }
+              },
+              "effect": {
+                "enabled": false,
+                "color": "#637695",
+                "opacity": 30,
+                "image": "",
+                "imageScale": 100,
+                "imageX": 0,
+                "imageY": 0,
+                "spread": 6,
+                "blur": 16,
+                "motion": "none",
+                "placement": "outside"
+              }
+            },
+            "dark": {
+              "material": {
+                "colorSource": "auto",
+                "color": "#202226",
+                "mode": "theme",
+                "opacity": 58,
+                "blur": 20,
+                "saturation": 115,
+                "refraction": 2
+              },
+              "body": {
+                "enabled": false,
+                "color": "#202226",
+                "opacity": 100
+              },
+              "skin": {
+                "enabled": false,
+                "image": "",
+                "opacity": 100,
+                "scale": 100,
+                "x": 0,
+                "y": 0,
+                "placement": "outside",
+                "fit": "fill",
+                "frame": {
+                  "top": 0,
+                  "right": 0,
+                  "bottom": 0,
+                  "left": 0
+                }
+              },
+              "effect": {
+                "enabled": false,
+                "color": "#aab6d2",
+                "opacity": 30,
+                "image": "",
+                "imageScale": 100,
+                "imageX": 0,
+                "imageY": 0,
+                "spread": 6,
+                "blur": 16,
+                "motion": "none",
+                "placement": "outside"
+              }
+            }
+          },
+          "material": {
+            "light": {
+              "material": {
+                "colorSource": "auto",
+                "color": "#ffffff",
+                "mode": "theme",
+                "opacity": 58,
+                "blur": 20,
+                "saturation": 115,
+                "refraction": 2
+              },
+              "body": {
+                "enabled": false,
+                "color": "#ffffff",
+                "opacity": 100
+              },
+              "skin": {
+                "enabled": false,
+                "image": "",
+                "opacity": 100,
+                "scale": 100,
+                "x": 0,
+                "y": 0,
+                "placement": "outside",
+                "fit": "fill",
+                "frame": {
+                  "top": 0,
+                  "right": 0,
+                  "bottom": 0,
+                  "left": 0
+                }
+              },
+              "effect": {
+                "enabled": false,
+                "color": "#637695",
+                "opacity": 30,
+                "image": "",
+                "imageScale": 100,
+                "imageX": 0,
+                "imageY": 0,
+                "spread": 6,
+                "blur": 16,
+                "motion": "none",
+                "placement": "outside"
+              }
+            },
+            "dark": {
+              "material": {
+                "colorSource": "auto",
+                "color": "#202226",
+                "mode": "theme",
+                "opacity": 58,
+                "blur": 20,
+                "saturation": 115,
+                "refraction": 2
+              },
+              "body": {
+                "enabled": false,
+                "color": "#202226",
+                "opacity": 100
+              },
+              "skin": {
+                "enabled": false,
+                "image": "",
+                "opacity": 100,
+                "scale": 100,
+                "x": 0,
+                "y": 0,
+                "placement": "outside",
+                "fit": "fill",
+                "frame": {
+                  "top": 0,
+                  "right": 0,
+                  "bottom": 0,
+                  "left": 0
+                }
+              },
+              "effect": {
+                "enabled": false,
+                "color": "#aab6d2",
+                "opacity": 30,
+                "image": "",
+                "imageScale": 100,
+                "imageX": 0,
+                "imageY": 0,
+                "spread": 6,
+                "blur": 16,
+                "motion": "none",
+                "placement": "outside"
+              }
+            }
+          },
+          "player-bar": {
+            "light": {
+              "material": {
+                "colorSource": "auto",
+                "color": "#ffffff",
+                "mode": "theme",
+                "opacity": 58,
+                "blur": 20,
+                "saturation": 115,
+                "refraction": 2
+              },
+              "body": {
+                "enabled": false,
+                "color": "#ffffff",
+                "opacity": 100
+              },
+              "skin": {
+                "enabled": false,
+                "image": "",
+                "opacity": 100,
+                "scale": 100,
+                "x": 0,
+                "y": 0,
+                "placement": "outside",
+                "fit": "fill",
+                "frame": {
+                  "top": 0,
+                  "right": 0,
+                  "bottom": 0,
+                  "left": 0
+                }
+              },
+              "effect": {
+                "enabled": false,
+                "color": "#637695",
+                "opacity": 30,
+                "image": "",
+                "imageScale": 100,
+                "imageX": 0,
+                "imageY": 0,
+                "spread": 6,
+                "blur": 16,
+                "motion": "none",
+                "placement": "outside"
+              }
+            },
+            "dark": {
+              "material": {
+                "colorSource": "auto",
+                "color": "#202226",
+                "mode": "theme",
+                "opacity": 58,
+                "blur": 20,
+                "saturation": 115,
+                "refraction": 2
+              },
+              "body": {
+                "enabled": false,
+                "color": "#202226",
+                "opacity": 100
+              },
+              "skin": {
+                "enabled": false,
+                "image": "",
+                "opacity": 100,
+                "scale": 100,
+                "x": 0,
+                "y": 0,
+                "placement": "outside",
+                "fit": "fill",
+                "frame": {
+                  "top": 0,
+                  "right": 0,
+                  "bottom": 0,
+                  "left": 0
+                }
+              },
+              "effect": {
+                "enabled": false,
+                "color": "#aab6d2",
+                "opacity": 30,
+                "image": "",
+                "imageScale": 100,
+                "imageX": 0,
+                "imageY": 0,
+                "spread": 6,
+                "blur": 16,
+                "motion": "none",
+                "placement": "outside"
+              }
+            }
+          },
+          "card": {
+            "light": {
+              "material": {
+                "colorSource": "auto",
+                "color": "#ffffff",
+                "mode": "theme",
+                "opacity": 58,
+                "blur": 20,
+                "saturation": 115,
+                "refraction": 2
+              },
+              "body": {
+                "enabled": false,
+                "color": "#ffffff",
+                "opacity": 100
+              },
+              "skin": {
+                "enabled": false,
+                "image": "",
+                "opacity": 100,
+                "scale": 100,
+                "x": 0,
+                "y": 0,
+                "placement": "outside",
+                "fit": "fill",
+                "frame": {
+                  "top": 0,
+                  "right": 0,
+                  "bottom": 0,
+                  "left": 0
+                }
+              },
+              "effect": {
+                "enabled": false,
+                "color": "#637695",
+                "opacity": 30,
+                "image": "",
+                "imageScale": 100,
+                "imageX": 0,
+                "imageY": 0,
+                "spread": 6,
+                "blur": 16,
+                "motion": "none",
+                "placement": "outside"
+              }
+            },
+            "dark": {
+              "material": {
+                "colorSource": "auto",
+                "color": "#202226",
+                "mode": "theme",
+                "opacity": 58,
+                "blur": 20,
+                "saturation": 115,
+                "refraction": 2
+              },
+              "body": {
+                "enabled": false,
+                "color": "#202226",
+                "opacity": 100
+              },
+              "skin": {
+                "enabled": false,
+                "image": "",
+                "opacity": 100,
+                "scale": 100,
+                "x": 0,
+                "y": 0,
+                "placement": "outside",
+                "fit": "fill",
+                "frame": {
+                  "top": 0,
+                  "right": 0,
+                  "bottom": 0,
+                  "left": 0
+                }
+              },
+              "effect": {
+                "enabled": false,
+                "color": "#aab6d2",
+                "opacity": 30,
+                "image": "",
+                "imageScale": 100,
+                "imageX": 0,
+                "imageY": 0,
+                "spread": 6,
+                "blur": 16,
+                "motion": "none",
+                "placement": "outside"
+              }
+            }
+          }
+        }
+      },
+      "iconAssets": {}
+    },
+    "editor": {
+      "schemaVersion": 1,
+      "controls": [
+        {
+          "id": "base-new",
+          "label": "来源新增开关",
+          "group": "卡片",
+          "type": "boolean",
+          "variable": "--base-new",
+          "defaults": {
+            "pureWhite": "off",
+            "dark": "on"
+          },
+          "checkedValue": "on",
+          "uncheckedValue": "off"
+        }
+      ]
+    }
+  },
+  "palettes": {
+    "pureWhite": [
+      {
+        "id": "blue",
+        "label": "湖蓝",
+        "value": "#2563eb"
+      },
+      {
+        "id": "indigo",
+        "label": "靛青",
+        "value": "#4f46e5"
+      },
+      {
+        "id": "violet",
+        "label": "紫罗兰",
+        "value": "#7c3aed"
+      },
+      {
+        "id": "fuchsia",
+        "label": "品红",
+        "value": "#c026d3"
+      },
+      {
+        "id": "rose",
+        "label": "玫瑰",
+        "value": "#e11d48"
+      },
+      {
+        "id": "red",
+        "label": "朱红",
+        "value": "#dc2626"
+      },
+      {
+        "id": "orange",
+        "label": "橙色",
+        "value": "#ea580c"
+      },
+      {
+        "id": "amber",
+        "label": "琥珀",
+        "value": "#d97706"
+      },
+      {
+        "id": "lime",
+        "label": "青柠",
+        "value": "#65a30d"
+      },
+      {
+        "id": "green",
+        "label": "翠绿",
+        "value": "#16a34a"
+      },
+      {
+        "id": "emerald",
+        "label": "祖母绿",
+        "value": "#059669"
+      },
+      {
+        "id": "teal",
+        "label": "蓝绿",
+        "value": "#0d9488"
+      },
+      {
+        "id": "cyan",
+        "label": "青色",
+        "value": "#0891b2"
+      },
+      {
+        "id": "sky",
+        "label": "天蓝",
+        "value": "#0284c7"
+      },
+      {
+        "id": "slate",
+        "label": "石板",
+        "value": "#475569"
+      },
+      {
+        "id": "graphite",
+        "label": "石墨",
+        "value": "#374151"
+      }
+    ],
+    "dark": [
+      {
+        "id": "amber",
+        "label": "琥珀",
+        "value": "#f59e0b"
+      },
+      {
+        "id": "gold",
+        "label": "金色",
+        "value": "#eab308"
+      },
+      {
+        "id": "orange",
+        "label": "橙色",
+        "value": "#fb923c"
+      },
+      {
+        "id": "coral",
+        "label": "珊瑚",
+        "value": "#fb7185"
+      },
+      {
+        "id": "rose",
+        "label": "玫瑰",
+        "value": "#f43f5e"
+      },
+      {
+        "id": "pink",
+        "label": "粉色",
+        "value": "#ec4899"
+      },
+      {
+        "id": "fuchsia",
+        "label": "品红",
+        "value": "#d946ef"
+      },
+      {
+        "id": "violet",
+        "label": "紫罗兰",
+        "value": "#a78bfa"
+      },
+      {
+        "id": "indigo",
+        "label": "靛青",
+        "value": "#818cf8"
+      },
+      {
+        "id": "blue",
+        "label": "亮蓝",
+        "value": "#60a5fa"
+      },
+      {
+        "id": "sky",
+        "label": "天蓝",
+        "value": "#38bdf8"
+      },
+      {
+        "id": "cyan",
+        "label": "青色",
+        "value": "#22d3ee"
+      },
+      {
+        "id": "teal",
+        "label": "蓝绿",
+        "value": "#2dd4bf"
+      },
+      {
+        "id": "emerald",
+        "label": "祖母绿",
+        "value": "#34d399"
+      },
+      {
+        "id": "green",
+        "label": "翠绿",
+        "value": "#4ade80"
+      },
+      {
+        "id": "lime",
+        "label": "青柠",
+        "value": "#a3e635"
+      }
+    ]
+  },
+  "states": [
+    {
+      "name": "base-initial",
+      "candidate": false,
+      "palette": [],
+      "baseVersion": "1.0.0",
+      "license": "MIT",
+      "description": "Twilight Echo 的基准外观与完整功能可见性。",
+      "tokens": {
+        "pureWhite": {
+          "navigation.shadow": "1px 2px 3px rgba(1, 2, 3, 0.4)"
+        },
+        "dark": {}
+      },
+      "values": {
+        "pureWhite": {
+          "personal-spacing": "17px"
+        },
+        "dark": {}
+      },
+      "preview": {
+        "tone": "pureWhite",
+        "sidebar": "rgb(229, 237, 245)"
+      }
+    },
+    {
+      "name": "palette-light",
+      "candidate": false,
+      "palette": [
+        {
+          "label": "使用湖蓝主题色",
+          "color": "rgb(37, 99, 235)",
+          "rect": [
+            886,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用靛青主题色",
+          "color": "rgb(79, 70, 229)",
+          "rect": [
+            918,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用紫罗兰主题色",
+          "color": "rgb(124, 58, 237)",
+          "rect": [
+            950,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用品红主题色",
+          "color": "rgb(192, 38, 211)",
+          "rect": [
+            982,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用玫瑰主题色",
+          "color": "rgb(225, 29, 72)",
+          "rect": [
+            1014,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用朱红主题色",
+          "color": "rgb(220, 38, 38)",
+          "rect": [
+            1046,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用橙色主题色",
+          "color": "rgb(234, 88, 12)",
+          "rect": [
+            1078,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用琥珀主题色",
+          "color": "rgb(217, 119, 6)",
+          "rect": [
+            1110,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用青柠主题色",
+          "color": "rgb(101, 163, 13)",
+          "rect": [
+            1142,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用翠绿主题色",
+          "color": "rgb(22, 163, 74)",
+          "rect": [
+            1174,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用祖母绿主题色",
+          "color": "rgb(5, 150, 105)",
+          "rect": [
+            886,
+            381,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用蓝绿主题色",
+          "color": "rgb(13, 148, 136)",
+          "rect": [
+            918,
+            381,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用青色主题色",
+          "color": "rgb(8, 145, 178)",
+          "rect": [
+            950,
+            381,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用天蓝主题色",
+          "color": "rgb(2, 132, 199)",
+          "rect": [
+            982,
+            381,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用石板主题色",
+          "color": "rgb(71, 85, 105)",
+          "rect": [
+            1014,
+            381,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用石墨主题色",
+          "color": "rgb(55, 65, 81)",
+          "rect": [
+            1046,
+            381,
+            24,
+            32
+          ]
+        }
+      ],
+      "baseVersion": "1.0.0",
+      "license": "MIT",
+      "description": "Twilight Echo 的基准外观与完整功能可见性。",
+      "tokens": {
+        "pureWhite": {
+          "navigation.shadow": "1px 2px 3px rgba(1, 2, 3, 0.4)"
+        },
+        "dark": {}
+      },
+      "values": {
+        "pureWhite": {
+          "personal-spacing": "17px"
+        },
+        "dark": {}
+      },
+      "preview": {
+        "tone": "pureWhite",
+        "sidebar": "rgb(229, 237, 245)"
+      }
+    },
+    {
+      "name": "palette-light-applied",
+      "candidate": false,
+      "palette": [
+        {
+          "label": "使用湖蓝主题色",
+          "color": "rgb(37, 99, 235)",
+          "rect": [
+            886,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用靛青主题色",
+          "color": "rgb(79, 70, 229)",
+          "rect": [
+            918,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用紫罗兰主题色",
+          "color": "rgb(124, 58, 237)",
+          "rect": [
+            950,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用品红主题色",
+          "color": "rgb(192, 38, 211)",
+          "rect": [
+            982,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用玫瑰主题色",
+          "color": "rgb(225, 29, 72)",
+          "rect": [
+            1014,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用朱红主题色",
+          "color": "rgb(220, 38, 38)",
+          "rect": [
+            1046,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用橙色主题色",
+          "color": "rgb(234, 88, 12)",
+          "rect": [
+            1078,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用琥珀主题色",
+          "color": "rgb(217, 119, 6)",
+          "rect": [
+            1110,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用青柠主题色",
+          "color": "rgb(101, 163, 13)",
+          "rect": [
+            1142,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用翠绿主题色",
+          "color": "rgb(22, 163, 74)",
+          "rect": [
+            1174,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用祖母绿主题色",
+          "color": "rgb(5, 150, 105)",
+          "rect": [
+            886,
+            381,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用蓝绿主题色",
+          "color": "rgb(13, 148, 136)",
+          "rect": [
+            918,
+            381,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用青色主题色",
+          "color": "rgb(8, 145, 178)",
+          "rect": [
+            950,
+            381,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用天蓝主题色",
+          "color": "rgb(2, 132, 199)",
+          "rect": [
+            982,
+            381,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用石板主题色",
+          "color": "rgb(71, 85, 105)",
+          "rect": [
+            1014,
+            381,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用石墨主题色",
+          "color": "rgb(55, 65, 81)",
+          "rect": [
+            1046,
+            381,
+            24,
+            32
+          ]
+        }
+      ],
+      "baseVersion": "1.0.0",
+      "license": "MIT",
+      "description": "Twilight Echo 的基准外观与完整功能可见性。",
+      "tokens": {
+        "pureWhite": {
+          "navigation.shadow": "1px 2px 3px rgba(1, 2, 3, 0.4)",
+          "color.primary.500": "#7c3aed",
+          "color.primary.400": "#8c52ef",
+          "color.primary.300": "#ae85f4",
+          "color.primary.rgb": "124, 58, 237",
+          "material.glowMain": "rgba(124, 58, 237, 0.14)",
+          "surface.active": "rgba(124, 58, 237, 0.1)",
+          "navigation.activeSurface": "rgba(124, 58, 237, 0.08)",
+          "navigation.activeText": "#7c3aed",
+          "navigation.indicator": "#7c3aed",
+          "playback.accent": "#7c3aed"
+        },
+        "dark": {}
+      },
+      "values": {
+        "pureWhite": {
+          "personal-spacing": "17px"
+        },
+        "dark": {}
+      },
+      "preview": {
+        "tone": "pureWhite",
+        "sidebar": "rgb(229, 237, 245)"
+      }
+    },
+    {
+      "name": "palette-light-undo",
+      "candidate": false,
+      "palette": [
+        {
+          "label": "使用湖蓝主题色",
+          "color": "rgb(37, 99, 235)",
+          "rect": [
+            886,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用靛青主题色",
+          "color": "rgb(79, 70, 229)",
+          "rect": [
+            918,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用紫罗兰主题色",
+          "color": "rgb(124, 58, 237)",
+          "rect": [
+            950,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用品红主题色",
+          "color": "rgb(192, 38, 211)",
+          "rect": [
+            982,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用玫瑰主题色",
+          "color": "rgb(225, 29, 72)",
+          "rect": [
+            1014,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用朱红主题色",
+          "color": "rgb(220, 38, 38)",
+          "rect": [
+            1046,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用橙色主题色",
+          "color": "rgb(234, 88, 12)",
+          "rect": [
+            1078,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用琥珀主题色",
+          "color": "rgb(217, 119, 6)",
+          "rect": [
+            1110,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用青柠主题色",
+          "color": "rgb(101, 163, 13)",
+          "rect": [
+            1142,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用翠绿主题色",
+          "color": "rgb(22, 163, 74)",
+          "rect": [
+            1174,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用祖母绿主题色",
+          "color": "rgb(5, 150, 105)",
+          "rect": [
+            886,
+            381,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用蓝绿主题色",
+          "color": "rgb(13, 148, 136)",
+          "rect": [
+            918,
+            381,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用青色主题色",
+          "color": "rgb(8, 145, 178)",
+          "rect": [
+            950,
+            381,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用天蓝主题色",
+          "color": "rgb(2, 132, 199)",
+          "rect": [
+            982,
+            381,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用石板主题色",
+          "color": "rgb(71, 85, 105)",
+          "rect": [
+            1014,
+            381,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用石墨主题色",
+          "color": "rgb(55, 65, 81)",
+          "rect": [
+            1046,
+            381,
+            24,
+            32
+          ]
+        }
+      ],
+      "baseVersion": "1.0.0",
+      "license": "MIT",
+      "description": "Twilight Echo 的基准外观与完整功能可见性。",
+      "tokens": {
+        "pureWhite": {
+          "navigation.shadow": "1px 2px 3px rgba(1, 2, 3, 0.4)"
+        },
+        "dark": {}
+      },
+      "values": {
+        "pureWhite": {
+          "personal-spacing": "17px"
+        },
+        "dark": {}
+      },
+      "preview": {
+        "tone": "pureWhite",
+        "sidebar": "rgb(229, 237, 245)"
+      }
+    },
+    {
+      "name": "palette-search-hidden",
+      "candidate": false,
+      "palette": [],
+      "baseVersion": "1.0.0",
+      "license": "MIT",
+      "description": "Twilight Echo 的基准外观与完整功能可见性。",
+      "tokens": {
+        "pureWhite": {
+          "navigation.shadow": "1px 2px 3px rgba(1, 2, 3, 0.4)",
+          "color.primary.500": "#7c3aed",
+          "color.primary.400": "#8c52ef",
+          "color.primary.300": "#ae85f4",
+          "color.primary.rgb": "124, 58, 237",
+          "material.glowMain": "rgba(124, 58, 237, 0.14)",
+          "surface.active": "rgba(124, 58, 237, 0.1)",
+          "navigation.activeSurface": "rgba(124, 58, 237, 0.08)",
+          "navigation.activeText": "#7c3aed",
+          "navigation.indicator": "#7c3aed",
+          "playback.accent": "#7c3aed"
+        },
+        "dark": {}
+      },
+      "values": {
+        "pureWhite": {
+          "personal-spacing": "17px"
+        },
+        "dark": {}
+      },
+      "preview": {
+        "tone": "pureWhite",
+        "sidebar": "rgb(229, 237, 245)"
+      }
+    },
+    {
+      "name": "palette-dark",
+      "candidate": false,
+      "palette": [
+        {
+          "label": "使用琥珀主题色",
+          "color": "rgb(245, 158, 11)",
+          "rect": [
+            886,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用金色主题色",
+          "color": "rgb(234, 179, 8)",
+          "rect": [
+            918,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用橙色主题色",
+          "color": "rgb(251, 146, 60)",
+          "rect": [
+            950,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用珊瑚主题色",
+          "color": "rgb(251, 113, 133)",
+          "rect": [
+            982,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用玫瑰主题色",
+          "color": "rgb(244, 63, 94)",
+          "rect": [
+            1014,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用粉色主题色",
+          "color": "rgb(236, 72, 153)",
+          "rect": [
+            1046,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用品红主题色",
+          "color": "rgb(217, 70, 239)",
+          "rect": [
+            1078,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用紫罗兰主题色",
+          "color": "rgb(167, 139, 250)",
+          "rect": [
+            1110,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用靛青主题色",
+          "color": "rgb(129, 140, 248)",
+          "rect": [
+            1142,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用亮蓝主题色",
+          "color": "rgb(96, 165, 250)",
+          "rect": [
+            1174,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用天蓝主题色",
+          "color": "rgb(56, 189, 248)",
+          "rect": [
+            886,
+            381,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用青色主题色",
+          "color": "rgb(34, 211, 238)",
+          "rect": [
+            918,
+            381,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用蓝绿主题色",
+          "color": "rgb(45, 212, 191)",
+          "rect": [
+            950,
+            381,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用祖母绿主题色",
+          "color": "rgb(52, 211, 153)",
+          "rect": [
+            982,
+            381,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用翠绿主题色",
+          "color": "rgb(74, 222, 128)",
+          "rect": [
+            1014,
+            381,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用青柠主题色",
+          "color": "rgb(163, 230, 53)",
+          "rect": [
+            1046,
+            381,
+            24,
+            32
+          ]
+        }
+      ],
+      "baseVersion": "1.0.0",
+      "license": "MIT",
+      "description": "Twilight Echo 的基准外观与完整功能可见性。",
+      "tokens": {
+        "pureWhite": {
+          "navigation.shadow": "1px 2px 3px rgba(1, 2, 3, 0.4)",
+          "color.primary.500": "#7c3aed",
+          "color.primary.400": "#8c52ef",
+          "color.primary.300": "#ae85f4",
+          "color.primary.rgb": "124, 58, 237",
+          "material.glowMain": "rgba(124, 58, 237, 0.14)",
+          "surface.active": "rgba(124, 58, 237, 0.1)",
+          "navigation.activeSurface": "rgba(124, 58, 237, 0.08)",
+          "navigation.activeText": "#7c3aed",
+          "navigation.indicator": "#7c3aed",
+          "playback.accent": "#7c3aed"
+        },
+        "dark": {}
+      },
+      "values": {
+        "pureWhite": {
+          "personal-spacing": "17px"
+        },
+        "dark": {}
+      },
+      "preview": {
+        "tone": "dark",
+        "sidebar": "rgb(229, 237, 245)"
+      }
+    },
+    {
+      "name": "palette-dark-applied",
+      "candidate": false,
+      "palette": [
+        {
+          "label": "使用琥珀主题色",
+          "color": "rgb(245, 158, 11)",
+          "rect": [
+            886,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用金色主题色",
+          "color": "rgb(234, 179, 8)",
+          "rect": [
+            918,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用橙色主题色",
+          "color": "rgb(251, 146, 60)",
+          "rect": [
+            950,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用珊瑚主题色",
+          "color": "rgb(251, 113, 133)",
+          "rect": [
+            982,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用玫瑰主题色",
+          "color": "rgb(244, 63, 94)",
+          "rect": [
+            1014,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用粉色主题色",
+          "color": "rgb(236, 72, 153)",
+          "rect": [
+            1046,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用品红主题色",
+          "color": "rgb(217, 70, 239)",
+          "rect": [
+            1078,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用紫罗兰主题色",
+          "color": "rgb(167, 139, 250)",
+          "rect": [
+            1110,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用靛青主题色",
+          "color": "rgb(129, 140, 248)",
+          "rect": [
+            1142,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用亮蓝主题色",
+          "color": "rgb(96, 165, 250)",
+          "rect": [
+            1174,
+            341,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用天蓝主题色",
+          "color": "rgb(56, 189, 248)",
+          "rect": [
+            886,
+            381,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用青色主题色",
+          "color": "rgb(34, 211, 238)",
+          "rect": [
+            918,
+            381,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用蓝绿主题色",
+          "color": "rgb(45, 212, 191)",
+          "rect": [
+            950,
+            381,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用祖母绿主题色",
+          "color": "rgb(52, 211, 153)",
+          "rect": [
+            982,
+            381,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用翠绿主题色",
+          "color": "rgb(74, 222, 128)",
+          "rect": [
+            1014,
+            381,
+            24,
+            32
+          ]
+        },
+        {
+          "label": "使用青柠主题色",
+          "color": "rgb(163, 230, 53)",
+          "rect": [
+            1046,
+            381,
+            24,
+            32
+          ]
+        }
+      ],
+      "baseVersion": "1.0.0",
+      "license": "MIT",
+      "description": "Twilight Echo 的基准外观与完整功能可见性。",
+      "tokens": {
+        "pureWhite": {
+          "navigation.shadow": "1px 2px 3px rgba(1, 2, 3, 0.4)",
+          "color.primary.500": "#7c3aed",
+          "color.primary.400": "#8c52ef",
+          "color.primary.300": "#ae85f4",
+          "color.primary.rgb": "124, 58, 237",
+          "material.glowMain": "rgba(124, 58, 237, 0.14)",
+          "surface.active": "rgba(124, 58, 237, 0.1)",
+          "navigation.activeSurface": "rgba(124, 58, 237, 0.08)",
+          "navigation.activeText": "#7c3aed",
+          "navigation.indicator": "#7c3aed",
+          "playback.accent": "#7c3aed"
+        },
+        "dark": {
+          "color.primary.500": "#fb7185",
+          "color.primary.400": "#fc8b9b",
+          "color.primary.300": "#fdafbb",
+          "color.primary.rgb": "251, 113, 133",
+          "material.glowMain": "rgba(251, 113, 133, 0.2)",
+          "surface.active": "rgba(251, 113, 133, 0.16)",
+          "navigation.activeSurface": "rgba(251, 113, 133, 0.14)",
+          "navigation.activeText": "#fdafbb",
+          "navigation.indicator": "#fb7185",
+          "playback.accent": "#fb7185"
+        }
+      },
+      "values": {
+        "pureWhite": {
+          "personal-spacing": "17px"
+        },
+        "dark": {}
+      },
+      "preview": {
+        "tone": "dark",
+        "sidebar": "rgb(229, 237, 245)"
+      }
+    },
+    {
+      "name": "base-candidate-cancel",
+      "candidate": true,
+      "palette": [],
+      "baseVersion": "1.0.0",
+      "license": "MIT",
+      "description": "检查更新前保存的个人说明",
+      "tokens": {
+        "pureWhite": {
+          "navigation.shadow": "1px 2px 3px rgba(1, 2, 3, 0.4)",
+          "color.primary.500": "#7c3aed",
+          "color.primary.400": "#8c52ef",
+          "color.primary.300": "#ae85f4",
+          "color.primary.rgb": "124, 58, 237",
+          "material.glowMain": "rgba(124, 58, 237, 0.14)",
+          "surface.active": "rgba(124, 58, 237, 0.1)",
+          "navigation.activeSurface": "rgba(124, 58, 237, 0.08)",
+          "navigation.activeText": "#7c3aed",
+          "navigation.indicator": "#7c3aed",
+          "playback.accent": "#7c3aed"
+        },
+        "dark": {
+          "color.primary.500": "#fb7185",
+          "color.primary.400": "#fc8b9b",
+          "color.primary.300": "#fdafbb",
+          "color.primary.rgb": "251, 113, 133",
+          "material.glowMain": "rgba(251, 113, 133, 0.2)",
+          "surface.active": "rgba(251, 113, 133, 0.16)",
+          "navigation.activeSurface": "rgba(251, 113, 133, 0.14)",
+          "navigation.activeText": "#fdafbb",
+          "navigation.indicator": "#fb7185",
+          "playback.accent": "#fb7185"
+        }
+      },
+      "values": {
+        "pureWhite": {
+          "personal-spacing": "17px"
+        },
+        "dark": {}
+      },
+      "preview": {
+        "tone": "pureWhite",
+        "sidebar": "rgb(216, 236, 226)"
+      }
+    },
+    {
+      "name": "base-cancelled",
+      "candidate": false,
+      "palette": [],
+      "baseVersion": "1.0.0",
+      "license": "MIT",
+      "description": "检查更新前保存的个人说明",
+      "tokens": {
+        "pureWhite": {
+          "navigation.shadow": "1px 2px 3px rgba(1, 2, 3, 0.4)",
+          "color.primary.500": "#7c3aed",
+          "color.primary.400": "#8c52ef",
+          "color.primary.300": "#ae85f4",
+          "color.primary.rgb": "124, 58, 237",
+          "material.glowMain": "rgba(124, 58, 237, 0.14)",
+          "surface.active": "rgba(124, 58, 237, 0.1)",
+          "navigation.activeSurface": "rgba(124, 58, 237, 0.08)",
+          "navigation.activeText": "#7c3aed",
+          "navigation.indicator": "#7c3aed",
+          "playback.accent": "#7c3aed"
+        },
+        "dark": {
+          "color.primary.500": "#fb7185",
+          "color.primary.400": "#fc8b9b",
+          "color.primary.300": "#fdafbb",
+          "color.primary.rgb": "251, 113, 133",
+          "material.glowMain": "rgba(251, 113, 133, 0.2)",
+          "surface.active": "rgba(251, 113, 133, 0.16)",
+          "navigation.activeSurface": "rgba(251, 113, 133, 0.14)",
+          "navigation.activeText": "#fdafbb",
+          "navigation.indicator": "#fb7185",
+          "playback.accent": "#fb7185"
+        }
+      },
+      "values": {
+        "pureWhite": {
+          "personal-spacing": "17px"
+        },
+        "dark": {}
+      },
+      "preview": {
+        "tone": "pureWhite",
+        "sidebar": "rgb(229, 237, 245)"
+      }
+    },
+    {
+      "name": "base-candidate-adopt",
+      "candidate": true,
+      "palette": [],
+      "baseVersion": "1.0.0",
+      "license": "MIT",
+      "description": "检查更新前保存的个人说明",
+      "tokens": {
+        "pureWhite": {
+          "navigation.shadow": "1px 2px 3px rgba(1, 2, 3, 0.4)",
+          "color.primary.500": "#7c3aed",
+          "color.primary.400": "#8c52ef",
+          "color.primary.300": "#ae85f4",
+          "color.primary.rgb": "124, 58, 237",
+          "material.glowMain": "rgba(124, 58, 237, 0.14)",
+          "surface.active": "rgba(124, 58, 237, 0.1)",
+          "navigation.activeSurface": "rgba(124, 58, 237, 0.08)",
+          "navigation.activeText": "#7c3aed",
+          "navigation.indicator": "#7c3aed",
+          "playback.accent": "#7c3aed"
+        },
+        "dark": {
+          "color.primary.500": "#fb7185",
+          "color.primary.400": "#fc8b9b",
+          "color.primary.300": "#fdafbb",
+          "color.primary.rgb": "251, 113, 133",
+          "material.glowMain": "rgba(251, 113, 133, 0.2)",
+          "surface.active": "rgba(251, 113, 133, 0.16)",
+          "navigation.activeSurface": "rgba(251, 113, 133, 0.14)",
+          "navigation.activeText": "#fdafbb",
+          "navigation.indicator": "#fb7185",
+          "playback.accent": "#fb7185"
+        }
+      },
+      "values": {
+        "pureWhite": {
+          "personal-spacing": "17px"
+        },
+        "dark": {}
+      },
+      "preview": {
+        "tone": "pureWhite",
+        "sidebar": "rgb(216, 236, 226)"
+      }
+    },
+    {
+      "name": "base-adopted",
+      "candidate": false,
+      "palette": [],
+      "baseVersion": "1.1.0",
+      "license": "Apache-2.0",
+      "description": "检查更新前保存的个人说明",
+      "tokens": {
+        "pureWhite": {
+          "navigation.shadow": "1px 2px 3px rgba(1, 2, 3, 0.4)",
+          "color.primary.500": "#7c3aed",
+          "color.primary.400": "#8c52ef",
+          "color.primary.300": "#ae85f4",
+          "color.primary.rgb": "124, 58, 237",
+          "material.glowMain": "rgba(124, 58, 237, 0.14)",
+          "surface.active": "rgba(124, 58, 237, 0.1)",
+          "navigation.activeSurface": "rgba(124, 58, 237, 0.08)",
+          "navigation.activeText": "#7c3aed",
+          "navigation.indicator": "#7c3aed",
+          "playback.accent": "#7c3aed"
+        },
+        "dark": {
+          "color.primary.500": "#fb7185",
+          "color.primary.400": "#fc8b9b",
+          "color.primary.300": "#fdafbb",
+          "color.primary.rgb": "251, 113, 133",
+          "material.glowMain": "rgba(251, 113, 133, 0.2)",
+          "surface.active": "rgba(251, 113, 133, 0.16)",
+          "navigation.activeSurface": "rgba(251, 113, 133, 0.14)",
+          "navigation.activeText": "#fdafbb",
+          "navigation.indicator": "#fb7185",
+          "playback.accent": "#fb7185"
+        }
+      },
+      "values": {
+        "pureWhite": {
+          "personal-spacing": "17px"
+        },
+        "dark": {}
+      },
+      "preview": {
+        "tone": "pureWhite",
+        "sidebar": "rgb(216, 236, 226)"
+      }
+    },
+    {
+      "name": "base-adopt-undo",
+      "candidate": false,
+      "palette": [],
+      "baseVersion": "1.0.0",
+      "license": "MIT",
+      "description": "检查更新前保存的个人说明",
+      "tokens": {
+        "pureWhite": {
+          "navigation.shadow": "1px 2px 3px rgba(1, 2, 3, 0.4)",
+          "color.primary.500": "#7c3aed",
+          "color.primary.400": "#8c52ef",
+          "color.primary.300": "#ae85f4",
+          "color.primary.rgb": "124, 58, 237",
+          "material.glowMain": "rgba(124, 58, 237, 0.14)",
+          "surface.active": "rgba(124, 58, 237, 0.1)",
+          "navigation.activeSurface": "rgba(124, 58, 237, 0.08)",
+          "navigation.activeText": "#7c3aed",
+          "navigation.indicator": "#7c3aed",
+          "playback.accent": "#7c3aed"
+        },
+        "dark": {
+          "color.primary.500": "#fb7185",
+          "color.primary.400": "#fc8b9b",
+          "color.primary.300": "#fdafbb",
+          "color.primary.rgb": "251, 113, 133",
+          "material.glowMain": "rgba(251, 113, 133, 0.2)",
+          "surface.active": "rgba(251, 113, 133, 0.16)",
+          "navigation.activeSurface": "rgba(251, 113, 133, 0.14)",
+          "navigation.activeText": "#fdafbb",
+          "navigation.indicator": "#fb7185",
+          "playback.accent": "#fb7185"
+        }
+      },
+      "values": {
+        "pureWhite": {
+          "personal-spacing": "17px"
+        },
+        "dark": {}
+      },
+      "preview": {
+        "tone": "pureWhite",
+        "sidebar": "rgb(229, 237, 245)"
+      }
+    },
+    {
+      "name": "base-adopt-redo",
+      "candidate": false,
+      "palette": [],
+      "baseVersion": "1.1.0",
+      "license": "Apache-2.0",
+      "description": "检查更新前保存的个人说明",
+      "tokens": {
+        "pureWhite": {
+          "navigation.shadow": "1px 2px 3px rgba(1, 2, 3, 0.4)",
+          "color.primary.500": "#7c3aed",
+          "color.primary.400": "#8c52ef",
+          "color.primary.300": "#ae85f4",
+          "color.primary.rgb": "124, 58, 237",
+          "material.glowMain": "rgba(124, 58, 237, 0.14)",
+          "surface.active": "rgba(124, 58, 237, 0.1)",
+          "navigation.activeSurface": "rgba(124, 58, 237, 0.08)",
+          "navigation.activeText": "#7c3aed",
+          "navigation.indicator": "#7c3aed",
+          "playback.accent": "#7c3aed"
+        },
+        "dark": {
+          "color.primary.500": "#fb7185",
+          "color.primary.400": "#fc8b9b",
+          "color.primary.300": "#fdafbb",
+          "color.primary.rgb": "251, 113, 133",
+          "material.glowMain": "rgba(251, 113, 133, 0.2)",
+          "surface.active": "rgba(251, 113, 133, 0.16)",
+          "navigation.activeSurface": "rgba(251, 113, 133, 0.14)",
+          "navigation.activeText": "#fdafbb",
+          "navigation.indicator": "#fb7185",
+          "playback.accent": "#fb7185"
+        }
+      },
+      "values": {
+        "pureWhite": {
+          "personal-spacing": "17px"
+        },
+        "dark": {}
+      },
+      "preview": {
+        "tone": "pureWhite",
+        "sidebar": "rgb(216, 236, 226)"
+      }
+    },
+    {
+      "name": "base-source-missing",
+      "candidate": false,
+      "palette": [],
+      "baseVersion": "1.1.0",
+      "license": "Apache-2.0",
+      "description": "检查更新前保存的个人说明",
+      "tokens": {
+        "pureWhite": {
+          "navigation.shadow": "1px 2px 3px rgba(1, 2, 3, 0.4)",
+          "color.primary.500": "#7c3aed",
+          "color.primary.400": "#8c52ef",
+          "color.primary.300": "#ae85f4",
+          "color.primary.rgb": "124, 58, 237",
+          "material.glowMain": "rgba(124, 58, 237, 0.14)",
+          "surface.active": "rgba(124, 58, 237, 0.1)",
+          "navigation.activeSurface": "rgba(124, 58, 237, 0.08)",
+          "navigation.activeText": "#7c3aed",
+          "navigation.indicator": "#7c3aed",
+          "playback.accent": "#7c3aed"
+        },
+        "dark": {
+          "color.primary.500": "#fb7185",
+          "color.primary.400": "#fc8b9b",
+          "color.primary.300": "#fdafbb",
+          "color.primary.rgb": "251, 113, 133",
+          "material.glowMain": "rgba(251, 113, 133, 0.2)",
+          "surface.active": "rgba(251, 113, 133, 0.16)",
+          "navigation.activeSurface": "rgba(251, 113, 133, 0.14)",
+          "navigation.activeText": "#fdafbb",
+          "navigation.indicator": "#fb7185",
+          "playback.accent": "#fb7185"
+        }
+      },
+      "values": {
+        "pureWhite": {
+          "personal-spacing": "17px"
+        },
+        "dark": {}
+      },
+      "preview": {
+        "tone": "pureWhite",
+        "sidebar": "rgb(216, 236, 226)"
+      }
+    },
+    {
+      "name": "base-source-disabled",
+      "candidate": false,
+      "palette": [],
+      "baseVersion": "1.1.0",
+      "license": "Apache-2.0",
+      "description": "检查更新前保存的个人说明",
+      "tokens": {
+        "pureWhite": {
+          "navigation.shadow": "1px 2px 3px rgba(1, 2, 3, 0.4)",
+          "color.primary.500": "#7c3aed",
+          "color.primary.400": "#8c52ef",
+          "color.primary.300": "#ae85f4",
+          "color.primary.rgb": "124, 58, 237",
+          "material.glowMain": "rgba(124, 58, 237, 0.14)",
+          "surface.active": "rgba(124, 58, 237, 0.1)",
+          "navigation.activeSurface": "rgba(124, 58, 237, 0.08)",
+          "navigation.activeText": "#7c3aed",
+          "navigation.indicator": "#7c3aed",
+          "playback.accent": "#7c3aed"
+        },
+        "dark": {
+          "color.primary.500": "#fb7185",
+          "color.primary.400": "#fc8b9b",
+          "color.primary.300": "#fdafbb",
+          "color.primary.rgb": "251, 113, 133",
+          "material.glowMain": "rgba(251, 113, 133, 0.2)",
+          "surface.active": "rgba(251, 113, 133, 0.16)",
+          "navigation.activeSurface": "rgba(251, 113, 133, 0.14)",
+          "navigation.activeText": "#fdafbb",
+          "navigation.indicator": "#fb7185",
+          "playback.accent": "#fb7185"
+        }
+      },
+      "values": {
+        "pureWhite": {
+          "personal-spacing": "17px"
+        },
+        "dark": {}
+      },
+      "preview": {
+        "tone": "pureWhite",
+        "sidebar": "rgb(216, 236, 226)"
+      }
+    }
+  ]
+}
