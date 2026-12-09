@@ -1,7 +1,7 @@
 //! Podcast RSS 2.0 & Atom feed parser, conditional HTTP refresh (`ETag` / `If-Modified-Since` / `304`),
 //! episode playback progress preservation, concurrency-3 bulk refresh, and 6-hour scheduler.
 
-use std::collections::HashMap;
+use std::collections::{HashMap,VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -51,6 +51,9 @@ const MAX_PLAIN_DURATION_SECS: u64 = 86_400 * 12;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PodcastEpisode {
+    /// The portable format permits fractional feed durations.
+    #[serde(default,rename="durationSeconds",skip_serializing_if="Option::is_none")]
+    pub portable_duration_seconds:Option<f64>,
     pub id: String,
     pub guid: String,
     pub title: String,
@@ -77,6 +80,10 @@ pub struct PodcastEpisode {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PodcastSubscription {
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub created_at:Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub updated_at:Option<String>,
     pub id: String,
     pub feed_url: String,
     pub title: String,
@@ -110,10 +117,16 @@ pub struct PodcastSubscriptionsDocument {
     pub schema_version: u32,
     #[serde(default)]
     pub subscriptions: Vec<PodcastSubscription>,
+    #[serde(default = "default_playback_rate")]
+    pub default_playback_rate: f32,
 }
 
 const fn default_schema_version() -> u32 {
     1
+}
+
+const fn default_playback_rate() -> f32 {
+    1.0
 }
 
 impl Default for PodcastSubscriptionsDocument {
@@ -121,6 +134,7 @@ impl Default for PodcastSubscriptionsDocument {
         Self {
             schema_version: 1,
             subscriptions: Vec::new(),
+            default_playback_rate: 1.0,
         }
     }
 }
@@ -596,12 +610,23 @@ fn fallback_guid_hash(audio_url: &str) -> String {
     hex_encode_lower(&hasher.finalize())
 }
 
+/// The last episode progress write that reached the versioned subscription store.
+#[derive(Debug)]
+pub struct SavedEpisodeProgress {
+    pub subscription: String,
+    pub guid: String,
+    pub seconds: f64,
+    pub completed: bool,
+}
+
 /// Persistent manager and conditional-HTTP refresher for podcast subscriptions.
 #[derive(Clone)]
 pub struct PodcastService {
     store_path: PathBuf,
     client: reqwest::Client,
     write_lock: Arc<Mutex<()>>,
+    undo_cache: Arc<Mutex<VecDeque<(String,PodcastSubscription)>>>,
+    progress: tokio::sync::watch::Sender<Option<Arc<SavedEpisodeProgress>>>,
 }
 
 /// Summary of a bulk `refresh_all` run across subscriptions.
@@ -634,6 +659,8 @@ impl PodcastService {
             store_path: store_path.into(),
             client,
             write_lock: Arc::new(Mutex::new(())),
+            undo_cache: Arc::new(Mutex::new(VecDeque::new())),
+            progress: tokio::sync::watch::channel(None).0,
         })
     }
 
@@ -647,6 +674,33 @@ impl PodcastService {
     pub async fn list_subscriptions(&self) -> NetworkResult<Vec<PodcastSubscription>> {
         let (doc, _) = self.load_doc().await?;
         Ok(doc.subscriptions)
+    }
+
+    /// Returns the persisted default podcast playback rate (`0.5..=3.0`, default `1.0`).
+    pub async fn get_default_playback_rate(&self) -> NetworkResult<f32> {
+        let (doc, _) = self.load_doc().await?;
+        Ok(normalize_playback_rate(doc.default_playback_rate))
+    }
+
+    /// Persists the default podcast playback rate (`0.5..=3.0`) atomically.
+    pub async fn set_default_playback_rate(&self, rate: f32) -> NetworkResult<f32> {
+        if !rate.is_finite() || rate <= 0.0 {
+            return Err(NetworkError::InvalidInput(
+                "playback rate must be a positive finite number".into(),
+            ));
+        }
+        let normalized = normalize_playback_rate(rate);
+        let _guard = self.write_lock.lock().await;
+        let (mut doc, rev) = self.load_doc().await?;
+        doc.default_playback_rate = normalized;
+        save_versioned_json(
+            &self.store_path,
+            rev + 1,
+            &doc,
+            MAX_PODCAST_SUBSCRIPTIONS_FILE_BYTES,
+        )
+        .await?;
+        Ok(normalized)
     }
 
     /// Subscribes to `feed_url`, fetches and parses its RSS/Atom feed, and persists atomically.
@@ -694,6 +748,7 @@ impl PodcastService {
         let episodes = materialize_episodes(&id, parsed.episodes, &[]);
 
         let subscription = PodcastSubscription {
+            created_at:Some(now.clone()),updated_at:Some(now.clone()),
             id,
             feed_url: normalized_url,
             title: parsed.title,
@@ -724,21 +779,67 @@ impl PodcastService {
 
     /// Removes a podcast subscription by `subscription_id`.
     pub async fn unsubscribe(&self, subscription_id: &str) -> NetworkResult<bool> {
+        Ok(self.unsubscribe_with_undo(subscription_id).await?.is_some())
+    }
+
+    /// Removes a podcast subscription by `subscription_id` and caches an in-memory undo token
+    /// so [`Self::restore_subscription`] can restore the subscription and its episode progress.
+    pub async fn unsubscribe_with_undo(
+        &self,
+        subscription_id: &str,
+    ) -> NetworkResult<Option<String>> {
+        let removed_sub = {
+            let _guard = self.write_lock.lock().await;
+            let (mut doc, rev) = self.load_doc().await?;
+            let Some(pos) = doc
+                .subscriptions
+                .iter()
+                .position(|s| s.id == subscription_id)
+            else {
+                return Ok(None);
+            };
+            let sub = doc.subscriptions.remove(pos);
+            save_versioned_json(
+                &self.store_path,
+                rev + 1,
+                &doc,
+                MAX_PODCAST_SUBSCRIPTIONS_FILE_BYTES,
+            )
+            .await?;
+            sub
+        };
+        let token = Uuid::new_v4().to_string();
+        let mut cache = self.undo_cache.lock().await;
+        // CoreStreamsService retains the latest 50 receipts in insertion order.
+        if cache.len() == 50 { cache.pop_front(); }
+        cache.push_back((token.clone(), removed_sub));
+        Ok(Some(token))
+    }
+
+    /// Restores a previously unsubscribed podcast subscription using its undo token.
+    pub async fn restore_subscription(&self, undo_token: &str) -> NetworkResult<PodcastSubscription> {
+        // Serialize restoration and retire this one-shot receipt only after persistence succeeds.
         let _guard = self.write_lock.lock().await;
+        let restored = self.undo_cache.lock().await.iter().find(|(key,_)|key==undo_token).map(|(_,sub)|sub.clone()).ok_or_else(|| {
+            NetworkError::source(NetworkSourceErrorCode::NotFound,"撤销记录已过期，请重新订阅")
+        })?;
         let (mut doc, rev) = self.load_doc().await?;
-        let before = doc.subscriptions.len();
-        doc.subscriptions.retain(|s| s.id != subscription_id);
-        if doc.subscriptions.len() == before {
-            return Ok(false);
+        if doc.subscriptions.iter().any(|s|s.id==restored.id || s.feed_url==restored.feed_url) {
+            return Err(NetworkError::InvalidInput("该播客已重新订阅，已保留当前订阅和进度".into()));
         }
-        save_versioned_json(
-            &self.store_path,
-            rev + 1,
-            &doc,
-            MAX_PODCAST_SUBSCRIPTIONS_FILE_BYTES,
-        )
-        .await?;
-        Ok(true)
+        if doc.subscriptions.len() >= MAX_PODCAST_SUBSCRIPTIONS {
+            return Err(NetworkError::LimitExceeded(format!(
+                "maximum podcast subscriptions ({MAX_PODCAST_SUBSCRIPTIONS}) reached"
+            )));
+        }
+        doc.subscriptions.push(restored.clone());
+        save_versioned_json(&self.store_path,rev+1,&doc,MAX_PODCAST_SUBSCRIPTIONS_FILE_BYTES).await?;
+        self.undo_cache.lock().await.retain(|(key,_)|key!=undo_token);
+        Ok(restored)
+    }
+
+    pub fn saved_episode_progress(&self) -> Option<Arc<SavedEpisodeProgress>> {
+        self.progress.borrow().clone()
     }
 
     /// Updates playback progress and completion flag for a specific episode.
@@ -771,7 +872,9 @@ impl PodcastService {
                     format!("podcast episode '{guid}' not found"),
                 )
             })?;
-        ep.progress_secs = progress_secs.max(0.0);
+        let seconds = progress_secs.max(0.0);
+        if ep.progress_secs == seconds && ep.completed == completed { return Ok(()); }
+        ep.progress_secs = seconds;
         ep.completed = completed;
         save_versioned_json(
             &self.store_path,
@@ -779,7 +882,12 @@ impl PodcastService {
             &doc,
             MAX_PODCAST_SUBSCRIPTIONS_FILE_BYTES,
         )
-        .await
+        .await?;
+        self.progress.send_replace(Some(Arc::new(SavedEpisodeProgress{
+            subscription: subscription_id.to_owned(), guid: guid.to_owned(),
+            seconds:progress_secs.max(0.0),completed
+        })));
+        Ok(())
     }
 
     /// Refreshes one subscription using `If-None-Match` / `If-Modified-Since` and preserves episode progress.
@@ -1006,6 +1114,13 @@ pub fn spawn_refresh_scheduler(
     })
 }
 
+fn normalize_playback_rate(rate: f32) -> f32 {
+    if !rate.is_finite() || rate <= 0.0 {
+        return 1.0;
+    }
+    rate.clamp(0.5, 3.0)
+}
+
 fn apply_fetch_outcome(sub: &mut PodcastSubscription, outcome: FeedFetchOutcome, now_iso: &str) {
     match outcome {
         FeedFetchOutcome::NotModified => {
@@ -1057,6 +1172,7 @@ fn materialize_episodes(
                 .copied()
                 .unwrap_or((0.0, false));
             PodcastEpisode {
+                portable_duration_seconds:None,
                 id: build_podcast_track_id(subscription_id, &ep.guid),
                 guid: ep.guid,
                 title: ep.title,
@@ -1072,4 +1188,141 @@ fn materialize_episodes(
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tempfile::TempDir;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn default_playback_rate_persists_and_clamps() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("podcast-subscriptions.json");
+        let svc = PodcastService::new(&path).unwrap();
+        assert!((svc.get_default_playback_rate().await.unwrap() - 1.0).abs() < 1e-6);
+
+        let saved = svc.set_default_playback_rate(1.5).await.unwrap();
+        assert!((saved - 1.5).abs() < 1e-6);
+        // Reload a fresh service instance pointing at the same file to confirm persistence.
+        let reloaded = PodcastService::new(&path).unwrap();
+        assert!((reloaded.get_default_playback_rate().await.unwrap() - 1.5).abs() < 1e-6);
+
+        assert!((reloaded.set_default_playback_rate(9.0).await.unwrap() - 3.0).abs() < 1e-6);
+        assert!((reloaded.set_default_playback_rate(0.1).await.unwrap() - 0.5).abs() < 1e-6);
+    }
+
+    #[tokio::test]
+    async fn etag_304_refresh_and_unsubscribe_undo_preserve_progress() {
+        let tmp = TempDir::new().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base = format!("http://127.0.0.1:{}", addr.port());
+        let feed_url = format!("{base}/feed.xml");
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_bg = Arc::clone(&hits);
+        let base_bg = base.clone();
+
+        let srv = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let h = Arc::clone(&hits_bg);
+                let b = base_bg.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    h.fetch_add(1, Ordering::AcqRel);
+                    let has_etag = req
+                        .lines()
+                        .any(|l| l.to_ascii_lowercase().starts_with("if-none-match:") && l.contains("\"v1\""));
+                    if has_etag {
+                        let resp = "HTTP/1.1 304 Not Modified\r\nETag: \"v1\"\r\nConnection: close\r\n\r\n";
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                    } else {
+                        let xml = format!(
+                            r#"<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+  <channel>
+    <title>Twilight HiFi Pod</title>
+    <itunes:author>Echo Studio</itunes:author>
+    <item>
+      <guid>ep-001</guid>
+      <title>Episode One</title>
+      <enclosure url="{b}/ep1.wav" length="4096" type="audio/wav" />
+      <itunes:duration>00:10:00</itunes:duration>
+    </item>
+  </channel>
+</rss>"#
+                        );
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/rss+xml\r\nETag: \"v1\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            xml.len(),
+                            xml
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                    }
+                });
+            }
+        });
+
+        let svc = PodcastService::new(tmp.path().join("podcasts.json")).unwrap();
+        let sub = svc.subscribe(&feed_url, true).await.unwrap();
+        assert_eq!(sub.title, "Twilight HiFi Pod");
+        assert_eq!(sub.etag.as_deref(), Some("\"v1\""));
+        assert_eq!(sub.episodes.len(), 1);
+        assert_eq!(sub.episodes[0].guid, "ep-001");
+
+        // Persist episode progress and completion state.
+        svc.set_episode_progress(&sub.id, "ep-001", 142.5, false)
+            .await
+            .unwrap();
+
+        // Refresh hits 304 Not Modified and preserves progress.
+        let report = svc.refresh_all().await.unwrap();
+        assert_eq!(report.not_modified, 1);
+        assert_eq!(report.failed, 0);
+        assert_eq!(hits.load(Ordering::Acquire), 2);
+        let after_304 = svc.list_subscriptions().await.unwrap();
+        assert!((after_304[0].episodes[0].progress_secs - 142.5).abs() < 1e-6);
+
+        // Unsubscribe with undo removes from disk, restore_subscription brings it back with progress intact.
+        let token = svc
+            .unsubscribe_with_undo(&sub.id)
+            .await
+            .unwrap()
+            .expect("undo token");
+        assert!(svc.list_subscriptions().await.unwrap().is_empty());
+
+        // A new subscription to this feed owns its own identity and progress.
+        // Reject the old undo without consuming it or replacing the new subscription.
+        let fresh=svc.subscribe(&feed_url,true).await.unwrap();
+        assert_ne!(fresh.id,sub.id);
+        assert!(svc.restore_subscription(&token).await.unwrap_err().to_string().contains("已重新订阅"));
+        assert_eq!(svc.list_subscriptions().await.unwrap()[0].id,fresh.id);
+        svc.unsubscribe(&fresh.id).await.unwrap();
+        let restored = svc.restore_subscription(&token).await.unwrap();
+        assert_eq!(svc.restore_subscription(&token).await.unwrap_err().source_code(),NetworkSourceErrorCode::NotFound);
+        assert_eq!(restored.id, sub.id);
+        assert!((restored.episodes[0].progress_secs - 142.5).abs() < 1e-6);
+        assert_eq!(svc.list_subscriptions().await.unwrap().len(), 1);
+
+        let (mut doc,revision)=svc.load_doc().await.unwrap();
+        doc.subscriptions=(0..51).map(|n|PodcastSubscription{
+            id:format!("history-{n}"),feed_url:format!("{feed_url}?history={n}"),..restored.clone()
+        }).collect();
+        save_versioned_json(&svc.store_path,revision+1,&doc,MAX_PODCAST_SUBSCRIPTIONS_FILE_BYTES).await.unwrap();
+        let mut tokens=Vec::new();
+        for n in 0..51 {tokens.push(svc.unsubscribe_with_undo(&format!("history-{n}")).await.unwrap().unwrap());}
+        assert_eq!(svc.restore_subscription(&tokens[0]).await.unwrap_err().source_code(),NetworkSourceErrorCode::NotFound);
+        assert_eq!(svc.restore_subscription(&tokens[1]).await.unwrap().id,"history-1");
+        assert_eq!(svc.restore_subscription(&tokens[50]).await.unwrap().id,"history-50");
+
+        srv.abort();
+    }
 }

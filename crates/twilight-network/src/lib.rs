@@ -6,6 +6,7 @@ pub mod cache;
 pub mod error;
 pub mod manager;
 pub mod metadata;
+pub mod opra;
 pub mod podcasts;
 pub mod radio;
 pub mod store;

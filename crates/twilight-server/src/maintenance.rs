@@ -38,6 +38,9 @@ pub struct SnapshotManifest {
     pub platform: String,
     pub created_at: String,
     pub profile_id: String,
+    /// Original profile location, used only to rebind owned paths when restoring elsewhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_root: Option<PathBuf>,
     pub files: Vec<InventoryEntry>,
 }
 
@@ -252,6 +255,7 @@ pub fn snapshot_locked_server_profile(
             platform: platform_tag(),
             created_at: iso8601_now(),
             profile_id: profile.id.clone(),
+            source_root: Some(source.to_path_buf()),
             files: inventory_directory(&data_dir)?,
         };
         let mut f = OpenOptions::new()
@@ -313,6 +317,9 @@ pub fn restore_server_profile(
             return Err(ServerError::InvalidArgument(
                 "restored profile id mismatch".into(),
             ));
+        }
+        if let Some(original) = manifest.source_root.as_deref() {
+            crate::upgrade::rebase_upgraded_settings_at(original, &target, staged)?;
         }
         Ok(())
     })?;

@@ -63,13 +63,15 @@ async fn write_json_async<T>(
     label: &'static str,
     max_bytes: usize,
     value: T,
+    revoke: bool,
 ) -> NetworkResult<()>
 where
     T: Serialize + DeserializeOwned + Send + Sync + 'static,
 {
     tokio::task::spawn_blocking(move || {
         let options = JsonFileOptions { label, max_bytes };
-        write_json_value_atomic(&path, &value, options, |_| true)?;
+        if revoke {twilight_media::atomic_json::write_json_value_after_revocation(&path,&value,options,|_|true)?;}
+        else {write_json_value_atomic(&path, &value, options, |_| true)?;}
         Ok::<_, NetworkError>(())
     })
     .await
@@ -124,7 +126,7 @@ where
         data,
     };
     let val = serde_json::to_value(&envelope)?;
-    write_json_async(path.to_path_buf(), "versioned-store", max_bytes, val).await
+    write_json_async(path.to_path_buf(), "versioned-store", max_bytes, val,false).await
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -248,7 +250,7 @@ impl NetworkProfileStore {
         if profiles.len() == before {
             return Ok(false);
         }
-        self.save_all_internal(&profiles).await?;
+        self.save_profiles(&profiles,true).await?;
         Ok(true)
     }
 
@@ -497,6 +499,9 @@ impl NetworkProfileStore {
     }
 
     async fn save_all_internal(&self, profiles: &[NetworkSourceProfile]) -> NetworkResult<()> {
+        self.save_profiles(profiles,false).await
+    }
+    async fn save_profiles(&self,profiles:&[NetworkSourceProfile],revoke:bool)->NetworkResult<()> {
         let payload = ProfilesFile {
             version: Some(1),
             profiles: profiles.to_vec(),
@@ -506,7 +511,7 @@ impl NetworkProfileStore {
             self.file_path.clone(),
             "network-profiles",
             MAX_NETWORK_PROFILES_FILE_BYTES,
-            value,
+            value,revoke,
         )
         .await
     }
@@ -629,9 +634,24 @@ impl NetworkLibraryStore {
     pub async fn remove_profile(&self, profile_id: &str) -> NetworkResult<()> {
         let mut all = self.load_all().await?;
         if all.remove(profile_id).is_some() {
-            self.save_all(&all).await?;
+            self.save_index(&all,true).await?;
         }
         Ok(())
+    }
+
+    /// Remove a single entry from the local index, not from the remote filesystem.
+    pub async fn remove_entry(&self, profile_id: &str, entry_id: &str) -> NetworkResult<bool> {
+        let mut all = self.load_all().await?;
+        let Some(lib) = all.get_mut(profile_id) else {
+            return Ok(false);
+        };
+        let count = lib.entries.len();
+        lib.entries.retain(|e| e.id != entry_id);
+        if lib.entries.len() == count {
+            return Ok(false);
+        }
+        self.save_all(&all).await?;
+        Ok(true)
     }
 
     /// Queries audio entries across one or all profiles matching a case-insensitive substring.
@@ -666,6 +686,9 @@ impl NetworkLibraryStore {
     }
 
     async fn save_all(&self, all: &BTreeMap<String, NetworkProfileLibrary>) -> NetworkResult<()> {
+        self.save_index(all,false).await
+    }
+    async fn save_index(&self,all:&BTreeMap<String,NetworkProfileLibrary>,revoke:bool)->NetworkResult<()> {
         let value = serde_json::to_value(all)?;
         let raw = serde_json::to_string(&value)?;
         let _: Value = parse_json_with_nesting_limit(&raw, "network-library")?;
@@ -673,7 +696,7 @@ impl NetworkLibraryStore {
             self.file_path.clone(),
             "network-library",
             MAX_NETWORK_LIBRARY_BYTES,
-            value,
+            value,revoke,
         )
         .await
     }

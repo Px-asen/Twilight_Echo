@@ -225,6 +225,8 @@ pub struct SyncGroupEngineState {
     pub error: Option<String>,
     pub epoch: u64,
     pub audible_at_core_ms: Option<f64>,
+    /// Position on the source timeline reported by the lead receiver, in seconds.
+    #[serde(default)] pub source_position:Option<f64>,
     pub estimated_skew_ms: Option<f64>,
     pub observation_range_ms: Option<f64>,
     pub members: Vec<SyncGroupMemberTiming>,
@@ -338,6 +340,7 @@ pub fn bridge_auto_mix_source_frame(
 #[derive(Debug, Clone)]
 pub struct MemberObservation {
     pub ready: bool,
+    pub drained:bool,
     pub failed: bool,
     pub error: Option<String>,
     pub dsp_delay_ms: f64,
@@ -357,6 +360,8 @@ pub trait SyncGroupMemberOutput: Send + Sync {
     fn zone_id(&self) -> &str;
     /// Configured speaker downstream delay (`0..=250 ms`).
     fn downstream_delay_ms(&self) -> f64;
+    /// Applies the shared volume to this member, with its own trim.
+    fn set_volume(&self,_volume:f32)->BridgeResult<()>{Err(BridgeError::SyncFault("成员不支持音量设置".into()))}
     /// Triggers adaptive dual-channel `float32-le` timed preparation.
     fn prepare_timed(&self, sample_rate: u32, channels: u32) -> BoxFuture<'_, BridgeResult<()>>;
     /// Polls readiness, clock, presented phase, and DSP pipeline latency.
@@ -416,12 +421,17 @@ pub trait SyncGroupMemberOutput: Send + Sync {
     ) -> BoxFuture<'_, BridgeResult<()>> {
         Box::pin(async { Ok(()) })
     }
+    /// Cancels any active or prepared AutoMix plan on this member output.
+    fn cancel_automix(&self) -> BoxFuture<'_, BridgeResult<()>> {
+        Box::pin(async { Ok(()) })
+    }
 }
 
 struct ManagedMember {
     output: Arc<dyn SyncGroupMemberOutput>,
     clock: BridgeClockMonitor,
     controller: BridgeTimelineController,
+    sample_rate: u32,
     dsp_delay_ms: f64,
     start_at_core_ms: Option<f64>,
     generation: u64,
@@ -436,9 +446,11 @@ pub struct SyncGroupEngine {
     sample_rate: u32,
     channels: u32,
     media_frame_origin: u64,
+    source_time_offset_secs: f64,
     skew_breach_started_ms: Option<f64>,
     advancing_entry_id: Option<String>,
     submitted_automix: Option<BridgeAutoMixPlan>,
+    submitted_automix_serial: u64,
 }
 
 impl SyncGroupEngine {
@@ -452,6 +464,7 @@ impl SyncGroupEngine {
                 "SyncGroupEngine requires >= 2 outputs".into(),
             ));
         }
+        let ref_rate = sample_rate.max(44_100);
         let mut members = Vec::with_capacity(outputs.len());
         let mut timing = Vec::with_capacity(outputs.len());
         for output in outputs {
@@ -465,7 +478,8 @@ impl SyncGroupEngine {
             members.push(ManagedMember {
                 output,
                 clock: BridgeClockMonitor::new(),
-                controller: BridgeTimelineController::new(sample_rate),
+                controller: BridgeTimelineController::new(ref_rate),
+                sample_rate: ref_rate,
                 dsp_delay_ms: 0.0,
                 start_at_core_ms: None,
                 generation: 1,
@@ -479,17 +493,44 @@ impl SyncGroupEngine {
                 error: None,
                 epoch: 0,
                 audible_at_core_ms: None,
+                source_position: None,
                 estimated_skew_ms: None,
                 observation_range_ms: None,
                 members: timing,
             },
-            sample_rate: sample_rate.max(44_100),
+            sample_rate: ref_rate,
             channels: 2,
             media_frame_origin: 0,
+            source_time_offset_secs: 0.0,
             skew_breach_started_ms: None,
             advancing_entry_id: None,
             submitted_automix: None,
+            submitted_automix_serial: 0,
         })
+    }
+
+    /// Sets or clears the active collective AutoMix plan on this engine.
+    pub fn set_submitted_automix(&mut self, plan: Option<BridgeAutoMixPlan>) {
+        self.submitted_automix_serial = if plan.is_some() {
+            self.members
+                .first()
+                .and_then(|m| m.last_timeline.as_ref())
+                .map_or(0, |t| t.transition_serial)
+        } else {
+            0
+        };
+        self.advancing_entry_id = plan.as_ref().map(|p| p.next_entry_id.clone());
+        self.submitted_automix = plan;
+    }
+
+    /// Updates the cumulative capture-stream time offset (seconds) for the active track
+    /// after a continuous gapless/AutoMix promotion.
+    pub fn set_source_time_offset_secs(&mut self, offset_secs: f64) {
+        self.source_time_offset_secs = if offset_secs.is_finite() {
+            offset_secs.max(0.0)
+        } else {
+            0.0
+        };
     }
 
     /// Returns current coordination state snapshot.
@@ -498,6 +539,10 @@ impl SyncGroupEngine {
         &self.state
     }
 
+    pub async fn apply_volume(&mut self,volume:f32)->BridgeResult<()>{
+        for member in &self.members{if let Err(e)=member.output.set_volume(volume){self.abort_with_pause(&e.to_string()).await;return Err(e);}}
+        Ok(())
+    }
     /// Accesses per-member `BridgeClockMonitor` by zone index for probe sample ingestion.
     pub fn clock_monitor_mut(&mut self, index: usize) -> Option<&mut BridgeClockMonitor> {
         self.members.get_mut(index).map(|m| &mut m.clock)
@@ -513,13 +558,16 @@ impl SyncGroupEngine {
         self.state.phase = SyncGroupPhase::Preparing;
         self.state.error = None;
         self.media_frame_origin = media_frame;
+        self.source_time_offset_secs = 0.0;
+        self.submitted_automix = None;
+        self.submitted_automix_serial = 0;
+        self.advancing_entry_id = None;
+        self.state.source_position = Some(media_frame as f64 / f64::from(self.sample_rate));
         self.skew_breach_started_ms = None;
 
         // 1. Trigger adaptive dual-channel preparation on all members in parallel.
         for m in &self.members {
-            m.output
-                .prepare_timed(self.sample_rate, self.channels)
-                .await?;
+            if let Err(e)=m.output.prepare_timed(self.sample_rate,self.channels).await{self.abort_with_pause(&e.to_string()).await;return Err(e);}
         }
 
         // 2. Poll readiness every 20 ms up to 2500 ms timeout.
@@ -528,7 +576,7 @@ impl SyncGroupEngine {
         let latest_obs: Vec<MemberObservation> = loop {
             let mut batch = Vec::with_capacity(self.members.len());
             for m in &self.members {
-                let obs = m.output.observe().await?;
+                let obs=match m.output.observe().await{Ok(o)=>o,Err(e)=>{self.abort_with_pause(&e.to_string()).await;return Err(e);}};
                 if obs.failed {
                     let msg = obs
                         .error
@@ -557,11 +605,11 @@ impl SyncGroupEngine {
         let mut max_delay = 0.0_f64;
         for (i, obs) in latest_obs.iter().enumerate() {
             let d = obs.dsp_delay_ms.max(0.0) + self.members[i].output.downstream_delay_ms();
+            let member_rate = obs.sample_rate.max(44_100);
             self.members[i].dsp_delay_ms = obs.dsp_delay_ms.max(0.0);
             self.members[i].generation = obs.generation.max(1);
-            self.members[i]
-                .controller
-                .reset(obs.sample_rate.max(self.sample_rate));
+            self.members[i].sample_rate = member_rate;
+            self.members[i].controller.reset(member_rate);
             self.members[i].last_timeline = obs.timeline.clone();
             if d > max_delay {
                 max_delay = d;
@@ -572,6 +620,7 @@ impl SyncGroupEngine {
         self.state.phase = SyncGroupPhase::Armed;
 
         // 4. Arm all members simultaneously in their respective local clock domains.
+        let ref_rate = self.sample_rate.max(1);
         for (i, m) in self.members.iter_mut().enumerate() {
             let d_i = m.dsp_delay_ms + m.output.downstream_delay_ms();
             let start_core = audible_at_core_ms - d_i;
@@ -583,9 +632,15 @@ impl SyncGroupEngine {
                 .clock
                 .core_to_receiver_ms(start_core)
                 .unwrap_or_else(|| m.output.core_to_member_ms(start_core));
+            let member_media_frame = if m.sample_rate != ref_rate {
+                ((media_frame as f64) * f64::from(m.sample_rate) / f64::from(ref_rate)).round()
+                    as u64
+            } else {
+                media_frame
+            };
             if let Err(err) = m
                 .output
-                .arm_timed(start_local, m.generation, media_frame)
+                .arm_timed(start_local, m.generation, member_media_frame)
                 .await
             {
                 let msg = err.to_string();
@@ -615,8 +670,45 @@ impl SyncGroupEngine {
         let mut phases_core_ms = Vec::with_capacity(self.members.len());
         let mut total_uncertainty = 0.0_f64;
 
-        for m in &mut self.members {
-            let obs = m.output.observe().await?;
+        let mut all_drained = true;
+        let ref_rate = self.sample_rate.max(1);
+        for (i, m) in self.members.iter_mut().enumerate() {
+            let obs = match m.output.observe().await {
+                Ok(o) => o,
+                Err(e) => {
+                    self.abort_with_pause(&e.to_string()).await;
+                    return Err(e);
+                }
+            };
+            all_drained &= obs.drained;
+            let member_rate = obs.sample_rate.max(44_100);
+            let member_origin_frames = if member_rate != ref_rate {
+                (self.media_frame_origin as f64) * f64::from(member_rate) / f64::from(ref_rate)
+            } else {
+                self.media_frame_origin as f64
+            };
+            if i == 0
+                && let Some(frame) = obs.presented_media_frames
+            {
+                let raw_secs = frame.max(member_origin_frames) / f64::from(member_rate);
+                let pos_secs = if let Some(ref plan) = self.submitted_automix {
+                    let track_secs = (raw_secs - self.source_time_offset_secs).max(0.0);
+                    let plan_frame = track_secs * f64::from(plan.sample_rate.max(1));
+                    if plan_frame >= plan.current_start_frame {
+                        self.source_time_offset_secs
+                            + bridge_auto_mix_source_frame(
+                                plan,
+                                0,
+                                plan_frame - plan.current_start_frame,
+                            ) / f64::from(plan.sample_rate.max(1))
+                    } else {
+                        raw_secs
+                    }
+                } else {
+                    raw_secs
+                };
+                self.state.source_position = Some(pos_secs);
+            }
             if obs.failed {
                 let msg = obs.error.unwrap_or_else(|| {
                     format!("member {} failed during playback", m.output.zone_id())
@@ -638,35 +730,51 @@ impl SyncGroupEngine {
             total_uncertainty += unc;
 
             // Compute member's estimated audible Core timestamp from presented media frames.
-            if let (Some(dev_start_ms), Some(presented_frames)) =
-                (obs.device_start_at_ms, obs.presented_media_frames)
+            if !obs.drained
+                && let (Some(dev_start_ms), Some(presented_frames)) =
+                    (obs.device_start_at_ms, obs.presented_media_frames)
             {
                 let dev_start_core = m
                     .clock
                     .receiver_to_core_ms(dev_start_ms)
                     .unwrap_or_else(|| m.output.member_to_core_ms(dev_start_ms));
-                let audio_offset_ms = (presented_frames - self.media_frame_origin as f64) * 1_000.0
-                    / f64::from(obs.sample_rate.max(1));
+                let audio_offset_ms =
+                    (presented_frames - member_origin_frames) * 1_000.0 / f64::from(member_rate);
                 // Compensate downstream & DSP delay to compare *acoustic emission time*.
                 let acoustic_start_core = dev_start_core
                     + obs.dsp_delay_ms
                     + m.output.downstream_delay_ms()
                     + audio_offset_ms;
-                phases_core_ms.push(acoustic_start_core);
-
-                // Phase error = expected target audible moment - actual acoustic emission moment.
-                let elapsed_frames_ms = audio_offset_ms;
-                let expected_moment = audible_at_core_ms + elapsed_frames_ms;
-                let phase_error_ms = expected_moment - acoustic_start_core;
+                // Two credit reports need not arrive at the same instant. Compare each
+                // presented media frame against its own receiver's device sample time.
+                let expected_start =
+                    audible_at_core_ms - obs.dsp_delay_ms - m.output.downstream_delay_ms();
+                let phase_error_ms =
+                    if let Some(c) = obs.output_clock.as_ref().filter(|c| c.valid && c.running) {
+                        let sampled = m
+                            .clock
+                            .receiver_to_core_ms(c.sampled_at_ms)
+                            .unwrap_or_else(|| m.output.member_to_core_ms(c.sampled_at_ms));
+                        let elapsed = (sampled - expected_start).max(0.);
+                        let error = elapsed - audio_offset_ms;
+                        phases_core_ms.push(error);
+                        error
+                    } else if obs.output_clock.is_some() {
+                        continue;
+                    } else {
+                        // Compatibility for adapters that already express their presentation in Core time.
+                        phases_core_ms.push(acoustic_start_core);
+                        audible_at_core_ms + audio_offset_ms - acoustic_start_core
+                    };
 
                 match m.controller.update(
                     phase_error_ms,
                     unc,
-                    obs.sample_rate.max(self.sample_rate),
+                    member_rate,
                     now_ms,
                 ) {
                     SyncCorrectionAction::ApplyPpm { ppm } => {
-                        m.output.set_timed_correction(ppm, m.generation).await?;
+                        if let Err(e)=m.output.set_timed_correction(ppm,m.generation).await{self.abort_with_pause(&e.to_string()).await;return Err(e);}
                     }
                     SyncCorrectionAction::Hold { .. } => {}
                     SyncCorrectionAction::RearmRequired { phase_error_ms, .. } => {
@@ -684,6 +792,8 @@ impl SyncGroupEngine {
                 m.last_timeline = Some(tl);
             }
         }
+
+        if all_drained{self.pause().await?;self.state.phase=SyncGroupPhase::Completed;return Ok(&self.state);}
 
         if phases_core_ms.len() == self.members.len() {
             let min_p = phases_core_ms.iter().copied().fold(f64::INFINITY, f64::min);
@@ -726,26 +836,58 @@ impl SyncGroupEngine {
         if timelines.len() != self.members.len() {
             return Ok(());
         }
-        let min_tf = timelines
-            .iter()
-            .map(|t| t.transition_frame as f64 * 1_000.0 / f64::from(t.sample_rate))
-            .fold(f64::INFINITY, f64::min);
-        let max_tf = timelines
-            .iter()
-            .map(|t| t.transition_frame as f64 * 1_000.0 / f64::from(t.sample_rate))
-            .fold(f64::NEG_INFINITY, f64::max);
-        if timelines
+        let same_serial = timelines
             .windows(2)
-            .all(|w| w[0].transition_serial == w[1].transition_serial)
-            && timelines[0].transition_serial > 0
-            && (max_tf - min_tf) > SYNC_GROUP_SKEW_TOLERANCE_MS
-        {
-            let msg = format!(
-                "sync group track boundary diverged by {:.2} ms (> 1.0 ms)",
-                max_tf - min_tf
-            );
+            .all(|w| w[0].transition_serial == w[1].transition_serial);
+        if !same_serial {
+            return Ok(());
+        }
+        if timelines.windows(2).any(|w| w[0].entry_id != w[1].entry_id) {
+            let msg = "sync group member entry_id diverged".to_string();
             self.abort_with_pause(&msg).await;
             return Err(BridgeError::SyncFault(msg));
+        }
+        if timelines[0].transition_serial > 0 {
+            let min_tf = timelines
+                .iter()
+                .map(|t| t.transition_frame as f64 * 1_000.0 / f64::from(t.sample_rate))
+                .fold(f64::INFINITY, f64::min);
+            let max_tf = timelines
+                .iter()
+                .map(|t| t.transition_frame as f64 * 1_000.0 / f64::from(t.sample_rate))
+                .fold(f64::NEG_INFINITY, f64::max);
+            if (max_tf - min_tf) > SYNC_GROUP_SKEW_TOLERANCE_MS {
+                let msg = format!(
+                    "sync group track boundary diverged by {:.2} ms (> 1.0 ms)",
+                    max_tf - min_tf
+                );
+                self.abort_with_pause(&msg).await;
+                return Err(BridgeError::SyncFault(msg));
+            }
+            if let Some(plan) = self.submitted_automix.clone()
+                && timelines[0].transition_serial > self.submitted_automix_serial
+            {
+                if timelines.iter().any(|t| t.entry_id != plan.next_entry_id) {
+                    let msg = "sync group promoted to unexpected entry_id under AutoMix".to_string();
+                    self.abort_with_pause(&msg).await;
+                    return Err(BridgeError::SyncFault(msg));
+                }
+                let origin_secs =
+                    self.media_frame_origin as f64 / f64::from(self.sample_rate.max(1));
+                let expected_ms = (self.source_time_offset_secs - origin_secs
+                    + (plan.current_start_frame + plan.output_frames)
+                        / f64::from(plan.sample_rate.max(1)))
+                    * 1_000.0;
+                if (min_tf - expected_ms).abs() > SYNC_GROUP_SKEW_TOLERANCE_MS
+                    || (max_tf - expected_ms).abs() > SYNC_GROUP_SKEW_TOLERANCE_MS
+                {
+                    let msg = format!(
+                        "sync group AutoMix transition boundary diverged from shared plan (expected {expected_ms:.2} ms)"
+                    );
+                    self.abort_with_pause(&msg).await;
+                    return Err(BridgeError::SyncFault(msg));
+                }
+            }
         }
         Ok(())
     }
@@ -784,18 +926,46 @@ impl SyncGroupEngine {
         else {
             return Ok(None);
         };
+        if plan.current_entry_id != current_entry_id || plan.next_entry_id != next_entry_id {
+            for m in &self.members {
+                let _ = m.output.cancel_automix().await;
+            }
+            return Err(BridgeError::SyncFault(
+                "shared_source_binding_mismatch".into(),
+            ));
+        }
 
         // Phase 1: Bind leader's exact plan onto every follower output.
         for follower in &self.members[1..] {
-            follower.output.bind_automix_selection(&plan).await?;
+            if let Err(e) = follower.output.bind_automix_selection(&plan).await {
+                for m in &self.members {
+                    let _ = m.output.cancel_automix().await;
+                }
+                return Err(e);
+            }
         }
 
         // Phase 2: Prepare materials across all members, then submit together.
         for m in &self.members {
-            m.output.prepare_automix_materials(&plan).await?;
+            if let Err(e) = m.output.prepare_automix_materials(&plan).await {
+                for m in &self.members {
+                    let _ = m.output.cancel_automix().await;
+                }
+                return Err(e);
+            }
         }
         for m in &self.members {
-            m.output.submit_automix(&plan).await?;
+            if let Err(e) = m.output.submit_automix(&plan).await {
+                for m in &self.members {
+                    let _ = m.output.cancel_automix().await;
+                }
+                let msg = format!(
+                    "collective AutoMix partial submit failure on {}: {e}",
+                    m.output.zone_id()
+                );
+                self.abort_with_pause(&msg).await;
+                return Err(BridgeError::SyncFault(msg));
+            }
         }
 
         // Preserve controller integrator/filter seeds across upcoming gapless transition.
@@ -804,7 +974,7 @@ impl SyncGroupEngine {
             .iter()
             .map(|m| m.controller.export_seed())
             .collect();
-        self.submitted_automix = Some(plan.clone());
+        self.set_submitted_automix(Some(plan.clone()));
         Ok(Some(plan))
     }
 
@@ -816,15 +986,35 @@ impl SyncGroupEngine {
 
     /// Pauses all member outputs and stops coordination cleanly.
     pub async fn pause(&mut self) -> BridgeResult<()> {
+        self.submitted_automix = None;
+        self.submitted_automix_serial = 0;
+        self.advancing_entry_id = None;
         for m in &self.members {
-            m.output.pause().await?;
+            let _ = m.output.cancel_automix().await;
         }
+        let mut failed = Vec::new();
+        for m in &self.members {
+            if let Err(e) = m.output.pause().await {
+                failed.push(format!("{}: {e}", m.output.zone_id()));
+            }
+        }
+        if !failed.is_empty() {
+            let reason = format!("部分输出桥未确认暂停：{}", failed.join("；"));
+            self.state.phase = SyncGroupPhase::Failed;
+            self.state.error = Some(reason.clone());
+            return Err(BridgeError::SyncFault(reason));
+        }
+        self.state.error = None;
         self.state.phase = SyncGroupPhase::Paused;
         Ok(())
     }
 
     async fn abort_with_pause(&mut self, reason: &str) {
+        self.submitted_automix = None;
+        self.submitted_automix_serial = 0;
+        self.advancing_entry_id = None;
         for m in &self.members {
+            let _ = m.output.cancel_automix().await;
             let _ = m.output.pause().await;
         }
         self.state.phase = SyncGroupPhase::Failed;

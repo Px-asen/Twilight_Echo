@@ -308,6 +308,26 @@ async fn profile_store_and_library_store_round_trip() {
 }
 
 #[tokio::test]
+async fn revoked_nas_credentials_and_index_do_not_resurrect_after_primary_corruption() {
+    let temp=tempdir().unwrap();
+    let profile=temp.path().join("profiles.json");
+    let index=temp.path().join("library.json");
+    let profiles=NetworkProfileStore::new(profile.clone(),Arc::new(InMemoryVaultCodec::default()));
+    let library=NetworkLibraryStore::new(index.clone());
+    for id in ["removed","kept"] {
+        let input=serde_json::from_value(serde_json::json!({"id":id,"name":id,"protocol":"webdav","host":"127.0.0.1","basePath":"/","credentialKind":"password","username":"local-test","password":"test-only"})).unwrap();
+        profiles.create_profile(input).await.unwrap();
+        let entry=NetworkEntry{id:build_network_entry_id(NetworkProtocol::Webdav,id,"/test.wav").unwrap(),protocol:NetworkProtocol::Webdav,profile_id:id.into(),remote_path:"/test.wav".into(),parent_path:"/".into(),name:"test.wav".into(),kind:NetworkEntryKind::Audio,size_bytes:Some(50),mtime_ms:None,mime_type:None,metadata:None,playback_url:None};
+        library.replace_scan_root(id,"/",vec![entry]).await.unwrap();
+    }
+    profiles.delete_profile("removed").await.unwrap();library.remove_profile("removed").await.unwrap();
+    std::fs::write(&profile,b"torn").unwrap();std::fs::write(&index,b"torn").unwrap();
+    assert!(profiles.get_full("removed").await.unwrap().is_none());
+    assert!(matches!(profiles.resolve_auth(&profiles.get_full("kept").await.unwrap().unwrap()).unwrap(),NetworkAuth::Password{..}));
+    assert!(library.search(Some("removed"),"",10).await.unwrap().is_empty());assert_eq!(library.search(Some("kept"),"",10).await.unwrap().len(),1);
+}
+
+#[tokio::test]
 async fn webdav_propfind_redirect_auth_strip_digest_401_and_range_checks() {
     let seen_second_host_auth = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
     let seen_second_host_auth_srv = seen_second_host_auth.clone();

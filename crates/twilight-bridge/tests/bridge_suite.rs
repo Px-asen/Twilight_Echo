@@ -622,6 +622,7 @@ impl SyncGroupMemberOutput for MockSyncMember {
         let presented = start.map(|_| 4_800.0);
         Box::pin(async move {
             Ok(MemberObservation {
+                drained:false,
                 ready,
                 failed: false,
                 error: None,
@@ -1391,7 +1392,7 @@ async fn lan_remote_dual_protocol_pairing_media_range_and_ip_filter() {
         .json()
         .await
         .unwrap();
-    assert_eq!(lockout["error"], "too_many_attempts");
+    assert_eq!(lockout["error"], "too_many_pair_attempts");
 
     server.shutdown().await;
 }
@@ -1464,4 +1465,375 @@ async fn tls_http_get_status(
         .nth(1)
         .and_then(|s| s.parse().ok())
         .unwrap_or(0)
+}
+
+struct ConfigurableSyncMember {
+    zone_id: String,
+    sample_rate: u32,
+    downstream_delay_ms: f64,
+    dsp_delay_ms: f64,
+    prepared: Arc<Mutex<bool>>,
+    armed_start_ms: Arc<Mutex<Option<f64>>>,
+    armed_media_frame: Arc<Mutex<Option<u64>>>,
+    paused: Arc<Mutex<bool>>,
+    cancel_automix_calls: Arc<Mutex<usize>>,
+    presented_frames: Arc<Mutex<Option<f64>>>,
+    timeline: Arc<Mutex<BridgeSourceTimeline>>,
+    fail_bind: Arc<Mutex<bool>>,
+    fail_prepare: Arc<Mutex<bool>>,
+    fail_submit: Arc<Mutex<bool>>,
+    override_next_entry: Arc<Mutex<Option<String>>>,
+}
+
+impl ConfigurableSyncMember {
+    fn new(zone_id: &str, sample_rate: u32, downstream_delay_ms: f64, dsp_delay_ms: f64) -> Self {
+        Self {
+            zone_id: zone_id.to_string(),
+            sample_rate,
+            downstream_delay_ms,
+            dsp_delay_ms,
+            prepared: Arc::new(Mutex::new(false)),
+            armed_start_ms: Arc::new(Mutex::new(None)),
+            armed_media_frame: Arc::new(Mutex::new(None)),
+            paused: Arc::new(Mutex::new(false)),
+            cancel_automix_calls: Arc::new(Mutex::new(0)),
+            presented_frames: Arc::new(Mutex::new(None)),
+            timeline: Arc::new(Mutex::new(BridgeSourceTimeline {
+                generation: 1,
+                frames: 9_600_000,
+                sample_rate,
+                position_frames: 0,
+                transition_frame: 0,
+                transition_serial: 0,
+                entry_id: "entry-1".into(),
+                advance_ready: false,
+                epoch: 1,
+            })),
+            fail_bind: Arc::new(Mutex::new(false)),
+            fail_prepare: Arc::new(Mutex::new(false)),
+            fail_submit: Arc::new(Mutex::new(false)),
+            override_next_entry: Arc::new(Mutex::new(None)),
+        }
+    }
+}
+
+impl SyncGroupMemberOutput for ConfigurableSyncMember {
+    fn zone_id(&self) -> &str {
+        &self.zone_id
+    }
+
+    fn downstream_delay_ms(&self) -> f64 {
+        self.downstream_delay_ms
+    }
+
+    fn prepare_timed(
+        &self,
+        _sample_rate: u32,
+        _channels: u32,
+    ) -> twilight_bridge::BoxFuture<'_, twilight_bridge::BridgeResult<()>> {
+        let prep = Arc::clone(&self.prepared);
+        Box::pin(async move {
+            *prep.lock() = true;
+            Ok(())
+        })
+    }
+
+    fn observe(
+        &self,
+    ) -> twilight_bridge::BoxFuture<'_, twilight_bridge::BridgeResult<MemberObservation>> {
+        let ready = *self.prepared.lock();
+        let dsp_delay_ms = self.dsp_delay_ms;
+        let sample_rate = self.sample_rate;
+        let dev_start = *self.armed_start_ms.lock();
+        let presented = (*self.presented_frames.lock()).or_else(|| dev_start.map(|_| 0.0));
+        let tl = self.timeline.lock().clone();
+        Box::pin(async move {
+            Ok(MemberObservation {
+                drained: false,
+                ready,
+                failed: false,
+                error: None,
+                dsp_delay_ms,
+                sample_rate,
+                generation: 1,
+                presented_media_frames: presented,
+                device_start_at_ms: dev_start,
+                output_clock: None,
+                effective_ppm: 0.0,
+                uncertainty_ms: 0.1,
+                timeline: Some(tl),
+            })
+        })
+    }
+
+    fn arm_timed(
+        &self,
+        start_at_local_ms: f64,
+        _expected_generation: u64,
+        media_frame: u64,
+    ) -> twilight_bridge::BoxFuture<'_, twilight_bridge::BridgeResult<()>> {
+        let armed = Arc::clone(&self.armed_start_ms);
+        let mf = Arc::clone(&self.armed_media_frame);
+        Box::pin(async move {
+            *armed.lock() = Some(start_at_local_ms);
+            *mf.lock() = Some(media_frame);
+            Ok(())
+        })
+    }
+
+    fn set_timed_correction(
+        &self,
+        _ppm: f64,
+        _expected_generation: u64,
+    ) -> twilight_bridge::BoxFuture<'_, twilight_bridge::BridgeResult<()>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn pause(&self) -> twilight_bridge::BoxFuture<'_, twilight_bridge::BridgeResult<()>> {
+        let p = Arc::clone(&self.paused);
+        Box::pin(async move {
+            *p.lock() = true;
+            Ok(())
+        })
+    }
+
+    fn select_automix(
+        &self,
+        current_entry_id: &str,
+        next_entry_id: &str,
+        mode: &str,
+    ) -> twilight_bridge::BoxFuture<'_, twilight_bridge::BridgeResult<Option<BridgeAutoMixPlan>>>
+    {
+        let next = self
+            .override_next_entry
+            .lock()
+            .clone()
+            .unwrap_or_else(|| next_entry_id.to_string());
+        let plan = BridgeAutoMixPlan {
+            version: 1,
+            rule_version: "twilight-rules-5".into(),
+            mode: mode.to_string(),
+            sample_rate: self.sample_rate,
+            channels: 2,
+            current_identity: "cur-id".into(),
+            next_identity: "nxt-id".into(),
+            current_entry_id: current_entry_id.to_string(),
+            next_entry_id: next,
+            current_source_start_seconds: 180.0,
+            current_source_end_seconds: 185.0,
+            next_source_start_seconds: 0.0,
+            next_source_end_seconds: 5.0,
+            current_start_frame: 8_640_000.0,
+            current_end_frame: 8_870_400.0,
+            next_start_frame: 0.0,
+            next_end_frame: 244_800.0,
+            output_frames: 240_000.0,
+            current_rate: 0.96,
+            next_rate: 1.02,
+            next_gain: 0.95,
+            effect: 1,
+            kind: 2,
+            bpm: 120.0,
+            confidence: 0.9,
+            score: 0.85,
+            low_clash: 0.1,
+            vocal_clash: 0.05,
+        };
+        Box::pin(async move { Ok(Some(plan)) })
+    }
+
+    fn bind_automix_selection(
+        &self,
+        _plan: &BridgeAutoMixPlan,
+    ) -> twilight_bridge::BoxFuture<'_, twilight_bridge::BridgeResult<()>> {
+        let fail = *self.fail_bind.lock();
+        Box::pin(async move {
+            if fail {
+                return Err(twilight_bridge::BridgeError::SyncFault(
+                    "bind failed".into(),
+                ));
+            }
+            Ok(())
+        })
+    }
+
+    fn prepare_automix_materials(
+        &self,
+        _plan: &BridgeAutoMixPlan,
+    ) -> twilight_bridge::BoxFuture<'_, twilight_bridge::BridgeResult<()>> {
+        let fail = *self.fail_prepare.lock();
+        Box::pin(async move {
+            if fail {
+                return Err(twilight_bridge::BridgeError::SyncFault(
+                    "prepare failed".into(),
+                ));
+            }
+            Ok(())
+        })
+    }
+
+    fn submit_automix(
+        &self,
+        _plan: &BridgeAutoMixPlan,
+    ) -> twilight_bridge::BoxFuture<'_, twilight_bridge::BridgeResult<()>> {
+        let fail = *self.fail_submit.lock();
+        Box::pin(async move {
+            if fail {
+                return Err(twilight_bridge::BridgeError::SyncFault(
+                    "submit failed".into(),
+                ));
+            }
+            Ok(())
+        })
+    }
+
+    fn cancel_automix(&self) -> twilight_bridge::BoxFuture<'_, twilight_bridge::BridgeResult<()>> {
+        let c = Arc::clone(&self.cancel_automix_calls);
+        Box::pin(async move {
+            *c.lock() += 1;
+            Ok(())
+        })
+    }
+}
+
+#[tokio::test]
+async fn sync_group_engine_automix_tick_stretch_rollback_pause_and_heterogeneous_rates() {
+    // 1. Heterogeneous sample rates (48_000 Hz + 44_100 Hz) start_coordinated scaling + tick
+    let m_a = Arc::new(ConfigurableSyncMember::new("zone-a", 48_000, 5.0, 10.0));
+    let m_b = Arc::new(ConfigurableSyncMember::new("zone-b", 44_100, 10.0, 15.0));
+    let mut engine = SyncGroupEngine::new(
+        vec![
+            Arc::clone(&m_a) as Arc<dyn SyncGroupMemberOutput>,
+            Arc::clone(&m_b) as Arc<dyn SyncGroupMemberOutput>,
+        ],
+        48_000,
+    )
+    .unwrap();
+
+    // Start at 1.0s (48_000 frames in reference 48 kHz rate).
+    engine.start_coordinated(48_000).await.unwrap();
+    assert_eq!(*m_a.armed_media_frame.lock(), Some(48_000));
+    assert_eq!(*m_b.armed_media_frame.lock(), Some(44_100));
+
+    // Advance 0.5s on both heterogeneous clocks (72_000 @ 48k, 66_150 @ 44.1k).
+    *m_a.presented_frames.lock() = Some(72_000.0);
+    *m_b.presented_frames.lock() = Some(66_150.0);
+    let st = engine.tick(monotonic_ms()).await.unwrap();
+    assert!((st.source_position.unwrap() - 1.5).abs() < 1e-6);
+    assert!(st.estimated_skew_ms.unwrap() < 0.05);
+
+    // 2. Entry-ID validation in run_collective_automix cancels on mismatch
+    *m_a.override_next_entry.lock() = Some("wrong-entry".into());
+    let err = engine
+        .run_collective_automix("entry-1", "entry-2", "dj")
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("shared_source_binding_mismatch"));
+    assert_eq!(*m_a.cancel_automix_calls.lock(), 1);
+    assert_eq!(*m_b.cancel_automix_calls.lock(), 1);
+    *m_a.override_next_entry.lock() = None;
+
+    // 3. Partial bind failure cancels all members without pausing/failing group
+    *m_b.fail_bind.lock() = true;
+    assert!(
+        engine
+            .run_collective_automix("entry-1", "entry-2", "dj")
+            .await
+            .is_err()
+    );
+    assert_eq!(*m_a.cancel_automix_calls.lock(), 2);
+    assert_eq!(*m_b.cancel_automix_calls.lock(), 2);
+    assert_eq!(engine.state().phase, SyncGroupPhase::Playing);
+    *m_b.fail_bind.lock() = false;
+
+    // 4. Partial prepare failure cancels all members
+    *m_b.fail_prepare.lock() = true;
+    assert!(
+        engine
+            .run_collective_automix("entry-1", "entry-2", "dj")
+            .await
+            .is_err()
+    );
+    assert_eq!(*m_a.cancel_automix_calls.lock(), 3);
+    assert_eq!(*m_b.cancel_automix_calls.lock(), 3);
+    *m_b.fail_prepare.lock() = false;
+
+    // 5. Full collective AutoMix commit -> tick() applies bridge_auto_mix_source_frame stretch
+    let plan = engine
+        .run_collective_automix("entry-1", "entry-2", "dj")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(engine.submitted_automix().is_some());
+
+    // Simulate playback reaching 50% (120_000 frames) into the stretched 5s mix window.
+    let out_frame = 120_000.0;
+    *m_a.presented_frames.lock() = Some(plan.current_start_frame + out_frame);
+    *m_b.presented_frames.lock() = Some(
+        (plan.current_start_frame + out_frame) * 44_100.0 / 48_000.0,
+    );
+    let st_mix = engine.tick(monotonic_ms()).await.unwrap();
+    let expected_stretched =
+        bridge_auto_mix_source_frame(&plan, 0, out_frame) / f64::from(plan.sample_rate);
+    let linear = (plan.current_start_frame + out_frame) / f64::from(plan.sample_rate);
+    assert!(
+        (expected_stretched - linear).abs() > 0.05,
+        "test requires non-unity rate to distinguish stretched vs linear playhead"
+    );
+    assert!(
+        (st_mix.source_position.unwrap() - expected_stretched).abs() < 1e-6,
+        "expected {expected_stretched}, got {:?}",
+        st_mix.source_position
+    );
+
+    // 6. pause() clears submitted_automix and calls cancel_automix on all members
+    engine.pause().await.unwrap();
+    assert!(engine.submitted_automix().is_none());
+    assert_eq!(*m_a.cancel_automix_calls.lock(), 4);
+    assert_eq!(*m_b.cancel_automix_calls.lock(), 4);
+    assert_eq!(engine.state().phase, SyncGroupPhase::Paused);
+
+    // 7. Partial submit failure aborts with pause + SyncGroupPhase::Failed
+    *m_a.paused.lock() = false;
+    *m_b.paused.lock() = false;
+    engine.start_coordinated(0).await.unwrap();
+    *m_b.fail_submit.lock() = true;
+    let sub_err = engine
+        .run_collective_automix("entry-1", "entry-2", "dj")
+        .await
+        .unwrap_err();
+    assert!(sub_err.to_string().contains("partial submit"));
+    assert_eq!(engine.state().phase, SyncGroupPhase::Failed);
+    assert!(*m_a.paused.lock());
+    assert!(*m_b.paused.lock());
+    assert!(engine.submitted_automix().is_none());
+}
+
+#[path="support/chromecast_peer.rs"]mod chromecast_peer;
+#[tokio::test]
+async fn chromecast_rejections_cannot_ack_a_new_media_session(){
+    use chromecast_peer::{Peer,Response};
+    let peer=Peer::start().await;
+    let mut cast=ChromecastClient::connect("127.0.0.1",peer.port).await.unwrap();
+    cast.launch_default_receiver().await.unwrap();
+    assert!(cast.get_status().await.is_ok());assert!(cast.pause().await.is_err());
+    let old="http://127.0.0.1/media/old";let next="http://127.0.0.1/media/next";
+    cast.load_media(old,"audio/wav","same","","").await.unwrap();
+    for code in ["LOAD_FAILED","LOAD_CANCELLED","INVALID_REQUEST"]{
+        peer.reply("LOAD",Response::Error(code));
+        assert!(cast.load_media(next,"audio/wav","same","","").await.unwrap_err().to_string().contains(code));
+    }
+    for report in [Response::Empty,Response::Previous]{
+        peer.reply("LOAD",report);
+        assert!(cast.load_media(next,"audio/wav","same","","").await.is_err());
+    }
+    peer.reply("PAUSE",Response::Error("INVALID_REQUEST"));assert!(cast.pause().await.is_err());
+    cast.pause().await.unwrap();assert_eq!(peer.last("PAUSE")["mediaSessionId"],1);
+    cast.load_media_with_state(next,"audio/wav","same","","",9.,false).await.unwrap();
+    peer.reply("GET_STATUS",Response::OtherSession);assert!(cast.get_status().await.is_err());
+    cast.seek(12.5).await.unwrap();assert_eq!(peer.last("SEEK")["mediaSessionId"],2);
+    assert_eq!(cast.get_status().await.unwrap()["status"][0]["currentTime"],12.5);
+    peer.reply("STOP",Response::Error("INVALID_REQUEST"));assert!(cast.stop().await.is_err());
+    cast.play().await.unwrap();assert_eq!(peer.last("PLAY")["mediaSessionId"],2);
+    cast.stop().await.unwrap();assert_eq!(peer.last("STOP")["sessionId"],"receiver-test");assert!(cast.pause().await.is_err());cast.close().await;
 }

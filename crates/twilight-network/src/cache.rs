@@ -150,6 +150,26 @@ impl NetworkCache {
         Ok(total)
     }
 
+    /// Size and file count of the flat playback cache; never follow links.
+    pub async fn usage(&self) -> NetworkResult<(u64, usize)> {
+        let mut read = match tokio::fs::read_dir(&self.cache_root).await {
+            Ok(read) => read,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((0, 0)),
+            Err(e) => return Err(e.into()),
+        };
+        self.ensure_safe_directory(&self.cache_root).await?;
+        let mut bytes = 0;
+        let mut count = 0;
+        while let Some(entry) = read.next_entry().await? {
+            let meta = tokio::fs::symlink_metadata(entry.path()).await?;
+            if meta.file_type().is_file() {
+                bytes += meta.len();
+                count += 1;
+            }
+        }
+        Ok((bytes, count))
+    }
+
     /// Waits for active transfers to finish via the clear barrier, then deletes all files in `dir`.
     pub async fn clear_directory(&self, dir: &Path) -> NetworkResult<u64> {
         let _clear_guard = self.directory_barrier.write().await;

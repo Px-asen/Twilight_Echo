@@ -45,6 +45,16 @@ impl NetworkSourceAdapter for SshAdapter {
         profile: &'a NetworkSourceProfile,
         auth: &'a NetworkAuth,
     ) -> BoxFuture<'a, NetworkResult<Box<dyn NetworkSourceSession>>> {
+        self.connect_with_trust(profile, auth, known_host_files())
+    }
+}
+impl SshAdapter {
+    fn connect_with_trust<'a>(
+        &'a self,
+        profile: &'a NetworkSourceProfile,
+        auth: &'a NetworkAuth,
+        known_hosts: Vec<std::path::PathBuf>,
+    ) -> BoxFuture<'a, NetworkResult<Box<dyn NetworkSourceSession>>> {
         Box::pin(async move {
             let host = profile.host.trim();
             if host.is_empty() {
@@ -66,7 +76,15 @@ impl NetworkSourceAdapter for SshAdapter {
 
             let mut handle = tokio::time::timeout(
                 timeout,
-                client::connect(config, (host, port), SshClientHandler),
+                client::connect(
+                    config,
+                    (host, port),
+                    SshClientHandler {
+                        host: host.to_owned(),
+                        port,
+                        known_hosts,
+                    },
+                ),
             )
             .await
             .map_err(|_| {
@@ -112,16 +130,71 @@ impl NetworkSourceAdapter for SshAdapter {
     }
 }
 
-struct SshClientHandler;
+struct SshClientHandler {
+    host: String,
+    port: u16,
+    known_hosts: Vec<std::path::PathBuf>,
+}
+
+fn known_host_files() -> Vec<std::path::PathBuf> {
+    let mut files = Vec::new();
+    if let Some(home) = std::env::home_dir() {
+        files.push(home.join(".ssh").join("known_hosts"));
+    }
+    #[cfg(windows)]
+    if let Some(program_data) = std::env::var_os("ProgramData") {
+        files.push(std::path::PathBuf::from(program_data).join("ssh/ssh_known_hosts"));
+    }
+    #[cfg(not(windows))]
+    files.push("/etc/ssh/ssh_known_hosts".into());
+    files
+}
+
+// Public host identity must be verified before sending a password or proving
+// possession of a private key. Do not learn or replace keys without user verification.
+fn trusted_host_key(
+    host: &str,
+    port: u16,
+    key: &ssh_key::PublicKey,
+    files: &[std::path::PathBuf],
+) -> bool {
+    use ssh_key::known_hosts::{KnownHosts, Marker};
+    let mut known = false;
+    for file in files {
+        let text = match std::fs::read_to_string(file) {
+            Ok(s) => s,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return false,
+        };
+        if KnownHosts::new(&text).flatten().any(|e| {
+            e.marker() == Some(&Marker::Revoked) && e.public_key().key_data() == key.key_data()
+        }) {
+            return false;
+        }
+        match russh::keys::check_known_hosts_path(host, port, key, file) {
+            Ok(v) => known |= v,
+            Err(_) => return false,
+        }
+    }
+    known
+}
 
 impl client::Handler for SshClientHandler {
     type Error = russh::Error;
 
     async fn check_server_key(
         &mut self,
-        _server_public_key: &ssh_key::PublicKey,
+        server_public_key: &ssh_key::PublicKey,
     ) -> Result<bool, Self::Error> {
-        Ok(true)
+        let host = self.host.clone();
+        let port = self.port;
+        let key = server_public_key.clone();
+        let known_hosts = self.known_hosts.clone();
+        Ok(
+            tokio::task::spawn_blocking(move || trusted_host_key(&host, port, &key, &known_hosts))
+                .await
+                .unwrap_or(false),
+        )
     }
 
     async fn data(
@@ -321,6 +394,10 @@ impl NetworkSourceSession for SshSession {
 fn map_russh_error(err: russh::Error) -> NetworkError {
     let msg = err.to_string();
     match err {
+        russh::Error::UnknownKey => NetworkError::source(
+            NetworkSourceErrorCode::Auth,
+            "SSH 服务器身份未获信任或公钥已变更。请向服务器管理员核对指纹，确认后更新 OpenSSH 的 known_hosts，再重试。",
+        ),
         russh::Error::IO(io_err) if io_err.kind() == std::io::ErrorKind::TimedOut => {
             NetworkError::source(NetworkSourceErrorCode::Timeout, msg)
         }
@@ -349,3 +426,7 @@ fn map_sftp_error(err: SftpError) -> NetworkError {
         _ => NetworkError::source(NetworkSourceErrorCode::Network, err.to_string()),
     }
 }
+
+#[cfg(test)]
+#[path = "nas_ssh_test.rs"]
+mod nas_ssh_test;

@@ -10,8 +10,15 @@ const { join, resolve } = require('node:path')
 test('service management defaults to a read-only LocalService plan; even Install needs explicit Apply', async () => {
   const root = await mkdtemp(join(tmpdir(), 'twilight-service-plan-'))
   const data = join(root, "资料 ' profile")
+  const application = join(root, 'application')
   try {
     await mkdir(data)
+    // Plan checks the installed layout without launching either entry point.
+    for (const [dir, entry] of [['server-service', 'twilight-server-service.exe'], ['server', 'server.cjs']]) {
+      const output = join(application, 'out', dir)
+      await mkdir(output, { recursive: true })
+      await writeFile(join(output, entry), '')
+    }
     const original = JSON.stringify({
       version: 1,
       id: 'plan-only',
@@ -31,6 +38,8 @@ test('service management defaults to a read-only LocalService plan; even Install
               resolve(__dirname, 'manage-server-service.ps1'),
               '-Data',
               data,
+              '-Application',
+              application,
               '-Node',
               process.execPath,
               ...extra

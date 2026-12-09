@@ -20,7 +20,8 @@ use crate::error::{ServerError, ServerResult};
 use crate::profile::SERVER_RUN_FILE;
 use crate::runtime::{CoreRequestEnvelope, ServerRuntime};
 
-const ADMIN_MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
+/// Maximum NDJSON line size accepted over the admin pipe (`4 MiB`, matching `admin.ts:45`).
+pub const ADMIN_MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 const ADMIN_TIMEOUT_SECS: u64 = 60;
 
 /// Metadata written to `<data>/server-run.json` (`admin.ts:9-13`).
@@ -200,22 +201,36 @@ async fn handle_pipe_client(
 ) {
     let (rd, mut wr) = tokio::io::split(pipe);
     let mut reader = BufReader::new(rd);
-    let mut line = String::new();
+    let mut buf = Vec::new();
     let read_res = tokio::time::timeout(
         Duration::from_secs(ADMIN_TIMEOUT_SECS),
-        reader.read_line(&mut line),
+        read_bounded_line(&mut reader, &mut buf, ADMIN_MAX_LINE_BYTES),
     )
     .await;
 
     let reply = match read_res {
-        Ok(Ok(n)) if n > 0 && line.len() <= ADMIN_MAX_LINE_BYTES => {
-            dispatch_admin_line(&line, expected_token_hex, runtime, stop_signal, run_file).await
-        }
-        Ok(Ok(_)) => AdminWireReply {
+        Ok(Ok(BoundedLine::Line)) => match std::str::from_utf8(&buf) {
+            Ok(line) if !line.trim().is_empty() => {
+                dispatch_admin_line(line, expected_token_hex, runtime, stop_signal, run_file).await
+            }
+            _ => AdminWireReply {
+                ok: false,
+                value: None,
+                error: Some("empty or invalid UTF-8 admin request".into()),
+                code: Some("INVALID_ARGUMENT".into()),
+            },
+        },
+        Ok(Ok(BoundedLine::Eof)) => AdminWireReply {
             ok: false,
             value: None,
-            error: Some("empty or oversized admin request".into()),
-            code: None,
+            error: Some("empty admin request".into()),
+            code: Some("INVALID_ARGUMENT".into()),
+        },
+        Ok(Ok(BoundedLine::TooLarge)) => AdminWireReply {
+            ok: false,
+            value: None,
+            error: Some("admin request exceeds 4 MiB limit".into()),
+            code: Some("INVALID_ARGUMENT".into()),
         },
         Ok(Err(e)) => AdminWireReply {
             ok: false,
@@ -227,7 +242,7 @@ async fn handle_pipe_client(
             ok: false,
             value: None,
             error: Some("admin request timed out".into()),
-            code: None,
+            code: Some("TIMEOUT".into()),
         },
     };
 
@@ -235,6 +250,49 @@ async fn handle_pipe_client(
         encoded.push(b'\n');
         let _ = wr.write_all(&encoded).await;
         let _ = wr.flush().await;
+    }
+}
+
+#[cfg(windows)]
+enum BoundedLine {
+    Line,
+    Eof,
+    TooLarge,
+}
+
+#[cfg(windows)]
+async fn read_bounded_line<R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
+    out: &mut Vec<u8>,
+    max_bytes: usize,
+) -> std::io::Result<BoundedLine> {
+    out.clear();
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            return Ok(if out.is_empty() {
+                BoundedLine::Eof
+            } else {
+                BoundedLine::Line
+            });
+        }
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            if out.len() + take > max_bytes {
+                reader.consume(take);
+                return Ok(BoundedLine::TooLarge);
+            }
+            out.extend_from_slice(&available[..take]);
+            reader.consume(take);
+            return Ok(BoundedLine::Line);
+        }
+        let len = available.len();
+        if out.len() + len > max_bytes {
+            reader.consume(len);
+            return Ok(BoundedLine::TooLarge);
+        }
+        out.extend_from_slice(available);
+        reader.consume(len);
     }
 }
 
@@ -252,7 +310,7 @@ async fn dispatch_admin_line(
                 ok: false,
                 value: None,
                 error: Some(format!("invalid admin JSON: {e}")),
-                code: None,
+                code: Some("INVALID_ARGUMENT".into()),
             };
         }
     };
@@ -262,7 +320,7 @@ async fn dispatch_admin_line(
             ok: false,
             value: None,
             error: Some("invalid admin credentials".into()),
-            code: None,
+            code: Some("unauthorized".into()),
         };
     };
     let Ok(expected) = hex::decode(expected_token_hex) else {
@@ -270,7 +328,7 @@ async fn dispatch_admin_line(
             ok: false,
             value: None,
             error: Some("corrupt server credentials".into()),
-            code: None,
+            code: Some("unauthorized".into()),
         };
     };
     if supplied.len() != 32 || !bool::from(supplied.ct_eq(&expected)) {
@@ -286,12 +344,14 @@ async fn dispatch_admin_line(
         AdminRequest::Status => serde_json::to_value(runtime.health()).map_err(ServerError::from),
         AdminRequest::Rpc { request } => runtime.handle_rpc(&request).await,
         AdminRequest::Stop { force } => {
-            let _ = runtime.stop(force).await;
-            if run_file.exists() {
-                let _ = fs::remove_file(run_file);
+            match runtime.stop(force).await {
+                Ok(()) => {
+                    if run_file.exists() { let _ = fs::remove_file(run_file); }
+                    stop_signal.notify_waiters();
+                    serde_json::to_value(runtime.health()).map_err(ServerError::from)
+                }
+                Err(error) => Err(error),
             }
-            stop_signal.notify_waiters();
-            serde_json::to_value(runtime.health()).map_err(ServerError::from)
         }
     };
 
@@ -305,8 +365,8 @@ async fn dispatch_admin_line(
         Err(err) => AdminWireReply {
             ok: false,
             value: None,
+            code: err.error_code().map(str::to_string),
             error: Some(err.to_string()),
-            code: None,
         },
     }
 }
@@ -316,6 +376,14 @@ pub async fn request_server_admin(
     root: &Path,
     request: AdminRequest,
 ) -> ServerResult<serde_json::Value> {
+    request_server_admin_with_timeout(root, request, Duration::from_secs(ADMIN_TIMEOUT_SECS)).await
+}
+
+async fn request_server_admin_with_timeout(
+    root: &Path,
+    request: AdminRequest,
+    timeout: Duration,
+) -> ServerResult<serde_json::Value> {
     let run_path = root.join(SERVER_RUN_FILE);
     if !run_path.exists() {
         return Err(ServerError::NotFound(format!(
@@ -323,58 +391,96 @@ pub async fn request_server_admin(
             run_path.display()
         )));
     }
-    let raw = fs::read_to_string(&run_path)?;
-    let target: AdminAddress = serde_json::from_str(&raw)?;
-
+    let target: AdminAddress = serde_json::from_slice(&fs::read(run_path)?)?;
     #[cfg(windows)]
     {
-        use tokio::net::windows::named_pipe::ClientOptions;
-        const ERROR_PIPE_BUSY: i32 = 231;
-
-        let client = loop {
-            match ClientOptions::new().open(&target.address) {
-                Ok(c) => break c,
-                Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) => {
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                }
-                Err(e) => return Err(ServerError::Io(e)),
-            }
-        };
-
-        let env = AdminWireEnvelope {
-            token: target.token,
-            request,
-        };
-        let mut msg = serde_json::to_vec(&env)?;
-        msg.push(b'\n');
-
-        let (rd, mut wr) = tokio::io::split(client);
-        wr.write_all(&msg).await?;
-        wr.flush().await?;
-
-        let mut reader = BufReader::new(rd);
-        let mut line = String::new();
-        tokio::time::timeout(
-            Duration::from_secs(ADMIN_TIMEOUT_SECS),
-            reader.read_line(&mut line),
-        )
-        .await
-        .map_err(|_| ServerError::Runtime("server admin IPC timeout".into()))??;
-
-        let reply: AdminWireReply = serde_json::from_str(line.trim())?;
-        if reply.ok {
-            Ok(reply.value.unwrap_or(serde_json::Value::Null))
-        } else {
-            Err(ServerError::Runtime(
-                reply.error.unwrap_or_else(|| "unknown admin error".into()),
-            ))
-        }
+        tokio::time::timeout(timeout, exchange_admin_request(target, request))
+            .await
+            .map_err(|_| ServerError::Runtime("server admin IPC timeout".into()))?
     }
     #[cfg(not(windows))]
     {
-        let _ = (target, request);
-        Err(ServerError::Runtime(
-            "Windows Named Pipe IPC requires Windows".into(),
+        let _ = (target, request, timeout);
+        Err(ServerError::Runtime("Windows Named Pipe IPC requires Windows".into()))
+    }
+}
+
+#[cfg(windows)]
+async fn exchange_admin_request(
+    target: AdminAddress,
+    request: AdminRequest,
+) -> ServerResult<serde_json::Value> {
+    use tokio::net::windows::named_pipe::ClientOptions;
+    const ERROR_PIPE_BUSY: i32 = 231;
+    let mut pipe = loop {
+        match ClientOptions::new().open(&target.address) {
+            Ok(pipe) => break pipe,
+            Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) => {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            Err(e) => return Err(e.into()),
+        }
+    };
+    let mut msg = serde_json::to_vec(&AdminWireEnvelope { token: target.token, request })?;
+    msg.push(b'\n');
+    pipe.write_all(&msg).await?;
+    pipe.flush().await?;
+    let mut line = String::new();
+    BufReader::new(pipe).read_line(&mut line).await?;
+    let reply: AdminWireReply = serde_json::from_str(line.trim())?;
+    if reply.ok {
+        Ok(reply.value.unwrap_or(serde_json::Value::Null))
+    } else {
+        Err(ServerError::from_wire(
+            reply.code.as_deref(),
+            reply.error.unwrap_or_else(|| "unknown admin error".into()),
         ))
+    }
+}
+
+/// Blocking upgrade callers may already be inside the CLI's Tokio runtime. Drive cancellable
+/// named-pipe I/O on a separate thread and join it before the probe releases the candidate.
+pub fn request_server_admin_sync(
+    root: &Path,
+    request: AdminRequest,
+    timeout: Duration,
+) -> ServerResult<serde_json::Value> {
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(request_server_admin_with_timeout(root, request, timeout))
+        }).join().map_err(|_| ServerError::Runtime("admin IPC worker panicked".into()))?
+    })
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sync_admin_times_out_after_the_pipe_accepts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let address = format!(r"\\.\pipe\twilight-admin-test-{}", Uuid::new_v4());
+        let pipe = tokio::net::windows::named_pipe::ServerOptions::new()
+            .first_pipe_instance(true).create(&address).unwrap();
+        fs::write(tmp.path().join(SERVER_RUN_FILE), serde_json::to_vec(&AdminAddress {
+            pid: std::process::id(), address, token: "test".into(),
+        }).unwrap()).unwrap();
+        let (release, hold_open) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            pipe.connect().await.unwrap();
+            let mut line = String::new();
+            let mut reader = BufReader::new(pipe);
+            reader.read_line(&mut line).await.unwrap();
+            assert!(line.contains("status"));
+            let _ = tokio::time::timeout(Duration::from_secs(5), hold_open).await;
+        });
+        let error = request_server_admin_sync(tmp.path(), AdminRequest::Status, Duration::from_millis(250))
+            .unwrap_err();
+        let _ = release.send(());
+        server.await.unwrap();
+        assert!(error.to_string().contains("IPC timeout"), "{error}");
     }
 }

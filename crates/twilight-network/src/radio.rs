@@ -44,6 +44,9 @@ const MAX_SEARCH_QUERY_CHARS: usize = 128;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RadioStation {
+    /// Original modification time survives a portable import and subsequent list edits.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub updated_at:Option<String>,
     pub id: String,
     pub name: String,
     #[serde(alias = "streamUrl")]
@@ -124,6 +127,8 @@ impl Default for RadioStationsDocument {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RadioBrowserStation {
+    #[serde(default)]
+    pub country_code: Option<String>,
     pub station_uuid: String,
     pub name: String,
     pub stream_url: String,
@@ -154,6 +159,8 @@ struct RawRadioBrowserStation {
     #[serde(default)]
     country: String,
     #[serde(default)]
+    countrycode: String,
+    #[serde(default)]
     language: String,
     #[serde(default)]
     codec: String,
@@ -173,12 +180,27 @@ pub struct RadioBrowserClient {
 }
 
 impl RadioBrowserClient {
-    /// Creates a client using the canonical European Radio-Browser mirrors (`de1 -> nl1 -> at1`).
+    /// Creates a client using `TWILIGHT_RADIO_BROWSER_MIRRORS` (if valid) or the canonical
+    /// European Radio-Browser mirrors (`de1 -> nl1 -> at1`).
     pub fn new() -> NetworkResult<Self> {
-        let mirrors = RADIO_BROWSER_MIRRORS
-            .iter()
-            .map(|s| (*s).to_owned())
+        let env_mirrors: Vec<String> = std::env::var("TWILIGHT_RADIO_BROWSER_MIRRORS")
+            .ok()
+            .into_iter()
+            .flat_map(|raw| {
+                raw.split(',')
+                    .map(|s| s.trim().to_owned())
+                    .collect::<Vec<_>>()
+            })
+            .filter(|s| validate_http_url(s, true).is_ok())
             .collect();
+        let mirrors = if !env_mirrors.is_empty() {
+            env_mirrors
+        } else {
+            RADIO_BROWSER_MIRRORS
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect()
+        };
         Self::with_mirrors(mirrors)
     }
 
@@ -303,11 +325,13 @@ impl RadioBrowserClient {
                     .split(',')
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
+                    .take(12)
                     .map(ToOwned::to_owned)
                     .collect();
 
                 out.push(RadioBrowserStation {
-                    station_uuid: row.stationuuid,
+                    country_code: clean_opt_text(&row.countrycode),
+                    station_uuid: clean_opt_text(&row.stationuuid).unwrap_or_else(||format!("rb_{}",out.len())),
                     name: name.to_owned(),
                     stream_url: candidate_url.to_owned(),
                     homepage_url: validate_opt_url(&row.homepage),
@@ -540,14 +564,12 @@ impl RadioService {
         if doc
             .stations
             .iter()
-            .any(|s| s.url.eq_ignore_ascii_case(&normalized_url))
+            .any(|s| s.url == normalized_url)
         {
-            return Err(NetworkError::InvalidInput(format!(
-                "radio station stream URL '{normalized_url}' already saved"
-            )));
+            return Err(NetworkError::InvalidInput("该电台已收藏".into()));
         }
 
-        let name = input.name.trim().to_owned();
+        let name: String = input.name.trim().chars().take(120).collect();
         if name.is_empty() {
             return Err(NetworkError::InvalidInput(
                 "radio station name cannot be empty".to_owned(),
@@ -555,6 +577,7 @@ impl RadioService {
         }
 
         let station = RadioStation {
+            updated_at:None,
             id: Uuid::new_v4().to_string(),
             name,
             url: normalized_url,
@@ -567,8 +590,9 @@ impl RadioService {
             tags: input
                 .tags
                 .into_iter()
-                .map(|t| t.trim().to_owned())
+                .map(|t| t.trim().chars().take(40).collect::<String>())
                 .filter(|t| !t.is_empty())
+                .take(16)
                 .collect(),
             source_station_uuid: clean_opt_text_opt(input.source_station_uuid.as_deref()),
             allow_insecure_http: validated_url.scheme() == "http" || input.allow_insecure_http,
@@ -576,7 +600,7 @@ impl RadioService {
             last_played_at: None,
         };
 
-        doc.stations.push(station.clone());
+        doc.stations.insert(0, station.clone());
         save_versioned_json(
             &self.store_path,
             rev + 1,
@@ -620,21 +644,20 @@ impl RadioService {
         let mut existing_urls: HashSet<String> = doc
             .stations
             .iter()
-            .map(|s| s.url.to_ascii_lowercase())
+            .map(|s| s.url.clone())
             .collect();
         let now = Utc::now().to_rfc3339();
         let mut added = Vec::new();
 
         for input in parsed {
+            if !existing_urls.insert(input.url.clone()) { continue; }
             if doc.stations.len() >= MAX_RADIO_STATIONS {
-                break;
-            }
-            if !existing_urls.insert(input.url.to_ascii_lowercase()) {
-                continue;
+                return Err(NetworkError::LimitExceeded("电台数量已达上限".into()));
             }
             let station = RadioStation {
+            updated_at:None,
                 id: Uuid::new_v4().to_string(),
-                name: input.name,
+                name: input.name.chars().take(120).collect(),
                 url: input.url,
                 homepage_url: None,
                 favicon_url: None,
@@ -644,11 +667,11 @@ impl RadioService {
                 bitrate: None,
                 tags: Vec::new(),
                 source_station_uuid: None,
-                allow_insecure_http: input.allow_insecure_http,
+                allow_insecure_http: input.allow_insecure_http || allow_insecure_http,
                 added_at: now.clone(),
                 last_played_at: None,
             };
-            doc.stations.push(station.clone());
+            doc.stations.insert(0, station.clone());
             added.push(station);
         }
 
@@ -705,4 +728,63 @@ fn percent_encode_segment(input: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn env_override_routes_radio_browser_search_to_loopback() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mirror = format!("http://127.0.0.1:{}", addr.port());
+
+        let srv = tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 2048];
+                let _ = sock.read(&mut buf).await;
+                let payload = serde_json::json!([{
+                    "stationuuid": "rb-uuid-1",
+                    "name": "Loopback Jazz FM",
+                    "url_resolved": "https://stream.example/jazz.mp3",
+                    "homepage": "https://stream.example",
+                    "favicon": "",
+                    "country": "JP",
+                    "language": "ja",
+                    "codec": "MP3",
+                    "bitrate": 192,
+                    "tags": "jazz,hi-fi"
+                }])
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    payload.len(),
+                    payload
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let prev = std::env::var("TWILIGHT_RADIO_BROWSER_MIRRORS").ok();
+        // SAFETY: isolated unit test restoring previous env value immediately after client construction.
+        unsafe {
+            std::env::set_var("TWILIGHT_RADIO_BROWSER_MIRRORS", &mirror);
+        }
+        let client = RadioBrowserClient::new().unwrap();
+        unsafe {
+            match prev {
+                Some(v) => std::env::set_var("TWILIGHT_RADIO_BROWSER_MIRRORS", v),
+                None => std::env::remove_var("TWILIGHT_RADIO_BROWSER_MIRRORS"),
+            }
+        }
+
+        let hits = client.search("Jazz", 5, 0).await.unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].name, "Loopback Jazz FM");
+        assert_eq!(hits[0].tags, vec!["jazz", "hi-fi"]);
+        srv.abort();
+    }
 }

@@ -210,6 +210,10 @@ pub async fn enrich_network_entry(
 
     let existing_dur = entry.metadata.as_ref().and_then(|m| m.duration_secs);
     Ok(NetworkEntryMetadata {
+        format: entry
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata.format.clone()),
         title: extracted.title,
         artist: extracted.artist,
         artists: (!extracted.artists.is_empty()).then_some(extracted.artists),

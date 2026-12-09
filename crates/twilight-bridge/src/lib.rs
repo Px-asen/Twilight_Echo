@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 pub mod cast;
+pub mod cast_media;
 pub mod clock;
 pub mod error;
 pub mod remote;

@@ -26,6 +26,7 @@ pub struct NetworkScanReport {
     pub root_path: String,
     pub total_discovered: usize,
     pub audio_entries: usize,
+    pub profile_audio_total: usize,
     pub truncated: bool,
 }
 
@@ -122,6 +123,64 @@ impl NetworkSourcesManager {
             self.library.remove_profile(profile_id).await?;
         }
         Ok(removed)
+    }
+
+    /// Change only bookmarks; keep the stored vault envelope and every connection option.
+    pub async fn toggle_bookmark(
+        &self,
+        id: &str,
+        path: &str,
+        remove_only: bool,
+    ) -> NetworkResult<()> {
+        let p = self.profiles.get_full(id).await?.ok_or_else(|| {
+            NetworkError::source(NetworkSourceErrorCode::NotFound, "网络源已不存在")
+        })?;
+        let path = normalize_remote_path(path)?;
+        let mut bookmarks = p.bookmarks;
+        if bookmarks.contains(&path) {
+            bookmarks.retain(|b| b != &path);
+        } else if !remove_only {
+            bookmarks.push(path);
+        }
+        self.update_profile(
+            id,
+            NetworkSourceProfileInput {
+                id: None,
+                name: p.name,
+                protocol: p.protocol,
+                host: p.host,
+                port: p.port,
+                base_path: Some(p.base_path),
+                share_name: p.share_name,
+                export_path: p.export_path,
+                device_url: p.device_url,
+                webdav_scheme: p.webdav_scheme,
+                options: Some(p.options),
+                bookmarks: Some(bookmarks),
+                credential_kind: p.credential.kind,
+                username: p.credential.username,
+                private_key_path: p.credential.private_key_path,
+                password: None,
+                passphrase: None,
+            },
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn remove_library_entry(&self, id: &str, entry_id: &str) -> NetworkResult<bool> {
+        self.library.remove_entry(id, entry_id).await
+    }
+
+    pub async fn indexed_audio(&self) -> NetworkResult<Vec<NetworkEntry>> {
+        Ok(self
+            .library
+            .load_all()
+            .await?
+            .into_values()
+            .flat_map(|lib| lib.entries)
+            .filter(|e| e.kind == NetworkEntryKind::Audio)
+            .collect())
     }
 
     /// Opens an active session for `profile_id` with decrypted vault credentials.
@@ -230,13 +289,14 @@ impl NetworkSourcesManager {
             .filter(|e| e.kind == NetworkEntryKind::Audio)
             .count();
         let total_discovered = discovered.len();
-        self.library
+        let committed=self.library
             .replace_scan_root(profile_id, &root_path, discovered)
             .await?;
 
         Ok(NetworkScanReport {
             root_path,
             total_discovered,
+            profile_audio_total: committed.iter().filter(|e|e.kind==NetworkEntryKind::Audio).count(),
             audio_entries,
             truncated,
         })

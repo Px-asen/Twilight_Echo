@@ -156,6 +156,7 @@ function packageServer({
     fs.copyFileSync(license, path.join(staged, 'runtime/LICENSE.txt'))
     for (const name of ['LICENSE', 'THIRD-PARTY-NOTICES.txt']) copy(name)
     copy('scripts/manage-server-service.ps1')
+    copy('scripts/server-profile-acl.ps1')
     copy('scripts/server-service-upgrade.ps1')
     const dependencies = { ...application.dependencies }
     delete dependencies['@electron-toolkit/utils'] // GUI-only peer requires Electron; no Server caller imports it.

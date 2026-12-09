@@ -21,6 +21,10 @@ pub enum BridgeError {
     #[error("not found: {0}")]
     NotFound(String),
 
+    /// Optimistic concurrency conflict (e.g. stale queue revision or state mismatch).
+    #[error("conflict: {0}")]
+    Conflict(String),
+
     /// TLS / X.509 identity or handshake error.
     #[error("tls error: {0}")]
     Tls(String),

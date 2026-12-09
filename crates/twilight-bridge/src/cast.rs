@@ -608,6 +608,18 @@ impl DlnaClient {
         album: Option<&str>,
         content_type: Option<&str>,
     ) -> BridgeResult<()> {
+        self.set_media(device,media_url,title,artist,album,content_type).await?;
+        self.play(device).await
+    }
+    pub async fn set_media(
+        &self,
+        device: &CastDeviceInfo,
+        media_url: &str,
+        title: &str,
+        artist: Option<&str>,
+        album: Option<&str>,
+        content_type: Option<&str>,
+    ) -> BridgeResult<()> {
         let ctrl = device.av_transport_url.as_deref().ok_or_else(|| {
             BridgeError::InvalidArgument("DLNA device missing AVTransport".into())
         })?;
@@ -617,8 +629,6 @@ impl DlnaClient {
             &[("CurrentURI", media_url), ("CurrentURIMetaData", &didl)],
         );
         self.post_soap(ctrl, &set_uri).await?;
-        let play = build_av_transport_soap("Play", &[("Speed", "1")]);
-        self.post_soap(ctrl, &play).await?;
         Ok(())
     }
 
@@ -1307,14 +1317,20 @@ fn read_varint(buf: &[u8], pos: &mut usize) -> BridgeResult<u32> {
     Err(BridgeError::Protocol("malformed protobuf varint".into()))
 }
 
+type CastReplies=Arc<Mutex<HashMap<u64,CastWaiter>>>;
+struct CastWaiter{from:String,namespace:String,reply:oneshot::Sender<serde_json::Value>}
+struct CastRequest{replies:CastReplies,id:u64}
+impl Drop for CastRequest{fn drop(&mut self){self.replies.lock().remove(&self.id);}}
+#[derive(Clone)]struct ConfirmedMedia{id:u64,content:String}
 /// Active Chromecast Cast v2 TLS session with automatic 5s `PING`/`PONG` heartbeat.
 pub struct ChromecastClient {
     out_tx: mpsc::Sender<CastMessage>,
     request_seq: AtomicU64,
-    pending_replies: Arc<Mutex<HashMap<u64, oneshot::Sender<serde_json::Value>>>>,
+    pending_replies: CastReplies,
     transport_id: Arc<Mutex<Option<String>>>,
     receiver_session_id: Arc<Mutex<Option<String>>>,
-    media_session_id: Arc<Mutex<Option<u64>>>,
+    media_session_id: Arc<Mutex<Option<ConfirmedMedia>>>,
+    media_lane:tokio::sync::Mutex<()>,
     closed: Arc<AtomicBool>,
     tasks: Vec<JoinHandle<()>>,
 }
@@ -1336,10 +1352,7 @@ impl ChromecastClient {
 
         let (mut reader, mut writer) = tokio::io::split(tls);
         let (out_tx, mut out_rx) = mpsc::channel::<CastMessage>(64);
-        let pending_replies = Arc::new(Mutex::new(HashMap::<
-            u64,
-            oneshot::Sender<serde_json::Value>,
-        >::new()));
+        let pending_replies:CastReplies=Default::default();
         let transport_id = Arc::new(Mutex::new(None));
         let receiver_session_id = Arc::new(Mutex::new(None));
         let media_session_id = Arc::new(Mutex::new(None));
@@ -1363,9 +1376,6 @@ impl ChromecastClient {
         let pending_r = Arc::clone(&pending_replies);
         let out_tx_r = out_tx.clone();
         let closed_r = Arc::clone(&closed);
-        let transport_r = Arc::clone(&transport_id);
-        let rec_sess_r = Arc::clone(&receiver_session_id);
-        let media_sess_r = Arc::clone(&media_session_id);
         let reader_task = tokio::spawn(async move {
             let mut len_buf = [0u8; 4];
             while !closed_r.load(Ordering::Acquire) {
@@ -1399,39 +1409,12 @@ impl ChromecastClient {
                         .await;
                     continue;
                 }
-                if msg.namespace == CAST_NS_RECEIVER
-                    && val.get("type").and_then(serde_json::Value::as_str)
-                        == Some("RECEIVER_STATUS")
-                {
-                    if let Some(app) = val
-                        .pointer("/status/applications/0")
-                        .and_then(serde_json::Value::as_object)
-                    {
-                        if let Some(t) = app.get("transportId").and_then(serde_json::Value::as_str)
-                        {
-                            *transport_r.lock() = Some(t.to_string());
-                        }
-                        if let Some(s) = app.get("sessionId").and_then(serde_json::Value::as_str) {
-                            *rec_sess_r.lock() = Some(s.to_string());
-                        }
-                    }
-                }
-                if msg.namespace == CAST_NS_MEDIA
-                    && val.get("type").and_then(serde_json::Value::as_str) == Some("MEDIA_STATUS")
-                {
-                    if let Some(id) = val
-                        .pointer("/status/0/mediaSessionId")
-                        .and_then(serde_json::Value::as_u64)
-                    {
-                        *media_sess_r.lock() = Some(id);
-                    }
-                }
-                if let Some(req_id) = val.get("requestId").and_then(serde_json::Value::as_u64) {
-                    if let Some(tx) = pending_r.lock().remove(&req_id) {
-                        let _ = tx.send(val);
-                    }
+                if let Some(id)=val["requestId"].as_u64(){
+                    let mut table=pending_r.lock();
+                    if table.get(&id).is_some_and(|w|w.from==msg.source_id && w.namespace==msg.namespace && msg.destination_id=="sender-0") && let Some(waiter)=table.remove(&id){let _=waiter.reply.send(val);}
                 }
             }
+            pending_r.lock().clear();
             closed_r.store(true, Ordering::Release);
         });
 
@@ -1464,6 +1447,7 @@ impl ChromecastClient {
             transport_id,
             receiver_session_id,
             media_session_id,
+            media_lane:Default::default(),
             closed,
             tasks: vec![writer_task, reader_task, heartbeat_task],
         };
@@ -1510,13 +1494,18 @@ impl ChromecastClient {
         let req_id = self.request_seq.fetch_add(1, Ordering::Relaxed);
         payload["requestId"] = serde_json::json!(req_id);
         let (tx, rx) = oneshot::channel();
-        self.pending_replies.lock().insert(req_id, tx);
+        self.pending_replies.lock().insert(req_id,CastWaiter{from:destination_id.into(),namespace:namespace.into(),reply:tx});
+        let _pending=CastRequest{replies:self.pending_replies.clone(),id:req_id};
         self.send_json("sender-0", destination_id, namespace, payload)
             .await?;
-        tokio::time::timeout(Duration::from_secs(DLNA_SOAP_TIMEOUT_SECS), rx)
+        let result=tokio::time::timeout(Duration::from_secs(DLNA_SOAP_TIMEOUT_SECS), rx)
             .await
             .map_err(|_| BridgeError::Timeout("Chromecast reply timed out".into()))?
-            .map_err(|_| BridgeError::Protocol("Chromecast reply channel dropped".into()))
+            .map_err(|_| BridgeError::Protocol("Chromecast reply channel dropped".into()))?;
+        match result["type"].as_str(){
+           Some(code @ ("INVALID_REQUEST"|"LOAD_FAILED"|"LOAD_CANCELLED"|"LAUNCH_ERROR"|"ERROR"))=>Err(BridgeError::Protocol(format!("Chromecast {code}"))),
+           _=>Ok(result)
+        }
     }
 
     /// Launches the Default Media Receiver (`CC1AD845`) and connects virtual media transport channel.
@@ -1531,21 +1520,12 @@ impl ChromecastClient {
                 }),
             )
             .await?;
-        let t_id = reply
-            .pointer("/status/applications/0/transportId")
-            .and_then(serde_json::Value::as_str)
-            .map(String::from)
-            .or_else(|| self.transport_id.lock().clone())
-            .ok_or_else(|| BridgeError::Protocol("Chromecast LAUNCH missing transportId".into()))?;
-        let s_id = reply
-            .pointer("/status/applications/0/sessionId")
-            .and_then(serde_json::Value::as_str)
-            .map(String::from)
-            .or_else(|| self.receiver_session_id.lock().clone())
-            .unwrap_or_default();
-        *self.transport_id.lock() = Some(t_id.clone());
-        *self.receiver_session_id.lock() = Some(s_id.clone());
-
+        let app=reply["status"]["applications"].as_array().filter(|_|reply["type"]=="RECEIVER_STATUS").and_then(|apps|apps.iter().find(|a|a["appId"]==CAST_DEFAULT_RECEIVER_APP_ID))
+            .ok_or_else(||BridgeError::Protocol("Chromecast did not launch the Default Media Receiver".into()))?;
+        let t_id=app["transportId"].as_str().filter(|s|!s.is_empty()).ok_or_else(||BridgeError::Protocol("Chromecast LAUNCH missing transportId".into()))?.to_owned();
+        let s_id=app["sessionId"].as_str().filter(|s|!s.is_empty()).ok_or_else(||BridgeError::Protocol("Chromecast LAUNCH missing sessionId".into()))?.to_owned();
+        if self.receiver_session_id.lock().as_ref()!=Some(&s_id){*self.media_session_id.lock()=None;}
+        *self.transport_id.lock()=Some(t_id.clone());*self.receiver_session_id.lock()=Some(s_id.clone());
         self.send_json(
             "sender-0",
             &t_id,
@@ -1565,6 +1545,14 @@ impl ChromecastClient {
         artist: &str,
         album: &str,
     ) -> BridgeResult<serde_json::Value> {
+        self.load_media_at(content_id,content_type,title,artist,album,0.).await
+    }
+    /// Receivers seek on the presented track, never the parent disc's clock.
+    pub async fn load_media_at(&self,content_id:&str,content_type:&str,title:&str,artist:&str,album:&str,position:f64)->BridgeResult<serde_json::Value>{
+        self.load_media_with_state(content_id,content_type,title,artist,album,position,true).await
+    }
+    pub async fn load_media_with_state(&self,content_id:&str,content_type:&str,title:&str,artist:&str,album:&str,position:f64,autoplay:bool)->BridgeResult<serde_json::Value>{
+        let _lane=self.media_lane.lock().await;
         let existing_transport = self.transport_id.lock().clone();
         let transport_id = match existing_transport {
             Some(id) => id,
@@ -1576,7 +1564,7 @@ impl ChromecastClient {
                 CAST_NS_MEDIA,
                 serde_json::json!({
                     "type": "LOAD",
-                    "autoplay": true,
+                    "autoplay": autoplay, "currentTime":position.max(0.),
                     "media": {
                         "contentId": content_id,
                         "streamType": "BUFFERED",
@@ -1592,12 +1580,18 @@ impl ChromecastClient {
                 }),
             )
             .await?;
-        if let Some(ms_id) = reply
-            .pointer("/status/0/mediaSessionId")
-            .and_then(serde_json::Value::as_u64)
-        {
-            *self.media_session_id.lock() = Some(ms_id);
-        }
+        let previous=self.media_session_id.lock().clone();
+        let rows=reply["status"].as_array().filter(|_|reply["type"]=="MEDIA_STATUS").ok_or_else(||BridgeError::Protocol("Chromecast LOAD missing media status".into()))?;
+        let matches=rows.iter().filter_map(|row|{
+            if row["playerState"]=="IDLE" && matches!(row["idleReason"].as_str(),Some("ERROR"|"CANCELLED"|"INTERRUPTED")){return None}
+            let id=row["mediaSessionId"].as_u64().filter(|v|*v>0)?;
+            if let Some(content)=row["media"]["contentId"].as_str(){return (content==content_id).then_some(id)}
+            // A fresh session ID proves a LOAD even on receivers that omit media metadata.
+            // An old ID alone cannot acknowledge a different recording.
+            (!previous.as_ref().is_some_and(|old|old.id==id&&old.content!=content_id)).then_some(id)
+        }).collect::<Vec<_>>();
+        let [id]=matches.as_slice()else{return Err(BridgeError::Protocol("Chromecast did not confirm the requested media session".into()))};
+        *self.media_session_id.lock()=Some(ConfirmedMedia{id:*id,content:content_id.into()});
         Ok(reply)
     }
 
@@ -1622,17 +1616,23 @@ impl ChromecastClient {
 
     /// Queries `GET_STATUS` on `com.google.cast.media`.
     pub async fn get_status(&self) -> BridgeResult<serde_json::Value> {
+        let _lane=self.media_lane.lock().await;
         let transport_id = self
             .transport_id
             .lock()
             .clone()
             .ok_or_else(|| BridgeError::Protocol("no Chromecast transport session".into()))?;
-        self.request_json(
+        let response=self.request_json(
             &transport_id,
             CAST_NS_MEDIA,
             serde_json::json!({ "type": "GET_STATUS" }),
         )
-        .await
+        .await?;
+        let current=self.media_session_id.lock().clone();
+        if let Some(media)=current{return Self::status_for(response,media.id,true)}
+        // Status queries before the first LOAD are read-only and do not adopt a receiver's media.
+        if response["type"]=="MEDIA_STATUS" && response["status"].is_array(){Ok(response)}
+        else{Err(BridgeError::Protocol("Chromecast missing media status".into()))}
     }
 
     async fn send_media_command(
@@ -1640,12 +1640,13 @@ impl ChromecastClient {
         cmd_type: &str,
         extra: Option<(&str, serde_json::Value)>,
     ) -> BridgeResult<serde_json::Value> {
+        let _lane=self.media_lane.lock().await;
         let transport_id = self.transport_id.lock().clone().ok_or_else(|| {
             BridgeError::Protocol("no active Chromecast transport session".into())
         })?;
         let media_session_id = self
             .media_session_id
-            .lock()
+            .lock().as_ref().map(|media|media.id)
             .ok_or_else(|| BridgeError::Protocol("no active Chromecast mediaSessionId".into()))?;
         let mut msg = serde_json::json!({
             "type": cmd_type,
@@ -1654,7 +1655,14 @@ impl ChromecastClient {
         if let Some((k, v)) = extra {
             msg[k] = v;
         }
-        self.request_json(&transport_id, CAST_NS_MEDIA, msg).await
+        let reply=self.request_json(&transport_id, CAST_NS_MEDIA, msg).await?;
+        Self::status_for(reply,media_session_id,false)
+    }
+    fn status_for(mut reply:serde_json::Value,id:u64,allow_empty:bool)->BridgeResult<serde_json::Value>{
+        let entries=reply["status"].as_array().filter(|_|reply["type"]=="MEDIA_STATUS").ok_or_else(||BridgeError::Protocol("Chromecast missing media status".into()))?;
+        if allow_empty && entries.is_empty(){return Ok(reply)}
+        let row=entries.iter().find(|r|r["mediaSessionId"].as_u64()==Some(id)).cloned().ok_or_else(||BridgeError::Protocol("Chromecast status belongs to another media session".into()))?;
+        reply["status"]=serde_json::json!([row]);Ok(reply)
     }
 
     /// Sets Chromecast receiver volume (`0.0..=1.0`).
@@ -1675,13 +1683,14 @@ impl ChromecastClient {
 
     /// Crash-safe `STOP`: sends `STOP` bound to the exact active `receiverSessionId` before clearing.
     pub async fn stop(&self) -> BridgeResult<()> {
+        let _lane=self.media_lane.lock().await;
         let active_session_id = self
             .receiver_session_id
             .lock()
             .clone()
             .filter(|s| !s.is_empty());
         if let Some(session_id) = active_session_id {
-            let _ = self
+            let reply=self
                 .request_json(
                     "receiver-0",
                     CAST_NS_RECEIVER,
@@ -1690,7 +1699,10 @@ impl ChromecastClient {
                         "sessionId": session_id
                     }),
                 )
-                .await;
+                .await?;
+            if reply["type"]!="RECEIVER_STATUS" || reply["status"]["applications"].as_array().is_some_and(|a|a.iter().any(|v|v["sessionId"]==session_id)){
+                return Err(BridgeError::Protocol("Chromecast did not confirm receiver STOP".into()));
+            }
         }
         *self.media_session_id.lock() = None;
         *self.receiver_session_id.lock() = None;

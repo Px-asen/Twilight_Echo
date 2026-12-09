@@ -1037,15 +1037,15 @@ impl BridgeEngineHost {
         let mut buf = vec![0u8; capacity_bytes.max(1)];
         let mut info = tae_sys::TAE_BridgeAudioInfo::default();
         // SAFETY: `engine.raw_handle()` is live and out buffers remain valid for the duration of the call.
-        let status = unsafe {
+        let status = engine.with_raw_handle(|handle|unsafe {
             tae_sys::TAE_PullBridgeAudio(
-                engine.raw_handle(),
+                handle,
                 buf.as_mut_ptr().cast::<c_void>(),
                 buf.len(),
                 frames,
                 &mut info,
             )
-        };
+        });
         tae_status_result(status)?;
         let actual_len = (info.bytes as usize).min(buf.len());
         buf.truncate(actual_len);
@@ -1067,20 +1067,20 @@ impl BridgeEngineHost {
             .map_err(|_| BridgeError::InvalidArgument("nul in next_entry".into()))?;
         let next_ptr = c_next.as_ref().map_or(ptr::null(), |c| c.as_ptr());
         // SAFETY: Engine handle is live and string pointers are valid NUL-terminated C strings.
-        tae_status_result(unsafe {
+        tae_status_result(engine.with_raw_handle(|handle|unsafe {
             tae_sys::TAE_SetBridgeQueueControl(
-                engine.raw_handle(),
+                handle,
                 c_int::from(owned),
                 c_curr.as_ptr(),
                 next_ptr,
             )
-        })
+        }))
     }
 
     /// Commits pending Bridge source timeline transitions (`TAE_CommitBridgeSourceControls`).
     pub fn commit_source_controls(engine: &Engine) -> BridgeResult<()> {
         // SAFETY: Engine handle is live.
-        tae_status_result(unsafe { tae_sys::TAE_CommitBridgeSourceControls(engine.raw_handle()) })
+        tae_status_result(engine.with_raw_handle(|handle|unsafe { tae_sys::TAE_CommitBridgeSourceControls(handle) }))
     }
 
     /// Sets collective AutoMix mode on the native Bridge source (`TAE_SetBridgeAutoMixMode`).
@@ -1088,9 +1088,9 @@ impl BridgeEngineHost {
         let c_mode =
             CString::new(mode).map_err(|_| BridgeError::InvalidArgument("nul in mode".into()))?;
         // SAFETY: Engine handle is live and string is valid NUL-terminated.
-        tae_status_result(unsafe {
-            tae_sys::TAE_SetBridgeAutoMixMode(engine.raw_handle(), c_mode.as_ptr())
-        })
+        tae_status_result(engine.with_raw_handle(|handle|unsafe {
+            tae_sys::TAE_SetBridgeAutoMixMode(handle, c_mode.as_ptr())
+        }))
     }
 }
 
@@ -1100,6 +1100,9 @@ impl BridgeEngineHost {
 
 /// Receiver backend sink driven by [`BridgeReceiverServer`].
 pub trait BridgeReceiverSink: Send + Sync {
+    /// Called only after TLS pairing authentication. Hardware sinks claim and inspect their actual device.
+    fn begin_session(&self)->BridgeResult<BridgeReceiverFacts>{Ok(self.facts())}
+    fn end_session(&self){}
     /// Opens or re-opens output stream for `format` (`kind=1` or `kind=2`).
     fn open_stream(&self, format: BridgeAudioFormat) -> BridgeResult<BridgeReceiverFacts>;
     /// Starts the output device stream if not yet running.
@@ -1134,6 +1137,8 @@ pub trait BridgeReceiverSink: Send + Sync {
 /// Sink implementation backed by `NativeBridgeReceiver` (`twilight-audio-engine.dll`).
 pub struct NativeReceiverSink {
     backend: String,
+    session_owned:AtomicBool,
+    observed_caps:Mutex<(bool,bool)>,
     device: String,
     default_format: BridgeAudioFormat,
     state: Mutex<Option<(BridgeAudioFormat, NativeBridgeReceiver)>>,
@@ -1150,6 +1155,8 @@ impl NativeReceiverSink {
         capacity_frames: u32,
     ) -> Self {
         Self {
+            session_owned:AtomicBool::new(false),
+            observed_caps:Mutex::new((false,false)),
             backend: backend.into(),
             device: device.into(),
             default_format,
@@ -1159,11 +1166,14 @@ impl NativeReceiverSink {
     }
 
     fn stopped_facts(&self) -> BridgeReceiverFacts {
+        let (timed,adaptive)=*self.observed_caps.lock();
         BridgeReceiverFacts {
             sample_rate: self.default_format.sample_rate,
             channels: self.default_format.channels,
             wire_format: self.default_format.wire_format,
             channel_mask: self.default_format.channel_mask,
+            adaptive_supported:adaptive,
+            timed_start:timed.then(||BridgeTimedStartFacts{supported:true,state:"disabled".into(),..Default::default()}),
             capacity_frames: u64::from(self.capacity_frames),
             backend: self.backend.clone(),
             device_name: self.device.clone(),
@@ -1173,6 +1183,11 @@ impl NativeReceiverSink {
 }
 
 impl BridgeReceiverSink for NativeReceiverSink {
+    fn begin_session(&self)->BridgeResult<BridgeReceiverFacts>{
+        if self.session_owned.compare_exchange(false,true,Ordering::AcqRel,Ordering::Acquire).is_err(){return Err(BridgeError::Protocol("此接收端已由另一条连接使用".into()));}
+        match self.open_stream(self.default_format){Ok(f)=>Ok(f),Err(e)=>{self.session_owned.store(false,Ordering::Release);Err(e)}}
+    }
+    fn end_session(&self){self.flush();self.session_owned.store(false,Ordering::Release);}
     fn open_stream(&self, format: BridgeAudioFormat) -> BridgeResult<BridgeReceiverFacts> {
         let mut guard = self.state.lock();
         let needs_reopen = guard.as_ref().is_none_or(|(cur, _)| *cur != format);
@@ -1188,6 +1203,7 @@ impl BridgeReceiverSink for NativeReceiverSink {
                 )?
             };
             let facts = rx.facts()?;
+            *self.observed_caps.lock()=(facts.timed_start.as_ref().is_some_and(|t|t.supported),facts.adaptive_supported);
             *guard = Some((format, rx));
             return Ok(facts);
         }
@@ -1444,7 +1460,7 @@ async fn serve_bridge_connection(
     .await
     .map_err(|_| BridgeError::Timeout("bridge hello timed out".into()))??;
 
-    let BridgePacket::Control(BridgeControlMessage::Hello { version, token, .. }) = first else {
+    let BridgePacket::Control(BridgeControlMessage::Hello { version, token, capabilities:offered }) = first else {
         return Err(BridgeError::Unauthorized(
             "expected bridge hello frame".into(),
         ));
@@ -1462,13 +1478,24 @@ async fn serve_bridge_connection(
         return Err(BridgeError::Unauthorized("invalid bridge token".into()));
     }
 
-    let initial_facts = sink.facts();
-    let capabilities = vec![
-        "typed-audio-v2".to_string(),
-        "clock-v1".to_string(),
-        "timed-start-v1".to_string(),
-        "adaptive-pcm-v1".to_string(),
-    ];
+    let initial_facts=match sink.begin_session(){Ok(f)=>f,Err(e)=>{
+        let _=write_bridge_frame(&mut writer,&BridgePacket::Control(BridgeControlMessage::Error{code:"unavailable".into(),message:e.to_string()})).await;return Err(e);
+    }};
+    struct SessionLease<'a>(&'a dyn BridgeReceiverSink);
+    impl Drop for SessionLease<'_>{fn drop(&mut self){self.0.end_session();}}
+    let _lease=SessionLease(sink.as_ref());
+    let extended=BridgeAudioFormat::new(initial_facts.sample_rate,initial_facts.channels,initial_facts.wire_format,initial_facts.channel_mask)?.requires_v2_header();
+    let supports=|name:&str|offered.iter().any(|s|s==name);
+    if extended&&!supports("typed-audio-v2"){return Err(BridgeError::Protocol("该输出格式需要扩展音频协议".into()));}
+    let mut capabilities=Vec::new();
+    if supports("typed-audio-v2"){capabilities.push("typed-audio-v2".to_owned());}
+    if !extended&&supports("clock-v1"){
+        capabilities.push("clock-v1".into());
+        if supports("timed-start-v1")&&initial_facts.timed_start.as_ref().is_some_and(|t|t.supported){
+            capabilities.push("timed-start-v1".into());
+            if supports("adaptive-pcm-v1")&&initial_facts.adaptive_supported{capabilities.push("adaptive-pcm-v1".into());}
+        }
+    }
     write_bridge_frame(
         &mut writer,
         &BridgePacket::Control(BridgeControlMessage::Ready {
@@ -1489,6 +1516,10 @@ async fn serve_bridge_connection(
         }
         let _ = writer.shutdown().await;
     });
+
+    struct AbortOnExit(tokio::task::AbortHandle);
+    impl Drop for AbortOnExit { fn drop(&mut self){self.0.abort();} }
+    let _writer_guard=AbortOnExit(writer_task.abort_handle());
 
     let credit_seq = Arc::new(AtomicU32::new(0));
     let waiting_pull = Arc::new(AtomicBool::new(false));
@@ -1550,6 +1581,7 @@ async fn serve_bridge_connection(
         })
     };
 
+    let _pull_guard=AbortOnExit(pull_task.abort_handle());
     let mut res = Ok(());
     while !shutdown.load(Ordering::Acquire) {
         let pkt = match tokio::time::timeout(
@@ -1710,16 +1742,10 @@ async fn serve_bridge_connection(
                 BridgeControlMessage::TimedCancel { request_id, epoch } => {
                     waiting_pull.store(false, Ordering::Release);
                     credit_seq.fetch_add(1, Ordering::AcqRel);
-                    let facts = sink.cancel_timed().ok();
-                    let _ = out_tx
-                        .send(BridgePacket::Control(BridgeControlMessage::TimedResult {
-                            request_id,
-                            epoch,
-                            ok: true,
-                            facts,
-                            error: None,
-                        }))
-                        .await;
+                    let (ok,facts,error)=match sink.cancel_timed(){
+                        Ok(f)=>(true,Some(f),None),Err(e)=>(false,Some(sink.facts()),Some(e.to_string()))
+                    };
+                    let _=out_tx.send(BridgePacket::Control(BridgeControlMessage::TimedResult{request_id,epoch,ok,facts,error})).await;
                 }
                 BridgeControlMessage::Bye => break,
                 _ => {}
@@ -1727,7 +1753,9 @@ async fn serve_bridge_connection(
         }
     }
 
+    drop(issue_pull);
     pull_task.abort();
+    let _=pull_task.await;
     drop(out_tx);
     let _ = writer_task.await;
     res
@@ -1938,6 +1966,41 @@ impl BridgeSender {
             notify_r.notify_waiters();
         });
 
+        let closed_k = Arc::clone(&closed);
+        let in_flight_k = Arc::clone(&in_flight_bytes);
+        let out_tx_k = out_tx.clone();
+        let keepalive_handle = tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_millis(
+                (BRIDGE_LIVENESS_TIMEOUT_MS / 3).max(500),
+            ));
+            interval.tick().await; // skip immediate tick right after handshake
+            let mut seq: u64 = 1;
+            while !closed_k.load(Ordering::Acquire) {
+                interval.tick().await;
+                if closed_k.load(Ordering::Acquire) {
+                    break;
+                }
+                let pkt = BridgePacket::Control(BridgeControlMessage::ClockProbe {
+                    seq: 0x8000_0000_0000_0000 | seq,
+                    epoch: 1,
+                });
+                if let Ok(bytes) = encode_bridge_frame(&pkt) {
+                    let payload_bytes = bytes.len() as u64;
+                    in_flight_k.fetch_add(payload_bytes, Ordering::AcqRel);
+                    if out_tx_k
+                        .try_send(OutFrame {
+                            bytes,
+                            payload_bytes,
+                        })
+                        .is_err()
+                    {
+                        in_flight_k.fetch_sub(payload_bytes, Ordering::AcqRel);
+                    }
+                }
+                seq = seq.wrapping_add(1);
+            }
+        });
+
         Ok(Self {
             peer_name,
             active_pull,
@@ -1951,12 +2014,17 @@ impl BridgeSender {
             closed,
             next_seq: AtomicU64::new(1),
             epoch: AtomicU32::new(1),
-            tasks: vec![writer_handle, reader_handle],
+            tasks: vec![writer_handle, reader_handle, keepalive_handle],
         })
     }
 
+    /// Transport epoch attached by the sender after validating a native source timeline.
+    pub fn transport_epoch(&self)->u32{self.epoch.load(Ordering::Acquire)}
+
     /// Returns the authenticated receiver peer name.
     #[must_use]
+    pub fn is_connected(&self) -> bool { !self.closed.load(Ordering::Acquire) }
+
     pub fn peer_name(&self) -> &str {
         &self.peer_name
     }
@@ -2123,11 +2191,13 @@ impl BridgeSender {
     pub async fn cancel_timed(&self) -> BridgeResult<BridgeReceiverFacts> {
         let request_id = self.next_seq.fetch_add(1, Ordering::Relaxed);
         let epoch = self.epoch.load(Ordering::Acquire);
-        self.request_timed(
+        let facts=self.request_timed(
             BridgeControlMessage::TimedCancel { request_id, epoch },
             request_id,
         )
-        .await
+        .await?;
+        if facts.started || !facts.timed_start.as_ref().is_some_and(|t|matches!(t.state.as_str(),"disabled"|"idle")){return Err(BridgeError::SyncFault("输出桥未确认定时播放已停止".into()));}
+        Ok(facts)
     }
 
     async fn request_timed(
@@ -2170,13 +2240,14 @@ impl BridgeSender {
 
     /// Gracefully sends `Bye` and closes background transport tasks.
     pub async fn close(&mut self) {
-        let _ = self
-            .enqueue_packet(BridgePacket::Control(BridgeControlMessage::Bye))
-            .await;
+        self.close_session().await;
+    }
+
+    /// Retire this particular connection even if an in-flight group still holds its handle.
+    pub async fn close_session(&self) {
+        let _ = self.enqueue_packet(BridgePacket::Control(BridgeControlMessage::Bye)).await;
         self.closed.store(true, Ordering::Release);
-        for task in self.tasks.drain(..) {
-            task.abort();
-        }
+        for task in &self.tasks { task.abort(); }
     }
 }
 

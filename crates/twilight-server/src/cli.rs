@@ -1,5 +1,6 @@
 //! Full headless Server CLI (`clap`) covering profile init, daemon, SCM service,
-//! Named-Pipe admin (`status`/`health`/`stop`/`unlock`/`rpc`), backup/restore, migration/export,
+//! `service-plan`/`service-manage`, Named-Pipe admin (`status`/`health`/`stop`/`unlock`/`rpc`),
+//! backup/restore, migration/export (`--options`, `--settings`, `--dsp`, `--impulse`, `--asset-root`),
 //! transactional upgrade/rollback, remote control/pairing, DSP library, and plugin management.
 
 use std::fs::{self, OpenOptions};
@@ -7,17 +8,24 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::admin::{AdminRequest, request_server_admin};
+use crate::dsp::infer_dsp_upload_kind;
 use crate::error::{ServerError, ServerResult};
 use crate::maintenance::{backup_server_profile, restore_server_profile};
-use crate::migration::{MigrateOptions, export_desktop_migration, run_migrate};
+use crate::migration::{
+    MigrateOptions, MigrateRestoreOptions, export_desktop_migration, run_migrate,
+};
 use crate::profile::{
     initialize_server_profile, require_absolute_path, unlock_stopped_server_profile,
 };
 use crate::runtime::{CoreRequestEnvelope, ServerRuntimeOptions};
-use crate::service::{DEFAULT_SERVICE_NAME, run_console_host, run_windows_scm_service};
+use crate::service::{
+    DEFAULT_SERVICE_NAME, DEFAULT_START_TIMEOUT_MS, DEFAULT_STOP_TIMEOUT_MS, ServiceManageAction,
+    ServiceTimeouts, run_console_host, run_service_manage, run_windows_scm_service,
+};
 use crate::upgrade::{
     UpgradeOptions, read_upgrade_receipt, recover_upgrade, rollback_server, unlock_upgrade,
     upgrade_server,
@@ -43,7 +51,7 @@ pub struct ServerCli {
     pub command: Option<ServerCommand>,
 }
 
-/// Global flags accepted across Server subcommands (`entry.ts:27-49` parity).
+/// Global flags accepted across Server subcommands (`entry.ts:27-49` & `service_host.cpp:270-291` parity).
 #[derive(Debug, Clone, Args, Default)]
 pub struct CommonArgs {
     #[arg(long, global = true)]
@@ -62,6 +70,9 @@ pub struct CommonArgs {
     pub to: Option<PathBuf>,
     #[arg(long, global = true)]
     pub from: Option<PathBuf>,
+    /// Inline JSON string or JSON file path containing `migrate` restore options (`entry.ts:37`).
+    #[arg(long, global = true)]
+    pub options: Option<String>,
     #[arg(long, global = true)]
     pub apply: bool,
     #[arg(long = "remove-data", global = true)]
@@ -100,6 +111,24 @@ pub struct CommonArgs {
     pub name: Option<String>,
     #[arg(long, global = true)]
     pub console: bool,
+    /// Service startup readiness deadline in milliseconds (`service_host.cpp:281`).
+    #[arg(long = "start-timeout-ms", global = true)]
+    pub start_timeout_ms: Option<u64>,
+    /// Service graceful shutdown deadline in milliseconds (`service_host.cpp:282`).
+    #[arg(long = "stop-timeout-ms", global = true)]
+    pub stop_timeout_ms: Option<u64>,
+    /// Action for `service-plan` / `service-manage` (`plan|status|install|start|stop|remove`).
+    #[arg(long, global = true)]
+    pub action: Option<String>,
+    /// Include `NT AUTHORITY\LocalService` profile ACL grant step in `service-plan` / `service-manage`.
+    #[arg(long = "grant-profile-access", global = true)]
+    pub grant_profile_access: bool,
+    /// Optional explicit LAN Remote listen port (0 = ephemeral).
+    #[arg(long = "remote-port", global = true)]
+    pub remote_port: Option<u16>,
+    /// Optional deterministic 6-digit PIN override (primarily for automated verification).
+    #[arg(long = "remote-pin", global = true)]
+    pub remote_pin: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -110,6 +139,9 @@ pub enum ServerCommand {
     Start,
     /// Run as embedded Windows SCM Service (`TwilightEchoServer`) or `--console`.
     Service,
+    /// Generate Windows SCM + `LocalService` ACL plan or query/manage service (`--action plan|status|install|start|stop|remove`).
+    #[command(name = "service-plan", alias = "service-manage")]
+    ServicePlan,
     /// Query status from the running daemon via NDJSON Named Pipe IPC.
     Status,
     /// Query health and exit non-zero unless phase is `ready`.
@@ -137,14 +169,14 @@ pub enum ServerCommand {
     /// Recover an interrupted upgrade (`--work [--apply]`).
     #[command(name = "upgrade-recover")]
     UpgradeRecover,
-    /// Unlock stale `upgrade.lock` (`--work`).
+    /// Unlock stale `upgrade.lock` and stale profile `server.lock` files (`--work`).
     #[command(name = "upgrade-unlock")]
     UpgradeUnlock,
     /// Enable full LAN Remote Control surface.
-    #[command(name = "remote-on")]
+    #[command(name = "remote-on", alias = "remote-enable")]
     RemoteOn,
     /// Demote LAN Remote Control to `mediaOnly`.
-    #[command(name = "remote-off")]
+    #[command(name = "remote-off", alias = "remote-disable")]
     RemoteOff,
     /// Query LAN Remote Control status and pending pairing tickets.
     #[command(name = "remote-status")]
@@ -152,7 +184,7 @@ pub enum ServerCommand {
     /// Approve a TLS `approval-v2` mobile pairing request (`--id --code`).
     #[command(name = "allow-pairing")]
     AllowPairing,
-    /// List DSP assets and VST3 catalog (`dsp-library`).
+    /// List DSP assets, scenes, and VST3 catalog (`dsp-library`).
     #[command(name = "dsp-library")]
     DspLibrary,
     /// Chunk-upload a DSP impulse/EQ/preset asset (`--from`).
@@ -250,10 +282,7 @@ pub async fn run_cli(cli: ServerCli) -> ServerResult<()> {
         ServerCommand::UpgradeUnlock => {
             let work = require_path(c.work, "--work")?;
             unlock_upgrade(&work)?;
-            println!(
-                "{}",
-                serde_json::to_string(&serde_json::json!({ "unlocked": true }))?
-            );
+            println!("{}", serde_json::to_string(&json!({ "unlocked": true }))?);
             Ok(())
         }
         ServerCommand::ExportMigration => {
@@ -273,6 +302,10 @@ pub async fn run_cli(cli: ServerCli) -> ServerResult<()> {
             Ok(())
         }
         ServerCommand::Migrate => {
+            let restore_options = match c.options.as_deref() {
+                Some(raw) => Some(MigrateRestoreOptions::parse_json_or_file(raw)?),
+                None => None,
+            };
             let report = run_migrate(&MigrateOptions {
                 from: require_path(c.from, "--from")?,
                 destination: require_path(c.data, "--data")?,
@@ -280,6 +313,8 @@ pub async fn run_cli(cli: ServerCli) -> ServerResult<()> {
                 settings_file: c.settings,
                 dsp_profile: c.dsp,
                 impulse_file: c.impulse,
+                restore_options,
+                asset_roots: c.asset_root,
                 apply: c.apply,
             })?;
             println!("{}", serde_json::to_string_pretty(&report)?);
@@ -311,26 +346,62 @@ pub async fn run_cli(cli: ServerCli) -> ServerResult<()> {
             let pid = unlock_stopped_server_profile(&data)?;
             println!(
                 "{}",
-                serde_json::to_string(&serde_json::json!({ "unlocked": true, "stalePid": pid }))?
+                serde_json::to_string(&json!({ "unlocked": true, "stalePid": pid }))?
             );
             Ok(())
         }
         ServerCommand::Start => {
             let data = require_path(c.data, "--data")?;
-            let opts = ServerRuntimeOptions::for_profile(data, c.bridge_only);
-            run_console_host(opts, false).await
+            let mut opts = ServerRuntimeOptions::for_profile(data, c.bridge_only);
+            if let Some(p) = c.remote_port {
+                opts.remote_port = p;
+            }
+            if let Some(pin) = c.remote_pin {
+                opts.initial_pin = Some(pin);
+            }
+            let timeouts = ServiceTimeouts {
+                start_timeout_ms: c.start_timeout_ms.unwrap_or(DEFAULT_START_TIMEOUT_MS),
+                stop_timeout_ms: c.stop_timeout_ms.unwrap_or(DEFAULT_STOP_TIMEOUT_MS),
+            };
+            run_console_host(opts, false, timeouts).await
         }
         ServerCommand::Service => {
             let data = require_path(c.data, "--data")?;
-            let opts = ServerRuntimeOptions::for_profile(data, c.bridge_only);
+            let mut opts = ServerRuntimeOptions::for_profile(data, c.bridge_only);
+            if let Some(p) = c.remote_port {
+                opts.remote_port = p;
+            }
+            if let Some(pin) = c.remote_pin {
+                opts.initial_pin = Some(pin);
+            }
+            let timeouts = ServiceTimeouts {
+                start_timeout_ms: c.start_timeout_ms.unwrap_or(DEFAULT_START_TIMEOUT_MS),
+                stop_timeout_ms: c.stop_timeout_ms.unwrap_or(DEFAULT_STOP_TIMEOUT_MS),
+            };
             if c.console {
-                run_console_host(opts, true).await
+                run_console_host(opts, true, timeouts).await
             } else {
                 let svc_name = c
                     .service
                     .unwrap_or_else(|| DEFAULT_SERVICE_NAME.to_string());
-                run_windows_scm_service(&svc_name, opts)
+                run_windows_scm_service(&svc_name, opts, timeouts)
             }
+        }
+        ServerCommand::ServicePlan => {
+            let data = require_path(c.data, "--data")?;
+            let svc_name = c
+                .service
+                .unwrap_or_else(|| DEFAULT_SERVICE_NAME.to_string());
+            let action = ServiceManageAction::parse(c.action.as_deref().unwrap_or("plan"))?;
+            let out = run_service_manage(
+                action,
+                &data,
+                &svc_name,
+                c.apply,
+                c.grant_profile_access,
+            )?;
+            println!("{}", serde_json::to_string_pretty(&out)?);
+            Ok(())
         }
         ServerCommand::Status => {
             let data = require_path(c.data, "--data")?;
@@ -342,7 +413,7 @@ pub async fn run_cli(cli: ServerCli) -> ServerResult<()> {
             let data = require_path(c.data, "--data")?;
             let status = request_server_admin(&data, AdminRequest::Status).await?;
             println!("{}", serde_json::to_string_pretty(&status)?);
-            if status.get("phase").and_then(serde_json::Value::as_str) != Some("ready") {
+            if status.get("phase").and_then(Value::as_str) != Some("ready") {
                 return Err(ServerError::Runtime("server is not ready".into()));
             }
             Ok(())
@@ -370,11 +441,11 @@ async fn run_admin_rpc_command(cmd: ServerCommand, c: CommonArgs) -> ServerResul
     let health = request_server_admin(&data, AdminRequest::Status).await?;
     let epoch = health
         .get("epoch")
-        .and_then(serde_json::Value::as_str)
+        .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
 
-    let call = |kind: &'static str, name: &'static str, payload: serde_json::Value| {
+    let call = |kind: &'static str, name: &'static str, payload: Value| {
         let data = data.clone();
         let epoch = epoch.clone();
         async move {
@@ -397,34 +468,22 @@ async fn run_admin_rpc_command(cmd: ServerCommand, c: CommonArgs) -> ServerResul
     let zone_id = c.zone.unwrap_or_else(|| "local".into());
     let output = match cmd {
         ServerCommand::RemoteOn => {
-            call(
-                "command",
-                "remote.setEnabled",
-                serde_json::json!({ "enabled": true }),
-            )
-            .await?
+            call("command", "remote.setEnabled", json!({ "enabled": true })).await?
         }
         ServerCommand::RemoteOff => {
-            call(
-                "command",
-                "remote.setEnabled",
-                serde_json::json!({ "enabled": false }),
-            )
-            .await?
+            call("command", "remote.setEnabled", json!({ "enabled": false })).await?
         }
-        ServerCommand::RemoteStatus => {
-            call("query", "remote.status", serde_json::json!({})).await?
-        }
+        ServerCommand::RemoteStatus => call("query", "remote.status", json!({})).await?,
         ServerCommand::AllowPairing => {
             let id =
                 c.id.ok_or_else(|| ServerError::InvalidArgument("--id is required".into()))?;
             let code = c
                 .code
                 .ok_or_else(|| ServerError::InvalidArgument("--code is required".into()))?;
-            let status = call("query", "remote.status", serde_json::json!({})).await?;
+            let status = call("query", "remote.status", json!({})).await?;
             let matched = status
                 .get("pairingRequests")
-                .and_then(serde_json::Value::as_array)
+                .and_then(Value::as_array)
                 .and_then(|arr| arr.iter().find(|r| r["id"].as_str() == Some(&id)))
                 .filter(|r| r["verificationCode"].as_str() == Some(&code))
                 .is_some();
@@ -436,7 +495,7 @@ async fn run_admin_rpc_command(cmd: ServerCommand, c: CommonArgs) -> ServerResul
             call(
                 "command",
                 "remote.decidePairing",
-                serde_json::json!({ "requestId": id, "allow": true }),
+                json!({ "requestId": id, "allow": true }),
             )
             .await?
         }
@@ -444,7 +503,7 @@ async fn run_admin_rpc_command(cmd: ServerCommand, c: CommonArgs) -> ServerResul
             call(
                 "query",
                 "zones.dsp.library",
-                serde_json::json!({
+                json!({
                     "zoneId": zone_id,
                     "assetOffset": c.asset_offset.unwrap_or(0),
                     "pluginOffset": c.plugin_offset.unwrap_or(0)
@@ -453,23 +512,15 @@ async fn run_admin_rpc_command(cmd: ServerCommand, c: CommonArgs) -> ServerResul
             .await?
         }
         ServerCommand::DspParameters => {
-            let scene = c
-                .scene
-                .ok_or_else(|| ServerError::InvalidArgument("--scene is required".into()))?;
-            let node = c
-                .node
-                .ok_or_else(|| ServerError::InvalidArgument("--node is required".into()))?;
-            call(
-                "query",
-                "zones.dsp.parameters",
-                serde_json::json!({
-                    "zoneId": zone_id,
-                    "sceneId": scene,
-                    "nodeId": node,
-                    "offset": c.offset.unwrap_or(0)
-                }),
-            )
-            .await?
+            let mut payload = json!({
+                "zoneId": zone_id,
+                "sceneId": c.scene.unwrap_or_else(|| "default".into()),
+                "offset": c.offset.unwrap_or(0)
+            });
+            if let Some(node) = c.node {
+                payload["nodeId"] = json!(node);
+            }
+            call("query", "zones.dsp.parameters", payload).await?
         }
         ServerCommand::DspRemove => {
             let id =
@@ -477,25 +528,29 @@ async fn run_admin_rpc_command(cmd: ServerCommand, c: CommonArgs) -> ServerResul
             call(
                 "command",
                 "zones.dsp.library.edit",
-                serde_json::json!({ "zoneId": zone_id, "edit": { "kind": "removeAsset", "id": id } }),
+                json!({ "zoneId": zone_id, "edit": { "kind": "removeAsset", "id": id } }),
             )
             .await?
         }
         ServerCommand::Vst3Scan => {
+            let mut edit = json!({ "kind": "scan" });
+            if !c.asset_root.is_empty() {
+                edit["roots"] = json!(c.asset_root);
+            }
             call(
                 "command",
                 "zones.dsp.library.edit",
-                serde_json::json!({ "zoneId": zone_id, "edit": { "kind": "scan" } }),
+                json!({ "zoneId": zone_id, "edit": edit }),
             )
             .await?
         }
         ServerCommand::DspEdit => {
             let path = require_path(c.request, "--request")?;
-            let edit: serde_json::Value = serde_json::from_str(&fs::read_to_string(path)?)?;
+            let edit: Value = serde_json::from_str(&fs::read_to_string(path)?)?;
             call(
                 "command",
                 "zones.dsp.library.edit",
-                serde_json::json!({ "zoneId": zone_id, "edit": edit }),
+                json!({ "zoneId": zone_id, "edit": edit }),
             )
             .await?
         }
@@ -512,16 +567,22 @@ async fn run_admin_rpc_command(cmd: ServerCommand, c: CommonArgs) -> ServerResul
             let kind = if is_profile {
                 "profile".to_string()
             } else {
-                c.kind.unwrap_or_else(|| "impulseResponse".to_string())
+                c.kind
+                    .or_else(|| infer_dsp_upload_kind(&file_name).map(str::to_string))
+                    .unwrap_or_else(|| "impulseResponse".to_string())
             };
             let begin = call(
                 "command",
                 "zones.dsp.upload.begin",
-                serde_json::json!({ "zoneId": zone_id, "kind": kind, "fileName": file_name, "byteSize": size }),
+                json!({ "zoneId": zone_id, "kind": kind, "fileName": file_name, "byteSize": size }),
             )
             .await?;
             let upload_id = begin["uploadId"].as_str().unwrap_or("").to_string();
-            let mut buf = vec![0u8; 256 * 1024];
+            let chunk_size = begin["chunkBytes"]
+                .as_u64()
+                .unwrap_or(256 * 1024)
+                .clamp(4096, 768 * 1024) as usize;
+            let mut buf = vec![0u8; chunk_size];
             let mut offset = 0usize;
             loop {
                 let n = file.read(&mut buf)?;
@@ -532,7 +593,7 @@ async fn run_admin_rpc_command(cmd: ServerCommand, c: CommonArgs) -> ServerResul
                 call(
                     "command",
                     "zones.dsp.upload.chunk",
-                    serde_json::json!({ "zoneId": zone_id, "uploadId": upload_id, "offset": offset, "data": encoded }),
+                    json!({ "zoneId": zone_id, "uploadId": upload_id, "offset": offset, "data": encoded }),
                 )
                 .await?;
                 offset += n;
@@ -541,25 +602,40 @@ async fn run_admin_rpc_command(cmd: ServerCommand, c: CommonArgs) -> ServerResul
                 let preview = call(
                     "command",
                     "zones.dsp.profile.preview",
-                    serde_json::json!({ "zoneId": zone_id, "uploadId": upload_id }),
+                    json!({ "zoneId": zone_id, "uploadId": upload_id }),
                 )
                 .await?;
-                if !c.apply {
-                    serde_json::json!({ "applied": false, "preview": preview })
+                let has_issues = preview
+                    .get("issues")
+                    .and_then(Value::as_array)
+                    .is_some_and(|a| !a.is_empty());
+                if !c.apply || has_issues {
+                    let _ = call(
+                        "command",
+                        "zones.dsp.upload.cancel",
+                        json!({ "zoneId": zone_id, "uploadId": upload_id }),
+                    )
+                    .await;
+                    json!({ "applied": false, "preview": preview })
                 } else {
                     let res = call(
                         "command",
                         "zones.dsp.profile.import",
-                        serde_json::json!({ "zoneId": zone_id, "uploadId": upload_id }),
+                        json!({
+                            "zoneId": zone_id,
+                            "uploadId": upload_id,
+                            "previewId": preview["previewId"],
+                            "revision": preview["revision"]
+                        }),
                     )
                     .await?;
-                    serde_json::json!({ "applied": true, "preview": preview, "result": res })
+                    json!({ "applied": true, "preview": preview, "result": res })
                 }
             } else {
                 call(
                     "command",
                     "zones.dsp.upload.commit",
-                    serde_json::json!({ "zoneId": zone_id, "uploadId": upload_id }),
+                    json!({ "zoneId": zone_id, "uploadId": upload_id }),
                 )
                 .await?
             }
@@ -569,7 +645,7 @@ async fn run_admin_rpc_command(cmd: ServerCommand, c: CommonArgs) -> ServerResul
             let exp = call(
                 "command",
                 "zones.dsp.profile.export",
-                serde_json::json!({ "zoneId": zone_id, "name": c.name.unwrap_or_else(|| "Twilight Echo DSP".into()) }),
+                json!({ "zoneId": zone_id, "name": c.name.unwrap_or_else(|| "Twilight Echo DSP".into()) }),
             )
             .await?;
             let dl_id = exp["downloadId"].as_str().unwrap_or("").to_string();
@@ -580,7 +656,7 @@ async fn run_admin_rpc_command(cmd: ServerCommand, c: CommonArgs) -> ServerResul
                 let ch = call(
                     "query",
                     "zones.dsp.profile.chunk",
-                    serde_json::json!({ "zoneId": zone_id, "downloadId": dl_id, "offset": offset }),
+                    json!({ "zoneId": zone_id, "downloadId": dl_id, "offset": offset }),
                 )
                 .await?;
                 let data_b64 = ch["data"].as_str().unwrap_or("");
@@ -591,16 +667,16 @@ async fn run_admin_rpc_command(cmd: ServerCommand, c: CommonArgs) -> ServerResul
             let _ = call(
                 "command",
                 "zones.dsp.profile.release",
-                serde_json::json!({ "zoneId": zone_id, "downloadId": dl_id }),
+                json!({ "zoneId": zone_id, "downloadId": dl_id }),
             )
             .await;
-            serde_json::json!({ "file": to, "byteSize": total })
+            json!({ "file": to, "byteSize": total })
         }
         ServerCommand::Plugins => {
             call(
                 "query",
                 "plugins.management.list",
-                serde_json::json!({ "offset": c.offset.unwrap_or(0) }),
+                json!({ "offset": c.offset.unwrap_or(0) }),
             )
             .await?
         }
@@ -616,11 +692,15 @@ async fn run_admin_rpc_command(cmd: ServerCommand, c: CommonArgs) -> ServerResul
             let begin = call(
                 "command",
                 "plugins.management.upload.begin",
-                serde_json::json!({ "fileName": file_name, "byteSize": size }),
+                json!({ "fileName": file_name, "byteSize": size }),
             )
             .await?;
             let upload_id = begin["uploadId"].as_str().unwrap_or("").to_string();
-            let mut buf = vec![0u8; 256 * 1024];
+            let chunk_size = begin["chunkBytes"]
+                .as_u64()
+                .unwrap_or(256 * 1024)
+                .clamp(4096, 768 * 1024) as usize;
+            let mut buf = vec![0u8; chunk_size];
             let mut offset = 0usize;
             loop {
                 let n = file.read(&mut buf)?;
@@ -630,7 +710,7 @@ async fn run_admin_rpc_command(cmd: ServerCommand, c: CommonArgs) -> ServerResul
                 call(
                     "command",
                     "plugins.management.upload.chunk",
-                    serde_json::json!({ "uploadId": upload_id, "offset": offset, "data": encode_b64(&buf[..n]) }),
+                    json!({ "uploadId": upload_id, "offset": offset, "data": encode_b64(&buf[..n]) }),
                 )
                 .await?;
                 offset += n;
@@ -638,19 +718,29 @@ async fn run_admin_rpc_command(cmd: ServerCommand, c: CommonArgs) -> ServerResul
             let preview = call(
                 "command",
                 "plugins.management.preview",
-                serde_json::json!({ "uploadId": upload_id }),
+                json!({ "uploadId": upload_id }),
             )
             .await?;
-            if !c.apply {
-                serde_json::json!({ "applied": false, "preview": preview })
+            let has_issues = preview
+                .get("issues")
+                .and_then(Value::as_array)
+                .is_some_and(|a| !a.is_empty());
+            if !c.apply || has_issues {
+                let _ = call(
+                    "command",
+                    "plugins.management.cancel",
+                    json!({ "previewId": preview["previewId"] }),
+                )
+                .await;
+                json!({ "applied": false, "preview": preview })
             } else {
                 let res = call(
                     "command",
                     "plugins.management.install",
-                    serde_json::json!({ "previewId": preview["previewId"] }),
+                    json!({ "previewId": preview["previewId"] }),
                 )
                 .await?;
-                serde_json::json!({ "applied": true, "preview": preview, "result": res })
+                json!({ "applied": true, "preview": preview, "result": res })
             }
         }
         ServerCommand::PluginEnable
@@ -664,13 +754,47 @@ async fn run_admin_rpc_command(cmd: ServerCommand, c: CommonArgs) -> ServerResul
                 ServerCommand::PluginUninstall => "uninstall",
                 _ => unreachable!(),
             };
+            // Fetch current revision-bound CAS token from `plugins.management.list` (`pluginManagement.ts:56-68`).
+            let mut offset = 0u64;
+            let mut found_plugin: Option<Value> = None;
+            loop {
+                let page = call(
+                    "query",
+                    "plugins.management.list",
+                    json!({ "offset": offset }),
+                )
+                .await?;
+                let items = page
+                    .get("items")
+                    .or_else(|| page.get("plugins"))
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let total = page.get("total").and_then(Value::as_u64).unwrap_or(0);
+                if let Some(p) = items.iter().find(|item| item["id"].as_str() == Some(&id)) {
+                    found_plugin = Some(p.clone());
+                    break;
+                }
+                offset += items.len() as u64;
+                if items.is_empty() || offset >= total {
+                    break;
+                }
+            }
+            let plugin = found_plugin
+                .ok_or_else(|| ServerError::NotFound(format!("plugin `{id}` not found")))?;
             if action == "uninstall" && !c.apply {
-                serde_json::json!({ "applied": false, "id": id, "action": action, "removeData": c.remove_data })
+                json!({ "applied": false, "plugin": plugin, "removeData": c.remove_data })
             } else {
+                let token = plugin["token"].as_str().unwrap_or("");
                 call(
                     "command",
                     "plugins.management.edit",
-                    serde_json::json!({ "id": id, "action": action, "removeData": c.remove_data }),
+                    json!({
+                        "id": id,
+                        "token": token,
+                        "action": action,
+                        "removeData": c.remove_data
+                    }),
                 )
                 .await?
             }

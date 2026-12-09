@@ -415,12 +415,30 @@ async fn open_ftp_connection(
     }
 }
 
+#[cfg(all(test, windows))]
+tokio::task_local! { static FTPS_TEST_ROOT: rustls::pki_types::CertificateDer<'static>; }
+
 fn build_rustls_connector(allow_self_signed: bool) -> NetworkResult<AsyncRustlsConnector> {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let base_builder = rustls::ClientConfig::builder_with_provider(provider)
+    let base_builder = rustls::ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
         .map_err(|err| NetworkError::Crypto(format!("TLS protocol init failed: {err}")))?;
 
+    // Test-only additive platform trust scoped to the current task. The same
+    // Windows chain/name/signature verifier still checks control and data connections.
+    #[cfg(all(test, windows))]
+    if !allow_self_signed && let Ok(root) = FTPS_TEST_ROOT.try_with(Clone::clone) {
+        let verifier =
+            rustls_platform_verifier::Verifier::new_with_extra_roots([root], provider)
+                .map_err(|err| NetworkError::Crypto(format!("test platform verifier: {err}")))?;
+        let config = base_builder
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(verifier))
+            .with_no_client_auth();
+        return Ok(AsyncRustlsConnector::from(
+            suppaftp::tokio_rustls::TlsConnector::from(Arc::new(config)),
+        ));
+    }
     let config = if allow_self_signed {
         base_builder
             .dangerous()
@@ -595,3 +613,7 @@ fn map_ftp_error(err: FtpError) -> NetworkError {
 fn _assert_plain_send(_: AsyncNoTlsStream) {}
 #[allow(dead_code)]
 fn _assert_tls_send(_: AsyncRustlsStream) {}
+
+#[cfg(all(test, windows))]
+#[path = "nas_ftps_test.rs"]
+mod nas_ftps_test;

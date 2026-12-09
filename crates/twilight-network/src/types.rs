@@ -317,6 +317,75 @@ pub struct NetworkSourceProfileInput {
     pub passphrase: Option<String>,
 }
 
+impl NetworkSourceProfileInput {
+    /// Interpret the desktop form's endpoint and root without embedding credentials in a URL.
+    pub fn normalize_desktop_endpoint(mut self) -> NetworkResult<Self> {
+        let invalid = |msg: &str| {
+            NetworkError::source(NetworkSourceErrorCode::InvalidProfile, msg.to_owned())
+        };
+        let host = self.host.trim();
+        if host.contains('@') {
+            return Err(invalid("请在凭据栏填写用户名和密码"));
+        }
+        if host.contains("://") {
+            let url = url::Url::parse(host).map_err(|_| invalid("主机地址格式不正确"))?;
+            if !url.username().is_empty()
+                || url.password().is_some()
+                || url.query().is_some()
+                || url.fragment().is_some()
+            {
+                return Err(invalid("主机地址不能包含凭据、查询参数或片段"));
+            }
+            if !matches!(url.scheme(), "https" | "http")
+                || !matches!(
+                    self.protocol,
+                    NetworkProtocol::Webdav | NetworkProtocol::Dlna
+                )
+            {
+                return Err(invalid("地址与所选协议不匹配"));
+            }
+            let hostname = url
+                .host_str()
+                .ok_or_else(|| invalid("主机名不能为空"))?
+                .to_owned();
+            if self.protocol == NetworkProtocol::Dlna {
+                self.device_url = Some(url.to_string());
+            } else {
+                self.webdav_scheme = Some(if url.scheme() == "https" {
+                    WebdavScheme::Https
+                } else {
+                    WebdavScheme::Http
+                });
+                if url.path() != "/" {
+                    if self
+                        .base_path
+                        .as_deref()
+                        .is_some_and(|p| !p.is_empty() && p != "/")
+                    {
+                        return Err(invalid("请只在根目录或 URL 中指定一次路径"));
+                    }
+                    self.base_path = Some(url.path().to_owned());
+                }
+            }
+            if self.port.is_some() && url.port().is_some() && self.port != url.port() {
+                return Err(invalid("URL 与端口栏的端口不一致"));
+            }
+            self.port = self.port.or(url.port());
+            self.host = hostname;
+        }
+        let root = self.base_path.as_deref().unwrap_or("/");
+        if self.protocol == NetworkProtocol::Smb {
+            let mut parts = root.trim_start_matches('/').splitn(2, '/');
+            self.share_name = parts.next().filter(|s| !s.is_empty()).map(str::to_owned);
+            self.base_path = Some(format!("/{}", parts.next().unwrap_or("")));
+        } else if self.protocol == NetworkProtocol::Nfs {
+            self.export_path = Some(root.to_owned());
+            self.base_path = Some("/".into());
+        }
+        Ok(self)
+    }
+}
+
 /// Remote filesystem entry classification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -331,6 +400,8 @@ pub enum NetworkEntryKind {
 #[serde(rename_all = "camelCase")]
 pub struct NetworkEntryMetadata {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub artist: Option<String>,
@@ -341,6 +412,7 @@ pub struct NetworkEntryMetadata {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub album_artist: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(alias = "duration")]
     pub duration_secs: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub track_number: Option<u32>,
