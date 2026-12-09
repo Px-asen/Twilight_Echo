@@ -31,6 +31,30 @@ pub fn extract_window_hwnd(window: &Window) -> Option<windows::Win32::Foundation
     }
 }
 
+/// Presents a probe-owned window outside the desktop without activating it. Motion
+/// policy sees a presented window; the user's foreground window and pointer stay put.
+#[cfg(all(windows, feature = "visual-tests"))]
+pub fn present_motion_fixture(window: &Window, width: f32, height: f32) -> anyhow::Result<()> {
+    use windows::Win32::{Foundation::RECT, UI::WindowsAndMessaging::*};
+    let hwnd = extract_window_hwnd(window).context("motion fixture HWND")?;
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_NOACTIVATE.0 as isize | WS_EX_TOOLWINDOW.0 as isize);
+        // Show without activation before sizing. SW_SHOWNOACTIVATE may restore the
+        // normal placement; the following SetWindowPos keeps both size and position exact.
+        SetWindowPos(hwnd, None, -24000, -24000, 0, 0, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE)?;
+        if !IsWindowVisible(hwnd).as_bool() { let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE); }
+        let (mut outer, mut client) = (RECT::default(), RECT::default());
+        GetWindowRect(hwnd,&mut outer)?; GetClientRect(hwnd,&mut client)?;
+        let dpi=window.scale_factor();
+        SetWindowPos(hwnd,None,-24000,-24000,
+            (width*dpi).round() as i32 + outer.right-outer.left-client.right+client.left,
+            (height*dpi).round() as i32 + outer.bottom-outer.top-client.bottom+client.top,
+            SWP_NOACTIVATE | SWP_NOZORDER)?;
+    }
+    Ok(())
+}
+
 /// Converts a top-down 32bpp BGRA DIB byte slice into RGBA bytes, normalizing
 /// all-zero alpha channels (`RGBX` surfaces) into opaque alpha `255`.
 pub fn bgra_to_rgba_pixels(bgra: &[u8]) -> (Vec<u8>, bool) {
@@ -137,6 +161,25 @@ pub fn capture_hwnd_to_png(
     hwnd: windows::Win32::Foundation::HWND,
     out_path: &Path,
 ) -> anyhow::Result<CaptureImageStats> {
+    capture_window_pixels(hwnd, out_path, false)
+}
+
+/// Lossless client-area capture for paired renderer tests. Both targets use this
+/// same path; a failed PrintWindow call is an error, never an implicit screen copy.
+#[cfg(target_os = "windows")]
+pub fn capture_client_to_png(
+    hwnd: windows::Win32::Foundation::HWND,
+    out_path: &Path,
+) -> anyhow::Result<CaptureImageStats> {
+    capture_window_pixels(hwnd, out_path, true)
+}
+
+#[cfg(target_os = "windows")]
+fn capture_window_pixels(
+    hwnd: windows::Win32::Foundation::HWND,
+    out_path: &Path,
+    client_only: bool,
+) -> anyhow::Result<CaptureImageStats> {
     use std::ffi::c_void;
     use std::mem::size_of;
     use windows::Win32::Foundation::{HWND, RECT};
@@ -145,7 +188,9 @@ pub fn capture_hwnd_to_png(
         CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GdiFlush, GetDC, GetWindowDC,
         HDC, HGDIOBJ, ReleaseDC, SRCCOPY, SelectObject,
     };
-    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClientRect, GetWindowRect, IsIconic, IsWindowVisible,
+    };
 
     const PW_RENDERFULLCONTENT: u32 = 2;
 
@@ -196,9 +241,18 @@ pub fn capture_hwnd_to_png(
     if hwnd.is_invalid() {
         bail!("cannot capture invalid HWND");
     }
+    if client_only
+        && (unsafe { IsIconic(hwnd).as_bool() } || !unsafe { IsWindowVisible(hwnd).as_bool() })
+    {
+        bail!("strict client capture requires a visible, non-minimized window");
+    }
 
     let mut rect = RECT::default();
-    unsafe { GetWindowRect(hwnd, &mut rect) }.context("GetWindowRect failed")?;
+    if client_only {
+        unsafe { GetClientRect(hwnd, &mut rect) }.context("GetClientRect failed")?;
+    } else {
+        unsafe { GetWindowRect(hwnd, &mut rect) }.context("GetWindowRect failed")?;
+    }
     let width = rect.right - rect.left;
     let height = rect.bottom - rect.top;
     if width <= 0 || height <= 0 {
@@ -247,9 +301,21 @@ pub fn capture_hwnd_to_png(
 
     let prev_obj = unsafe { SelectObject(mem_dc.0, HGDIOBJ(bitmap.0.0)) };
 
-    let printed = unsafe { PrintWindow(hwnd.0, mem_dc.0.0, PW_RENDERFULLCONTENT) };
+    let printed = unsafe {
+        PrintWindow(
+            hwnd.0,
+            mem_dc.0.0,
+            PW_RENDERFULLCONTENT | u32::from(client_only),
+        )
+    };
     let byte_len = (width as usize) * (height as usize) * 4;
 
+    if printed == 0 && client_only {
+        unsafe {
+            let _ = SelectObject(mem_dc.0, prev_obj);
+        }
+        bail!("PrintWindow client capture failed; no fallback was used");
+    }
     if printed == 0 {
         let win_dc = DcGuard(unsafe { GetWindowDC(Some(hwnd)) }, Some(hwnd));
         if !win_dc.0.is_invalid() {
@@ -283,7 +349,7 @@ pub fn capture_hwnd_to_png(
         .chunks_exact(4)
         .filter(|px| px[0] > 0 || px[1] > 0 || px[2] > 0)
         .count();
-    if non_black == 0 && printed != 0 {
+    if non_black == 0 && printed != 0 && !client_only {
         let win_dc = DcGuard(unsafe { GetWindowDC(Some(hwnd)) }, Some(hwnd));
         if !win_dc.0.is_invalid()
             && unsafe {

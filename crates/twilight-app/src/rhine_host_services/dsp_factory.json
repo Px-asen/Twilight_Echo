@@ -1,0 +1,544 @@
+{
+  "templates": [
+    {
+      "id": "transparent",
+      "name": "Transparent Playback"
+    },
+    {
+      "id": "headphoneCrossfeed",
+      "name": "Headphone Crossfeed"
+    },
+    {
+      "id": "headphoneCorrection",
+      "name": "Headphone Correction"
+    },
+    {
+      "id": "roomCorrection",
+      "name": "Room Correction"
+    },
+    {
+      "id": "speakerCalibration51",
+      "name": "5.1 Speaker Calibration"
+    },
+    {
+      "id": "speakerCalibration71",
+      "name": "7.1 Speaker Calibration"
+    }
+  ],
+  "scenes": {
+    "transparent": {
+      "id": "factory-transparent",
+      "name": "Transparent Playback",
+      "enabled": true,
+      "priority": 0,
+      "rules": {},
+      "graph": {
+        "version": 2,
+        "outputStage": {
+          "targetSampleRate": "device",
+          "resamplerQuality": "native",
+          "dither": "off",
+          "safetyClamp": true
+        },
+        "nodes": [
+          {
+            "id": "meter",
+            "type": "meter",
+            "enabled": true,
+            "params": {}
+          }
+        ]
+      }
+    },
+    "headphoneCrossfeed": {
+      "id": "factory-headphoneCrossfeed",
+      "name": "Headphone Crossfeed",
+      "enabled": true,
+      "priority": 20,
+      "rules": {
+        "sourceKinds": [
+          "pcm"
+        ],
+        "channelLayouts": [
+          "stereo"
+        ]
+      },
+      "graph": {
+        "version": 2,
+        "outputStage": {
+          "targetSampleRate": "device",
+          "resamplerQuality": "native",
+          "dither": "off",
+          "safetyClamp": true
+        },
+        "nodes": [
+          {
+            "id": "crossfeed",
+            "type": "crossfeed",
+            "enabled": true,
+            "params": {
+              "algorithm": "bauer",
+              "strength": 0.35,
+              "delayMs": 0.35,
+              "cutoffHz": 700
+            }
+          },
+          {
+            "id": "meter",
+            "type": "meter",
+            "enabled": true,
+            "params": {}
+          }
+        ]
+      }
+    },
+    "headphoneCorrection": {
+      "id": "factory-headphoneCorrection",
+      "name": "Headphone Correction",
+      "enabled": true,
+      "priority": 30,
+      "rules": {
+        "sourceKinds": [
+          "pcm"
+        ],
+        "channelLayouts": [
+          "stereo"
+        ]
+      },
+      "graph": {
+        "version": 2,
+        "outputStage": {
+          "targetSampleRate": "device",
+          "resamplerQuality": "native",
+          "dither": "off",
+          "safetyClamp": true
+        },
+        "nodes": [
+          {
+            "id": "equalizer",
+            "type": "equalizer",
+            "enabled": false,
+            "params": {
+              "mode": "parametric",
+              "preampDb": 0,
+              "bands": []
+            }
+          },
+          {
+            "id": "meter",
+            "type": "meter",
+            "enabled": true,
+            "params": {}
+          }
+        ]
+      }
+    },
+    "roomCorrection": {
+      "id": "factory-roomCorrection",
+      "name": "Room Correction",
+      "enabled": true,
+      "priority": 30,
+      "rules": {
+        "sourceKinds": [
+          "pcm"
+        ],
+        "channelLayouts": [
+          "stereo"
+        ]
+      },
+      "graph": {
+        "version": 2,
+        "outputStage": {
+          "targetSampleRate": "device",
+          "resamplerQuality": "native",
+          "dither": "off",
+          "safetyClamp": true
+        },
+        "nodes": [
+          {
+            "id": "convolver",
+            "type": "convolver",
+            "enabled": false,
+            "params": {
+              "impulseResponseAssetId": "",
+              "impulseResponsePath": "",
+              "wet": 1,
+              "dry": 0,
+              "gainDb": 0,
+              "routingMode": "diagonal",
+              "layout": "stereo",
+              "matrix": []
+            }
+          },
+          {
+            "id": "meter",
+            "type": "meter",
+            "enabled": true,
+            "params": {}
+          }
+        ]
+      }
+    },
+    "speakerCalibration51": {
+      "id": "factory-speakerCalibration51",
+      "name": "5.1 Speaker Calibration",
+      "enabled": true,
+      "priority": 40,
+      "rules": {
+        "sourceKinds": [
+          "pcm"
+        ],
+        "channelLayouts": [
+          "5.1"
+        ]
+      },
+      "graph": {
+        "version": 2,
+        "outputStage": {
+          "targetSampleRate": "device",
+          "resamplerQuality": "native",
+          "dither": "off",
+          "safetyClamp": true
+        },
+        "nodes": [
+          {
+            "id": "channel-strip",
+            "type": "channelStrip",
+            "enabled": false,
+            "params": {
+              "layout": "5.1",
+              "channels": [
+                {
+                  "gainDb": 0,
+                  "delayMs": 0,
+                  "polarityInverted": false,
+                  "muted": false
+                },
+                {
+                  "gainDb": 0,
+                  "delayMs": 0,
+                  "polarityInverted": false,
+                  "muted": false
+                },
+                {
+                  "gainDb": 0,
+                  "delayMs": 0,
+                  "polarityInverted": false,
+                  "muted": false
+                },
+                {
+                  "gainDb": 0,
+                  "delayMs": 0,
+                  "polarityInverted": false,
+                  "muted": false
+                },
+                {
+                  "gainDb": 0,
+                  "delayMs": 0,
+                  "polarityInverted": false,
+                  "muted": false
+                },
+                {
+                  "gainDb": 0,
+                  "delayMs": 0,
+                  "polarityInverted": false,
+                  "muted": false
+                }
+              ]
+            }
+          },
+          {
+            "id": "bass-management",
+            "type": "bassManagement",
+            "enabled": false,
+            "params": {
+              "crossoverHz": 80,
+              "lfeGainDb": 0
+            }
+          },
+          {
+            "id": "meter",
+            "type": "meter",
+            "enabled": true,
+            "params": {}
+          }
+        ]
+      }
+    },
+    "speakerCalibration71": {
+      "id": "factory-speakerCalibration71",
+      "name": "7.1 Speaker Calibration",
+      "enabled": true,
+      "priority": 40,
+      "rules": {
+        "sourceKinds": [
+          "pcm"
+        ],
+        "channelLayouts": [
+          "7.1"
+        ]
+      },
+      "graph": {
+        "version": 2,
+        "outputStage": {
+          "targetSampleRate": "device",
+          "resamplerQuality": "native",
+          "dither": "off",
+          "safetyClamp": true
+        },
+        "nodes": [
+          {
+            "id": "channel-strip",
+            "type": "channelStrip",
+            "enabled": false,
+            "params": {
+              "layout": "7.1",
+              "channels": [
+                {
+                  "gainDb": 0,
+                  "delayMs": 0,
+                  "polarityInverted": false,
+                  "muted": false
+                },
+                {
+                  "gainDb": 0,
+                  "delayMs": 0,
+                  "polarityInverted": false,
+                  "muted": false
+                },
+                {
+                  "gainDb": 0,
+                  "delayMs": 0,
+                  "polarityInverted": false,
+                  "muted": false
+                },
+                {
+                  "gainDb": 0,
+                  "delayMs": 0,
+                  "polarityInverted": false,
+                  "muted": false
+                },
+                {
+                  "gainDb": 0,
+                  "delayMs": 0,
+                  "polarityInverted": false,
+                  "muted": false
+                },
+                {
+                  "gainDb": 0,
+                  "delayMs": 0,
+                  "polarityInverted": false,
+                  "muted": false
+                },
+                {
+                  "gainDb": 0,
+                  "delayMs": 0,
+                  "polarityInverted": false,
+                  "muted": false
+                },
+                {
+                  "gainDb": 0,
+                  "delayMs": 0,
+                  "polarityInverted": false,
+                  "muted": false
+                }
+              ]
+            }
+          },
+          {
+            "id": "bass-management",
+            "type": "bassManagement",
+            "enabled": false,
+            "params": {
+              "crossoverHz": 80,
+              "lfeGainDb": 0
+            }
+          },
+          {
+            "id": "meter",
+            "type": "meter",
+            "enabled": true,
+            "params": {}
+          }
+        ]
+      }
+    }
+  },
+  "catalog": [
+    {
+      "type": "replayGain",
+      "label": "ReplayGain",
+      "icon": "pi pi-volume-up",
+      "params": {
+        "mode": "track",
+        "preampDb": 0,
+        "fallbackDb": 0,
+        "clip": true
+      }
+    },
+    {
+      "type": "equalizer",
+      "label": "参数均衡器",
+      "icon": "pi pi-sliders-h",
+      "params": {
+        "mode": "parametric",
+        "preampDb": 0,
+        "bands": []
+      }
+    },
+    {
+      "type": "dynamicEqualizer",
+      "label": "Dynamic EQ",
+      "icon": "pi pi-sliders-h",
+      "params": {
+        "bands": []
+      }
+    },
+    {
+      "type": "convolver",
+      "label": "卷积",
+      "icon": "pi pi-wave-pulse",
+      "params": {
+        "impulseResponsePath": "",
+        "wet": 1,
+        "dry": 0
+      }
+    },
+    {
+      "type": "crossfeed",
+      "label": "Crossfeed",
+      "icon": "pi pi-headphones",
+      "params": {
+        "algorithm": "custom",
+        "strength": 0.35,
+        "delayMs": 0.35,
+        "cutoffHz": 700
+      }
+    },
+    {
+      "type": "channelMatrix",
+      "label": "声道矩阵",
+      "icon": "pi pi-share-alt",
+      "params": {
+        "layout": "stereo",
+        "matrix": []
+      }
+    },
+    {
+      "type": "channelStrip",
+      "label": "Channel Strip",
+      "icon": "pi pi-sliders-v",
+      "params": {
+        "channels": []
+      }
+    },
+    {
+      "type": "bassManagement",
+      "label": "低频管理",
+      "icon": "pi pi-filter",
+      "params": {
+        "crossoverHz": 80,
+        "lfeGainDb": 0
+      }
+    },
+    {
+      "type": "gate",
+      "label": "Gate",
+      "icon": "pi pi-minus-circle",
+      "params": {
+        "thresholdDb": -60,
+        "attackMs": 2,
+        "releaseMs": 120
+      }
+    },
+    {
+      "type": "compressor",
+      "label": "Compressor",
+      "icon": "pi pi-chart-line",
+      "params": {
+        "thresholdDb": -18,
+        "ratio": 2,
+        "attackMs": 15,
+        "releaseMs": 180,
+        "makeupDb": 0
+      }
+    },
+    {
+      "type": "multibandCompressor",
+      "label": "Multiband Compressor",
+      "icon": "pi pi-chart-line",
+      "params": {
+        "crossoversHz": [
+          240
+        ],
+        "bands": [
+          {
+            "thresholdDb": -18,
+            "ratio": 2,
+            "attackMs": 15,
+            "releaseMs": 180,
+            "makeupDb": 0,
+            "enabled": true
+          },
+          {
+            "thresholdDb": -18,
+            "ratio": 2,
+            "attackMs": 15,
+            "releaseMs": 180,
+            "makeupDb": 0,
+            "enabled": true
+          }
+        ]
+      }
+    },
+    {
+      "type": "stereoField",
+      "label": "Stereo Field",
+      "icon": "pi pi-arrows-h",
+      "params": {
+        "width": 1,
+        "balance": 0,
+        "midGainDb": 0,
+        "sideGainDb": 0
+      }
+    },
+    {
+      "type": "loudnessContour",
+      "label": "Loudness Contour",
+      "icon": "pi pi-volume-down",
+      "params": {
+        "amount": 0,
+        "referenceVolume": 0.75
+      }
+    },
+    {
+      "type": "truePeakLimiter",
+      "label": "True-Peak Limiter",
+      "icon": "pi pi-shield",
+      "params": {
+        "ceilingDb": -0.1,
+        "attackMs": 0.2,
+        "releaseMs": 80,
+        "lookaheadMs": 1
+      }
+    },
+    {
+      "type": "meter",
+      "label": "R128 Meter",
+      "icon": "pi pi-chart-bar",
+      "params": {}
+    },
+    {
+      "type": "nativePlugin",
+      "label": "Native DSP v2",
+      "icon": "pi pi-box",
+      "params": {}
+    },
+    {
+      "type": "vst3Plugin",
+      "label": "VST3 Effect",
+      "icon": "pi pi-box",
+      "params": {}
+    }
+  ]
+}

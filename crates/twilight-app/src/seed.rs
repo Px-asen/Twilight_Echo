@@ -1,5 +1,5 @@
 //! Deterministic rich seed state and procedural album artwork generation for
-//! `--screenshot-tour` and initial visual fallback when sections have no local/remote data.
+//! `--screenshot-tour`. Production uses the empty bundle and hydrates real services.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -182,10 +182,55 @@ fn encode_base64(bytes: &[u8]) -> String {
 
 pub fn path_to_file_uri(path: &Path) -> String {
     let normalized = path.to_string_lossy().replace('\\', "/");
-    if normalized.starts_with('/') {
-        format!("file://{normalized}")
+    let normalized = if let Some(unc) = normalized.strip_prefix("//?/UNC/") {
+        format!("//{unc}")
     } else {
-        format!("file:///{normalized}")
+        normalized
+            .strip_prefix("//?/")
+            .unwrap_or(&normalized)
+            .to_owned()
+    };
+    let mut encoded = String::with_capacity(normalized.len());
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    for byte in normalized.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~/:".contains(&byte) {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push('%');
+            encoded.push(char::from(HEX[usize::from(byte >> 4)]));
+            encoded.push(char::from(HEX[usize::from(byte & 15)]));
+        }
+    }
+    if let Some(unc) = encoded.strip_prefix("//") {
+        format!("file://{unc}")
+    } else if encoded.starts_with('/') {
+        format!("file://{encoded}")
+    } else {
+        format!("file:///{encoded}")
+    }
+}
+
+#[cfg(test)]
+mod file_uri_tests {
+    use super::*;
+    #[test]
+    fn canonical_windows_and_unc_artwork_keep_reserved_filename_characters() {
+        assert_eq!(
+            path_to_file_uri(Path::new(r"\\?\D:\Music\夜 #1% cover.png")),
+            "file:///D:/Music/%E5%A4%9C%20%231%25%20cover.png"
+        );
+        assert_eq!(
+            path_to_file_uri(Path::new(r"\\?\UNC\nas\Music\cover #1.png")),
+            "file://nas/Music/cover%20%231.png"
+        );
+        assert_eq!(
+            path_to_file_uri(Path::new(r"\\nas\Music\cover.png")),
+            "file://nas/Music/cover.png"
+        );
+        assert_eq!(
+            path_to_file_uri(Path::new("/music/cover #1.png")),
+            "file:///music/cover%20%231.png"
+        );
     }
 }
 
@@ -254,7 +299,7 @@ fn write_procedural_cover_png(
 }
 
 /// Complete deterministic bundle populating every page, modal, and companion window.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct SeededStateBundle {
     pub local_pages: LocalPagesViewModel,
     pub playing_music: PlayingMusicViewModel,
@@ -278,172 +323,51 @@ pub struct SeededStateBundle {
     pub dynamic_island_lyrics: DynamicIslandLyricsPayload,
 }
 
-/// Builds canonical sidebar entries matching `03_home_sidebar_open.png` and all 18 routes.
+/// Startup state without demonstration tracks, queues, plugins, devices or statistics.
+pub fn build_production_state_bundle() -> SeededStateBundle {
+    let mut bundle = SeededStateBundle::default();
+    bundle.streaming.search_status.native = true;
+    bundle.streaming.search_source_filter = "all".into();
+    bundle.streaming.search_status.sources = vec![
+        ("all".into(), "全部音源".into()),
+        ("local".into(), "本地音乐".into()),
+    ];
+    bundle.shell_playback.track_id = None;
+    bundle.shell_playback.title.clear();
+    bundle.shell_playback.artist.clear();
+    bundle.shell_playback.album.clear();
+    bundle.shell_playback.cover_url = None;
+    bundle.shell_playback.is_playing = false;
+    bundle.shell_playback.duration_sec = 0.0;
+    bundle.shell_playback.position_sec = 0.0;
+    bundle.shell_playback.spectrum.clear();
+    bundle.shell_playback.waveform.clear();
+    bundle.shell_hifi.codec.clear();
+    bundle.shell_hifi.sample_rate_hz = 0;
+    bundle.shell_hifi.bit_depth = 0;
+    bundle.shell_hifi.bitrate_kbps = 0;
+    bundle.shell_hifi.output_chain_summary.clear();
+    bundle.shell_hifi.output_latency_text.clear();
+    bundle.shell_hifi.gapless_active = false;
+    bundle.shell_hifi.output_backend.clear();
+    bundle.shell_hifi.output_device.clear();
+    bundle.playing_music.track_title.clear();
+    bundle.playing_music.track_artist.clear();
+    bundle.playing_music.quality_badge.clear();
+    bundle.dsp_workspace.scenes.clear();
+    bundle.dsp_workspace.selected_scene_id.clear();
+    bundle.dsp_workspace.nodes.clear();
+    bundle.dsp_workspace.selected_node_id = None;
+    bundle.dsp_workspace.dsp_enabled = false;
+    bundle.dsp_workspace.direct_mode = true;
+    bundle.dsp_workspace.eq_enabled = false;
+    bundle.settings_workspace.quick_setup.folder_count = 0;
+    bundle
+}
+
+/// Default sidebar entries use the same persisted navigation contract as the editor.
 pub fn build_navigation_entries() -> Vec<NavigationPageEntry> {
-    vec![
-        NavigationPageEntry {
-            id: "local-home".into(),
-            title: "主页".into(),
-            icon: "navigation.home".into(),
-            group_id: None,
-            group_title: None,
-            custom_icon: None,
-            visible: true,
-        },
-        NavigationPageEntry {
-            id: "search".into(),
-            title: "搜索".into(),
-            icon: "navigation.search".into(),
-            group_id: None,
-            group_title: None,
-            custom_icon: None,
-            visible: true,
-        },
-        NavigationPageEntry {
-            id: "allSongs".into(),
-            title: "所有歌曲".into(),
-            icon: "navigation.songs".into(),
-            group_id: Some("local".into()),
-            group_title: Some("音乐库".into()),
-            custom_icon: None,
-            visible: true,
-        },
-        NavigationPageEntry {
-            id: "albums".into(),
-            title: "专辑".into(),
-            icon: "navigation.albums".into(),
-            group_id: Some("local".into()),
-            group_title: Some("音乐库".into()),
-            custom_icon: None,
-            visible: true,
-        },
-        NavigationPageEntry {
-            id: "artists".into(),
-            title: "艺术家".into(),
-            icon: "navigation.artists".into(),
-            group_id: Some("local".into()),
-            group_title: Some("音乐库".into()),
-            custom_icon: None,
-            visible: true,
-        },
-        NavigationPageEntry {
-            id: "playlists".into(),
-            title: "歌单".into(),
-            icon: "navigation.playlists".into(),
-            group_id: Some("local".into()),
-            group_title: Some("音乐库".into()),
-            custom_icon: None,
-            visible: true,
-        },
-        NavigationPageEntry {
-            id: "folders".into(),
-            title: "文件夹".into(),
-            icon: "navigation.folders".into(),
-            group_id: Some("local".into()),
-            group_title: Some("音乐库".into()),
-            custom_icon: None,
-            visible: true,
-        },
-        NavigationPageEntry {
-            id: "genres".into(),
-            title: "流派".into(),
-            icon: "navigation.genres".into(),
-            group_id: Some("local".into()),
-            group_title: Some("音乐库".into()),
-            custom_icon: None,
-            visible: true,
-        },
-        NavigationPageEntry {
-            id: "analytics".into(),
-            title: "统计仪表盘".into(),
-            icon: "navigation.analytics".into(),
-            group_id: Some("local".into()),
-            group_title: Some("音乐库".into()),
-            custom_icon: None,
-            visible: true,
-        },
-        NavigationPageEntry {
-            id: "recent".into(),
-            title: "最近播放".into(),
-            icon: "navigation.recent".into(),
-            group_id: None,
-            group_title: None,
-            custom_icon: None,
-            visible: true,
-        },
-        NavigationPageEntry {
-            id: "streaming-home".into(),
-            title: "推荐主页".into(),
-            icon: "navigation.streaming".into(),
-            group_id: Some("streaming".into()),
-            group_title: Some("流媒体音乐".into()),
-            custom_icon: None,
-            visible: true,
-        },
-        NavigationPageEntry {
-            id: "discover".into(),
-            title: "发现歌单".into(),
-            icon: "navigation.streaming".into(),
-            group_id: Some("streaming".into()),
-            group_title: Some("流媒体音乐".into()),
-            custom_icon: None,
-            visible: true,
-        },
-        NavigationPageEntry {
-            id: "library".into(),
-            title: "我的音乐库".into(),
-            icon: "navigation.favorite".into(),
-            group_id: Some("streaming".into()),
-            group_title: Some("流媒体音乐".into()),
-            custom_icon: None,
-            visible: true,
-        },
-        NavigationPageEntry {
-            id: "cloud".into(),
-            title: "音乐云盘".into(),
-            icon: "navigation.cloud".into(),
-            group_id: Some("streaming".into()),
-            group_title: Some("流媒体音乐".into()),
-            custom_icon: None,
-            visible: true,
-        },
-        NavigationPageEntry {
-            id: "radio".into(),
-            title: "电台 / 播客".into(),
-            icon: "navigation.radio".into(),
-            group_id: Some("streaming".into()),
-            group_title: Some("流媒体音乐".into()),
-            custom_icon: None,
-            visible: true,
-        },
-        NavigationPageEntry {
-            id: "network".into(),
-            title: "网络源".into(),
-            icon: "navigation.network".into(),
-            group_id: Some("streaming".into()),
-            group_title: Some("流媒体音乐".into()),
-            custom_icon: None,
-            visible: true,
-        },
-        NavigationPageEntry {
-            id: "zones".into(),
-            title: "音频区域".into(),
-            icon: "navigation.zones".into(),
-            group_id: Some("streaming".into()),
-            group_title: Some("流媒体音乐".into()),
-            custom_icon: None,
-            visible: true,
-        },
-        NavigationPageEntry {
-            id: "plugins".into(),
-            title: "扩展中心".into(),
-            icon: "navigation.plugin".into(),
-            group_id: Some("streaming".into()),
-            group_title: Some("流媒体音乐".into()),
-            custom_icon: None,
-            visible: true,
-        },
-    ]
+    crate::navigation_projection::project(&Default::default())
 }
 
 /// Returns canonical `NavigationPageDefinition` list extended with Zones.
@@ -511,8 +435,10 @@ pub fn build_seeded_state_bundle(covers: &TourCoverAssets) -> SeededStateBundle 
             cover_url: Some(covers.cyan_uri.clone()),
             explicit: false,
             rating: 5,
+            rating_steps: Some(10),
             format_badge: "DSD64 · 2.8MHz".into(),
             version_label: Some("DSD Remaster".into()),
+            ..Default::default()
         },
         LibraryTrackItem {
             id: "tr-crystal".into(),
@@ -523,8 +449,10 @@ pub fn build_seeded_state_bundle(covers: &TourCoverAssets) -> SeededStateBundle 
             cover_url: Some(covers.purple_uri.clone()),
             explicit: false,
             rating: 5,
+            rating_steps: Some(10),
             format_badge: "FLAC · 96k/24b".into(),
             version_label: Some("Hi-Res Master".into()),
+            ..Default::default()
         },
         LibraryTrackItem {
             id: "tr-midnight".into(),
@@ -535,8 +463,10 @@ pub fn build_seeded_state_bundle(covers: &TourCoverAssets) -> SeededStateBundle 
             cover_url: Some(covers.crimson_uri.clone()),
             explicit: false,
             rating: 5,
+            rating_steps: Some(10),
             format_badge: "FLAC · 48k/24b".into(),
             version_label: None,
+            ..Default::default()
         },
         LibraryTrackItem {
             id: "tr-numb".into(),
@@ -547,8 +477,10 @@ pub fn build_seeded_state_bundle(covers: &TourCoverAssets) -> SeededStateBundle 
             cover_url: Some(covers.amber_uri.clone()),
             explicit: false,
             rating: 5,
+            rating_steps: Some(10),
             format_badge: "FLAC · 96k/24b".into(),
             version_label: Some("20th Anniversary".into()),
+            ..Default::default()
         },
         LibraryTrackItem {
             id: "tr-river".into(),
@@ -559,8 +491,10 @@ pub fn build_seeded_state_bundle(covers: &TourCoverAssets) -> SeededStateBundle 
             cover_url: Some(covers.emerald_uri.clone()),
             explicit: false,
             rating: 4,
+            rating_steps: Some(8),
             format_badge: "FLAC · 44.1k/16b".into(),
             version_label: None,
+            ..Default::default()
         },
         LibraryTrackItem {
             id: "tr-nocturne".into(),
@@ -571,8 +505,10 @@ pub fn build_seeded_state_bundle(covers: &TourCoverAssets) -> SeededStateBundle 
             cover_url: Some(covers.blue_uri.clone()),
             explicit: false,
             rating: 5,
+            rating_steps: Some(10),
             format_badge: "FLAC · 96k/24b".into(),
             version_label: Some("Hi-Res Master".into()),
+            ..Default::default()
         },
         LibraryTrackItem {
             id: "tr-unravel".into(),
@@ -583,8 +519,10 @@ pub fn build_seeded_state_bundle(covers: &TourCoverAssets) -> SeededStateBundle 
             cover_url: Some(covers.purple_uri.clone()),
             explicit: false,
             rating: 5,
+            rating_steps: Some(10),
             format_badge: "FLAC · 96k/24b".into(),
             version_label: None,
+            ..Default::default()
         },
         LibraryTrackItem {
             id: "tr-lightyear".into(),
@@ -595,8 +533,10 @@ pub fn build_seeded_state_bundle(covers: &TourCoverAssets) -> SeededStateBundle 
             cover_url: Some(covers.crimson_uri.clone()),
             explicit: false,
             rating: 4,
+            rating_steps: Some(8),
             format_badge: "FLAC · 48k/24b".into(),
             version_label: None,
+            ..Default::default()
         },
         LibraryTrackItem {
             id: "tr-lonely".into(),
@@ -607,8 +547,10 @@ pub fn build_seeded_state_bundle(covers: &TourCoverAssets) -> SeededStateBundle 
             cover_url: Some(covers.amber_uri.clone()),
             explicit: false,
             rating: 5,
+            rating_steps: Some(10),
             format_badge: "FLAC · 48k/24b".into(),
             version_label: None,
+            ..Default::default()
         },
         LibraryTrackItem {
             id: "tr-ocean".into(),
@@ -619,8 +561,10 @@ pub fn build_seeded_state_bundle(covers: &TourCoverAssets) -> SeededStateBundle 
             cover_url: Some(covers.cyan_uri.clone()),
             explicit: false,
             rating: 5,
+            rating_steps: Some(10),
             format_badge: "FLAC · 96k/24b".into(),
             version_label: Some("1993 Remaster".into()),
+            ..Default::default()
         },
         LibraryTrackItem {
             id: "tr-ricefield".into(),
@@ -631,8 +575,10 @@ pub fn build_seeded_state_bundle(covers: &TourCoverAssets) -> SeededStateBundle 
             cover_url: Some(covers.emerald_uri.clone()),
             explicit: false,
             rating: 5,
+            rating_steps: Some(10),
             format_badge: "FLAC · 44.1k/16b".into(),
             version_label: None,
+            ..Default::default()
         },
         LibraryTrackItem {
             id: "tr-startea".into(),
@@ -643,13 +589,15 @@ pub fn build_seeded_state_bundle(covers: &TourCoverAssets) -> SeededStateBundle 
             cover_url: Some(covers.blue_uri.clone()),
             explicit: false,
             rating: 4,
+            rating_steps: Some(8),
             format_badge: "FLAC · 48k/24b".into(),
             version_label: None,
+            ..Default::default()
         },
     ];
 
     let albums = vec![
-        AlbumSummaryItem {
+        AlbumSummaryItem { compilation: false,
             id: "alb-lonely".into(),
             title: "孤勇者 · Single".into(),
             artist: "陈奕迅".into(),
@@ -659,7 +607,7 @@ pub fn build_seeded_state_bundle(covers: &TourCoverAssets) -> SeededStateBundle 
             genre: Some("Mandopop".into()),
             rating: 5,
         },
-        AlbumSummaryItem {
+        AlbumSummaryItem { compilation: false,
             id: "alb-lightyear".into(),
             title: "光年之外 · OST".into(),
             artist: "G.E.M. 邓紫棋".into(),
@@ -669,7 +617,7 @@ pub fn build_seeded_state_bundle(covers: &TourCoverAssets) -> SeededStateBundle 
             genre: Some("Soundtrack".into()),
             rating: 4,
         },
-        AlbumSummaryItem {
+        AlbumSummaryItem { compilation: false,
             id: "alb-rock".into(),
             title: "乐与怒 (1993 Remaster)".into(),
             artist: "Beyond".into(),
@@ -679,7 +627,7 @@ pub fn build_seeded_state_bundle(covers: &TourCoverAssets) -> SeededStateBundle 
             genre: Some("Cantopop Rock".into()),
             rating: 5,
         },
-        AlbumSummaryItem {
+        AlbumSummaryItem { compilation: false,
             id: "alb-capricorn".into(),
             title: "魔杰座".into(),
             artist: "周杰伦".into(),
@@ -689,7 +637,7 @@ pub fn build_seeded_state_bundle(covers: &TourCoverAssets) -> SeededStateBundle 
             genre: Some("Mandopop".into()),
             rating: 5,
         },
-        AlbumSummaryItem {
+        AlbumSummaryItem { compilation: false,
             id: "alb-chopin".into(),
             title: "十一月的萧邦 · Hi-Res".into(),
             artist: "周杰伦".into(),
@@ -699,7 +647,7 @@ pub fn build_seeded_state_bundle(covers: &TourCoverAssets) -> SeededStateBundle 
             genre: Some("Mandopop".into()),
             rating: 5,
         },
-        AlbumSummaryItem {
+        AlbumSummaryItem { compilation: false,
             id: "alb-startea".into(),
             title: "星茶会 · Single".into(),
             artist: "灰澈".into(),
@@ -709,7 +657,7 @@ pub fn build_seeded_state_bundle(covers: &TourCoverAssets) -> SeededStateBundle 
             genre: Some("Electronic".into()),
             rating: 4,
         },
-        AlbumSummaryItem {
+        AlbumSummaryItem { compilation: false,
             id: "alb-crystal".into(),
             title: "Crystal Acoustics Vol. II".into(),
             artist: "Rhine Lab Ensemble".into(),
@@ -719,7 +667,7 @@ pub fn build_seeded_state_bundle(covers: &TourCoverAssets) -> SeededStateBundle 
             genre: Some("Ambient Electronic".into()),
             rating: 5,
         },
-        AlbumSummaryItem {
+        AlbumSummaryItem { compilation: false,
             id: "alb-fantastic".into(),
             title: "Fantastic Magic".into(),
             artist: "TK from 凛として時雨".into(),
@@ -729,7 +677,7 @@ pub fn build_seeded_state_bundle(covers: &TourCoverAssets) -> SeededStateBundle 
             genre: Some("J-Rock".into()),
             rating: 5,
         },
-        AlbumSummaryItem {
+        AlbumSummaryItem { compilation: false,
             id: "alb-firstlove".into(),
             title: "First Love (20th Anniversary)".into(),
             artist: "Yiruma".into(),
@@ -739,7 +687,7 @@ pub fn build_seeded_state_bundle(covers: &TourCoverAssets) -> SeededStateBundle 
             genre: Some("Minimal Piano".into()),
             rating: 4,
         },
-        AlbumSummaryItem {
+        AlbumSummaryItem { compilation: false,
             id: "alb-hurryup".into(),
             title: "Hurry Up, We're Dreaming".into(),
             artist: "M83".into(),
@@ -749,7 +697,7 @@ pub fn build_seeded_state_bundle(covers: &TourCoverAssets) -> SeededStateBundle 
             genre: Some("Synthpop".into()),
             rating: 5,
         },
-        AlbumSummaryItem {
+        AlbumSummaryItem { compilation: false,
             id: "alb-meteora".into(),
             title: "Meteora (20th Anniversary)".into(),
             artist: "Linkin Park".into(),
@@ -759,7 +707,7 @@ pub fn build_seeded_state_bundle(covers: &TourCoverAssets) -> SeededStateBundle 
             genre: Some("Alternative Rock".into()),
             rating: 5,
         },
-        AlbumSummaryItem {
+        AlbumSummaryItem { compilation: false,
             id: "alb-debussy".into(),
             title: "Suite bergamasque (DSD Remaster)".into(),
             artist: "Claude Debussy".into(),
@@ -887,25 +835,35 @@ pub fn build_seeded_state_bundle(covers: &TourCoverAssets) -> SeededStateBundle 
             name: "Mandopop".into(),
             track_count: 4,
             album_count: 4,
+            added_at: 0,
+            cover_url: None,
         },
         GenreSummaryItem {
             name: "Ambient Electronic".into(),
             track_count: 3,
             album_count: 3,
+            added_at: 0,
+            cover_url: None,
         },
         GenreSummaryItem {
             name: "Classical & Piano".into(),
             track_count: 2,
             album_count: 2,
+            added_at: 0,
+            cover_url: None,
         },
         GenreSummaryItem {
             name: "Rock & Alternative".into(),
             track_count: 3,
             album_count: 3,
+            added_at: 0,
+            cover_url: None,
         },
     ];
 
     let playlists = vec![PlaylistCardItem {
+        pinned: false,
+        external_source_label: None,
         id: "pl-favorites".into(),
         title: "我收藏的音乐".into(),
         track_count: 0,
@@ -934,7 +892,10 @@ pub fn build_seeded_state_bundle(covers: &TourCoverAssets) -> SeededStateBundle 
         home_page_mode: HomePageMode::Local,
         route: LocalPageRoute::Home,
         viewport_width_px: 1495.0,
+        catalog_removed_count: 0,
+        catalog_notice: String::new(),
         total_library_tracks: tracks.len(),
+        total_library_duration_sec: tracks.iter().map(|track| track.duration_sec).sum(),
         content_revision: 1,
         history_revision: 1,
         search_query: String::new(),
@@ -942,8 +903,18 @@ pub fn build_seeded_state_bundle(covers: &TourCoverAssets) -> SeededStateBundle 
         detail_section: LibraryDetailSection::Tracks,
         recent_scope: RecentScope::Device,
         active_genre: None,
+        album_view: Default::default(),
+        album_all_favorited: None,
+        album_action_pending: false,
+        album_action_message: None,
+        album_action_error: false,
+        album_rating: None,
+        album_metadata: None,
+        album_metadata_error: None,
+        album_detail_facts: None,
         selected_album: albums.get(4).cloned(),
         selected_artist: artists.get(2).cloned(),
+        artist_identity: Default::default(),
         tracks: tracks.clone(),
         albums,
         artists,
@@ -952,12 +923,20 @@ pub fn build_seeded_state_bundle(covers: &TourCoverAssets) -> SeededStateBundle 
         tags: Vec::new(),
         ratings_filter: None,
         exploration_shelves: Vec::new(),
+        selected_playlist: None,
+        playlist_playback_pending: false,
+        playlist_search_query: String::new(),
+        playlist_migration_conflicts: 0,
+        playlist_migration_replacements: 0,
+        playlist_migration_error: None,
         playlists,
         recent_tracks: tracks.clone(),
+        added_tracks: tracks.clone(),
         analytics,
         active_track_id: Some(active_track.id.clone()),
         online_search_enabled: false,
         sort_label: "名称 A-Z".into(),
+        ..Default::default()
     };
 
     let lyric_lines = vec![
@@ -1019,6 +998,8 @@ pub fn build_seeded_state_bundle(covers: &TourCoverAssets) -> SeededStateBundle 
                 },
             ],
             voices: vec![LyricVoiceLayerModel {
+                translation_words: vec![],
+                romanization_words: vec![],
                 voice_key: "lead-start".into(),
                 role: twilight_gpu_fx::lyric_fx::LyricVoiceRole::Lead,
                 lane: LyricVoiceLane::Start,
@@ -1089,6 +1070,7 @@ pub fn build_seeded_state_bundle(covers: &TourCoverAssets) -> SeededStateBundle 
         cover_url: active_track.cover_url.clone(),
         quality_badge: "FLAC 24-bit · 96 kHz".into(),
         source_badge: Some("WASAPI".into()),
+        lyric_offset_seconds: 0.,
         position_sec: 7.0,
         duration_sec: active_track.duration_sec,
         is_playing: false,
@@ -1102,6 +1084,7 @@ pub fn build_seeded_state_bundle(covers: &TourCoverAssets) -> SeededStateBundle 
         appearance: LyricsAppearanceSettings::default(),
         show_translation: true,
         show_romanization: false,
+        movie: Default::default(),
         mv_enabled: false,
         mv_mode: MvDisplayMode::Ambient,
         mv_chrome_revealed: true,
@@ -1110,8 +1093,18 @@ pub fn build_seeded_state_bundle(covers: &TourCoverAssets) -> SeededStateBundle 
     };
 
     let dialogs = DialogsViewModel {
+        release_browser: Default::default(),
+        versions: Default::default(),
+        album_rating: None,
+        album_rating_title: String::new(),
+        command_palette: Default::default(),
+        queue_workspace: Default::default(),
+        playlist_save_pending: false,
+        playlist_dialog_mode: twilight_pages::dialogs::PlaylistDialogMode::Create,
+        playlist_dialog_error: String::new(),
         active_dialog: None,
         onboarding_step: 0,
+        onboarding: None,
         command_query: String::new(),
         track_editor: TrackTagEditorModel {
             track_id: active_track.id.clone(),
@@ -1136,10 +1129,14 @@ pub fn build_seeded_state_bundle(covers: &TourCoverAssets) -> SeededStateBundle 
         playlist_name_input: "深夜 Hi-Res 试音室".into(),
         selected_zone_name: "此电脑主会话".into(),
         stats_clear_scope: "All Time".into(),
+        navigation_editor: Default::default(),
+        playlist_migration: Default::default(),
         navigation_page_toggles: build_navigation_entries()
             .into_iter()
             .map(|p| (p.id, p.title, p.visible))
             .collect(),
+        task_archive: Default::default(),
+        metadata_consent: Default::default(),
         task_center_open: false,
         do_not_disturb: false,
         tasks: vec![NoticeTaskItem {
@@ -1153,6 +1150,7 @@ pub fn build_seeded_state_bundle(covers: &TourCoverAssets) -> SeededStateBundle 
         experience_flyout_title: "Audio Engine Telemetry".into(),
         experience_flyout_body: "32-bit float audio pipeline running at 96 kHz with zero dropouts."
             .into(),
+        ..Default::default()
     };
 
     let streaming_tracks = vec![
@@ -1195,6 +1193,7 @@ pub fn build_seeded_state_bundle(covers: &TourCoverAssets) -> SeededStateBundle 
     ];
 
     let streaming = StreamingPageModel {
+        search_status: Default::default(),
         active_provider_id: "ncm-provider".into(),
         providers: vec![StreamingProviderOption {
             id: "ncm-provider".into(),
@@ -1482,6 +1481,7 @@ pub fn build_seeded_state_bundle(covers: &TourCoverAssets) -> SeededStateBundle 
         tab: RadioPodcastTab::Radio,
         stations: Vec::new(),
         directory_results: vec![RadioBrowserResult {
+            homepage: None,
             station_uuid: "rb-1".into(),
             name: "SomaFM Groove Salad · Ambient/Downtempo".into(),
             stream_url: "https://ice1.somafm.com/groovesalad-256-mp3".into(),
@@ -1543,6 +1543,8 @@ pub fn build_seeded_state_bundle(covers: &TourCoverAssets) -> SeededStateBundle 
             kind: ZoneKind::Local,
             selected: true,
             connected: true,
+            transport_error: None,
+            transport_clock: Some((7., 180.)),
             playing: false,
             group_id: None,
             track_title: Some(active_track.title.clone()),
@@ -1552,9 +1554,9 @@ pub fn build_seeded_state_bundle(covers: &TourCoverAssets) -> SeededStateBundle 
             volume_trim_db: 0.0,
             peer_name: None,
             telemetry: Some(ZoneOutputTelemetry {
-                clock_offset_ms: 0.0,
-                rtt_ms: 0.1,
-                drift_ppm: 0.0,
+                clock_offset_ms: Some(0.0),
+                rtt_ms: Some(0.1),
+                drift_ppm: Some(0.0),
                 pi_rate_correction_ppm: 0.0,
                 buffer_fill_ms: 18.0,
                 dsp_delay_ms: 0.0,
@@ -1728,6 +1730,7 @@ pub fn build_seeded_state_bundle(covers: &TourCoverAssets) -> SeededStateBundle 
         opra_profiles: Vec::new(),
         vst3_enabled: true,
         vst3_catalog: Vec::new(),
+        ack_revision: None,
         status_message: "所有改动已保存 · Direct 直通模式".into(),
         ..DspWorkspaceModel::default()
     };
@@ -1793,7 +1796,10 @@ pub fn build_seeded_state_bundle(covers: &TourCoverAssets) -> SeededStateBundle 
         is_playing: false,
         is_buffering: false,
         is_live: false,
+        is_radio: false,
+        stream_title: None,
         is_favorite: false,
+        artist_credits: Vec::new(),
         favorite_supported: true,
         position_sec: 7.0,
         duration_sec: active_track.duration_sec,
@@ -1805,6 +1811,7 @@ pub fn build_seeded_state_bundle(covers: &TourCoverAssets) -> SeededStateBundle 
         attached_lyric_line: Some("Night breeze drifts across the quiet coastal tide".into()),
         spectrum: compute_synthetic_visualizer(7.0).spectrum_bins,
         waveform: compute_synthetic_visualizer(7.0).waveform_samples,
+        waveform_peaks: Vec::new(),
     };
 
     let shell_queue = QueueDrawerState {
@@ -1814,12 +1821,15 @@ pub fn build_seeded_state_bundle(covers: &TourCoverAssets) -> SeededStateBundle 
         total: tracks.len(),
         current_index: Some(SEED_ACTIVE_TRACK_INDEX),
         selected_entry_id: Some(format!("q-{SEED_ACTIVE_TRACK_INDEX}")),
+        can_undo: false,
+        undo_label: None,
         busy: false,
         error: None,
         rows: tracks
             .iter()
             .enumerate()
             .map(|(idx, tr)| QueueRowViewModel {
+                unavailable: false,
                 index: idx,
                 track_id: tr.id.clone(),
                 queue_entry_id: format!("q-{idx}"),
@@ -1831,6 +1841,17 @@ pub fn build_seeded_state_bundle(covers: &TourCoverAssets) -> SeededStateBundle 
     };
 
     let shell_hifi = HifiPanelState {
+        signal: Default::default(),
+        dsp: Default::default(),
+        output: Default::default(),
+        source_label: "本地库".into(),
+        cover_color: None,
+        use_cover_theme: true,
+        source_tier: "HI-RES".into(),
+        playback_rate: 1.,
+        sleep_timer: None,
+        sleep_default_minutes: 30,
+        tools_enabled: false,
         open: false,
         width_px: 388.0,
         active_tab: HifiPanelTab::SignalPath,
@@ -1867,6 +1888,7 @@ pub fn build_seeded_state_bundle(covers: &TourCoverAssets) -> SeededStateBundle 
     };
 
     let mini_player_snapshot = MiniPlayerStateSnapshot {
+        locale: twilight_core::AppLocale::ZhCn,
         captured_at_ms: Some(1_000),
         track: Some(MiniPlayerTrackSnapshot {
             id: active_track.id.clone(),
@@ -1883,6 +1905,7 @@ pub fn build_seeded_state_bundle(covers: &TourCoverAssets) -> SeededStateBundle 
         }),
         is_playing: false,
         is_loading: false,
+        is_live: false,
         current_time: 7.0,
         duration: active_track.duration_sec,
         playback_rate: 1.0,

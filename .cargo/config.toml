@@ -1,5 +1,6 @@
 [build]
 target-dir = "target"
+jobs = 2
 
 [target.x86_64-pc-windows-msvc]
 rustflags = []

@@ -349,6 +349,7 @@ pub const EXTRA_TOUR_SCENES: &[TourSceneSpec] = &[
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppLaunchMode {
     InteractiveDesktop,
+    CheckInstallation { out_dir: PathBuf },
     ScreenshotTour { out_dir: PathBuf },
     ScreenshotTourExtra { out_dir: PathBuf },
 }
@@ -362,6 +363,18 @@ where
     let mut iter = args.into_iter().skip(1);
     while let Some(arg) = iter.next() {
         let s = arg.as_ref();
+        if s == "--check-installation" {
+            let out = iter.next().ok_or_else(|| {
+                anyhow::anyhow!("--check-installation requires a new output directory")
+            })?;
+            anyhow::ensure!(
+                !out.as_ref().is_empty(),
+                "output directory must not be empty"
+            );
+            return Ok(AppLaunchMode::CheckInstallation {
+                out_dir: PathBuf::from(out.as_ref()),
+            });
+        }
         if s == "--screenshot-tour" {
             let next = iter
                 .next()

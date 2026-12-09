@@ -7,6 +7,70 @@ license.workspace = true
 authors.workspace = true
 description = "Twilight Echo native Windows desktop binary powered by GPUI"
 
+[[test]]
+name = "gpui_dispatch_rollback"
+required-features = ["visual-tests"]
+
+[[example]]
+name = "notice_motion"
+required-features = ["visual-tests"]
+
+[[example]]
+name = "navigation_reorder"
+required-features = ["visual-tests"]
+
+[[example]]
+name = "route_motion"
+required-features = ["visual-tests"]
+
+[[example]]
+name = "workspace_motion"
+required-features = ["visual-tests"]
+
+[[example]]
+name = "dialog_motion"
+required-features = ["visual-tests"]
+
+[[example]]
+name = "playback_surface_motion"
+required-features = ["visual-tests"]
+
+[[example]]
+name = "host_panel_motion"
+required-features = ["visual-tests"]
+
+[[example]]
+name = "drawer_motion"
+required-features = ["visual-tests"]
+
+[[example]]
+name = "queue_motion"
+required-features = ["visual-tests"]
+
+[[example]]
+name = "sidebar_label_frames"
+required-features = ["visual-tests"]
+
+[[example]]
+name = "navigation_motion"
+required-features = ["visual-tests"]
+
+[[example]]
+name="rhine_services"
+required-features=["official-provider-tests"]
+
+[[example]]
+name="appearance_studio"
+required-features=["visual-tests"]
+
+[[example]]
+name="companion_transport"
+required-features=["visual-tests"]
+
+[[example]]
+name="island_transport"
+required-features=["visual-tests"]
+
 [[bin]]
 name = "twilight-echo-gpui"
 path = "src/main.rs"
@@ -15,11 +79,80 @@ path = "src/main.rs"
 workspace = true
 
 [features]
+official-provider-tests = ["visual-tests","twilight-core/provider-fixtures"]
 default = ["full"]
-full = ["dep:twilight-pages", "dep:twilight-win32", "dep:twilight-windows"]
+full = ["dep:twilight-pages", "dep:twilight-win32", "dep:twilight-windows", "gpui_platform/window-readback"]
+visual-tests = ["full", "gpui_platform/test-support", "twilight-windows/visual-tests", "twilight-core/visual-tests", "twilight-win32/visual-tests"]
+
+[[example]]
+name="genre_browse_states"
+required-features=["visual-tests"]
+
+[[example]]
+name = "genre_workspace_states"
+required-features = ["visual-tests"]
+
+[[example]]
+name = "personal_backup_states"
+required-features = ["visual-tests"]
+
+[[example]]
+name = "desktop_lyrics_states"
+required-features = ["visual-tests"]
+
+[[example]]
+name = "lyrics_settings_states"
+required-features = ["visual-tests"]
+
+[[example]]
+name = "playback_settings_states"
+required-features = ["visual-tests"]
+
+[[example]]
+name = "hifi_profiles_states"
+required-features = ["visual-tests"]
+
+[[example]]
+name = "recording_rating_states"
+required-features = ["visual-tests"]
+
+[[example]]
+name = "settings_navigation_states"
+required-features = ["visual-tests"]
+
+[[example]]
+name = "task_archive_loudness"
+required-features = ["visual-tests"]
+
+[[example]]
+name = "settings_search_states"
+required-features = ["visual-tests"]
+
+[[example]]
+name = "official_island_states"
+required-features = ["visual-tests"]
+
+[[example]]
+name = "official_wallpaper"
+required-features = ["official-provider-tests"]
+
+[[example]]
+name = "official_bili_search"
+required-features = ["official-provider-tests"]
+
+[[example]]
+name = "selfhost_provider"
+required-features = ["visual-tests"]
+
+[[example]]
+name = "provider_qr_accounts"
+required-features = ["official-provider-tests"]
 
 [dependencies]
+uuid = {version="1.29.3",features=["v4"]}
+tempfile = "3.27.0"
 anyhow.workspace = true
+chrono = "0.4"
 gpui.workspace = true
 gpui_platform.workspace = true
 gpui_tokio.workspace = true
@@ -42,3 +175,138 @@ twilight-windows = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows.workspace = true
+
+[[example]]
+name = "official_wallpaper_layout"
+required-features = ["official-provider-tests"]
+
+[[example]]
+name = "zone_lifecycle_states"
+required-features = ["visual-tests"]
+
+[[example]]
+name="radio_page"
+required-features=["visual-tests"]
+
+[[example]]
+name="podcast_page"
+required-features=["visual-tests"]
+
+[[example]]
+name="recent_main"
+required-features=["visual-tests"]
+
+[[example]]
+name="settings_file_states"
+required-features=["visual-tests"]
+
+[[example]]
+name="analytics_journal"
+required-features=["visual-tests"]
+
+[[example]]
+name="folder_browse_states"
+required-features=["visual-tests"]
+
+[[example]]
+name="volume_dial"
+required-features=["visual-tests"]
+
+[[example]]
+name="catalog_table_states"
+required-features=["visual-tests"]
+
+[[example]]
+name="catalog_file_actions"
+required-features=["visual-tests"]
+
+[[example]]
+name="online_catalog_states"
+required-features=["visual-tests"]
+
+[[example]]
+name="live_route_survey"
+required-features=["visual-tests"]
+
+[[example]]
+name="playing_credits"
+required-features=["visual-tests"]
+
+[[example]]
+name="people_search"
+required-features=["visual-tests"]
+
+[[example]]
+name="builtin_shells"
+required-features=["visual-tests"]
+
+[[example]]
+name="local_import_states"
+required-features=["visual-tests"]
+
+[[example]]
+name="default_home_states"
+required-features=["visual-tests"]
+
+[[example]]
+name="compact_bar_controls"
+required-features=["visual-tests"]
+
+[[example]]
+name="keyboard_controls"
+required-features=["visual-tests"]
+
+[[example]]
+name="collection_grids"
+required-features=["visual-tests"]
+
+[[example]]
+name="queue_entries"
+required-features=["visual-tests"]
+
+[[example]]
+name="manual_members"
+required-features=["visual-tests"]
+
+[[example]]
+name="companion_details_states"
+required-features=["visual-tests"]
+
+[[example]]
+name="remote_settings_states"
+required-features=["visual-tests"]
+
+
+
+[[example]]
+name = "official_ncm_session"
+required-features = ["official-provider-tests"]
+
+[[example]]
+name="official_qishui_states"
+required-features=["official-provider-tests"]
+
+
+[[example]]
+name = "provider_collection"
+required-features = ["official-provider-tests"]
+
+[[example]]
+name = "download_output"
+required-features = ["official-provider-tests"]
+
+[[example]]
+name = "nas_workflow"
+required-features = ["official-provider-tests"]
+
+[[example]]
+name="window_chrome_states"
+required-features=["visual-tests"]
+
+[[example]]
+name = "hifi_dsd_software"
+required-features = ["visual-tests"]
+
+[[example]]
+name = "history_disclosure_motion"
+required-features = ["visual-tests"]
