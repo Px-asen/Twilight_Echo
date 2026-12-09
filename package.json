@@ -78,6 +78,8 @@
     "format": "prettier --write .",
     "lint": "eslint --cache .",
     "gate:fast": "node scripts/local-gate.cjs --fast",
+    "build:native-metadata": "node scripts/build-native-metadata.cjs",
+    "check:native-metadata": "node scripts/build-native-metadata.cjs --check",
     "gate:changed": "node scripts/local-gate.cjs --changed",
     "typecheck:core": "tsc --noEmit -p tsconfig.core.json",
     "typecheck:node": "tsc --noEmit -p tsconfig.node.json --composite false",

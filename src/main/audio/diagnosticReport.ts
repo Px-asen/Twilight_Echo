@@ -190,7 +190,8 @@ function renderPlaybackSection(locale: AppLocale, playback: unknown, lines: stri
  */
 export function renderAudioDiagnosticMarkdown(
   locale: AppLocale,
-  report: AudioDiagnosticReport
+  report: AudioDiagnosticReport,
+  runtimeEnvironment?: readonly string[]
 ): string {
   const t = (key: string, params?: MessageParams): string => translate(locale, key, params)
   const lines: string[] = []
@@ -273,11 +274,15 @@ export function renderAudioDiagnosticMarkdown(
 
   lines.push(`## ${t('diagnostics.export.environment')}`, '')
   lines.push(`- ${environment.appName} ${environment.appVersion}`)
-  lines.push(`- ${environment.platform} ${environment.architecture} (${environment.osRelease})`)
-  lines.push(`- Electron ${environment.processVersions.electron ?? '—'}`)
-  lines.push(`- Node ${environment.processVersions.node}`)
-  lines.push(`- Locale: ${environment.locale}`)
-  lines.push(`- Packaged: ${environment.packaged ? 'yes' : 'no'}`)
+  if (runtimeEnvironment) {
+    lines.push(...runtimeEnvironment, `- Locale: ${environment.locale}`)
+  } else {
+    lines.push(`- ${environment.platform} ${environment.architecture} (${environment.osRelease})`)
+    lines.push(`- Electron ${environment.processVersions.electron ?? '—'}`)
+    lines.push(`- Node ${environment.processVersions.node}`)
+    lines.push(`- Locale: ${environment.locale}`)
+    lines.push(`- Packaged: ${environment.packaged ? 'yes' : 'no'}`)
+  }
   lines.push('')
 
   renderTimelineSection(locale, report.events, lines)

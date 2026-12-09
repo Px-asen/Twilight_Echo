@@ -67,6 +67,10 @@ CREATE TABLE metadata_artwork_overrides(entity_id TEXT PRIMARY KEY REFERENCES me
 `
 type Row = Record<string, unknown>
 interface Owner {
+  /** Omit for Electron's complete queue. The native owner can temporarily restrict claims
+   * to explicit consumers while another source is still establishing library membership. */
+  workScope?: 'requested' | 'library'
+  historyCatalog?: 'native_metadata_history_catalog'
   sql: DatabaseSync
   transaction<T>(action: () => T): T
   contentRevision(): number
@@ -670,12 +674,18 @@ export class LibraryDatabaseEntityMetadata {
       return input.version === consumer.inputVersion && input.linkRevision === consumer.linkRevision
     })
   }
+  private workScope(alias: string): string {
+    if (this.owner.workScope === 'library') return ` AND json_extract(${alias}.payload,'$.type') IN ('identify','resolve','enrich')`
+    return this.owner.workScope === 'requested' ? ` AND json_extract(${alias}.payload,'$.type') IN ('identify','resolve','enrich')
+      AND EXISTS(SELECT 1 FROM metadata_demands nd WHERE nd.job_id=${alias}.id AND NOT EXISTS(
+        SELECT 1 FROM metadata_identification_schedule ns WHERE ns.demand_id=nd.batch_id))` : ''
+  }
   recover(now: number) {
-    this.legacy.recover(now)
+    if (!this.owner.workScope) this.legacy.recover(now)
     // Bounded per transaction; indexed scan, no entire library hydration.
     for (;;) {
       const jobs = this.sql
-        .prepare("SELECT payload FROM metadata_jobs WHERE state='running' LIMIT 100")
+        .prepare(`SELECT j.payload FROM metadata_jobs j WHERE state='running'${this.workScope('j')} LIMIT 100`)
         .all() as Row[]
       if (!jobs.length) break
       this.transaction(() => {
@@ -694,8 +704,11 @@ export class LibraryDatabaseEntityMetadata {
         SELECT 1 FROM metadata_identification_schedule a WHERE a.demand_id=d.batch_id) LIMIT 1`).get(job.id))) return undefined
     // A shared target can have many automatic consumers. Test their real links
     // and memberships, not the first consumer or the target UUID as a catalog ID.
+    const ordinal = this.owner.historyCatalog
+      ? "(SELECT h.rowid FROM native_metadata_history_catalog h WHERE h.id=a.entity_id)"
+      : "e.rowid"
     const row = this.sql.prepare(`SELECT count(*) n,coalesce(max(a.origin='new'),0) fresh,
-      coalesce(max(e.rowid<=CAST((SELECT value FROM metadata_identification_schedule_state WHERE key='history_horizon') AS INTEGER)),0) historical
+      coalesce(max(${ordinal}<=CAST((SELECT value FROM metadata_identification_schedule_state WHERE key='history_horizon') AS INTEGER)),0) historical
       FROM metadata_demands d JOIN metadata_identification_schedule a ON a.demand_id=d.batch_id
       JOIN catalog_entities e ON e.id=a.entity_id
       WHERE d.job_id=? AND (?='identify' AND a.entity_id=? OR ?='enrich' AND EXISTS(
@@ -754,7 +767,7 @@ export class LibraryDatabaseEntityMetadata {
       for (let checked = 0; checked < 100; checked++) {
         const row = this.sql
           .prepare(
-            `SELECT * FROM metadata_jobs j WHERE state IN ('queued','retry_wait') AND next_attempt<=?
+            `SELECT * FROM metadata_jobs j WHERE state IN ('queued','retry_wait') AND next_attempt<=?${this.workScope('j')}
             AND (json_extract(payload,'$.type')<>'legacy' OR EXISTS(SELECT 1 FROM metadata_legacy_batches b
               WHERE b.id=json_extract(j.payload,'$.legacy.batchId') AND b.state='published'))
             ORDER BY CASE WHEN ?%4=3 AND next_attempt<=?-60000 AND
@@ -819,7 +832,7 @@ export class LibraryDatabaseEntityMetadata {
   nextAttempt(): number | null {
     const row = this.sql
       .prepare(
-        `SELECT min(next_attempt) AS due FROM metadata_jobs j WHERE state IN ('queued','retry_wait')
+        `SELECT min(next_attempt) AS due FROM metadata_jobs j WHERE state IN ('queued','retry_wait')${this.workScope('j')}
           AND (json_extract(payload,'$.type')<>'legacy' OR EXISTS(SELECT 1 FROM metadata_legacy_batches b
             WHERE b.id=json_extract(j.payload,'$.legacy.batchId') AND b.state='published'))`
       )
@@ -830,7 +843,7 @@ export class LibraryDatabaseEntityMetadata {
     return due.length ? Math.min(...due) : null
   }
   finish(work: EntityMetadataWork, result: EntityMetadataResult, now: number,
-    automation?: IdentificationScheduleRequest) {
+    automation?: IdentificationScheduleRequest, automaticProjectionPending = false) {
     return this.transaction(() => {
       const job = decode<EntityMetadataJob>(
         this.sql.prepare('SELECT payload FROM metadata_jobs WHERE id=?').get(work.job.id) as
@@ -838,7 +851,10 @@ export class LibraryDatabaseEntityMetadata {
           | undefined
       )
       if (!job || job.state !== 'running' || job.generation !== work.job.generation) return false
-      const automaticBlock = this.automaticBlock(job, automation)
+      // Consumers may have joined or withdrawn since the claim. An unreconciled
+      // source fences today's automatic consumers, never an independent manual request.
+      const automaticBlock = automaticProjectionPending && this.automatic(job)
+        ? 'catalog_projection_pending' : this.automaticBlock(job, automation)
       if (automaticBlock === 'catalog_projection_pending') {
         this.save({ ...job, state: 'queued', generation: job.generation + 1,
           attempts: Math.max(0, job.attempts - 1), nextAttemptAt: now + 100,

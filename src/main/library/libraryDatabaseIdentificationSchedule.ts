@@ -34,13 +34,16 @@ CREATE TRIGGER metadata_schedule_member_delete BEFORE DELETE ON catalog_membersh
 type Row = Record<string, string | number | null>
 export class LibraryDatabaseIdentificationSchedule {
   private readonly sql: DatabaseSync
+  private readonly historyCatalog: 'catalog_entities' | 'native_imported_history_catalog'
   private readonly metadata: LibraryDatabaseEntityMetadata
   private readonly transaction: <T>(action: () => T) => T
   constructor(
     sql: DatabaseSync,
     metadata: LibraryDatabaseEntityMetadata,
-    transaction: <T>(action: () => T) => T
+    transaction: <T>(action: () => T) => T,
+    historyCatalog: 'catalog_entities' | 'native_imported_history_catalog' = 'catalog_entities'
   ) {
+    this.historyCatalog = historyCatalog
     this.sql = sql
     this.metadata = metadata
     this.transaction = transaction
@@ -137,7 +140,7 @@ export class LibraryDatabaseIdentificationSchedule {
       if (request.enabled && request.history && this.state('history_horizon') === null)
         this.set(
           'history_horizon',
-          Number(this.sql.prepare('SELECT coalesce(max(rowid),0) n FROM catalog_entities').get()!.n)
+          Number(this.sql.prepare(`SELECT coalesce(max(rowid),0) n FROM ${this.historyCatalog}`).get()!.n)
         )
       const cursor = Number(this.state('configuration_cursor')),
         horizon = Number(this.state('configuration_horizon'))
@@ -165,7 +168,7 @@ export class LibraryDatabaseIdentificationSchedule {
         const historical =
           request.history &&
           Number(
-            this.sql.prepare('SELECT rowid seq FROM catalog_entities WHERE id=?').get(entityId)!.seq
+            this.sql.prepare(`SELECT rowid seq FROM ${this.historyCatalog} WHERE id=?`).get(entityId)?.seq ?? Infinity
           ) <= Number(this.state('history_horizon'))
         const permitted =
           live && request.enabled && ((request.newImports && row.origin === 'new') || historical)
@@ -252,7 +255,7 @@ export class LibraryDatabaseIdentificationSchedule {
           const limit = budget
           const rows = this.sql
             .prepare(
-              `SELECT rowid seq,id FROM catalog_entities e WHERE rowid>? AND rowid<=?
+              `SELECT rowid seq,id FROM ${this.historyCatalog} e WHERE rowid>? AND rowid<=?
             AND kind IN ('artist','recording','release','album_project') AND EXISTS(
               SELECT 1 FROM catalog_entity_sources b JOIN catalog_sources s ON s.id=b.source_id
               WHERE b.entity_id=e.id AND s.availability<>'missing' AND EXISTS(SELECT 1 FROM catalog_memberships m WHERE m.source_id=b.source_id))

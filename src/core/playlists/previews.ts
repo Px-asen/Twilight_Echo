@@ -22,6 +22,8 @@ import { projectCoreError, projectCoreTrack } from '../projections.ts'
 interface Preview {
   playlist: Playlist & { imported: ImportedPlaylistData }
   document: PlaylistImportDocument
+  configuration: Pick<CoreImportPreviewConfigure, 'columns' | 'playlistIndex'>
+  lastEditRevision: number
   revision: number
   reading: boolean
   saving: boolean
@@ -68,8 +70,9 @@ export class CorePlaylistPreviews {
       throw Object.assign(new Error('暂存歌单已更新，请重新读取'), { code: 'STALE_REVISION' })
     return preview
   }
-  private changed(preview: Preview): void {
+  private changed(preview: Preview, matchingOnly = false): void {
     preview.revision++
+    if (!matchingOnly) preview.lastEditRevision = preview.revision
     this.options.changed()
   }
   private create(document: PlaylistImportDocument): Preview {
@@ -94,6 +97,8 @@ export class CorePlaylistPreviews {
         }
       },
       document,
+      configuration: {},
+      lastEditRevision: 0,
       revision: 0,
       reading: false,
       saving: false,
@@ -109,6 +114,10 @@ export class CorePlaylistPreviews {
         .slice(offset, offset + limit)
         .map((id) => this.status(id))
     }
+  }
+  /** Confirmed file choices belong to this staged document, not the modal displaying it. */
+  configuration(id: string): Pick<CoreImportPreviewConfigure, 'columns' | 'playlistIndex'> {
+    return structuredClone(this.get(id).configuration)
   }
   status(id: string): CoreImportPreview {
     const p = this.get(id),
@@ -253,6 +262,19 @@ export class CorePlaylistPreviews {
     this.options.reconcile()
     return this.status(p.playlist.id)
   }
+  /** Matching continues after a file is saved. For a current editor confirming the same
+   * source and member choices, accept only intervening background resolution updates.
+   * Other callers keep their original compare-and-swap contract. */
+  withFileMatchingProgress<T extends { id: string; revision: number }>(command: T): T {
+    const p = this.get(command.id)
+    if (
+      p.document.source.kind === 'file' &&
+      command.revision >= p.lastEditRevision && command.revision < p.revision
+    ) {
+      return { ...command, revision: p.revision }
+    }
+    return command
+  }
   configure(command: CoreImportPreviewConfigure): CoreImportPreview {
     const p = this.get(command.id, command.revision)
     if (p.reading || p.saving)
@@ -275,9 +297,12 @@ export class CorePlaylistPreviews {
     const data = p.playlist.imported
     if (command.columns || command.playlistIndex !== undefined) {
       data.entries = reconcileImportEntries(data.entries, songs, this.options.newId)
+      data.expectedTotal = songs.length
       data.generation = this.options.newId()
       data.membershipRevision++
     }
+    if (command.columns) p.configuration.columns = { ...command.columns }
+    if (command.playlistIndex !== undefined) p.configuration.playlistIndex = command.playlistIndex
     p.playlist.name = command.name?.trim() || name
     this.changed(p)
     this.options.reconcile(
@@ -318,7 +343,7 @@ export class CorePlaylistPreviews {
         changed = true
       }
     }
-    if (changed) this.changed(p)
+    if (changed) this.changed(p, true)
     return Promise.resolve()
   }
   async cancel(id: string): Promise<void> {

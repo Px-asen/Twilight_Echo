@@ -37,6 +37,8 @@ export interface EntityMetadataOptions {
   identificationProviders?(): IdentificationProvider[]
   enrichmentProviders?(): MetadataDetailProvider[]
   artwork?(image: MetadataArtworkRecord): Promise<string | null>
+  /** Cross-runtime hosts may need an async account/settings snapshot before an automatic claim. */
+  refreshConfiguration?(): Promise<void>
   automation?(): MusicIdentificationSettings
   language?(): EntityMetadataLanguage
   policy(): EntityMetadataPolicy
@@ -559,6 +561,8 @@ export class CoreEntityMetadataService {
     }
     while (!this.stopped) {
       if (this.needsRecovery) { await this.recover(); this.needsRecovery = false }
+      if (this.options.refreshConfiguration) await this.options.refreshConfiguration()
+      if (this.stopped) return
       if (this.schedulePending && this.options.automation) {
         this.schedulePending = false
         const result = await database.identificationSchedule(this.automation()!, now())
@@ -572,6 +576,8 @@ export class CoreEntityMetadataService {
         break
       }
       this.notifyChanged()
+      if (this.stopped) return
+      if (work.automatic && this.options.refreshConfiguration) await this.options.refreshConfiguration()
       if (this.stopped) return
       const controller = new AbortController()
       this.active = { id: work.job.id, controller, automatic: !!work.automatic,

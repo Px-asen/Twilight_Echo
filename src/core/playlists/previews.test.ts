@@ -201,6 +201,84 @@ test('file mapping is atomic, keeps matching duplicate IDs, and fences old match
   )
 })
 
+test('file choices are confirmed per staged document and a rejected edit cannot replace them', async (t) => {
+  const doc = document()
+  doc.table = { columns: ['Title', 'Alternate', 'Performer'], rows: [['One', 'Red', 'Mira']] }
+  doc.columns = doc.table.columns
+  const f = fixture(t, {}, { readFile: async () => doc })
+  const a = (await f.previews.file(new AbortController().signal))!
+  const b = (await f.previews.file(new AbortController().signal))!
+  assert.throws(() => f.previews.configure({ id: a.id, revision: a.revision, columns: { artist: 2 } }), /歌名或路径/)
+  assert.deepEqual(f.previews.configuration(a.id), {})
+  const applied = f.previews.configure({ id: a.id, revision: a.revision, columns: { title: 1, artist: 2 } })
+  const clientCopy = f.previews.configuration(a.id)
+  clientCopy.columns!.title = 0
+  assert.deepEqual(f.previews.configuration(a.id), { columns: { title: 1, artist: 2 } })
+  assert.deepEqual(f.previews.configuration(b.id), {})
+  assert.throws(() => f.previews.configure({ id: a.id, revision: applied.revision, columns: { title: 99 } }), /列编号/)
+  assert.equal(f.previews.page(a.id, applied.revision).items[0].original.title, 'Red')
+  assert.deepEqual(f.previews.configuration(a.id), { columns: { title: 1, artist: 2 } })
+  await f.previews.discard(a.id, applied.revision)
+  assert.throws(() => f.previews.configuration(a.id), /不存在/)
+})
+
+test('a file choice accepts only intervening resolver progress, never a user edit or a consumed preview', async (t) => {
+  const doc = document()
+  doc.table = { columns: ['Title', 'Other'], rows: [['One', 'Two']] }
+  doc.columns = doc.table.columns
+  const f = fixture(t, {}, { readFile: async () => doc })
+  const a = (await f.previews.file(new AbortController().signal))!
+  const data = f.previews.read(a.id)!
+  const entry = data.entries[0]
+  await f.previews.apply(a.id, data.generation, [
+    { entryId: entry.entryId, revision: entry.revision, resolution: { state: 'missing' } }
+  ])
+  const choose = { id: a.id, revision: a.revision, columns: { title: 1 } }
+  assert.throws(() => f.previews.configure(choose), /已更新/)
+  const selected = f.previews.configure(f.previews.withFileMatchingProgress(choose))
+  assert.equal(f.previews.page(a.id, selected.revision).items[0].original.title, 'Two')
+  assert.throws(() => f.previews.configure(f.previews.withFileMatchingProgress({ ...choose, columns: { title: 0 } })), /已更新/)
+  const afterBind = f.previews.bind(a.id, selected.revision, f.previews.read(a.id)!.entries[0].entryId, null)
+  assert.throws(() => f.previews.configure(f.previews.withFileMatchingProgress({ ...choose, revision: selected.revision })), /已更新/)
+  await f.previews.save({ id: a.id, revision: afterBind.revision, playlistsRevision: 0 })
+  assert.throws(() => f.previews.configure(f.previews.withFileMatchingProgress(choose)), /不存在/)
+  const b = (await f.previews.file(new AbortController().signal))!
+  assert.notEqual(b.id, a.id)
+  await f.previews.discard(b.id, b.revision)
+  assert.throws(() => f.previews.configure(f.previews.withFileMatchingProgress({ ...choose, id: b.id, revision: b.revision })), /不存在/)
+})
+
+test('a ready file can be saved or discarded after matching, but not after a newer human choice', async (t) => {
+  const f = fixture(t)
+  const open = () => f.previews.file(new AbortController().signal).then(p => p!)
+  async function match(id: string) {
+    const data = f.previews.read(id)!
+    const item = data.entries[0]
+    await f.previews.apply(id, data.generation, [
+      { entryId: item.entryId, revision: item.revision, resolution: { state: 'missing' } }
+    ])
+  }
+  const a = await open()
+  await match(a.id)
+  const request = { id: a.id, revision: a.revision, playlistsRevision: 0 }
+  await assert.rejects(f.previews.save(request), /已更新/)
+  await f.previews.save(f.previews.withFileMatchingProgress(request))
+  assert.equal(f.saved[0].imported!.entries[0].resolution.state, 'missing')
+  const b = await open()
+  await match(b.id)
+  const current = f.previews.withFileMatchingProgress({ id: b.id, revision: b.revision })
+  const renamed = f.previews.configure({ ...current, name: 'A newer edit' })
+  const stale = f.previews.withFileMatchingProgress({ id: b.id, revision: b.revision })
+  await assert.rejects(f.previews.discard(stale.id, stale.revision), /已更新/)
+  await assert.rejects(f.previews.save({ ...stale, playlistsRevision: 0 }), /已更新/)
+  await f.previews.discard(b.id, renamed.revision)
+  const c = await open()
+  await match(c.id)
+  const removable = f.previews.withFileMatchingProgress({ id: c.id, revision: c.revision })
+  await f.previews.discard(removable.id, removable.revision)
+  assert.equal(f.saved.length, 1)
+})
+
 test('Save joins the real commit, prevents concurrent edits, and leaves a failed save available for explicit retry', async (t) => {
   let release!: () => void,
     attempts = 0
@@ -265,6 +343,7 @@ test('selected files use the real portable parser and keep cancelled selection o
 
 test('preview choices and occurrence pages stay bounded, with stable indices for large exported files', async (t) => {
   const doc = document()
+  doc.total = 1
   doc.columns = Array.from({ length: 405 }, (_, i) => `Column ${i}`)
   doc.playlists = Array.from({ length: 405 }, (_, i) => ({ name: `List ${i}`, songs: doc.songs }))
   const f = fixture(t, {}, { readFile: async () => doc })
@@ -276,10 +355,14 @@ test('preview choices and occurrence pages stay bounded, with stable indices for
   assert.equal(f.previews.choices(p.id, p.revision, 'playlists', 400).items[4].index, 404)
   const selected = f.previews.configure({ id: p.id, revision: p.revision, playlistIndex: 404 })
   assert.equal(selected.name, 'List 404')
+  assert.equal(selected.total, selected.count)
+  assert.equal(selected.total, 2)
   assert.throws(
     () => f.previews.choices(p.id, p.revision, 'columns'),
     (e: { code: string }) => e.code === 'STALE_REVISION'
   )
+  await f.previews.save({ id: p.id, revision: selected.revision, playlistsRevision: 0 })
+  assert.equal(f.saved[0].imported!.expectedTotal, f.saved[0].imported!.entries.length)
 })
 
 test('discard removes its authority before awaiting read cancellation, so a concurrent Save cannot publish it', async (t) => {
