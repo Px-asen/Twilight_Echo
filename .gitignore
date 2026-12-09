@@ -134,6 +134,9 @@ $RECYCLE.BIN/
 !/docs/plugin-full-interface.md
 !/docs/plugin-sidebar-widgets.md
 !/docs/plugin-experiences.md
+!/docs/GPUI_PORTABLE.md
+!/docs/GPUI_OFFICIAL_PLUGINS.md
+!/docs/GPUI_SOURCE_INVENTORY.json
 
 # Local temporary & staging directories
 tmp/
@@ -162,15 +165,32 @@ resources/font/_originals/
 !resources/sponsor/wechat.png
 
 # Rust / Cargo workspace (GPUI rewrite)
-/target/
+target/
 **/*.rs.bk
 *.pdb
-!/Cargo.toml
-!/Cargo.lock
-!/.cargo/
-!/.cargo/**
-!/crates/
-!/crates/**
-!/vendor/
-!/vendor/zed-gpui/
-!/vendor/zed-gpui/**
+CMakeFiles/
+CMakeCache.txt
+cmake-build-*/
+compile_commands.json
+/installation-check/
+
+# Public keys embedded in the provider adapters
+!/crates/twilight-plugins/src/runtime/kugou_device_public.pem
+!/crates/twilight-plugins/src/runtime/qqmusic_device_public.pem
+
+# Local assistant sessions and development handoffs
+.agent/
+.agents/
+.cloud/
+.claude/
+.codex/
+.cursor/
+.windsurf/
+.aider*
+AGENTS.md
+CLAUDE.md
+GEMINI.md
+HANDOFF.md
+*_HANDOFF*.md
+AI-HANDOFF*.md
+*交接*.md
