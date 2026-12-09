@@ -292,7 +292,12 @@ impl DirectXRenderer {
         self.atlas.clone()
     }
 
-    fn pre_draw(&self, clear_color: &[f32; 4], depth_scale: f32) -> Result<()> {
+    fn pre_draw(
+        &self,
+        clear_color: &[f32; 4],
+        depth_scale: f32,
+        opaque_prepass: bool,
+    ) -> Result<()> {
         let resources = self.resources.as_ref().expect("resources missing");
         let device_context = &self
             .devices
@@ -309,7 +314,8 @@ impl DirectXRenderer {
                 subpixel_enhanced_contrast: self.font_info.subpixel_enhanced_contrast,
                 is_bgr: self.font_info.is_bgr as u32,
                 depth_scale,
-                _pad: [0; 2],
+                opaque_prepass: opaque_prepass as u32,
+                _pad: 0,
             }],
         )?;
         unsafe {
@@ -464,12 +470,17 @@ impl DirectXRenderer {
         background_appearance: WindowBackgroundAppearance,
     ) -> Result<()> {
         let depth_scale = quad_depth_scale(scene.quads.len());
+        let has_custom_surface = scene
+            .surfaces
+            .iter()
+            .any(|surface| matches!(surface.source, WindowsSurfaceSource::Custom(_)));
         self.pre_draw(
             &match background_appearance {
                 WindowBackgroundAppearance::Opaque => [1.0f32; 4],
                 _ => [0.0f32; 4],
             },
             depth_scale,
+            !has_custom_surface,
         )?;
         self.upload_scene_buffers(scene)?;
 
@@ -479,7 +490,10 @@ impl DirectXRenderer {
             .and_then(|devices| devices.annotation.clone())
             .filter(|annotation| unsafe { annotation.GetStatus().as_bool() });
 
-        if !scene.quads.is_empty() {
+        // Custom surfaces may sample the backdrop or bind their own depth state. The opaque
+        // prepass would put later dialogs into that backdrop and let the surface paint over
+        // them. Preserve painter order for these scenes; ordinary scenes retain the prepass.
+        if !scene.quads.is_empty() && !has_custom_surface {
             let _annotation = annotation.as_ref().map(|annotation| {
                 Annotation::new(
                     annotation,
@@ -559,7 +573,7 @@ impl DirectXRenderer {
     /// goes through MetalRenderer; this is the Windows analogue). Draws into
     /// the existing render target, copies it into a `D3D11_USAGE_STAGING`
     /// texture, maps it, and converts BGRA to RGBA.
-    #[cfg(feature = "test-support")]
+    #[cfg(any(feature = "test-support", feature = "window-readback"))]
     pub(crate) fn render_to_image(
         &mut self,
         scene: &Scene,
@@ -1089,7 +1103,14 @@ impl DirectXRenderer {
                 }
                 WindowsSurfaceSource::Custom(custom) => {
                     let (backdrop_srv, backdrop_texture) = if custom.needs_backdrop() {
-                        self.capture_backdrop_snapshot(&devices)?
+                        match self.capture_backdrop_snapshot(&devices) {
+                            Ok(snapshot) => snapshot,
+                            Err(error) if custom.is_optional() => {
+                                log::debug!("Skipping optional backdrop: {error:#}");
+                                continue;
+                            }
+                            Err(error) => return Err(error),
+                        }
                     } else {
                         (std::ptr::null_mut(), std::ptr::null_mut())
                     };
@@ -1122,7 +1143,13 @@ impl DirectXRenderer {
                     };
                     let result = custom.paint_dx11(&ctx);
                     self.restore_gpui_pipeline_state(&devices, current_depth, has_paths)?;
-                    result?;
+                    if custom.is_optional() {
+                        if let Err(error) = result {
+                            log::debug!("Skipping optional surface: {error:#}");
+                        }
+                    } else {
+                        result?;
+                    }
                 }
             }
         }
@@ -1527,7 +1554,8 @@ struct GlobalParams {
     subpixel_enhanced_contrast: f32,
     is_bgr: u32,
     depth_scale: f32,
-    _pad: [u32; 2],
+    opaque_prepass: u32,
+    _pad: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -2159,7 +2187,7 @@ const BUFFER_COUNT: usize = 3;
 pub(crate) mod shader_resources {
     use anyhow::Result;
 
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "runtime_shaders")]
     use windows::{
         Win32::Graphics::Direct3D::{
             Fxc::{D3DCOMPILE_DEBUG, D3DCOMPILE_SKIP_OPTIMIZATION, D3DCompileFromFile},
@@ -2190,17 +2218,17 @@ pub(crate) mod shader_resources {
     pub(crate) struct RawShaderBytes<'t> {
         inner: &'t [u8],
 
-        #[cfg(debug_assertions)]
+        #[cfg(feature = "runtime_shaders")]
         _blob: ID3DBlob,
     }
 
     impl<'t> RawShaderBytes<'t> {
         pub(crate) fn new(module: ShaderModule, target: ShaderTarget) -> Result<Self> {
-            #[cfg(not(debug_assertions))]
+            #[cfg(not(feature = "runtime_shaders"))]
             {
                 Ok(Self::from_bytes(module, target))
             }
-            #[cfg(debug_assertions)]
+            #[cfg(feature = "runtime_shaders")]
             {
                 let blob = build_shader_blob(module, target)?;
                 let inner = unsafe {
@@ -2217,7 +2245,7 @@ pub(crate) mod shader_resources {
             self.inner
         }
 
-        #[cfg(not(debug_assertions))]
+        #[cfg(not(feature = "runtime_shaders"))]
         fn from_bytes(module: ShaderModule, target: ShaderTarget) -> Self {
             let bytes = match module {
                 ShaderModule::Quad => match target {
@@ -2261,7 +2289,7 @@ pub(crate) mod shader_resources {
         }
     }
 
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "runtime_shaders")]
     pub(super) fn build_shader_blob(entry: ShaderModule, target: ShaderTarget) -> Result<ID3DBlob> {
         unsafe {
             use windows::Win32::Graphics::{
@@ -2321,10 +2349,10 @@ pub(crate) mod shader_resources {
         }
     }
 
-    #[cfg(not(debug_assertions))]
+    #[cfg(not(feature = "runtime_shaders"))]
     include!(concat!(env!("OUT_DIR"), "/shaders_bytes.rs"));
 
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "runtime_shaders")]
     impl ShaderModule {
         pub fn as_str(self) -> &'static str {
             match self {

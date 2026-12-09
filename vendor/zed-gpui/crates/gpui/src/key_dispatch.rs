@@ -308,6 +308,13 @@ impl DispatchTree {
     }
 
     pub fn truncate(&mut self, index: usize) {
+        // Deferred prepaint can leave a descendant active when its enclosing
+        // layout transaction retries. Unwind while the nodes still exist so
+        // all three traversal stacks lose the discarded suffix together.
+        // Otherwise the next push can reuse its own stale parent index.
+        while self.node_stack.last().is_some_and(|id| id.0 >= index) {
+            self.pop_node();
+        }
         for node in &self.nodes[index..] {
             if let Some(focus_id) = node.focus_id {
                 self.focusable_node_ids.remove(&focus_id);
@@ -618,6 +625,90 @@ impl DispatchTree {
     }
 }
 
+// Shared by this crate's unit tests and the downstream test-support entry.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod rollback_regression {
+    use super::DispatchTree;
+    use crate::{ActionRegistry, KeyContext, Keymap};
+    use std::{cell::RefCell, rc::Rc};
+
+    fn test_dispatch_tree() -> DispatchTree {
+        DispatchTree::new(Rc::new(RefCell::new(Keymap::new(vec![]))), Rc::new(ActionRegistry::default()))
+    }
+
+    pub fn truncate_active_deferred_tree_then_rebuild_has_no_stale_parent() {
+        let mut tree = test_dispatch_tree();
+        let root = tree.push_node();
+        tree.set_key_context(KeyContext::parse("Root").unwrap());
+        tree.set_view_id(crate::EntityId::from(1));
+        let deferred = tree.push_node();
+        tree.set_key_context(KeyContext::parse("Deferred").unwrap());
+        tree.set_view_id(crate::EntityId::from(2));
+        tree.pop_node();
+        tree.pop_node();
+        tree.set_active_node(deferred);
+        assert_eq!(tree.node_stack, vec![root, deferred]);
+
+        tree.truncate(0);
+        assert!(tree.node_stack.is_empty());
+        assert!(tree.context_stack.is_empty());
+        assert!(tree.view_stack.is_empty());
+        assert!(tree.view_node_ids.is_empty());
+
+        let next_root = tree.push_node();
+        assert_eq!(tree.nodes[next_root.0].parent, None);
+        tree.set_key_context(KeyContext::parse("NextRoot").unwrap());
+        tree.set_view_id(crate::EntityId::from(3));
+        let next_child = tree.push_node();
+        tree.set_key_context(KeyContext::parse("NextChild").unwrap());
+        tree.set_view_id(crate::EntityId::from(4));
+        assert_eq!(tree.nodes[next_child.0].parent, Some(next_root));
+        tree.pop_node();
+        tree.pop_node();
+        tree.set_active_node(next_child);
+        assert_eq!(tree.node_stack, vec![next_root, next_child]);
+        assert_eq!(tree.context_stack, vec![KeyContext::parse("NextRoot").unwrap(), KeyContext::parse("NextChild").unwrap()]);
+        assert_eq!(tree.view_stack, vec![crate::EntityId::from(3), crate::EntityId::from(4)]);
+    }
+
+    pub fn truncate_active_deferred_suffix_preserves_ancestor_stacks() {
+        let mut tree = test_dispatch_tree();
+        let root = tree.push_node();
+        tree.set_key_context(KeyContext::parse("Root").unwrap());
+        tree.set_view_id(crate::EntityId::from(1));
+        let ancestor = tree.push_node();
+        tree.set_key_context(KeyContext::parse("Ancestor").unwrap());
+        tree.set_view_id(crate::EntityId::from(2));
+        let checkpoint = tree.len();
+        let discarded = tree.push_node();
+        tree.set_key_context(KeyContext::parse("Discarded").unwrap());
+        tree.set_view_id(crate::EntityId::from(3));
+        tree.pop_node();
+        tree.pop_node();
+        tree.pop_node();
+        tree.set_active_node(discarded);
+
+        tree.truncate(checkpoint);
+        assert_eq!(tree.node_stack, vec![root, ancestor]);
+        assert_eq!(tree.context_stack, vec![KeyContext::parse("Root").unwrap(), KeyContext::parse("Ancestor").unwrap()]);
+        assert_eq!(tree.view_stack, vec![crate::EntityId::from(1), crate::EntityId::from(2)]);
+        assert_eq!(tree.view_node_ids.len(), 2);
+
+        let replacement = tree.push_node();
+        assert_eq!(tree.nodes[replacement.0].parent, Some(ancestor));
+        tree.set_key_context(KeyContext::parse("Replacement").unwrap());
+        tree.set_view_id(crate::EntityId::from(4));
+        tree.pop_node();
+        tree.set_active_node(replacement);
+        assert_eq!(tree.node_stack, vec![root, ancestor, replacement]);
+        assert_eq!(tree.context_stack.len(), 3);
+        assert_eq!(tree.view_stack, vec![crate::EntityId::from(1), crate::EntityId::from(2), crate::EntityId::from(4)]);
+        tree.truncate(tree.len());
+        assert_eq!(tree.node_stack, vec![root, ancestor, replacement]);
+    }
+
+}
+
 #[cfg(test)]
 mod tests {
     use crate::{
@@ -649,6 +740,16 @@ mod tests {
             Rc::new(RefCell::new(Keymap::new(bindings))),
             Rc::new(registry),
         )
+    }
+
+    #[test]
+    fn truncate_active_deferred_tree_then_rebuild_has_no_stale_parent() {
+        super::rollback_regression::truncate_active_deferred_tree_then_rebuild_has_no_stale_parent();
+    }
+
+    #[test]
+    fn truncate_active_deferred_suffix_preserves_ancestor_stacks() {
+        super::rollback_regression::truncate_active_deferred_suffix_preserves_ancestor_stacks();
     }
 
     struct PendingInputTestView {

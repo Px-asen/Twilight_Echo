@@ -15,7 +15,7 @@ use windows::Win32::{
         },
         Dxgi::{
             CreateDXGIFactory2, DXGI_CREATE_FACTORY_DEBUG, DXGI_CREATE_FACTORY_FLAGS,
-            IDXGIAdapter1, IDXGIFactory6,
+            DXGI_ERROR_SDK_COMPONENT_MISSING, IDXGIAdapter1, IDXGIFactory6,
         },
     },
 };
@@ -99,7 +99,13 @@ fn get_dxgi_factory(debug_layer_available: bool) -> Result<IDXGIFactory6> {
         );
         DXGI_CREATE_FACTORY_FLAGS::default()
     };
-    unsafe { Ok(CreateDXGIFactory2(factory_flag)?) }
+    match unsafe { CreateDXGIFactory2(factory_flag) } {
+        Err(error) if debug_layer_available && error.code() == DXGI_ERROR_SDK_COMPONENT_MISSING => {
+            log::warn!("DXGI debug layer is unavailable; creating the factory without it.");
+            Ok(unsafe { CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS::default())? })
+        }
+        result => Ok(result?),
+    }
 }
 
 #[inline]
@@ -152,12 +158,12 @@ fn get_device(
     } else {
         D3D11_CREATE_DEVICE_BGRA_SUPPORT
     };
-    unsafe {
+    let mut create_device = |flags| unsafe {
         D3D11CreateDevice(
             adapter,
             D3D_DRIVER_TYPE_UNKNOWN,
             HMODULE::default(),
-            device_flags,
+            flags,
             // 4x MSAA is required for Direct3D Feature Level 10.1 or better
             Some(&[
                 D3D_FEATURE_LEVEL_11_1,
@@ -168,7 +174,17 @@ fn get_device(
             Some(&mut device),
             feature_level,
             context,
-        )?;
+        )
+    };
+    if let Err(error) = create_device(device_flags) {
+        // DXGI's debug interface does not guarantee that the matching D3D11 SDK layer
+        // is installed. A preview must still run on the same supported GPU without it.
+        if debug_layer_available && error.code() == DXGI_ERROR_SDK_COMPONENT_MISSING {
+            log::warn!("Direct3D debug layer is unavailable; creating the device without it.");
+            create_device(D3D11_CREATE_DEVICE_BGRA_SUPPORT)?;
+        } else {
+            return Err(error.into());
+        }
     }
     let device = device.unwrap();
     let mut data = D3D11_FEATURE_DATA_D3D10_X_HARDWARE_OPTIONS::default();

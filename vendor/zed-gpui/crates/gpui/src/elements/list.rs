@@ -62,6 +62,8 @@ impl std::fmt::Debug for ListState {
 struct StateInner {
     last_layout_bounds: Option<Bounds<Pixels>>,
     last_padding: Option<Edges<Pixels>>,
+    // A caller-supplied estimate survives width changes; measured, wrapped heights do not.
+    uniform_estimate: Option<Size<Pixels>>,
     items: SumTree<ListItem>,
     scroll_anchor: Option<ScrollAnchor>,
     alignment: ListAlignment,
@@ -314,6 +316,7 @@ impl ListState {
     pub fn new(item_count: usize, alignment: ListAlignment, overdraw: Pixels) -> Self {
         let state = Self(Rc::new(RefCell::new(StateInner {
             last_layout_bounds: None,
+            uniform_estimate: None,
             last_padding: None,
             items: SumTree::default(),
             scroll_anchor: None,
@@ -356,6 +359,7 @@ impl ListState {
         let old_count = {
             let state = &mut *self.0.borrow_mut();
             state.reset = true;
+            state.uniform_estimate = None;
             state.measuring_behavior.reset();
             state.set_scroll_anchor(None);
             state.scrollbar_drag_start_height = None;
@@ -379,6 +383,7 @@ impl ListState {
             height,
         };
         let mut state = self.0.borrow_mut();
+        state.uniform_estimate = Some(size_hint);
         let new_items = state
             .items
             .iter()
@@ -511,7 +516,7 @@ impl ListState {
             focus_handles.into_iter().map(|focus_handle| {
                 spliced_count += 1;
                 ListItem::Unmeasured {
-                    size_hint: None,
+                    size_hint: state.uniform_estimate,
                     focus_handle,
                 }
             }),
@@ -1573,7 +1578,7 @@ impl Element for List {
         {
             let new_items = SumTree::from_iter(
                 state.items.iter().map(|item| ListItem::Unmeasured {
-                    size_hint: None,
+                    size_hint: state.uniform_estimate,
                     focus_handle: item.focus_handle(),
                 }),
                 (),

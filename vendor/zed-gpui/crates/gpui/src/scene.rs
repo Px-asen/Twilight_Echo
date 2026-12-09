@@ -44,15 +44,90 @@ struct Layer {
     bounds: Bounds<ScaledPixels>,
     max_kind: PrimitiveKind,
     max_shared_kind: PrimitiveKind,
+    transforms: SmallVec<[PaintTransform; 2]>,
+}
+
+/// A uniform paint transform. Layout and event coordinates are unchanged.
+#[derive(Clone, Copy, Debug)]
+pub struct PaintTransform {
+    /// Positive uniform scale.
+    pub scale: f32,
+    /// Translation in device pixels, applied after scaling.
+    pub translation: Point<ScaledPixels>,
+    /// The ancestor clip, which stays outside the transformed subtree.
+    pub clip: ContentMask<ScaledPixels>,
+}
+impl PaintTransform {
+    fn bounds(self, b: Bounds<ScaledPixels>) -> Bounds<ScaledPixels> {
+        Bounds::new(b.origin * self.scale + self.translation, b.size.map(|v| v * self.scale))
+    }
+    fn mask(self, mask: ContentMask<ScaledPixels>) -> ContentMask<ScaledPixels> {
+        let b = mask.bounds;
+        let t = self.bounds(b);
+        let outer = self.clip.bounds;
+        // A child's own clipping edges move; inherited ancestor edges do not.
+        ContentMask { bounds: Bounds::from_corners(
+            Point::new(if b.left() <= outer.left() { outer.left() } else { t.left().max(outer.left()) },
+                       if b.top() <= outer.top() { outer.top() } else { t.top().max(outer.top()) }),
+            Point::new(if b.right() >= outer.right() { outer.right() } else { t.right().min(outer.right()) },
+                       if b.bottom() >= outer.bottom() { outer.bottom() } else { t.bottom().min(outer.bottom()) }),
+        ) }
+    }
+    fn ramp(self, ramp: &mut [f32; 4]) {
+        if ramp[1] != 0. { ramp[0] = ramp[0] * self.scale + self.translation.x.0; ramp[1] /= self.scale; }
+    }
+    fn primitive(self, mut p: Primitive) -> Primitive {
+        let s = self.scale;
+        let matrix = TransformationMatrix { rotation_scale: [[s, 0.], [0., s]], translation: [self.translation.x.0, self.translation.y.0] };
+        match &mut p {
+            Primitive::Quad(q) => {
+                q.bounds = self.bounds(q.bounds); q.content_mask = self.mask(q.content_mask);
+                q.corner_radii = q.corner_radii.map(|v| *v * s); q.border_widths = q.border_widths.map(|v| *v * s);
+            }
+            Primitive::Shadow(q) => {
+                q.bounds = self.bounds(q.bounds); q.shape_bounds = self.bounds(q.shape_bounds); q.cutout_bounds = self.bounds(q.cutout_bounds);
+                q.content_mask = self.mask(q.content_mask); q.blur_radius *= s;
+                q.corner_radii = q.corner_radii.map(|v| *v * s); q.shape_corner_radii = q.shape_corner_radii.map(|v| *v * s);
+            }
+            Primitive::Underline(q) => { q.bounds = self.bounds(q.bounds); q.content_mask = self.mask(q.content_mask); q.thickness *= s; }
+            Primitive::MonochromeSprite(q) => { q.transformation = matrix.compose(q.transformation); q.content_mask = self.mask(q.content_mask); self.ramp(&mut q.opacity_ramp); }
+            Primitive::SubpixelSprite(q) => { q.transformation = matrix.compose(q.transformation); q.content_mask = self.mask(q.content_mask); self.ramp(&mut q.opacity_ramp); }
+            Primitive::PolychromeSprite(q) => {
+                q.bounds = self.bounds(q.bounds); q.corner_bounds = self.bounds(q.corner_bounds); q.content_mask = self.mask(q.content_mask);
+                q.corner_radii = q.corner_radii.map(|v| *v * s); self.ramp(&mut q.opacity_ramp);
+            }
+            Primitive::Surface(q) => {
+                q.bounds = self.bounds(q.bounds); q.content_mask = self.mask(q.content_mask);
+                #[cfg(target_os = "windows")] { q.corner_radii = q.corner_radii.map(|v| *v * s); }
+            }
+            Primitive::Path(q) => {
+                q.bounds = self.bounds(q.bounds); q.paint.bounds = self.bounds(q.paint.bounds); q.paint.content_mask = self.mask(q.paint.content_mask);
+                q.transform = matrix.compose(q.transform);
+            }
+        }
+        p
+    }
 }
 
 #[derive(Default)]
 #[expect(missing_docs)]
 pub struct Scene {
+    css_stacking:crate::css_stacking::StackingCursor,
+    css_keys:std::collections::BTreeMap<usize,crate::css_stacking::StackingKey>,
+    primitive_order:Vec<(usize,PrimitiveKind,usize)>,
+    pub(crate) suppress_paint: bool,
     pub(crate) paint_operations: Vec<PaintOperation>,
+    // Original (unfaded) alpha for explicitly retained text runs, in paint order.
+    ink_sources: Vec<(usize, f32)>,
+    pub(crate) retained_ink_alpha: Option<f32>,
     primitive_bounds: BoundsTree<ScaledPixels>,
     layer_stack: Vec<usize>,
     layers: VecDeque<Layer>,
+    // A transform preserves ordinary paint order. It is not a non-overlapping
+    // batch, even when its scale and translation happen to be the identity.
+    scope_is_transform: Vec<bool>,
+    transforms: SmallVec<[PaintTransform; 2]>,
+    transform_batch_depths: SmallVec<[usize; 2]>,
     pub shadows: Vec<Shadow>,
     pub quads: Vec<Quad>,
     pub paths: Vec<PaintedPath>,
@@ -67,10 +142,17 @@ pub struct Scene {
 #[expect(missing_docs)]
 impl Scene {
     pub fn clear(&mut self) {
+        self.css_stacking.clear();self.css_keys.clear();self.primitive_order.clear();
+        self.suppress_paint = false;
         self.paint_operations.clear();
+        self.ink_sources.clear();
+        self.retained_ink_alpha = None;
         self.primitive_bounds.clear();
         self.layer_stack.clear();
         self.layers.clear();
+        self.scope_is_transform.clear();
+        self.transforms.clear();
+        self.transform_batch_depths.clear();
         self.paths.clear();
         self.shadows.clear();
         self.quads.clear();
@@ -91,6 +173,9 @@ impl Scene {
     ) {
         sprite.animation = SpriteAnimationId(self.animations.len() as u32);
         animation.base_color = sprite.color;
+        animation.layer_transform = self.transforms.iter().rev().fold(TransformationMatrix::unit(), |matrix, t| {
+            TransformationMatrix { rotation_scale: [[t.scale, 0.], [0., t.scale]], translation: [t.translation.x.0, t.translation.y.0] }.compose(matrix)
+        });
         if self.try_insert_primitive(sprite.into()) {
             self.animations.push(animation);
         }
@@ -119,7 +204,7 @@ impl Scene {
                 continue;
             };
             let pose = animation.transformation.at(elapsed);
-            sprite.transformation = pose.into_matrix(animation.center, animation.scale_factor);
+            sprite.transformation = animation.layer_transform.compose(pose.into_matrix(animation.center, animation.scale_factor));
             sprite.color = animation.base_color.opacity(pose.alpha_factor());
         }
     }
@@ -128,18 +213,48 @@ impl Scene {
         self.paint_operations.len()
     }
 
+    pub(crate) fn begin_css_stacking(&mut self,style:Option<crate::CssStackingStyle>,isolate:bool)->bool {
+        if !self.css_stacking.begin(style,isolate,self.paint_operations.len()){return false}
+        self.paint_operations.push(PaintOperation::StartCssStack(style,isolate));true
+    }
+    pub(crate) fn css_stacking_content(&mut self) {
+        if self.css_stacking.active(){self.css_stacking.content();self.paint_operations.push(PaintOperation::CssStackContent);}
+    }
+    pub(crate) fn end_css_stacking(&mut self) {
+        self.css_stacking.end();self.paint_operations.push(PaintOperation::EndCssStack);
+    }
+
     pub fn push_layer(&mut self) {
+        self.push_transformed_layer(None);
+    }
+
+    /// Starts an ordered transform scope, or a non-overlapping batch for `None`.
+    /// Raw operations remain replayable under a new parent transform.
+    pub fn push_transformed_layer(&mut self, transform: Option<PaintTransform>) {
+        self.scope_is_transform.push(transform.is_some());
+        self.paint_operations.push(PaintOperation::StartLayer(transform));
+        if let Some(transform) = transform {
+            self.transforms.push(transform);
+            self.transform_batch_depths.push(self.layer_stack.len());
+            return;
+        }
         self.layer_stack.push(self.layers.len());
         self.layers.push_back(Layer {
             primitives: SmallVec::new(),
             bounds: Bounds::default(),
             max_kind: PrimitiveKind::Shadow,
             max_shared_kind: PrimitiveKind::Surface,
+            transforms: self.transforms.clone(),
         });
-        self.paint_operations.push(PaintOperation::StartLayer);
     }
 
     pub fn pop_layer(&mut self) {
+        if self.scope_is_transform.pop().expect("balanced scene scopes") {
+            self.transforms.pop();
+            self.transform_batch_depths.pop();
+            self.paint_operations.push(PaintOperation::EndLayer);
+            return;
+        }
         self.layer_stack.pop();
         if self.layer_stack.is_empty() {
             while let Some(layer) = self.layers.pop_front() {
@@ -158,8 +273,15 @@ impl Scene {
                 .insert(layer.bounds, layer.max_kind, layer.max_shared_kind);
         for index in layer.primitives.into_iter().flatten() {
             if let PaintOperation::Primitive(primitive) = &self.paint_operations[index] {
-                let primitive = primitive.clone();
-                self.push_primitive(primitive, order);
+                if let Primitive::MonochromeSprite(sprite) = primitive {
+                    if let Some(animation) = self.animations.get_mut(sprite.animation.0 as usize) {
+                        animation.layer_transform = layer.transforms.iter().rev().fold(TransformationMatrix::unit(), |matrix, t| {
+                            TransformationMatrix { rotation_scale: [[t.scale, 0.], [0., t.scale]], translation: [t.translation.x.0, t.translation.y.0] }.compose(matrix)
+                        });
+                    }
+                }
+                let primitive = layer.transforms.iter().rev().fold(primitive.clone(), |p, t| t.primitive(p));
+                self.push_primitive(primitive, order,index);
             }
         }
     }
@@ -169,14 +291,26 @@ impl Scene {
     }
 
     /// Returns whether the primitive was kept, rather than clipped away.
-    fn try_insert_primitive(&mut self, primitive: Primitive) -> bool {
-        let clipped_bounds = primitive.clipped_bounds();
+    fn try_insert_primitive(&mut self, mut primitive: Primitive) -> bool {
+        if self.suppress_paint { return false; }
+        let ink_source = self.retained_ink_alpha.and_then(|factor| {
+            let a = primitive.ink_alpha_mut()?;
+            let source = *a;
+            *a *= factor;
+            Some(source)
+        });
+        let presented = self.transforms.iter().rev().fold(primitive.clone(), |p, t| t.primitive(p));
+        let clipped_bounds = presented.clipped_bounds();
         if clipped_bounds.is_empty() {
             return false;
         }
+        if self.css_stacking.active(){self.css_keys.insert(self.paint_operations.len(),self.css_stacking.key(self.paint_operations.len()));}
 
         let kind = primitive.kind();
+        let batch_suspended = self.transform_batch_depths.last()
+            .is_some_and(|depth| self.layer_stack.len() <= *depth);
         if let Some(&layer) = self.layer_stack.last()
+            && !batch_suspended
             && let Some(layer) = self.layers.get_mut(layer)
         {
             layer.bounds = layer.bounds.join(&clipped_bounds);
@@ -187,18 +321,33 @@ impl Scene {
                 Some(range) if range.end == index => range.end += 1,
                 _ => layer.primitives.push(index..index + 1),
             }
+        } else if !self.layer_stack.is_empty() {
+            // A subtree inside an explicit batch still draws above that batch,
+            // but each overlapping primitive keeps its original relative order.
+            let index = self.paint_operations.len();
+            self.layers.push_back(Layer {
+                primitives: smallvec::smallvec![index..index + 1],
+                bounds: clipped_bounds,
+                max_kind: kind,
+                max_shared_kind: kind.max_shared_kind(),
+                transforms: self.transforms.clone(),
+            });
         } else {
             let order = self
                 .primitive_bounds
                 .insert(clipped_bounds, kind, kind.max_shared_kind());
-            self.push_primitive(primitive.clone(), order);
+            self.push_primitive(presented, order,self.paint_operations.len());
         }
+        if let Some(source) = ink_source { self.ink_sources.push((self.paint_operations.len(), source)); }
         self.paint_operations
             .push(PaintOperation::Primitive(primitive));
         true
     }
 
-    fn push_primitive(&mut self, primitive: Primitive, order: DrawOrder) {
+    fn push_primitive(&mut self, primitive: Primitive, order: DrawOrder, source:usize) {
+        let kind=primitive.kind();
+        let index=match kind {PrimitiveKind::Shadow=>self.shadows.len(),PrimitiveKind::Quad=>self.quads.len(),PrimitiveKind::Path=>self.paths.len(),PrimitiveKind::Underline=>self.underlines.len(),PrimitiveKind::MonochromeSprite=>self.monochrome_sprites.len(),PrimitiveKind::SubpixelSprite=>self.subpixel_sprites.len(),PrimitiveKind::PolychromeSprite=>self.polychrome_sprites.len(),PrimitiveKind::Surface=>self.surfaces.len()};
+        self.primitive_order.push((source,kind,index));
         match primitive {
             Primitive::Shadow(shadow) => self.shadows.push(Shadow { order, ..shadow }),
             Primitive::Quad(quad) => self.quads.push(Quad { order, ..quad }),
@@ -226,7 +375,27 @@ impl Scene {
     }
 
     pub fn replay(&mut self, range: Range<usize>, prev_scene: &Scene) {
-        for operation in &prev_scene.paint_operations[range] {
+        self.replay_with_ink(range, prev_scene, None)
+    }
+
+    pub(crate) fn replay_with_ink(&mut self, range: Range<usize>, prev_scene: &Scene, ink: Option<f32>) {
+        let mut marked = prev_scene.ink_sources.partition_point(|&(i,_)| i < range.start);
+        for index in range {
+            let operation = &prev_scene.paint_operations[index];
+            if let Some(&(i, source)) = prev_scene.ink_sources.get(marked)
+                && i == index && let PaintOperation::Primitive(p) = operation
+            {
+                let mut primitive = p.clone();
+                let a = primitive.ink_alpha_mut().expect("retained text ink");
+                let saved_factor = if source > 0. { *a / source } else { 1. };
+                *a = source;
+                let outer = self.retained_ink_alpha;
+                self.retained_ink_alpha = Some(outer.unwrap_or(1.) * ink.unwrap_or(saved_factor));
+                self.try_insert_primitive(primitive);
+                self.retained_ink_alpha = outer;
+                marked += 1;
+                continue;
+            }
             match operation {
                 PaintOperation::Primitive(primitive) => {
                     // Animation ids index the scene they were inserted into.
@@ -239,14 +408,52 @@ impl Scene {
                         self.insert_primitive(primitive.clone());
                     }
                 }
-                PaintOperation::StartLayer => self.push_layer(),
+                PaintOperation::StartLayer(transform) => self.push_transformed_layer(*transform),
                 PaintOperation::EndLayer => self.pop_layer(),
+                PaintOperation::StartCssStack(style,isolate)=>{self.begin_css_stacking(*style,*isolate);},
+                PaintOperation::CssStackContent=>self.css_stacking_content(),
+                PaintOperation::EndCssStack=>self.end_css_stacking(),
             }
         }
     }
 
     pub fn finish(&mut self) {
         debug_assert!(self.layer_stack.is_empty(), "unbalanced scene layers");
+        debug_assert!(self.scope_is_transform.is_empty(), "unbalanced scene transforms");
+        if !self.css_keys.is_empty() {
+            let key=|source:usize|self.css_keys.get(&source).cloned().unwrap_or_else(||vec![(source as i64,0,0)]);
+            self.primitive_order.sort_by_cached_key(|(source,_,_)|key(*source));
+            // Reorder each primitive array into CSS order before assigning batch
+            // keys. Equal batch keys then preserve the intended source order.
+            for (rank,&(_,kind,index)) in self.primitive_order.iter().enumerate() {
+                macro_rules! reorder {($list:expr)=>{{$list[index].order=rank as DrawOrder+1;}};}
+                match kind {
+                    PrimitiveKind::Shadow=>reorder!(self.shadows),PrimitiveKind::Quad=>reorder!(self.quads),
+                    PrimitiveKind::Path=>reorder!(self.paths),
+                    PrimitiveKind::Underline=>reorder!(self.underlines),PrimitiveKind::MonochromeSprite=>reorder!(self.monochrome_sprites),PrimitiveKind::SubpixelSprite=>reorder!(self.subpixel_sprites),PrimitiveKind::PolychromeSprite=>reorder!(self.polychrome_sprites),PrimitiveKind::Surface=>reorder!(self.surfaces),
+                }
+            }
+            let mut scratch=Vec::new();
+            sort_in_place(&mut self.shadows,&mut scratch,|p|(p.order,0));
+            sort_in_place(&mut self.quads,&mut scratch,|p|(p.order,0));
+            self.paths.sort_by_key(|p|p.order);
+            sort_in_place(&mut self.underlines,&mut scratch,|p|(p.order,0));
+            sort_in_place(&mut self.monochrome_sprites,&mut scratch,|p|(p.order,0));
+            sort_in_place(&mut self.subpixel_sprites,&mut scratch,|p|(p.order,0));
+            sort_in_place(&mut self.polychrome_sprites,&mut scratch,|p|(p.order,0));
+            self.surfaces.sort_by_key(|p|p.order);
+            self.primitive_bounds.clear();
+            let mut indices=[0usize;8];
+            for (_,kind,index) in &mut self.primitive_order {
+                *index=indices[*kind as usize];indices[*kind as usize]+=1;
+                macro_rules! batch {($list:expr)=>{{let p=&mut $list[*index];p.order=self.primitive_bounds.insert(p.bounds.intersect(&p.content_mask.bounds),*kind,kind.max_shared_kind());}};}
+                match kind {
+                    PrimitiveKind::Shadow=>batch!(self.shadows),PrimitiveKind::Quad=>batch!(self.quads),
+                    PrimitiveKind::Path=>{let p=&mut self.paths[*index];p.order=self.primitive_bounds.insert(p.bounds.intersect(&p.paint.content_mask.bounds),*kind,kind.max_shared_kind());},
+                    PrimitiveKind::Underline=>batch!(self.underlines),PrimitiveKind::MonochromeSprite=>batch!(self.monochrome_sprites),PrimitiveKind::SubpixelSprite=>batch!(self.subpixel_sprites),PrimitiveKind::PolychromeSprite=>batch!(self.polychrome_sprites),PrimitiveKind::Surface=>batch!(self.surfaces),
+                }
+            }
+        }
         let keys = &mut Vec::new();
         sort_in_place(&mut self.shadows, keys, |shadow| (shadow.order, 0));
         sort_in_place(&mut self.quads, keys, |quad| (quad.order, 0));
@@ -392,8 +599,11 @@ impl PrimitiveKind {
 
 pub(crate) enum PaintOperation {
     Primitive(Primitive),
-    StartLayer,
+    StartLayer(Option<PaintTransform>),
     EndLayer,
+    StartCssStack(Option<crate::CssStackingStyle>,bool),
+    CssStackContent,
+    EndCssStack,
 }
 
 #[derive(Clone)]
@@ -411,6 +621,16 @@ pub enum Primitive {
 
 #[expect(missing_docs)]
 impl Primitive {
+    // Text runs may contain color emoji; independently animated glyphs keep their own clock.
+    fn ink_alpha_mut(&mut self) -> Option<&mut f32> {
+        match self {
+            Self::MonochromeSprite(s) if s.animation == SpriteAnimationId::NONE => Some(&mut s.color.a),
+            Self::SubpixelSprite(s) => Some(&mut s.color.a),
+            Self::PolychromeSprite(s) => Some(&mut s.opacity),
+            _ => None,
+        }
+    }
+
     pub(crate) fn kind(&self) -> PrimitiveKind {
         match self {
             Primitive::Shadow(_) => PrimitiveKind::Shadow,
@@ -790,7 +1010,9 @@ pub struct Shadow {
     pub shape_bounds: Bounds<ScaledPixels>,
     pub shape_corner_radii: Corners<ScaledPixels>,
     pub inset: PaddedBool32,
-    pub pad: u32, // align to 8 bytes
+    pub outset_cutout: PaddedBool32,
+    /// Original element bounds, before shadow offset and spread, for CSS outset clipping.
+    pub cutout_bounds: Bounds<ScaledPixels>,
 }
 
 impl From<Shadow> for Primitive {
@@ -938,6 +1160,48 @@ impl Default for TransformationMatrix {
     }
 }
 
+/// A horizontal opacity gradient in logical window coordinates. Reversing the
+/// endpoints reverses the gradient without changing glyph coverage or color.
+#[derive(Clone, Copy, Debug)]
+pub struct GlyphOpacityRamp {
+    /// Horizontal start in logical window pixels.
+    pub start: Pixels,
+    /// Horizontal end in logical window pixels.
+    pub end: Pixels,
+    /// Coverage multiplier before the start.
+    pub start_alpha: f32,
+    /// Coverage multiplier beyond the end.
+    pub end_alpha: f32,
+}
+
+/// Placement of a rasterized glyph relative to its baseline origin.
+#[derive(Clone, Copy, Debug)]
+pub struct GlyphPaintEffect {
+    /// Magnification uses the same atlas entry throughout an animation.
+    pub zoom: f32,
+    /// Optional opacity gradient sampled in window space.
+    pub ramp: Option<GlyphOpacityRamp>,
+}
+
+impl Default for GlyphPaintEffect {
+    fn default() -> Self {
+        Self { zoom: 1.0, ramp: None }
+    }
+}
+
+impl GlyphPaintEffect {
+    pub(crate) fn device_ramp(self, dpi: f32) -> [f32; 4] {
+        let Some(ramp) = self.ramp else { return [0.0; 4] };
+        let width = (ramp.end - ramp.start).as_f32() * dpi;
+        [
+            ramp.start.as_f32() * dpi,
+            if width.abs() > f32::EPSILON { width.recip() } else { 0.0 },
+            ramp.start_alpha - 1.0,
+            ramp.end_alpha - ramp.start_alpha,
+        ]
+    }
+}
+
 #[derive(Copy, Clone, Debug)]
 #[repr(C)]
 #[expect(missing_docs)]
@@ -949,6 +1213,7 @@ pub struct MonochromeSprite {
     pub content_mask: ContentMask<ScaledPixels>,
     pub color: Hsla,
     pub transformation: TransformationMatrix,
+    pub opacity_ramp: [f32; 4],
 }
 
 /// Refers to an animation of the scene a sprite is inserted into.
@@ -979,6 +1244,7 @@ pub(crate) struct SpriteAnimation {
     scale_factor: f32,
     base_color: Hsla,
     sprite_index: usize,
+    layer_transform: TransformationMatrix,
 }
 
 impl SpriteAnimation {
@@ -993,6 +1259,7 @@ impl SpriteAnimation {
             scale_factor,
             base_color: Hsla::default(),
             sprite_index: usize::MAX,
+            layer_transform: TransformationMatrix::unit(),
         }
     }
 }
@@ -1014,6 +1281,7 @@ pub struct SubpixelSprite {
     pub content_mask: ContentMask<ScaledPixels>,
     pub color: Hsla,
     pub transformation: TransformationMatrix,
+    pub opacity_ramp: [f32; 4],
 }
 
 impl From<SubpixelSprite> for Primitive {
@@ -1027,13 +1295,18 @@ impl From<SubpixelSprite> for Primitive {
 #[expect(missing_docs)]
 pub struct PolychromeSprite {
     pub order: DrawOrder,
-    pub pad: u32,
+    pub clamp_to_edge: u32,
     pub tile: AtlasTile,
     pub grayscale: PaddedBool32,
     pub opacity: f32,
     pub bounds: Bounds<ScaledPixels>,
     pub content_mask: ContentMask<ScaledPixels>,
     pub corner_radii: Corners<ScaledPixels>,
+    pub opacity_ramp: [f32; 4],
+    /// Fractional source rectangle within the complete atlas tile, in unit UVs.
+    pub texture_coordinates: Bounds<f32>,
+    /// The element's rounded clip is independent of a contained/repeated tile.
+    pub corner_bounds: Bounds<ScaledPixels>,
 }
 
 impl From<PolychromeSprite> for Primitive {
@@ -1156,6 +1429,12 @@ pub trait CustomGpuSurface: Send + Sync + Debug {
         false
     }
 
+    /// A decorative surface may be omitted if the backdrop or its effect cannot be drawn.
+    /// A skipped effect never suppresses later primitives such as interactive dialog controls.
+    fn is_optional(&self) -> bool {
+        false
+    }
+
     /// Executes custom DX11 passes and composites the result onto `ctx.render_target_view`.
     fn paint_dx11(&self, ctx: &Dx11SurfaceContext) -> anyhow::Result<()>;
 }
@@ -1241,6 +1520,7 @@ pub struct PaintedPath {
     bounds: Bounds<ScaledPixels>,
     tiles: Rc<PathTiles>,
     paint: PathPaint,
+    transform: TransformationMatrix,
 }
 
 #[expect(missing_docs)]
@@ -1267,6 +1547,7 @@ impl PaintedPath {
             bounds: tiles.painted_bounds(),
             tiles: Rc::new(tiles),
             paint,
+            transform: TransformationMatrix::unit(),
         }
     }
 
@@ -1283,10 +1564,15 @@ impl PaintedPath {
         let paint_index = paints.len() as u32;
         let curve_start = curves.len() as u32;
         paints.push(self.paint);
-        curves.extend_from_slice(self.tiles.curves());
+        let s = self.transform.rotation_scale[0][0];
+        let t = Point::new(self.transform.translation[0], self.transform.translation[1]);
+        let point = |p: Point<f32>| p * s + t;
+        curves.extend(self.tiles.curves().iter().map(|c| PathCurve { p0: point(c.p0), p1: point(c.p1), a: c.a * s, b: c.b * s, ..*c }));
         tiles.extend(self.tiles.tiles().iter().map(|tile| PathTile {
             paint: paint_index,
             curve_start: curve_start + tile.curve_start,
+            top_left: point(tile.top_left), bottom_right: point(tile.bottom_right), reference: point(tile.reference),
+            curves_top_left: point(tile.curves_top_left), curves_bottom_right: point(tile.curves_bottom_right),
             ..*tile
         }));
     }

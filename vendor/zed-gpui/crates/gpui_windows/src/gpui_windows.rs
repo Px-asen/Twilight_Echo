@@ -40,4 +40,10 @@ pub(crate) use wrapper::*;
 
 pub use platform::WindowsPlatform;
 
+/// Whether this build loads development HLSL from its source checkout at runtime.
+/// This does not initialize a graphics device or inspect the local filesystem.
+pub const fn uses_runtime_shaders() -> bool {
+    cfg!(feature = "runtime_shaders")
+}
+
 pub(crate) use windows::Win32::Foundation::HWND;

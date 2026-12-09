@@ -579,7 +579,7 @@ impl Element for StyledText {
 
 /// The Layout for TextElement. This can be used to map indices to pixels and vice versa.
 #[derive(Default, Clone)]
-pub struct TextLayout(Rc<RefCell<Option<TextLayoutInner>>>);
+pub struct TextLayout(Rc<RefCell<Option<TextLayoutInner>>>,Rc<RefCell<Option<Rc<crate::css_inline_text::InlineText>>>>);
 
 #[derive(Clone, Copy)]
 enum TextPaintPass {
@@ -589,6 +589,7 @@ enum TextPaintPass {
 }
 
 struct TextLayoutInner {
+    css_text: Option<crate::PreparedCssText>,
     len: usize,
     lines: SmallVec<[WrappedLine; 1]>,
     line_height: Pixels,
@@ -596,6 +597,7 @@ struct TextLayoutInner {
     truncate_width: Option<Pixels>,
     size: Option<Size<Pixels>>,
     bounds: Option<Bounds<Pixels>>,
+    align: crate::TextAlign,
 }
 
 impl TextLayout {
@@ -606,7 +608,10 @@ impl TextLayout {
         window: &mut Window,
         _: &mut App,
     ) -> LayoutId {
-        let text_style = window.text_style();
+        let mut text_style = window.text_style();
+        if window.css_inline_layout {
+            text_style.css_text.get_or_insert_with(Default::default).white_space.get_or_insert_with(||"normal".into());
+        }
         let font_size = text_style.font_size.to_pixels(window.rem_size());
         let line_height = window.pixel_snap(
             text_style
@@ -619,13 +624,18 @@ impl TextLayout {
         } else {
             vec![text_style.to_run(text.len())]
         };
-        window.request_measured_layout(Default::default(), {
+        let css_text=text_style.css_text.as_ref().map(|css|if window.css_inline_layout{css.prepare_inline(&text,&runs)}else{css.prepare(&text,&runs)});
+        let (text,runs)=if let Some(prepared)=&css_text {(prepared.text.clone(),prepared.runs.clone())}else{(text,runs)};
+        let inline=window.css_inline_layout.then(||crate::css_inline_text::InlineText::shape(&text,&runs,&text_style,line_height,window));
+        *self.1.borrow_mut()=inline.clone();
+        let id=window.request_measured_layout(Default::default(), {
             let element_state = self.clone();
 
             move |known_dimensions, available_space, window, cx| {
-                let wrap_width = if text_style.white_space == WhiteSpace::Normal {
+                let wrap_width = if text_style.css_text.as_ref().filter(|css|css.white_space.is_some()).map_or(text_style.white_space == WhiteSpace::Normal,|css|css.wraps()) {
                     known_dimensions.width.or(match available_space.width {
                         crate::AvailableSpace::Definite(x) => Some(x),
+                        crate::AvailableSpace::MinContent => Some(crate::px(0.)),
                         _ => None,
                     })
                 } else {
@@ -643,6 +653,7 @@ impl TextLayout {
                         });
 
                         match text_overflow {
+                            TextOverflow::Clip => (None, "".into(), TruncateFrom::End),
                             TextOverflow::Truncate(s) => (width, s, TruncateFrom::End),
                             TextOverflow::TruncateStart(s) => (width, s, TruncateFrom::Start),
                             TextOverflow::TruncateMiddle(s) => (width, s, TruncateFrom::Middle),
@@ -661,7 +672,7 @@ impl TextLayout {
                 //    sizing with whatever width some earlier measure pass happened to use)
                 if let Some(text_layout) = element_state.0.borrow().as_ref()
                     && let Some(size) = text_layout.size
-                    && (wrap_width.is_none() || wrap_width == text_layout.wrap_width)
+                    && wrap_width == text_layout.wrap_width
                     && truncate_width.is_none()
                     && text_layout.truncate_width.is_none()
                 {
@@ -713,18 +724,19 @@ impl TextLayout {
                 };
                 let len = text.len();
 
-                let Some(lines) = window
+                let Some(mut lines) = window
                     .text_system()
                     .shape_text(
                         text,
                         font_size,
                         &runs,
-                        wrap_width,            // Wrap if we know the width.
+                        if text_style.css_text.is_some(){None}else{wrap_width},
                         text_style.line_clamp, // Limit the number of lines if line_clamp is set.
                     )
                     .log_err()
                 else {
                     element_state.0.borrow_mut().replace(TextLayoutInner {
+                        css_text: css_text.clone(),
                         lines: Default::default(),
                         len: 0,
                         line_height,
@@ -732,9 +744,19 @@ impl TextLayout {
                         truncate_width,
                         size: Some(Size::default()),
                         bounds: None,
+                        align: text_style.text_align,
                     });
                     return Size::default();
                 };
+
+                if let (Some(css),Some(width))=(&text_style.css_text,wrap_width) {
+                    let mut used=0;
+                    for line in &mut lines {
+                        let remaining=text_style.line_clamp.map(|max| max.saturating_sub(used));
+                        line.layout=line.layout.unwrapped_layout.wrap_css(&line.text,width,remaining,css);
+                        used+=1+line.layout.wrap_boundaries.len();
+                    }
+                }
 
                 let mut size: Size<Pixels> = Size::default();
                 for line in &lines {
@@ -744,6 +766,7 @@ impl TextLayout {
                 }
 
                 element_state.0.borrow_mut().replace(TextLayoutInner {
+                    css_text: css_text.clone(),
                     lines,
                     len,
                     line_height,
@@ -751,11 +774,14 @@ impl TextLayout {
                     truncate_width,
                     size: Some(size),
                     bounds: None,
+                    align: text_style.text_align,
                 });
 
                 size
             }
-        })
+        });
+        if let Some(inline)=inline{window.register_inline_text(id,inline);}
+        id
     }
 
     fn prepaint(&self, bounds: Bounds<Pixels>, text: &str) {
@@ -802,6 +828,17 @@ impl TextLayout {
         let line_height = element_state.line_height;
         let mut line_origin = bounds.origin;
         let text_style = window.text_style();
+        if let Some(inline)=self.1.borrow().as_ref() && let Some(placed)=inline.placed.borrow().as_ref() {
+            for placement in placed {
+                let atom=&inline.atoms[placement.atom];let origin=bounds.origin+placement.origin;
+                if matches!(pass,TextPaintPass::All|TextPaintPass::Background){atom.line.paint_background(origin,inline.height,crate::TextAlign::Left,None,window,cx)?;}
+                if matches!(pass,TextPaintPass::All|TextPaintPass::Foreground){
+                    atom.line.paint(origin,inline.height,crate::TextAlign::Left,None,window,cx)?;
+                    if let Some(d)=&text_style.css_decoration{d.paint_line(origin,atom.line.width,inline.height,atom.line.ascent,atom.line.descent,window);}
+                }
+            }
+            return Ok(());
+        }
         for line in &element_state.lines {
             if matches!(pass, TextPaintPass::All | TextPaintPass::Background) {
                 line.paint_background(
@@ -824,6 +861,9 @@ impl TextLayout {
                     cx,
                 )
                 .log_err();
+                if let Some(decoration)=&text_style.css_decoration {
+                    decoration.paint_wrapped(&line.layout,line_origin,bounds.size.width,line_height,text_style.text_align,window);
+                }
             }
             line_origin.y += line.size(line_height).height;
         }
@@ -843,6 +883,18 @@ impl TextLayout {
         if position.y < bounds.top() {
             return Err(0);
         }
+        if let Some(inline)=self.1.borrow().as_ref() && let Some(placed)=inline.placed.borrow().as_ref() {
+            let relative=position-bounds.origin;
+            let nearest=placed.iter().min_by(|a,b|{
+                let distance=|p:&crate::css_inline_text::PlacedAtom|{
+                    let atom=&inline.atoms[p.atom];
+                    let y=(relative.y-p.origin.y).as_f32();let dy=if y<0.{-y}else{(y-inline.height.as_f32()).max(0.)};
+                    let x=(relative.x-p.origin.x).as_f32();let dx=if x<0.{-x}else{(x-atom.line.width.as_f32()).max(0.)};dy*10000.+dx
+                };distance(a).total_cmp(&distance(b))
+            });
+            let ix=nearest.map_or(0,|p|{let a=&inline.atoms[p.atom];a.range.start+a.line.closest_index_for_x(relative.x-p.origin.x)});
+            return Ok(element_state.css_text.as_ref().map_or(ix,|c|c.source_index(ix)));
+        }
 
         let line_height = element_state.line_height;
         let mut line_origin = bounds.origin;
@@ -853,15 +905,17 @@ impl TextLayout {
                 line_origin.y = line_bottom;
                 line_start_ix += line.len() + 1;
             } else {
-                let position_within_line = position - line_origin;
+                let mut position_within_line = position - line_origin;
+                let row=(position_within_line.y/line_height) as usize;
+                position_within_line.x-=line.alignment_offset(row,bounds.size.width,element_state.align);
                 match line.index_for_position(position_within_line, line_height) {
-                    Ok(index_within_line) => return Ok(line_start_ix + index_within_line),
-                    Err(index_within_line) => return Err(line_start_ix + index_within_line),
+                    Ok(index_within_line) => return Ok(element_state.css_text.as_ref().map_or(line_start_ix+index_within_line,|css|css.source_index(line_start_ix+index_within_line))),
+                    Err(index_within_line) => return Err(element_state.css_text.as_ref().map_or(line_start_ix+index_within_line,|css|css.source_index(line_start_ix+index_within_line))),
                 }
             }
         }
 
-        Err(line_start_ix.saturating_sub(1))
+        Err(element_state.css_text.as_ref().map_or(line_start_ix.saturating_sub(1),|css|css.source_index(line_start_ix.saturating_sub(1))))
     }
 
     /// Get the pixel position for the given byte index.
@@ -874,6 +928,12 @@ impl TextLayout {
             .bounds
             .expect("prepaint has not been performed");
         let line_height = element_state.line_height;
+        let index=element_state.css_text.as_ref().map_or(index,|css|css.rendered_index(index));
+        if let Some(inline)=self.1.borrow().as_ref() && let Some(placed)=inline.placed.borrow().as_ref() {
+            let p=placed.iter().find(|p|inline.atoms[p.atom].range.contains(&index)).or_else(||placed.last())?;
+            let a=&inline.atoms[p.atom];
+            return Some(bounds.origin+p.origin+crate::point(a.line.x_for_index(index.saturating_sub(a.range.start).min(a.range.len())),crate::px(0.)));
+        }
 
         let mut line_origin = bounds.origin;
         let mut line_start_ix = 0;
@@ -888,7 +948,9 @@ impl TextLayout {
                 continue;
             } else {
                 let ix_within_line = index - line_start_ix;
-                return Some(line_origin + line.position_for_index(ix_within_line, line_height)?);
+                let mut position=line.position_for_index(ix_within_line,line_height)?;
+                position.x+=line.alignment_offset((position.y/line_height) as usize,bounds.size.width,element_state.align);
+                return Some(line_origin+position);
             }
         }
 
@@ -901,6 +963,7 @@ impl TextLayout {
         let element_state = element_state
             .as_ref()
             .expect("measurement has not been performed");
+        let index=element_state.css_text.as_ref().map_or(index,|css|css.rendered_index(index));
         let mut line_start_ix = 0;
 
         for line in &element_state.lines {
@@ -942,7 +1005,8 @@ impl TextLayout {
 
     /// The UTF-8 length of the underlying text.
     pub fn len(&self) -> usize {
-        self.0.borrow().as_ref().unwrap().len
+        let state=self.0.borrow();let state=state.as_ref().unwrap();
+        state.css_text.as_ref().map_or(state.len,|css|css.source_len())
     }
 
     /// The text for this layout.

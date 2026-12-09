@@ -1,7 +1,7 @@
 use crate::{
     AnyElement, AnyImageCache, App, Asset, AssetLogger, Bounds, DefiniteLength, Element, ElementId,
     Entity, GlobalElementId, Hitbox, Image, ImageCache, InspectorElementId, InteractiveElement,
-    Interactivity, LayoutId, Length, ObjectFit, Pixels, RenderImage, Resource, SharedString,
+    Interactivity, LayoutId, Length, ObjectFit, Pixels, Point, RenderImage, Resource, SharedString,
     SharedUri, StyleRefinement, Styled, Task, Window, decode_gif_image, decode_static_image,
     decode_webp_image, px,
 };
@@ -125,6 +125,7 @@ where
 pub struct ImageStyle {
     grayscale: bool,
     object_fit: ObjectFit,
+    object_position: Option<Point<DefiniteLength>>,
     loading: Option<Box<dyn Fn() -> AnyElement>>,
     fallback: Option<Box<dyn Fn() -> AnyElement>>,
 }
@@ -134,6 +135,7 @@ impl Default for ImageStyle {
         Self {
             grayscale: false,
             object_fit: ObjectFit::Contain,
+            object_position: None,
             loading: None,
             fallback: None,
         }
@@ -154,6 +156,14 @@ pub trait StyledImage: Sized {
     /// Set the object fit for the image.
     fn object_fit(mut self, object_fit: ObjectFit) -> Self {
         self.image_style().object_fit = object_fit;
+        self
+    }
+
+    /// Align the fitted image inside its element. Percentages apply to the
+    /// remaining space after fitting; lengths are offsets from the top-left.
+    /// Without an override images retain their centered alignment.
+    fn object_position(mut self, position: Point<DefiniteLength>) -> Self {
+        self.image_style().object_position = Some(position);
         self
     }
 
@@ -483,10 +493,18 @@ impl Element for Img {
                     if data.frame_count() == 0 {
                         return;
                     }
-                    let new_bounds = self
+                    let mut new_bounds = self
                         .style
                         .object_fit
                         .get_bounds(bounds, data.size(layout_state.frame_index));
+                    if let Some(position) = self.style.object_position {
+                        new_bounds.origin.x = bounds.origin.x + position.x.to_pixels(
+                            (bounds.size.width - new_bounds.size.width).into(), window.rem_size(),
+                        );
+                        new_bounds.origin.y = bounds.origin.y + position.y.to_pixels(
+                            (bounds.size.height - new_bounds.size.height).into(), window.rem_size(),
+                        );
+                    }
                     let corner_radii = style.corner_radii.to_pixels(window.rem_size());
                     window
                         .paint_image(
@@ -521,7 +539,9 @@ impl InteractiveElement for Img {
 impl StatefulInteractiveElement for Img {}
 
 impl ImageSource {
-    pub(crate) fn use_data(
+    /// Resolve image data through the same window cache used by `img`. Custom
+    /// painters can share decoding, loading invalidation, and resource lifetime.
+    pub fn use_data(
         &self,
         cache: Option<AnyImageCache>,
         window: &mut Window,
@@ -798,14 +818,14 @@ mod tests {
                 .into_any_element()
         });
 
-        let (rendered_bounds, rendered_tile_bounds, scale_factor) = window.update(|window, _| {
+        let (rendered_bounds, rendered_tile_bounds, texture_coordinates, scale_factor) = window.update(|window, _| {
             let sprite = window
                 .rendered_frame
                 .scene
                 .polychrome_sprites
                 .last()
                 .expect("cover image should paint a sprite");
-            (sprite.bounds, sprite.tile.bounds, window.scale_factor())
+            (sprite.bounds, sprite.tile.bounds, sprite.texture_coordinates, window.scale_factor())
         });
         assert_eq!(
             rendered_bounds,
@@ -814,15 +834,44 @@ mod tests {
                 size: size(px(100.).scale(scale_factor), px(100.).scale(scale_factor)),
             }
         );
-        assert_eq!(
-            (
-                rendered_tile_bounds.origin.x.0 - full_tile_bounds.origin.x.0,
-                rendered_tile_bounds.origin.y.0 - full_tile_bounds.origin.y.0,
-                rendered_tile_bounds.size.width.0,
-                rendered_tile_bounds.size.height.0,
-            ),
-            (50, 0, 100, 100),
-        );
+        assert_eq!(rendered_tile_bounds, full_tile_bounds);
+        assert_eq!(texture_coordinates, Bounds::new(point(0.25, 0.), size(0.5, 1.)));
+    }
+
+    #[gpui::test]
+    fn image_cover_position_preserves_fractional_source_pixels(cx: &mut TestAppContext) {
+        let window = cx.add_empty_window();
+        let image = test_image_with_size(2, 1);
+        for (position, expected_x) in [(Some(0.), 0.), (None, 0.1875), (Some(1.), 0.375)] {
+            window.draw(point(px(0.), px(0.)), size(px(100.), px(80.)), |_, _| {
+                let mut element = img(ImageSource::Render(image.clone()))
+                    .size_full().object_fit(ObjectFit::Cover);
+                if let Some(x) = position {
+                    element = element.object_position(point(crate::relative(x), crate::relative(0.)));
+                }
+                element.into_any_element()
+            });
+            window.update(|window, _| {
+                let sprite = window.rendered_frame.scene.polychrome_sprites.last().unwrap();
+                assert_eq!(sprite.texture_coordinates, Bounds::new(point(expected_x, 0.), size(0.625, 1.)));
+                assert_eq!(sprite.tile.bounds.size, size(crate::DevicePixels(2), crate::DevicePixels(1)));
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn contain_image_rounding_uses_element_bounds_not_each_visible_tile(cx: &mut TestAppContext) {
+        let window=cx.add_empty_window();
+        window.draw(point(px(10.),px(20.)),size(px(100.),px(100.)),|_,_| {
+            img(ImageSource::Render(test_image_with_size(200,100))).size_full()
+                .object_fit(ObjectFit::Contain).rounded(px(12.)).into_any_element()
+        });
+        window.update(|window,_| {
+            let sprite=window.rendered_frame.scene.polychrome_sprites.last().unwrap();
+            let scale=window.scale_factor();
+            assert_eq!(sprite.bounds,Bounds::new(point(px(10.).scale(scale),px(45.).scale(scale)),size(px(100.).scale(scale),px(50.).scale(scale))));
+            assert_eq!(sprite.corner_bounds,Bounds::new(point(px(10.).scale(scale),px(20.).scale(scale)),size(px(100.).scale(scale),px(100.).scale(scale))));
+        });
     }
 
     #[gpui::test]

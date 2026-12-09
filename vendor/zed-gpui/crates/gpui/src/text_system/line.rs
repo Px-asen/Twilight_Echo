@@ -456,6 +456,10 @@ pub struct WrappedLine {
 }
 
 impl WrappedLine {
+    /// Rewrap a shaped paragraph using authored CSS rules without reshaping glyphs.
+    pub fn rewrap_css(&mut self,width:Pixels,max_lines:Option<usize>,css:&crate::CssTextStyle) {
+        self.layout=self.layout.unwrapped_layout.wrap_css(&self.text,width,max_lines,css);
+    }
     /// The length of the underlying, unwrapped layout, in utf-8 bytes.
     #[allow(clippy::len_without_is_empty)]
     pub fn len(&self) -> usize {

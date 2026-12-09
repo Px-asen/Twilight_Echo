@@ -1443,6 +1443,12 @@ pub trait StatefulInteractiveElement: InteractiveElement {
         self
     }
 
+    /// Expose a disabled control to assistive technology without making it focusable.
+    fn aria_disabled(mut self, disabled: bool) -> Self {
+        self.interactivity().aria.disabled = disabled;
+        self
+    }
+
     /// Set the expanded state for this element.
     fn aria_expanded(mut self, expanded: bool) -> Self {
         self.interactivity().aria.expanded = Some(expanded);
@@ -1953,6 +1959,7 @@ impl Div {
 /// a child element of the `Div`. These IDs are used to query the layout engine for the computed
 /// bounds of the children after the layout phase is complete.
 pub struct DivFrameState {
+    layout_id:LayoutId,
     child_layout_ids: SmallVec<[LayoutId; 2]>,
 }
 
@@ -1995,6 +2002,12 @@ impl ParentElement for Div {
 impl Element for Div {
     type RequestLayoutState = DivFrameState;
     type PrepaintState = Option<Hitbox>;
+
+    fn a11y_visible(&self, window:&Window)->bool {
+        self.interactivity.base_style.display!=Some(Display::None)
+            && self.interactivity.base_style.visibility!=Some(Visibility::Hidden)
+            && self.interactivity.base_style.css_visibility.map_or(window.css_visible,|v|v==Visibility::Visible)
+    }
 
     fn id(&self) -> Option<ElementId> {
         self.interactivity.element_id.clone()
@@ -2059,7 +2072,7 @@ impl Element for Div {
             )
         });
 
-        (layout_id, DivFrameState { child_layout_ids })
+        (layout_id, DivFrameState { layout_id,child_layout_ids })
     }
 
     #[cfg_attr(feature = "stacker", stacksafe::stacksafe)]
@@ -2072,6 +2085,7 @@ impl Element for Div {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Hitbox> {
+        self.interactivity.inline_fragments=window.layout_inline_fragments(request_layout.layout_id);
         let image_cache = self
             .image_cache
             .as_mut()
@@ -2198,6 +2212,7 @@ impl Element for Div {
 
 #[derive(Default)]
 pub(crate) struct AriaProperties {
+    pub(crate) disabled: bool,
     pub(crate) author_id: Option<SharedString>,
     pub(crate) label: Option<SharedString>,
     pub(crate) description: Option<SharedString>,
@@ -2225,6 +2240,7 @@ pub(crate) struct AriaProperties {
 /// interactivity in the `Div` element.
 #[derive(Default)]
 pub struct Interactivity {
+    pub(crate) inline_fragments:Option<Vec<Bounds<Pixels>>>,
     /// The element ID of the element. In id is required to support a stateful subset of the interactivity such as on_click.
     pub element_id: Option<ElementId>,
     /// Whether the element was clicked. This will only be present after layout.
@@ -2482,18 +2498,26 @@ impl Interactivity {
                     window.with_content_mask(
                         style.overflow_mask(bounds, window.rem_size()),
                         |window| {
-                            let hitbox = if self.should_insert_hitbox(&style, window, cx) {
-                                Some(window.insert_hitbox(bounds, self.hitbox_behavior))
-                            } else {
-                                None
-                            };
-
-                            let scroll_offset =
-                                self.clamp_scroll_position(bounds, &style, window, cx);
-                            let result = window.with_element_opacity(style.opacity, |window| {
-                                f(&style, scroll_offset, hitbox, window, cx)
-                            });
-                            (result, element_state)
+                            window.with_css_stacking(style.css_stacking, style.opacity.is_some_and(|a|a<1.), false, |window| window.with_css_visibility(style.css_visibility, |window| window.with_pointer_events(style.pointer_events, |window| {
+                                let hitbox = if style.display != Display::None
+                                    && self.should_insert_hitbox(&style, window, cx)
+                                {
+                                    let mut hitbox=window.insert_hitbox(bounds,self.hitbox_behavior);
+                                    window.restrict_hitbox_to_fragments(&mut hitbox,self.inline_fragments.clone());
+                                    Some(hitbox)
+                                } else {
+                                    None
+                                };
+                                let scroll_offset =
+                                    self.clamp_scroll_position(bounds, &style, window, cx);
+                                let result = window.with_pointer_ancestor(hitbox.as_ref(), |window| {
+                                    window.with_element_opacity(style.opacity, |window| {
+                                        if style.css_stacking.is_some() || style.opacity.is_some_and(|a|a<1.) {window.css_stacking_content(false);}
+                                        f(&style, scroll_offset, hitbox.clone(), window, cx)
+                                    })
+                                });
+                                (result, element_state)
+                            })))
                         },
                     )
                 })
@@ -2621,6 +2645,12 @@ impl Interactivity {
 
                 let style = self.compute_style_internal(hitbox, element_state.as_mut(), window, cx);
 
+                if let Some(focus)=&self.tracked_focus_handle {
+                    let visible=style.display!=Display::None && style.visibility!=Visibility::Hidden
+                        && style.css_visibility.map_or(window.css_visible,|v|v==Visibility::Visible);
+                    window.next_frame.css_focus_visibility.push((focus.id,visible));
+                }
+
                 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
                 if let Some(debug_selector) = &self.debug_selector {
                     window
@@ -2630,7 +2660,7 @@ impl Interactivity {
 
                 self.paint_hover_group_handler(window, cx);
 
-                if style.visibility == Visibility::Hidden {
+                if style.visibility == Visibility::Hidden || style.display == Display::None {
                     return ((), element_state);
                 }
 
@@ -2639,8 +2669,10 @@ impl Interactivity {
                     tab_group = self.tab_index;
                 }
 
-                window.with_element_opacity(style.opacity, |window| {
-                    style.paint(bounds, window, cx, |window: &mut Window, cx: &mut App| {
+                let fragments=self.inline_fragments.clone();
+                window.with_css_stacking(style.css_stacking, style.opacity.is_some_and(|a|a<1.), true, |window| window.with_css_visibility(style.css_visibility, |window| window.with_element_opacity(style.opacity, |window| {
+                    style.paint_fragments(fragments.as_deref().unwrap_or(&[bounds]), window, cx, |window: &mut Window, cx: &mut App| {
+                        if style.css_stacking.is_some() || style.opacity.is_some_and(|a|a<1.) {window.css_stacking_content(true);}
                         window.with_text_style(style.text_style().cloned(), |window| {
                             window.with_content_mask(
                                 style.overflow_mask(bounds, window.rem_size()),
@@ -2654,7 +2686,7 @@ impl Interactivity {
                                         // sibling groups every container would then sort ahead of
                                         // every item, and `focus_next` from a container would jump
                                         // to the first item in the whole window instead of its own.
-                                        if let Some(focus_handle) = &self.tracked_focus_handle {
+                                        if window.css_visible && let Some(focus_handle) = &self.tracked_focus_handle {
                                             window.next_frame.tab_stops.insert(focus_handle);
                                         }
                                         if let Some(hitbox) = hitbox {
@@ -2693,7 +2725,7 @@ impl Interactivity {
                                             self.paint_scroll_listener(hitbox, &style, window, cx);
                                         }
 
-                                        self.paint_keyboard_listeners(window, cx);
+                                        if window.css_visible { self.paint_keyboard_listeners(window, cx); }
 
                                         if window.a11y.is_active() {
                                             if let Some(global_id) = global_id {
@@ -2729,7 +2761,7 @@ impl Interactivity {
                             );
                         });
                     });
-                });
+                })));
 
                 ((), element_state)
             },
@@ -2869,7 +2901,7 @@ impl Interactivity {
         // If this element can be focused, register a mouse down listener
         // that will automatically transfer focus when hitting the element.
         // This behavior can be suppressed by using `cx.prevent_default()`.
-        if let Some(focus_handle) = self.tracked_focus_handle.clone() {
+        if window.css_visible && let Some(focus_handle) = self.tracked_focus_handle.clone() {
             let hitbox = hitbox.clone();
             window.on_mouse_event(move |_: &MouseDownEvent, phase, window, cx| {
                 if phase == DispatchPhase::Bubble
@@ -3648,6 +3680,7 @@ impl Interactivity {
         if let Some(selected) = self.aria.selected {
             node.set_selected(selected);
         }
+        if self.aria.disabled { node.set_disabled(); }
         if let Some(expanded) = self.aria.expanded {
             node.set_expanded(expanded);
         }
@@ -4216,6 +4249,8 @@ where
     fn a11y_role(&self) -> Option<accesskit::Role> {
         self.element.a11y_role()
     }
+
+    fn a11y_visible(&self,window:&Window)->bool { self.element.a11y_visible(window) }
 
     fn write_a11y_info(&self, node: &mut accesskit::Node) {
         self.element.write_a11y_info(node);

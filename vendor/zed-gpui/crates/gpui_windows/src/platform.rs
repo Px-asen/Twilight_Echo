@@ -783,12 +783,19 @@ impl Platform for WindowsPlatform {
         &self,
         options: PathPromptOptions,
     ) -> Receiver<Result<Option<Vec<PathBuf>>>> {
+        self.prompt_for_filtered_paths(options, None)
+    }
+    fn prompt_for_filtered_paths(
+        &self,
+        options: PathPromptOptions,
+        filter: Option<(&'static str, &'static str)>,
+    ) -> Receiver<Result<Option<Vec<PathBuf>>>> {
         let owner = self
             .find_current_active_window()
             .and_then(|hwnd| self.window_from_hwnd(hwnd))
             .map(|window| window.dialog_owner.clone());
         crate::dialog::show_dialog(owner, &self.foreground_executor, move |window| {
-            file_open_dialog(options, Some(window))
+            file_open_dialog(options, Some(window), filter)
         })
     }
 
@@ -1585,6 +1592,7 @@ fn open_target_in_explorer(target: &Path) -> Result<()> {
 fn file_open_dialog(
     options: PathPromptOptions,
     window: Option<HWND>,
+    filter: Option<(&str, &str)>,
 ) -> Result<Option<Vec<PathBuf>>> {
     let folder_dialog: IFileOpenDialog =
         unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL)? };
@@ -1605,6 +1613,19 @@ fn file_open_dialog(
             folder_dialog.SetOkButtonLabel(&HSTRING::from(prompt))?;
         }
 
+        let filter = filter.map(|(label, pattern)| (HSTRING::from(label), HSTRING::from(pattern)));
+        if let Some((label, pattern)) = &filter {
+            folder_dialog.SetFileTypes(&[
+                Common::COMDLG_FILTERSPEC {
+                    pszName: PCWSTR(label.as_ptr()),
+                    pszSpec: PCWSTR(pattern.as_ptr()),
+                },
+                Common::COMDLG_FILTERSPEC {
+                    pszName: windows::core::w!("所有文件"),
+                    pszSpec: windows::core::w!("*.*"),
+                },
+            ])?;
+        }
         if let Err(error) = folder_dialog.Show(window) {
             if error.code() == HRESULT::from_win32(ERROR_CANCELLED.0) {
                 return Ok(None);

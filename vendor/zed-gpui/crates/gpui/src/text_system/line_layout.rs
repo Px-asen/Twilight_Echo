@@ -94,15 +94,9 @@ impl LineLayout {
             }
         }
 
-        if self.len == 1 {
-            if x > self.width / 2. {
-                return 1;
-            } else {
-                return 0;
-            }
-        }
-
-        self.len
+        // The last glyph still has an advance. Its leading half belongs to its
+        // start boundary, including a multibyte final character.
+        if x - prev_x <= self.width - x { prev_index } else { self.len }
     }
 
     /// The x position of the character at the given index
@@ -198,6 +192,22 @@ impl LineLayout {
         max_lines: Option<usize>,
         scratch: &mut WrapScratch,
     ) -> SmallVec<[WrapBoundary; 1]> {
+        self.compute_wrap_boundaries_css(text,wrap_width,max_lines,scratch,None)
+    }
+
+    /// CSS wrapping reuses shaped glyphs while keeping native wrapping unchanged.
+    pub fn wrap_css(self:&Arc<Self>,text:&str,width:Pixels,max_lines:Option<usize>,css:&crate::CssTextStyle)->Arc<WrappedLineLayout> {
+        let wrap_boundaries=self.compute_wrap_boundaries_css(text,width,max_lines,&mut WrapScratch::default(),Some(css));
+        let mut start=px(0.);let mut content=px(0.);
+        for boundary in &wrap_boundaries {
+            let end=self.runs[boundary.run_ix].glyphs[boundary.glyph_ix].position.x;
+            content=content.max((end-start).abs());start=end;
+        }
+        content=content.max((self.width-start).abs());
+        Arc::new(WrappedLineLayout{unwrapped_layout:self.clone(),wrap_width:Some(content),wrap_boundaries})
+    }
+
+    fn compute_wrap_boundaries_css(&self,text:&str,wrap_width:Pixels,max_lines:Option<usize>,scratch:&mut WrapScratch,css:Option<&crate::CssTextStyle>)->SmallVec<[WrapBoundary;1]> {
         let mut boundaries = SmallVec::new();
         let mut current_segment: Option<Range<usize>> = None;
         let mut last_candidate_ix = None;
@@ -220,8 +230,21 @@ impl LineLayout {
                 .flat_map(|run| run.glyphs.iter().map(|glyph| glyph.index)),
         );
         break_indices.clear();
-        break_indices
-            .extend(LineWrapper::break_indices(text).filter(|index| glyph_indices.contains(index)));
+        let anywhere=css.is_some_and(|c|c.word_break.as_deref()==Some("break-all")||c.overflow_wrap.as_deref()==Some("anywhere"));
+        let keep_all=css.is_some_and(|c|c.word_break.as_deref()==Some("keep-all"));
+        let break_spaces=css.is_some_and(|c|c.white_space.as_deref()==Some("break-spaces"));
+        let collapse_spaces=css.is_some_and(|c|matches!(c.white_space.as_deref(),Some("normal"|"nowrap"|"pre-line")));
+        let emergency=css.is_none()||anywhere||css.is_some_and(|c|c.overflow_wrap.as_deref()==Some("break-word")||c.word_break.as_deref()==Some("break-word"));
+        if anywhere {
+            use unicode_segmentation::UnicodeSegmentation;
+            break_indices.extend(text.grapheme_indices(true).map(|(i,_)|i).filter(|i|glyph_indices.contains(i)));
+        } else {
+            break_indices.extend(LineWrapper::break_indices(text).filter(|index|glyph_indices.contains(index)).filter(|index|!keep_all||!text[..*index].chars().next_back().is_some_and(char::is_alphanumeric)||!text[*index..].chars().next().is_some_and(char::is_alphanumeric)));
+            if break_spaces {
+                break_indices.extend(text.char_indices().filter_map(|(i,c)|(c==' ').then_some(i+1)).filter(|i|glyph_indices.contains(i)));
+                break_indices.sort_unstable();break_indices.dedup();
+            }
+        }
         let mut glyphs = self
             .runs
             .iter()
@@ -240,11 +263,14 @@ impl LineLayout {
 
         while let Some((boundary, index, x)) = glyphs.next() {
             let byte = text.as_bytes()[index];
-            if byte == b'\n' {
+            // A collapsible space at a visual line's end does not make the
+            // preceding word overflow. The next visible glyph decides whether
+            // to wrap; keep the space and its original byte index in the layout.
+            if byte == b'\n' || collapse_spaces && byte == b' ' {
                 continue;
             }
 
-            if byte != b' '
+            if (byte != b' ' || break_spaces || anywhere)
                 && current_segment
                     .as_ref()
                     .is_none_or(|segment| !segment.contains(&index))
@@ -280,9 +306,11 @@ impl LineLayout {
                 if let Some(last_candidate_ix) = last_candidate_ix.take() {
                     last_boundary = last_candidate_ix;
                     last_boundary_x = last_candidate_x;
-                } else {
+                } else if emergency {
                     last_boundary = boundary;
                     last_boundary_x = x;
+                } else {
+                    continue;
                 }
                 boundaries.push(last_boundary);
             }
@@ -472,6 +500,15 @@ impl WrappedLineLayout {
         }
 
         None
+    }
+
+    /// Offset of one visual row for the same alignment used by text painting.
+    pub fn alignment_offset(&self, row: usize, width: Pixels, align: crate::TextAlign) -> Pixels {
+        let x = |boundary: &WrapBoundary| self.unwrapped_layout.runs[boundary.run_ix].glyphs[boundary.glyph_ix].position.x;
+        let start=row.checked_sub(1).and_then(|i|self.wrap_boundaries.get(i)).map_or(Pixels::ZERO,x);
+        let end=self.wrap_boundaries.get(row).map_or(self.unwrapped_layout.width,x);
+        let extra=width-(end-start);
+        match align {crate::TextAlign::Left=>Pixels::ZERO,crate::TextAlign::Center=>extra/2.,crate::TextAlign::Right=>extra}
     }
 }
 

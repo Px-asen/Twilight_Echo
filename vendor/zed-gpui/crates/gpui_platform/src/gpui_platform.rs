@@ -5,6 +5,19 @@ pub use gpui::Platform;
 
 use std::rc::Rc;
 
+/// Whether the current platform was built to load development shaders from source.
+/// Call this before creating the platform when checking a distributable binary.
+pub const fn uses_runtime_shaders() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        gpui_windows::uses_runtime_shaders()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
 /// Returns a background executor for the current platform.
 pub fn background_executor() -> gpui::BackgroundExecutor {
     current_platform(true).background_executor()

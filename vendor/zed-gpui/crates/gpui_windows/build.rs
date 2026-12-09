@@ -1,17 +1,13 @@
 #![allow(clippy::disallowed_methods, reason = "build scripts are exempt")]
 
 fn main() {
-    #[cfg(not(all(target_os = "windows", not(debug_assertions))))]
     println!("cargo:rerun-if-changed=build.rs");
-    #[cfg(target_os = "windows")]
-    {
-        // Compile HLSL shaders
-        #[cfg(not(debug_assertions))]
-        compile_shaders();
-    }
+    // Every distributable profile embeds bytecode, including builds with debug assertions.
+    #[cfg(all(target_os = "windows", not(feature = "runtime_shaders")))]
+    compile_shaders();
 }
 
-#[cfg(all(target_os = "windows", not(debug_assertions)))]
+#[cfg(all(target_os = "windows", not(feature = "runtime_shaders")))]
 mod shader_compilation {
     use std::{
         fs,
@@ -26,6 +22,7 @@ mod shader_compilation {
         let out_dir = std::env::var("OUT_DIR").unwrap();
 
         println!("cargo:rerun-if-changed={}", shader_path.display());
+        println!("cargo:rerun-if-env-changed=GPUI_FXC_PATH");
 
         // Check if fxc.exe is available
         let fxc_path = find_fxc_compiler();
@@ -229,5 +226,5 @@ mod shader_compilation {
     }
 }
 
-#[cfg(all(target_os = "windows", not(debug_assertions)))]
+#[cfg(all(target_os = "windows", not(feature = "runtime_shaders")))]
 use shader_compilation::compile_shaders;

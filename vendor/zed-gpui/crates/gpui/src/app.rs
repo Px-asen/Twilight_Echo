@@ -2144,6 +2144,17 @@ impl App {
         self.platform.prompt_for_paths(options)
     }
 
+    /// Select files with a native file-type filter (label and semicolon-separated glob patterns).
+    /// The filter guides selection; callers must still validate the returned file.
+    pub fn prompt_for_filtered_paths(
+        &self,
+        options: PathPromptOptions,
+        filter: (&'static str, &'static str),
+    ) -> oneshot::Receiver<Result<Option<Vec<PathBuf>>>> {
+        self.platform
+            .prompt_for_filtered_paths(options, Some(filter))
+    }
+
     /// Displays a platform modal for selecting a new path where a file can be saved.
     ///
     /// The provided directory will be used to set the initial location.

@@ -178,11 +178,23 @@ pub struct GridTemplate {
 #[derive(Clone, Refineable, Debug)]
 #[refineable(Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Style {
+    /// Optional authored CSS layout. Native builder defaults keep their original contract.
+    pub css_layout: Option<crate::CssLayout>,
+    /// CSS stacking context identity and ordering, separate from native top layers.
+    pub css_stacking: Option<crate::CssStackingStyle>,
     /// What layout strategy should be used?
     pub display: Display,
 
     /// Should the element be painted on screen?
     pub visibility: Visibility,
+
+    /// CSS pointer targeting. None inherits the enclosing element's policy;
+    /// Some(true) lets a descendant opt back in beneath a non-targetable parent.
+    /// Keyboard focus and event bubbling are independent of this property.
+    pub pointer_events: Option<bool>,
+    /// Inherited CSS visibility. Unlike native `visibility`, descendants may
+    /// explicitly opt back in without restoring the parent's own paint.
+    pub css_visibility: Option<Visibility>,
 
     // Overflow properties
     /// How children overflowing their container should affect layout
@@ -230,6 +242,9 @@ pub struct Style {
     /// Sets the initial size of the item
     #[refineable]
     pub size: Size<Length>,
+    /// Whether size constraints include padding and borders. Existing native
+    /// elements use BorderBox; CSS may explicitly request ContentBox.
+    pub box_sizing: BoxSizing,
     /// Controls the minimum size of the item
     #[refineable]
     pub min_size: Size<Length>,
@@ -238,6 +253,9 @@ pub struct Style {
     pub max_size: Size<Length>,
     /// Sets the preferred aspect ratio for the item. The ratio is calculated as width divided by height.
     pub aspect_ratio: Option<f32>,
+    /// Retain authored size/min/max fractions until the outer paint bounds snap.
+    /// Opt-in for CSS rows and artwork; ordinary native dimensions keep rounding.
+    pub preserve_fractional_size: bool,
 
     // Spacing Properties
     /// How large should the margin be on each side?
@@ -246,6 +264,10 @@ pub struct Style {
     /// How large should the padding be on each side?
     #[refineable]
     pub padding: Edges<DefiniteLength>,
+    /// Keep padding fractions during layout, for CSS controls whose logical
+    /// pointer coordinates depend on container-relative spacing. Painted bounds
+    /// still snap to device pixels. Existing native layouts keep snapped padding.
+    pub preserve_fractional_padding: bool,
     /// How large should the border be on each side?
     #[refineable]
     pub border_widths: Edges<AbsoluteLength>,
@@ -344,6 +366,14 @@ pub enum Visibility {
     Hidden,
 }
 
+/// Which box is measured by explicit width, height and min/max constraints.
+#[derive(Default, Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub enum BoxSizing {
+    #[default]
+    BorderBox,
+    ContentBox,
+}
+
 /// The possible values of the box-shadow property
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct BoxShadow {
@@ -405,6 +435,9 @@ pub enum WhiteSpace {
 /// How to truncate text that overflows the width of the element
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum TextOverflow {
+    /// Keep the complete shaped text; the containing box clips its pixels.
+    /// Unlike truncation with an empty suffix, this may cut through a glyph.
+    Clip,
     /// Truncate the text at the end when it doesn't fit, and represent this truncation by
     /// displaying the provided string (e.g., "very long te…").
     Truncate(SharedString),
@@ -436,6 +469,10 @@ pub enum TextAlign {
 #[derive(Refineable, Clone, Debug, PartialEq)]
 #[refineable(Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct TextStyle {
+    /// CSS presentation only; None preserves native text byte and whitespace behavior.
+    pub css_text: Option<crate::CssTextStyle>,
+    /// Authored decoration, including overline and patterned strokes.
+    pub css_decoration: Option<crate::CssTextDecoration>,
     /// The color of the text
     pub color: Hsla,
 
@@ -485,6 +522,8 @@ pub struct TextStyle {
 impl Default for TextStyle {
     fn default() -> Self {
         TextStyle {
+            css_text: None,
+            css_decoration: None,
             color: black(),
             // todo(linux) make this configurable or choose better default
             font_family: ".SystemUIFont".into(),
@@ -692,17 +731,21 @@ impl Style {
         cx: &mut App,
         continuation: impl FnOnce(&mut Window, &mut App),
     ) {
+        self.paint_fragments(&[bounds],window,cx,continuation)
+    }
+    pub(crate) fn paint_fragments(&self,fragments:&[Bounds<Pixels>],window:&mut Window,cx:&mut App,continuation:impl FnOnce(&mut Window,&mut App)) {
         #[cfg(debug_assertions)]
         if self.debug_below {
             cx.set_global(DebugBelow)
         }
 
+        let rem_size=window.rem_size();
+        for &bounds in fragments {
         #[cfg(debug_assertions)]
         if self.debug || cx.has_global::<DebugBelow>() {
             window.paint_quad(crate::outline(bounds, crate::red(), BorderStyle::default()));
         }
 
-        let rem_size = window.rem_size();
         let corner_radii = self
             .corner_radii
             .to_pixels(rem_size)
@@ -738,9 +781,12 @@ impl Style {
         }
 
         window.paint_inset_shadows(bounds, corner_radii, &self.box_shadow);
+        }
 
         continuation(window, cx);
 
+        for &bounds in fragments {
+        let corner_radii=self.corner_radii.to_pixels(rem_size).clamp_radii_for_quad_size(bounds.size);
         if self.is_border_visible() {
             let border_widths = self.border_widths.to_pixels(rem_size);
             let mut background = self.border_color.unwrap_or_default();
@@ -753,6 +799,7 @@ impl Style {
                 self.border_color.unwrap_or_default(),
                 self.border_style,
             ));
+        }
         }
 
         #[cfg(debug_assertions)]
@@ -771,8 +818,12 @@ impl Style {
 impl Default for Style {
     fn default() -> Self {
         Style {
+            css_layout: None,
+            css_stacking: None,
             display: Display::Block,
             visibility: Visibility::Visible,
+            pointer_events: None,
+            css_visibility: None,
             overflow: Point {
                 x: Overflow::Visible,
                 y: Overflow::Visible,
@@ -784,11 +835,14 @@ impl Default for Style {
             inset: Edges::auto(),
             margin: Edges::<Length>::zero(),
             padding: Edges::<DefiniteLength>::zero(),
+            preserve_fractional_padding: false,
             border_widths: Edges::<AbsoluteLength>::zero(),
             size: Size::auto(),
+            box_sizing: BoxSizing::BorderBox,
             min_size: Size::auto(),
             max_size: Size::auto(),
             aspect_ratio: None,
+            preserve_fractional_size: false,
             gap: Size::default(),
             // Alignment
             align_items: None,

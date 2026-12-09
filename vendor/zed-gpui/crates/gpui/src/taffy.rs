@@ -27,9 +27,14 @@ type NodeMeasureFn = StackSafe<Box<MeasureFn>>;
 
 struct NodeContext {
     measure: NodeMeasureFn,
+    preserve_fractional_height: bool,
 }
 pub struct TaffyLayoutEngine {
     taffy: TaffyTree<NodeContext>,
+    inline_styles:FxHashMap<NodeId,crate::css_inline::InlineStyle>,
+    inline_layouts:FxHashMap<NodeId,taffy::Layout>,
+    inline_text:FxHashMap<NodeId,std::rc::Rc<crate::css_inline_text::InlineText>>,
+    inline_fragments:FxHashMap<NodeId,Vec<taffy::Layout>>,
     absolute_layout_bounds: FxHashMap<LayoutId, Bounds<Pixels>>,
     /// Unrounded absolute border-box top-left per-node coordinate in device pixels.
     absolute_outer_origins: FxHashMap<LayoutId, Point<f32>>,
@@ -45,6 +50,9 @@ impl TaffyLayoutEngine {
         taffy.disable_rounding();
         TaffyLayoutEngine {
             taffy,
+            inline_styles:Default::default(),inline_layouts:Default::default(),
+            inline_text:Default::default(),
+            inline_fragments:Default::default(),
             absolute_layout_bounds: FxHashMap::default(),
             absolute_outer_origins: FxHashMap::default(),
             computed_layouts: FxHashSet::default(),
@@ -54,6 +62,9 @@ impl TaffyLayoutEngine {
 
     pub fn clear(&mut self) {
         self.taffy.clear();
+        self.inline_styles.clear();self.inline_layouts.clear();
+        self.inline_text.clear();
+        self.inline_fragments.clear();
         self.absolute_layout_bounds.clear();
         self.absolute_outer_origins.clear();
         self.computed_layouts.clear();
@@ -68,7 +79,7 @@ impl TaffyLayoutEngine {
     ) -> LayoutId {
         let taffy_style = style.to_taffy(rem_size, scale_factor);
 
-        if children.is_empty() {
+        let id=if children.is_empty() {
             self.taffy
                 .new_leaf(taffy_style)
                 .expect(EXPECT_MESSAGE)
@@ -79,7 +90,36 @@ impl TaffyLayoutEngine {
                 .new_with_children(taffy_style, LayoutId::to_taffy_slice(children))
                 .expect(EXPECT_MESSAGE)
                 .into()
+        };
+        self.record_inline_style(id,&style,rem_size,scale_factor);
+        id
+    }
+
+    fn record_inline_style(&mut self,id:LayoutId,style:&Style,rem:Pixels,scale:f32) {
+        if let Some(css)=&style.css_layout {
+            let p=&css.properties;
+            let font=style.text.font_size.map_or(css.font_px,|f|f.to_pixels(rem).0);
+            self.inline_styles.insert(id.0,crate::css_inline::InlineStyle {
+                display:p.get("display").cloned().unwrap_or_default(),
+                line_height:style.text.line_height.map_or(font*1.2,|h|h.to_pixels(crate::px(font).into(),rem).0)*scale,
+                baseline:0.,
+                align:p.get("text-align").cloned().unwrap_or_default(),vertical_align:p.get("vertical-align").cloned().unwrap_or_default(),
+                nowrap:matches!(p.get("white-space").map(String::as_str),Some("nowrap"|"pre")),
+            });
         }
+    }
+
+    pub(crate) fn set_inline_strut(&mut self, id: LayoutId, height: f32, baseline: f32) {
+        if let Some(style)=self.inline_styles.get_mut(&id.0) {
+            style.line_height=height; style.baseline=baseline;
+        }
+    }
+
+    fn layout(&self,id:NodeId)->&taffy::Layout {self.inline_layouts.get(&id).unwrap_or_else(||self.taffy.layout(id).expect(EXPECT_MESSAGE))}
+    pub(crate) fn register_inline_text(&mut self,id:LayoutId,text:std::rc::Rc<crate::css_inline_text::InlineText>){self.inline_text.insert(id.0,text);}
+    pub(crate) fn inline_fragments(&mut self,id:LayoutId,scale:f32)->Option<Vec<Bounds<Pixels>>> {
+        let origin=self.layout_bounds(id,scale).origin;
+        self.inline_fragments.get(&id.0).map(|fragments|fragments.iter().map(|f|Bounds::new(origin+crate::point(crate::px(f.location.x/scale),crate::px(f.location.y/scale)),crate::size(crate::px(f.size.width/scale),crate::px(f.size.height/scale)))).collect())
     }
 
     pub fn request_measured_layout(
@@ -95,13 +135,46 @@ impl TaffyLayoutEngine {
         ) -> Size<Pixels>
         + 'static,
     ) -> LayoutId {
+        self.request_measured_layout_with_height_policy(style, rem_size, scale_factor, measure, false)
+    }
+
+    pub fn request_measured_layout_with_fractional_height(
+        &mut self,
+        style: Style,
+        rem_size: Pixels,
+        scale_factor: f32,
+        measure: impl FnMut(
+            Size<Option<Pixels>>,
+            Size<AvailableSpace>,
+            &mut Window,
+            &mut App,
+        ) -> Size<Pixels>
+        + 'static,
+    ) -> LayoutId {
+        self.request_measured_layout_with_height_policy(style, rem_size, scale_factor, measure, true)
+    }
+
+    fn request_measured_layout_with_height_policy(
+        &mut self,
+        style: Style,
+        rem_size: Pixels,
+        scale_factor: f32,
+        measure: impl FnMut(
+            Size<Option<Pixels>>,
+            Size<AvailableSpace>,
+            &mut Window,
+            &mut App,
+        ) -> Size<Pixels>
+        + 'static,
+        preserve_fractional_height: bool,
+    ) -> LayoutId {
         let taffy_style = style.to_taffy(rem_size, scale_factor);
         let measure = Box::new(measure) as Box<MeasureFn>;
         #[cfg(feature = "stacker")]
         let measure = StackSafe::new(measure);
 
         self.taffy
-            .new_leaf_with_context(taffy_style, NodeContext { measure })
+            .new_leaf_with_context(taffy_style, NodeContext { measure, preserve_fractional_height })
             .expect(EXPECT_MESSAGE)
             .into()
     }
@@ -232,11 +305,7 @@ impl TaffyLayoutEngine {
             transform(available_space.height),
         );
 
-        self.taffy
-            .compute_layout_with_measure(
-                id.into(),
-                available_space.into(),
-                |input, _id, node_context, style| {
+        let measure=|input, _id, node_context:Option<&mut NodeContext>, style:&taffy::Style| {
                     taffy::compute_leaf_layout(
                         input,
                         style,
@@ -270,12 +339,20 @@ impl TaffyLayoutEngine {
                                 window,
                                 cx,
                             );
-                            snap_measured_size_to_device_pixels(measured_size, scale_factor).into()
+                            measured_size_to_device_pixels(
+                                measured_size,
+                                scale_factor,
+                                node_context.preserve_fractional_height,
+                            ).into()
                         },
                     )
-                },
-            )
-            .expect(EXPECT_MESSAGE);
+                };
+        if self.inline_styles.values().any(|s|s.display.starts_with("inline")) {
+            let mut view=crate::css_inline::InlineTree::new(&mut self.taffy,&mut self.inline_layouts,&mut self.inline_fragments,&self.inline_styles,&self.inline_text,scale_factor,measure);
+            taffy::compute_root_layout(&mut view,id.into(),available_space.into());
+        } else {
+            self.taffy.compute_layout_with_measure(id.into(),available_space.into(),measure).expect(EXPECT_MESSAGE);
+        }
     }
 
     // Pixel snapping
@@ -305,13 +382,16 @@ impl TaffyLayoutEngine {
     //     authored absolute lengths are rounded in `to_taffy`. This
     //     includes borders, padding, gaps, and explicit sizes.
     //     Custom-measured leaf nodes have their measured sizes rounded up
-    //     to integer device-pixel lengths.
+    //     to integer device-pixel lengths. A measured text leaf can explicitly
+    //     retain fractional height so a stack sums line boxes before rounding.
     //
     //  2. Post-layout edge snapping. After Taffy resolves the tree, layout
     //     relationships such as flex shares, grid tracks, percentages, and
     //     centering can produce new fractional edge positions. Boxes now
     //     have edges in absolute coordinates, and snapping must decide
-    //     where those edges land on the device-pixel grid.
+    //     where those edges land on the device-pixel grid. CSS inline text
+    //     retains its fractional line-box origin so glyphs, carets and hits
+    //     share the baseline chosen by the inline formatting context.
     //
     // Ideally, post-layout snapping would satisfy:
     //
@@ -353,15 +433,46 @@ impl TaffyLayoutEngine {
     // snapped independently, but the raw content-box origin can carry a
     // 1dp residual into descendants.
 
+    /// The unsnapped content box used by layout-dependent conditions. Paint
+    /// bounds include borders/padding and deliberately snap to device pixels.
+    pub fn layout_content_size(&self, id: LayoutId, scale_factor: f32) -> Size<Pixels> {
+        let layout = self.layout(id.into());
+        Size {
+            width: Pixels(
+                (layout.size.width
+                    - layout.padding.left
+                    - layout.padding.right
+                    - layout.border.left
+                    - layout.border.right
+                    - layout.scrollbar_size.width)
+                    .max(0.)
+                    / scale_factor,
+            ),
+            height: Pixels(
+                (layout.size.height
+                    - layout.padding.top
+                    - layout.padding.bottom
+                    - layout.border.top
+                    - layout.border.bottom
+                    - layout.scrollbar_size.height)
+                    .max(0.)
+                    / scale_factor,
+            ),
+        }
+    }
+
     pub fn layout_bounds(&mut self, id: LayoutId, scale_factor: f32) -> Bounds<Pixels> {
         if let Some(layout) = self.absolute_layout_bounds.get(&id).cloned() {
             return layout;
         }
 
-        let layout = self.taffy.layout(id.into()).expect(EXPECT_MESSAGE);
+        let layout = self.layout(id.into());
         let layout_location = layout.location;
         let layout_size = layout.size;
-        let parent = self.taffy.parent(id.0);
+        // Taffy 0.15 hoists absolute/fixed boxes to their containing block.
+        // Their locations are relative to that block, not necessarily their
+        // semantic parent (which can be an intervening static element).
+        let parent = self.coordinate_parent(id.0);
 
         let absolute_outer_origin = match parent {
             Some(parent_id) => {
@@ -379,14 +490,48 @@ impl TaffyLayoutEngine {
             .insert(id, absolute_outer_origin);
 
         let absolute_far = absolute_outer_origin + Point::from(Size::from(layout_size));
-        let snapped_bounds = Bounds::from_corners(
-            absolute_outer_origin.map(round_half_toward_zero),
-            absolute_far.map(round_half_toward_zero),
-        );
+        let is_inline_text = self
+            .inline_text
+            .get(&id.0)
+            .is_some_and(|text| text.placed.borrow().is_some());
+        // Inline glyph placements are relative to the fractional line-box
+        // origin. Snapping that origin independently shifts the baseline and
+        // the matching caret/hit coordinates, even when the line baseline is
+        // already on a device pixel. Keep these text leaves in layout space;
+        // their surrounding boxes still use the regular edge snapping.
+        let paint_bounds = if is_inline_text {
+            Bounds::from_corners(absolute_outer_origin, absolute_far)
+        } else {
+            Bounds::from_corners(
+                absolute_outer_origin.map(round_half_toward_zero),
+                absolute_far.map(round_half_toward_zero),
+            )
+        };
 
-        let bounds = (snapped_bounds / scale_factor).map(Pixels);
+        let bounds = (paint_bounds / scale_factor).map(Pixels);
         self.absolute_layout_bounds.insert(id, bounds);
         bounds
+    }
+
+    fn coordinate_parent(&self,id:NodeId)->Option<NodeId> {
+        use taffy::style::CoreStyle;
+        let position=self.taffy.style(id).expect(EXPECT_MESSAGE).position;
+        let mut parent=self.taffy.parent(id);
+        if !position.is_out_of_flow(){return parent}
+        while let Some(candidate)=parent {
+            let next=self.taffy.parent(candidate);
+            if next.is_none()||self.taffy.style(candidate).expect(EXPECT_MESSAGE).is_containing_block().for_position(position){return Some(candidate)}
+            parent=next;
+        }
+        None
+    }
+
+    /// Logical bounds before device pixel snapping, for ratio-based interaction.
+    pub fn unsnapped_layout_bounds(&mut self, id: LayoutId, scale_factor: f32) -> Bounds<Pixels> {
+        self.layout_bounds(id, scale_factor);
+        let origin = self.absolute_outer_origins[&id];
+        let layout = self.layout(id.into());
+        (Bounds::new(origin, Size::from(layout.size)) / scale_factor).map(Pixels)
     }
 }
 
@@ -420,8 +565,18 @@ impl From<LayoutId> for NodeId {
     }
 }
 
-fn snap_measured_size_to_device_pixels(size: Size<Pixels>, scale_factor: f32) -> Size<f32> {
-    size.map(|d| ceil_to_device_pixel(d.0.max(0.0), scale_factor))
+fn measured_size_to_device_pixels(size: Size<Pixels>, scale_factor: f32, preserve_fractional_height: bool) -> Size<f32> {
+    Size {
+        width: ceil_to_device_pixel(size.width.0.max(0.0), scale_factor),
+        // Text stacks may retain CSS fractions until the complete row is laid
+        // out. Box edges snap later; positioned inline text retains the
+        // fractional origin used by its line's baseline calculations.
+        height: if preserve_fractional_height {
+            size.height.0.max(0.0) * scale_factor
+        } else {
+            ceil_to_device_pixel(size.height.0.max(0.0), scale_factor)
+        },
+    }
 }
 
 fn border_widths_to_taffy(
@@ -491,18 +646,64 @@ impl ToTaffy<taffy::style::Style> for Style {
             .unwrap_or_default()
         }
 
-        taffy::style::Style {
+        let size = |value: &Size<Length>| {
+            if self.preserve_fractional_size {
+                let dimension=|value: &Length| match value {
+                    Length::Definite(DefiniteLength::Absolute(value)) => taffy::style::Dimension::length(value.to_pixels(rem_size).0*scale_factor),
+                    Length::Definite(DefiniteLength::Fraction(value)) => taffy::style::Dimension::percent(*value),
+                    Length::Auto => taffy::style::Dimension::auto(),
+                };
+                TaffySize { width:dimension(&value.width), height:dimension(&value.height) }
+            } else { value.to_taffy(rem_size,scale_factor) }
+        };
+        let limits = |value: &Size<Length>| {
+            if self.preserve_fractional_size {
+                let dimension=|value: &Length| match value {
+                    Length::Definite(DefiniteLength::Absolute(value)) => taffy::style::LengthPercentageAuto::length(value.to_pixels(rem_size).0*scale_factor),
+                    Length::Definite(DefiniteLength::Fraction(value)) => taffy::style::LengthPercentageAuto::percent(*value),
+                    Length::Auto => taffy::style::LengthPercentageAuto::auto(),
+                };
+                TaffySize { width:dimension(&value.width), height:dimension(&value.height) }
+            } else { value.to_taffy(rem_size,scale_factor) }
+        };
+        let mut result=taffy::style::Style {
             display: self.display.into(),
+            box_sizing: match self.box_sizing {
+                crate::BoxSizing::BorderBox => taffy::BoxSizing::BorderBox,
+                crate::BoxSizing::ContentBox => taffy::BoxSizing::ContentBox,
+            },
             overflow: self.overflow.into(),
             scrollbar_width: self.scrollbar_width.to_taffy(rem_size, scale_factor),
             position: self.position.into(),
             inset: self.inset.to_taffy(rem_size, scale_factor),
-            size: self.size.to_taffy(rem_size, scale_factor),
-            min_size: self.min_size.to_taffy(rem_size, scale_factor),
-            max_size: self.max_size.to_taffy(rem_size, scale_factor),
+            size: size(&self.size),
+            min_size: limits(&self.min_size),
+            max_size: limits(&self.max_size),
             aspect_ratio: self.aspect_ratio,
-            margin: self.margin.to_taffy(rem_size, scale_factor),
-            padding: self.padding.to_taffy(rem_size, scale_factor),
+            margin: if self.css_layout.is_some() {
+                let value=|v:&Length| match v {
+                    Length::Auto=>taffy::LengthPercentageAuto::auto(),
+                    Length::Definite(DefiniteLength::Absolute(v))=>taffy::LengthPercentageAuto::length(v.to_pixels(rem_size).0*scale_factor),
+                    Length::Definite(DefiniteLength::Fraction(v))=>taffy::LengthPercentageAuto::percent(*v),
+                };
+                TaffyRect { left:value(&self.margin.left),right:value(&self.margin.right),top:value(&self.margin.top),bottom:value(&self.margin.bottom) }
+            } else {self.margin.to_taffy(rem_size, scale_factor)},
+            padding: if self.preserve_fractional_padding {
+                let length = |value: &DefiniteLength| match value {
+                    DefiniteLength::Absolute(value) => taffy::style::LengthPercentage::length(
+                        value.to_pixels(rem_size).0 * scale_factor,
+                    ),
+                    DefiniteLength::Fraction(value) => taffy::style::LengthPercentage::percent(*value),
+                };
+                TaffyRect {
+                    top: length(&self.padding.top),
+                    right: length(&self.padding.right),
+                    bottom: length(&self.padding.bottom),
+                    left: length(&self.padding.left),
+                }
+            } else {
+                self.padding.to_taffy(rem_size, scale_factor)
+            },
             border: border_widths_to_taffy(&self.border_widths, rem_size, scale_factor),
             align_items: self.align_items.map(Into::into).unwrap_or_default(),
             align_self: self.align_self.map(|x| x.into()),
@@ -527,7 +728,9 @@ impl ToTaffy<taffy::style::Style> for Style {
                 .map(|location| to_grid_line(&location.column))
                 .unwrap_or_default(),
             ..Default::default()
-        }
+        };
+        if let Some(css)=&self.css_layout { css.apply(&mut result, rem_size.0, scale_factor); }
+        result
     }
 }
 
@@ -756,6 +959,37 @@ impl From<Size<Pixels>> for Size<AvailableSpace> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn content_box_excludes_the_actual_scrollbar_gutter_at_each_scale() {
+        for scale in [1.0, 1.5, 2.0] {
+            for (scroll_x, scroll_y) in [(false, false), (false, true), (true, false), (true, true)] {
+                let mut engine = TaffyLayoutEngine::new();
+                let node = engine.taffy.new_leaf(taffy::Style {
+                    size: TaffySize {
+                        width: taffy::style::Dimension::length(1172.0 * scale),
+                        height: taffy::style::Dimension::length(796.0 * scale),
+                    },
+                    padding: TaffyRect {
+                        left: taffy::style::LengthPercentage::length(48.0 * scale),
+                        right: taffy::style::LengthPercentage::length(48.0 * scale),
+                        top: taffy::style::LengthPercentage::length(68.0 * scale),
+                        bottom: taffy::style::LengthPercentage::length(132.0 * scale),
+                    },
+                    scrollbar_width: 10.0 * scale,
+                    overflow: TaffyPoint {
+                        x: if scroll_x { taffy::style::Overflow::Scroll } else { taffy::style::Overflow::Hidden },
+                        y: if scroll_y { taffy::style::Overflow::Scroll } else { taffy::style::Overflow::Hidden },
+                    },
+                    ..Default::default()
+                }).unwrap();
+                engine.taffy.compute_layout(node, TaffySize::MAX_CONTENT).unwrap();
+                let size = engine.layout_content_size(node.into(), scale);
+                assert_eq!(size.width, Pixels(if scroll_y { 1066.0 } else { 1076.0 }));
+                assert_eq!(size.height, Pixels(if scroll_x { 586.0 } else { 596.0 }));
+            }
+        }
+    }
 
     #[test]
     fn border_widths_to_taffy_use_stroke_snapping() {

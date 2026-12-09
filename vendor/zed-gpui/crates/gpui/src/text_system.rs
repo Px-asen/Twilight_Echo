@@ -342,8 +342,8 @@ impl TextSystem {
             .next()
     }
 
-    /// Resolves the specified font, falling back to the default font stack if
-    /// the font fails to load.
+    /// Resolves the specified font, trying its declared fallback families in
+    /// order before the default stack if the primary family fails to load.
     ///
     /// # Panics
     ///
@@ -529,7 +529,7 @@ impl TextSystem {
     }
 
     /// Get the rasterized size and location of a specific, rendered glyph.
-    pub(crate) fn raster_bounds(&self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
+    pub fn raster_bounds(&self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
         let raster_bounds = self.raster_bounds.upgradable_read();
         if let Some(bounds) = raster_bounds.get(params) {
             Ok(*bounds)
@@ -541,7 +541,9 @@ impl TextSystem {
         }
     }
 
-    pub(crate) fn rasterize_glyph(
+    /// Rasterize one shaped glyph. Monochrome glyphs use one coverage byte per pixel
+    /// when subpixel rendering is disabled; color emoji use straight BGRA pixels.
+    pub fn rasterize_glyph(
         &self,
         params: &RenderGlyphParams,
     ) -> Result<(Size<DevicePixels>, Vec<u8>)> {
@@ -604,7 +606,8 @@ impl TextSystem {
             if let Some(font_id) = lookup_font(font) {
                 Some(font_id)
             } else {
-                let font_id = self.fallback_font_stack.iter().find_map(lookup_font);
+                let requested_fallbacks=font.fallbacks.as_ref().map(|fallbacks|fallbacks.fallback_list().iter().map(|family|Font{family:family.clone().into(),..font.clone()}).collect::<Vec<_>>()).unwrap_or_default();
+                let font_id = requested_fallbacks.iter().chain(&self.fallback_font_stack).find_map(lookup_font);
                 if let Some(font_id) = font_id {
                     font_ids.with_upgraded(|font_ids| {
                         font_ids.insert(font.clone(), CachedFont::Fallback(font_id));

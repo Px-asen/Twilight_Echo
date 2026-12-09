@@ -1009,7 +1009,8 @@ struct Shadow {
     shape_corner_radii: Corners,
     // 0 = drop shadow, 1 = inset shadow.
     inset: u32,
-    pad: u32, // align to 8 bytes
+    outset_cutout: u32,
+    cutout_bounds: Bounds,
 }
 
 struct ShadowVarying {
@@ -1126,6 +1127,9 @@ fn fs_shadow(input: ShadowVarying) -> @location(0) vec4<f32> {
         alpha = 1.0 - alpha;
         let element_distance = quad_sdf(input.position.xy, shadow.bounds, shadow.corner_radii);
         alpha *= saturate(0.5 - element_distance);
+    } else if (shadow.outset_cutout != 0u) {
+        let element_distance = quad_sdf(input.position.xy, shadow.cutout_bounds, shadow.corner_radii);
+        alpha *= saturate(0.5 + element_distance);
     }
 
     return blend_color(input.color, alpha);
@@ -1364,6 +1368,9 @@ fn fs_underline(input: UnderlineVarying) -> @location(0) vec4<f32> {
 
 // --- monochrome sprites --- //
 
+fn glyph_opacity(x:f32,r:vec4<f32>)->f32 {
+    return 1.0+r.z+r.w*clamp((x-r.x)*r.y,0.0,1.0);
+}
 struct MonochromeSprite {
     order: u32,
     pad: u32,
@@ -1372,6 +1379,7 @@ struct MonochromeSprite {
     content_mask: Bounds,
     color: Hsla,
     transformation: TransformationMatrix,
+    opacity_ramp: vec4<f32>,
 }
 
 
@@ -1380,6 +1388,7 @@ struct MonoSpriteVarying {
     @location(0) tile_position: vec2<f32>,
     @location(1) @interpolate(flat) color: vec4<f32>,
     @location(3) clip_distances: vec4<f32>,
+    @location(4) @interpolate(flat) opacity_ramp: vec4<f32>,
 }
 
 @vertex
@@ -1388,6 +1397,7 @@ fn vs_mono_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
     let sprite = load_mono_sprite(instance_id);
 
     var out = MonoSpriteVarying();
+    out.opacity_ramp=sprite.opacity_ramp;
     out.position = to_device_position_transformed(unit_vertex, sprite.bounds, sprite.transformation);
 
     out.tile_position = to_tile_position(unit_vertex, sprite.tile);
@@ -1406,20 +1416,23 @@ fn fs_mono_sprite(input: MonoSpriteVarying) -> @location(0) vec4<f32> {
         return vec4<f32>(0.0);
     }
 
-    return blend_color(input.color, alpha_corrected);
+    return blend_color(input.color, alpha_corrected*glyph_opacity(input.position.x,input.opacity_ramp));
 }
 
 // --- polychrome sprites --- //
 
 struct PolychromeSprite {
     order: u32,
-    pad: u32,
+    clamp_to_edge: u32,
     tile: AtlasTile,
     grayscale: u32,
     opacity: f32,
     bounds: Bounds,
     content_mask: Bounds,
     corner_radii: Corners,
+    opacity_ramp: vec4<f32>,
+    texture_coordinates: Bounds,
+    corner_bounds: Bounds,
 }
 
 
@@ -1428,6 +1441,8 @@ struct PolySpriteVarying {
     @location(0) tile_position: vec2<f32>,
     @location(1) @interpolate(flat) sprite_id: u32,
     @location(2) @interpolate(flat) opacity: f32,
+    @location(4) @interpolate(flat) opacity_ramp: vec4<f32>,
+    @location(5) @interpolate(flat) tile_limits: vec4<f32>,
 }
 
 @vertex
@@ -1436,9 +1451,22 @@ fn vs_poly_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
     let sprite = load_poly_sprite(instance_id);
 
     var out = PolySpriteVarying();
+    out.opacity_ramp=sprite.opacity_ramp;
     let clipped = clip_to_mask(unit_vertex, sprite.bounds, sprite.content_mask);
     out.position = to_device_position_impl(clipped.position);
-    out.tile_position = to_tile_position(clipped.unit_vertex, sprite.tile);
+    out.tile_position = to_tile_position(
+        sprite.texture_coordinates.origin + clipped.unit_vertex * sprite.texture_coordinates.size,
+        sprite.tile);
+    let atlas_size = vec2<f32>(textureDimensions(t_sprite, 0));
+    let source_min = vec2<f32>(sprite.tile.bounds.origin) + sprite.texture_coordinates.origin * vec2<f32>(sprite.tile.bounds.size);
+    let source_max = source_min + sprite.texture_coordinates.size * vec2<f32>(sprite.tile.bounds.size);
+    let source_center = (source_min + source_max) * 0.5;
+    out.tile_limits = vec4<f32>(
+        min(source_min + vec2<f32>(0.5), source_center) / atlas_size,
+        max(source_max - vec2<f32>(0.5), source_center) / atlas_size);
+    if (sprite.clamp_to_edge == 0u) {
+        out.tile_limits = vec4<f32>(-1.0, -1.0, 2.0, 2.0);
+    }
     let simple = !has_rounded_corners(sprite.corner_radii) && sprite.grayscale == 0u;
     out.sprite_id = instance_id | select(0u, SIMPLE_PRIMITIVE_FLAG, simple);
     out.opacity = sprite.opacity;
@@ -1447,7 +1475,8 @@ fn vs_poly_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
 
 @fragment
 fn fs_poly_sprite(input: PolySpriteVarying) -> @location(0) vec4<f32> {
-    var color = textureSample(t_sprite, s_sprite, input.tile_position);
+    var color = textureSample(t_sprite, s_sprite, clamp(input.tile_position, input.tile_limits.xy, input.tile_limits.zw));
+    color.a*=glyph_opacity(input.position.x,input.opacity_ramp);
     if ((input.sprite_id & SIMPLE_PRIMITIVE_FLAG) != 0u) {
         return blend_color(color, input.opacity);
     }
@@ -1456,7 +1485,7 @@ fn fs_poly_sprite(input: PolySpriteVarying) -> @location(0) vec4<f32> {
     if (sprite.grayscale != 0u) {
         color = vec4<f32>(vec3<f32>(dot(color.rgb, GRAYSCALE_FACTORS)), color.a);
     }
-    let distance = quad_sdf(input.position.xy, sprite.bounds, sprite.corner_radii);
+    let distance = quad_sdf(input.position.xy, sprite.corner_bounds, sprite.corner_radii);
     return blend_color(color, input.opacity * saturate(0.5 - distance));
 }
 

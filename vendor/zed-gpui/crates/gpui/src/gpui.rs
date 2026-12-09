@@ -51,6 +51,11 @@ mod scene;
 mod shared_uri;
 mod spring;
 mod style;
+mod css_layout;
+mod css_inline;
+mod css_inline_text;
+mod css_text;
+mod css_stacking;
 mod styled;
 mod subscription;
 mod svg_renderer;
@@ -143,6 +148,9 @@ pub use scene::*;
 pub use shared_uri::*;
 pub use spring::*;
 pub use style::*;
+pub use css_layout::CssLayout;
+pub use css_text::{CssTextStyle,CssTextDecoration,PreparedCssText};
+pub use css_stacking::CssStackingStyle;
 pub use styled::*;
 pub use subscription::*;
 pub use svg_renderer::*;
@@ -162,6 +170,11 @@ pub(crate) use tab_stop::*;
 use std::{any::Any, future::Future};
 
 use key_dispatch::*;
+#[cfg(feature = "test-support")]
+pub use key_dispatch::rollback_regression::{
+    truncate_active_deferred_suffix_preserves_ancestor_stacks,
+    truncate_active_deferred_tree_then_rebuild_has_no_stale_parent,
+};
 
 mod seal {
     /// A mechanism for restricting implementations of a trait to only those in GPUI.
