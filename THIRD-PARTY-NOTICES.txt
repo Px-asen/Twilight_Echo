@@ -96,6 +96,43 @@ actual engine sample rate through 768 kHz. The Meier choice is the official
 BS2B JMEIER profile. Original sources and COPYING are retained under
 audio-engine/third_party/bs2b; no separate runtime library is required.
 
+Rhine interface sound synthesis and generated PCM
+Copyright (c) 2026 LBEILC
+Copyright (c) 2026 RonaldDeng (music adaptation and subsequent modifications)
+License: MIT
+Source: Twilight-Echo-plugins commit 08f3719,
+plugins/rhine-lab/src/audio.ts, synthesizeSound.
+
+The six embedded interface cues (tick, column, open, back, ui-tick, page-open)
+are offline renders of the source oscillator/noise program, not recorded sound
+samples. The generation script, asset provenance and original license are in
+scripts/build-gpui-rhine-sounds.cjs and crates/twilight-app/src/rhine_audio/assets.
+Atmosphere music is read separately from an installed Rhine package. This
+notice does not relicense that package's visual assets, fonts or other media.
+
+Rhine MiSans native faces
+Copyright © 2020-2025 Beijing Xiaomi Mobile Software Co.,Ltd. All Rights Reserved.
+Source: com.twilightecho.experience.rhine-lab 0.2.9, dist/fonts/MiSans-Light.woff2,
+MiSans-Regular.woff2 and MiSans-Demibold.woff2.
+License: resources/font/rhine/MiSans-license.pdf.
+The original WOFF2, package NOTICE and license are retained in resources/font/rhine.
+scripts/build-gpui-rhine-font.py converts the same glyph outlines and metrics to
+resources/font/native/Rhine-{Light,Regular,Demibold}.ttf and assigns isolated
+DirectWrite families Twilight Rhine Light, Regular and Demibold at CSS weights
+300, 400 and 600. The original internal weights are 250, 330 and 450; the pinned
+consumer's @font-face declarations map those faces to 300, 400 and 600.
+
+Playlist Bridge 2.0.0 and 2.0.1
+Author: IRIS-SCI. License declared by plugin.json: MIT.
+Source: https://github.com/IRIS-SCI/twilight-playlist-bridge
+The reviewed package's scanner, parsers, settings form and command lifecycle
+are bundled in crates/twilight-plugins/src/runtime/playlist_bridge_program.mjs.
+Native adapters replace filesystem, path and text-codepage primitives; the
+async scanner yields before its work to respect the bounded QuickJS C stack.
+The unmodified packages and their manifests/READMEs are retained in
+crates/twilight-plugins/tests/fixtures/playlist-bridge-2.0.0/plugin.tep and
+crates/twilight-plugins/tests/fixtures/playlist-bridge-2.0.1/plugin.tep.
+
 MIT License (applies to the MIT components named above)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
