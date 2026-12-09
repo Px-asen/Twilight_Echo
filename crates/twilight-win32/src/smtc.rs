@@ -25,7 +25,20 @@ use windows::Media::{
     SystemMediaTransportControlsButton, SystemMediaTransportControlsButtonPressedEventArgs,
     SystemMediaTransportControlsDisplayUpdater, SystemMediaTransportControlsTimelineProperties,
 };
-use windows::Storage::Streams::RandomAccessStreamReference;
+use windows::Storage::Streams::{IRandomAccessStream,RandomAccessStreamReference};
+fn thumbnail_reference(value:&str)->Option<RandomAccessStreamReference>{
+    if value.starts_with("data:image/"){
+        use base64::Engine as _;
+        use windows::Win32::{UI::Shell::SHCreateMemStream,System::WinRT::{BSOS_DEFAULT,CreateRandomAccessStreamOverStream}};
+        let (mime,encoded)=value.split_once(',')?;
+        if !mime.ends_with(";base64")||encoded.len()>35*1024*1024{return None}
+        let bytes=base64::engine::general_purpose::STANDARD.decode(encoded).ok()?;
+        // SHCreateMemStream copies the bytes. Keep non-persistent artwork off disk.
+        let input=unsafe{SHCreateMemStream(Some(&bytes))}?;
+        let stream:IRandomAccessStream=unsafe{CreateRandomAccessStreamOverStream(&input,BSOS_DEFAULT)}.ok()?;
+        RandomAccessStreamReference::CreateFromStream(&stream).ok()
+    }else{let uri=Uri::CreateUri(&HSTRING::from(value)).ok()?;RandomAccessStreamReference::CreateFromUri(&uri).ok()}
+}
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::WinRT::{
@@ -436,8 +449,7 @@ impl WorkerComState {
             }
         }
         if !update.cover_uri.is_empty() {
-            if let Ok(uri) = Uri::CreateUri(&HSTRING::from(&update.cover_uri))
-                && let Ok(stream_ref) = RandomAccessStreamReference::CreateFromUri(&uri)
+            if let Some(stream_ref)=thumbnail_reference(&update.cover_uri)
             {
                 let _ = self.display.SetThumbnail(&stream_ref);
             }
@@ -612,7 +624,7 @@ impl WindowsSmtcService {
         }
     }
 
-    /// Creates a controller with the default `com.TwilightEcho.music` AUMID.
+    /// Creates a controller with the default `com.TwilightEcho.gpui` AUMID.
     pub fn with_default_identity() -> Self {
         Self::new(WINDOWS_APP_USER_MODEL_ID)
     }

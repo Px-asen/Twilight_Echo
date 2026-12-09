@@ -8,7 +8,7 @@
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Bounds, Context, ElementId, FontWeight, Hsla, IntoElement, KeyDownEvent,
+    AnyElement, App, Bounds, Context, ElementId, FontWeight, Hsla, IntoElement,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PathBuilder, Pixels,
     Point, Render, RenderOnce, ScrollHandle, SharedString, Window, canvas, div, img,
     linear_color_stop, linear_gradient, point, px, rgb, rgba, size,
@@ -19,11 +19,25 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use twilight_theme::ThemeIconSlot;
 use twilight_ui::{
-    ActiveThemeState, BohrButton, BohrButtonSize, BohrButtonVariant, BohrIconButton, BohrInput,
-    BohrSlider, BohrSwitch, CoverImg, ExplicitBadge, FluidBackdropView, LiquidGlassBox,
-    OverlayScrollbar, ProgressScrubBar, SearchField, ThemeIcon, resolve_image_source, ui_svg_icon,
-    ui_svgs,
+    ActiveLocaleState, ActiveThemeState, BohrButton, BohrButtonSize, BohrButtonVariant,
+    BohrIconButton, BohrInput, BohrSlider, BohrSwitch, ContextMenuEntry, ContextMenuOverlay,
+    CoverImg, ExplicitBadge, FluidBackdropView, LiquidGlassBox, OverlayScrollbar, ProgressScrubBar,
+    SearchField, ThemeIcon, UiLocale, l, resolve_image_source, ui_svg_icon, ui_svgs,
 };
+
+#[path = "network_form.rs"]
+mod network_form;
+#[path = "network_view.rs"]
+mod network_view;
+
+#[path = "search_page.rs"]
+pub(crate) mod search_page;
+#[path = "zone_dialogs.rs"]
+pub mod zone_dialogs;
+pub use zone_dialogs::*;
+#[path = "plugin_modals.rs"]
+pub mod plugin_modals;
+pub use plugin_modals::*;
 
 /// Generic `Render` host wrapper for mounting any [`IntoElement`] hub view as a stateful GPUI `Entity`.
 pub struct HubPageHost<V: Clone + IntoElement + 'static> {
@@ -82,6 +96,7 @@ impl<A> ActionBus<A> {
 
 #[derive(Clone, Copy)]
 struct HubPalette {
+    embedded: bool,
     primary: Hsla,
     primary_soft: Hsla,
     primary_line: Hsla,
@@ -104,9 +119,13 @@ struct HubPalette {
 
 impl HubPalette {
     fn resolve(cx: &App) -> Self {
-        if let Some(t) = ActiveThemeState::try_global(cx) {
+        Self::from_theme(ActiveThemeState::try_global(cx))
+    }
+    fn from_theme(theme: Option<&ActiveThemeState>) -> Self {
+        if let Some(t) = theme {
             let p = &t.palette;
             Self {
+                embedded: false,
                 primary: p.primary,
                 primary_soft: p.primary_soft,
                 primary_line: p.primary_line,
@@ -130,6 +149,7 @@ impl HubPalette {
             let primary: Hsla = rgb(0x3b82f6).into();
             let danger: Hsla = rgb(0xef4444).into();
             Self {
+                embedded: false,
                 primary,
                 primary_soft: primary.opacity(0.14),
                 primary_line: primary.opacity(0.28),
@@ -213,6 +233,7 @@ fn hub_card(pal: &HubPalette) -> gpui::Div {
         .bg(pal.card_bg)
         .border_1()
         .border_color(pal.card_border)
+        .when(pal.embedded, |d| d.rounded_none().bg(gpui::Hsla::transparent_black()).border_0().border_b_1())
 }
 
 fn hub_header(
@@ -291,7 +312,7 @@ fn hub_banner(message: impl Into<SharedString>, is_error: bool, pal: &HubPalette
             .size(px(15.0))
             .color(fg),
         )
-        .child(message.into())
+        .child(div().flex_1().min_w_0().child(message.into()))
         .into_any_element()
 }
 
@@ -394,7 +415,37 @@ fn make_focus_handle(id: &str, window: &mut Window, cx: &mut App) -> gpui::Focus
     ent.read(cx).clone()
 }
 
-/// Renders a masked password/secret text input that edits the real unmasked string cleanly.
+/// Builds a masked [`BohrInput`] backed by `SettingsTextInput` (`EntityInputHandler` / `WM_CHAR` / IME).
+fn build_secret_input(
+    id: impl Into<SharedString>,
+    raw_value: String,
+    placeholder: impl Into<SharedString>,
+    disabled: bool,
+    focus_handle: Option<gpui::FocusHandle>,
+    pal: &HubPalette,
+    on_change: impl Fn(String, &mut Window, &mut App) + 'static,
+    on_submit: Option<Arc<dyn Fn(&str, &mut Window, &mut App)>>,
+) -> BohrInput {
+    let mut input = BohrInput::new(ElementId::Name(id.into()), raw_value)
+        .masked(true)
+        .placeholder(placeholder)
+        .disabled(disabled)
+        .h(px(36.0))
+        .w_full()
+        .rounded(pal.radius_md)
+        .on_change(on_change);
+    if let Some(fh) = focus_handle {
+        input = input.track_focus(fh);
+    }
+    if let Some(sub) = on_submit {
+        input = input.on_submit(move |val, win, app| sub(val, win, app));
+    }
+    input
+}
+
+/// Renders a masked password/secret text input that edits the real unmasked string cleanly
+/// via [`BohrInput`] (`SettingsTextInput` `EntityInputHandler` for `WM_CHAR` / IME) and records
+/// its bounds in [`twilight_ui::audit`].
 fn render_secret_input(
     id: impl Into<SharedString>,
     raw_value: String,
@@ -402,78 +453,29 @@ fn render_secret_input(
     disabled: bool,
     focus_handle: gpui::FocusHandle,
     pal: &HubPalette,
-    window: &Window,
+    _window: &Window,
     on_change: impl Fn(String, &mut Window, &mut App) + 'static,
     on_submit: Option<Arc<dyn Fn(&str, &mut Window, &mut App)>>,
 ) -> AnyElement {
     let id_str: SharedString = id.into();
-    let is_focused = focus_handle.is_focused(window);
-    let show_placeholder = raw_value.is_empty();
-    let display = if show_placeholder {
-        placeholder.into()
-    } else {
-        SharedString::from("•".repeat(raw_value.chars().count()))
-    };
-    let on_chg = Arc::new(on_change);
-
+    let audit_id = id_str.to_string();
+    let input = build_secret_input(
+        id_str,
+        raw_value,
+        placeholder,
+        disabled,
+        Some(focus_handle),
+        pal,
+        on_change,
+        on_submit,
+    );
     div()
-        .id(ElementId::Name(id_str))
-        .flex()
-        .items_center()
-        .h(px(36.0))
-        .px(px(12.0))
-        .rounded(pal.radius_md)
-        .bg(pal.card_bg)
-        .border_1()
-        .border_color(if is_focused {
-            pal.primary
-        } else {
-            pal.card_border
+        .w_full()
+        .min_w_0()
+        .on_children_prepainted(move |bounds, _, cx| {
+            twilight_ui::audit::record(audit_id.clone(), bounds, cx);
         })
-        .text_size(px(14.0))
-        .text_color(if show_placeholder {
-            pal.fg_muted
-        } else {
-            pal.fg
-        })
-        .track_focus(&focus_handle)
-        .when(disabled, |d| d.opacity(0.5))
-        .when(!disabled, |d| {
-            let fh = focus_handle.clone();
-            let cur = raw_value;
-            d.cursor_pointer()
-                .on_mouse_down(MouseButton::Left, move |_, win, app| {
-                    win.focus(&fh, app);
-                })
-                .on_key_down(
-                    move |ev: &KeyDownEvent, win, app| match ev.keystroke.key.as_str() {
-                        "enter" => {
-                            if let Some(ref sub) = on_submit {
-                                sub(&cur, win, app);
-                            }
-                        }
-                        "backspace" => {
-                            let mut next = cur.clone();
-                            next.pop();
-                            on_chg(next, win, app);
-                        }
-                        "escape" => {
-                            on_chg(String::new(), win, app);
-                        }
-                        _ => {
-                            if let Some(ref key_char) = ev.keystroke.key_char
-                                && !ev.keystroke.modifiers.control
-                                && !ev.keystroke.modifiers.alt
-                            {
-                                let mut next = cur.clone();
-                                next.push_str(key_char);
-                                on_chg(next, win, app);
-                            }
-                        }
-                    },
-                )
-        })
-        .child(div().flex_1().min_w_0().text_ellipsis().child(display))
+        .child(input)
         .into_any_element()
 }
 
@@ -670,12 +672,21 @@ impl StreamingTab {
     }
 
     pub const fn label(self) -> &'static str {
-        match self {
-            Self::Home => "推荐首页",
-            Self::Discover => "发现广场",
-            Self::Library => "我的音乐库",
-            Self::Cloud => "音乐云盘",
-            Self::Search => "搜索",
+        self.label_for(UiLocale::ZhCn)
+    }
+
+    pub const fn label_for(self, locale: UiLocale) -> &'static str {
+        match (self, locale) {
+            (Self::Home, UiLocale::EnUs) => "Home",
+            (Self::Home, UiLocale::ZhCn) => "推荐首页",
+            (Self::Discover, UiLocale::EnUs) => "Discover",
+            (Self::Discover, UiLocale::ZhCn) => "发现广场",
+            (Self::Library, UiLocale::EnUs) => "My Library",
+            (Self::Library, UiLocale::ZhCn) => "我的音乐库",
+            (Self::Cloud, UiLocale::EnUs) => "Music Cloud",
+            (Self::Cloud, UiLocale::ZhCn) => "音乐云盘",
+            (Self::Search, UiLocale::EnUs) => "Search",
+            (Self::Search, UiLocale::ZhCn) => "搜索",
         }
     }
 
@@ -706,11 +717,19 @@ impl StreamingSearchKind {
     }
 
     pub const fn label(self) -> &'static str {
-        match self {
-            Self::Songs => "歌曲",
-            Self::Albums => "专辑",
-            Self::Playlists => "歌单",
-            Self::Artists => "歌手",
+        self.label_for(UiLocale::ZhCn)
+    }
+
+    pub const fn label_for(self, locale: UiLocale) -> &'static str {
+        match (self, locale) {
+            (Self::Songs, UiLocale::EnUs) => "Songs",
+            (Self::Songs, UiLocale::ZhCn) => "歌曲",
+            (Self::Albums, UiLocale::EnUs) => "Albums",
+            (Self::Albums, UiLocale::ZhCn) => "专辑",
+            (Self::Playlists, UiLocale::EnUs) => "Playlists",
+            (Self::Playlists, UiLocale::ZhCn) => "歌单",
+            (Self::Artists, UiLocale::EnUs) => "Artists",
+            (Self::Artists, UiLocale::ZhCn) => "歌手",
         }
     }
 }
@@ -885,6 +904,8 @@ pub struct StreamingDetailState {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct StreamingPageModel {
+    #[serde(default)]
+    pub search_status: StreamingSearchStatus,
     pub active_provider_id: String,
     pub providers: Vec<StreamingProviderOption>,
     pub active_tab: StreamingTab,
@@ -927,6 +948,116 @@ pub struct StreamingPageModel {
     pub error: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchDownloadTaskSummary {
+    pub id: String,
+    pub provider_id: String,
+    pub title: String,
+    pub artist: String,
+    pub requested_quality: String,
+    pub actual_quality: Option<String>,
+    pub quality_verified: bool,
+    pub status: String,
+    pub progress: f64,
+    pub file_size: Option<u64>,
+    pub error: Option<String>,
+    pub warning: Option<String>,
+    pub indexed: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamingSearchStatus {
+    #[serde(default)]
+    pub can_manage_ncm_playlists: bool,
+    /// The original search range is page-relative. Navigation history copies it with the results.
+    #[serde(skip)]
+    pub selection_anchor: Option<usize>,
+    #[serde(skip)]
+    pub selection_context: Option<(String, StreamingSearchKind, String)>,
+    pub native: bool,
+    pub offset: usize,
+    pub source_open: bool,
+    #[serde(default)]
+    pub available_kinds: Vec<StreamingSearchKind>,
+    #[serde(default)]
+    pub unavailable_sources: Vec<String>,
+    #[serde(default)]
+    pub display_offset: usize,
+    #[serde(default)]
+    pub double_click_to_play: bool,
+    pub sources: Vec<(String, String)>,
+    #[serde(default)]
+    pub source_icons: std::collections::BTreeMap<String, String>,
+    pub warnings: Vec<String>,
+    pub busy: bool,
+    pub notice: Option<String>,
+    pub action_error: Option<String>,
+    #[serde(default)]
+    pub collections: Vec<StreamingCollectionItem>,
+    #[serde(default)]
+    pub metadata_links: std::collections::BTreeMap<String, SearchMetadataLinks>,
+    #[serde(default)]
+    pub detail: Option<StreamingCollectionItem>,
+    #[serde(default)]
+    pub total_unknown: bool,
+    #[serde(default)]
+    pub context_menu_row: Option<usize>,
+    #[serde(default)]
+    pub context_menu_pos: Option<[f32; 2]>,
+    #[serde(default)]
+    pub context_menu_track_ids: Vec<String>,
+    #[serde(default)]
+    pub context_menu_has_mv: bool,
+    #[serde(default)]
+    pub context_menu_has_local: bool,
+    #[serde(default)]
+    pub context_menu_can_like_provider: bool,
+    #[serde(default)]
+    pub context_menu_can_download: bool,
+    #[serde(default)]
+    pub context_menu_local_playlists: Vec<(String, String)>,
+    #[serde(default)]
+    pub context_menu_aggregate_playlists: Vec<(String, String)>,
+    #[serde(default)]
+    pub context_menu_provider_playlists: Vec<(String, String)>,
+    #[serde(default)]
+    pub downloads_panel_open: bool,
+    #[serde(default)]
+    pub download_tasks: Vec<SearchDownloadTaskSummary>,
+    #[serde(skip)]
+    pub pending_open_mv: Option<(u64, String)>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchMetadataLinks {
+    pub artist: bool,
+    pub album: bool,
+    pub artists: Vec<SearchArtistLink>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchArtistLink {
+    pub id: Option<String>,
+    pub name: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamingCollectionItem {
+    pub key: String,
+    pub kind: StreamingSearchKind,
+    pub title: String,
+    pub subtitle: String,
+    pub cover: Option<String>,
+    pub count: Option<usize>,
+    pub provider: String,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum StreamingAction {
     SelectTab(StreamingTab),
@@ -936,8 +1067,13 @@ pub enum StreamingAction {
     SubmitSearch(String),
     SetSearchKind(StreamingSearchKind),
     SetSearchSource(String),
+    ToggleSearchSource(bool),
+    PreviousSearchPage,
+    RetrySearch,
+    CancelSearch,
     LoadMoreSearch,
     PlayTrack {
+        row:usize,
         track_id: String,
         context_key: String,
     },
@@ -972,8 +1108,58 @@ pub enum StreamingAction {
     ToggleDetailSortDirection,
     UpdateDetailFilter(String),
     ToggleSelectTrack(String),
+    SearchTrackClick { row: usize, track_id: String, count: usize, control: bool, shift: bool },
+    SelectSearchPage,
     ClearSelection,
     BatchFavoriteSelected,
+    PickSearchNcmPlaylist,
+    PlayNextTrack(String),
+    CopyTrackNames(Vec<String>),
+    OpenTrackArtist {
+        track_id: String,
+        artist_id: Option<String>,
+        artist_name: String,
+    },
+    OpenTrackAlbum {
+        track_id: String,
+        album_id: Option<String>,
+        album_name: String,
+    },
+    OpenTrackInfo(String),
+    LikeProviderTrack(Vec<String>),
+    AddTracksToPlaylist {
+        track_ids: Vec<String>,
+        playlist_id: Option<String>,
+        new_name: Option<String>,
+    },
+    AddTracksToProviderPlaylist {
+        track_ids: Vec<String>,
+        playlist_id: String,
+    },
+    AddTracksToAggregate {
+        track_ids: Vec<String>,
+        aggregate_id: Option<String>,
+        new_name: Option<String>,
+    },
+    DownloadTrackWithQuality {
+        track_id: String,
+        quality: String,
+    },
+    BatchDeleteLocalSelected,
+    OpenTrackContextMenu {
+        row: usize,
+        track_id: String,
+        pos_x: f32,
+        pos_y: f32,
+    },
+    CloseTrackContextMenu,
+    OpenDownloadsPanel,
+    CloseDownloadsPanel,
+    RetryDownloadTask(String),
+    CancelDownloadTask(String),
+    PlayDownloadedTask(String),
+    AddDownloadedToLibrary(String),
+    RevealDownloadedTask(String),
 }
 
 pub type StreamingActions = ActionBus<StreamingAction>;
@@ -1011,13 +1197,26 @@ pub fn filtered_sorted_detail_tracks(detail: &StreamingDetailState) -> Vec<&Stre
 
 #[derive(Clone, IntoElement)]
 pub struct StreamingPageView {
+    search_player_rect:Option<crate::metrics::ShellRect>,
+    available_width: Option<f32>,
     pub model: StreamingPageModel,
     pub actions: StreamingActions,
 }
 
 impl StreamingPageView {
+    pub fn search_player_rect(mut self,rect:Option<crate::metrics::ShellRect>)->Self{self.search_player_rect=rect;self}
+    pub fn available_width(mut self, width: f32) -> Self {
+        self.available_width = Some(width);
+        self
+    }
+
     pub fn new(model: StreamingPageModel, actions: StreamingActions) -> Self {
-        Self { model, actions }
+        Self {
+            model,
+            actions,
+            available_width: None,
+            search_player_rect:None,
+        }
     }
 
     fn active_provider(&self) -> Option<&StreamingProviderOption> {
@@ -1032,15 +1231,22 @@ impl StreamingPageView {
 impl RenderOnce for StreamingPageView {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let pal = HubPalette::resolve(cx);
+        let locale = ActiveLocaleState::current(cx);
+        if self.model.active_tab == StreamingTab::Search && self.model.search_status.native {
+            let width = self
+                .available_width
+                .unwrap_or(window.viewport_size().width.as_f32());
+            return search_page::render(&self.model, &self.actions, width,self.search_player_rect, window, cx, &pal);
+        }
         let provider = self.active_provider().cloned();
         let provider_name = provider
             .as_ref()
             .map(|p| p.name.clone())
-            .unwrap_or_else(|| "网易云音乐".to_string());
+            .unwrap_or_else(|| l(locale, "网易云音乐", "NetEase Cloud Music").to_string());
         let logged_in = provider.as_ref().is_some_and(|p| p.logged_in);
 
         let body: AnyElement = if let Some(detail) = &self.model.detail {
-            render_streaming_detail(detail, &self.model, &self.actions, window, cx, &pal)
+            render_streaming_detail(detail, &self.model, &self.actions, locale, window, cx, &pal)
         } else {
             match self.model.active_tab {
                 StreamingTab::Home => render_streaming_home(
@@ -1048,18 +1254,21 @@ impl RenderOnce for StreamingPageView {
                     logged_in,
                     &provider_name,
                     &self.actions,
+                    locale,
                     &pal,
                 ),
                 StreamingTab::Discover => {
-                    render_streaming_discover(&self.model, &self.actions, &pal)
+                    render_streaming_discover(&self.model, &self.actions, locale, &pal)
                 }
                 StreamingTab::Library => {
-                    render_streaming_library(&self.model, logged_in, &self.actions, &pal)
+                    render_streaming_library(&self.model, logged_in, &self.actions, locale, &pal)
                 }
                 StreamingTab::Cloud => {
-                    render_streaming_cloud(&self.model, logged_in, &self.actions, &pal)
+                    render_streaming_cloud(&self.model, logged_in, &self.actions, locale, &pal)
                 }
-                StreamingTab::Search => render_streaming_search(&self.model, &self.actions, &pal),
+                StreamingTab::Search => {
+                    render_streaming_search(&self.model, &self.actions, locale, &pal)
+                }
             }
         };
 
@@ -1075,7 +1284,11 @@ impl RenderOnce for StreamingPageView {
         let bus_search_clr = self.actions.clone();
         let top_search =
             SearchField::new("streaming-unified-search", self.model.search_query.clone())
-                .placeholder("搜索歌曲、歌单、歌手")
+                .placeholder(l(
+                    locale,
+                    "搜索歌曲、歌单、歌手",
+                    "Search songs, playlists, artists",
+                ))
                 .track_focus(search_focus)
                 .on_change(move |q, win, _| {
                     bus_search_chg.emit(&StreamingAction::UpdateSearchQuery(q));
@@ -1091,11 +1304,11 @@ impl RenderOnce for StreamingPageView {
                 .w(px(340.0));
 
         let page_title = match self.model.active_tab {
-            StreamingTab::Home => "推荐主页",
-            StreamingTab::Discover => "发现歌单",
-            StreamingTab::Library => "音乐库",
-            StreamingTab::Cloud => "音乐云盘",
-            StreamingTab::Search => "搜索",
+            StreamingTab::Home => l(locale, "推荐主页", "Recommended Home"),
+            StreamingTab::Discover => l(locale, "发现歌单", "Discover Playlists"),
+            StreamingTab::Library => l(locale, "音乐库", "Music Library"),
+            StreamingTab::Cloud => l(locale, "音乐云盘", "Music Cloud"),
+            StreamingTab::Search => l(locale, "搜索", "Search"),
         };
         let header_row = div()
             .flex()
@@ -1123,7 +1336,7 @@ impl RenderOnce for StreamingPageView {
                             div()
                                 .text_size(px(12.5))
                                 .text_color(pal.fg_muted)
-                                .child("夜深了"),
+                                .child(l(locale, "夜深了", "Late night")),
                         )
                     }),
             )
@@ -1203,6 +1416,7 @@ fn render_streaming_track_row(
     selected_ids: &BTreeSet<String>,
     show_cloud_download: bool,
     actions: &StreamingActions,
+    locale: UiLocale,
     pal: &HubPalette,
 ) -> AnyElement {
     let is_playing = playing_id == Some(track.id.as_str());
@@ -1368,7 +1582,10 @@ fn render_streaming_track_row(
                     let bus_d = bus_dl.clone();
                     let id_d = tid_dl.clone();
                     this.child(
-                        BohrButton::new(format!("stream-dl-{context_key}-{idx}"), "下载")
+                        BohrButton::new(
+                            format!("stream-dl-{context_key}-{idx}"),
+                            l(locale, "下载", "Download"),
+                        )
                             .size(BohrButtonSize::Sm)
                             .variant(BohrButtonVariant::Secondary)
                             .on_click(move |_, _, _| {
@@ -1390,6 +1607,7 @@ fn render_streaming_track_row(
                     .variant(BohrButtonVariant::Soft)
                     .on_click(move |_, _, _| {
                         bus_play.emit(&StreamingAction::PlayTrack {
+                            row:idx,
                             track_id: tid_play.clone(),
                             context_key: ctx_k.clone(),
                         });
@@ -1404,6 +1622,7 @@ fn render_streaming_home(
     logged_in: bool,
     provider_name: &str,
     actions: &StreamingActions,
+    locale: UiLocale,
     pal: &HubPalette,
 ) -> AnyElement {
     let daily_count = model.daily_tracks.len();
@@ -1460,7 +1679,7 @@ fn render_streaming_home(
                     .text_size(px(34.0))
                     .font_weight(FontWeight::BOLD)
                     .text_color(rgb(0xffffff))
-                    .child("登录后查看推荐"),
+                    .child(l(locale, "登录后查看推荐", "Sign in to view recommendations")),
             )
             .child(
                 div()
@@ -1489,7 +1708,11 @@ fn render_streaming_home(
                             .text_size(px(13.5))
                             .font_weight(FontWeight::BOLD)
                             .text_color(rgb(0x0f172a))
-                            .child(format!("登录 {provider_name}")),
+                            .child(if locale.is_en() {
+                                format!("Sign in to {provider_name}")
+                            } else {
+                                format!("登录 {provider_name}")
+                            }),
                     ),
             )
             .into_any_element()
@@ -1508,7 +1731,11 @@ fn render_streaming_home(
                             .flex()
                             .items_center()
                             .justify_between()
-                            .child(hub_badge("DAILY MIX · 每日推荐", HubBadgeTone::Accent, pal))
+                            .child(hub_badge(
+                                l(locale, "DAILY MIX · 每日推荐", "DAILY MIX"),
+                                HubBadgeTone::Accent,
+                                pal,
+                            ))
                             .child(
                                 BohrIconButton::new(
                                     "stream-daily-refresh",
@@ -1525,11 +1752,18 @@ fn render_streaming_home(
                             .text_size(px(20.0))
                             .font_weight(FontWeight::BOLD)
                             .text_color(pal.fg)
-                            .child(format!("今日为你推荐 {daily_count} 首歌曲")),
+                            .child(if locale.is_en() {
+                                format!("{daily_count} tracks recommended for you today")
+                            } else {
+                                format!("今日为你推荐 {daily_count} 首歌曲")
+                            }),
                     )
                     .child(
                         div().flex().items_center().gap(px(10.0)).child(
-                            BohrButton::new("stream-play-daily", "播放每日推荐")
+                            BohrButton::new(
+                                "stream-play-daily",
+                                l(locale, "播放每日推荐", "Play Daily Mix"),
+                            )
                                 .variant(BohrButtonVariant::Primary)
                                 .icon(ThemeIconSlot::PlaybackPlay)
                                 .disabled(model.daily_tracks.is_empty())
@@ -1548,6 +1782,7 @@ fn render_streaming_home(
                                 &model.selected_track_ids,
                                 false,
                                 actions,
+                                locale,
                                 pal,
                             )
                         }),
@@ -1562,9 +1797,9 @@ fn render_streaming_home(
                             .justify_between()
                             .child(hub_badge(
                                 if model.personal_fm_active {
-                                    "PERSONAL FM · 正在漫游"
+                                    l(locale, "PERSONAL FM · 正在漫游", "PERSONAL FM · LIVE")
                                 } else {
-                                    "PERSONAL FM · 私人雷达"
+                                    l(locale, "PERSONAL FM · 私人雷达", "PERSONAL FM · RADAR")
                                 },
                                 if model.personal_fm_active {
                                     HubBadgeTone::Success
@@ -1618,9 +1853,9 @@ fn render_streaming_home(
                                     BohrButton::new(
                                         "fm-start",
                                         if model.personal_fm_active {
-                                            "继续私人 FM"
+                                            l(locale, "继续私人 FM", "Resume Personal FM")
                                         } else {
-                                            "启动私人 FM"
+                                            l(locale, "启动私人 FM", "Start Personal FM")
                                         },
                                     )
                                     .variant(BohrButtonVariant::Primary)
@@ -1632,7 +1867,7 @@ fn render_streaming_home(
                                     ),
                                 )
                                 .child(
-                                    BohrButton::new("fm-next", "下一首")
+                                    BohrButton::new("fm-next", l(locale, "下一首", "Next"))
                                         .variant(BohrButtonVariant::Secondary)
                                         .icon(ThemeIconSlot::PlaybackNext)
                                         .on_click(move |_, _, _| {
@@ -1640,7 +1875,7 @@ fn render_streaming_home(
                                         }),
                                 )
                                 .child(
-                                    BohrButton::new("fm-trash", "不喜欢")
+                                    BohrButton::new("fm-trash", l(locale, "不喜欢", "Dislike"))
                                         .variant(BohrButtonVariant::Danger)
                                         .size(BohrButtonSize::Sm)
                                         .on_click(move |_, _, _| {
@@ -1655,10 +1890,17 @@ fn render_streaming_home(
                         let b_start = bus_fm_start.clone();
                         this.child(hub_empty_state(
                             ThemeIconSlot::NavigationStreaming,
-                            "私人 FM 待命",
-                            "根据你的红心和听歌偏好即时生成流式电台",
+                            l(locale, "私人 FM 待命", "Personal FM Ready"),
+                            l(
+                                locale,
+                                "根据你的红心和听歌偏好即时生成流式电台",
+                                "Instant personalized radio generated from your favorites and listening history",
+                            ),
                             Some(
-                                BohrButton::new("fm-boot", "启动私人 FM")
+                                BohrButton::new(
+                                    "fm-boot",
+                                    l(locale, "启动私人 FM", "Start Personal FM"),
+                                )
                                     .variant(BohrButtonVariant::Primary)
                                     .on_click(move |_, _, _| {
                                         b_start.emit(&StreamingAction::StartPersonalFm)
@@ -1710,13 +1952,17 @@ fn render_streaming_home(
                                 .text_size(px(22.0))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(pal.fg)
-                                .child("网易云排行榜"),
+                                .child(l(locale, "网易云排行榜", "NetEase Charts")),
                         )
                         .child(
                             div()
                                 .text_size(px(12.5))
                                 .text_color(pal.fg_muted)
-                                .child("听见此刻，正在流行的好音乐。"),
+                                .child(l(
+                                    locale,
+                                    "听见此刻，正在流行的好音乐。",
+                                    "Hear what is trending right now.",
+                                )),
                         ),
                 )
                 .child(
@@ -1735,9 +1981,9 @@ fn render_streaming_home(
                             BohrButton::new(
                                 "top-expand",
                                 if model.toplists_expanded {
-                                    "收起榜单"
+                                    l(locale, "收起榜单", "Collapse Charts")
                                 } else {
-                                    "全部榜单 ↗"
+                                    l(locale, "全部榜单 ↗", "All Charts ↗")
                                 },
                             )
                             .size(BohrButtonSize::Sm)
@@ -1877,12 +2123,13 @@ fn render_streaming_home(
                     .text_size(px(16.0))
                     .font_weight(FontWeight::BOLD)
                     .text_color(pal.fg)
-                    .child("推荐歌单"),
+                    .child(l(locale, "推荐歌单", "Recommended Playlists")),
             )
             .child(render_playlist_card_grid(
                 &model.recommend_playlists,
                 "rec-pl",
                 actions,
+                locale,
                 pal,
             ))
     });
@@ -1922,7 +2169,10 @@ fn render_streaming_home(
                                 }),
                         )
                         .child(
-                            BohrButton::new(format!("rec-sec-play-{}", sec.key), "播放推荐")
+                            BohrButton::new(
+                                format!("rec-sec-play-{}", sec.key),
+                                l(locale, "播放推荐", "Play Mix"),
+                            )
                                 .size(BohrButtonSize::Sm)
                                 .variant(BohrButtonVariant::Soft)
                                 .on_click(move |_, _, _| {
@@ -1940,6 +2190,7 @@ fn render_streaming_home(
                             &model.selected_track_ids,
                             false,
                             actions,
+                            locale,
                             pal,
                         )
                     }),
@@ -1970,6 +2221,7 @@ fn render_playlist_card_grid(
     playlists: &[StreamingPlaylistCard],
     prefix: &str,
     actions: &StreamingActions,
+    locale: UiLocale,
     pal: &HubPalette,
 ) -> AnyElement {
     div()
@@ -2009,7 +2261,11 @@ fn render_playlist_card_grid(
                         .text_size(px(11.0))
                         .text_color(pal.fg_muted)
                         .text_ellipsis()
-                        .child(format!("{} · {} 首", pl.creator, pl.track_count)),
+                        .child(if locale.is_en() {
+                            format!("{} · {} tracks", pl.creator, pl.track_count)
+                        } else {
+                            format!("{} · {} 首", pl.creator, pl.track_count)
+                        }),
                 )
         }))
         .into_any_element()
@@ -2018,6 +2274,7 @@ fn render_playlist_card_grid(
 fn render_streaming_discover(
     model: &StreamingPageModel,
     actions: &StreamingActions,
+    locale: UiLocale,
     pal: &HubPalette,
 ) -> AnyElement {
     let bus_hq = actions.clone();
@@ -2049,7 +2306,11 @@ fn render_streaming_discover(
                                 .text_size(px(11.0))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(pal.fg_muted)
-                                .child("发现歌单 · PLAYLIST DISCOVERY"),
+                                .child(l(
+                                    locale,
+                                    "发现歌单 · PLAYLIST DISCOVERY",
+                                    "PLAYLIST DISCOVERY",
+                                )),
                         ),
                 )
                 .child(
@@ -2057,11 +2318,13 @@ fn render_streaming_discover(
                         .text_size(px(30.0))
                         .font_weight(FontWeight::BOLD)
                         .text_color(pal.fg)
-                        .child("全部歌单"),
+                        .child(l(locale, "全部歌单", "All Playlists")),
                 )
                 .child(div().text_size(px(12.5)).text_color(pal.fg_muted).child(
                     if model.discovery_playlists.is_empty() {
-                        "正在为你整理歌单...".to_string()
+                        l(locale, "正在为你整理歌单...", "Curating playlists for you...").to_string()
+                    } else if locale.is_en() {
+                        format!("Curated {} online playlists", model.discovery_playlists.len())
                     } else {
                         format!("精选 {} 张在线歌单", model.discovery_playlists.len())
                     },
@@ -2105,7 +2368,7 @@ fn render_streaming_discover(
                                 .on_click(move |_, _, _| {
                                     b_hot.emit(&StreamingAction::SetDiscoveryOrder("hot".into()));
                                 })
-                                .child("最热"),
+                                .child(l(locale, "最热", "Hot")),
                         )
                         .child(
                             div()
@@ -2133,7 +2396,7 @@ fn render_streaming_discover(
                                 .on_click(move |_, _, _| {
                                     b_new.emit(&StreamingAction::SetDiscoveryOrder("new".into()));
                                 })
-                                .child("最新"),
+                                .child(l(locale, "最新", "Latest")),
                         ),
                 )
                 .child(
@@ -2160,7 +2423,7 @@ fn render_streaming_discover(
                             bus_hq.emit(&StreamingAction::ToggleDiscoveryHighQuality);
                         })
                         .child(ui_svg_icon(ui_svgs::CROWN, px(13.0), pal.fg_muted))
-                        .child("精品"),
+                        .child(l(locale, "精品", "High Quality")),
                 ),
         );
 
@@ -2179,7 +2442,7 @@ fn render_streaming_discover(
                     .text_size(px(12.0))
                     .font_weight(FontWeight::BOLD)
                     .text_color(rgb(0x0f172a))
-                    .child("全部"),
+                    .child(l(locale, "全部", "All")),
             ),
         )
         .child(
@@ -2192,7 +2455,7 @@ fn render_streaming_discover(
                 .border_color(pal.card_border)
                 .text_size(px(12.0))
                 .text_color(pal.fg)
-                .child("全部分类  ⌄"),
+                .child(l(locale, "全部分类  ⌄", "All Categories  ⌄")),
         );
 
     let grid_body: AnyElement = if model.discovery_playlists.is_empty() {
@@ -2259,11 +2522,15 @@ fn render_streaming_discover(
                 &model.discovery_playlists,
                 "disc-pl",
                 actions,
+                locale,
                 pal,
             ))
             .when(model.discovery_has_more, |this| {
                 this.child(
-                    BohrButton::new("disc-more", "加载更多歌单")
+                    BohrButton::new(
+                        "disc-more",
+                        l(locale, "加载更多歌单", "Load More Playlists"),
+                    )
                         .variant(BohrButtonVariant::Secondary)
                         .on_click(move |_, _, _| {
                             bus_more.emit(&StreamingAction::LoadMoreDiscovery)
@@ -2287,6 +2554,7 @@ fn render_streaming_library(
     model: &StreamingPageModel,
     logged_in: bool,
     actions: &StreamingActions,
+    locale: UiLocale,
     pal: &HubPalette,
 ) -> AnyElement {
     if !logged_in {
@@ -2310,13 +2578,21 @@ fn render_streaming_library(
                     .text_size(px(16.0))
                     .font_weight(FontWeight::BOLD)
                     .text_color(pal.fg)
-                    .child("请先登录网易云音乐"),
+                    .child(l(
+                        locale,
+                        "请先登录网易云音乐",
+                        "Sign in to NetEase Cloud Music first",
+                    )),
             )
             .child(
                 div()
                     .text_size(px(12.5))
                     .text_color(pal.fg_muted)
-                    .child("登录后即可加载我收藏的歌曲和在线歌单"),
+                    .child(l(
+                        locale,
+                        "登录后即可加载我收藏的歌曲和在线歌单",
+                        "Sign in to load your liked tracks and online playlists",
+                    )),
             )
             .child(
                 div()
@@ -2339,7 +2615,7 @@ fn render_streaming_library(
                             .text_size(px(13.0))
                             .font_weight(FontWeight::BOLD)
                             .text_color(rgb(0xffffff))
-                            .child("账号登录"),
+                            .child(l(locale, "账号登录", "Account Login")),
                     ),
             )
             .into_any_element();
@@ -2362,10 +2638,14 @@ fn render_streaming_library(
                                 .text_size(px(16.0))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(pal.fg)
-                                .child(format!("我喜欢的音乐 ({})", model.liked_tracks.len())),
+                                .child(format!(
+                                    "{} ({})",
+                                    l(locale, "我喜欢的音乐", "Liked Songs"),
+                                    model.liked_tracks.len()
+                                )),
                         )
                         .child(
-                            BohrButton::new("lib-play-all", "播放全部")
+                            BohrButton::new("lib-play-all", l(locale, "播放全部", "Play All"))
                                 .size(BohrButtonSize::Sm)
                                 .variant(BohrButtonVariant::Primary)
                                 .icon(ThemeIconSlot::PlaybackPlay)
@@ -2391,6 +2671,7 @@ fn render_streaming_library(
                                     &model.selected_track_ids,
                                     false,
                                     actions,
+                                    locale,
                                     pal,
                                 )
                             }),
@@ -2405,12 +2686,17 @@ fn render_streaming_library(
                             .text_size(px(16.0))
                             .font_weight(FontWeight::BOLD)
                             .text_color(pal.fg)
-                            .child(format!("收藏与创建的歌单 ({})", model.user_playlists.len())),
+                            .child(format!(
+                                "{} ({})",
+                                l(locale, "收藏与创建的歌单", "Saved & Created Playlists"),
+                                model.user_playlists.len()
+                            )),
                     )
                     .child(render_playlist_card_grid(
                         &model.user_playlists,
                         "usr-pl",
                         actions,
+                        locale,
                         pal,
                     )),
             )
@@ -2422,6 +2708,7 @@ fn render_streaming_cloud(
     model: &StreamingPageModel,
     logged_in: bool,
     actions: &StreamingActions,
+    locale: UiLocale,
     pal: &HubPalette,
 ) -> AnyElement {
     if !logged_in {
@@ -2445,13 +2732,21 @@ fn render_streaming_cloud(
                     .text_size(px(16.0))
                     .font_weight(FontWeight::BOLD)
                     .text_color(pal.fg)
-                    .child("请先登录网易云音乐"),
+                    .child(l(
+                        locale,
+                        "请先登录网易云音乐",
+                        "Sign in to NetEase Cloud Music first",
+                    )),
             )
             .child(
                 div()
                     .text_size(px(12.5))
                     .text_color(pal.fg_muted)
-                    .child("登录后即可管理音乐云盘中的歌曲和传输任务"),
+                    .child(l(
+                        locale,
+                        "登录后即可管理音乐云盘中的歌曲和传输任务",
+                        "Sign in to manage cloud songs and transfer tasks",
+                    )),
             )
             .child(
                 div()
@@ -2474,7 +2769,7 @@ fn render_streaming_cloud(
                             .text_size(px(13.0))
                             .font_weight(FontWeight::BOLD)
                             .text_color(rgb(0xffffff))
-                            .child("账号登录"),
+                            .child(l(locale, "账号登录", "Account Login")),
                     ),
             )
             .into_any_element();
@@ -2504,13 +2799,21 @@ fn render_streaming_cloud(
                                     .text_size(px(16.0))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(pal.fg)
-                                    .child(format!("我的音乐云盘 · {} 首", model.cloud_total)),
+                                    .child(if locale.is_en() {
+                                        format!("My Music Cloud · {} tracks", model.cloud_total)
+                                    } else {
+                                        format!("我的音乐云盘 · {} 首", model.cloud_total)
+                                    }),
                             )
                             .child(
                                 div()
                                     .text_size(px(12.0))
                                     .text_color(pal.fg_muted)
-                                    .child("支持无损 FLAC / MP3 / M4A 断点分片上传与校验下载"),
+                                    .child(l(
+                                        locale,
+                                        "支持无损 FLAC / MP3 / M4A 断点分片上传与校验下载",
+                                        "Supports resumable FLAC / MP3 / M4A chunked uploads & verified downloads",
+                                    )),
                             ),
                     )
                     .child(
@@ -2519,7 +2822,7 @@ fn render_streaming_cloud(
                             .items_center()
                             .gap(px(8.0))
                             .child(
-                                BohrButton::new("cloud-refresh", "刷新")
+                                BohrButton::new("cloud-refresh", l(locale, "刷新", "Refresh"))
                                     .size(BohrButtonSize::Sm)
                                     .icon(ThemeIconSlot::NavigationRefresh)
                                     .on_click(move |_, _, _| {
@@ -2527,7 +2830,10 @@ fn render_streaming_cloud(
                                     }),
                             )
                             .child(
-                                BohrButton::new("cloud-choose", "选择本地音频上传")
+                                BohrButton::new(
+                                    "cloud-choose",
+                                    l(locale, "选择本地音频上传", "Upload Local Audio"),
+                                )
                                     .size(BohrButtonSize::Sm)
                                     .variant(BohrButtonVariant::Primary)
                                     .icon(ThemeIconSlot::LibraryAdd)
@@ -2536,7 +2842,10 @@ fn render_streaming_cloud(
                                     }),
                             )
                             .child(
-                                BohrButton::new("cloud-play-all", "播放全部")
+                                BohrButton::new(
+                                    "cloud-play-all",
+                                    l(locale, "播放全部", "Play All"),
+                                )
                                     .size(BohrButtonSize::Sm)
                                     .variant(BohrButtonVariant::Soft)
                                     .disabled(model.cloud_songs.is_empty())
@@ -2556,7 +2865,7 @@ fn render_streaming_cloud(
                             .text_size(px(14.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.fg)
-                            .child("待上传队列"),
+                            .child(l(locale, "待上传队列", "Pending Uploads")),
                     )
                     .children(model.cloud_pending_files.iter().enumerate().map(|(i, f)| {
                         let h_up = f.handle.clone();
@@ -2598,7 +2907,10 @@ fn render_streaming_cloud(
                                     .items_center()
                                     .gap(px(6.0))
                                     .child(
-                                        BohrButton::new(format!("cloud-up-{i}"), "上传")
+                                        BohrButton::new(
+                                            format!("cloud-up-{i}"),
+                                            l(locale, "上传", "Upload"),
+                                        )
                                             .size(BohrButtonSize::Sm)
                                             .variant(BohrButtonVariant::Primary)
                                             .on_click(move |_, _, _| {
@@ -2608,7 +2920,10 @@ fn render_streaming_cloud(
                                             }),
                                     )
                                     .child(
-                                        BohrButton::new(format!("cloud-rm-{i}"), "移除")
+                                        BohrButton::new(
+                                            format!("cloud-rm-{i}"),
+                                            l(locale, "移除", "Remove"),
+                                        )
                                             .size(BohrButtonSize::Sm)
                                             .variant(BohrButtonVariant::Ghost)
                                             .on_click(move |_, _, _| {
@@ -2629,7 +2944,7 @@ fn render_streaming_cloud(
                             .text_size(px(14.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.fg)
-                            .child("传输任务"),
+                            .child(l(locale, "传输任务", "Transfers")),
                     )
                     .children(model.cloud_transfers.iter().enumerate().map(|(i, task)| {
                         let pct = f64::from(task.percent.unwrap_or(0.0).clamp(0.0, 100.0));
@@ -2680,7 +2995,7 @@ fn render_streaming_cloud(
                                                 this.child(
                                                     BohrButton::new(
                                                         format!("cloud-cx-{i}"),
-                                                        "取消",
+                                                        l(locale, "取消", "Cancel"),
                                                     )
                                                     .size(BohrButtonSize::Sm)
                                                     .variant(BohrButtonVariant::Danger)
@@ -2710,8 +3025,12 @@ fn render_streaming_cloud(
         .child(if model.cloud_songs.is_empty() {
             hub_empty_state(
                 ThemeIconSlot::NavigationCloud,
-                "云盘暂时为空",
-                "点击右上角“选择本地音频上传”即可将曲目备份至网易云音乐云盘",
+                l(locale, "云盘暂时为空", "Music Cloud is Empty"),
+                l(
+                    locale,
+                    "点击右上角“选择本地音频上传”即可将曲目备份至网易云音乐云盘",
+                    "Click \"Upload Local Audio\" in the top right to back up tracks to your Music Cloud",
+                ),
                 None,
                 pal,
             )
@@ -2727,6 +3046,7 @@ fn render_streaming_cloud(
                             &model.selected_track_ids,
                             true,
                             actions,
+                            locale,
                             pal,
                         )
                     }),
@@ -2739,6 +3059,7 @@ fn render_streaming_cloud(
 fn render_streaming_search(
     model: &StreamingPageModel,
     actions: &StreamingActions,
+    locale: UiLocale,
     pal: &HubPalette,
 ) -> AnyElement {
     let kind_strip = div()
@@ -2754,8 +3075,8 @@ fn render_streaming_search(
                     let active = model.search_kind == kind;
                     let bus = actions.clone();
                     let lbl = match kind {
-                        StreamingSearchKind::Songs => "单曲",
-                        _ => kind.label(),
+                        StreamingSearchKind::Songs => l(locale, "单曲", "Songs"),
+                        _ => kind.label_for(locale),
                     };
                     div()
                         .id(ElementId::Name(SharedString::from(format!(
@@ -2807,7 +3128,7 @@ fn render_streaming_search(
         .font_weight(FontWeight::MEDIUM)
         .text_color(pal.fg)
         .child(ui_svg_icon(ui_svgs::BOLT, px(13.0), pal.fg_muted))
-        .child("全部音源  ⌄");
+        .child(l(locale, "全部音源  ⌄", "All Sources  ⌄"));
 
     let results_view: AnyElement = if model.search_query.trim().is_empty() {
         div()
@@ -2832,13 +3153,21 @@ fn render_streaming_search(
                     .text_size(px(17.0))
                     .font_weight(FontWeight::BOLD)
                     .text_color(pal.fg)
-                    .child("搜索歌曲、专辑、歌单和歌手"),
+                    .child(l(
+                        locale,
+                        "搜索歌曲、专辑、歌单和歌手",
+                        "Search songs, albums, playlists, and artists",
+                    )),
             )
             .child(
                 div()
                     .text_size(px(12.5))
                     .text_color(pal.fg_muted)
-                    .child("输入关键词，可搜索全部来源、本地或指定平台。"),
+                    .child(l(
+                        locale,
+                        "输入关键词，可搜索全部来源、本地或指定平台。",
+                        "Enter keywords to search across all sources, local library, or a specific provider.",
+                    )),
             )
             .into_any_element()
     } else {
@@ -2847,8 +3176,12 @@ fn render_streaming_search(
                 if model.search_tracks.is_empty() {
                     hub_empty_state(
                         ThemeIconSlot::LibrarySearch,
-                        "未找到匹配歌曲",
-                        "换一个关键词或切换音源平台重试",
+                        l(locale, "未找到匹配歌曲", "No matching tracks found"),
+                        l(
+                            locale,
+                            "换一个关键词或切换音源平台重试",
+                            "Try a different keyword or switch audio source",
+                        ),
                         None,
                         pal,
                     )
@@ -2866,6 +3199,7 @@ fn render_streaming_search(
                                 &model.selected_track_ids,
                                 false,
                                 actions,
+                                locale,
                                 pal,
                             )
                         }))
@@ -2908,12 +3242,16 @@ fn render_streaming_search(
                             div()
                                 .text_size(px(11.0))
                                 .text_color(pal.fg_muted)
-                                .child(format!("{} · {} 首", alb.artist, alb.track_count)),
+                                .child(if locale.is_en() {
+                                    format!("{} · {} tracks", alb.artist, alb.track_count)
+                                } else {
+                                    format!("{} · {} 首", alb.artist, alb.track_count)
+                                }),
                         )
                 }))
                 .into_any_element(),
             StreamingSearchKind::Playlists => {
-                render_playlist_card_grid(&model.search_playlists, "search-pl", actions, pal)
+                render_playlist_card_grid(&model.search_playlists, "search-pl", actions, locale, pal)
             }
             StreamingSearchKind::Artists => {
                 div()
@@ -2951,7 +3289,17 @@ fn render_streaming_search(
                                     .child(art.name.clone()),
                             )
                             .child(div().text_size(px(11.0)).text_color(pal.fg_muted).child(
-                                format!("{} 首单曲 · {} 张专辑", art.track_count, art.album_count),
+                                if locale.is_en() {
+                                    format!(
+                                        "{} tracks · {} albums",
+                                        art.track_count, art.album_count
+                                    )
+                                } else {
+                                    format!(
+                                        "{} 首单曲 · {} 张专辑",
+                                        art.track_count, art.album_count
+                                    )
+                                },
                             ))
                     }))
                     .into_any_element()
@@ -2980,7 +3328,7 @@ fn render_streaming_search(
         .child(results_view)
         .when(model.search_has_more, |this| {
             this.child(
-                BohrButton::new("search-more", "加载更多结果")
+                BohrButton::new("search-more", l(locale, "加载更多结果", "Load More Results"))
                     .variant(BohrButtonVariant::Secondary)
                     .on_click(move |_, _, _| bus_more.emit(&StreamingAction::LoadMoreSearch)),
             )
@@ -2992,6 +3340,7 @@ fn render_streaming_detail(
     detail: &StreamingDetailState,
     model: &StreamingPageModel,
     actions: &StreamingActions,
+    locale: UiLocale,
     window: &mut Window,
     cx: &mut App,
     pal: &HubPalette,
@@ -3012,7 +3361,7 @@ fn render_streaming_detail(
                 .items_center()
                 .gap(px(16.0))
                 .child(
-                    BohrButton::new("detail-back", "返回")
+                    BohrButton::new("detail-back", l(locale, "返回", "Back"))
                         .size(BohrButtonSize::Sm)
                         .icon(ThemeIconSlot::NavigationBack)
                         .on_click(move |_, _, _| bus_back.emit(&StreamingAction::CloseDetail)),
@@ -3049,7 +3398,7 @@ fn render_streaming_detail(
                         }),
                 )
                 .child(
-                    BohrButton::new("detail-play-all", "播放全部")
+                    BohrButton::new("detail-play-all", l(locale, "播放全部", "Play All"))
                         .variant(BohrButtonVariant::Primary)
                         .icon(ThemeIconSlot::PlaybackPlay)
                         .disabled(detail.tracks.is_empty())
@@ -3067,7 +3416,11 @@ fn render_streaming_detail(
                 .gap(px(10.0))
                 .child(
                     SearchField::new("detail-filter-input", detail.filter_query.clone())
-                        .placeholder("在当前列表中筛选曲目...")
+                        .placeholder(l(
+                            locale,
+                            "在当前列表中筛选曲目...",
+                            "Filter tracks in this list...",
+                        ))
                         .track_focus(filter_focus)
                         .on_change(move |q, win, _| {
                             bus_filter.emit(&StreamingAction::UpdateDetailFilter(q));
@@ -3086,12 +3439,19 @@ fn render_streaming_detail(
                             .items_center()
                             .gap(px(8.0))
                             .child(hub_badge(
-                                format!("已选 {} 首", model.selected_track_ids.len()),
+                                if locale.is_en() {
+                                    format!("{} selected", model.selected_track_ids.len())
+                                } else {
+                                    format!("已选 {} 首", model.selected_track_ids.len())
+                                },
                                 HubBadgeTone::Accent,
                                 pal,
                             ))
                             .child(
-                                BohrButton::new("batch-fav", "批量收藏")
+                                BohrButton::new(
+                                    "batch-fav",
+                                    l(locale, "批量收藏", "Favorite Selected"),
+                                )
                                     .size(BohrButtonSize::Sm)
                                     .variant(BohrButtonVariant::Soft)
                                     .on_click(move |_, _, _| {
@@ -3115,6 +3475,7 @@ fn render_streaming_detail(
                         &model.selected_track_ids,
                         false,
                         actions,
+                        locale,
                         pal,
                     )
                 })),
@@ -3139,12 +3500,21 @@ pub enum LoginMethod {
 
 impl LoginMethod {
     pub const fn label(self) -> &'static str {
-        match self {
-            Self::QrCode => "扫码登录",
-            Self::PhoneCaptcha => "手机验证码",
-            Self::Password => "账号密码",
-            Self::Cookie => "Cookie 导入",
-            Self::Server => "服务器认证",
+        self.label_for(UiLocale::ZhCn)
+    }
+
+    pub const fn label_for(self, locale: UiLocale) -> &'static str {
+        match (self, locale) {
+            (Self::QrCode, UiLocale::EnUs) => "QR Code",
+            (Self::QrCode, UiLocale::ZhCn) => "扫码登录",
+            (Self::PhoneCaptcha, UiLocale::EnUs) => "SMS Code",
+            (Self::PhoneCaptcha, UiLocale::ZhCn) => "手机验证码",
+            (Self::Password, UiLocale::EnUs) => "Password",
+            (Self::Password, UiLocale::ZhCn) => "账号密码",
+            (Self::Cookie, UiLocale::EnUs) => "Cookie Import",
+            (Self::Cookie, UiLocale::ZhCn) => "Cookie 导入",
+            (Self::Server, UiLocale::EnUs) => "Server Auth",
+            (Self::Server, UiLocale::ZhCn) => "服务器认证",
         }
     }
 }
@@ -3175,14 +3545,25 @@ impl QrLoginStatus {
     }
 
     pub const fn status_text(self) -> &'static str {
-        match self {
-            Self::Idle => "点击生成二维码",
-            Self::Loading => "正在生成二维码…",
-            Self::Ready => "等待扫码 (801) · 打开手机端 App 扫描",
-            Self::Scanned => "已扫码待确认 (802) · 请在手机上点击授权",
-            Self::Expired => "二维码已过期 (800) · 点击刷新",
-            Self::Success => "授权登录成功 (803)",
-            Self::Error => "二维码状态异常 · 请重试",
+        self.status_text_for(UiLocale::ZhCn)
+    }
+
+    pub const fn status_text_for(self, locale: UiLocale) -> &'static str {
+        match (self, locale) {
+            (Self::Idle, UiLocale::EnUs) => "Click to generate QR code",
+            (Self::Idle, UiLocale::ZhCn) => "点击生成二维码",
+            (Self::Loading, UiLocale::EnUs) => "Generating QR code…",
+            (Self::Loading, UiLocale::ZhCn) => "正在生成二维码…",
+            (Self::Ready, UiLocale::EnUs) => "Waiting for scan (801) · Scan with the mobile app",
+            (Self::Ready, UiLocale::ZhCn) => "等待扫码 (801) · 打开手机端 App 扫描",
+            (Self::Scanned, UiLocale::EnUs) => "Scanned (802) · Confirm on your phone",
+            (Self::Scanned, UiLocale::ZhCn) => "已扫码待确认 (802) · 请在手机上点击授权",
+            (Self::Expired, UiLocale::EnUs) => "QR code expired (800) · Click refresh",
+            (Self::Expired, UiLocale::ZhCn) => "二维码已过期 (800) · 点击刷新",
+            (Self::Success, UiLocale::EnUs) => "Login authorized (803)",
+            (Self::Success, UiLocale::ZhCn) => "授权登录成功 (803)",
+            (Self::Error, UiLocale::EnUs) => "QR status error · Please retry",
+            (Self::Error, UiLocale::ZhCn) => "二维码状态异常 · 请重试",
         }
     }
 }
@@ -3304,6 +3685,7 @@ impl LoginPageView {
 impl RenderOnce for LoginPageView {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let pal = HubPalette::resolve(cx);
+        let locale = ActiveLocaleState::current(cx);
         let active_provider = self
             .model
             .selected_provider_id
@@ -3339,14 +3721,18 @@ impl RenderOnce for LoginPageView {
                                 div()
                                     .text_size(px(12.5))
                                     .text_color(pal.fg_muted)
-                                    .child("登录 NetEase Cloud Music"),
+                                    .child(if locale.is_en() {
+                                        format!("Sign in to {}", prov.name)
+                                    } else {
+                                        "登录 NetEase Cloud Music".to_string()
+                                    }),
                             )
                             .child(
                                 div()
                                     .text_size(px(22.0))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(rgb(0xf8fafc))
-                                    .child("免责声明"),
+                                    .child(l(locale, "免责声明", "Disclaimer")),
                             )
                             .child(
                                 div()
@@ -3354,21 +3740,33 @@ impl RenderOnce for LoginPageView {
                                     .text_size(px(13.0))
                                     .line_height(px(22.0))
                                     .text_color(rgb(0xe2e8f0))
-                                    .child("Twilight Echo 提供插件接入能力，音源服务与内容由对应平台提供。"),
+                                    .child(l(
+                                        locale,
+                                        "Twilight Echo 提供插件接入能力，音源服务与内容由对应平台提供。",
+                                        "Twilight Echo provides plugin integration only; audio services and content are provided by the respective platforms.",
+                                    )),
                             )
                             .child(
                                 div()
                                     .text_size(px(13.0))
                                     .line_height(px(22.0))
                                     .text_color(rgb(0xe2e8f0))
-                                    .child("使用插件须遵守对应平台的服务条款，仅访问你有权使用的内容。登录不会授予额外的会员或版权权限。"),
+                                    .child(l(
+                                        locale,
+                                        "使用插件须遵守对应平台的服务条款，仅访问你有权使用的内容。登录不会授予额外的会员或版权权限。",
+                                        "Using plugins must comply with the platform's Terms of Service. Sign-in does not grant additional membership or licensing rights.",
+                                    )),
                             )
                             .child(
                                 div()
                                     .text_size(px(13.0))
                                     .line_height(px(22.0))
                                     .text_color(rgb(0xe2e8f0))
-                                    .child("第三方接口可能变更或限制访问。请自行判断并承担账号授权及使用插件的相关风险。"),
+                                    .child(l(
+                                        locale,
+                                        "第三方接口可能变更或限制访问。请自行判断并承担账号授权及使用插件的相关风险。",
+                                        "Third-party APIs may change or restrict access. You assume responsibility for authorizing accounts and using plugins.",
+                                    )),
                             )
                             .child(
                                 div()
@@ -3394,7 +3792,7 @@ impl RenderOnce for LoginPageView {
                                             .on_click(move |_, _, _| {
                                                 bus_can.emit(&LoginAction::BackToProviders)
                                             })
-                                            .child("取消"),
+                                            .child(l(locale, "取消", "Cancel")),
                                     )
                                     .child(
                                         div()
@@ -3411,7 +3809,7 @@ impl RenderOnce for LoginPageView {
                                             .on_click(move |_, _, _| {
                                                 bus_acc.emit(&LoginAction::AcceptDisclaimer)
                                             })
-                                            .child("同意并继续"),
+                                            .child(l(locale, "同意并继续", "Agree & Continue")),
                                     ),
                             ),
                     )
@@ -3422,12 +3820,27 @@ impl RenderOnce for LoginPageView {
         let header = hub_header(
             "ACCOUNT CENTER",
             active_provider
-                .map(|p| format!("连接 {}", p.name))
-                .unwrap_or_else(|| "选择音乐平台账号".to_string()),
-            Some("凭据仅保留在本机 DPAPI / AES-256-GCM 加密存储中，不上传外部服务器".into()),
+                .map(|p| {
+                    if locale.is_en() {
+                        format!("Connect {}", p.name)
+                    } else {
+                        format!("连接 {}", p.name)
+                    }
+                })
+                .unwrap_or_else(|| {
+                    l(locale, "选择音乐平台账号", "Choose Music Platform Account").to_string()
+                }),
+            Some(
+                l(
+                    locale,
+                    "凭据仅保留在本机 DPAPI / AES-256-GCM 加密存储中，不上传外部服务器",
+                    "Credentials are stored locally using DPAPI / AES-256-GCM encryption and never uploaded",
+                )
+                .into(),
+            ),
             active_provider.map(|_| {
                 let bus = self.actions.clone();
-                BohrButton::new("login-back-list", "全部平台")
+                BohrButton::new("login-back-list", l(locale, "全部平台", "All Platforms"))
                     .size(BohrButtonSize::Sm)
                     .icon(ThemeIconSlot::NavigationBack)
                     .on_click(move |_, _, _| bus.emit(&LoginAction::BackToProviders))
@@ -3474,7 +3887,7 @@ impl RenderOnce for LoginPageView {
                                                     ),
                                             )
                                             .child(hub_badge(
-                                                "已连接",
+                                                l(locale, "已连接", "Connected"),
                                                 HubBadgeTone::Success,
                                                 &pal,
                                             )),
@@ -3495,7 +3908,10 @@ impl RenderOnce for LoginPageView {
                             .flex_wrap()
                             .gap(px(10.0))
                             .child(
-                                BohrButton::new("login-continue", "进入在线音乐库")
+                                BohrButton::new(
+                                    "login-continue",
+                                    l(locale, "进入在线音乐库", "Open Streaming Library"),
+                                )
                                     .variant(BohrButtonVariant::Primary)
                                     .on_click(move |_, _, _| {
                                         bus_cont.emit(&LoginAction::ContinueAfterSuccess);
@@ -3507,9 +3923,9 @@ impl RenderOnce for LoginPageView {
                                     BohrButton::new(
                                         "login-copy-uid",
                                         if self.model.uid_copied {
-                                            "已复制 UID"
+                                            l(locale, "已复制 UID", "UID Copied")
                                         } else {
-                                            "复制 UID"
+                                            l(locale, "复制 UID", "Copy UID")
                                         },
                                     )
                                     .variant(BohrButtonVariant::Secondary)
@@ -3521,7 +3937,7 @@ impl RenderOnce for LoginPageView {
                                 )
                             })
                             .child(
-                                BohrButton::new("login-logout", "退出登录")
+                                BohrButton::new("login-logout", l(locale, "退出登录", "Log Out"))
                                     .variant(BohrButtonVariant::Danger)
                                     .on_click(move |_, _, _| {
                                         bus_out.emit(&LoginAction::Logout(pid_out.clone()));
@@ -3539,28 +3955,43 @@ impl RenderOnce for LoginPageView {
                             .text_size(px(16.0))
                             .font_weight(FontWeight::BOLD)
                             .text_color(pal.fg)
-                            .child("第三方平台账号免责声明"),
+                            .child(l(
+                                locale,
+                                "第三方平台账号免责声明",
+                                "Third-Party Account Disclaimer",
+                            )),
                     )
                     .child(
                         div()
                             .text_size(px(13.0))
                             .text_color(pal.fg_muted)
-                            .child("登录过程仅与官方音源接口通信，所有会话 Cookie 使用本机加密存储，请勿向他人泄露凭据或 QR 授权凭证。"),
+                            .child(l(
+                                locale,
+                                "登录过程仅与官方音源接口通信，所有会话 Cookie 使用本机加密存储，请勿向他人泄露凭据或 QR 授权凭证。",
+                                "Login communicates only with official provider APIs. Session cookies are stored locally encrypted—never share credentials or QR tokens.",
+                            )),
                     )
                     .child(
-                        BohrButton::new("login-accept-disclaimer", "已知晓并继续登录")
+                        BohrButton::new(
+                            "login-accept-disclaimer",
+                            l(locale, "已知晓并继续登录", "Acknowledge & Continue"),
+                        )
                             .variant(BohrButtonVariant::Primary)
                             .on_click(move |_, _, _| bus.emit(&LoginAction::AcceptDisclaimer)),
                     )
                     .into_any_element()
             } else {
-                render_login_method_stage(prov, &self.model, &self.actions, window, cx, &pal)
+                render_login_method_stage(prov, &self.model, &self.actions, locale, window, cx, &pal)
             }
         } else if self.model.providers.is_empty() {
             hub_empty_state(
                 ThemeIconSlot::NavigationPlugin,
-                "暂无支持登录的音源插件",
-                "请在“扩展中心”启用网易云音乐或其它在线音源插件",
+                l(locale, "暂无支持登录的音源插件", "No Login-Capable Source Plugins"),
+                l(
+                    locale,
+                    "请在“扩展中心”启用网易云音乐或其它在线音源插件",
+                    "Enable NetEase Cloud Music or another online source plugin in Extensions",
+                ),
                 None,
                 &pal,
             )
@@ -3617,11 +4048,11 @@ impl RenderOnce for LoginPageView {
                                                         )
                                                         .child(hub_badge(
                                                             if card.logged_in {
-                                                                "已连接"
+                                                                l(locale, "已连接", "Connected")
                                                             } else if card.available {
-                                                                "可登录"
+                                                                l(locale, "可登录", "Available")
                                                             } else {
-                                                                "不可用"
+                                                                l(locale, "不可用", "Unavailable")
                                                             },
                                                             if card.logged_in {
                                                                 HubBadgeTone::Success
@@ -3650,7 +4081,11 @@ impl RenderOnce for LoginPageView {
                                 .child(
                                     BohrButton::new(
                                         format!("login-open-{i}"),
-                                        if card.logged_in { "管理" } else { "登录" },
+                                        if card.logged_in {
+                                            l(locale, "管理", "Manage")
+                                        } else {
+                                            l(locale, "登录", "Sign In")
+                                        },
                                     )
                                     .size(BohrButtonSize::Sm)
                                     .variant(BohrButtonVariant::Soft),
@@ -3684,6 +4119,7 @@ fn render_login_method_stage(
     prov: &LoginProviderCardModel,
     model: &LoginPageModel,
     actions: &LoginActions,
+    locale: UiLocale,
     window: &mut Window,
     cx: &mut App,
     pal: &HubPalette,
@@ -3716,7 +4152,7 @@ fn render_login_method_stage(
             .children(supported.into_iter().enumerate().map(|(i, method)| {
                 let active = model.active_method == method;
                 let bus = actions.clone();
-                BohrButton::new(format!("login-meth-{i}"), method.label())
+                BohrButton::new(format!("login-meth-{i}"), method.label_for(locale))
                     .size(BohrButtonSize::Sm)
                     .variant(if active {
                         BohrButtonVariant::Primary
@@ -3750,7 +4186,11 @@ fn render_login_method_stage(
                 .gap(px(14.0))
                 .py(px(12.0))
                 .child(qr_box)
-                .child(hub_badge(model.qr_status.status_text(), tone, pal))
+                .child(hub_badge(
+                    model.qr_status.status_text_for(locale),
+                    tone,
+                    pal,
+                ))
                 .when_some(model.qr_key.clone(), |this, k| {
                     this.child(
                         div()
@@ -3765,14 +4205,20 @@ fn render_login_method_stage(
                         .items_center()
                         .gap(px(10.0))
                         .child(
-                            BohrButton::new("login-qr-refresh", "刷新二维码")
+                            BohrButton::new(
+                                "login-qr-refresh",
+                                l(locale, "刷新二维码", "Refresh QR Code"),
+                            )
                                 .size(BohrButtonSize::Sm)
                                 .variant(BohrButtonVariant::Secondary)
                                 .icon(ThemeIconSlot::NavigationRefresh)
                                 .on_click(move |_, _, _| bus_ref.emit(&LoginAction::RefreshQr)),
                         )
                         .child(
-                            BohrButton::new("login-qr-poll", "检查扫码状态")
+                            BohrButton::new(
+                                "login-qr-poll",
+                                l(locale, "检查扫码状态", "Check Scan Status"),
+                            )
                                 .size(BohrButtonSize::Sm)
                                 .variant(BohrButtonVariant::Soft)
                                 .on_click(move |_, _, _| bus_poll.emit(&LoginAction::PollQrStatus)),
@@ -3810,7 +4256,7 @@ fn render_login_method_stage(
                         )
                         .child(
                             BohrInput::new("login-phone-input", model.phone.clone())
-                                .placeholder("输入手机号码")
+                                .placeholder(l(locale, "输入手机号码", "Enter phone number"))
                                 .track_focus(f_ph)
                                 .on_change(move |v, win, _| {
                                     b_ph.emit(&LoginAction::UpdatePhone(v));
@@ -3825,7 +4271,7 @@ fn render_login_method_stage(
                         .gap(px(8.0))
                         .child(
                             BohrInput::new("login-captcha-input", model.captcha_code.clone())
-                                .placeholder("短信验证码")
+                                .placeholder(l(locale, "短信验证码", "SMS verification code"))
                                 .track_focus(f_cap)
                                 .on_change(move |v, win, _| {
                                     b_cap.emit(&LoginAction::UpdateCaptcha(v));
@@ -3837,9 +4283,13 @@ fn render_login_method_stage(
                             BohrButton::new(
                                 "login-send-captcha",
                                 if cooldown > 0 {
-                                    format!("{cooldown}s 后重发")
+                                    if locale.is_en() {
+                                        format!("Resend in {cooldown}s")
+                                    } else {
+                                        format!("{cooldown}s 后重发")
+                                    }
                                 } else {
-                                    "发送验证码".to_string()
+                                    l(locale, "发送验证码", "Send Code").to_string()
                                 },
                             )
                             .disabled(model.busy || cooldown > 0 || model.phone.trim().is_empty())
@@ -3847,7 +4297,10 @@ fn render_login_method_stage(
                         ),
                 )
                 .child(
-                    BohrButton::new("login-captcha-submit", "验证码登录")
+                    BohrButton::new(
+                        "login-captcha-submit",
+                        l(locale, "验证码登录", "Sign In with Code"),
+                    )
                         .variant(BohrButtonVariant::Primary)
                         .disabled(
                             model.busy
@@ -3870,7 +4323,7 @@ fn render_login_method_stage(
                 .gap(px(12.0))
                 .child(
                     BohrInput::new("login-id-input", model.account_identifier.clone())
-                        .placeholder("手机号或邮箱账号")
+                        .placeholder(l(locale, "手机号或邮箱账号", "Phone number or email"))
                         .track_focus(f_id)
                         .on_change(move |v, win, _| {
                             b_id.emit(&LoginAction::UpdateIdentifier(v));
@@ -3880,7 +4333,7 @@ fn render_login_method_stage(
                 .child(render_secret_input(
                     "login-pw-input",
                     model.password_input.clone(),
-                    "输入密码",
+                    l(locale, "输入密码", "Enter password"),
                     model.busy,
                     f_pw,
                     pal,
@@ -3892,7 +4345,7 @@ fn render_login_method_stage(
                     None,
                 ))
                 .child(
-                    BohrButton::new("login-pw-submit", "登录")
+                    BohrButton::new("login-pw-submit", l(locale, "登录", "Sign In"))
                         .variant(BohrButtonVariant::Primary)
                         .disabled(model.busy || model.account_identifier.trim().is_empty())
                         .on_click(move |_, _, _| b_sub.emit(&LoginAction::SubmitPasswordLogin)),
@@ -3908,9 +4361,11 @@ fn render_login_method_stage(
                 .flex_col()
                 .gap(px(12.0))
                 .child(
-                    div().text_size(px(12.0)).text_color(pal.fg_muted).child(
+                    div().text_size(px(12.0)).text_color(pal.fg_muted).child(l(
+                        locale,
                         "粘贴浏览器或桌面客户端的完整 Cookie（如包含 MUSIC_U=...; __csrf=...）",
-                    ),
+                        "Paste the full Cookie from your browser or desktop client (e.g. MUSIC_U=...; __csrf=...)",
+                    )),
                 )
                 .child(
                     BohrInput::new("login-cookie-input", model.cookie_input.clone())
@@ -3923,7 +4378,10 @@ fn render_login_method_stage(
                         }),
                 )
                 .child(
-                    BohrButton::new("login-cookie-submit", "导入并验证 Cookie")
+                    BohrButton::new(
+                        "login-cookie-submit",
+                        l(locale, "导入并验证 Cookie", "Import & Verify Cookie"),
+                    )
                         .variant(BohrButtonVariant::Primary)
                         .disabled(model.busy || model.cookie_input.trim().is_empty())
                         .on_click(move |_, _, _| b_sub.emit(&LoginAction::SubmitCookieImport)),
@@ -3953,7 +4411,7 @@ fn render_login_method_stage(
                 )
                 .child(
                     BohrInput::new("login-srv-u-in", model.server_username.clone())
-                        .placeholder("用户名")
+                        .placeholder(l(locale, "用户名", "Username"))
                         .track_focus(f_u)
                         .on_change(move |v, win, _| {
                             b_u.emit(&LoginAction::UpdateServerUsername(v));
@@ -3963,7 +4421,7 @@ fn render_login_method_stage(
                 .child(render_secret_input(
                     "login-srv-p-in",
                     model.server_password.clone(),
-                    "密码",
+                    l(locale, "密码", "Password"),
                     model.busy,
                     f_p,
                     pal,
@@ -3975,7 +4433,10 @@ fn render_login_method_stage(
                     None,
                 ))
                 .child(
-                    BohrButton::new("login-srv-submit", "连接服务器")
+                    BohrButton::new(
+                        "login-srv-submit",
+                        l(locale, "连接服务器", "Connect Server"),
+                    )
                         .variant(BohrButtonVariant::Primary)
                         .disabled(model.busy || model.server_url.trim().is_empty())
                         .on_click(move |_, _, _| b_sub.emit(&LoginAction::SubmitServerLogin)),
@@ -4022,6 +4483,8 @@ pub struct RadioStationItem {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RadioBrowserResult {
+    #[serde(default)]
+    pub homepage: Option<String>,
     pub station_uuid: String,
     pub name: String,
     pub stream_url: String,
@@ -4068,6 +4531,10 @@ pub struct RadioPodcastPageModel {
     pub allow_insecure_http: bool,
     pub m3u_pls_input: String,
     pub directory_query: String,
+    #[serde(skip)]
+    pub directory_generation: u64,
+    #[serde(default)]
+    pub directory_error: Option<String>,
     pub directory_busy: bool,
     pub directory_results: Vec<RadioBrowserResult>,
     pub stations: Vec<RadioStationItem>,
@@ -4079,6 +4546,10 @@ pub struct RadioPodcastPageModel {
     pub active_episode_guid: Option<String>,
     pub playback_rate: f32,
     pub form_busy: bool,
+    #[serde(default)]
+    pub notice: Option<String>,
+    #[serde(default)]
+    pub undo_token: Option<String>,
     pub error: Option<String>,
 }
 
@@ -4091,6 +4562,8 @@ impl Default for RadioPodcastPageModel {
             allow_insecure_http: false,
             m3u_pls_input: String::new(),
             directory_query: String::new(),
+            directory_generation: 0,
+            directory_error: None,
             directory_busy: false,
             directory_results: Vec::new(),
             stations: Vec::new(),
@@ -4102,6 +4575,8 @@ impl Default for RadioPodcastPageModel {
             active_episode_guid: None,
             playback_rate: 1.0,
             form_busy: false,
+            notice: None,
+            undo_token: None,
             error: None,
         }
     }
@@ -4109,6 +4584,7 @@ impl Default for RadioPodcastPageModel {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum RadioPodcastAction {
+    RefreshStations,
     SelectTab(RadioPodcastTab),
     UpdateStationName(String),
     UpdateStationUrl(String),
@@ -4127,6 +4603,7 @@ pub enum RadioPodcastAction {
     RefreshFeed(String),
     SelectPodcast(String),
     UnsubscribeFeed(String),
+    RestoreUnsubscribe(String),
     PlayEpisode {
         podcast_id: String,
         guid: String,
@@ -4147,8 +4624,15 @@ pub type RadioPodcastActions = ActionBus<RadioPodcastAction>;
 
 /// Computes normalized episode progress (`0.0..=100.0`) and remaining label (`剩余 MM:SS`).
 pub fn format_episode_progress(episode: &PodcastEpisodeItem) -> (f64, String) {
+    format_episode_progress_for(episode, UiLocale::ZhCn)
+}
+
+pub fn format_episode_progress_for(
+    episode: &PodcastEpisodeItem,
+    locale: UiLocale,
+) -> (f64, String) {
     if episode.completed {
-        return (100.0, "已播完".to_string());
+        return (100.0, l(locale, "已播完", "Played").to_string());
     }
     if episode.progress_sec <= 0.5 {
         return (0.0, format_duration_mmss(episode.duration_sec));
@@ -4156,12 +4640,19 @@ pub fn format_episode_progress(episode: &PodcastEpisodeItem) -> (f64, String) {
     if episode.duration_sec.is_finite() && episode.duration_sec > 0.0 {
         let pct = ((episode.progress_sec / episode.duration_sec) * 100.0).clamp(0.0, 100.0);
         let rem = (episode.duration_sec - episode.progress_sec).max(0.0);
-        (pct, format!("剩余 {}", format_duration_mmss(rem)))
+        let label = if locale.is_en() {
+            format!("{} left", format_duration_mmss(rem))
+        } else {
+            format!("剩余 {}", format_duration_mmss(rem))
+        };
+        (pct, label)
     } else {
-        (
-            0.0,
-            format!("已听 {}", format_duration_mmss(episode.progress_sec)),
-        )
+        let label = if locale.is_en() {
+            format!("{} played", format_duration_mmss(episode.progress_sec))
+        } else {
+            format!("已听 {}", format_duration_mmss(episode.progress_sec))
+        };
+        (0.0, label)
     }
 }
 
@@ -4198,77 +4689,7 @@ impl RadioPodcastPageView {
 impl RenderOnce for RadioPodcastPageView {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let pal = HubPalette::resolve(cx);
-        let b_tab_r = self.actions.clone();
-        let b_tab_p = self.actions.clone();
-        let header = hub_header(
-            "ONLINE LISTENING",
-            "电台与播客",
-            None,
-            Some(
-                div()
-                    .flex()
-                    .items_center()
-                    .p(px(4.0))
-                    .rounded(px(14.0))
-                    .bg(pal.card_bg)
-                    .border_1()
-                    .border_color(pal.card_border)
-                    .gap(px(4.0))
-                    .child(
-                        BohrButton::new("rp-tab-radio", "电台")
-                            .size(BohrButtonSize::Sm)
-                            .variant(if self.model.tab == RadioPodcastTab::Radio {
-                                BohrButtonVariant::Primary
-                            } else {
-                                BohrButtonVariant::Ghost
-                            })
-                            .on_click(move |_, _, _| {
-                                b_tab_r
-                                    .emit(&RadioPodcastAction::SelectTab(RadioPodcastTab::Radio));
-                            }),
-                    )
-                    .child(
-                        BohrButton::new("rp-tab-podcast", "播客")
-                            .size(BohrButtonSize::Sm)
-                            .icon(ThemeIconSlot::NavigationArtists)
-                            .variant(if self.model.tab == RadioPodcastTab::Podcast {
-                                BohrButtonVariant::Primary
-                            } else {
-                                BohrButtonVariant::Ghost
-                            })
-                            .on_click(move |_, _, _| {
-                                b_tab_p
-                                    .emit(&RadioPodcastAction::SelectTab(RadioPodcastTab::Podcast));
-                            }),
-                    )
-                    .into_any_element(),
-            ),
-            &pal,
-        );
-
-        let body: AnyElement = match self.model.tab {
-            RadioPodcastTab::Radio => {
-                render_radio_workspace(&self.model, &self.actions, window, cx, &pal)
-            }
-            RadioPodcastTab::Podcast => {
-                render_podcast_workspace(&self.model, &self.actions, window, cx, &pal)
-            }
-        };
-
-        scrollable_page_frame(
-            "radio-podcast-scroll",
-            window,
-            cx,
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(16.0))
-                .child(header)
-                .when_some(self.model.error.clone(), |this, err| {
-                    this.child(hub_banner(err, true, &pal))
-                })
-                .child(body),
-        )
+        podcast_page::page(&self.model,&self.actions,window,cx,&pal)
     }
 }
 
@@ -4278,7 +4699,9 @@ fn render_radio_workspace(
     window: &mut Window,
     cx: &mut App,
     pal: &HubPalette,
+    width: f32,
 ) -> AnyElement {
+    let locale = ActiveLocaleState::current(cx);
     let f_sname = make_focus_handle("rp-st-name", window, cx);
     let f_surl = make_focus_handle("rp-st-url", window, cx);
     let f_m3u = make_focus_handle("rp-m3u", window, cx);
@@ -4293,21 +4716,22 @@ fn render_radio_workspace(
     let b_dq = actions.clone();
     let b_dsub = actions.clone();
     let b_dsearch = actions.clone();
-    let m3u_preview_count = parse_m3u_pls_preview_count(&model.m3u_pls_input);
+    let narrow = width <= 680.;
+    let medium = width <= 880.;
 
-    let badge_title = |icon_el: AnyElement, title: &'static str| {
+    let badge_title = |icon_el: AnyElement, title: &'static str, subtitle: Option<&'static str>| {
         div()
             .flex()
             .flex_row()
-            .items_center()
+            .items_start()
             .gap(px(10.0))
             .child(
                 div()
-                    .size(px(28.0))
+                    .size(px(32.0))
                     .rounded(px(8.0))
-                    .bg(rgba(0x2563eb24))
+                    .bg(pal.primary.opacity(0.12))
                     .border_1()
-                    .border_color(rgba(0x3b82f636))
+                    .border_color(pal.primary.opacity(0.2))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -4315,27 +4739,44 @@ fn render_radio_workspace(
             )
             .child(
                 div()
+                    .flex()
+                    .flex_col()
                     .text_size(px(14.5))
                     .font_weight(FontWeight::BOLD)
                     .text_color(pal.fg)
-                    .child(title),
+                    .child(title)
+                    .when_some(subtitle, |v, sub| {
+                        v.child(
+                            div()
+                                .font_weight(FontWeight::NORMAL)
+                                .text_size(px(12.))
+                                .text_color(pal.fg_muted)
+                                .child(sub),
+                        )
+                    }),
             )
     };
     let next_http = !model.allow_insecure_http;
     let tools_col = div()
-        .flex()
-        .flex_col()
+        .when(medium && !narrow, |v| v.grid().grid_cols(2))
+        .when(!medium || narrow, |v| v.flex().flex_col())
         .gap(px(14.0))
-        .w(px(340.0))
+        .when(medium, |v| v.w_full())
+        .when(!medium, |v| v.w(px(340.0)))
         .flex_shrink_0()
         .child(
-            hub_card(pal)
+            podcast_page::card(pal)
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .p(px(18.))
                 .child(badge_title(
                     ThemeIcon::new(ThemeIconSlot::LibraryAdd)
                         .size(px(14.0))
-                        .color(rgb(0x60a5fa))
+                        .color(pal.primary)
                         .into_any_element(),
-                    "添加电台",
+                    l(locale, "添加电台", "Add Station"),
+                    None,
                 ))
                 .child(
                     div()
@@ -4346,11 +4787,12 @@ fn render_radio_workspace(
                             div()
                                 .text_size(px(11.5))
                                 .text_color(pal.fg_muted)
-                                .child("电台名称"),
+                                .child(l(locale, "电台名称", "Station Name")),
                         )
                         .child(
                             BohrInput::new("rp-name-in", model.station_name_input.clone())
-                                .placeholder("例如：BBC Radio 1")
+                                .max_length(120)
+                                .placeholder(l(locale, "例如：BBC Radio 1", "e.g. BBC Radio 1"))
                                 .track_focus(f_sname)
                                 .on_change(move |v, win, _| {
                                     b_sn.emit(&RadioPodcastAction::UpdateStationName(v));
@@ -4367,11 +4809,12 @@ fn render_radio_workspace(
                             div()
                                 .text_size(px(11.5))
                                 .text_color(pal.fg_muted)
-                                .child("流地址"),
+                                .child(l(locale, "流地址", "Stream URL")),
                         )
                         .child(
                             BohrInput::new("rp-url-in", model.station_url_input.clone())
-                                .placeholder("https://example.com/stream.m3u8")
+                                .max_length(2048)
+                                .placeholder(l(locale, "https:// 或 http://", "https:// or http://"))
                                 .track_focus(f_surl)
                                 .on_change(move |v, win, _| {
                                     b_su.emit(&RadioPodcastAction::UpdateStationUrl(v));
@@ -4381,73 +4824,82 @@ fn render_radio_workspace(
                 )
                 .child(
                     div()
-                        .id("rp-allow-http")
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(8.0))
-                        .cursor_pointer()
-                        .on_click(move |_, _, _| {
-                            b_http.emit(&RadioPodcastAction::ToggleAllowHttp(next_http));
+                        .on_children_prepainted(|b, _, cx| {
+                            twilight_ui::audit::record("rp-allow-http".into(), b, cx)
                         })
                         .child(
                             div()
-                                .size(px(15.0))
-                                .rounded(px(4.0))
-                                .bg(if model.allow_insecure_http {
-                                    rgb(0x2563eb).into()
-                                } else {
-                                    Hsla::transparent_black()
-                                })
-                                .border_1()
-                                .border_color(if model.allow_insecure_http {
-                                    rgba(0x3b82f6ff)
-                                } else {
-                                    rgba(0xffffff38)
-                                })
+                                .id("rp-allow-http")
                                 .flex()
+                                .flex_row()
                                 .items_center()
-                                .justify_center()
-                                .text_size(px(10.0))
-                                .text_color(rgb(0xffffff))
-                                .when(model.allow_insecure_http, |this| this.child("✓")),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(pal.fg_muted)
-                                .child("允许 HTTP 流地址"),
+                                .gap(px(8.0))
+                                .cursor_pointer()
+                                .on_click(move |_, _, _| {
+                                    b_http.emit(&RadioPodcastAction::ToggleAllowHttp(next_http));
+                                })
+                                .child(
+                                    div()
+                                        .size(px(15.0))
+                                        .rounded(px(4.0))
+                                        .bg(if model.allow_insecure_http {
+                                            pal.primary
+                                        } else {
+                                            Hsla::transparent_black()
+                                        })
+                                        .border_1()
+                                        .border_color(if model.allow_insecure_http {
+                                            pal.primary
+                                        } else {
+                                            rgba(0xffffff38).into()
+                                        })
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_size(px(10.0))
+                                        .text_color(rgb(0xffffff))
+                                        .when(model.allow_insecure_http, |this| this.child("✓")),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .text_color(pal.fg_muted)
+                                        .child(l(locale, "允许 HTTP 流地址", "Allow HTTP stream URLs")),
+                                ),
                         ),
                 )
                 .child(
-                    BohrButton::new("rp-add-station", "添加电台")
+                    BohrButton::new("rp-add-station", l(locale, "添加到我的电台", "Add to My Radio"))
                         .variant(BohrButtonVariant::Primary)
                         .disabled(model.form_busy)
                         .on_click(move |_, _, _| b_add.emit(&RadioPodcastAction::AddStation)),
                 ),
         )
         .child(
-            hub_card(pal)
+            podcast_page::card(pal)
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .p(px(18.))
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .justify_between()
                         .child(badge_title(
-                            ui_svg_icon(ui_svgs::UPLOAD, px(14.0), rgb(0x60a5fa)),
-                            "导入播放列表",
-                        ))
-                        .when(m3u_preview_count > 0, |this| {
-                            this.child(hub_badge(
-                                format!("检测到 {m3u_preview_count} 条流"),
-                                HubBadgeTone::Accent,
-                                pal,
-                            ))
-                        }),
+                            ui_svg_icon(ui_svgs::UPLOAD, px(14.0), pal.primary),
+                            l(locale, "导入播放列表", "Import Playlist"),
+                            Some(l(
+                                locale,
+                                "粘贴 M3U 或 PLS 内容，批量导入电台。",
+                                "Paste M3U or PLS content to batch import stations.",
+                            )),
+                        )),
                 )
                 .child(
                     BohrInput::new("rp-m3u-in", model.m3u_pls_input.clone())
-                        .placeholder("粘贴 M3U 或 PLS 内容")
+                        .multiline(4)
+                        .placeholder("#EXTM3U\n#EXTINF:-1,Station\nhttps://example/stream")
                         .track_focus(f_m3u)
                         .on_change(move |v, win, _| {
                             b_m3u.emit(&RadioPodcastAction::UpdatePlaylistImport(v));
@@ -4455,20 +4907,26 @@ fn render_radio_workspace(
                         }),
                 )
                 .child(
-                    BohrButton::new("rp-import-m3u", "导入列表")
+                    BohrButton::new("rp-import-m3u", l(locale, "导入列表", "Import Playlist"))
                         .variant(BohrButtonVariant::Secondary)
                         .disabled(model.form_busy || model.m3u_pls_input.trim().is_empty())
                         .on_click(move |_, _, _| b_imp.emit(&RadioPodcastAction::ImportM3uOrPls)),
                 ),
         )
         .child(
-            hub_card(pal)
+            podcast_page::card(pal)
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .p(px(18.))
+                .when(medium && !narrow, |v| v.col_span(2))
                 .child(badge_title(
                     ThemeIcon::new(ThemeIconSlot::LibrarySearch)
                         .size(px(14.0))
-                        .color(rgb(0x60a5fa))
+                        .color(pal.primary)
                         .into_any_element(),
-                    "发现电台",
+                    l(locale, "发现电台", "Discover Radio"),
+                    None,
                 ))
                 .child(
                     div()
@@ -4476,7 +4934,8 @@ fn render_radio_workspace(
                         .gap(px(8.0))
                         .child(
                             BohrInput::new("rp-dir-in", model.directory_query.clone())
-                                .placeholder("jazz / 中文 / BBC / lofi")
+                                .max_length(120)
+                                .placeholder(l(locale, "jazz / 中文 / BBC", "jazz / lo-fi / BBC"))
                                 .track_focus(f_dir)
                                 .on_change(move |v, win, _| {
                                     b_dq.emit(&RadioPodcastAction::UpdateDirectoryQuery(v));
@@ -4491,9 +4950,9 @@ fn render_radio_workspace(
                             BohrButton::new(
                                 "rp-dir-search",
                                 if model.directory_busy {
-                                    "搜索中"
+                                    l(locale, "搜索中…", "Searching…")
                                 } else {
-                                    "搜索"
+                                    l(locale, "搜索", "Search")
                                 },
                             )
                             .variant(BohrButtonVariant::Primary)
@@ -4529,19 +4988,29 @@ fn render_radio_workspace(
                                         .text_ellipsis()
                                         .child(row.name.clone()),
                                 )
-                                .child(div().text_size(px(11.0)).text_color(pal.fg_muted).child(
-                                    format!(
-                                        "{} · {} {}kbps",
-                                        row.country_code.as_deref().unwrap_or("GLOBAL"),
-                                        row.codec.as_deref().unwrap_or("STREAM"),
-                                        row.bitrate_kbps.unwrap_or(128)
-                                    ),
-                                )),
+                                .child(div().text_size(px(11.0)).text_color(pal.fg_muted).child({
+                                    let mut parts = Vec::new();
+                                    if let Some(v) = &row.country_code {
+                                        parts.push(v.clone());
+                                    }
+                                    if let Some(v) = row.bitrate_kbps {
+                                        parts.push(format!("{v} kbps"));
+                                    }
+                                    if let Some(v) = &row.codec {
+                                        parts.push(v.clone());
+                                    }
+                                    parts.extend(row.tags.iter().take(3).cloned());
+                                    parts.join(" · ")
+                                })),
                         )
                         .child(
-                            BohrButton::new(format!("rp-dir-add-{i}"), "收藏")
+                            BohrButton::new(
+                                format!("rp-dir-add-{i}"),
+                                l(locale, "收藏", "Save"),
+                            )
                                 .size(BohrButtonSize::Sm)
                                 .variant(BohrButtonVariant::Soft)
+                                .disabled(model.form_busy)
                                 .on_click(move |_, _, _| {
                                     bus.emit(&RadioPodcastAction::AddDirectoryStation(
                                         uuid.clone(),
@@ -4551,11 +5020,16 @@ fn render_radio_workspace(
                 })),
         );
 
-    let stations_col = hub_card(pal)
+    let stations_col = podcast_page::card(pal)
+        .flex()
+        .flex_col()
+        .gap(px(12.))
+        .p(px(18.))
         .flex_1()
         .min_w_0()
+        .when(medium, |v| v.w_full())
         .min_h(px(470.0))
-        .p(px(22.0))
+        .p(px(if narrow { 18. } else { 30. }))
         .gap(px(14.0))
         .child(
             div()
@@ -4579,11 +5053,15 @@ fn render_radio_workspace(
                                 .text_size(px(20.0))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(pal.fg)
-                                .child("我的电台"),
+                                .child(l(locale, "我的电台", "My Radio")),
                         ),
                 )
                 .child(hub_badge(
-                    format!("{} 个电台", model.stations.len()),
+                    if locale.is_en() {
+                        format!("{} stations", model.stations.len())
+                    } else {
+                        format!("{} 个电台", model.stations.len())
+                    },
                     HubBadgeTone::Accent,
                     pal,
                 )),
@@ -4616,115 +5094,130 @@ fn render_radio_workspace(
                         .text_size(px(15.0))
                         .font_weight(FontWeight::BOLD)
                         .text_color(pal.fg)
-                        .child("还没有收藏的电台"),
+                        .child(l(locale, "还没有收藏的电台", "No Saved Radio Stations")),
                 )
                 .child(
                     div()
                         .text_size(px(12.5))
                         .text_color(pal.fg_muted)
-                        .child("添加或导入电台。"),
+                        .child(l(
+                            locale,
+                            "添加或导入电台。",
+                            "Add a station URL or import a playlist.",
+                        )),
                 )
                 .into_any_element()
         } else {
             div()
                 .grid()
-                .grid_cols(2)
+                .grid_cols(if narrow {
+                    1
+                } else {
+                    (((if medium { width } else { width - 374. }) - 60. + 12.) / 230.)
+                        .floor()
+                        .max(1.) as u16
+                })
                 .gap(px(12.0))
                 .children(model.stations.iter().enumerate().map(|(i, st)| {
-                    let active = model.active_station_id.as_deref() == Some(st.id.as_str());
-                    let sid_p = st.id.clone();
-                    let sid_r = st.id.clone();
-                    let bp = actions.clone();
-                    let br = actions.clone();
-                    hub_card(pal)
-                        .border_color(if active {
-                            pal.primary_line
-                        } else {
-                            pal.card_border
-                        })
+                    div().border_1().bg(pal.card_bg.opacity(0.82))
+                        .flex()
+                        .flex_col()
+                        .min_h(px(144.))
+                        .gap(px(16.))
+                        .p(px(15.))
+                        .rounded(px(15.))
+                        .justify_between()
+                        .border_color(pal.card_border)
                         .child(
                             div()
                                 .flex()
-                                .items_center()
-                                .gap(px(10.0))
+                                .items_start()
+                                .gap(px(10.))
                                 .child(
-                                    CoverImg::new(st.favicon_url.clone(), px(44.0), px(10.0))
-                                        .fallback_slot(ThemeIconSlot::NavigationRadio),
+                                    div()
+                                        .size(px(30.))
+                                        .flex_shrink_0()
+                                        .rounded(px(9.))
+                                        .bg(pal.primary_soft)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(
+                                            ThemeIcon::new(ThemeIconSlot::NavigationRadio)
+                                                .size(px(15.))
+                                                .color(pal.primary),
+                                        ),
                                 )
                                 .child(
                                     div()
-                                        .flex()
-                                        .flex_col()
                                         .flex_1()
                                         .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .items_start()
+                                        .gap(px(4.))
                                         .child(
                                             div()
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(6.0))
-                                                .child(
-                                                    div()
-                                                        .text_size(px(14.0))
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(if active {
-                                                            pal.primary
-                                                        } else {
-                                                            pal.fg
-                                                        })
-                                                        .text_ellipsis()
-                                                        .child(st.name.clone()),
-                                                )
-                                                .when(st.allow_insecure_http, |this| {
-                                                    this.child(hub_badge(
-                                                        "HTTP",
-                                                        HubBadgeTone::Warning,
-                                                        pal,
-                                                    ))
-                                                }),
+                                                .text_size(px(14.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(pal.fg)
+                                                .text_ellipsis()
+                                                .child(st.name.clone()),
                                         )
                                         .child(
                                             div()
-                                                .text_size(px(11.0))
+                                                .w_full()
+                                                .text_size(px(11.))
                                                 .text_color(pal.fg_muted)
                                                 .text_ellipsis()
-                                                .child(
-                                                    st.homepage
-                                                        .clone()
-                                                        .unwrap_or_else(|| st.tags.join(", ")),
-                                                ),
-                                        ),
+                                                .child(st.homepage.clone().unwrap_or_else(|| {
+                                                    if st.tags.is_empty() {
+                                                        l(locale, "网络电台", "Internet Radio").into()
+                                                    } else {
+                                                        st.tags
+                                                            .iter()
+                                                            .take(3)
+                                                            .cloned()
+                                                            .collect::<Vec<_>>()
+                                                            .join(", ")
+                                                    }
+                                                })),
+                                        )
+                                        .when(st.allow_insecure_http, |v| {
+                                            v.child(div().mt(px(3.)).rounded(px(99.)).px(px(7.)).py(px(2.))
+                                                .bg(Hsla::from(rgb(0xf59e0b)).opacity(0.15)).text_color(rgb(0xb45309))
+                                                .text_size(px(11.)).line_height(px(16.)).font_weight(FontWeight::SEMIBOLD).child("HTTP"))
+                                        }),
                                 ),
                         )
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .justify_end()
+                                .justify_start()
                                 .gap(px(8.0))
-                                .child(
-                                    BohrButton::new(
-                                        format!("rp-play-st-{i}"),
-                                        if active { "正在收听" } else { "播放" },
-                                    )
-                                    .size(BohrButtonSize::Sm)
-                                    .variant(BohrButtonVariant::Primary)
-                                    .icon(ThemeIconSlot::PlaybackPlay)
-                                    .on_click(
-                                        move |_, _, _| {
-                                            bp.emit(&RadioPodcastAction::PlayStation(sid_p.clone()))
-                                        },
-                                    ),
-                                )
-                                .child(
-                                    BohrButton::new(format!("rp-del-st-{i}"), "删除")
-                                        .size(BohrButtonSize::Sm)
-                                        .variant(BohrButtonVariant::Ghost)
-                                        .on_click(move |_, _, _| {
-                                            br.emit(&RadioPodcastAction::RemoveStation(
-                                                sid_r.clone(),
-                                            ))
-                                        }),
-                                ),
+                                .child(podcast_page::button(
+                                    format!("rp-play-st-{i}"),
+                                    l(locale, "播放", "Play"),
+                                    Some(ThemeIconSlot::PlaybackPlay),
+                                    true,
+                                    34.,
+                                    false,
+                                    RadioPodcastAction::PlayStation(st.id.clone()),
+                                    actions,
+                                    pal,
+                                ))
+                                .child(podcast_page::button(
+                                    format!("rp-del-st-{i}"),
+                                    l(locale, "删除", "Delete"),
+                                    None,
+                                    false,
+                                    34.,
+                                    model.form_busy,
+                                    RadioPodcastAction::RemoveStation(st.id.clone()),
+                                    actions,
+                                    pal,
+                                )),
                         )
                 }))
                 .into_any_element()
@@ -4732,379 +5225,15 @@ fn render_radio_workspace(
 
     div()
         .flex()
-        .flex_wrap()
+        .when(medium, |v| v.flex_col())
         .items_start()
-        .gap(px(20.0))
+        .gap(px(if narrow { 18. } else { 34. }))
         .child(tools_col)
         .child(stations_col)
         .into_any_element()
 }
-
-fn render_podcast_workspace(
-    model: &RadioPodcastPageModel,
-    actions: &RadioPodcastActions,
-    window: &mut Window,
-    cx: &mut App,
-    pal: &HubPalette,
-) -> AnyElement {
-    let f_feed = make_focus_handle("pod-feed-in", window, cx);
-    let b_feed = actions.clone();
-    let b_sub = actions.clone();
-    let b_ref_all = actions.clone();
-
-    let subscribe_card = hub_card(pal).child(
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(10.0))
-            .child(
-                BohrInput::new("pod-feed-url", model.podcast_feed_input.clone())
-                    .placeholder("输入 RSS / Atom 订阅源 URL（https://example.com/feed.xml）")
-                    .track_focus(f_feed)
-                    .on_change(move |v, win, _| {
-                        b_feed.emit(&RadioPodcastAction::UpdateFeedUrl(v));
-                        win.refresh();
-                    })
-                    .flex_1(),
-            )
-            .child(
-                BohrButton::new("pod-subscribe", "订阅")
-                    .variant(BohrButtonVariant::Primary)
-                    .disabled(model.form_busy || model.podcast_busy)
-                    .on_click(move |_, _, _| b_sub.emit(&RadioPodcastAction::SubscribeFeed)),
-            )
-            .child(
-                BohrButton::new("pod-refresh-all", "刷新全部")
-                    .variant(BohrButtonVariant::Secondary)
-                    .icon(ThemeIconSlot::NavigationRefresh)
-                    .disabled(model.form_busy || model.podcast_busy)
-                    .on_click(move |_, _, _| b_ref_all.emit(&RadioPodcastAction::RefreshAllFeeds)),
-            ),
-    );
-
-    let sub_list = div()
-        .flex()
-        .flex_col()
-        .gap(px(8.0))
-        .w(px(300.0))
-        .flex_shrink_0()
-        .child(
-            div()
-                .text_size(px(15.0))
-                .font_weight(FontWeight::BOLD)
-                .text_color(pal.fg)
-                .child(format!("我的订阅 ({})", model.subscriptions.len())),
-        )
-        .children(model.subscriptions.iter().enumerate().map(|(i, sub)| {
-            let selected = model.selected_podcast_id.as_deref() == Some(sub.id.as_str());
-            let sid_o = sub.id.clone();
-            let sid_u = sub.id.clone();
-            let b_o = actions.clone();
-            let b_u = actions.clone();
-            hub_card(pal)
-                .id(ElementId::Name(SharedString::from(format!(
-                    "pod-sub-{i}-{}",
-                    sub.id
-                ))))
-                .p(px(10.0))
-                .border_color(if selected {
-                    pal.primary_line
-                } else {
-                    pal.card_border
-                })
-                .bg(if selected {
-                    pal.primary_soft
-                } else {
-                    pal.card_bg
-                })
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .id(ElementId::Name(SharedString::from(format!(
-                                    "pod-sub-pick-{i}-{}",
-                                    sub.id
-                                ))))
-                                .flex()
-                                .flex_col()
-                                .flex_1()
-                                .min_w_0()
-                                .cursor_pointer()
-                                .on_click(move |_, _, _| {
-                                    b_o.emit(&RadioPodcastAction::SelectPodcast(sid_o.clone()))
-                                })
-                                .child(
-                                    div()
-                                        .text_size(px(13.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(pal.fg)
-                                        .text_ellipsis()
-                                        .child(sub.title.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.0))
-                                        .text_color(pal.fg_muted)
-                                        .child(format!("{} 集", sub.episode_count)),
-                                ),
-                        )
-                        .child(
-                            BohrButton::new(format!("pod-unsub-{i}"), "退订")
-                                .size(BohrButtonSize::Sm)
-                                .variant(BohrButtonVariant::Ghost)
-                                .on_click(move |_, _, _| {
-                                    b_u.emit(&RadioPodcastAction::UnsubscribeFeed(sid_u.clone()));
-                                }),
-                        ),
-                )
-        }));
-
-    let selected_sub = model
-        .selected_podcast_id
-        .as_ref()
-        .and_then(|id| model.subscriptions.iter().find(|s| &s.id == id))
-        .or_else(|| model.subscriptions.first());
-
-    let episodes_col: AnyElement =
-        if let Some(sub) = selected_sub {
-            let rate_pills =
-                [0.75f32, 1.0, 1.25, 1.5, 2.0]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, rate)| {
-                        let active = (model.playback_rate - rate).abs() < 0.05;
-                        let bus = actions.clone();
-                        BohrButton::new(format!("pod-rate-{i}"), format!("{rate}x"))
-                            .size(BohrButtonSize::Sm)
-                            .variant(if active {
-                                BohrButtonVariant::Primary
-                            } else {
-                                BohrButtonVariant::Secondary
-                            })
-                            .on_click(move |_, _, _| {
-                                bus.emit(&RadioPodcastAction::SetPlaybackRate(rate))
-                            })
-                    });
-
-            let sid_ref = sub.id.clone();
-            let b_ref = actions.clone();
-
-            hub_card(pal)
-                .flex_1()
-                .min_w_0()
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(10.0))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(12.0))
-                                .child(
-                                    CoverImg::new(sub.cover_url.clone(), px(56.0), px(10.0))
-                                        .fallback_slot(ThemeIconSlot::NavigationRadio),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(2.0))
-                                        .child(
-                                            div()
-                                                .text_size(px(18.0))
-                                                .font_weight(FontWeight::BOLD)
-                                                .text_color(pal.fg)
-                                                .child(sub.title.clone()),
-                                        )
-                                        .when_some(sub.author.clone(), |this, auth| {
-                                            this.child(
-                                                div()
-                                                    .text_size(px(12.0))
-                                                    .text_color(pal.fg_muted)
-                                                    .child(auth),
-                                            )
-                                        }),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .children(rate_pills)
-                                .child(
-                                    BohrIconButton::new(
-                                        "pod-ref-one",
-                                        ThemeIconSlot::NavigationRefresh,
-                                    )
-                                    .size(px(30.0), px(14.0))
-                                    .on_click(
-                                        move |_, _, _| {
-                                            b_ref.emit(&RadioPodcastAction::RefreshFeed(
-                                                sid_ref.clone(),
-                                            ));
-                                        },
-                                    ),
-                                ),
-                        ),
-                )
-                .when_some(sub.last_error.clone(), |this, err| {
-                    this.child(hub_banner(err, true, pal))
-                })
-                .children(sub.episodes.iter().enumerate().map(|(i, ep)| {
-                    let (pct, prog_text) = format_episode_progress(ep);
-                    let active = model.active_episode_guid.as_deref() == Some(ep.guid.as_str());
-                    let pid1 = sub.id.clone();
-                    let g1 = ep.guid.clone();
-                    let pid2 = sub.id.clone();
-                    let g2 = ep.guid.clone();
-                    let pid3 = sub.id.clone();
-                    let g3 = ep.guid.clone();
-                    let dur = ep.duration_sec;
-                    let bp = actions.clone();
-                    let bc = actions.clone();
-                    let bs = actions.clone();
-                    div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .p(px(12.0))
-                    .rounded(pal.radius_md)
-                    .bg(if active { pal.primary_soft } else { pal.subtle_bg })
-                    .border_1()
-                    .border_color(if active { pal.primary_line } else { pal.card_border })
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(10.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap(px(3.0))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(8.0))
-                                            .child(
-                                                div()
-                                                    .text_size(px(14.0))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(pal.fg)
-                                                    .text_ellipsis()
-                                                    .child(ep.title.clone()),
-                                            )
-                                            .child(hub_badge(
-                                                prog_text,
-                                                if ep.completed {
-                                                    HubBadgeTone::Success
-                                                } else if pct > 0.0 {
-                                                    HubBadgeTone::Accent
-                                                } else {
-                                                    HubBadgeTone::Neutral
-                                                },
-                                                pal,
-                                            )),
-                                    )
-                                    .when_some(ep.published_at.clone(), |this, date| {
-                                        this.child(
-                                            div()
-                                                .text_size(px(11.0))
-                                                .text_color(pal.fg_muted)
-                                                .child(date),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .child(
-                                        BohrButton::new(
-                                            format!("pod-done-{i}"),
-                                            if ep.completed { "标记未听" } else { "已听完" },
-                                        )
-                                        .size(BohrButtonSize::Sm)
-                                        .variant(BohrButtonVariant::Ghost)
-                                        .on_click(move |_, _, _| {
-                                            bc.emit(&RadioPodcastAction::ToggleEpisodeCompleted {
-                                                podcast_id: pid2.clone(),
-                                                guid: g2.clone(),
-                                            });
-                                        }),
-                                    )
-                                    .child(
-                                        BohrButton::new(format!("pod-play-{i}"), "播放")
-                                            .size(BohrButtonSize::Sm)
-                                            .variant(BohrButtonVariant::Primary)
-                                            .icon(ThemeIconSlot::PlaybackPlay)
-                                            .on_click(move |_, _, _| {
-                                                bp.emit(&RadioPodcastAction::PlayEpisode {
-                                                    podcast_id: pid1.clone(),
-                                                    guid: g1.clone(),
-                                                });
-                                            }),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        ProgressScrubBar::new(format!("pod-prog-{i}"), pct)
-                            .on_scrub(move |new_pct, committed, _, _| {
-                                if committed && dur > 0.0 {
-                                    bs.emit(&RadioPodcastAction::SeekEpisodeProgress {
-                                        podcast_id: pid3.clone(),
-                                        guid: g3.clone(),
-                                        position_sec: dur * (new_pct / 100.0),
-                                    });
-                                }
-                            }),
-                    )
-                }))
-                .into_any_element()
-        } else {
-            div()
-                .flex_1()
-                .child(hub_empty_state(
-                    ThemeIconSlot::NavigationRadio,
-                    "还没有播客订阅",
-                    "在上方粘贴 RSS / Atom 订阅链接开始收听播客剧集",
-                    None,
-                    pal,
-                ))
-                .into_any_element()
-        };
-
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(16.0))
-        .child(subscribe_card)
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_start()
-                .gap(px(18.0))
-                .child(sub_list)
-                .child(episodes_col),
-        )
-        .into_any_element()
-}
+#[path="podcast_page.rs"]
+mod podcast_page;
 
 // ============================================================================
 // 4. NetworkSourcesPageView (8 Protocols + Browser + Bookmarks + Cache)
@@ -5133,8 +5262,8 @@ impl NetworkProtocolKind {
             Self::Sftp,
             Self::Scp,
             Self::Smb,
-            Self::Nfs,
             Self::Dlna,
+            Self::Nfs,
         ]
     }
 
@@ -5151,9 +5280,30 @@ impl NetworkProtocolKind {
         }
     }
 
+    /// Picker wording explains transport and platform limits without changing protocol identifiers.
+    pub const fn choice_label(self) -> &'static str {
+        self.choice_label_for(UiLocale::ZhCn)
+    }
+
+    pub const fn choice_label_for(self, locale: UiLocale) -> &'static str {
+        match (self, locale) {
+            (Self::Ftps, UiLocale::EnUs) => "FTPS (Explicit TLS)",
+            (Self::Ftps, UiLocale::ZhCn) => "FTPS（显式 TLS）",
+            (Self::Scp, UiLocale::EnUs) => "SCP (over SFTP)",
+            (Self::Scp, UiLocale::ZhCn) => "SCP（SFTP 传输）",
+            (Self::Smb, UiLocale::EnUs) => "SMB (OS Mount)",
+            (Self::Smb, UiLocale::ZhCn) => "SMB（系统挂载）",
+            (Self::Nfs, UiLocale::EnUs) => "NFS (Linux, root required)",
+            (Self::Nfs, UiLocale::ZhCn) => "NFS（Linux，需 root）",
+            (Self::Dlna, UiLocale::EnUs) => "DLNA (Media Server Browse)",
+            (Self::Dlna, UiLocale::ZhCn) => "DLNA（媒体服务器浏览）",
+            _ => self.label(),
+        }
+    }
+
     pub const fn default_port(self) -> u16 {
         match self {
-            Self::WebDav => 443,
+            Self::WebDav => 80,
             Self::Ftp | Self::Ftps => 21,
             Self::Sftp | Self::Scp => 22,
             Self::Smb => 445,
@@ -5178,10 +5328,17 @@ impl NetworkAuthKind {
     }
 
     pub const fn label(self) -> &'static str {
-        match self {
-            Self::Anonymous => "匿名连接",
-            Self::Password => "用户名 + 密码",
-            Self::PrivateKey => "SSH 私钥",
+        self.label_for(UiLocale::ZhCn)
+    }
+
+    pub const fn label_for(self, locale: UiLocale) -> &'static str {
+        match (self, locale) {
+            (Self::Anonymous, UiLocale::EnUs) => "Anonymous",
+            (Self::Anonymous, UiLocale::ZhCn) => "匿名连接",
+            (Self::Password, UiLocale::EnUs) => "Username + Password",
+            (Self::Password, UiLocale::ZhCn) => "用户名 + 密码",
+            (Self::PrivateKey, UiLocale::EnUs) => "SSH Private Key",
+            (Self::PrivateKey, UiLocale::ZhCn) => "SSH 私钥",
         }
     }
 }
@@ -5254,8 +5411,10 @@ pub struct NetworkProfileForm {
     pub root_path: String,
     pub auth_kind: NetworkAuthKind,
     pub username: String,
+    #[serde(skip)]
     pub password: String,
     pub key_path: String,
+    #[serde(skip)]
     pub passphrase: String,
 }
 
@@ -5280,6 +5439,7 @@ impl Default for NetworkProfileForm {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct NetworkSourcesPageModel {
+    #[serde(default)] pub confirmation: Option<NetworkConfirmation>,
     pub view_mode: NetworkViewMode,
     pub profiles: Vec<NetworkProfileItem>,
     pub browsing_profile_id: Option<String>,
@@ -5288,6 +5448,10 @@ pub struct NetworkSourcesPageModel {
     pub total_entries: usize,
     pub has_more_entries: bool,
     pub library_query: String,
+    #[serde(default)]
+    pub library_has_more: bool,
+    #[serde(default)]
+    pub library_total: usize,
     pub library_entries: Vec<NetworkDirEntryItem>,
     pub cache_status: NetworkCacheStatus,
     pub form: NetworkProfileForm,
@@ -5299,14 +5463,23 @@ pub struct NetworkSourcesPageModel {
     pub notice: Option<String>,
 }
 
+#[derive(Debug,Clone,PartialEq,Eq,Serialize,Deserialize)]
+#[serde(tag="kind",rename_all="camelCase")]
+pub enum NetworkConfirmation {
+    DeleteProfile { id:String, name:String },
+    ClearCache,
+}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NetworkSourcesAction {
+    ConfirmPending,
+    CancelPending,
     SwitchView(NetworkViewMode),
     ToggleCreateForm,
     SelectProtocol(NetworkProtocolKind),
     SelectAuthKind(NetworkAuthKind),
     UpdateFormField { field: &'static str, value: String },
-    CreateAndTestProfile,
+    RefreshProfiles,
+    SaveProfile,
     TestProfile(String),
     DeleteProfile(String),
     EnterBrowse(String),
@@ -5320,6 +5493,7 @@ pub enum NetworkSourcesAction {
     PlayAllDirectory,
     ImportDirectoryToLibrary,
     UpdateLibraryQuery(String),
+    LoadMoreLibrary,
     EnrichLibraryMetadata,
     RemoveLibraryEntry(String),
     ClearCache,
@@ -5351,1060 +5525,50 @@ pub fn network_cache_utilization(status: &NetworkCacheStatus) -> f32 {
 pub struct NetworkSourcesPageView {
     pub model: NetworkSourcesPageModel,
     pub actions: NetworkSourcesActions,
+    pub caption_padding: f32,
 }
 
 impl NetworkSourcesPageView {
     pub fn new(model: NetworkSourcesPageModel, actions: NetworkSourcesActions) -> Self {
-        Self { model, actions }
+        Self { model, actions, caption_padding: 52. }
     }
 }
 
 impl RenderOnce for NetworkSourcesPageView {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let pal = HubPalette::resolve(cx);
-        let b_prof = self.actions.clone();
-        let b_lib = self.actions.clone();
-        let b_clr = self.actions.clone();
-
-        let header = hub_header(
-            "REMOTE MUSIC",
-            "网络源",
-            Some("连接 NAS 或远程服务器，将重点放在可播放的音乐和已连接来源上。".into()),
-            Some(
-                div()
-                    .flex()
-                    .items_center()
-                    .p(px(4.0))
-                    .rounded(px(12.0))
-                    .bg(pal.card_bg)
-                    .border_1()
-                    .border_color(pal.card_border)
-                    .gap(px(4.0))
-                    .child(
-                        BohrButton::new("net-view-prof", "网络源")
-                            .size(BohrButtonSize::Sm)
-                            .icon(ThemeIconSlot::NavigationNetwork)
-                            .variant(if self.model.view_mode == NetworkViewMode::Profiles {
-                                BohrButtonVariant::Soft
-                            } else {
-                                BohrButtonVariant::Ghost
-                            })
-                            .on_click(move |_, _, _| {
-                                b_prof.emit(&NetworkSourcesAction::SwitchView(
-                                    NetworkViewMode::Profiles,
-                                ));
-                            }),
-                    )
-                    .child(
-                        BohrButton::new("net-view-lib", "媒体库")
-                            .size(BohrButtonSize::Sm)
-                            .icon(ThemeIconSlot::LibraryFolder)
-                            .variant(if self.model.view_mode == NetworkViewMode::Library {
-                                BohrButtonVariant::Soft
-                            } else {
-                                BohrButtonVariant::Ghost
-                            })
-                            .on_click(move |_, _, _| {
-                                b_lib.emit(&NetworkSourcesAction::SwitchView(
-                                    NetworkViewMode::Library,
-                                ));
-                            }),
-                    )
-                    .into_any_element(),
-            ),
-            &pal,
-        );
-
-        let b_add_top = self.actions.clone();
-        let connected_header = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(12.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(3.0))
-                    .child(
-                        div()
-                            .text_size(px(10.5))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(pal.primary)
-                            .child("CONNECTED SOURCES"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(20.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(pal.fg)
-                            .child("已连接的来源"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .text_color(pal.fg_muted)
-                            .child("选择一个来源浏览音乐；连接与缓存维护被收纳为次要操作。"),
-                    ),
-            )
-            .child(
-                div()
-                    .id("net-top-add")
-                    .px(px(16.0))
-                    .py(px(8.0))
-                    .rounded_full()
-                    .bg(rgba(0x1e3a5f88))
-                    .border_1()
-                    .border_color(rgba(0x3b82f648))
-                    .hover(|s| s.bg(rgba(0x2563eb44)))
-                    .cursor_pointer()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.0))
-                    .on_click(move |_, _, _| {
-                        b_add_top.emit(&NetworkSourcesAction::ToggleCreateForm)
-                    })
-                    .child(
-                        ThemeIcon::new(ThemeIconSlot::LibraryAdd)
-                            .size(px(13.0))
-                            .color(rgb(0xf8fafc)),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(0xf8fafc))
-                            .child("添加网络源"),
-                    ),
-            );
-
-        let cache_strip =
-            hub_card(&pal).px(px(16.0)).py(px(10.0)).child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(10.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(
-                                ThemeIcon::new(ThemeIconSlot::NavigationNetwork)
-                                    .size(px(14.0))
-                                    .color(pal.fg_muted),
-                            )
-                            .child(div().text_size(px(12.5)).text_color(pal.fg_muted).child(
-                                format!(
-                                    "网络源缓存 {}",
-                                    format_byte_size(self.model.cache_status.total_bytes),
-                                ),
-                            )),
-                    )
-                    .child(
-                        BohrButton::new("net-clear-cache", "清理缓存")
-                            .size(BohrButtonSize::Sm)
-                            .variant(BohrButtonVariant::Soft)
-                            .on_click(move |_, _, _| b_clr.emit(&NetworkSourcesAction::ClearCache)),
-                    ),
-            );
-
-        let browsing_profile = self
-            .model
-            .browsing_profile_id
-            .as_ref()
-            .and_then(|id| self.model.profiles.iter().find(|p| &p.id == id));
-
-        let body: AnyElement = if let Some(prof) = browsing_profile {
-            render_network_browser(prof, &self.model, &self.actions, &pal)
-        } else if self.model.view_mode == NetworkViewMode::Library {
-            render_network_library(&self.model, &self.actions, window, cx, &pal)
-        } else {
-            render_network_profiles(&self.model, &self.actions, window, cx, &pal)
-        };
-
-        scrollable_page_frame(
-            "network-sources-scroll",
-            window,
-            cx,
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(16.0))
-                .child(header)
-                .child(connected_header)
-                .child(cache_strip)
-                .when_some(self.model.error.clone(), |this, e| {
-                    this.child(hub_banner(e, true, &pal))
-                })
-                .when_some(self.model.notice.clone(), |this, n| {
-                    this.child(hub_banner(n, false, &pal))
-                })
-                .child(body),
-        )
+        network_view::render(self, window, cx)
     }
 }
 
-fn render_network_browser(
-    profile: &NetworkProfileItem,
-    model: &NetworkSourcesPageModel,
-    actions: &NetworkSourcesActions,
-    pal: &HubPalette,
-) -> AnyElement {
-    let b_leave = actions.clone();
-    let b_bm = actions.clone();
-    let b_play_all = actions.clone();
-    let b_imp = actions.clone();
-    let b_more = actions.clone();
-    let cur_path = model.current_path.clone();
-    let is_bookmarked = profile.bookmarks.iter().any(|b| b == &cur_path);
-    let crumbs = normalize_breadcrumbs(&cur_path);
-    let audio_count = model
-        .entries
-        .iter()
-        .filter(|e| e.kind == NetworkEntryKind::Audio)
-        .count();
-
-    hub_card(pal)
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(px(12.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .child(
-                                    div()
-                                        .text_size(px(18.0))
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(pal.fg)
-                                        .child(profile.name.clone()),
-                                )
-                                .child(hub_badge(
-                                    profile.protocol.label(),
-                                    HubBadgeTone::Accent,
-                                    pal,
-                                )),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(pal.fg_muted)
-                                .child(format!(
-                                    "{}:{}",
-                                    profile.host,
-                                    profile
-                                        .port
-                                        .unwrap_or_else(|| profile.protocol.default_port())
-                                )),
-                        ),
-                )
-                .child(
-                    BohrButton::new("net-leave-browse", "返回来源列表")
-                        .size(BohrButtonSize::Sm)
-                        .icon(ThemeIconSlot::NavigationBack)
-                        .on_click(move |_, _, _| b_leave.emit(&NetworkSourcesAction::LeaveBrowse)),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(6.0))
-                .children(crumbs.into_iter().enumerate().map(|(i, (label, path))| {
-                    let active = path == cur_path;
-                    let bus = actions.clone();
-                    BohrButton::new(format!("net-crumb-{i}"), label)
-                        .size(BohrButtonSize::Sm)
-                        .variant(if active {
-                            BohrButtonVariant::Primary
-                        } else {
-                            BohrButtonVariant::Ghost
-                        })
-                        .on_click(move |_, _, _| {
-                            bus.emit(&NetworkSourcesAction::NavigatePath(path.clone()));
-                        })
-                })),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(
-                            BohrButton::new(
-                                "net-bm-toggle",
-                                if is_bookmarked {
-                                    "取消收藏目录"
-                                } else {
-                                    "收藏此目录"
-                                },
-                            )
-                            .size(BohrButtonSize::Sm)
-                            .variant(BohrButtonVariant::Soft)
-                            .on_click(move |_, _, _| {
-                                b_bm.emit(&NetworkSourcesAction::ToggleBookmark(cur_path.clone()));
-                            }),
-                        )
-                        .children(profile.bookmarks.iter().enumerate().map(|(i, bm)| {
-                            let b_nav = actions.clone();
-                            let b_rm = actions.clone();
-                            let p1 = bm.clone();
-                            let p2 = bm.clone();
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(4.0))
-                                .child(
-                                    BohrButton::new(format!("net-bm-go-{i}"), bm.clone())
-                                        .size(BohrButtonSize::Sm)
-                                        .variant(BohrButtonVariant::Secondary)
-                                        .on_click(move |_, _, _| {
-                                            b_nav.emit(&NetworkSourcesAction::NavigatePath(
-                                                p1.clone(),
-                                            ));
-                                        }),
-                                )
-                                .child(
-                                    BohrIconButton::new(
-                                        format!("net-bm-rm-{i}"),
-                                        ThemeIconSlot::LibraryClear,
-                                    )
-                                    .size(px(24.0), px(12.0))
-                                    .on_click(
-                                        move |_, _, _| {
-                                            b_rm.emit(&NetworkSourcesAction::RemoveBookmark(
-                                                p2.clone(),
-                                            ));
-                                        },
-                                    ),
-                                )
-                        })),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(
-                            BohrButton::new(
-                                "net-play-all-dir",
-                                format!("播放全部 ({audio_count})"),
-                            )
-                            .size(BohrButtonSize::Sm)
-                            .variant(BohrButtonVariant::Primary)
-                            .icon(ThemeIconSlot::PlaybackPlay)
-                            .disabled(audio_count == 0)
-                            .on_click(move |_, _, _| {
-                                b_play_all.emit(&NetworkSourcesAction::PlayAllDirectory);
-                            }),
-                        )
-                        .child(
-                            BohrButton::new(
-                                "net-imp-dir",
-                                if model.scanning_busy {
-                                    "入库中…"
-                                } else {
-                                    "入库此目录"
-                                },
-                            )
-                            .size(BohrButtonSize::Sm)
-                            .variant(BohrButtonVariant::Secondary)
-                            .disabled(model.scanning_busy)
-                            .on_click(move |_, _, _| {
-                                b_imp.emit(&NetworkSourcesAction::ImportDirectoryToLibrary);
-                            }),
-                        ),
-                ),
-        )
-        .children(
-            model
-                .entries
-                .iter()
-                .enumerate()
-                .map(|(i, entry)| render_network_entry_row(i, entry, false, actions, pal)),
-        )
-        .when(model.has_more_entries, |this| {
-            this.child(
-                BohrButton::new(
-                    "net-more-entries",
-                    format!("加载更多 ({}/{})", model.entries.len(), model.total_entries),
-                )
-                .variant(BohrButtonVariant::Secondary)
-                .disabled(model.browsing_busy)
-                .on_click(move |_, _, _| b_more.emit(&NetworkSourcesAction::LoadMoreEntries)),
-            )
-        })
-        .into_any_element()
-}
-
-fn render_network_entry_row(
-    idx: usize,
-    entry: &NetworkDirEntryItem,
-    allow_remove: bool,
-    actions: &NetworkSourcesActions,
-    pal: &HubPalette,
-) -> AnyElement {
-    let is_dir = entry.kind == NetworkEntryKind::Directory;
-    let is_audio = entry.kind == NetworkEntryKind::Audio;
-    let slot = if is_dir {
-        ThemeIconSlot::LibraryFolder
-    } else if is_audio {
-        ThemeIconSlot::NavigationSongs
-    } else {
-        ThemeIconSlot::LibraryFilter
+fn network_confirmation(ask:NetworkConfirmation,actions:NetworkSourcesActions,locale:UiLocale,window:&mut Window,cx:&mut App,pal:&HubPalette)->impl IntoElement{
+    let (title,message,accept)=match ask{
+        NetworkConfirmation::DeleteProfile{name,..}=>(
+            if locale.is_en(){format!("Delete \"{name}\"?")}else{format!("删除「{name}」？")},
+            l(locale,"将移除此网络源的配置、凭据及已入库索引。不会删除远程文件。","Removes this network source profile, credentials, and library index. Remote files are untouched."),
+            l(locale,"删除网络源","Delete Source"),
+        ),
+        NetworkConfirmation::ClearCache=>(
+            l(locale,"清空网络源下载缓存？","Clear network download cache?").into(),
+            l(locale,"已入库条目不受影响，下次播放会重新下载。当前播放和已预载的文件将保留。","Indexed library items are preserved and will re-download on next play. Active and preloaded files remain."),
+            l(locale,"清空缓存","Clear Cache"),
+        ),
     };
-
-    let b_open = actions.clone();
-    let b_play = actions.clone();
-    let b_enq = actions.clone();
-    let b_rm = actions.clone();
-    let eid1 = entry.id.clone();
-    let epath = entry.path.clone();
-    let eid2 = entry.id.clone();
-    let eid3 = entry.id.clone();
-    let eid4 = entry.id.clone();
-
-    div()
-        .id(ElementId::Name(SharedString::from(format!(
-            "net-entry-{idx}-{}",
-            entry.id
-        ))))
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(12.0))
-        .px(px(12.0))
-        .py(px(8.0))
-        .rounded(pal.radius_md)
-        .bg(pal.subtle_bg)
-        .hover(move |s| s.bg(pal.hover_bg))
-        .child(
-            div()
-                .id(ElementId::Name(SharedString::from(format!(
-                    "net-entry-open-{idx}-{}",
-                    entry.id
-                ))))
-                .flex()
-                .items_center()
-                .gap(px(10.0))
-                .flex_1()
-                .min_w_0()
-                .cursor_pointer()
-                .on_click(move |_, _, _| {
-                    if is_dir {
-                        b_open.emit(&NetworkSourcesAction::NavigatePath(epath.clone()));
-                    } else if is_audio {
-                        b_open.emit(&NetworkSourcesAction::PlayEntry(eid1.clone()));
-                    }
-                })
-                .child(ThemeIcon::new(slot).size(px(16.0)).color(if is_dir {
-                    pal.primary
-                } else {
-                    pal.fg_muted
-                }))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .text_size(px(13.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(pal.fg)
-                                .text_ellipsis()
-                                .child(entry.title.clone().unwrap_or_else(|| entry.name.clone())),
-                        )
-                        .when_some(entry.artist.clone(), |this, art| {
-                            this.child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(pal.fg_muted)
-                                    .child(art),
-                            )
-                        }),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(pal.fg_muted)
-                        .child(if is_dir {
-                            "目录".to_string()
-                        } else {
-                            format_byte_size(entry.size_bytes)
-                        }),
-                )
-                .when(is_audio, |this| {
-                    this.child(
-                        BohrButton::new(format!("net-play-{idx}"), "播放")
-                            .size(BohrButtonSize::Sm)
-                            .variant(BohrButtonVariant::Soft)
-                            .on_click(move |_, _, _| {
-                                b_play.emit(&NetworkSourcesAction::PlayEntry(eid2.clone()))
-                            }),
-                    )
-                    .child(
-                        BohrButton::new(format!("net-enq-{idx}"), "加队列")
-                            .size(BohrButtonSize::Sm)
-                            .variant(BohrButtonVariant::Ghost)
-                            .on_click(move |_, _, _| {
-                                b_enq.emit(&NetworkSourcesAction::EnqueueEntry(eid3.clone()))
-                            }),
-                    )
-                })
-                .when(allow_remove, |this| {
-                    this.child(
-                        BohrButton::new(format!("net-rm-{idx}"), "移除")
-                            .size(BohrButtonSize::Sm)
-                            .variant(BohrButtonVariant::Danger)
-                            .on_click(move |_, _, _| {
-                                b_rm.emit(&NetworkSourcesAction::RemoveLibraryEntry(eid4.clone()))
-                            }),
-                    )
-                }),
-        )
-        .into_any_element()
-}
-
-fn render_network_library(
-    model: &NetworkSourcesPageModel,
-    actions: &NetworkSourcesActions,
-    window: &mut Window,
-    cx: &mut App,
-    pal: &HubPalette,
-) -> AnyElement {
-    let f_q = make_focus_handle("net-lib-search", window, cx);
-    let b_q = actions.clone();
-    let b_clr = actions.clone();
-    let b_enr = actions.clone();
-
-    hub_card(pal)
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(px(10.0))
-                .child(
-                    SearchField::new("net-lib-search-in", model.library_query.clone())
-                        .placeholder("搜索已入库远程歌曲...")
-                        .track_focus(f_q)
-                        .on_change(move |v, win, _| {
-                            b_q.emit(&NetworkSourcesAction::UpdateLibraryQuery(v));
-                            win.refresh();
-                        })
-                        .on_clear(move |win, _| {
-                            b_clr.emit(&NetworkSourcesAction::UpdateLibraryQuery(String::new()));
-                            win.refresh();
-                        })
-                        .w(px(300.0)),
-                )
-                .child(
-                    BohrButton::new(
-                        "net-enrich",
-                        if model.enriching_busy {
-                            "解析元数据中…"
-                        } else {
-                            "解析元数据"
-                        },
-                    )
-                    .size(BohrButtonSize::Sm)
-                    .variant(BohrButtonVariant::Soft)
-                    .disabled(model.enriching_busy)
-                    .on_click(move |_, _, _| {
-                        b_enr.emit(&NetworkSourcesAction::EnrichLibraryMetadata)
-                    }),
-                ),
-        )
-        .child(if model.library_entries.is_empty() {
-            hub_empty_state(
-                ThemeIconSlot::LibraryFolder,
-                "网络媒体库为空",
-                "在“网络源”标签中浏览目录并点击“入库此目录”即可建立统一媒体索引",
-                None,
-                pal,
-            )
-        } else {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .children(
-                    model
-                        .library_entries
-                        .iter()
-                        .enumerate()
-                        .map(|(i, e)| render_network_entry_row(i, e, true, actions, pal)),
-                )
-                .into_any_element()
+    let cancel=make_focus_handle("net-confirm-cancel",window,cx);
+    let commit=make_focus_handle("net-confirm-commit",window,cx);
+    if !cancel.is_focused(window) && !commit.is_focused(window){cancel.focus(window,cx);}
+    let key_cancel=cancel.clone();let key_commit=commit.clone();let esc=actions.clone();let no=actions.clone();
+    div().id("net-confirm-backdrop").absolute().inset_0().occlude().flex().items_center().justify_center().bg(rgba(0x080b1080))
+        .capture_key_down(move|e,w,cx|match e.keystroke.key.as_str(){
+            "escape"=>{w.prevent_default();cx.stop_propagation();esc.emit(&NetworkSourcesAction::CancelPending)},
+            "tab"=>{w.prevent_default();cx.stop_propagation();if key_cancel.is_focused(w){key_commit.focus(w,cx)}else{key_cancel.focus(w,cx)}},
+            _=>{}
         })
-        .into_any_element()
-}
-
-fn render_network_profiles(
-    model: &NetworkSourcesPageModel,
-    actions: &NetworkSourcesActions,
-    window: &mut Window,
-    cx: &mut App,
-    pal: &HubPalette,
-) -> AnyElement {
-    let b_tog = actions.clone();
-    let f_name = make_focus_handle("net-form-name", window, cx);
-    let f_host = make_focus_handle("net-form-host", window, cx);
-    let f_port = make_focus_handle("net-form-port", window, cx);
-    let f_root = make_focus_handle("net-form-root", window, cx);
-    let f_user = make_focus_handle("net-form-user", window, cx);
-    let f_pass = make_focus_handle("net-form-pass", window, cx);
-    let f_key = make_focus_handle("net-form-key", window, cx);
-    let f_passphrase = make_focus_handle("net-form-passphrase", window, cx);
-
-    let b_n = actions.clone();
-    let b_h = actions.clone();
-    let b_p = actions.clone();
-    let b_r = actions.clone();
-    let b_u = actions.clone();
-    let b_pw = actions.clone();
-    let b_k = actions.clone();
-    let b_pp = actions.clone();
-    let b_save = actions.clone();
-
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(14.0))
-        .when(
-            !model.profiles.is_empty() || model.form.show_create_form,
-            |this| {
-                this.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_size(px(16.0))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(pal.fg)
-                                .child(format!("已配置来源 ({})", model.profiles.len())),
-                        )
-                        .child(
-                            BohrButton::new(
-                                "net-toggle-create",
-                                if model.form.show_create_form {
-                                    "收起新建表单"
-                                } else {
-                                    "添加网络源"
-                                },
-                            )
-                            .size(BohrButtonSize::Sm)
-                            .variant(BohrButtonVariant::Primary)
-                            .icon(ThemeIconSlot::LibraryAdd)
-                            .on_click(move |_, _, _| {
-                                b_tog.emit(&NetworkSourcesAction::ToggleCreateForm)
-                            }),
-                        ),
-                )
-            },
-        )
-        .when(model.form.show_create_form, |this| {
-            this.child(
-                hub_card(pal)
-                    .child(
-                        div().flex().flex_wrap().gap(px(6.0)).children(
-                            NetworkProtocolKind::all()
-                                .into_iter()
-                                .enumerate()
-                                .map(|(i, proto)| {
-                                    let active = model.form.protocol == proto;
-                                    let bus = actions.clone();
-                                    BohrButton::new(format!("net-proto-{i}"), proto.label())
-                                        .size(BohrButtonSize::Sm)
-                                        .variant(if active {
-                                            BohrButtonVariant::Primary
-                                        } else {
-                                            BohrButtonVariant::Secondary
-                                        })
-                                        .on_click(move |_, _, _| {
-                                            bus.emit(&NetworkSourcesAction::SelectProtocol(proto))
-                                        })
-                                }),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .grid()
-                            .grid_cols(2)
-                            .gap(px(10.0))
-                            .child(
-                                BohrInput::new("net-in-name", model.form.name.clone())
-                                    .placeholder("名称，如 客厅 NAS")
-                                    .track_focus(f_name)
-                                    .on_change(move |v, win, _| {
-                                        b_n.emit(&NetworkSourcesAction::UpdateFormField {
-                                            field: "name",
-                                            value: v,
-                                        });
-                                        win.refresh();
-                                    }),
-                            )
-                            .child(
-                                BohrInput::new("net-in-host", model.form.host.clone())
-                                    .placeholder("主机或 URL，如 nas.local / 192.168.1.10")
-                                    .track_focus(f_host)
-                                    .on_change(move |v, win, _| {
-                                        b_h.emit(&NetworkSourcesAction::UpdateFormField {
-                                            field: "host",
-                                            value: v,
-                                        });
-                                        win.refresh();
-                                    }),
-                            )
-                            .child(
-                                BohrInput::new("net-in-port", model.form.port_input.clone())
-                                    .placeholder(format!(
-                                        "默认端口 {}",
-                                        model.form.protocol.default_port()
-                                    ))
-                                    .track_focus(f_port)
-                                    .on_change(move |v, win, _| {
-                                        b_p.emit(&NetworkSourcesAction::UpdateFormField {
-                                            field: "port",
-                                            value: v,
-                                        });
-                                        win.refresh();
-                                    }),
-                            )
-                            .child(
-                                BohrInput::new("net-in-root", model.form.root_path.clone())
-                                    .placeholder("/music")
-                                    .track_focus(f_root)
-                                    .on_change(move |v, win, _| {
-                                        b_r.emit(&NetworkSourcesAction::UpdateFormField {
-                                            field: "rootPath",
-                                            value: v,
-                                        });
-                                        win.refresh();
-                                    }),
-                            ),
-                    )
-                    .child(
-                        div().flex().flex_wrap().gap(px(6.0)).children(
-                            NetworkAuthKind::all()
-                                .into_iter()
-                                .enumerate()
-                                .map(|(i, ak)| {
-                                    let active = model.form.auth_kind == ak;
-                                    let bus = actions.clone();
-                                    BohrButton::new(format!("net-auth-{i}"), ak.label())
-                                        .size(BohrButtonSize::Sm)
-                                        .variant(if active {
-                                            BohrButtonVariant::Soft
-                                        } else {
-                                            BohrButtonVariant::Ghost
-                                        })
-                                        .on_click(move |_, _, _| {
-                                            bus.emit(&NetworkSourcesAction::SelectAuthKind(ak))
-                                        })
-                                }),
-                        ),
-                    )
-                    .when(model.form.auth_kind == NetworkAuthKind::Password, |f| {
-                        f.child(
-                            div()
-                                .grid()
-                                .grid_cols(2)
-                                .gap(px(10.0))
-                                .child(
-                                    BohrInput::new("net-in-user", model.form.username.clone())
-                                        .placeholder("用户名")
-                                        .track_focus(f_user)
-                                        .on_change(move |v, win, _| {
-                                            b_u.emit(&NetworkSourcesAction::UpdateFormField {
-                                                field: "username",
-                                                value: v,
-                                            });
-                                            win.refresh();
-                                        }),
-                                )
-                                .child(render_secret_input(
-                                    "net-in-pass",
-                                    model.form.password.clone(),
-                                    "密码",
-                                    false,
-                                    f_pass,
-                                    pal,
-                                    window,
-                                    move |v, win, _| {
-                                        b_pw.emit(&NetworkSourcesAction::UpdateFormField {
-                                            field: "password",
-                                            value: v,
-                                        });
-                                        win.refresh();
-                                    },
-                                    None,
-                                )),
-                        )
-                    })
-                    .when(model.form.auth_kind == NetworkAuthKind::PrivateKey, |f| {
-                        f.child(
-                            div()
-                                .grid()
-                                .grid_cols(2)
-                                .gap(px(10.0))
-                                .child(
-                                    BohrInput::new("net-in-key", model.form.key_path.clone())
-                                        .placeholder("私钥路径 C:\\Users\\...\\.ssh\\id_ed25519")
-                                        .track_focus(f_key)
-                                        .on_change(move |v, win, _| {
-                                            b_k.emit(&NetworkSourcesAction::UpdateFormField {
-                                                field: "keyPath",
-                                                value: v,
-                                            });
-                                            win.refresh();
-                                        }),
-                                )
-                                .child(render_secret_input(
-                                    "net-in-passphrase",
-                                    model.form.passphrase.clone(),
-                                    "私钥口令（可选）",
-                                    false,
-                                    f_passphrase,
-                                    pal,
-                                    window,
-                                    move |v, win, _| {
-                                        b_pp.emit(&NetworkSourcesAction::UpdateFormField {
-                                            field: "passphrase",
-                                            value: v,
-                                        });
-                                        win.refresh();
-                                    },
-                                    None,
-                                )),
-                        )
-                    })
-                    .child(
-                        BohrButton::new("net-save-test", "保存并测试连接")
-                            .variant(BohrButtonVariant::Primary)
-                            .on_click(move |_, _, _| {
-                                b_save.emit(&NetworkSourcesAction::CreateAndTestProfile)
-                            }),
-                    ),
-            )
-        })
-        .child(if model.profiles.is_empty() {
-            let b_add_empty = actions.clone();
-            div()
-                .w_full()
-                .py(px(56.0))
-                .rounded(px(18.0))
-                .bg(pal.card_bg)
-                .border_1()
-                .border_dashed()
-                .border_color(pal.card_border)
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(10.0))
-                .child(
-                    ThemeIcon::new(ThemeIconSlot::NavigationNetwork)
-                        .size(px(30.0))
-                        .color(pal.fg_muted),
-                )
-                .child(
-                    div()
-                        .text_size(px(15.5))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(pal.fg)
-                        .child("还没有网络源"),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .text_color(pal.fg_muted)
-                        .child("添加你的 NAS、WebDAV 或其他远程音乐服务，然后开始浏览。"),
-                )
-                .child(
-                    div()
-                        .id("net-empty-add")
-                        .mt(px(4.0))
-                        .px(px(18.0))
-                        .py(px(9.0))
-                        .rounded_full()
-                        .bg(rgba(0x1e3a5f66))
-                        .border_1()
-                        .border_color(rgba(0x3b82f644))
-                        .hover(|s| s.bg(rgba(0x2563eb44)))
-                        .cursor_pointer()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.0))
-                        .on_click(move |_, _, _| {
-                            b_add_empty.emit(&NetworkSourcesAction::ToggleCreateForm)
-                        })
-                        .child(
-                            ThemeIcon::new(ThemeIconSlot::LibraryAdd)
-                                .size(px(13.0))
-                                .color(rgb(0xf8fafc)),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(rgb(0xf8fafc))
-                                .child("添加网络源"),
-                        ),
-                )
-                .into_any_element()
-        } else {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(10.0))
-                .children(model.profiles.iter().enumerate().map(|(i, p)| {
-                    let b_browse = actions.clone();
-                    let b_test = actions.clone();
-                    let b_del = actions.clone();
-                    let id1 = p.id.clone();
-                    let id2 = p.id.clone();
-                    let id3 = p.id.clone();
-                    hub_card(pal).child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(12.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(4.0))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(8.0))
-                                            .child(
-                                                div()
-                                                    .text_size(px(15.0))
-                                                    .font_weight(FontWeight::BOLD)
-                                                    .text_color(pal.fg)
-                                                    .child(p.name.clone()),
-                                            )
-                                            .child(hub_badge(
-                                                p.protocol.label(),
-                                                HubBadgeTone::Accent,
-                                                pal,
-                                            ))
-                                            .child(hub_badge(
-                                                if p.connected { "在线" } else { "待连接" },
-                                                if p.connected {
-                                                    HubBadgeTone::Success
-                                                } else {
-                                                    HubBadgeTone::Neutral
-                                                },
-                                                pal,
-                                            ))
-                                            .when_some(p.latency_ms, |this, ms| {
-                                                this.child(hub_badge(
-                                                    format!("{ms} ms"),
-                                                    HubBadgeTone::Info,
-                                                    pal,
-                                                ))
-                                            }),
-                                    )
-                                    .child(
-                                        div().text_size(px(12.0)).text_color(pal.fg_muted).child(
-                                            format!(
-                                                "{}:{} · {} · {}",
-                                                p.host,
-                                                p.port.unwrap_or_else(|| p.protocol.default_port()),
-                                                p.root_path,
-                                                p.credential_kind.label()
-                                            ),
-                                        ),
-                                    )
-                                    .when_some(p.last_error.clone(), |this, err| {
-                                        this.child(
-                                            div()
-                                                .text_size(px(11.0))
-                                                .text_color(pal.danger)
-                                                .child(err),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .child(
-                                        BohrButton::new(format!("net-browse-{i}"), "浏览")
-                                            .size(BohrButtonSize::Sm)
-                                            .variant(BohrButtonVariant::Primary)
-                                            .on_click(move |_, _, _| {
-                                                b_browse.emit(&NetworkSourcesAction::EnterBrowse(
-                                                    id1.clone(),
-                                                ));
-                                            }),
-                                    )
-                                    .child(
-                                        BohrButton::new(format!("net-test-{i}"), "测试")
-                                            .size(BohrButtonSize::Sm)
-                                            .variant(BohrButtonVariant::Secondary)
-                                            .on_click(move |_, _, _| {
-                                                b_test.emit(&NetworkSourcesAction::TestProfile(
-                                                    id2.clone(),
-                                                ));
-                                            }),
-                                    )
-                                    .child(
-                                        BohrButton::new(format!("net-del-{i}"), "删除")
-                                            .size(BohrButtonSize::Sm)
-                                            .variant(BohrButtonVariant::Danger)
-                                            .on_click(move |_, _, _| {
-                                                b_del.emit(&NetworkSourcesAction::DeleteProfile(
-                                                    id3.clone(),
-                                                ));
-                                            }),
-                                    ),
-                            ),
-                    )
-                }))
-                .into_any_element()
-        })
-        .into_any_element()
+        .child(div().w(px(424.)).max_w_full().p(px(24.)).flex().flex_col().gap(px(14.)).rounded(px(18.)).border_1().border_color(pal.card_border).bg(pal.card_bg)
+            .child(div().text_size(px(20.)).font_weight(FontWeight::BOLD).text_color(pal.fg).child(title))
+            .child(div().text_size(px(14.)).line_height(px(22.)).text_color(pal.fg_muted).child(message))
+            .child(div().mt(px(6.)).flex().justify_end().gap(px(8.))
+                .child(BohrButton::new("net-confirm-cancel",l(locale,"取消","Cancel")).track_focus(cancel).on_click(move|_,_,_|no.emit(&NetworkSourcesAction::CancelPending)))
+                .child(BohrButton::new("net-confirm-commit",accept).track_focus(commit).variant(BohrButtonVariant::DangerSolid).on_click(move|_,_,_|actions.emit(&NetworkSourcesAction::ConfirmPending)))))
 }
 
 // ============================================================================
@@ -6423,11 +5587,17 @@ pub enum ZoneKind {
 
 impl ZoneKind {
     pub const fn label(self) -> &'static str {
-        match self {
-            Self::Local => "本机输出",
-            Self::Bridge => "Audio Bridge",
-            Self::DlnaCast => "DLNA 投送",
-            Self::Chromecast => "Chromecast",
+        self.label_for(UiLocale::ZhCn)
+    }
+
+    pub const fn label_for(self, locale: UiLocale) -> &'static str {
+        match (self, locale) {
+            (Self::Local, UiLocale::EnUs) => "Local Output",
+            (Self::Local, UiLocale::ZhCn) => "本机输出",
+            (Self::Bridge, _) => "Audio Bridge",
+            (Self::DlnaCast, UiLocale::EnUs) => "DLNA Cast",
+            (Self::DlnaCast, UiLocale::ZhCn) => "DLNA 投送",
+            (Self::Chromecast, _) => "Chromecast",
         }
     }
 }
@@ -6447,14 +5617,25 @@ pub enum SyncPhaseKind {
 
 impl SyncPhaseKind {
     pub const fn label(self) -> &'static str {
-        match self {
-            Self::Idle => "待机",
-            Self::Preparing => "缓冲准备",
-            Self::Armed => "定时对齐就绪",
-            Self::Playing => "多房间同步中",
-            Self::Rebuffering => "重缓冲对齐",
-            Self::Completed => "队列结束",
-            Self::Failed => "同步中断",
+        self.label_for(UiLocale::ZhCn)
+    }
+
+    pub const fn label_for(self, locale: UiLocale) -> &'static str {
+        match (self, locale) {
+            (Self::Idle, UiLocale::EnUs) => "Paused",
+            (Self::Idle, UiLocale::ZhCn) => "已暂停",
+            (Self::Preparing, UiLocale::EnUs) => "Pre-buffering",
+            (Self::Preparing, UiLocale::ZhCn) => "共同预缓冲",
+            (Self::Armed, UiLocale::EnUs) => "Scheduled",
+            (Self::Armed, UiLocale::ZhCn) => "已调度起播",
+            (Self::Playing, UiLocale::EnUs) => "Sync Playing",
+            (Self::Playing, UiLocale::ZhCn) => "同步播放中",
+            (Self::Rebuffering, UiLocale::EnUs) => "Rebuffering",
+            (Self::Rebuffering, UiLocale::ZhCn) => "共同重缓冲",
+            (Self::Completed, UiLocale::EnUs) => "Queue Ended",
+            (Self::Completed, UiLocale::ZhCn) => "队列已结束",
+            (Self::Failed, UiLocale::EnUs) => "Recovery Needed",
+            (Self::Failed, UiLocale::ZhCn) => "需要恢复",
         }
     }
 }
@@ -6462,9 +5643,9 @@ impl SyncPhaseKind {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ZoneOutputTelemetry {
-    pub clock_offset_ms: f64,
-    pub rtt_ms: f64,
-    pub drift_ppm: f64,
+    pub clock_offset_ms: Option<f64>,
+    pub rtt_ms: Option<f64>,
+    pub drift_ppm: Option<f64>,
     pub pi_rate_correction_ppm: f64,
     pub buffer_fill_ms: f64,
     pub dsp_delay_ms: f64,
@@ -6482,6 +5663,10 @@ pub struct ZoneDeviceCard {
     pub selected: bool,
     pub connected: bool,
     pub playing: bool,
+    #[serde(default)] pub transport_error: Option<String>,
+    /// Live transport position and duration; absent when the device does not publish them.
+    #[serde(default)]
+    pub transport_clock: Option<(f64, f64)>,
     pub group_id: Option<String>,
     pub track_title: Option<String>,
     pub track_artist: Option<String>,
@@ -6499,6 +5684,8 @@ pub struct SyncGroupMemberModel {
     pub name: String,
     pub output_label: String,
     pub connected: bool,
+    #[serde(default)]
+    pub adaptive_supported: bool,
     pub volume_trim: f32,
     pub downstream_delay_ms: f64,
     pub dsp_delay_ms: Option<f64>,
@@ -6511,13 +5698,17 @@ pub struct SyncGroupCard {
     pub name: String,
     pub revision: u64,
     pub phase: SyncPhaseKind,
+    #[serde(default)]pub mix_state:String, #[serde(default)]pub mix_reason:String,
     pub skew_ms: Option<f64>,
     pub range_ms: Option<f64>,
     pub tolerance_ms: f64,
     pub playing: bool,
+    #[serde(default)]pub transport_clock:Option<(f64,f64)>,
     pub volume: f32,
     pub track_title: Option<String>,
     pub track_artist: Option<String>,
+    #[serde(default)]pub cover_url:Option<String>,
+    #[serde(default)]pub format_line:Option<String>,
     pub automix_enabled: bool,
     pub members: Vec<SyncGroupMemberModel>,
     pub error: Option<String>,
@@ -6619,6 +5810,32 @@ pub struct ZonesPageModel {
     pub remote: RemoteControlStatusModel,
     pub busy: bool,
     pub error: Option<String>,
+    #[serde(default)]
+    pub zone_details: BTreeMap<String, ZoneDetailModel>,
+    #[serde(default)]
+    pub group_details: BTreeMap<String, SyncGroupDetailModel>,
+    #[serde(default)]
+    pub bridge_main_output: String,
+    #[serde(default)]
+    pub bridge_paired_peer: Option<String>,
+    #[serde(default)]
+    pub cast_devices: Vec<CastDeviceModel>,
+    #[serde(default)]
+    pub cast_scanning: bool,
+    #[serde(default)]
+    pub active_cast_usn: Option<String>,
+    #[serde(default)]
+    pub active_dialog: Option<ZoneDialogState>,
+    #[serde(default)]
+    pub notice: Option<String>,
+    #[serde(default)]
+    pub queue_search_input: String,
+    #[serde(default)]
+    pub queue_loader_target: Option<String>,
+    #[serde(default)]
+    pub queue_loading: bool,
+    #[serde(default)]
+    pub selected_signal_node_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -6626,11 +5843,19 @@ pub enum ZonesAction {
     SelectZone(String),
     SelectGroup(String),
     ToggleZonePlayPause(String),
+    ZonePrevious(String),
+    ZoneNext(String),
+    SeekZone { zone_id:String, position:f64 },
     SetZoneVolume { zone_id: String, volume: f32 },
     SetZoneVolumeTrim { zone_id: String, trim: f32 },
     ToggleGroupPlayPause(String),
+    GroupPrevious(String),
+    GroupNext(String),
+    SeekGroup{group_id:String,position:f64},
     SetGroupVolume { group_id: String, volume: f32 },
     ToggleGroupAutoMix(String),
+    SetGroupAutoMixMode { group_id: String, mode: String },
+    InspectGroupMember { group_id: String, member_id: String },
     DissolveGroup(String),
     OpenComposer,
     CloseComposer,
@@ -6642,6 +5867,8 @@ pub enum ZonesAction {
     ToggleBridgeHost(bool),
     SetBridgeFormat(String),
     SetBridgeRate(u32),
+    SetBridgeChannels(u8),
+    SelectMainOutput(bool),
     ToggleRevealInvitation,
     CopyInvitation,
     ToggleRemoteEnabled(bool),
@@ -6651,8 +5878,40 @@ pub enum ZonesAction {
     RevokeRemoteDevice(String),
     CopyRemoteUrl(String),
     ScanCastDevices,
+    CastToDevice(String),
+    CastToOccurrence {usn:String, occurrence:String},
+    DisconnectCast,
     CreateZone,
     RemoveZone(String),
+    SelectSignalPathNode(String),
+    UpdateQueueSearch(String),
+    OpenQueueLoader(String),
+    CloseQueueLoader,
+    LoadZoneQueue { zone_id: String, query: String },
+    LoadGroupQueue { group_id: String, query: String },
+    ApplyZoneDspScene { zone_id: String, scene_id: Option<String> },
+    UpdateZoneDsp {
+        zone_id: String,
+        dsp_enabled: Option<bool>,
+        direct_mode: Option<bool>,
+        eq_enabled: Option<bool>,
+        eq_preamp_db: Option<f32>,
+        loudnorm_enabled: Option<bool>,
+        crossfeed_enabled: Option<bool>,
+        limiter_enabled: Option<bool>,
+    },
+    OpenZoneDialog(ZoneDialogOpen),
+    CloseZoneDialog,
+    DialogUpdateName(String),
+    DialogPickSuggestion(String),
+    DialogUpdateInvitation(String),
+    DialogSelectHandoffTarget(String),
+    DialogToggleHandoffReplace(bool),
+    DialogToggleHandoffResume(bool),
+    DialogToggleComposerMember(String),
+    DialogSetComposerDelay { zone_id: String, delay_ms: u16 },
+    DialogSelectComposerSource(String),
+    SubmitZoneDialog,
 }
 
 pub type ZonesActions = ActionBus<ZonesAction>;
@@ -6686,11 +5945,18 @@ pub fn compute_sync_alignment_metrics(group: &SyncGroupCard) -> SyncAlignmentMet
 /// Allowed sample rates per Bridge wire format (`float32-le`, `dop-int24-le`, `dsd-*`).
 pub fn allowed_bridge_sample_rates(wire_format: &str) -> &'static [u32] {
     if wire_format.starts_with("dop") {
-        &[176_400, 192_000, 352_800, 384_000, 705_600, 768_000]
+        &[
+            176_400, 192_000, 352_800, 384_000, 705_600, 768_000, 1_411_200, 1_536_000,
+        ]
     } else if wire_format.starts_with("dsd") {
-        &[2_822_400, 3_072_000, 5_644_800, 11_289_600]
+        &[
+            2_822_400, 3_072_000, 5_644_800, 6_144_800, 11_289_600, 12_288_000, 22_579_200,
+            24_576_000,
+        ]
     } else {
-        &[44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 384_000]
+        &[
+            44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000, 705_600, 768_000,
+        ]
     }
 }
 
@@ -6698,17 +5964,38 @@ pub fn allowed_bridge_sample_rates(wire_format: &str) -> &'static [u32] {
 pub struct ZonesPageView {
     pub model: ZonesPageModel,
     pub actions: ZonesActions,
+    pub caption_padding: f32,
 }
 
 impl ZonesPageView {
     pub fn new(model: ZonesPageModel, actions: ZonesActions) -> Self {
-        Self { model, actions }
+        Self { model, actions, caption_padding: 52. }
     }
+}
+
+fn zone_audit(id: impl Into<String>, el: impl IntoElement) -> gpui::Div {
+    let audit_id = id.into();
+    div()
+        .on_children_prepainted(move |bounds, _, cx| {
+            twilight_ui::audit::record(audit_id.clone(), bounds, cx);
+        })
+        .child(el)
+}
+
+fn zone_pick_request(window:&mut Window,cx:&mut App)->std::rc::Rc<std::cell::RefCell<Option<String>>>{
+    window.use_keyed_state(ElementId::Name("zones-queue-reveal-request".into()),cx,|_,_|std::rc::Rc::new(std::cell::RefCell::new(None::<String>))).read(cx).clone()
 }
 
 impl RenderOnce for ZonesPageView {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let pal = HubPalette::resolve(cx);
+        let viewport = window.viewport_size().width.as_f32();
+        let observed = window.use_keyed_state("zones-page-width", cx, |_, _| viewport);
+        let inset = (viewport * 0.034).clamp(22., 48.);
+        let available = (*observed.read(cx) - inset * 2.).clamp(200., 1320.);
+        let columns = if available >= 1140. { 4. } else if available >= 820. { 3. } else if available >= 560. { 2. } else { 1. };
+        let slot = (available - 18. * (columns - 1.)) / columns;
+        let locale = ActiveLocaleState::current(cx);
         let b_comp = self.actions.clone();
         let b_new = self.actions.clone();
         let b_new2 = self.actions.clone();
@@ -6718,40 +6005,57 @@ impl RenderOnce for ZonesPageView {
             .iter()
             .filter(|z| z.group_id.is_none())
             .count();
-        let playing_count = self.model.zones.iter().filter(|z| z.playing).count();
-        let summary_caption = if playing_count > 0 {
-            format!(
-                "{} 个声区 · {} 个正在播放",
-                self.model.zones.len(),
-                playing_count
-            )
+        let playing_count = self.model.zones.iter().filter(|z| z.playing).count()
+            + self.model.sync_groups.iter().filter(|g| g.playing).count();
+        let mut caption_parts = vec![if locale.is_en() {
+            format!("{} zones", self.model.zones.len())
         } else {
-            format!("{} 个声区 · 暂无在播", self.model.zones.len())
-        };
+            format!("{} 个声区", self.model.zones.len())
+        }];
+        if playing_count > 0 {
+            caption_parts.push(if locale.is_en() {
+                format!("{playing_count} playing")
+            } else {
+                format!("{playing_count} 处在播")
+            });
+        } else {
+            caption_parts.push(l(locale, "暂无在播", "Nothing playing").to_string());
+        }
+        if !self.model.sync_groups.is_empty() {
+            caption_parts.push(if locale.is_en() {
+                format!("{} sync groups", self.model.sync_groups.len())
+            } else {
+                format!("{} 个同步组", self.model.sync_groups.len())
+            });
+        }
+        let summary_caption = caption_parts.join(" · ");
 
+        let remaining_slots = ZONE_MAX_LIMIT.saturating_sub(self.model.zones.len());
         let header = div()
             .flex()
             .flex_row()
-            .items_center()
+            .items_end()
             .justify_between()
-            .gap(px(14.0))
+            .flex_wrap()
+            .gap(px(16.0))
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(3.0))
+                    .gap(px(8.0))
                     .child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(px(13.0))
                             .text_color(pal.fg_muted)
                             .child(summary_caption),
                     )
                     .child(
                         div()
-                            .text_size(px(28.0))
-                            .font_weight(FontWeight::BOLD)
+                            .text_size(px((viewport * 0.024).clamp(22., 30.)))
+                            .line_height(gpui::relative(1.15))
+                            .font_weight(FontWeight(650.))
                             .text_color(pal.fg)
-                            .child("声区"),
+                            .child(l(locale, "声区", "Zones")),
                     ),
             )
             .child(
@@ -6760,153 +6064,160 @@ impl RenderOnce for ZonesPageView {
                     .flex_row()
                     .items_center()
                     .gap(px(8.0))
-                    .child(
-                        BohrButton::new("zone-compose", "建立同步组")
-                            .size(BohrButtonSize::Sm)
+                    .child(zone_audit(
+                        "zone-compose",
+                        BohrButton::new(
+                            "zone-compose-btn",
+                            l(locale, "建立同步组", "Create Sync Group"),
+                        )
+                            .size(BohrButtonSize::Pill).h(px(40.)).px(px(18.)).text_size(px(12.5))
                             .variant(BohrButtonVariant::Secondary)
                             .disabled(!self.model.ready || ungrouped_count < 2)
-                            .on_click(move |_, _, _| b_comp.emit(&ZonesAction::OpenComposer)),
-                    )
-                    .child(
+                            .on_click(move |_, _, _| {
+                                b_comp.emit(&ZonesAction::OpenZoneDialog(
+                                    ZoneDialogOpen::ComposeGroup,
+                                ));
+                            }),
+                    ))
+                    .child(zone_audit(
+                        "zone-create-white",
                         div()
-                            .id("zone-create-white")
-                            .px(px(16.0))
-                            .py(px(8.0))
+                            .id("zone-create-white-btn")
+                            .px(px(18.0))
+                            .h(px(40.0))
                             .rounded_full()
-                            .bg(rgb(0xf8fafc))
-                            .hover(|s| s.bg(rgb(0xffffff)))
+                            .bg(pal.fg)
+                            .when(remaining_slots == 0, |d| d.opacity(0.42))
+                            .hover(|s| s.opacity(0.86))
                             .cursor_pointer()
                             .flex()
                             .flex_row()
                             .items_center()
                             .gap(px(6.0))
-                            .on_click(move |_, _, _| b_new.emit(&ZonesAction::CreateZone))
+                            .on_click(move |_, _, _| {
+                                if remaining_slots > 0 {
+                                    b_new.emit(&ZonesAction::OpenZoneDialog(
+                                        ZoneDialogOpen::Create,
+                                    ));
+                                }
+                            })
                             .child(
                                 ThemeIcon::new(ThemeIconSlot::LibraryAdd)
                                     .size(px(13.0))
-                                    .color(rgb(0x0f172a)),
+                                    .color(pal.card_bg),
                             )
                             .child(
                                 div()
                                     .text_size(px(13.0))
                                     .font_weight(FontWeight::BOLD)
-                                    .text_color(rgb(0x0f172a))
-                                    .child("新建声区"),
+                                    .text_color(pal.card_bg)
+                                    .child(l(locale, "新建声区", "New Zone")),
                             ),
-                    ),
+                    )),
             );
 
-        let selected_zone = self
+        let selected_group = self
             .model
-            .selected_zone_id
+            .selected_group_id
             .as_deref()
-            .and_then(|sid| self.model.zones.iter().find(|z| z.id == sid))
-            .or_else(|| self.model.zones.first())
+            .and_then(|gid| self.model.sync_groups.iter().find(|g| g.id == gid))
             .cloned();
+        let selected_zone = if selected_group.is_some() {
+            None
+        } else {
+            self.model
+                .selected_zone_id
+                .as_deref()
+                .and_then(|sid| self.model.zones.iter().find(|z| z.id == sid))
+                .or_else(|| self.model.zones.first())
+                .cloned()
+        };
 
-        let remaining_slots = 4usize.saturating_sub(self.model.zones.len());
         let mut zones_row = div()
             .flex()
             .flex_row()
             .flex_wrap()
             .items_stretch()
-            .gap(px(16.0));
+            .gap(px(18.0));
 
-        for (i, z) in self.model.zones.iter().enumerate() {
+        // 2. Render ungrouped Zone window cards (`ZoneWindowCard`)
+        for (i, z) in self
+            .model
+            .zones
+            .iter()
+            .enumerate()
+            .filter(|(_, z)| z.group_id.is_none())
+        {
             let is_sel = selected_zone.as_ref().is_some_and(|s| s.id == z.id);
-            let zid1 = z.id.clone();
-            let zid2 = z.id.clone();
-            let zid3 = z.id.clone();
+            let hover = zone_visuals::card_motion(&z.id, is_sel, &pal, window, cx);
+            let zid_sel = z.id.clone();
+            let pick=zone_pick_request(window,cx);let pick_zone=z.id.clone();let b_pick=self.actions.clone();
+            let offline=z.id!="local"&&!z.connected;let empty=z.track_title.is_none();
+            let zid_prev = z.id.clone();
+            let zid_pp = z.id.clone();
+            let zid_seek=z.id.clone(); let b_seek=self.actions.clone();
+            let playable=z.track_title.is_some() && (z.id=="local"||z.connected);
+            let zid_next = z.id.clone();
+            let zid_vol = z.id.clone();
+            let zid_conn = z.id.clone();
             let b_sel = self.actions.clone();
+            let b_prev = self.actions.clone();
             let b_pp = self.actions.clone();
+            let b_next = self.actions.clone();
             let b_vol = self.actions.clone();
+            let b_conn = self.actions.clone();
             let vol_pct = (z.volume * 100.0).round() as u32;
-            let chain_line = z
-                .telemetry
-                .as_ref()
-                .map(|tel| {
-                    format!(
-                        "{} · {} kHz / {} ch → {}",
-                        tel.wire_format,
-                        tel.sample_rate_hz / 1000,
-                        tel.channels,
-                        z.kind.label()
-                    )
-                })
-                .unwrap_or_else(|| format!("PCM · 48 kHz → {}", z.kind.label()));
+            let detail = self.model.zone_details.get(&z.id);
+            let chain_line=if z.track_title.is_some(){detail.and_then(|d|d.signal_path.as_ref()).and_then(|p|p.nodes.iter().find(|n|n.id=="source")).map(|n|n.value.clone()).unwrap_or_else(||"—".into())}else{"—".into()};
 
-            zones_row = zones_row.child(
+            zones_row = zones_row.child(zone_audit(
+                format!("zone-card-{i}"),
                 div()
                     .id(ElementId::Name(SharedString::from(format!(
                         "zone-card-{i}-{}",
                         z.id
                     ))))
-                    .w(px(292.0))
-                    .p(px(14.0))
+                    .w(px(slot)).h_full()
+                    .p(px(10.0))
                     .rounded(px(20.0))
                     .bg(pal.card_bg)
                     .border_1()
-                    .border_color(if is_sel {
-                        rgb(0x3b82f6).into()
-                    } else {
-                        pal.card_border
-                    })
+                    .border_color(hover.border)
+                    .when(is_sel, |d| d.shadow(vec![gpui::BoxShadow { inset: false, color: pal.primary, offset: gpui::point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(1.) }]))
+                    .on_hover({ let state = hover.hover.clone(); move |v,w,cx| { state.update(cx, |s,_| *s = *v); w.refresh(); } })
                     .flex()
                     .flex_col()
-                    .gap(px(10.0))
                     .cursor_pointer()
-                    .on_click(move |_, _, _| b_sel.emit(&ZonesAction::SelectZone(zid1.clone())))
+                    .on_click(move |_, _, _| b_sel.emit(&ZonesAction::SelectZone(zid_sel.clone())))
                     .child(
                         div()
                             .w_full()
-                            .h(px(200.0))
+                            .h(px((slot - 22.) * if columns == 1. { 9. / 16. } else { 3. / 4. }))
+                            .relative()
                             .rounded(px(14.0))
                             .overflow_hidden()
                             .flex()
                             .items_center()
                             .justify_center()
                             .bg(pal.subtle_bg)
-                            .child(
-                                CoverImg::new(z.cover_url.clone(), px(264.0), px(14.0))
-                                    .fallback_slot(ThemeIconSlot::NavigationZones),
-                            ),
+                            .when(!offline && !empty,|v|v.child(zone_visuals::Cover { id: z.id.clone(), source: z.cover_url.clone(), playing: z.playing, hovered: hover.hovered }))
+                            .when(offline||empty,|v|v.flex_col().gap(px(8.)).px(px(14.)).child(ThemeIcon::new(ThemeIconSlot::NavigationZones).size(px(26.)).color(pal.fg_muted))
+                                .when(offline,|c|c.child(div().text_center().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(z.peer_name.as_ref().map(|p|if locale.is_en(){format!("\"{p}\" is not responding")}else{format!("「{p}」没有响应")}).unwrap_or_else(||l(locale,"还没有声音出口","No audio output yet").into())))
+                                    .child(div().text_center().text_size(px(11.5)).text_color(pal.fg_muted).child(if z.peer_name.is_some(){l(locale,"不会改用本机输出","Will not fall back to local speakers")}else{l(locale,"连接另一台电脑的输出桥后即可播放","Connect an output bridge on another PC to play")}))
+                                    .child(zone_audit(format!("zone-card-connect-{i}"),BohrButton::new(format!("zone-card-conn-btn-{i}"),if z.peer_name.is_some(){l(locale,"重新连接","Reconnect")}else{l(locale,"连接输出桥","Connect Bridge")}).size(BohrButtonSize::Sm).variant(BohrButtonVariant::Secondary)
+                                        .on_click(move|_,_,cx|{cx.stop_propagation();b_conn.emit(&ZonesAction::OpenZoneDialog(ZoneDialogOpen::Connect(zid_conn.clone())));}))))
+                                .when(!offline&&empty,|c|c.child(zone_audit(format!("zone-card-music-{i}"),BohrButton::new(format!("zone-card-music-btn-{i}"),l(locale,"选择音乐","Choose Music")).size(BohrButtonSize::Sm).variant(BohrButtonVariant::Secondary)
+                                    .on_click(move|_,w,cx|{cx.stop_propagation();*pick.borrow_mut()=Some(pick_zone.clone());b_pick.emit(&ZonesAction::SelectZone(pick_zone.clone()));b_pick.emit(&ZonesAction::OpenQueueLoader(pick_zone.clone()));w.refresh();}))))),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .text_size(px(15.0))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(pal.fg)
-                                    .text_ellipsis()
-                                    .child(z.name.clone()),
-                            )
-                            .child(hub_badge(
-                                if z.playing { "播放中" } else { "已暂停" },
-                                if z.playing {
-                                    HubBadgeTone::Success
-                                } else {
-                                    HubBadgeTone::Neutral
-                                },
-                                &pal,
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(6.0))
-                            .text_size(px(11.5))
-                            .text_color(pal.fg_muted)
-                            .child(ui_svg_icon(ui_svgs::MONITOR, px(12.5), pal.fg_muted))
-                            .child(z.kind.label()),
-                    )
+                    .child(div().flex_1().min_w_0().flex().flex_col().gap(px(14.)).px(px(8.)).pt(px(14.)).pb(px(4.))
+                    .child(div().flex().items_start().justify_between().gap(px(10.))
+                        .child(div().flex_1().min_w_0().flex().flex_col().gap(px(4.))
+                            .child(div().text_size(px(16.)).line_height(px(20.8)).font_weight(FontWeight(650.)).text_ellipsis().child(z.name.clone()))
+                            .child(div().flex().items_center().gap(px(5.)).text_size(px(12.)).text_color(pal.fg_muted)
+                                .child(ui_svg_icon(ui_svgs::MONITOR,px(13.),pal.fg_muted))
+                                .child(div().min_w_0().text_ellipsis().child(z.peer_name.clone().map(|p|format!("{} · {p}",l(locale,"输出桥","Bridge"))).unwrap_or_else(||z.kind.label_for(locale).into())))))
+                        .child(hub_badge(if z.transport_error.is_some(){l(locale,"需要处理","Action Needed")}else if offline{if z.peer_name.is_some(){l(locale,"输出桥离线","Bridge Offline")}else{l(locale,"待配对","Unpaired")}}else if empty{l(locale,"队列为空","Queue Empty")}else if z.playing{l(locale,"播放中","Playing")}else{l(locale,"已暂停","Paused")},
+                            if z.transport_error.is_some()||(offline&&z.peer_name.is_some()){HubBadgeTone::Danger}else if z.playing{HubBadgeTone::Success}else{HubBadgeTone::Neutral},&pal)))
                     .child(
                         div()
                             .flex()
@@ -6914,84 +6225,103 @@ impl RenderOnce for ZonesPageView {
                             .gap(px(2.0))
                             .child(
                                 div()
-                                    .text_size(px(13.5))
+                                    .text_size(px(14.))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(pal.fg)
                                     .text_ellipsis()
                                     .child(
                                         z.track_title
                                             .clone()
-                                            .unwrap_or_else(|| "空闲待命".to_string()),
+                                            .unwrap_or_else(|| l(locale, "尚未载入音乐", "No music loaded").into()),
                                     ),
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.5))
+                                    .text_size(px(12.))
+                                    .line_height(px(16.8))
                                     .text_color(pal.fg_muted)
                                     .text_ellipsis()
                                     .child(
                                         z.track_artist
                                             .clone()
-                                            .or_else(|| z.peer_name.clone())
-                                            .unwrap_or_else(|| z.kind.label().to_string()),
+                                            .unwrap_or_else(||if z.kind==ZoneKind::Local{z.name.clone()}else{l(locale,"此声区有自己的队列，与其他声区互不影响","This zone has its own independent queue").into()}),
                                     ),
                             ),
                     )
-                    .child(
+                    .when_some(z.transport_error.clone(),|card,error|card.child(div().text_size(px(12.)).text_color(rgb(0xf09880)).child(error)))
+                    .child({ let (pos,duration)=z.transport_clock.unwrap_or((0.,0.));
                         div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
-                            .child(
-                                div()
-                                    .w_full()
-                                    .h(px(3.0))
-                                    .rounded_full()
-                                    .bg(rgba(0xffffff20))
-                                    .child(
-                                        div()
-                                            .w(gpui::relative(0.06))
-                                            .h_full()
-                                            .rounded_full()
-                                            .bg(rgb(0xffffff)),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .justify_between()
-                                    .text_size(px(10.5))
-                                    .text_color(pal.fg_muted)
-                                    .child("0:07")
-                                    .child("3:00"),
-                            ),
-                    )
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.0))
+                                .child(zone_audit(format!("zone-seek-{i}"),zone_visuals::Range::new(format!("zone-seek-sl-{i}"),pos,0.,duration.max(1.)).progress(z.playing)
+                                    .step(0.1).disabled(!playable||duration<=0.)
+                                    .on_change(move|value,committed,_,_|{if committed{b_seek.emit(&ZonesAction::SeekZone{zone_id:zid_seek.clone(),position:value});}})))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .justify_between()
+                                        .text_size(px(10.5))
+                                        .text_color(pal.fg_muted)
+                                        .child(if pos > 0. {
+                                            format_duration_mmss(pos)
+                                        } else {
+                                            "0:00".into()
+                                        })
+                                        .child(if duration>0.{format_duration_mmss(duration)}else{"--:--".into()}),
+                                )
+                    })
                     .child(
                         div()
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(10.0))
-                            .child(
-                                ThemeIcon::new(ThemeIconSlot::PlaybackPrevious)
-                                    .size(px(14.0))
-                                    .color(pal.fg_muted),
-                            )
-                            .child(
+                            .gap(px(4.0))
+                            .child(zone_audit(
+                                format!("zone-prev-{i}"),
                                 div()
-                                    .id(ElementId::Name(SharedString::from(format!("zone-pp-{i}"))))
-                                    .w(px(38.0))
-                                    .h(px(38.0))
+                                    .id(ElementId::Name(SharedString::from(format!(
+                                        "zone-prev-btn-{i}"
+                                    ))))
+                                    .w(px(32.0))
+                                    .h(px(32.0))
                                     .rounded_full()
-                                    .bg(rgb(0xf8fafc))
-                                    .hover(|s| s.bg(rgb(0xffffff)))
+                                    .hover(|s| s.bg(pal.hover_bg))
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .cursor_pointer()
-                                    .on_click(move |_, _, _| {
-                                        b_pp.emit(&ZonesAction::ToggleZonePlayPause(zid2.clone()));
+                                    .when(!playable, |b|b.opacity(0.32)).when(playable, |b|b.cursor_pointer())
+                                    .on_click(move |_, _, cx| {
+                                        cx.stop_propagation();if !playable{return;}
+                                        b_prev.emit(&ZonesAction::ZonePrevious(zid_prev.clone()));
+                                    })
+                                    .child(
+                                        ThemeIcon::new(ThemeIconSlot::PlaybackPrevious)
+                                            .size(px(14.0))
+                                            .color(pal.fg_muted),
+                                    ),
+                            ))
+                            .child(zone_audit(
+                                format!("zone-pp-{i}"),
+                                div()
+                                    .id(ElementId::Name(SharedString::from(format!(
+                                        "zone-pp-btn-{i}"
+                                    ))))
+                                    .w(px(40.0))
+                                    .h(px(40.0))
+                                    .rounded_full()
+                                    .bg(pal.fg)
+                                    .hover(|s| s.opacity(0.86))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .when(!playable, |b|b.opacity(0.32)).when(playable, |b|b.cursor_pointer())
+                                    .on_click(move |_, _, cx| {
+                                        cx.stop_propagation();if !playable{return;}
+                                        b_pp.emit(&ZonesAction::ToggleZonePlayPause(
+                                            zid_pp.clone(),
+                                        ));
                                     })
                                     .child(
                                         ThemeIcon::new(if z.playing {
@@ -7000,47 +6330,59 @@ impl RenderOnce for ZonesPageView {
                                             ThemeIconSlot::PlaybackPlay
                                         })
                                         .size(px(15.0))
-                                        .color(rgb(0x0f172a)),
+                                        .color(pal.card_bg),
                                     ),
-                            )
-                            .child(
-                                ThemeIcon::new(ThemeIconSlot::PlaybackNext)
-                                    .size(px(14.0))
-                                    .color(pal.fg_muted),
-                            )
+                            ))
+                            .child(zone_audit(
+                                format!("zone-next-{i}"),
+                                div()
+                                    .id(ElementId::Name(SharedString::from(format!(
+                                        "zone-next-btn-{i}"
+                                    ))))
+                                    .w(px(32.0))
+                                    .h(px(32.0))
+                                    .rounded_full()
+                                    .hover(|s| s.bg(pal.hover_bg))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .when(!playable, |b|b.opacity(0.32)).when(playable, |b|b.cursor_pointer())
+                                    .on_click(move |_, _, cx| {
+                                        cx.stop_propagation();if !playable{return;}
+                                        b_next.emit(&ZonesAction::ZoneNext(zid_next.clone()));
+                                    })
+                                    .child(
+                                        ThemeIcon::new(ThemeIconSlot::PlaybackNext)
+                                            .size(px(14.0))
+                                            .color(pal.fg_muted),
+                                    ),
+                            ))
                             .child(
                                 ThemeIcon::new(ThemeIconSlot::PlaybackVolume)
                                     .size(px(13.0))
                                     .color(pal.fg_muted),
                             )
                             .child(
-                                div()
-                                    .id(ElementId::Name(SharedString::from(format!(
-                                        "zone-vol-{i}"
-                                    ))))
-                                    .relative()
-                                    .flex_1()
-                                    .h(px(4.0))
-                                    .rounded_full()
-                                    .bg(rgba(0xffffff1a))
-                                    .cursor_pointer()
-                                    .on_click(move |_, _, _| {
-                                        let next = if vol_pct >= 95 { 0.5 } else { 1.0 };
+                                div().flex_1().min_w(px(40.0)).child(zone_audit(
+                                    format!("zone-vol-{i}"),
+                                    zone_visuals::Range::new(
+                                        format!("zone-vol-sl-{i}"),
+                                        f64::from(z.volume) * 100.0,
+                                        0.0,
+                                        100.0,
+                                    )
+                                    .step(1.0)
+                                    .on_change(move |v, _, _, _| {
                                         b_vol.emit(&ZonesAction::SetZoneVolume {
-                                            zone_id: zid3.clone(),
-                                            volume: next,
+                                            zone_id: zid_vol.clone(),
+                                            volume: (v / 100.0) as f32,
                                         });
-                                    })
-                                    .child(
-                                        div()
-                                            .w(gpui::relative(z.volume.clamp(0.0, 1.0)))
-                                            .h_full()
-                                            .rounded_full()
-                                            .bg(rgba(0xffffff99)),
-                                    ),
+                                    }),
+                                )),
                             )
                             .child(
                                 div()
+                                    .w(px(22.0))
                                     .text_size(px(11.0))
                                     .text_color(pal.fg_muted)
                                     .child(format!("{vol_pct}")),
@@ -7057,16 +6399,17 @@ impl RenderOnce for ZonesPageView {
                             .overflow_hidden()
                             .text_ellipsis()
                             .child(chain_line),
-                    ),
-            );
+                    )),
+            ).flex());
         }
 
         if remaining_slots > 0 {
-            zones_row = zones_row.child(
+            zones_row = zones_row.child(zone_audit(
+                "zone-add-dashed-card",
                 div()
-                    .id("zone-add-dashed-card")
-                    .w(px(292.0))
-                    .min_h(px(410.0))
+                    .id("zone-add-dashed-btn")
+                    .w(px(slot)).h_full()
+                    .min_h(px(260.0))
                     .p(px(24.0))
                     .rounded(px(20.0))
                     .border_1()
@@ -7079,7 +6422,9 @@ impl RenderOnce for ZonesPageView {
                     .items_center()
                     .justify_center()
                     .gap(px(10.0))
-                    .on_click(move |_, _, _| b_new2.emit(&ZonesAction::CreateZone))
+                    .on_click(move |_, _, _| {
+                        b_new2.emit(&ZonesAction::OpenZoneDialog(ZoneDialogOpen::Create));
+                    })
                     .child(
                         div()
                             .w(px(42.0))
@@ -7100,170 +6445,73 @@ impl RenderOnce for ZonesPageView {
                             .text_size(px(14.5))
                             .font_weight(FontWeight::BOLD)
                             .text_color(pal.fg)
-                            .child("新建声区"),
+                            .child(l(locale, "新建声区", "New Zone")),
                     )
                     .child(
                         div()
                             .text_size(px(12.0))
                             .text_color(pal.fg_muted)
-                            .child(format!(
-                                "还可新建 {remaining_slots} 个，每个声区连接一个输出桥"
-                            )),
+                            .child(if locale.is_en() {
+                                format!(
+                                    "{remaining_slots} more available; each zone connects to an output bridge"
+                                )
+                            } else {
+                                format!(
+                                    "还可新建 {remaining_slots} 个，每个声区连接一个输出桥"
+                                )
+                            }),
                     ),
-            );
+            ).flex());
         }
 
-        let selected_detail = selected_zone.map(|z| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(12.0))
-                .pt(px(6.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.0))
-                                .child(
-                                    div()
-                                        .text_size(px(18.0))
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(pal.fg)
-                                        .child(z.name.clone()),
-                                )
-                                .child(div().text_size(px(12.0)).text_color(pal.fg_muted).child(
-                                    format!(
-                                        "{} · {}",
-                                        z.kind.label(),
-                                        if z.playing { "播放中" } else { "已暂停" }
-                                    ),
-                                )),
-                        )
-                        .child(
-                            BohrButton::new("zone-handoff-btn", "↗ 接力到...")
-                                .size(BohrButtonSize::Sm)
-                                .variant(BohrButtonVariant::Secondary),
-                        ),
-                )
-                .child(
-                    hub_card(&pal).child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.0))
-                                    .child(
-                                        div()
-                                            .text_size(px(14.0))
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(pal.fg)
-                                            .child("信号链"),
-                                    )
-                                    .child(
-                                        div().text_size(px(12.0)).text_color(pal.fg_muted).child(
-                                            format!(
-                                                "{} · {}",
-                                                z.name,
-                                                z.peer_name.as_deref().unwrap_or(z.kind.label())
-                                            ),
-                                        ),
-                                    ),
-                            )
-                            .child(hub_badge("已转换", HubBadgeTone::Info, &pal)),
-                    ),
-                )
-        });
+        // 1. Render SyncGroup frames on the wall (`ZoneGroupFrame`)
+        for (gi, grp) in self.model.sync_groups.iter().enumerate() {
+            let is_sel = selected_group.as_ref().is_some_and(|g| g.id == grp.id);
+            zones_row = zones_row.child(zone_group_card::render(
+                locale,
+                gi,
+                grp,
+                is_sel,
+                &self.actions,
+                &pal,
+                (slot * grp.members.len() as f32 + 18. * grp.members.len().saturating_sub(1) as f32).min(available),
+                window, cx,
+            ));
+        }
 
-        let composer_card = self.model.composer.open.then(|| {
-            let f_cn = make_focus_handle("zone-comp-name", window, cx);
-            let b_cn = self.actions.clone();
-            let b_sub = self.actions.clone();
-            let b_cls = self.actions.clone();
-            hub_card(&pal)
-                .border_color(pal.primary_line)
-                .child(
-                    div()
-                        .text_size(px(16.0))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(pal.fg)
-                        .child("组建多房间同步组"),
+        // Detail section (either selected SyncGroup OR selected Zone)
+        let selected_detail = if let Some(ref grp) = selected_group {
+            Some(render_selected_group_detail(
+                &self.model,
+                grp,
+                &self.actions,
+                locale,
+                window,
+                cx,
+                &pal,
+            ))
+        } else {
+            selected_zone.as_ref().map(|z| {
+                render_selected_zone_detail(
+                    &self.model,
+                    z,
+                    &self.actions,
+                    locale,
+                    window,
+                    cx,
+                    &pal,
                 )
-                .child(
-                    BohrInput::new("zone-comp-in", self.model.composer.name_input.clone())
-                        .placeholder("同步组名称")
-                        .track_focus(f_cn)
-                        .on_change(move |v, win, _| {
-                            b_cn.emit(&ZonesAction::UpdateComposerName(v));
-                            win.refresh();
-                        }),
-                )
-                .child(div().flex().flex_wrap().gap(px(8.0)).children(
-                    self.model.zones.iter().enumerate().map(|(i, z)| {
-                        let picked = self.model.composer.selected_member_ids.contains(&z.id);
-                        let zid = z.id.clone();
-                        let bus = self.actions.clone();
-                        BohrButton::new(format!("zone-pick-{i}"), z.name.clone())
-                            .size(BohrButtonSize::Sm)
-                            .variant(if picked {
-                                BohrButtonVariant::Primary
-                            } else {
-                                BohrButtonVariant::Secondary
-                            })
-                            .on_click(move |_, _, _| {
-                                bus.emit(&ZonesAction::ToggleComposerMember(zid.clone()));
-                            })
-                    }),
-                ))
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(8.0))
-                        .child(
-                            BohrButton::new("zone-comp-submit", "确认编组")
-                                .variant(BohrButtonVariant::Primary)
-                                .disabled(self.model.composer.selected_member_ids.len() < 2)
-                                .on_click(move |_, _, _| {
-                                    b_sub.emit(&ZonesAction::SubmitComposeGroup);
-                                }),
-                        )
-                        .child(
-                            BohrButton::new("zone-comp-cancel", "取消")
-                                .variant(BohrButtonVariant::Ghost)
-                                .on_click(move |_, _, _| {
-                                    b_cls.emit(&ZonesAction::CloseComposer);
-                                }),
-                        ),
-                )
-        });
-
-        let sync_groups_section = (!self.model.sync_groups.is_empty()).then(|| {
-            div().flex().flex_col().gap(px(12.0)).children(
-                self.model
-                    .sync_groups
-                    .iter()
-                    .enumerate()
-                    .map(|(gi, grp)| render_sync_group_card(gi, grp, &self.actions, &pal)),
-            )
-        });
+            })
+        };
 
         let bottom_grid = div()
             .grid()
-            .grid_cols(2)
-            .gap(px(16.0))
+            .grid_cols(if available < 820. { 1 } else { 2 })
+            .gap(px(18.0))
             .child(render_bridge_host_card(
                 &self.model,
                 &self.actions,
+                locale,
                 window,
                 cx,
                 &pal,
@@ -7271,48 +6519,158 @@ impl RenderOnce for ZonesPageView {
             .child(render_remote_pairing_card(
                 &self.model.remote,
                 &self.actions,
+                locale,
                 &pal,
             ));
 
-        scrollable_page_frame(
-            "zones-page-scroll",
-            window,
-            cx,
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(20.0))
-                .child(header)
-                .when_some(self.model.error.clone(), |this, err| {
-                    this.child(hub_banner(err, true, &pal))
-                })
-                .when_some(composer_card, |this, el| this.child(el))
-                .child(zones_row)
-                .when_some(selected_detail, |this, el| this.child(el))
-                .when_some(sync_groups_section, |this, el| this.child(el))
-                .child(bottom_grid),
-        )
+        let cast_card = render_cast_devices_card(&self.model, &self.actions, locale, &pal);
+
+        let scroll = window.use_keyed_state("zones-page-scroll-handle", cx, |_, _| ScrollHandle::new()).read(cx).clone();
+        div().relative().size_full()
+            .on_children_prepainted(move |bounds, w, cx| {
+                if let Some(b) = bounds.first() {
+                    let width = b.size.width.as_f32();
+                    if (*observed.read(cx) - width).abs() > 0.5 {
+                        observed.update(cx, |v, _| *v = width); w.refresh();
+                    }
+                }
+            })
+            .child(div().id("zones-page-scroll").size_full().overflow_y_scroll().track_scroll(&scroll)
+                .px(px(inset)).pt(px(self.caption_padding)).pb(px(132.))
+                .child(div().w_full().max_w(px(1320.)).mx_auto().flex().flex_col().gap(px(32.))
+                    .child(header)
+                    .when_some(self.model.error.clone(), |d, e| d.child(hub_banner(e, true, &pal)))
+                    .when_some(self.model.notice.clone(), |d, n| d.child(hub_banner(n, false, &pal)))
+                    .child(zones_row)
+                    .when_some(selected_detail, |d, e| d.child(e))
+                    .child(bottom_grid).child(cast_card)))
+            .child(div().absolute().top(px(8.)).bottom(px(8.)).right(px(2.))
+                .child(OverlayScrollbar::from_scroll_handle("zones-page-scroll-bar", &scroll).near(true)))
+            .into_any_element()
     }
 }
 
-fn render_sync_group_card(
-    gi: usize,
-    grp: &SyncGroupCard,
+#[derive(Clone, IntoElement)]
+pub struct ZonesDialogOverlayView {
+    pub model: ZonesPageModel,
+    pub actions: ZonesActions,
+}
+
+impl ZonesDialogOverlayView {
+    pub fn new(model: ZonesPageModel, actions: ZonesActions) -> Self {
+        Self { model, actions }
+    }
+}
+
+impl RenderOnce for ZonesDialogOverlayView {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let pal = HubPalette::resolve(cx);
+        render_zone_dialog_overlay(&self.model, &self.actions, window, cx, &pal)
+            .unwrap_or_else(|| div().into_any_element())
+    }
+}
+
+#[path="zone_group_card.rs"] mod zone_group_card;
+#[path="zone_visuals.rs"] mod zone_visuals;
+#[path="zone_processing.rs"] mod zone_processing;
+#[path="zone_signal.rs"] mod zone_signal;
+#[path="zone_queue.rs"] mod zone_queue;
+
+fn render_selected_zone_detail(
+    model: &ZonesPageModel,
+    z: &ZoneDeviceCard,
     actions: &ZonesActions,
+    locale: UiLocale,
+    window: &mut Window,
+    cx: &mut App,
     pal: &HubPalette,
 ) -> AnyElement {
-    let align = compute_sync_alignment_metrics(grp);
-    let gid_pp = grp.id.clone();
-    let gid_vol = grp.id.clone();
-    let gid_dis = grp.id.clone();
-    let gid_mix = grp.id.clone();
-    let b_pp = actions.clone();
-    let b_gvol = actions.clone();
-    let b_dis = actions.clone();
-    let b_mix = actions.clone();
+    let detail = model.zone_details.get(&z.id);
+    let queue_total = detail.map_or(0, |d| d.queue_total);
+    let other_ungrouped = model
+        .zones
+        .iter()
+        .any(|o| o.id != z.id && o.group_id.is_none());
+    let handoff_disabled = z.group_id.is_some() || queue_total == 0 || !other_ungrouped;
+    let zid_handoff = z.id.clone();
+    let zid_conn = z.id.clone();
+    let zid_rem = z.id.clone();
+    let b_handoff = actions.clone();
+    let b_conn = actions.clone();
+    let b_rem = actions.clone();
+    let is_bridge = z.id != "local";
 
-    hub_card(pal)
-        .border_color(pal.primary_line)
+    let fallback_path = ZoneSignalPathModel {
+        zone_id: z.id.clone(),
+        owner_name: z.name.clone(),
+        verdict_label: if z.connected {
+            l(locale, "等待播放", "Waiting for Playback").to_string()
+        } else {
+            l(locale, "未配对输出桥", "No Bridge Paired").to_string()
+        },
+        verdict_tone: if z.connected {
+            ZoneSignalToneKind::Idle
+        } else {
+            ZoneSignalToneKind::Fault
+        },
+        nodes: vec![
+            ZoneSignalNodeModel {
+                id: "source".into(),
+                stage_id: "core".into(),
+                stage_label: "Core".into(),
+                label: l(locale, "音源解码", "Source Decode").into(),
+                value: z
+                    .track_title
+                    .clone()
+                    .unwrap_or_else(|| l(locale, "空闲待播", "Idle").into()),
+                tone: if z.track_title.is_some() {
+                    ZoneSignalToneKind::Exact
+                } else {
+                    ZoneSignalToneKind::Idle
+                },
+                detail: vec![l(
+                    locale,
+                    "实时信号链追踪就绪",
+                    "Live signal path tracking ready",
+                )
+                .into()],
+            },
+            ZoneSignalNodeModel {
+                id: "output".into(),
+                stage_id: "output".into(),
+                stage_label: l(locale, "输出设备", "Output Device").into(),
+                label: z.kind.label_for(locale).into(),
+                value: z
+                    .telemetry
+                    .as_ref()
+                    .map(|t| format!("{} · {} kHz / {} ch", t.wire_format, t.sample_rate_hz / 1000, t.channels))
+                    .unwrap_or_else(|| "48.0 kHz / 2 ch".into()),
+                tone: if z.connected {
+                    ZoneSignalToneKind::Exact
+                } else {
+                    ZoneSignalToneKind::Fault
+                },
+                detail: vec![l(
+                    locale,
+                    "输出终端状态由驱动与输出桥实时回报",
+                    "Output status reported live by audio driver and bridge",
+                )
+                .into()],
+            },
+        ],
+    };
+    let signal_path = detail
+        .and_then(|d| d.signal_path.as_ref())
+        .unwrap_or(&fallback_path);
+    let dsp = detail.map(|d| d.dsp.clone()).unwrap_or_default();
+    let queue_items = detail.map(|d| d.queue_items.as_slice()).unwrap_or(&[]);
+    let queue_index = detail.and_then(|d| d.queue_index);
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(14.0))
+        .pt(px(6.0))
         .child(
             div()
                 .flex()
@@ -7323,84 +6681,394 @@ fn render_sync_group_card(
                 .child(
                     div()
                         .flex()
-                        .items_center()
-                        .gap(px(8.0))
+                        .flex_col()
+                        .gap(px(2.0))
                         .child(
                             div()
-                                .text_size(px(17.0))
+                                .text_size(px(18.0))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(pal.fg)
-                                .child(grp.name.clone()),
+                                .child(z.name.clone()),
                         )
-                        .child(hub_badge(
-                            grp.phase.label(),
-                            if grp.phase == SyncPhaseKind::Playing && align.aligned {
-                                HubBadgeTone::Success
-                            } else if grp.phase == SyncPhaseKind::Failed {
-                                HubBadgeTone::Danger
-                            } else {
-                                HubBadgeTone::Info
-                            },
-                            pal,
-                        ))
-                        .child(hub_badge(
-                            if align.measured {
-                                format!(
-                                    "偏差 {:.2}ms / 容差 {:.1}ms",
-                                    align.skew_ms, grp.tolerance_ms
-                                )
-                            } else {
-                                format!("容差 {:.1}ms · 等待起播测量", grp.tolerance_ms)
-                            },
-                            if align.aligned || !align.measured {
-                                HubBadgeTone::Accent
-                            } else {
-                                HubBadgeTone::Warning
-                            },
-                            pal,
+                        .child(div().text_size(px(12.0)).text_color(pal.fg_muted).child(
+                            format!(
+                                "{} · {}",
+                                z.peer_name
+                                    .as_deref()
+                                    .map(|p| format!("{} · {p}", l(locale, "输出桥", "Bridge")))
+                                    .unwrap_or_else(|| z.kind.label_for(locale).to_string()),
+                                if z.playing {
+                                    l(locale, "播放中", "Playing")
+                                } else if z.connected {
+                                    l(locale, "已暂停", "Paused")
+                                } else {
+                                    l(locale, "离线 / 未连接", "Offline / Disconnected")
+                                }
+                            ),
                         )),
                 )
                 .child(
                     div()
                         .flex()
+                        .flex_row()
                         .items_center()
                         .gap(px(8.0))
-                        .child(
-                            BohrButton::new(format!("grp-mix-{gi}"), "AutoMix")
-                                .size(BohrButtonSize::Sm)
-                                .variant(if grp.automix_enabled {
-                                    BohrButtonVariant::Soft
-                                } else {
-                                    BohrButtonVariant::Ghost
-                                })
-                                .on_click(move |_, _, _| {
-                                    b_mix.emit(&ZonesAction::ToggleGroupAutoMix(gid_mix.clone()));
-                                }),
-                        )
-                        .child(
+                        .child(zone_audit(
+                            "zone-handoff-btn",
                             BohrButton::new(
-                                format!("grp-pp-{gi}"),
-                                if grp.playing {
-                                    "暂停同步组"
-                                } else {
-                                    "齐播"
-                                },
+                                "zone-handoff-action",
+                                l(locale, "↗ 接力到...", "↗ Hand Off..."),
                             )
-                            .size(BohrButtonSize::Sm)
-                            .variant(BohrButtonVariant::Primary)
-                            .on_click(move |_, _, _| {
-                                b_pp.emit(&ZonesAction::ToggleGroupPlayPause(gid_pp.clone()));
-                            }),
+                                .size(BohrButtonSize::Sm)
+                                .variant(BohrButtonVariant::Secondary)
+                                .disabled(handoff_disabled)
+                                .on_click(move |_, _, _| {
+                                    b_handoff.emit(&ZonesAction::OpenZoneDialog(
+                                        ZoneDialogOpen::Handoff(zid_handoff.clone()),
+                                    ));
+                                }),
+                        ))
+                        .when(is_bridge, |row| {
+                            row.child(zone_audit(
+                                "zone-connect-open-btn",
+                                BohrButton::new(
+                                    "zone-connect-open",
+                                    if z.peer_name.is_some() {
+                                        l(locale, "重新连接", "Reconnect")
+                                    } else {
+                                        l(locale, "连接输出桥", "Connect Bridge")
+                                    },
+                                )
+                                .size(BohrButtonSize::Sm)
+                                .variant(BohrButtonVariant::Secondary)
+                                .on_click(move |_, _, _| {
+                                    b_conn.emit(&ZonesAction::OpenZoneDialog(
+                                        ZoneDialogOpen::Connect(zid_conn.clone()),
+                                    ));
+                                }),
+                            ))
+                            .child(zone_audit(
+                                "zone-remove-open-btn",
+                                BohrButton::new(
+                                    "zone-remove-open",
+                                    l(locale, "移除声区", "Remove Zone"),
+                                )
+                                    .size(BohrButtonSize::Sm)
+                                    .variant(BohrButtonVariant::Danger)
+                                    .on_click(move |_, _, _| {
+                                        b_rem.emit(&ZonesAction::OpenZoneDialog(
+                                            ZoneDialogOpen::Remove(zid_rem.clone()),
+                                        ));
+                                    }),
+                            ))
+                        }),
+                ),
+        )
+        .child(zone_signal::render(
+            signal_path,
+            model.selected_signal_node_id.as_deref(),
+            false,
+            actions,
+            locale,
+            window, cx,
+            pal,
+        ))
+        .child(
+            div().flex().items_stretch()
+                .when(window.viewport_size().width.as_f32()-2.*(window.viewport_size().width.as_f32()*0.034).clamp(22.,48.) < 980.,|d|d.flex_col())
+                .gap(px(18.0))
+                .child(div().min_w_0().flex().flex_col().flex_basis(px(0.)).flex_grow(1.12).child(zone_queue::render(
+                    &z.id,
+                    false,
+                    queue_items,
+                    queue_total,
+                    queue_index,
+                    &model.queue_search_input,
+                    model.queue_loading,
+                    model.queue_loader_target.as_deref() == Some(z.id.as_str()),
+                    z.group_id.is_none(),
+                    z.playing,
+                    actions,
+                    locale,
+                    window,
+                    cx,
+                    pal,
+                )))
+                .child(div().min_w_0().flex().flex_col().flex_basis(px(0.)).flex_grow(0.88).child(zone_processing::render(
+                    &z.id,
+                    &z.name,
+                    &dsp,
+                    z.group_id.is_some(),
+                    model.busy,
+                    actions,
+                    locale,
+                    pal,
+                ))),
+        )
+        .into_any_element()
+}
+
+fn render_selected_group_detail(
+    model: &ZonesPageModel,
+    grp: &SyncGroupCard,
+    actions: &ZonesActions,
+    locale: UiLocale,
+    window: &mut Window,
+    cx: &mut App,
+    pal: &HubPalette,
+) -> AnyElement {
+    let gid_dis = grp.id.clone();
+    let b_dis = actions.clone();
+    let detail = model.group_details.get(&grp.id);let queue_total=detail.map_or(0,|d|d.queue_total);
+    let automix_mode = detail.map_or("off", |d| d.automix_mode.as_str());
+    let inspected_id = detail
+        .and_then(|d| d.inspected_member_id.as_deref())
+        .or_else(|| grp.members.first().map(|m| m.zone_id.as_str()))
+        .unwrap_or("local");
+    let inspected_zone = model.zones.iter().find(|z| z.id == inspected_id);
+    let inspected_detail = model.zone_details.get(inspected_id);
+    let inspected_dsp = inspected_detail.map(|d| d.dsp.clone()).unwrap_or_default();
+    let queue_items = detail.map(|d| d.queue_items.as_slice()).unwrap_or(&[]);
+    let queue_index = detail.and_then(|d| d.queue_index);
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(14.0))
+        .pt(px(6.0))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(px(18.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(pal.fg)
+                                .child(grp.name.clone()),
+                        )
+                        .child(div().text_size(px(12.0)).text_color(pal.fg_muted).child(
+                            if locale.is_en() {
+                                format!(
+                                    "Sync Group · {} zones · {}",
+                                    grp.members.len(),
+                                    grp.phase.label_for(locale)
+                                )
+                            } else {
+                                format!(
+                                    "同步组 · {} 个声区 · {}",
+                                    grp.members.len(),
+                                    grp.phase.label_for(locale)
+                                )
+                            },
+                        )),
+                )
+                .child(zone_audit(
+                    "zone-dissolve-open-btn",
+                    BohrButton::new(
+                        "zone-dissolve-open",
+                        l(locale, "解除编组…", "Dissolve Group…"),
+                    )
+                        .size(BohrButtonSize::Sm)
+                        .variant(BohrButtonVariant::Danger)
+                        .on_click(move |_, _, _| {
+                            b_dis.emit(&ZonesAction::OpenZoneDialog(
+                                ZoneDialogOpen::DissolveGroup(gid_dis.clone()),
+                            ));
+                        }),
+                )),
+        )
+        .child(render_group_alignment_panel(
+            grp,
+            inspected_id,
+            actions,
+            locale,
+            pal,
+        ))
+        .child(render_group_automix_panel(
+            grp,
+            automix_mode,
+            model.busy,
+            actions,
+            locale,
+            pal,
+        ))
+        .when_some(
+            detail
+                .and_then(|d| d.signal_path.as_ref())
+                .or_else(|| inspected_detail.and_then(|d| d.signal_path.as_ref())),
+            |col, sp| {
+                col.child(zone_signal::render(
+                    sp,
+                    model.selected_signal_node_id.as_deref(),
+                    true,
+                    actions,
+                    locale,
+                    window, cx,
+                    pal,
+                ))
+            },
+        )
+        .child(
+            div().flex().items_stretch()
+                .when(window.viewport_size().width.as_f32()-2.*(window.viewport_size().width.as_f32()*0.034).clamp(22.,48.) < 980.,|d|d.flex_col())
+                .gap(px(18.0))
+                .child(div().min_w_0().flex().flex_col().flex_basis(px(0.)).flex_grow(1.12).child(zone_queue::render(
+                    &grp.id,
+                    true,
+                    queue_items,
+                    queue_total,
+                    queue_index,
+                    &model.queue_search_input,
+                    model.queue_loading,
+                    model.queue_loader_target.as_deref() == Some(grp.id.as_str()),
+                    true,
+                    grp.playing,
+                    actions,
+                    locale,
+                    window,
+                    cx,
+                    pal,
+                )))
+                .child(div().min_w_0().flex().flex_col().flex_basis(px(0.)).flex_grow(0.88).child(zone_processing::render(
+                    inspected_id,
+                    inspected_zone.map_or(l(locale, "成员声区", "Member Zone"), |z| z.name.as_str()),
+                    &inspected_dsp,
+                    true,
+                    model.busy,
+                    actions,
+                    locale,
+                    pal,
+                ))),
+        )
+        .into_any_element()
+}
+
+fn render_group_alignment_panel(
+    grp: &SyncGroupCard,
+    inspected_member_id: &str,
+    actions: &ZonesActions,
+    locale: UiLocale,
+    pal: &HubPalette,
+) -> AnyElement {
+    let align = compute_sync_alignment_metrics(grp);
+    let step_idx: usize = match grp.phase {
+        SyncPhaseKind::Idle | SyncPhaseKind::Completed | SyncPhaseKind::Failed => 0,
+        SyncPhaseKind::Preparing | SyncPhaseKind::Rebuffering => 1,
+        SyncPhaseKind::Armed => 2,
+        SyncPhaseKind::Playing => 3,
+    };
+    let steps = [
+        l(locale, "暂停待播", "Paused"),
+        l(locale, "缓冲准备", "Pre-buffering"),
+        l(locale, "定时对齐", "Timed Sync"),
+        l(locale, "同步播放", "Sync Playing"),
+    ];
+    let range_ms = grp.range_ms.unwrap_or(0.0);
+
+    hub_card(pal)
+        .border_color(pal.primary_line)
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(px(15.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(pal.fg)
+                                .child(l(locale, "同步对齐", "Sync Alignment")),
                         )
                         .child(
-                            BohrButton::new(format!("grp-dis-{gi}"), "解除编组")
-                                .size(BohrButtonSize::Sm)
-                                .variant(BohrButtonVariant::Danger)
-                                .on_click(move |_, _, _| {
-                                    b_dis.emit(&ZonesAction::DissolveGroup(gid_dis.clone()));
-                                }),
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(pal.fg_muted)
+                                .child(l(
+                                    locale,
+                                    "所有成员在同一时刻起播，持续测量彼此的偏差与观测不确定度",
+                                    "All members start on the exact same schedule while continuously measuring skew and uncertainty",
+                                )),
                         ),
-                ),
+                )
+                .child(hub_badge(
+                    if align.measured {
+                        if locale.is_en() {
+                            format!(
+                                "Skew {:.2} ms · Range ±{:.2} ms · Tol {:.1} ms",
+                                align.skew_ms, range_ms, grp.tolerance_ms
+                            )
+                        } else {
+                            format!(
+                                "偏差 {:.2} ms · 观测范围 ±{:.2} ms · 容差 {:.1} ms",
+                                align.skew_ms, range_ms, grp.tolerance_ms
+                            )
+                        }
+                    } else if locale.is_en() {
+                        format!("Tolerance {:.1} ms · Waiting for playback", grp.tolerance_ms)
+                    } else {
+                        format!("容差 {:.1} ms · 等待起播测量", grp.tolerance_ms)
+                    },
+                    if align.aligned || !align.measured {
+                        HubBadgeTone::Success
+                    } else {
+                        HubBadgeTone::Warning
+                    },
+                    pal,
+                )),
+        )
+        .child(
+            div().flex().flex_row().gap(px(8.0)).children(
+                steps.into_iter().enumerate().map(|(idx, label)| {
+                    let done = idx < step_idx;
+                    let active = idx == step_idx;
+                    div()
+                        .flex_1()
+                        .px(px(10.0))
+                        .py(px(7.0))
+                        .rounded(pal.radius_sm)
+                        .bg(if active {
+                            pal.primary_soft
+                        } else if done {
+                            pal.subtle_bg
+                        } else {
+                            rgba(0xffffff08).into()
+                        })
+                        .border_1()
+                        .border_color(if active {
+                            pal.primary_line
+                        } else {
+                            pal.card_border
+                        })
+                        .text_size(px(11.5))
+                        .font_weight(if active {
+                            FontWeight::BOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .text_color(if active || done {
+                            pal.fg
+                        } else {
+                            pal.fg_muted
+                        })
+                        .child(format!("{}. {label}", idx + 1))
+                }),
+            ),
         )
         .child(
             div()
@@ -7409,47 +7077,18 @@ fn render_sync_group_card(
                 .gap(px(10.0))
                 .child(
                     div()
-                        .flex_shrink_0()
-                        .text_size(px(11.0))
+                        .text_size(px(11.5))
                         .text_color(pal.fg_muted)
-                        .child(format!("同步偏移 {:.0}%", align.skew_percent)),
+                        .child(if locale.is_en() {
+                            format!("Sync skew {:.0}%", align.skew_percent)
+                        } else {
+                            format!("同步偏移 {:.0}%", align.skew_percent)
+                        }),
                 )
                 .child(
                     div().flex_1().min_w_0().child(
-                        ProgressScrubBar::new(format!("grp-skew-rail-{gi}"), align.skew_percent)
+                        ProgressScrubBar::new("grp-align-skew-rail", align.skew_percent)
                             .disabled(true),
-                    ),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(pal.fg_muted)
-                        .child(format!(
-                            "同步组主音量 {}%",
-                            (grp.volume * 100.0).round() as u32
-                        )),
-                )
-                .child(
-                    div().flex_1().child(
-                        BohrSlider::new(
-                            format!("grp-vol-{gi}"),
-                            f64::from(grp.volume) * 100.0,
-                            0.0,
-                            100.0,
-                        )
-                        .step(1.0)
-                        .on_change(move |v, _, _, _| {
-                            b_gvol.emit(&ZonesAction::SetGroupVolume {
-                                group_id: gid_vol.clone(),
-                                volume: (v / 100.0) as f32,
-                            });
-                        }),
                     ),
                 ),
         )
@@ -7459,8 +7098,12 @@ fn render_sync_group_card(
                 .flex_col()
                 .gap(px(8.0))
                 .children(grp.members.iter().enumerate().map(|(mi, m)| {
-                    let zid = m.zone_id.clone();
-                    let bus = actions.clone();
+                    let picked = m.zone_id == inspected_member_id;
+                    let gid_pick = grp.id.clone();
+                    let mid_pick = m.zone_id.clone();
+                    let zid_trim = m.zone_id.clone();
+                    let b_pick = actions.clone();
+                    let b_trim = actions.clone();
                     div()
                         .flex()
                         .flex_wrap()
@@ -7469,11 +7112,32 @@ fn render_sync_group_card(
                         .gap(px(10.0))
                         .p(px(10.0))
                         .rounded(pal.radius_md)
-                        .bg(pal.subtle_bg)
-                        .child(
+                        .bg(if picked {
+                            pal.primary_soft
+                        } else {
+                            pal.subtle_bg
+                        })
+                        .border_1()
+                        .border_color(if picked {
+                            pal.primary_line
+                        } else {
+                            pal.card_border
+                        })
+                        .child(zone_audit(
+                            format!("grp-member-inspect-{mi}"),
                             div()
+                                .id(ElementId::Name(SharedString::from(format!(
+                                    "grp-member-btn-{mi}"
+                                ))))
                                 .flex()
                                 .flex_col()
+                                .cursor_pointer()
+                                .on_click(move |_, _, _| {
+                                    b_pick.emit(&ZonesAction::InspectGroupMember {
+                                        group_id: gid_pick.clone(),
+                                        member_id: mid_pick.clone(),
+                                    });
+                                })
                                 .child(
                                     div()
                                         .text_size(px(13.0))
@@ -7482,14 +7146,29 @@ fn render_sync_group_card(
                                         .child(m.name.clone()),
                                 )
                                 .child(div().text_size(px(11.0)).text_color(pal.fg_muted).child(
-                                    format!(
-                                        "{} · 下游延迟 {:.1}ms · DSP {:.1}ms",
-                                        m.output_label,
-                                        m.downstream_delay_ms,
-                                        m.dsp_delay_ms.unwrap_or(0.0)
-                                    ),
+                                    if locale.is_en() {
+                                        format!(
+                                            "{} · Delay {} · DSP {:.1} ms",
+                                            m.output_label,
+                                            format_downstream_delay_for(
+                                                m.downstream_delay_ms.round() as u16,
+                                                locale
+                                            ),
+                                            m.dsp_delay_ms.unwrap_or(0.0)
+                                        )
+                                    } else {
+                                        format!(
+                                            "{} · 下游延迟 {} · DSP {:.1} ms",
+                                            m.output_label,
+                                            format_downstream_delay_for(
+                                                m.downstream_delay_ms.round() as u16,
+                                                locale
+                                            ),
+                                            m.dsp_delay_ms.unwrap_or(0.0)
+                                        )
+                                    },
                                 )),
-                        )
+                        ))
                         .child(
                             div()
                                 .flex()
@@ -7499,26 +7178,29 @@ fn render_sync_group_card(
                                     div()
                                         .text_size(px(11.0))
                                         .text_color(pal.fg_muted)
-                                        .child(format!("成员微调 {:+.1} dB", m.volume_trim)),
+                                        .child(if locale.is_en() {
+                                            format!("Trim {:+.1} dB", m.volume_trim)
+                                        } else {
+                                            format!("成员微调 {:+.1} dB", m.volume_trim)
+                                        }),
                                 )
                                 .child(
-                                    div().w(px(150.0)).child(
+                                    div().w(px(150.0)).child(zone_audit(
+                                        format!("grp-trim-{mi}"),
                                         BohrSlider::new(
-                                            format!("grp-trim-{gi}-{mi}"),
+                                            format!("grp-trim-sl-{mi}"),
                                             f64::from(m.volume_trim),
                                             -12.0,
                                             12.0,
                                         )
                                         .step(0.5)
-                                        .on_change(
-                                            move |v, _, _, _| {
-                                                bus.emit(&ZonesAction::SetZoneVolumeTrim {
-                                                    zone_id: zid.clone(),
-                                                    trim: v as f32,
-                                                });
-                                            },
-                                        ),
-                                    ),
+                                        .on_change(move |v, _, _, _| {
+                                            b_trim.emit(&ZonesAction::SetZoneVolumeTrim {
+                                                zone_id: zid_trim.clone(),
+                                                trim: v as f32,
+                                            });
+                                        }),
+                                    )),
                                 ),
                         )
                 })),
@@ -7529,9 +7211,155 @@ fn render_sync_group_card(
         .into_any_element()
 }
 
+fn render_group_automix_panel(
+    grp: &SyncGroupCard,
+    current_mode: &str,
+    busy: bool,
+    actions: &ZonesActions,
+    locale: UiLocale,
+    pal: &HubPalette,
+) -> AnyElement {
+    let modes = [
+        (
+            "off",
+            l(locale, "关闭", "Off"),
+            l(locale, "按原曲顺序衔接", "Play tracks in order"),
+        ),
+        (
+            "natural",
+            l(locale, "自然", "Natural"),
+            l(
+                locale,
+                "柔和衔接，保留歌曲节奏",
+                "Smooth crossfade preserving song tempo",
+            ),
+        ),
+        (
+            "dj",
+            "DJ",
+            l(
+                locale,
+                "节拍对齐与混音过渡",
+                "Beat-matched mix transitions",
+            ),
+        ),
+    ];
+    hub_card(pal)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(px(15.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(pal.fg)
+                                .child(l(locale, "同步组 AutoMix", "Sync Group AutoMix")),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(pal.fg_muted)
+                                .child(l(
+                                    locale,
+                                    "全组采用同一过渡，成员一起切换；更改后全组暂停",
+                                    "Shares the same transition across members; changing pauses the group",
+                                )),
+                        ),
+                )
+                .child(hub_badge(
+                    if current_mode == "off" {
+                        l(locale, "已关闭", "Off")
+                    } else if !grp.playing {
+                        l(locale, "暂停待播", "Paused")
+                    } else {
+                        match grp.mix_state.as_str() {
+                            "mixing" => l(locale, "正在过渡", "Mixing"),
+                            "ready" => l(locale, "已就绪", "Ready"),
+                            "degraded" => l(locale, "普通衔接", "Standard Fade"),
+                            "off" => l(locale, "等待下一曲", "Waiting"),
+                            _ => l(locale, "正在准备", "Preparing"),
+                        }
+                    },
+                    if current_mode == "off" {
+                        HubBadgeTone::Neutral
+                    } else {
+                        HubBadgeTone::Accent
+                    },
+                    pal,
+                )),
+        )
+        .when(grp.playing&&grp.mix_state=="degraded"&&!grp.mix_reason.is_empty(),|panel|panel.child(div().text_size(px(12.)).text_color(pal.fg_muted).child(format!("{} · {}",l(locale,"普通衔接","Standard Fade"),grp.mix_reason))))
+        .child(
+            div()
+                .grid()
+                .grid_cols(3)
+                .gap(px(10.0))
+                .children(modes.into_iter().map(|(mode_key, label, hint)| {
+                    let active = current_mode == mode_key;
+                    let gid = grp.id.clone();
+                    let mk = mode_key.to_string();
+                    let bus = actions.clone();
+                    zone_audit(
+                        format!("grp-automix-{mode_key}"),
+                        div()
+                            .id(ElementId::Name(SharedString::from(format!(
+                                "grp-automix-btn-{mode_key}"
+                            ))))
+                            .p(px(12.0))
+                            .rounded(pal.radius_md)
+                            .bg(if active {
+                                pal.primary_soft
+                            } else {
+                                pal.subtle_bg
+                            })
+                            .border_1()
+                            .border_color(if active {
+                                pal.primary_line
+                            } else {
+                                pal.card_border
+                            })
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .cursor_pointer()
+                            .on_click(move |_, _, _| {
+                                if !busy && !active {
+                                    bus.emit(&ZonesAction::SetGroupAutoMixMode {
+                                        group_id: gid.clone(),
+                                        mode: mk.clone(),
+                                    });
+                                }
+                            })
+                            .child(
+                                div()
+                                    .text_size(px(13.5))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(pal.fg)
+                                    .child(label),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(pal.fg_muted)
+                                    .child(hint),
+                            ),
+                    )
+                })),
+        )
+        .into_any_element()
+}
+
 fn render_bridge_host_card(
     model: &ZonesPageModel,
     actions: &ZonesActions,
+    locale: UiLocale,
     window: &mut Window,
     cx: &mut App,
     pal: &HubPalette,
@@ -7542,10 +7370,15 @@ fn render_bridge_host_card(
     let b_host = actions.clone();
     let b_rev = actions.clone();
     let b_copy = actions.clone();
+    let b_out_local = actions.clone();
+    let b_out_bridge = actions.clone();
 
     let rates = allowed_bridge_sample_rates(&model.bridge_host.wire_format);
+    let using_bridge = model.bridge_main_output == "bridge";
 
     hub_card(pal)
+        .min_w_0()
+        .overflow_hidden()
         .child(
             div()
                 .flex()
@@ -7556,19 +7389,25 @@ fn render_bridge_host_card(
                         .text_size(px(16.0))
                         .font_weight(FontWeight::BOLD)
                         .text_color(pal.fg)
-                        .child("Audio Bridge 输出桥与格式协商"),
+                        .child(l(
+                            locale,
+                            "本机输出与 Audio Bridge 输出桥",
+                            "Local Output & Audio Bridge",
+                        )),
                 )
                 .child(hub_badge(
                     if model.bridge_host.hosting {
                         if model.bridge_host.receiving {
-                            "正在接收"
+                            l(locale, "正在接收", "Receiving")
                         } else {
-                            "等待连接"
+                            l(locale, "等待连接", "Awaiting Connection")
                         }
+                    } else if using_bridge {
+                        l(locale, "输出桥已连接", "Bridge Connected")
                     } else {
-                        "本机发送模式"
+                        l(locale, "本机输出", "Local Output")
                     },
-                    if model.bridge_host.hosting {
+                    if model.bridge_host.hosting || using_bridge {
                         HubBadgeTone::Success
                     } else {
                         HubBadgeTone::Neutral
@@ -7576,6 +7415,54 @@ fn render_bridge_host_card(
                     pal,
                 )),
         )
+        .when(!model.bridge_host.hosting, |card| {
+            card.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(8.0))
+                    .child(zone_audit(
+                        "zone-main-out-local",
+                        BohrButton::new(
+                            "zone-main-out-local-btn",
+                            l(locale, "主会话：本机输出", "Main Session: Local Output"),
+                        )
+                            .size(BohrButtonSize::Sm)
+                            .variant(if !using_bridge {
+                                BohrButtonVariant::Primary
+                            } else {
+                                BohrButtonVariant::Secondary
+                            })
+                            .disabled(model.busy)
+                            .on_click(move |_, _, _| {
+                                b_out_local.emit(&ZonesAction::SelectMainOutput(false));
+                            }),
+                    ))
+                    .when_some(model.bridge_paired_peer.clone(), |row, peer| {
+                        row.child(zone_audit(
+                            "zone-main-out-bridge",
+                            BohrButton::new(
+                                "zone-main-out-bridge-btn",
+                                if locale.is_en() {
+                                    format!("Main Session: Bridge · {peer}")
+                                } else {
+                                    format!("主会话：输出桥 · {peer}")
+                                },
+                            )
+                            .size(BohrButtonSize::Sm)
+                            .variant(if using_bridge {
+                                BohrButtonVariant::Primary
+                            } else {
+                                BohrButtonVariant::Secondary
+                            })
+                            .disabled(model.busy)
+                            .on_click(move |_, _, _| {
+                                b_out_bridge.emit(&ZonesAction::SelectMainOutput(true));
+                            }),
+                        ))
+                    }),
+            )
+        })
         .child(
             div()
                 .flex()
@@ -7585,7 +7472,7 @@ fn render_bridge_host_card(
                     "zone-peer-in",
                     model.bridge_connect_input.clone(),
                     "twilight-bridge://host:port?token=...&fp=...",
-                    model.busy,
+                    model.busy || model.bridge_host.hosting,
                     f_uri,
                     pal,
                     window,
@@ -7595,12 +7482,17 @@ fn render_bridge_host_card(
                     },
                     None,
                 )))
-                .child(
-                    BohrButton::new("zone-peer-connect", "连接")
+                .child(zone_audit(
+                    "zone-peer-connect",
+                    BohrButton::new("zone-peer-connect-btn", l(locale, "连接", "Connect"))
                         .variant(BohrButtonVariant::Primary)
-                        .disabled(model.busy || model.bridge_connect_input.trim().is_empty())
+                        .disabled(
+                            model.busy
+                                || model.bridge_host.hosting
+                                || model.bridge_connect_input.trim().is_empty(),
+                        )
                         .on_click(move |_, _, _| b_conn.emit(&ZonesAction::ConnectBridge)),
-                ),
+                )),
         )
         .child(
             div()
@@ -7612,13 +7504,20 @@ fn render_bridge_host_card(
                         .text_size(px(13.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(pal.fg)
-                        .child("允许此电脑作为输出桥接收端"),
+                        .child(l(
+                            locale,
+                            "允许此电脑作为输出桥接收端",
+                            "Allow this PC as Output Bridge receiver",
+                        )),
                 )
-                .child(
-                    BohrSwitch::new("zone-host-switch", model.bridge_host.hosting).on_toggle(
-                        move |next, _, _| b_host.emit(&ZonesAction::ToggleBridgeHost(next)),
-                    ),
-                ),
+                .child(zone_audit(
+                    "zone-host-switch",
+                    BohrSwitch::new("zone-host-sw", model.bridge_host.hosting)
+                        .disabled(model.busy || !model.bridge_host.supported)
+                        .on_toggle(move |next, _, _| {
+                            b_host.emit(&ZonesAction::ToggleBridgeHost(next))
+                        }),
+                )),
         )
         .child(
             div().flex().flex_wrap().gap(px(6.0)).children(
@@ -7632,17 +7531,51 @@ fn render_bridge_host_card(
                 .map(|(i, (fmt, label))| {
                     let active = model.bridge_host.wire_format == fmt;
                     let bus = actions.clone();
-                    BohrButton::new(format!("br-fmt-{i}"), label)
-                        .size(BohrButtonSize::Sm)
-                        .variant(if active {
-                            BohrButtonVariant::Soft
-                        } else {
-                            BohrButtonVariant::Ghost
-                        })
-                        .on_click(move |_, _, _| {
-                            bus.emit(&ZonesAction::SetBridgeFormat(fmt.to_string()))
-                        })
+                    zone_audit(
+                        format!("br-fmt-{i}"),
+                        BohrButton::new(format!("br-fmt-btn-{i}"), label)
+                            .size(BohrButtonSize::Sm)
+                            .variant(if active {
+                                BohrButtonVariant::Soft
+                            } else {
+                                BohrButtonVariant::Ghost
+                            })
+                            .disabled(model.busy || model.bridge_host.hosting)
+                            .on_click(move |_, _, _| {
+                                bus.emit(&ZonesAction::SetBridgeFormat(fmt.to_string()))
+                            }),
+                    )
                 }),
+            ),
+        )
+        .child(
+            div().flex().flex_wrap().gap(px(6.0)).children(
+                [
+                    (1u8, l(locale, "单声道", "Mono")),
+                    (2u8, l(locale, "双声道", "Stereo")),
+                    (6u8, l(locale, "5.1 环绕", "5.1 Surround")),
+                    (8u8, "7.1"),
+                ]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (ch, label))| {
+                        let active = model.bridge_host.channels == ch;
+                        let bus = actions.clone();
+                        zone_audit(
+                            format!("br-ch-{i}"),
+                            BohrButton::new(format!("br-ch-btn-{i}"), label)
+                                .size(BohrButtonSize::Sm)
+                                .variant(if active {
+                                    BohrButtonVariant::Soft
+                                } else {
+                                    BohrButtonVariant::Ghost
+                                })
+                                .disabled(model.busy || model.bridge_host.hosting)
+                                .on_click(move |_, _, _| {
+                                    bus.emit(&ZonesAction::SetBridgeChannels(ch))
+                                }),
+                        )
+                    }),
             ),
         )
         .child(
@@ -7654,18 +7587,24 @@ fn render_bridge_host_card(
                     let active = model.bridge_host.sample_rate_hz == rate;
                     let bus = actions.clone();
                     let label = if rate >= 1_000_000 {
-                        format!("{:.1}MHz", rate as f64 / 1_000_000.0)
-                    } else {
+                        format!("{:.2}MHz", rate as f64 / 1_000_000.0)
+                    } else if rate % 1000 == 0 {
                         format!("{}kHz", rate / 1000)
+                    } else {
+                        format!("{:.1}kHz", rate as f64 / 1000.0)
                     };
-                    BohrButton::new(format!("br-rate-{i}"), label)
-                        .size(BohrButtonSize::Sm)
-                        .variant(if active {
-                            BohrButtonVariant::Primary
-                        } else {
-                            BohrButtonVariant::Secondary
-                        })
-                        .on_click(move |_, _, _| bus.emit(&ZonesAction::SetBridgeRate(rate)))
+                    zone_audit(
+                        format!("br-rate-{i}"),
+                        BohrButton::new(format!("br-rate-btn-{i}"), label)
+                            .size(BohrButtonSize::Sm)
+                            .variant(if active {
+                                BohrButtonVariant::Primary
+                            } else {
+                                BohrButtonVariant::Secondary
+                            })
+                            .disabled(model.busy || model.bridge_host.hosting)
+                            .on_click(move |_, _, _| bus.emit(&ZonesAction::SetBridgeRate(rate))),
+                    )
                 })),
         )
         .when_some(model.bridge_host.invitation_uri.clone(), |this, uri| {
@@ -7676,6 +7615,9 @@ fn render_bridge_host_card(
             };
             this.child(
                 div()
+                    .w_full()
+                    .min_w_0()
+                    .overflow_hidden()
                     .flex()
                     .items_center()
                     .justify_between()
@@ -7685,32 +7627,220 @@ fn render_bridge_host_card(
                     .bg(pal.subtle_bg)
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
                             .text_size(px(12.0))
                             .text_color(pal.fg)
-                            .flex_1()
-                            .text_ellipsis()
                             .child(shown),
                     )
                     .child(
-                        BohrButton::new(
-                            "br-inv-rev",
-                            if model.bridge_host.invitation_revealed {
-                                "隐藏"
-                            } else {
-                                "显示"
-                            },
-                        )
-                        .size(BohrButtonSize::Sm)
-                        .variant(BohrButtonVariant::Ghost)
-                        .on_click(move |_, _, _| b_rev.emit(&ZonesAction::ToggleRevealInvitation)),
-                    )
-                    .child(
-                        BohrButton::new("br-inv-cp", "复制")
-                            .size(BohrButtonSize::Sm)
-                            .variant(BohrButtonVariant::Soft)
-                            .on_click(move |_, _, _| b_copy.emit(&ZonesAction::CopyInvitation)),
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(zone_audit(
+                                "br-inv-rev",
+                                BohrButton::new(
+                                    "br-inv-rev-btn",
+                                    if model.bridge_host.invitation_revealed {
+                                        l(locale, "隐藏", "Hide")
+                                    } else {
+                                        l(locale, "显示", "Show")
+                                    },
+                                )
+                                .size(BohrButtonSize::Sm)
+                                .variant(BohrButtonVariant::Ghost)
+                                .on_click(move |_, _, _| {
+                                    b_rev.emit(&ZonesAction::ToggleRevealInvitation)
+                                }),
+                            ))
+                            .child(zone_audit(
+                                "br-inv-cp",
+                                BohrButton::new("br-inv-cp-btn", l(locale, "复制", "Copy"))
+                                    .size(BohrButtonSize::Sm)
+                                    .variant(BohrButtonVariant::Soft)
+                                    .on_click(move |_, _, _| {
+                                        b_copy.emit(&ZonesAction::CopyInvitation)
+                                    }),
+                            )),
                     ),
             )
+        })
+        .into_any_element()
+}
+
+fn render_cast_devices_card(
+    model: &ZonesPageModel,
+    actions: &ZonesActions,
+    locale: UiLocale,
+    pal: &HubPalette,
+) -> AnyElement {
+    let b_scan = actions.clone();
+    let b_disc = actions.clone();
+    hub_card(pal)
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(px(16.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(pal.fg)
+                                .child(l(
+                                    locale,
+                                    "局域网投送设备 (DLNA / Chromecast)",
+                                    "LAN Cast Devices (DLNA / Chromecast)",
+                                )),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(pal.fg_muted)
+                                .child(l(
+                                    locale,
+                                    "通过 SSDP 与 mDNS 发现同一局域网内的 DLNA / Chromecast 音箱与功放",
+                                    "Discover DLNA / Chromecast speakers and receivers on your LAN via SSDP & mDNS",
+                                )),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .when(model.active_cast_usn.is_some(), |row| {
+                            row.child(zone_audit(
+                                "zone-cast-disconnect",
+                                BohrButton::new(
+                                    "zone-cast-disc-btn",
+                                    l(locale, "断开投送", "Disconnect Cast"),
+                                )
+                                    .size(BohrButtonSize::Sm)
+                                    .variant(BohrButtonVariant::Danger)
+                                    .on_click(move |_, _, _| {
+                                        b_disc.emit(&ZonesAction::DisconnectCast);
+                                    }),
+                            ))
+                        })
+                        .child(zone_audit(
+                            "zone-cast-scan",
+                            BohrButton::new(
+                                "zone-cast-scan-btn",
+                                if model.cast_scanning {
+                                    l(locale, "正在扫描…", "Scanning…")
+                                } else {
+                                    l(locale, "扫描局域网投送设备", "Scan LAN Cast Devices")
+                                },
+                            )
+                            .size(BohrButtonSize::Sm)
+                            .variant(BohrButtonVariant::Secondary)
+                            .disabled(model.busy || model.cast_scanning)
+                            .on_click(move |_, _, _| b_scan.emit(&ZonesAction::ScanCastDevices)),
+                        )),
+                ),
+        )
+        .child(if model.cast_devices.is_empty() {
+            div()
+                .p(px(12.0))
+                .rounded(pal.radius_sm)
+                .bg(pal.subtle_bg)
+                .text_size(px(12.0))
+                .text_color(pal.fg_muted)
+                .child(l(
+                    locale,
+                    "尚未发现投送设备，点击「扫描局域网投送设备」重新探测。",
+                    "No cast devices discovered yet. Click \"Scan LAN Cast Devices\" to probe again.",
+                ))
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .children(model.cast_devices.iter().enumerate().map(|(i, dev)| {
+                    let usn = dev.usn.clone();
+                    let bus = actions.clone();
+                    div()
+                        .p(px(10.0))
+                        .rounded(pal.radius_md)
+                        .bg(if dev.active {
+                            pal.primary_soft
+                        } else {
+                            pal.subtle_bg
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(13.0))
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(pal.fg)
+                                                .child(dev.friendly_name.clone()),
+                                        )
+                                        .child(hub_badge(
+                                            dev.protocol.to_uppercase(),
+                                            HubBadgeTone::Info,
+                                            pal,
+                                        )),
+                                )
+                                .child(div().text_size(px(11.5)).text_color(pal.fg_muted).child(
+                                    format!(
+                                        "{} {}",
+                                        dev.manufacturer,
+                                        if dev.model_name.is_empty() {
+                                            dev.host.as_deref().unwrap_or("")
+                                        } else {
+                                            &dev.model_name
+                                        }
+                                    ),
+                                )),
+                        )
+                        .child(zone_audit(
+                            format!("zone-cast-play-{i}"),
+                            BohrButton::new(
+                                format!("zone-cast-play-btn-{i}"),
+                                if dev.active {
+                                    l(locale, "投送中", "Casting")
+                                } else {
+                                    l(locale, "投送当前曲目", "Cast Current Track")
+                                },
+                            )
+                            .size(BohrButtonSize::Sm)
+                            .variant(if dev.active {
+                                BohrButtonVariant::Soft
+                            } else {
+                                BohrButtonVariant::Primary
+                            })
+                            .disabled(model.busy || dev.active)
+                            .on_click(move |_, _, _| {
+                                bus.emit(&ZonesAction::CastToDevice(usn.clone()));
+                            }),
+                        ))
+                }))
         })
         .into_any_element()
 }
@@ -7718,6 +7848,7 @@ fn render_bridge_host_card(
 fn render_remote_pairing_card(
     remote: &RemoteControlStatusModel,
     actions: &ZonesActions,
+    locale: UiLocale,
     pal: &HubPalette,
 ) -> AnyElement {
     let b_en = actions.clone();
@@ -7725,6 +7856,8 @@ fn render_remote_pairing_card(
     let b_ref = actions.clone();
 
     hub_card(pal)
+        .min_w_0()
+        .overflow_hidden()
         .child(
             div()
                 .flex()
@@ -7740,49 +7873,79 @@ fn render_remote_pairing_card(
                                 .text_size(px(16.0))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(pal.fg)
-                                .child("手机与 Web 局域网遥控配对"),
+                                .child(l(
+                                    locale,
+                                    "手机与 Web 局域网遥控配对",
+                                    "Mobile & Web LAN Remote Pairing",
+                                )),
                         )
                         .child(
                             div()
                                 .text_size(px(12.0))
                                 .text_color(pal.fg_muted)
-                                .child(format!(
-                                    "{} · {} · {} 已连接",
-                                    if remote.server_name.is_empty() {
-                                        "这台电脑"
-                                    } else {
-                                        &remote.server_name
-                                    },
-                                    remote
-                                        .port
-                                        .map_or_else(|| "未启动".into(), |p| format!("端口 {p}")),
-                                    remote.client_count
-                                )),
+                                .child(if locale.is_en() {
+                                    format!(
+                                        "{} · {} · {} connected",
+                                        if remote.server_name.is_empty() {
+                                            "This PC"
+                                        } else {
+                                            &remote.server_name
+                                        },
+                                        remote
+                                            .port
+                                            .map_or_else(|| "Stopped".into(), |p| format!("Port {p}")),
+                                        remote.client_count
+                                    )
+                                } else {
+                                    format!(
+                                        "{} · {} · {} 已连接",
+                                        if remote.server_name.is_empty() {
+                                            "这台电脑"
+                                        } else {
+                                            &remote.server_name
+                                        },
+                                        remote
+                                            .port
+                                            .map_or_else(|| "未启动".into(), |p| format!("端口 {p}")),
+                                        remote.client_count
+                                    )
+                                }),
                         ),
                 )
-                .child(BohrSwitch::new("remote-en-sw", remote.enabled).on_toggle(
-                    move |next, _, _| b_en.emit(&ZonesAction::ToggleRemoteEnabled(next)),
+                .child(zone_audit(
+                    "remote-en-sw",
+                    BohrSwitch::new("remote-en-sw-ctrl", remote.enabled).on_toggle(
+                        move |next, _, _| b_en.emit(&ZonesAction::ToggleRemoteEnabled(next)),
+                    ),
                 )),
         )
-        .when(remote.enabled, |this| {
-            let qr_seed = remote
-                .urls
-                .first()
-                .cloned()
-                .unwrap_or_else(|| "http://127.0.0.1:41937".to_string());
+        .when_some(remote.last_error.clone(), |row, err| {
+            row.child(hub_banner(err, true, pal))
+        })
+        .when(remote.running, |row| {
+            row.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(pal.fg_muted)
+                    .child(remote.discovery_status.clone()),
+            )
+        })
+        .when(remote.running, |this| {
             this.child(
                 div()
                     .flex()
                     .flex_wrap()
                     .items_center()
                     .gap(px(14.0))
-                    .child(render_qr_preview_box(
-                        "remote-pairing-qr",
-                        remote.qr_data_uri.as_deref(),
-                        &qr_seed,
-                        128.0,
-                        pal,
-                    ))
+                    .when_some(remote.qr_data_uri.clone(), |row, uri| {
+                        row.child(render_qr_preview_box(
+                            "remote-pairing-qr",
+                            Some(&uri),
+                            "",
+                            128.0,
+                            pal,
+                        ))
+                    })
                     .child(
                         div()
                             .flex()
@@ -7800,7 +7963,7 @@ fn render_remote_pairing_card(
                                             div()
                                                 .text_size(px(12.0))
                                                 .text_color(pal.fg_muted)
-                                                .child("配对 PIN:"),
+                                                .child(l(locale, "配对 PIN:", "Pairing PIN:")),
                                         )
                                         .child(
                                             div()
@@ -7822,33 +7985,51 @@ fn render_remote_pairing_card(
                                     .flex()
                                     .flex_wrap()
                                     .gap(px(6.0))
-                                    .child(
-                                        BohrButton::new("rem-rot-pin", "轮换 PIN")
+                                    .child(zone_audit(
+                                        "rem-rot-pin",
+                                        BohrButton::new(
+                                            "rem-rot-pin-btn",
+                                            l(locale, "轮换 PIN", "Rotate PIN"),
+                                        )
                                             .size(BohrButtonSize::Sm)
                                             .variant(BohrButtonVariant::Secondary)
                                             .on_click(move |_, _, _| {
                                                 b_pin.emit(&ZonesAction::RotateRemotePin);
                                             }),
-                                    )
-                                    .child(
-                                        BohrButton::new("rem-ref", "刷新状态")
+                                    ))
+                                    .child(zone_audit(
+                                        "rem-ref",
+                                        BohrButton::new(
+                                            "rem-ref-btn",
+                                            l(locale, "刷新状态", "Refresh Status"),
+                                        )
                                             .size(BohrButtonSize::Sm)
                                             .variant(BohrButtonVariant::Ghost)
                                             .on_click(move |_, _, _| {
                                                 b_ref.emit(&ZonesAction::RefreshRemoteStatus);
                                             }),
-                                    ),
+                                    )),
                             )
-                            .children(remote.urls.iter().enumerate().map(|(i, url)| {
-                                let u = url.clone();
-                                let bus = actions.clone();
-                                BohrButton::new(format!("rem-url-{i}"), url.clone())
-                                    .size(BohrButtonSize::Sm)
-                                    .variant(BohrButtonVariant::Ghost)
-                                    .on_click(move |_, _, _| {
-                                        bus.emit(&ZonesAction::CopyRemoteUrl(u.clone()));
-                                    })
-                            })),
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .items_start()
+                                    .gap(px(4.0))
+                                    .children(remote.urls.iter().enumerate().map(|(i, url)| {
+                                        let u = url.clone();
+                                        let bus = actions.clone();
+                                        zone_audit(
+                                            format!("rem-url-{i}"),
+                                            BohrButton::new(format!("rem-url-btn-{i}"), url.clone())
+                                                .size(BohrButtonSize::Sm)
+                                                .variant(BohrButtonVariant::Ghost)
+                                                .on_click(move |_, _, _| {
+                                                    bus.emit(&ZonesAction::CopyRemoteUrl(u.clone()));
+                                                }),
+                                        )
+                                    })),
+                            ),
                     ),
             )
             .children(remote.pairing_requests.iter().enumerate().map(|(i, req)| {
@@ -7873,7 +8054,11 @@ fn render_remote_pairing_card(
                                     .text_size(px(13.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.fg)
-                                    .child(format!("{} 请求配对", req.device_name)),
+                                    .child(if locale.is_en() {
+                                        format!("{} requested pairing", req.device_name)
+                                    } else {
+                                        format!("{} 请求配对", req.device_name)
+                                    }),
                             )
                             .child(div().text_size(px(11.0)).text_color(pal.fg_muted).child(
                                 format!(
@@ -7881,7 +8066,11 @@ fn render_remote_pairing_card(
                                         req.address,
                                         req.verification_code
                                             .as_ref()
-                                            .map_or_else(String::new, |c| format!(" · 验证码 {c}"))
+                                            .map_or_else(String::new, |c| if locale.is_en() {
+                                                format!(" · Code {c}")
+                                            } else {
+                                                format!(" · 验证码 {c}")
+                                            })
                                     ),
                             )),
                     )
@@ -7889,8 +8078,12 @@ fn render_remote_pairing_card(
                         div()
                             .flex()
                             .gap(px(6.0))
-                            .child(
-                                BohrButton::new(format!("rem-allow-{i}"), "允许")
+                            .child(zone_audit(
+                                format!("rem-allow-{i}"),
+                                BohrButton::new(
+                                    format!("rem-allow-btn-{i}"),
+                                    l(locale, "允许", "Allow"),
+                                )
                                     .size(BohrButtonSize::Sm)
                                     .variant(BohrButtonVariant::Primary)
                                     .on_click(move |_, _, _| {
@@ -7899,9 +8092,13 @@ fn render_remote_pairing_card(
                                             allow: true,
                                         });
                                     }),
-                            )
-                            .child(
-                                BohrButton::new(format!("rem-deny-{i}"), "拒绝")
+                            ))
+                            .child(zone_audit(
+                                format!("rem-deny-{i}"),
+                                BohrButton::new(
+                                    format!("rem-deny-btn-{i}"),
+                                    l(locale, "拒绝", "Deny"),
+                                )
                                     .size(BohrButtonSize::Sm)
                                     .variant(BohrButtonVariant::Danger)
                                     .on_click(move |_, _, _| {
@@ -7910,7 +8107,7 @@ fn render_remote_pairing_card(
                                             allow: false,
                                         });
                                     }),
-                            ),
+                            )),
                     )
             }))
             .children(remote.trusted_devices.iter().enumerate().map(|(i, dev)| {
@@ -7930,18 +8127,16 @@ fn render_remote_pairing_card(
                             .text_color(pal.fg)
                             .child(dev.name.clone()),
                     )
-                    .child(
-                        BohrButton::new(format!("rem-rev-{i}"), "撤销")
+                    .child(zone_audit(
+                        format!("rem-rev-{i}"),
+                        BohrButton::new(format!("rem-rev-btn-{i}"), l(locale, "撤销", "Revoke"))
                             .size(BohrButtonSize::Sm)
                             .variant(BohrButtonVariant::Ghost)
                             .on_click(move |_, _, _| {
                                 bus.emit(&ZonesAction::RevokeRemoteDevice(did.clone()));
                             }),
-                    )
+                    ))
             }))
-        })
-        .when_some(remote.last_error.clone(), |this, err| {
-            this.child(hub_banner(err, true, pal))
         })
         .into_any_element()
 }
@@ -7965,10 +8160,17 @@ impl PluginTab {
     }
 
     pub const fn label(self) -> &'static str {
-        match self {
-            Self::Installed => "已安装",
-            Self::Market => "发现市场",
-            Self::Updates => "可用更新",
+        self.label_for(UiLocale::ZhCn)
+    }
+
+    pub const fn label_for(self, locale: UiLocale) -> &'static str {
+        match (self, locale) {
+            (Self::Installed, UiLocale::EnUs) => "Installed",
+            (Self::Installed, UiLocale::ZhCn) => "已安装",
+            (Self::Market, UiLocale::EnUs) => "Discover Market",
+            (Self::Market, UiLocale::ZhCn) => "发现市场",
+            (Self::Updates, UiLocale::EnUs) => "Updates",
+            (Self::Updates, UiLocale::ZhCn) => "可用更新",
         }
     }
 }
@@ -8009,13 +8211,23 @@ impl PluginCategoryFilter {
     }
 
     pub const fn label(self) -> &'static str {
-        match self {
-            Self::All => "全部类型",
-            Self::Provider => "音源 Provider",
-            Self::Tool => "效率工具",
-            Self::Ui => "界面体验",
-            Self::Theme => "主题视觉",
-            Self::Dsp => "音频 DSP",
+        self.label_for(UiLocale::ZhCn)
+    }
+
+    pub const fn label_for(self, locale: UiLocale) -> &'static str {
+        match (self, locale) {
+            (Self::All, UiLocale::EnUs) => "All Types",
+            (Self::All, UiLocale::ZhCn) => "全部类型",
+            (Self::Provider, UiLocale::EnUs) => "Audio Providers",
+            (Self::Provider, UiLocale::ZhCn) => "音源 Provider",
+            (Self::Tool, UiLocale::EnUs) => "Utilities",
+            (Self::Tool, UiLocale::ZhCn) => "效率工具",
+            (Self::Ui, UiLocale::EnUs) => "Experiences",
+            (Self::Ui, UiLocale::ZhCn) => "界面体验",
+            (Self::Theme, UiLocale::EnUs) => "Themes",
+            (Self::Theme, UiLocale::ZhCn) => "主题视觉",
+            (Self::Dsp, UiLocale::EnUs) => "Audio DSP",
+            (Self::Dsp, UiLocale::ZhCn) => "音频 DSP",
         }
     }
 }
@@ -8112,6 +8324,35 @@ pub enum PluginAction {
     RefreshMarket,
     InstallFromMarket(String),
     UpdateAllPlugins,
+    LoadMoreMarket,
+    ClosePluginModal,
+    UpdateInstallPathInput(String),
+    BrowseInstallPathNative(String),
+    SubmitInstallPath { kind: String, path: String },
+    ConfirmInstallPreview,
+    UpdateSettingField { key: String, value_json: String },
+    SavePluginSettings,
+    ResetPluginSettings,
+    RunSettingsPanelCommand { plugin_id: String, command: String },
+    RunSettingsFormAction { plugin_id: String, key: String },
+    RefreshPluginLogs(String),
+    ClearPluginLogs(String),
+    CopyPluginLogPath(String),
+    ToggleUninstallRemoveData(bool),
+    ConfirmUninstallPlugin,
+    ClosePluginExperience,
+    DispatchExperienceAction {
+        plugin_id: String,
+        experience_id: String,
+        action_id: String,
+        bind_key: Option<String>,
+        value_json: Option<String>,
+    },
+    RefreshExtensionPage,
+    ToggleExperienceConsole,
+    UpdateConsoleInput(String),
+    RunExperienceConsoleCommand,
+    ClearExperienceConsole,
 }
 
 pub type PluginActions = ActionBus<PluginAction>;
@@ -8149,22 +8390,49 @@ pub fn plugin_updates(model: &PluginPageModel) -> Vec<&MarketPluginItem> {
 pub struct PluginPageView {
     pub model: PluginPageModel,
     pub actions: PluginActions,
+    pub overlay: PluginOverlayState,
+    embedded_console: bool,
 }
 
 impl PluginPageView {
     pub fn new(model: PluginPageModel, actions: PluginActions) -> Self {
-        Self { model, actions }
+        Self {
+            model,
+            actions,
+            overlay: PluginOverlayState::default(),
+            embedded_console: false,
+        }
+    }
+
+    pub fn with_overlay(mut self, overlay: PluginOverlayState) -> Self {
+        self.overlay = overlay;
+        self
+    }
+
+    pub fn embedded_console(mut self, embedded: bool) -> Self {
+        self.embedded_console = embedded;
+        self
     }
 }
 
 impl RenderOnce for PluginPageView {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let pal = HubPalette::resolve(cx);
+        let locale = ActiveLocaleState::current(cx);
+        let mut pal = HubPalette::from_theme(ActiveThemeState::for_window(window, cx));
+        pal.embedded = self.embedded_console;
+        let confirmed = ActiveThemeState::try_global(cx).map(|t| &t.palette);
+        let content_bg = confirmed.filter(|p| p.is_dark).map_or(rgb(0xfafaf9).into(), |p| p.app_bg);
+        if pal.embedded {
+            // PluginPage uses the confirmed theme's primary-600, not the terminal's primary-500.
+            if let Some(p) = confirmed { pal.primary = p.primary; }
+            pal.primary_soft = rgba(0x6366f11a).into();
+        }
         let updates = plugin_updates(&self.model);
         let update_count = updates.len();
 
         let b_tep = self.actions.clone();
         let b_dir = self.actions.clone();
+        let b_ref = self.actions.clone();
         let b_dev = self.actions.clone();
         let b_q = self.actions.clone();
         let b_clr = self.actions.clone();
@@ -8180,12 +8448,15 @@ impl RenderOnce for PluginPageView {
             .flex()
             .flex_col()
             .justify_between()
+            .pb(px(108.0))
+            .when(self.embedded_console, |d| d.w(px(240.)).pb_0())
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(14.0))
                     .p(px(16.0))
+                    .when(self.embedded_console, |d| d.pt(px(56.)).gap(px(24.)))
                     .child(
                         div()
                             .flex()
@@ -8204,7 +8475,7 @@ impl RenderOnce for PluginPageView {
                                     .text_size(px(16.0))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(pal.fg)
-                                    .child("扩展中心"),
+                                    .child(l(locale, "扩展中心", "Extensions")),
                             ),
                     )
                     .child(div().flex().flex_col().gap(px(6.0)).children(
@@ -8217,47 +8488,51 @@ impl RenderOnce for PluginPageView {
                                 PluginTab::Updates => ui_svgs::CLOUD_DOWNLOAD,
                             };
                             let base_lbl = match tab {
-                                PluginTab::Updates => "更新",
-                                _ => tab.label(),
+                                PluginTab::Updates => l(locale, "更新", "Updates"),
+                                _ => tab.label_for(locale),
                             };
                             let label = if tab == PluginTab::Updates && update_count > 0 {
                                 format!("{base_lbl} ({update_count})")
                             } else {
                                 base_lbl.to_string()
                             };
-                            div()
-                                .id(ElementId::Name(SharedString::from(format!("plug-tab-{i}"))))
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(10.0))
-                                .px(px(14.0))
-                                .h(px(40.0))
-                                .rounded(px(12.0))
-                                .bg(if active {
-                                    pal.primary_soft
-                                } else {
-                                    Hsla::transparent_black()
-                                })
-                                .hover(move |s| if active { s } else { s.bg(pal.hover_bg) })
-                                .cursor_pointer()
-                                .on_click(move |_, _, _| bus.emit(&PluginAction::SelectTab(tab)))
-                                .child(ui_svg_icon(
-                                    icon_svg,
-                                    px(15.5),
-                                    if active { pal.primary } else { pal.fg_muted },
-                                ))
-                                .child(
-                                    div()
-                                        .text_size(px(13.5))
-                                        .font_weight(if active {
-                                            FontWeight::SEMIBOLD
-                                        } else {
-                                            FontWeight::MEDIUM
-                                        })
-                                        .text_color(if active { pal.primary } else { pal.fg_muted })
-                                        .child(label),
-                                )
+                            let tab_id = format!("plug-tab-{i}");
+                            plugin_modals::record_plugin_audit(
+                                tab_id.clone(),
+                                div()
+                                    .id(ElementId::Name(SharedString::from(tab_id)))
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(10.0))
+                                    .px(px(14.0))
+                                    .h(px(40.0))
+                                    .rounded(px(12.0))
+                                    .bg(if active {
+                                        pal.primary_soft
+                                    } else {
+                                        Hsla::transparent_black()
+                                    })
+                                    .hover(move |s| if active { s } else { s.bg(pal.hover_bg) })
+                                    .cursor_pointer()
+                                    .on_click(move |_, _, _| bus.emit(&PluginAction::SelectTab(tab)))
+                                    .child(ui_svg_icon(
+                                        icon_svg,
+                                        px(15.5),
+                                        if active { pal.primary } else { pal.fg_muted },
+                                    ))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.5))
+                                            .font_weight(if active {
+                                                FontWeight::SEMIBOLD
+                                            } else {
+                                                FontWeight::MEDIUM
+                                            })
+                                            .text_color(if active { pal.primary } else { pal.fg_muted })
+                                            .child(label),
+                                    ),
+                            )
                         }),
                     )),
             )
@@ -8275,26 +8550,45 @@ impl RenderOnce for PluginPageView {
                         div()
                             .text_size(px(13.0))
                             .text_color(pal.fg_muted)
-                            .child("开发者模式"),
+                            .child(l(locale, "开发者模式", "Developer Mode")),
                     )
-                    .child(
+                    .child(plugin_modals::record_plugin_audit(
+                        "plug-dev-sw",
                         BohrSwitch::new("plug-dev-sw", self.model.dev_mode).on_toggle(
                             move |next, _, _| {
                                 b_dev.emit(&PluginAction::ToggleDevMode(next));
                             },
                         ),
-                    ),
+                    )),
             );
 
+        let search_placeholder = match self.model.active_tab {
+            PluginTab::Installed => l(
+                locale,
+                "搜索已安装插件名称或作者...",
+                "Search installed plugin name or author...",
+            ),
+            PluginTab::Market => l(
+                locale,
+                "搜索名称、开发者、描述或标签...",
+                "Search name, developer, description, or tags...",
+            ),
+            PluginTab::Updates => l(
+                locale,
+                "在可用更新中搜索...",
+                "Search available updates...",
+            ),
+        };
         let top_bar = div()
             .flex()
             .flex_row()
             .items_center()
             .justify_between()
             .gap(px(12.0))
+            .when(self.embedded_console, |d| d.h(px(104.)).pt(px(32.)).flex_shrink_0())
             .child(
                 SearchField::new("plug-search-in", self.model.search_query.clone())
-                    .placeholder("搜索已安装插件名称或作者...")
+                    .placeholder(search_placeholder)
                     .track_focus(q_focus)
                     .on_change(move |v, win, _| {
                         b_q.emit(&PluginAction::UpdateSearch(v));
@@ -8312,42 +8606,88 @@ impl RenderOnce for PluginPageView {
                     .flex_row()
                     .items_center()
                     .gap(px(8.0))
-                    .child(
-                        BohrButton::new("plug-install-tep", "从本地安装包 (.tep)")
+                    .when(self.model.active_tab == PluginTab::Market, |this| {
+                        this.child(plugin_modals::record_plugin_audit(
+                            "plug-refresh-market",
+                            BohrButton::new(
+                                "plug-refresh-market",
+                                if self.model.loading {
+                                    l(locale, "刷新中…", "Refreshing…")
+                                } else {
+                                    l(locale, "刷新市场", "Refresh Market")
+                                },
+                            )
                             .size(BohrButtonSize::Sm)
                             .variant(BohrButtonVariant::Secondary)
-                            .icon(ThemeIconSlot::LibraryFolder)
-                            .on_click(move |_, _, _| b_tep.emit(&PluginAction::InstallTepPackage)),
-                    )
-                    .when(self.model.dev_mode, |this| {
-                        this.child(
-                            BohrButton::new("plug-install-dir", "加载开发目录")
+                            .disabled(self.model.loading)
+                            .on_click(move |_, _, _| b_ref.emit(&PluginAction::RefreshMarket)),
+                        ))
+                    })
+                    .when(self.model.active_tab == PluginTab::Installed, |this| {
+                        this.child(plugin_modals::record_plugin_audit(
+                            "plug-install-tep",
+                            BohrButton::new(
+                                "plug-install-tep",
+                                l(locale, "从本地安装包 (.tep)", "Install from .tep Package"),
+                            )
                                 .size(BohrButtonSize::Sm)
-                                .variant(BohrButtonVariant::Soft)
+                                .variant(BohrButtonVariant::Secondary)
+                                .icon(ThemeIconSlot::LibraryFolder)
                                 .on_click(move |_, _, _| {
-                                    b_dir.emit(&PluginAction::InstallDevDirectory);
+                                    b_tep.emit(&PluginAction::InstallTepPackage)
                                 }),
-                        )
+                        ))
+                        .when(self.model.dev_mode, |inner| {
+                            inner.child(plugin_modals::record_plugin_audit(
+                                "plug-install-dir",
+                                BohrButton::new(
+                                    "plug-install-dir",
+                                    l(locale, "加载开发目录", "Load Dev Directory"),
+                                )
+                                    .size(BohrButtonSize::Sm)
+                                    .variant(BohrButtonVariant::Soft)
+                                    .on_click(move |_, _, _| {
+                                        b_dir.emit(&PluginAction::InstallDevDirectory);
+                                    }),
+                            ))
+                        })
                     }),
             );
 
         let section_title = match self.model.active_tab {
-            PluginTab::Installed => ("已安装扩展", self.model.installed.len()),
-            PluginTab::Market => ("发现市场", self.model.market.len()),
-            PluginTab::Updates => ("可用更新", update_count),
+            PluginTab::Installed => (
+                l(locale, "已安装扩展", "Installed Extensions"),
+                self.model.installed.len(),
+            ),
+            PluginTab::Market => (
+                l(locale, "发现市场", "Discover Market"),
+                self.model.market.len(),
+            ),
+            PluginTab::Updates => (l(locale, "可用更新", "Available Updates"), update_count),
         };
 
         let body: AnyElement = match self.model.active_tab {
-            PluginTab::Installed => render_installed_plugins(&self.model, &self.actions, &pal),
-            PluginTab::Market => render_market_plugins(&self.model, &self.actions, &pal),
-            PluginTab::Updates => render_plugin_updates(&updates, &self.model, &self.actions, &pal),
+            PluginTab::Installed => {
+                render_installed_plugins(&self.model, &self.overlay, &self.actions, locale, &pal)
+            }
+            PluginTab::Market => {
+                render_market_plugins(&self.model, &self.overlay, &self.actions, locale, &pal)
+            }
+            PluginTab::Updates => {
+                render_plugin_updates(&updates, &self.model, &self.actions, locale, &pal)
+            }
         };
 
+        let overlay_layers =
+            plugin_modals::render_plugin_overlays(&self.overlay, &self.actions, window, cx, &pal);
+
         div()
+            .relative()
             .flex()
             .flex_row()
             .size_full()
             .overflow_hidden()
+            .when(self.embedded_console, |d| d.py(px(24.)))
             .child(left_rail)
             .child(
                 div()
@@ -8357,10 +8697,12 @@ impl RenderOnce for PluginPageView {
                     .h_full()
                     .overflow_y_scroll()
                     .px(px(28.0))
-                    .py(px(18.0))
+                    .pt(px(18.0))
+                    .pb(px(if self.embedded_console { 24. } else { 120. }))
                     .flex()
                     .flex_col()
                     .gap(px(22.0))
+                    .when(self.embedded_console, |d| d.bg(content_bg).px(px(32.)).pt_0().gap(px(28.)))
                     .child(top_bar)
                     .child(
                         div()
@@ -8393,15 +8735,21 @@ impl RenderOnce for PluginPageView {
                     .when_some(self.model.warning.clone(), |this, w| {
                         this.child(hub_banner(w, false, &pal))
                     })
+                    .when_some(self.overlay.notice.clone(), |this, n| {
+                        this.child(hub_banner(n, false, &pal))
+                    })
                     .child(body),
             )
+            .children(overlay_layers)
             .into_any_element()
     }
 }
 
 fn render_installed_plugins(
     model: &PluginPageModel,
+    overlay: &PluginOverlayState,
     actions: &PluginActions,
+    locale: UiLocale,
     pal: &HubPalette,
 ) -> AnyElement {
     let q = model.search_query.trim().to_ascii_lowercase();
@@ -8412,15 +8760,36 @@ fn render_installed_plugins(
             q.is_empty()
                 || p.name.to_ascii_lowercase().contains(&q)
                 || p.author.to_ascii_lowercase().contains(&q)
+                || p.id.to_ascii_lowercase().contains(&q)
         })
         .collect();
 
     if list.is_empty() {
+        let cta = q.is_empty().then(|| {
+            let b_go = actions.clone();
+            BohrButton::new(
+                "plug-empty-go-market",
+                l(locale, "去发现插件", "Explore Plugins"),
+            )
+                .size(BohrButtonSize::Sm)
+                .variant(BohrButtonVariant::Primary)
+                .on_click(move |_, _, _| {
+                    b_go.emit(&PluginAction::SelectTab(PluginTab::Market));
+                })
+        });
         return hub_empty_state(
             ThemeIconSlot::NavigationPlugin,
-            "没有匹配的已安装扩展",
-            "安装本地 .tep 包或前往发现市场浏览验证扩展",
-            None,
+            if q.is_empty() {
+                l(locale, "暂无已安装扩展", "No Extensions Installed")
+            } else {
+                l(locale, "没有匹配的已安装扩展", "No Matching Installed Extensions")
+            },
+            l(
+                locale,
+                "安装本地 .tep 包或前往发现市场浏览签名验证扩展",
+                "Install a local .tep package or browse signed extensions in Discover Market",
+            ),
+            cta,
             pal,
         );
     }
@@ -8442,10 +8811,18 @@ fn render_installed_plugins(
             let b_l = actions.clone();
             let b_u = actions.clone();
             let is_ncm = p.id.contains("ncm") || p.name.contains("网易云");
+            let extras = overlay.plugin_meta.get(&p.id);
+            let show_experience = !pal.embedded && p.enabled
+                && (p.has_experiences
+                    || extras.is_some_and(|x| x.has_ui_pages)
+                    || p.id == "com.twilightecho.experience.rhine-lab"
+                    || p.id == "rhine-archive-ui");
 
             hub_card(pal)
-                .w(px(460.0))
+                .when(pal.embedded, |d| d.w_full())
+                .when(!pal.embedded, |d| d.w(px(460.0)))
                 .p(px(20.0))
+                .when(pal.embedded, |d| d.p(px(24.)))
                 .gap(px(14.0))
                 .child(
                     div()
@@ -8515,15 +8892,29 @@ fn render_installed_plugins(
                                                 .text_color(pal.fg_muted)
                                                 .child(p.author.clone()),
                                         )
-                                        .child(div().flex().flex_wrap().gap(px(5.0)).children(
-                                            p.types.iter().map(|t| {
-                                                hub_badge(
-                                                    t.to_ascii_uppercase(),
-                                                    HubBadgeTone::Accent,
-                                                    pal,
-                                                )
-                                            }),
-                                        )),
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_wrap()
+                                                .gap(px(5.0))
+                                                .children(p.types.iter().map(|t| {
+                                                    hub_badge(
+                                                        t.to_ascii_uppercase(),
+                                                        HubBadgeTone::Accent,
+                                                        pal,
+                                                    )
+                                                }))
+                                                .when_some(
+                                                    extras.and_then(|x| x.compatibility_badge.clone()),
+                                                    |row, badge| {
+                                                        row.child(hub_badge(
+                                                            badge,
+                                                            HubBadgeTone::Info,
+                                                            pal,
+                                                        ))
+                                                    },
+                                                ),
+                                        ),
                                 ),
                         )
                         .when(p.built_in, |this| {
@@ -8531,7 +8922,7 @@ fn render_installed_plugins(
                                 div()
                                     .text_size(px(11.5))
                                     .text_color(pal.fg_muted)
-                                    .child("系统内置"),
+                                    .child(l(locale, "系统内置", "Built-in")),
                             )
                         }),
                 )
@@ -8540,6 +8931,21 @@ fn render_installed_plugins(
                         .text_size(px(12.5))
                         .text_color(pal.fg_muted)
                         .child(p.description.clone()),
+                )
+                .when_some(
+                    extras.filter(|_| !pal.embedded).and_then(|x| x.compatibility_note.clone()),
+                    |this, note| {
+                        this.child(
+                            div()
+                                .px(px(10.0))
+                                .py(px(6.0))
+                                .rounded(pal.radius_sm)
+                                .bg(pal.subtle_bg)
+                                .text_size(px(11.5))
+                                .text_color(pal.fg_muted)
+                                .child(note),
+                        )
+                    },
                 )
                 .when_some(p.error.clone(), |this, err| {
                     this.child(hub_banner(err, true, pal))
@@ -8560,7 +8966,8 @@ fn render_installed_plugins(
                                 .flex_row()
                                 .items_center()
                                 .gap(px(8.0))
-                                .child(
+                                .child(plugin_modals::record_plugin_audit(
+                                    format!("plug-sw-{}", p.id),
                                     BohrSwitch::new(format!("plug-sw-{i}"), p.enabled).on_toggle(
                                         move |next, _, _| {
                                             b_t.emit(&PluginAction::TogglePluginEnabled {
@@ -8569,22 +8976,33 @@ fn render_installed_plugins(
                                             });
                                         },
                                     ),
-                                )
+                                ))
                                 .child(
                                     div()
                                         .text_size(px(12.5))
                                         .text_color(pal.fg_muted)
-                                        .child(if p.enabled { "已启用" } else { "已禁用" }),
+                                        .child(if p.status == "failed" {
+                                            l(locale, "启动失败", "Failed to Start")
+                                        } else if p.enabled {
+                                            l(locale, "已启用", "Enabled")
+                                        } else {
+                                            l(locale, "已禁用", "Disabled")
+                                        }),
                                 ),
                         )
                         .child(
                             div()
                                 .flex()
                                 .flex_row()
+                                .flex_wrap()
                                 .gap(px(6.0))
-                                .when(p.has_experiences && !p.built_in, |this| {
-                                    this.child(
-                                        BohrButton::new(format!("plug-exp-{i}"), "打开界面")
+                                .when(show_experience, |this| {
+                                    this.child(plugin_modals::record_plugin_audit(
+                                        format!("plug-exp-{}", p.id),
+                                        BohrButton::new(
+                                            format!("plug-exp-{i}"),
+                                            l(locale, "打开界面", "Open UI"),
+                                        )
                                             .size(BohrButtonSize::Sm)
                                             .variant(BohrButtonVariant::Soft)
                                             .on_click(move |_, _, _| {
@@ -8592,33 +9010,43 @@ fn render_installed_plugins(
                                                     pid_e.clone(),
                                                 ));
                                             }),
-                                    )
+                                    ))
                                 })
-                                .when(p.has_settings && !p.built_in, |this| {
-                                    this.child(
-                                        BohrButton::new(format!("plug-set-{i}"), "设置")
+                                .when(p.has_settings, |this| {
+                                    this.child(plugin_modals::record_plugin_audit(
+                                        format!("plug-set-{}", p.id),
+                                        BohrButton::new(
+                                            format!("plug-set-{i}"),
+                                            l(locale, "设置", "Settings"),
+                                        )
                                             .size(BohrButtonSize::Sm)
                                             .variant(BohrButtonVariant::Secondary)
                                             .on_click(move |_, _, _| {
                                                 b_s.emit(&PluginAction::OpenPluginSettings(
                                                     pid_s.clone(),
-                                                ));
+                                                 ));
                                             }),
-                                    )
+                                    ))
                                 })
-                                .when(!p.built_in, |this| {
-                                    this.child(
-                                        BohrButton::new(format!("plug-log-{i}"), "日志")
-                                            .size(BohrButtonSize::Sm)
-                                            .variant(BohrButtonVariant::Ghost)
-                                            .on_click(move |_, _, _| {
-                                                b_l.emit(&PluginAction::OpenPluginLogs(
-                                                    pid_l.clone(),
-                                                ));
-                                            }),
+                                .child(plugin_modals::record_plugin_audit(
+                                    format!("plug-log-{}", p.id),
+                                    BohrButton::new(
+                                        format!("plug-log-{i}"),
+                                        l(locale, "日志", "Logs"),
                                     )
-                                    .child(
-                                        BohrButton::new(format!("plug-del-{i}"), "卸载")
+                                        .size(BohrButtonSize::Sm)
+                                        .variant(BohrButtonVariant::Ghost)
+                                        .on_click(move |_, _, _| {
+                                            b_l.emit(&PluginAction::OpenPluginLogs(pid_l.clone()));
+                                        }),
+                                ))
+                                .when(!p.built_in, |this| {
+                                    this.child(plugin_modals::record_plugin_audit(
+                                        format!("plug-del-{}", p.id),
+                                        BohrButton::new(
+                                            format!("plug-del-{i}"),
+                                            l(locale, "卸载", "Uninstall"),
+                                        )
                                             .size(BohrButtonSize::Sm)
                                             .variant(BohrButtonVariant::Danger)
                                             .on_click(move |_, _, _| {
@@ -8626,7 +9054,7 @@ fn render_installed_plugins(
                                                     pid_u.clone(),
                                                 ));
                                             }),
-                                    )
+                                    ))
                                 }),
                         ),
                 )
@@ -8636,10 +9064,18 @@ fn render_installed_plugins(
 
 fn render_market_plugins(
     model: &PluginPageModel,
+    overlay: &PluginOverlayState,
     actions: &PluginActions,
+    locale: UiLocale,
     pal: &HubPalette,
 ) -> AnyElement {
     let entries = filter_market_plugins(model);
+    let total_entries = entries.len();
+    let visible_limit = overlay.visible_market_limit.max(1);
+    let visible_entries: Vec<&MarketPluginItem> =
+        entries.into_iter().take(visible_limit).collect();
+    let has_more = total_entries > visible_entries.len();
+
     let cat_pills = div().flex().flex_wrap().gap(px(6.0)).children(
         PluginCategoryFilter::all()
             .into_iter()
@@ -8647,7 +9083,7 @@ fn render_market_plugins(
             .map(|(i, cat)| {
                 let active = model.category_filter == cat;
                 let bus = actions.clone();
-                BohrButton::new(format!("mkt-cat-{i}"), cat.label())
+                BohrButton::new(format!("mkt-cat-{i}"), cat.label_for(locale))
                     .size(BohrButtonSize::Sm)
                     .variant(if active {
                         BohrButtonVariant::Primary
@@ -8671,7 +9107,7 @@ fn render_market_plugins(
             .flex_wrap()
             .gap(px(6.0))
             .child(
-                BohrButton::new("mkt-auth-all", "全部作者")
+                BohrButton::new("mkt-auth-all", l(locale, "全部作者", "All Authors"))
                     .size(BohrButtonSize::Sm)
                     .variant(if model.author_filter.is_empty() {
                         BohrButtonVariant::Soft
@@ -8707,42 +9143,76 @@ fn render_market_plugins(
                 .gap(px(8.0))
                 .child(
                     div()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(pal.fg)
-                        .child(format!(
-                            "索引来源：{} ({})",
-                            idx.source_label, idx.source_url
-                        )),
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.0))
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(pal.fg)
+                                .child(if locale.is_en() {
+                                    format!("Index Source: {} ({})", idx.source_label, idx.source_url)
+                                } else {
+                                    format!("索引来源：{} ({})", idx.source_label, idx.source_url)
+                                }),
+                        )
+                        .when_some(idx.last_fetched_at.clone(), |d, ts| {
+                            d.child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(pal.fg_muted)
+                                    .child(if locale.is_en() {
+                                        format!("Last synced: {ts}")
+                                    } else {
+                                        format!("最近同步：{ts}")
+                                    }),
+                            )
+                        }),
                 )
                 .child(
                     div()
                         .flex()
                         .flex_wrap()
                         .gap(px(6.0))
-                        .child(hub_badge(
-                            if idx.origin_verified {
-                                "来源签名已验证"
+                        .child({
+                            let (badge_label, badge_tone) = if idx.origin_verified {
+                                (
+                                    l(locale, "官方来源已验证", "Official Verified Source"),
+                                    HubBadgeTone::Success,
+                                )
+                            } else if idx.source_url.contains("127.0.0.1")
+                                || idx.source_url.contains("localhost")
+                                || idx.source_url.contains("[::1]")
+                            {
+                                (
+                                    l(locale, "自定义测试索引", "Custom Test Index"),
+                                    HubBadgeTone::Warning,
+                                )
                             } else {
-                                "来源未验证"
-                            },
-                            if idx.origin_verified {
-                                HubBadgeTone::Success
-                            } else {
-                                HubBadgeTone::Warning
-                            },
-                            pal,
-                        ))
+                                (l(locale, "自定义来源", "Custom Source"), HubBadgeTone::Warning)
+                            };
+                            hub_badge(badge_label, badge_tone, pal)
+                        })
                         .when(idx.stale, |this| {
-                            this.child(hub_badge("回退缓存", HubBadgeTone::Warning, pal))
+                            this.child(hub_badge(
+                                l(locale, "回退缓存", "Cached Fallback"),
+                                HubBadgeTone::Warning,
+                                pal,
+                            ))
                         })
                         .when(idx.expired, |this| {
-                            this.child(hub_badge("索引过期", HubBadgeTone::Danger, pal))
+                            this.child(hub_badge(
+                                l(locale, "索引过期", "Index Expired"),
+                                HubBadgeTone::Danger,
+                                pal,
+                            ))
                         }),
                 ),
         )
     });
 
+    let b_more = actions.clone();
     div()
         .flex()
         .flex_col()
@@ -8750,28 +9220,71 @@ fn render_market_plugins(
         .when_some(index_banner, |this, el| this.child(el))
         .child(cat_pills)
         .when_some(author_pills, |this, el| this.child(el))
-        .child(if entries.is_empty() {
+        .child(if visible_entries.is_empty() {
             hub_empty_state(
                 ThemeIconSlot::NavigationPlugin,
-                "没有符合筛选条件的扩展",
-                "切换分类标签或调整搜索关键字再试",
+                l(
+                    locale,
+                    "没有符合筛选条件的扩展",
+                    "No extensions match your filter",
+                ),
+                l(
+                    locale,
+                    "切换分类标签或调整搜索关键字再试",
+                    "Try a different category or search keyword",
+                ),
                 None,
                 pal,
             )
         } else {
             div()
-                .grid()
-                .grid_cols(2)
+                .flex()
+                .flex_col()
                 .gap(px(14.0))
-                .children(entries.into_iter().enumerate().map(|(i, item)| {
-                    render_market_plugin_card(
-                        i,
-                        item,
-                        model.busy_ids.contains(&item.id),
-                        actions,
-                        pal,
+                .child(
+                    div()
+                        .grid()
+                        .grid_cols(if pal.embedded { 1 } else { 2 })
+                        .gap(px(14.0))
+                        .children(visible_entries.into_iter().enumerate().map(|(i, item)| {
+                            render_market_plugin_card(
+                                i,
+                                item,
+                                model.busy_ids.contains(&item.id),
+                                actions,
+                                locale,
+                                pal,
+                            )
+                        })),
+                )
+                .when(has_more, |d| {
+                    d.child(
+                        div().flex().justify_center().child(
+                            plugin_modals::record_plugin_audit(
+                                "plug-market-load-more",
+                                BohrButton::new(
+                                    "plug-market-load-more-btn",
+                                    if locale.is_en() {
+                                        format!(
+                                            "Load More (+40 · {} left)",
+                                            total_entries.saturating_sub(visible_limit)
+                                        )
+                                    } else {
+                                        format!(
+                                            "加载更多 (+40 · 剩余 {} 项)",
+                                            total_entries.saturating_sub(visible_limit)
+                                        )
+                                    },
+                                )
+                                .size(BohrButtonSize::Sm)
+                                .variant(BohrButtonVariant::Secondary)
+                                .on_click(move |_, _, _| {
+                                    b_more.emit(&PluginAction::LoadMoreMarket);
+                                }),
+                            ),
+                        ),
                     )
-                }))
+                })
                 .into_any_element()
         })
         .into_any_element()
@@ -8782,6 +9295,7 @@ fn render_market_plugin_card(
     item: &MarketPluginItem,
     busy: bool,
     actions: &PluginActions,
+    locale: UiLocale,
     pal: &HubPalette,
 ) -> AnyElement {
     let trust_tone = match item.trust_tone {
@@ -8795,29 +9309,30 @@ fn render_market_plugin_card(
         .key_fingerprint_sha256
         .as_deref()
         .map(|s| s.chars().take(12).collect::<String>())
-        .unwrap_or_else(|| "无指纹".to_string());
+        .unwrap_or_else(|| l(locale, "无指纹", "No Fingerprint").to_string());
 
     let btn_label = match item.install_state.as_str() {
-        "installed" => "已安装",
+        "installed" => l(locale, "已安装", "Installed"),
+        "built-in-blocked" => l(locale, "系统内置", "Built-in"),
         "update-available" => {
             if busy {
-                "更新中…"
+                l(locale, "更新中…", "Updating…")
             } else {
-                "更新"
+                l(locale, "更新", "Update")
             }
         }
-        "incompatible" => "不兼容",
+        "incompatible" => l(locale, "不兼容", "Incompatible"),
         _ => {
             if busy {
-                "安装中…"
+                l(locale, "校验中…", "Verifying…")
             } else {
-                "获取"
+                l(locale, "获取", "Get")
             }
         }
     };
     let can_click = matches!(
         item.install_state.as_str(),
-        "not-installed" | "update-available"
+        "not-installed" | "available" | "update-available"
     ) && !busy;
 
     hub_card(pal)
@@ -8845,7 +9360,8 @@ fn render_market_plugin_card(
                             pal,
                         )),
                 )
-                .child(
+                .child(plugin_modals::record_plugin_audit(
+                    format!("mkt-inst-{}", item.id),
                     BohrButton::new(format!("mkt-inst-{i}-{}", item.id), btn_label)
                         .size(BohrButtonSize::Sm)
                         .variant(if can_click {
@@ -8857,7 +9373,7 @@ fn render_market_plugin_card(
                         .on_click(move |_, _, _| {
                             bus.emit(&PluginAction::InstallFromMarket(pid.clone()));
                         }),
-                ),
+                )),
         )
         .child(
             div()
@@ -8871,7 +9387,11 @@ fn render_market_plugin_card(
                 .flex_wrap()
                 .gap(px(6.0))
                 .child(hub_badge(
-                    format!("签名 {} · {fp_short}", item.signature_status),
+                    format!(
+                        "{}{} · {fp_short}",
+                        l(locale, "签名 ", "Signature "),
+                        item.signature_status
+                    ),
                     trust_tone,
                     pal,
                 ))
@@ -8888,13 +9408,18 @@ fn render_plugin_updates(
     updates: &[&MarketPluginItem],
     model: &PluginPageModel,
     actions: &PluginActions,
+    locale: UiLocale,
     pal: &HubPalette,
 ) -> AnyElement {
     if updates.is_empty() {
         return hub_empty_state(
             ThemeIconSlot::LibrarySelected,
-            "所有扩展均为最新版本",
-            "稍后可通过“刷新市场”重新检查签名更新",
+            l(locale, "所有扩展均为最新版本", "All Extensions Up to Date"),
+            l(
+                locale,
+                "稍后可通过“刷新市场”重新检查签名更新",
+                "Check again later by clicking \"Refresh Market\"",
+            ),
             None,
             pal,
         );
@@ -8915,10 +9440,14 @@ fn render_plugin_updates(
                             .text_size(px(15.0))
                             .font_weight(FontWeight::BOLD)
                             .text_color(pal.fg)
-                            .child(format!("发现 {} 个可用更新", updates.len())),
+                            .child(if locale.is_en() {
+                                format!("{} updates available", updates.len())
+                            } else {
+                                format!("发现 {} 个可用更新", updates.len())
+                            }),
                     )
                     .child(
-                        BohrButton::new("plug-upd-all", "全部更新")
+                        BohrButton::new("plug-upd-all", l(locale, "全部更新", "Update All"))
                             .size(BohrButtonSize::Sm)
                             .variant(BohrButtonVariant::Primary)
                             .on_click(move |_, _, _| bus_all.emit(&PluginAction::UpdateAllPlugins)),
@@ -8936,6 +9465,7 @@ fn render_plugin_updates(
                         item,
                         model.busy_ids.contains(&item.id),
                         actions,
+                        locale,
                         pal,
                     )
                 })),
@@ -9456,20 +9986,41 @@ impl DeclarativeExperienceRenderer {
 impl RenderOnce for DeclarativeExperienceRenderer {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let pal = HubPalette::resolve(cx);
+        let locale = ActiveLocaleState::current(cx);
         if let Some(err) = self.raw_error {
-            return hub_banner(format!("无法渲染扩展声明式界面：{err}"), true, &pal);
+            return hub_banner(
+                if locale.is_en() {
+                    format!("Unable to render extension declarative UI: {err}")
+                } else {
+                    format!("无法渲染扩展声明式界面：{err}")
+                },
+                true,
+                &pal,
+            );
         }
         let Some(doc) = self.document else {
             return hub_empty_state(
                 ThemeIconSlot::NavigationPlugin,
-                "扩展尚未提供界面树",
-                "请在插件激活状态 emit ExperienceUiSchema v1 JSON",
+                l(locale, "扩展尚未提供界面树", "Extension Has Not Provided a UI Tree"),
+                l(
+                    locale,
+                    "请在插件激活状态 emit ExperienceUiSchema v1 JSON",
+                    "Emit ExperienceUiSchema v1 JSON while the plugin is active",
+                ),
                 None,
                 &pal,
             );
         };
         if let Err(err) = doc.validate() {
-            return hub_banner(format!("界面树校验失败：{err}"), true, &pal);
+            return hub_banner(
+                if locale.is_en() {
+                    format!("UI tree validation failed: {err}")
+                } else {
+                    format!("界面树校验失败：{err}")
+                },
+                true,
+                &pal,
+            );
         }
         let mut node_counter = 0usize;
         let rendered = render_experience_node(
@@ -9658,12 +10209,17 @@ fn render_experience_node(
             item_template,
             ..
         } => {
+            let locale = ActiveLocaleState::current(cx);
             let items = resolve_virtual_list_items(state, bind_items, *max_items);
             if items.is_empty() {
                 return div()
                     .text_size(px(12.0))
                     .text_color(pal.fg_muted)
-                    .child(empty_text.clone().unwrap_or_else(|| "暂无项目".to_string()))
+                    .child(
+                        empty_text
+                            .clone()
+                            .unwrap_or_else(|| l(locale, "暂无项目", "No items").to_string()),
+                    )
                     .into_any_element();
             }
             let mut col = div().flex().flex_col().gap(px(6.0));
@@ -10148,10 +10704,17 @@ pub enum RhineMediaKind {
 
 impl RhineMediaKind {
     pub const fn label(self) -> &'static str {
-        match self {
-            Self::VinylLp => "12\" 黑胶 LP",
-            Self::OpticalCd => "12cm 激光 CD",
-            Self::MagneticReel => "开盘母带 Reel",
+        self.label_for(UiLocale::ZhCn)
+    }
+
+    pub const fn label_for(self, locale: UiLocale) -> &'static str {
+        match (self, locale) {
+            (Self::VinylLp, UiLocale::EnUs) => "12\" Vinyl LP",
+            (Self::VinylLp, UiLocale::ZhCn) => "12\" 黑胶 LP",
+            (Self::OpticalCd, UiLocale::EnUs) => "12cm Audio CD",
+            (Self::OpticalCd, UiLocale::ZhCn) => "12cm 激光 CD",
+            (Self::MagneticReel, UiLocale::EnUs) => "Magnetic Reel Tape",
+            (Self::MagneticReel, UiLocale::ZhCn) => "开盘母带 Reel",
         }
     }
 
@@ -10185,12 +10748,21 @@ pub enum RhineMatchStatus {
 
 impl RhineMatchStatus {
     pub const fn label(self) -> &'static str {
-        match self {
-            Self::Matched => "已核验匹配",
-            Self::Uncertain => "候选不唯一",
-            Self::NotFound => "未检索到",
-            Self::Skipped => "已跳过",
-            Self::Error => "检索出错",
+        self.label_for(UiLocale::ZhCn)
+    }
+
+    pub const fn label_for(self, locale: UiLocale) -> &'static str {
+        match (self, locale) {
+            (Self::Matched, UiLocale::EnUs) => "Verified Match",
+            (Self::Matched, UiLocale::ZhCn) => "已核验匹配",
+            (Self::Uncertain, UiLocale::EnUs) => "Multiple Candidates",
+            (Self::Uncertain, UiLocale::ZhCn) => "候选不唯一",
+            (Self::NotFound, UiLocale::EnUs) => "Not Found",
+            (Self::NotFound, UiLocale::ZhCn) => "未检索到",
+            (Self::Skipped, UiLocale::EnUs) => "Skipped",
+            (Self::Skipped, UiLocale::ZhCn) => "已跳过",
+            (Self::Error, UiLocale::EnUs) => "Lookup Error",
+            (Self::Error, UiLocale::ZhCn) => "检索出错",
         }
     }
 }
@@ -10251,6 +10823,8 @@ pub struct RhineLabArchiveModel {
     pub qq_status: RhineMatchStatus,
     pub checked_at: Option<String>,
     pub loading: bool,
+    #[serde(default)]
+    pub notice: Option<String>,
     pub error: Option<String>,
 }
 
@@ -10288,6 +10862,7 @@ impl Default for RhineLabArchiveModel {
             qq_status: RhineMatchStatus::NotFound,
             checked_at: None,
             loading: false,
+            notice: None,
             error: None,
         }
     }
@@ -10306,6 +10881,10 @@ pub enum RhineLabAction {
     LookupWikipedia,
     LookupQqCredits,
     RefreshAllMetadata,
+    ToggleConsole,
+    UpdateConsoleInput(String),
+    RunConsoleCommand,
+    ClearConsole,
 }
 
 pub type RhineLabActions = ActionBus<RhineLabAction>;
@@ -10381,16 +10960,27 @@ struct RhineOrbitDragState {
 pub struct RhineLabArchiveView {
     pub model: RhineLabArchiveModel,
     pub actions: RhineLabActions,
+    pub console: Option<ExperienceConsoleState>,
 }
 
 impl RhineLabArchiveView {
     pub fn new(model: RhineLabArchiveModel, actions: RhineLabActions) -> Self {
-        Self { model, actions }
+        Self {
+            model,
+            actions,
+            console: None,
+        }
+    }
+
+    pub fn with_console(mut self, console: ExperienceConsoleState) -> Self {
+        self.console = Some(console);
+        self
     }
 }
 
 impl RenderOnce for RhineLabArchiveView {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let locale = ActiveLocaleState::current(cx);
         let is_night = self.model.tone == RhineTone::Night;
         let bg: Hsla = if is_night {
             rgb(0x080f19).into()
@@ -10448,12 +11038,14 @@ impl RenderOnce for RhineLabArchiveView {
 
         let b_exit = self.actions.clone();
         let b_tone = self.actions.clone();
+        let b_console = self.actions.clone();
         let b_play = self.actions.clone();
         let b_reset = self.actions.clone();
         let b_mb = self.actions.clone();
         let b_wiki = self.actions.clone();
         let b_qq = self.actions.clone();
         let b_ref = self.actions.clone();
+        let console_open = self.console.as_ref().is_some_and(|c| c.open);
 
         let top_chrome = div()
             .flex()
@@ -10471,19 +11063,27 @@ impl RenderOnce for RhineLabArchiveView {
                     .flex()
                     .items_center()
                     .gap(px(10.0))
-                    .child(
-                        BohrButton::new("rhine-exit", "返回 Twilight Echo")
+                    .child(plugin_modals::record_plugin_audit(
+                        "rhine-exit",
+                        BohrButton::new(
+                            "rhine-exit",
+                            l(locale, "返回 Twilight Echo", "Return to Twilight Echo"),
+                        )
                             .size(BohrButtonSize::Sm)
                             .variant(BohrButtonVariant::Secondary)
                             .icon(ThemeIconSlot::NavigationBack)
                             .on_click(move |_, _, _| b_exit.emit(&RhineLabAction::ExitArchive)),
-                    )
+                    ))
                     .child(
                         div()
                             .text_size(px(13.0))
                             .font_weight(FontWeight::BOLD)
                             .text_color(fg)
-                            .child("RHINE LAB · 物理介质音频档案馆"),
+                            .child(l(
+                                locale,
+                                "RHINE LAB · 物理介质音频档案馆",
+                                "RHINE LAB · Physical Media Audio Archive",
+                            )),
                     ),
             )
             .child(
@@ -10502,31 +11102,49 @@ impl RenderOnce for RhineLabArchiveView {
                         .map(|(i, mk)| {
                             let active = self.model.media_kind == mk;
                             let bus = self.actions.clone();
-                            BohrButton::new(format!("rhine-media-{i}"), mk.label())
-                                .size(BohrButtonSize::Sm)
-                                .variant(if active {
-                                    BohrButtonVariant::Primary
-                                } else {
-                                    BohrButtonVariant::Ghost
-                                })
-                                .on_click(move |_, _, _| {
-                                    bus.emit(&RhineLabAction::SwitchMediaKind(mk))
-                                })
+                            plugin_modals::record_plugin_audit(
+                                format!("rhine-media-{i}"),
+                                BohrButton::new(format!("rhine-media-{i}"), mk.label_for(locale))
+                                    .size(BohrButtonSize::Sm)
+                                    .variant(if active {
+                                        BohrButtonVariant::Primary
+                                    } else {
+                                        BohrButtonVariant::Secondary
+                                    })
+                                    .on_click(move |_, _, _| {
+                                        bus.emit(&RhineLabAction::SwitchMediaKind(mk))
+                                    }),
+                            )
                         }),
                     )
-                    .child(
+                    .child(plugin_modals::record_plugin_audit(
+                        "rhine-tone-btn",
                         BohrButton::new(
                             "rhine-tone-btn",
                             if is_night {
-                                "昼间终端"
+                                l(locale, "昼间终端", "Day Terminal")
                             } else {
-                                "夜间终端"
+                                l(locale, "夜间终端", "Night Terminal")
                             },
                         )
                         .size(BohrButtonSize::Sm)
-                        .variant(BohrButtonVariant::Soft)
+                        .variant(BohrButtonVariant::Secondary)
                         .on_click(move |_, _, _| b_tone.emit(&RhineLabAction::ToggleTone)),
-                    ),
+                    ))
+                    .child(plugin_modals::record_plugin_audit(
+                        "rhine-console-toggle",
+                        BohrButton::new(
+                            "rhine-console-toggle",
+                            if console_open {
+                                l(locale, "隐藏控制台", "Hide Console")
+                            } else {
+                                l(locale, "档案控制台", "Archive Console")
+                            },
+                        )
+                        .size(BohrButtonSize::Sm)
+                        .variant(BohrButtonVariant::Secondary)
+                        .on_click(move |_, _, _| b_console.emit(&RhineLabAction::ToggleConsole)),
+                    )),
             );
 
         let orbit_down = orbit_entity.clone();
@@ -10736,10 +11354,13 @@ impl RenderOnce for RhineLabArchiveView {
                             .text_color(accent)
                             .child(self.model.media_kind.rpm_spec()),
                     )
-                    .child(div().text_size(px(11.0)).text_color(muted).child(format!(
-                        "拖拽旋转视角 · Yaw {:.0}° / Tilt {:.0}°",
-                        yaw_deg, tilt_deg
-                    ))),
+                    .child(div().text_size(px(11.0)).text_color(muted).child(
+                        if locale.is_en() {
+                            format!("Drag to orbit · Yaw {:.0}° / Tilt {:.0}°", yaw_deg, tilt_deg)
+                        } else {
+                            format!("拖拽旋转视角 · Yaw {:.0}° / Tilt {:.0}°", yaw_deg, tilt_deg)
+                        },
+                    )),
             )
             .child(
                 div()
@@ -10749,7 +11370,7 @@ impl RenderOnce for RhineLabArchiveView {
                     .flex()
                     .gap(px(8.0))
                     .child(
-                        BohrButton::new("rhine-reset-cam", "重置视角")
+                        BohrButton::new("rhine-reset-cam", l(locale, "重置视角", "Reset Camera"))
                             .size(BohrButtonSize::Sm)
                             .variant(BohrButtonVariant::Secondary)
                             .on_click(move |_, _, _| b_reset.emit(&RhineLabAction::ResetCamera)),
@@ -10758,9 +11379,9 @@ impl RenderOnce for RhineLabArchiveView {
                         BohrButton::new(
                             "rhine-play-toggle",
                             if self.model.playing {
-                                "暂停唱针"
+                                l(locale, "暂停唱针", "Lift Tonearm")
                             } else {
-                                "落针播放"
+                                l(locale, "落针播放", "Drop Needle")
                             },
                         )
                         .size(BohrButtonSize::Sm)
@@ -10825,25 +11446,37 @@ impl RenderOnce for RhineLabArchiveView {
                             .flex_wrap()
                             .gap(px(6.0))
                             .child(
-                                BohrButton::new("rhine-mb-fetch", "检索 MusicBrainz")
+                                BohrButton::new(
+                                    "rhine-mb-fetch",
+                                    l(locale, "检索 MusicBrainz", "Lookup MusicBrainz"),
+                                )
                                     .size(BohrButtonSize::Sm)
                                     .variant(BohrButtonVariant::Secondary)
                                     .on_click(move |_, _, _| b_mb.emit(&RhineLabAction::LookupMusicBrainz)),
                             )
                             .child(
-                                BohrButton::new("rhine-wiki-fetch", "Wikidata / 维基百科")
+                                BohrButton::new(
+                                    "rhine-wiki-fetch",
+                                    l(locale, "Wikidata / 维基百科", "Wikidata / Wikipedia"),
+                                )
                                     .size(BohrButtonSize::Sm)
                                     .variant(BohrButtonVariant::Secondary)
                                     .on_click(move |_, _, _| b_wiki.emit(&RhineLabAction::LookupWikipedia)),
                             )
                             .child(
-                                BohrButton::new("rhine-qq-fetch", "QQ 制作人员")
+                                BohrButton::new(
+                                    "rhine-qq-fetch",
+                                    l(locale, "QQ 制作人员", "QQ Credits"),
+                                )
                                     .size(BohrButtonSize::Sm)
                                     .variant(BohrButtonVariant::Secondary)
                                     .on_click(move |_, _, _| b_qq.emit(&RhineLabAction::LookupQqCredits)),
                             )
                             .child(
-                                BohrButton::new("rhine-all-fetch", "全部核验")
+                                BohrButton::new(
+                                    "rhine-all-fetch",
+                                    l(locale, "全部核验", "Verify All"),
+                                )
                                     .size(BohrButtonSize::Sm)
                                     .variant(BohrButtonVariant::Primary)
                                     .on_click(move |_, _, _| b_ref.emit(&RhineLabAction::RefreshAllMetadata)),
@@ -10863,7 +11496,10 @@ impl RenderOnce for RhineLabArchiveView {
                             .bg(accent.opacity(0.16))
                             .text_size(px(11.0))
                             .text_color(accent)
-                            .child(format!("MusicBrainz: {}", self.model.mb_status.label())),
+                            .child(format!(
+                                "MusicBrainz: {}",
+                                self.model.mb_status.label_for(locale)
+                            )),
                     )
                     .when_some(self.model.mb_release_id.clone(), |d, id| {
                         d.child(
@@ -10885,7 +11521,7 @@ impl RenderOnce for RhineLabArchiveView {
                         div()
                             .text_size(px(11.0))
                             .text_color(muted)
-                            .child(format!("QQ Credits: {}", self.model.qq_status.label())),
+                            .child(format!("QQ Credits: {}", self.model.qq_status.label_for(locale))),
                     ),
             )
             .when(self.model.musicbrainz_contact.trim().is_empty(), |d| {
@@ -10893,7 +11529,11 @@ impl RenderOnce for RhineLabArchiveView {
                     div()
                         .text_size(px(11.0))
                         .text_color(accent)
-                        .child("提示：配置 MusicBrainz 联系邮箱或项目网址（User-Agent: RhineLocalMusic/0.1）后可在线核验发行版次与制作人员。"),
+                        .child(l(
+                            locale,
+                            "提示：配置 MusicBrainz 联系邮箱或项目网址（User-Agent: RhineLocalMusic/0.1）后可在线核验发行版次与制作人员。",
+                            "Tip: Configure a MusicBrainz contact email or URL (User-Agent: RhineLocalMusic/0.1) to verify releases and credits online.",
+                        )),
                 )
             })
             .when_some(self.model.description.clone(), |d, intro| {
@@ -10914,7 +11554,8 @@ impl RenderOnce for RhineLabArchiveView {
                                     .text_size(px(11.0))
                                     .text_color(muted)
                                     .child(format!(
-                                        "来源：{} · {}",
+                                        "{}{} · {}",
+                                        l(locale, "来源：", "Source: "),
                                         title,
                                         self.model
                                             .wikipedia_license
@@ -10945,7 +11586,11 @@ impl RenderOnce for RhineLabArchiveView {
                             .text_size(px(14.0))
                             .font_weight(FontWeight::BOLD)
                             .text_color(fg)
-                            .child(format!("制作人员档案 ({})", self.model.credits.len())),
+                            .child(format!(
+                                "{} ({})",
+                                l(locale, "制作人员档案", "Credits"),
+                                self.model.credits.len()
+                            )),
                     )
                     .children(self.model.credits.iter().map(|c| {
                         div()
@@ -10986,46 +11631,69 @@ impl RenderOnce for RhineLabArchiveView {
                             .text_size(px(14.0))
                             .font_weight(FontWeight::BOLD)
                             .text_color(fg)
-                            .child(format!("收录音轨 ({})", self.model.tracks.len())),
+                            .child(format!(
+                                "{} ({})",
+                                l(locale, "收录音轨", "Tracklist"),
+                                self.model.tracks.len()
+                            )),
                     )
                     .children(self.model.tracks.iter().enumerate().map(|(ti, tr)| {
                         let active = self.model.active_track_id.as_deref() == Some(tr.id.as_str());
                         let tid = tr.id.clone();
                         let bus = self.actions.clone();
-                        div()
-                            .id(ElementId::Name(SharedString::from(format!(
-                                "rhine-tr-{ti}-{}",
-                                tr.id
-                            ))))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .px(px(10.0))
-                            .py(px(6.0))
-                            .rounded(px(8.0))
-                            .bg(if active { accent.opacity(0.18) } else { bg })
-                            .cursor_pointer()
-                            .on_click(move |_, _, _| {
-                                bus.emit(&RhineLabAction::SelectTrack(tid.clone()))
-                            })
-                            .child(
-                                div()
-                                    .text_size(px(13.0))
-                                    .font_weight(if active {
-                                        FontWeight::BOLD
-                                    } else {
-                                        FontWeight::NORMAL
-                                    })
-                                    .text_color(if active { accent } else { fg })
-                                    .child(format!("{:02}. {}", tr.track_number, tr.title)),
-                            )
-                            .child(div().text_size(px(11.0)).text_color(muted).child(format!(
-                                "{} · {}",
-                                tr.format_badge,
-                                format_duration_mmss(tr.duration_sec)
-                            )))
+                        plugin_modals::record_plugin_audit(
+                            format!("rhine-tr-{ti}"),
+                            div()
+                                .id(ElementId::Name(SharedString::from(format!(
+                                    "rhine-tr-{ti}-{}",
+                                    tr.id
+                                ))))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .px(px(10.0))
+                                .py(px(6.0))
+                                .rounded(px(8.0))
+                                .bg(if active { accent.opacity(0.18) } else { bg })
+                                .cursor_pointer()
+                                .on_click(move |_, _, _| {
+                                    bus.emit(&RhineLabAction::SelectTrack(tid.clone()))
+                                })
+                                .child(
+                                    div()
+                                        .text_size(px(13.0))
+                                        .font_weight(if active {
+                                            FontWeight::BOLD
+                                        } else {
+                                            FontWeight::NORMAL
+                                        })
+                                        .text_color(if active { accent } else { fg })
+                                        .child(format!("{:02}. {}", tr.track_number, tr.title)),
+                                )
+                                .child(div().text_size(px(11.0)).text_color(muted).child(format!(
+                                    "{} · {}",
+                                    tr.format_badge,
+                                    format_duration_mmss(tr.duration_sec)
+                                ))),
+                        )
                     })),
             );
+
+        let pal = HubPalette::resolve(cx);
+        let rhine_console_panel = self.console.as_ref().filter(|c| c.open).map(|console| {
+            let b_in = self.actions.clone();
+            let b_run = self.actions.clone();
+            let b_clr = self.actions.clone();
+            plugin_modals::render_experience_console_panel(
+                console,
+                move |v| b_in.emit(&RhineLabAction::UpdateConsoleInput(v)),
+                move || b_run.emit(&RhineLabAction::RunConsoleCommand),
+                move || b_clr.emit(&RhineLabAction::ClearConsole),
+                window,
+                cx,
+                &pal,
+            )
+        });
 
         div()
             .flex()
@@ -11041,9 +11709,17 @@ impl RenderOnce for RhineLabArchiveView {
                     .flex()
                     .flex_col()
                     .gap(px(16.0))
+                    .pb(px(120.0))
+                    .when_some(self.model.error.clone(), |d, err| {
+                        d.child(hub_banner(err, true, &pal))
+                    })
+                    .when_some(self.model.notice.clone(), |d, msg| {
+                        d.child(hub_banner(msg, false, &pal))
+                    })
                     .child(platter_stage)
                     .child(provenance_panel)
-                    .child(credits_and_tracks),
+                    .child(credits_and_tracks)
+                    .when_some(rhine_console_panel, |d, el| d.child(el)),
             ))
     }
 }
@@ -11198,13 +11874,17 @@ mod tests {
             id: "g1".into(),
             name: "Studio".into(),
             revision: 3,
+            mix_state:"off".into(),mix_reason:String::new(),
             phase: SyncPhaseKind::Playing,
             skew_ms: Some(3.2),
             range_ms: Some(4.0),
             tolerance_ms: 8.0,
+            transport_clock:None,
             playing: true,
             volume: 0.9,
             track_title: None,
+            cover_url:None,
+            format_line:None,
             track_artist: None,
             automix_enabled: true,
             members: vec![],
@@ -11375,5 +12055,58 @@ mod tests {
         assert!((resolve_tonearm_angle_rad(false, 0.5) - (-0.48)).abs() < 1e-6);
         assert!((resolve_tonearm_angle_rad(true, 0.0) - (-0.08)).abs() < 1e-6);
         assert!((resolve_tonearm_angle_rad(true, 1.0) - 0.26).abs() < 1e-6);
+    }
+
+    #[test]
+    fn secret_input_uses_masked_bohr_input_and_preserves_display_contract() {
+        let pal = HubPalette {
+            embedded:false,
+            primary: gpui::white(),
+            primary_soft: gpui::white(),
+            primary_line: gpui::white(),
+            card_bg: gpui::black(),
+            card_border: gpui::white(),
+            subtle_bg: gpui::black(),
+            hover_bg: gpui::black(),
+            active_bg: gpui::black(),
+            fg: gpui::white(),
+            fg_muted: gpui::white(),
+            danger: gpui::white(),
+            danger_soft: gpui::black(),
+            success: gpui::white(),
+            warning: gpui::white(),
+            info: gpui::white(),
+            radius_sm: px(6.0),
+            radius_md: px(8.0),
+            radius_lg: px(12.0),
+        };
+        let _input = build_secret_input(
+            "net-in-pass",
+            "s3cr3t!".to_string(),
+            "密码",
+            false,
+            None,
+            &pal,
+            |_, _, _| {},
+            Some(Arc::new(|_, _, _| {})),
+        );
+        assert_eq!(
+            BohrInput::format_display_text("s3cr3t!", "密码", true),
+            SharedString::from("•••••••")
+        );
+        assert_eq!(
+            BohrInput::format_display_text("", "密码", true),
+            SharedString::from("密码")
+        );
+        let _zone = build_secret_input(
+            "zone-peer-in",
+            "twilight-bridge://127.0.0.1:49321?token=abc".to_string(),
+            "twilight-bridge://host:port?token=...&fp=...",
+            false,
+            None,
+            &pal,
+            |_, _, _| {},
+            None,
+        );
     }
 }

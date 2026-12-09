@@ -13,22 +13,24 @@ use serde::{Deserialize, Serialize};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION,
-    NOTIFYICON_VERSION_4, NOTIFYICONDATAW, NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect,
-    Shell_NotifyIconW,
+    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_INFO, NIIF_NONE, NIIF_NOSOUND,
+    NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NOTIFYICON_VERSION_4, NOTIFYICONDATAW,
+    NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    DispatchMessageW, GetCursorPos, GetMessageW, HMENU, MENUITEMINFOW, MF_CHECKED, MF_ENABLED,
-    MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MFT_RADIOCHECK, MIIM_FTYPE,
-    MIIM_STATE, MSG, PostMessageW, PostQuitMessage, RegisterClassW, SetForegroundWindow,
-    SetMenuItemInfoW, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx,
-    TranslateMessage, UnregisterClassW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE,
-    WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
+    DispatchMessageW, FindWindowW, GetCursorPos, GetMessageW, HMENU, MENUITEMINFOW, MF_CHECKED,
+    MF_ENABLED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MFT_RADIOCHECK,
+    MIIM_FTYPE, MIIM_STATE, MSG, PostMessageW, PostQuitMessage, RegisterClassW,
+    RegisterWindowMessageW, SetForegroundWindow, SetMenuItemInfoW, TPM_NONOTIFY, TPM_RETURNCMD,
+    TPM_RIGHTBUTTON, TrackPopupMenuEx, TranslateMessage, UnregisterClassW, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP,
+    WM_RBUTTONUP, WNDCLASSW,
 };
 use windows_core::PCWSTR;
 
 use crate::error::{OwnedIcon, Win32Error, Win32Result, to_wide_null};
+use crate::locale::Win32Locale;
 use crate::taskbar::create_hicon_from_ico_bytes;
 
 static DEFAULT_APP_ICON: &[u8] = include_bytes!("../../../build/icon.ico");
@@ -38,6 +40,7 @@ const TRAY_ICON_ID: u32 = 1;
 const WM_TRAY_CALLBACK: u32 = WM_APP + 10;
 const WM_TRAY_UPDATE: u32 = WM_APP + 11;
 const WM_TRAY_SHUTDOWN: u32 = WM_APP + 12;
+const WM_TRAY_BALLOON: u32 = WM_APP + 13;
 
 pub const TRAY_PLAYER_WIDTH: i32 = 360;
 pub const TRAY_PLAYER_HEIGHT: i32 = 176;
@@ -84,12 +87,21 @@ impl TrayPlayMode {
     ];
 
     pub fn label(self) -> &'static str {
-        match self {
-            Self::Sequential => "顺序播放",
-            Self::ListLoop => "列表循环",
-            Self::Repeat => "单曲循环",
-            Self::Shuffle => "随机播放",
-            Self::Heart => "心动模式",
+        self.localized_label(Win32Locale::ZhCn)
+    }
+
+    pub const fn localized_label(self, locale: Win32Locale) -> &'static str {
+        match (locale, self) {
+            (Win32Locale::ZhCn, Self::Sequential) => "顺序播放",
+            (Win32Locale::ZhCn, Self::ListLoop) => "列表循环",
+            (Win32Locale::ZhCn, Self::Repeat) => "单曲循环",
+            (Win32Locale::ZhCn, Self::Shuffle) => "随机播放",
+            (Win32Locale::ZhCn, Self::Heart) => "心动模式",
+            (Win32Locale::EnUs, Self::Sequential) => "Sequential",
+            (Win32Locale::EnUs, Self::ListLoop) => "Repeat All",
+            (Win32Locale::EnUs, Self::Repeat) => "Repeat One",
+            (Win32Locale::EnUs, Self::Shuffle) => "Shuffle",
+            (Win32Locale::EnUs, Self::Heart) => "Heart Mode",
         }
     }
 }
@@ -110,6 +122,8 @@ pub struct TrayMenuState {
     pub afterglow_active: bool,
     pub afterglow_restore_accelerator: String,
     pub core_system_player_active: bool,
+    #[serde(default)]
+    pub locale: Win32Locale,
 }
 
 impl Default for TrayMenuState {
@@ -128,6 +142,7 @@ impl Default for TrayMenuState {
             afterglow_active: false,
             afterglow_restore_accelerator: "Ctrl+Shift+E".to_string(),
             core_system_player_active: true,
+            locale: Win32Locale::ZhCn,
         }
     }
 }
@@ -139,7 +154,7 @@ impl TrayMenuState {
 
     pub fn signature(&self) -> String {
         format!(
-            "{}|{}|{}|{}|{:?}|{}|{}|{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{:?}|{}|{}|{}|{}|{}|{}|{}|{}",
             self.track_id.as_deref().unwrap_or(""),
             self.track_title.as_deref().unwrap_or(""),
             self.track_artist.as_deref().unwrap_or(""),
@@ -152,6 +167,7 @@ impl TrayMenuState {
             self.desktop_lyrics_locked,
             self.afterglow_active,
             self.afterglow_restore_accelerator,
+            self.locale.code(),
         )
     }
 
@@ -168,7 +184,7 @@ impl TrayMenuState {
 
     pub fn truncated_track_label(&self) -> String {
         let Some(title) = self.track_title.as_deref().filter(|s| !s.is_empty()) else {
-            return "暂无播放".to_string();
+            return self.locale.l("暂无播放", "Nothing Playing").to_string();
         };
         let full = if let Some(artist) = self.track_artist.as_deref().filter(|s| !s.is_empty()) {
             format!("{title} - {artist}")
@@ -259,24 +275,32 @@ pub struct TrayMenuEntry {
 
 /// Builds the full structured tray context menu template from `TrayMenuState`.
 pub fn build_tray_menu_entries(state: &TrayMenuState) -> Vec<TrayMenuEntry> {
+    let locale = state.locale;
     let has_track = state.has_track();
     let favorite_enabled = has_track && state.favorite_available && !state.favorite_loading;
     let afterglow = state.afterglow_active;
 
     let afterglow_entry = if afterglow {
+        let accel = format_restore_accelerator_label(&state.afterglow_restore_accelerator);
         TrayMenuEntry {
             id: CMD_AFTERGLOW_TOGGLE,
-            label: format!(
-                "恢复界面（{}）",
-                format_restore_accelerator_label(&state.afterglow_restore_accelerator)
-            ),
+            label: if locale.is_en() {
+                format!("Restore Window ({accel})")
+            } else {
+                format!("恢复界面（{accel}）")
+            },
             enabled: true,
             kind: TrayMenuEntryKind::Normal,
         }
     } else {
         TrayMenuEntry {
             id: CMD_AFTERGLOW_TOGGLE,
-            label: "进入余晖模式（后台播放）".to_string(),
+            label: locale
+                .l(
+                    "进入余晖模式（后台播放）",
+                    "Enter Afterglow Mode (Background Playback)",
+                )
+                .to_string(),
             enabled: has_track,
             kind: TrayMenuEntryKind::Normal,
         }
@@ -284,9 +308,9 @@ pub fn build_tray_menu_entries(state: &TrayMenuState) -> Vec<TrayMenuEntry> {
 
     let play_mode_items = TrayPlayMode::ALL
         .iter()
-        .map(|&(mode, label, id)| TrayMenuEntry {
+        .map(|&(mode, _, id)| TrayMenuEntry {
             id,
-            label: label.to_string(),
+            label: mode.localized_label(locale).to_string(),
             enabled: state.core_system_player_active
                 || !afterglow
                 || (mode != TrayPlayMode::Shuffle && mode != TrayPlayMode::Heart),
@@ -318,28 +342,33 @@ pub fn build_tray_menu_entries(state: &TrayMenuState) -> Vec<TrayMenuEntry> {
         },
         TrayMenuEntry {
             id: CMD_PREVIOUS,
-            label: "上一首".to_string(),
+            label: locale.l("上一首", "Previous").to_string(),
             enabled: has_track,
             kind: TrayMenuEntryKind::Normal,
         },
         TrayMenuEntry {
             id: CMD_TOGGLE_PLAY,
-            label: if state.is_playing { "暂停" } else { "播放" }.to_string(),
+            label: if state.is_playing {
+                locale.l("暂停", "Pause")
+            } else {
+                locale.l("播放", "Play")
+            }
+            .to_string(),
             enabled: has_track,
             kind: TrayMenuEntryKind::Normal,
         },
         TrayMenuEntry {
             id: CMD_NEXT,
-            label: "下一首".to_string(),
+            label: locale.l("下一首", "Next").to_string(),
             enabled: has_track,
             kind: TrayMenuEntryKind::Normal,
         },
         TrayMenuEntry {
             id: CMD_TOGGLE_FAVORITE,
             label: if state.favorite_liked {
-                "取消喜欢"
+                locale.l("取消喜欢", "Remove Favorite")
             } else {
-                "喜欢"
+                locale.l("喜欢", "Favorite")
             }
             .to_string(),
             enabled: favorite_enabled,
@@ -353,7 +382,7 @@ pub fn build_tray_menu_entries(state: &TrayMenuState) -> Vec<TrayMenuEntry> {
         },
         TrayMenuEntry {
             id: 0,
-            label: "播放模式".to_string(),
+            label: locale.l("播放模式", "Play Mode").to_string(),
             enabled: true,
             kind: TrayMenuEntryKind::Submenu(play_mode_items),
         },
@@ -365,7 +394,7 @@ pub fn build_tray_menu_entries(state: &TrayMenuState) -> Vec<TrayMenuEntry> {
         },
         TrayMenuEntry {
             id: CMD_TOGGLE_DESKTOP_LYRICS,
-            label: "桌面歌词".to_string(),
+            label: locale.l("桌面歌词", "Desktop Lyrics").to_string(),
             enabled: !afterglow,
             kind: TrayMenuEntryKind::Checkbox {
                 checked: state.desktop_lyrics_enabled,
@@ -373,7 +402,7 @@ pub fn build_tray_menu_entries(state: &TrayMenuState) -> Vec<TrayMenuEntry> {
         },
         TrayMenuEntry {
             id: CMD_TOGGLE_DESKTOP_LYRICS_LOCK,
-            label: "锁定桌面歌词".to_string(),
+            label: locale.l("锁定桌面歌词", "Lock Desktop Lyrics").to_string(),
             enabled: !afterglow && state.desktop_lyrics_enabled,
             kind: TrayMenuEntryKind::Checkbox {
                 checked: state.desktop_lyrics_locked,
@@ -387,7 +416,7 @@ pub fn build_tray_menu_entries(state: &TrayMenuState) -> Vec<TrayMenuEntry> {
         },
         TrayMenuEntry {
             id: CMD_OPEN_MINI_PLAYER,
-            label: "迷你播放器".to_string(),
+            label: locale.l("迷你播放器", "Mini Player").to_string(),
             enabled: !afterglow,
             kind: TrayMenuEntryKind::Normal,
         },
@@ -399,7 +428,7 @@ pub fn build_tray_menu_entries(state: &TrayMenuState) -> Vec<TrayMenuEntry> {
         },
         TrayMenuEntry {
             id: CMD_OPEN_SETTINGS,
-            label: "设置".to_string(),
+            label: locale.l("设置", "Settings").to_string(),
             enabled: true,
             kind: TrayMenuEntryKind::Normal,
         },
@@ -411,7 +440,7 @@ pub fn build_tray_menu_entries(state: &TrayMenuState) -> Vec<TrayMenuEntry> {
         },
         TrayMenuEntry {
             id: CMD_QUIT,
-            label: "退出".to_string(),
+            label: locale.l("退出", "Quit").to_string(),
             enabled: true,
             kind: TrayMenuEntryKind::Normal,
         },
@@ -567,10 +596,15 @@ struct TrayWorkerState {
     menu_state: TrayMenuState,
     last_signature: String,
     tx: Sender<TrayEvent>,
+    taskbar_created_msg: u32,
+    icon_added: bool,
 }
 
 impl TrayWorkerState {
     fn query_tray_rect(&self) -> Option<TrayBounds> {
+        if !self.icon_added {
+            return None;
+        }
         let ident = NOTIFYICONIDENTIFIER {
             cbSize: std::mem::size_of::<NOTIFYICONIDENTIFIER>() as u32,
             hWnd: self.hwnd,
@@ -587,6 +621,9 @@ impl TrayWorkerState {
     }
 
     fn apply_tooltip(&self) {
+        if !self.icon_added {
+            return;
+        }
         let mut nid =
             build_notify_icon_data(self.hwnd, self._icon.handle(), &self.menu_state.tooltip());
         nid.uFlags = NIF_TIP | NIF_SHOWTIP;
@@ -622,6 +659,22 @@ fn fill_nid_tip(buf: &mut [u16; 128], tip: &str) {
     for (dst, unit) in buf.iter_mut().take(127).zip(tip.encode_utf16()) {
         *dst = unit;
     }
+}
+
+fn fill_wide_slice(buf: &mut [u16], text: &str) {
+    buf.fill(0);
+    if let Some((last, head)) = buf.split_last_mut() {
+        let _ = last;
+        for (dst, unit) in head.iter_mut().zip(text.encode_utf16()) {
+            *dst = unit;
+        }
+    }
+}
+
+struct TrayBalloonPayload {
+    title: String,
+    body: String,
+    silent: bool,
 }
 
 fn build_notify_icon_data(
@@ -697,8 +750,50 @@ unsafe extern "system" fn tray_wnd_proc(
             let _ = unsafe { DestroyWindow(hwnd) };
             LRESULT(0)
         }
+        WM_TRAY_BALLOON => {
+            if lparam.0 != 0 {
+                let payload = unsafe { Box::from_raw(lparam.0 as *mut TrayBalloonPayload) };
+                if !ptr.is_null() {
+                    let state = unsafe { &*ptr };
+                    if state.icon_added {
+                        let mut nid = build_notify_icon_data(
+                            hwnd,
+                            state._icon.handle(),
+                            &state.menu_state.tooltip(),
+                        );
+                        nid.uFlags = NIF_INFO;
+                        fill_wide_slice(&mut nid.szInfoTitle, &payload.title);
+                        fill_wide_slice(&mut nid.szInfo, &payload.body);
+                        nid.dwInfoFlags = if payload.silent {
+                            NIIF_INFO | NIIF_NOSOUND
+                        } else {
+                            NIIF_INFO | NIIF_NONE
+                        };
+                        unsafe {
+                            let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+                        }
+                    }
+                }
+            }
+            LRESULT(0)
+        }
         WM_DESTROY => {
             unsafe { PostQuitMessage(0) };
+            LRESULT(0)
+        }
+        msg if !ptr.is_null()
+            && unsafe {
+                (*ptr).taskbar_created_msg != 0 && msg == (*ptr).taskbar_created_msg
+            } =>
+        {
+            let state = unsafe { &mut *ptr };
+            let nid = build_notify_icon_data(hwnd, state._icon.handle(), &state.menu_state.tooltip());
+            if unsafe { Shell_NotifyIconW(NIM_ADD, &nid) }.as_bool() {
+                unsafe {
+                    let _ = Shell_NotifyIconW(NIM_SETVERSION, &nid);
+                }
+                state.icon_added = true;
+            }
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
@@ -824,6 +919,42 @@ impl SystemTrayHost {
         &self.event_rx
     }
 
+    /// Displays a Win32 tray balloon notification (`NIF_INFO`) when WinRT toast delivery is
+    /// unavailable (for example in unpackaged/headless environments).
+    pub fn show_balloon(&self, title: &str, body: &str, silent: bool) -> bool {
+        let guard = self.worker.lock();
+        let Some(w) = guard.as_ref() else {
+            return false;
+        };
+        if !w.alive.load(Ordering::Acquire) {
+            return false;
+        }
+        let hwnd = HWND(w.hwnd_raw as *mut c_void);
+        if hwnd.is_invalid() {
+            return false;
+        }
+        let raw = Box::into_raw(Box::new(TrayBalloonPayload {
+            title: title.to_string(),
+            body: body.to_string(),
+            silent,
+        }));
+        let res = unsafe {
+            PostMessageW(
+                Some(hwnd),
+                WM_TRAY_BALLOON,
+                WPARAM(0),
+                LPARAM(raw as isize),
+            )
+        };
+        if res.is_err() {
+            unsafe {
+                drop(Box::from_raw(raw));
+            }
+            return false;
+        }
+        true
+    }
+
     pub fn stop(&self) {
         let mut w = self.worker.lock().take();
         if let Some(ref mut active) = w {
@@ -902,18 +1033,29 @@ fn run_tray_thread(
         }
     };
 
+    let taskbar_created_w = to_wide_null("TaskbarCreated");
+    let taskbar_created_msg = unsafe { RegisterWindowMessageW(PCWSTR(taskbar_created_w.as_ptr())) };
+
     let nid = build_notify_icon_data(hwnd, icon.handle(), &initial.tooltip());
     let added = unsafe { Shell_NotifyIconW(NIM_ADD, &nid) }.as_bool();
-    if !added {
-        let _ = unsafe { DestroyWindow(hwnd) };
-        let _ = unsafe { UnregisterClassW(PCWSTR(class_w.as_ptr()), Some(hinstance)) };
-        let _ = ready_tx.send(Err(Win32Error::Message(
-            "Shell_NotifyIconW(NIM_ADD) failed".into(),
-        )));
-        return;
-    }
-    unsafe {
-        let _ = Shell_NotifyIconW(NIM_SETVERSION, &nid);
+    if added {
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_SETVERSION, &nid);
+        }
+    } else {
+        // Isolated desktops (e.g. WinSta0\exebox-*) or pre-Explorer sessions lack Shell_TrayWnd.
+        // Keep the message window alive so tray callbacks and TaskbarCreated recovery still work.
+        let shell_tray = to_wide_null("Shell_TrayWnd");
+        let has_shell_taskbar = unsafe { FindWindowW(PCWSTR(shell_tray.as_ptr()), None) }
+            .is_ok_and(|h| !h.is_invalid());
+        if has_shell_taskbar {
+            let _ = unsafe { DestroyWindow(hwnd) };
+            let _ = unsafe { UnregisterClassW(PCWSTR(class_w.as_ptr()), Some(hinstance)) };
+            let _ = ready_tx.send(Err(Win32Error::Message(
+                "Shell_NotifyIconW(NIM_ADD) failed".into(),
+            )));
+            return;
+        }
     }
 
     let initial_sig = initial.signature();
@@ -923,6 +1065,8 @@ fn run_tray_thread(
         menu_state: initial,
         last_signature: initial_sig,
         tx,
+        taskbar_created_msg,
+        icon_added: added,
     }));
     unsafe {
         windows::Win32::UI::WindowsAndMessaging::SetWindowLongPtrW(
@@ -947,21 +1091,24 @@ fn run_tray_thread(
     }
 
     alive.store(false, Ordering::Release);
-    let mut del = NOTIFYICONDATAW {
-        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
-        hWnd: hwnd,
-        uID: TRAY_ICON_ID,
-        ..Default::default()
-    };
-    del.Anonymous.uVersion = NOTIFYICON_VERSION_4;
     unsafe {
-        let _ = Shell_NotifyIconW(NIM_DELETE, &del);
         windows::Win32::UI::WindowsAndMessaging::SetWindowLongPtrW(
             hwnd,
             windows::Win32::UI::WindowsAndMessaging::GWLP_USERDATA,
             0,
         );
-        drop(Box::from_raw(state_ptr));
+        let state = Box::from_raw(state_ptr);
+        if state.icon_added {
+            let mut del = NOTIFYICONDATAW {
+                cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+                hWnd: hwnd,
+                uID: TRAY_ICON_ID,
+                ..Default::default()
+            };
+            del.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+            let _ = Shell_NotifyIconW(NIM_DELETE, &del);
+        }
+        drop(state);
         let _ = UnregisterClassW(PCWSTR(class_w.as_ptr()), Some(hinstance));
     }
 }
@@ -1039,5 +1186,28 @@ mod tests {
         assert!(entries2[11].enabled);
         let menu2 = NativePopupMenu::build(&entries2).expect("HMENU creation 2");
         assert!(!menu2.handle().is_invalid());
+
+        let en_empty = TrayMenuState {
+            locale: Win32Locale::EnUs,
+            ..Default::default()
+        };
+        assert_eq!(en_empty.truncated_track_label(), "Nothing Playing");
+        let en_entries = build_tray_menu_entries(&en_empty);
+        assert_eq!(
+            en_entries[0].label,
+            "Enter Afterglow Mode (Background Playback)"
+        );
+        assert_eq!(en_entries[2].label, "Nothing Playing");
+        assert_eq!(en_entries[4].label, "Previous");
+        assert_eq!(en_entries[5].label, "Play");
+        assert_eq!(en_entries[9].label, "Play Mode");
+        assert_eq!(en_entries[11].label, "Desktop Lyrics");
+        assert_eq!(en_entries[14].label, "Mini Player");
+        assert_eq!(en_entries[16].label, "Settings");
+        assert_eq!(en_entries[18].label, "Quit");
+        assert_eq!(
+            TrayPlayMode::ListLoop.localized_label(Win32Locale::EnUs),
+            "Repeat All"
+        );
     }
 }

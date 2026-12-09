@@ -23,7 +23,9 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, Notify};
+
+use crate::locale::active_locale;
 
 pub const GITHUB_OWNER: &str = "Px-asen";
 pub const GITHUB_REPO: &str = "Twilight_Echo";
@@ -141,6 +143,7 @@ pub enum AppUpdateProgressPhase {
     Retrying,
     Cancelling,
     Cancelled,
+    Paused,
     Verifying,
     Ready,
     Installing,
@@ -201,6 +204,7 @@ impl UpdateAsset {
             && self.url.len() < 4096
     }
 
+    #[cfg(test)]
     pub fn is_valid_allow_http_for_test(&self) -> bool {
         parse_app_version(&self.version).is_some()
             && is_safe_asset_name(&self.name)
@@ -244,6 +248,8 @@ pub struct UpdateNotice {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct AppUpdateSnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manual_update_instructions: Option<String>,
     pub revision: u64,
     pub checking: bool,
     pub checked_at: i64,
@@ -411,6 +417,16 @@ pub fn pick_windows_asset<'a>(
     assets: &'a [GithubAssetLike],
     arch: &str,
 ) -> Option<&'a GithubAssetLike> {
+    pick_windows_asset_for(assets, arch, false)
+}
+
+fn gpui_setup_name(name: &str, arch: &str) -> bool {
+    let name=name.to_ascii_lowercase();
+    name.starts_with("twilightecho-gpui-") && name.ends_with("-setup.exe")
+        && name.split(['-', '_', '.']).any(|token| token == arch)
+}
+
+fn pick_windows_asset_for<'a>(assets: &'a [GithubAssetLike], arch: &str, gpui_only: bool) -> Option<&'a GithubAssetLike> {
     let other_arches: Vec<&str> = ["arm64", "x64", "ia32"]
         .into_iter()
         .filter(|&a| a != arch)
@@ -424,6 +440,7 @@ pub fn pick_windows_asset<'a>(
             if asset.browser_download_url.is_none() || name.contains('\\') || name.contains('/') {
                 return false;
             }
+            if gpui_only && !gpui_setup_name(name, arch) { return false; }
             let lower = name.to_ascii_lowercase();
             !other_arches
                 .iter()
@@ -605,24 +622,36 @@ impl AppUpdateRepository {
     }
 
     pub fn write(&self, record: &UpdateRecord) -> Result<(), UpdateError> {
+        let locale = active_locale();
         fs::create_dir_all(&self.directory).map_err(|e| {
             UpdateError::new(
                 AppUpdateErrorCode::Persistence,
-                format!("无法创建更新目录: {e}"),
+                if locale.is_en() {
+                    format!("Failed to create updates directory: {e}")
+                } else {
+                    format!("无法创建更新目录: {e}")
+                },
                 false,
             )
         })?;
         let json = serde_json::to_vec_pretty(record).map_err(|e| {
             UpdateError::new(
                 AppUpdateErrorCode::Persistence,
-                format!("无法序列化更新状态: {e}"),
+                if locale.is_en() {
+                    format!("Failed to serialize update state: {e}")
+                } else {
+                    format!("无法序列化更新状态: {e}")
+                },
                 false,
             )
         })?;
         if json.len() > 512 * 1024 {
             return Err(UpdateError::new(
                 AppUpdateErrorCode::Persistence,
-                "更新状态文件超过 512 KiB 限制",
+                locale.l(
+                    "更新状态文件超过 512 KiB 限制",
+                    "Update state file exceeds 512 KiB limit",
+                ),
                 false,
             ));
         }
@@ -688,10 +717,15 @@ impl AppUpdateRepository {
 }
 
 pub fn hash_update_file(path: &Path) -> Result<String, UpdateError> {
+    let locale = active_locale();
     let mut f = File::open(path).map_err(|e| {
         UpdateError::new(
             AppUpdateErrorCode::Disk,
-            format!("无法读取更新文件: {e}"),
+            if locale.is_en() {
+                format!("Failed to read update file: {e}")
+            } else {
+                format!("无法读取更新文件: {e}")
+            },
             false,
         )
     })?;
@@ -701,7 +735,11 @@ pub fn hash_update_file(path: &Path) -> Result<String, UpdateError> {
         let n = f.read(&mut buf).map_err(|e| {
             UpdateError::new(
                 AppUpdateErrorCode::Disk,
-                format!("校验读取失败: {e}"),
+                if locale.is_en() {
+                    format!("Checksum read failed: {e}")
+                } else {
+                    format!("校验读取失败: {e}")
+                },
                 false,
             )
         })?;
@@ -718,10 +756,25 @@ struct CachedEtag {
     body: String,
 }
 
+/// The desktop renderer changed, not the user's update schedule. Transfer the three
+/// preferences without adopting a ready Electron installer or changing its repository.
+pub fn initialize_gpui_update_preferences(profile: &Path, target: &Path) -> Result<(),UpdateError> {
+    let repo=AppUpdateRepository::new(target);
+    let old=AppUpdateRepository::new(profile.join("updates"));
+    if !repo.state_path().exists() && !target.join("state.json.bak").exists()
+        && (old.state_path().exists() || old.directory.join("state.json.bak").exists()) {
+        let prefs=old.read().preferences;
+        repo.write(&UpdateRecord {preferences:AppUpdatePreferences{auto_check:prefs.auto_check,channel:prefs.channel,check_interval_hours:prefs.check_interval_hours,..Default::default()},..Default::default()})?;
+    }
+    Ok(())
+}
+
 pub struct AppUpdateReleaseClient {
+    gpui_only: bool,
     http: reqwest::Client,
     latest_url: String,
     releases_url: String,
+    allow_http_for_test: bool,
     etag_cache: Mutex<HashMap<String, CachedEtag>>,
 }
 
@@ -730,19 +783,39 @@ impl AppUpdateReleaseClient {
         latest_url: impl Into<String>,
         releases_url: impl Into<String>,
     ) -> Result<Self, UpdateError> {
+        Self::with_http_policy(latest_url, releases_url, false)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_allow_http_for_test(
+        latest_url: impl Into<String>,
+        releases_url: impl Into<String>,
+    ) -> Result<Self, UpdateError> {
+        Self::with_http_policy(latest_url, releases_url, true)
+    }
+
+    fn with_http_policy(
+        latest_url: impl Into<String>,
+        releases_url: impl Into<String>,
+        allow_http_for_test: bool,
+    ) -> Result<Self, UpdateError> {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
             .user_agent("TwilightEcho-Updater")
             .build()
             .map_err(|e| UpdateError::new(AppUpdateErrorCode::Network, e.to_string(), true))?;
         Ok(Self {
+            gpui_only: false,
             http,
             latest_url: latest_url.into(),
             releases_url: releases_url.into(),
+            allow_http_for_test,
             etag_cache: Mutex::new(HashMap::new()),
         })
     }
 
+    /// The native desktop shares a release feed with Electron, not its install target.
+    pub fn for_gpui_desktop(mut self) -> Self { self.gpui_only=true; self }
     pub fn github_default() -> Result<Self, UpdateError> {
         Self::new(GITHUB_API_LATEST_RELEASE_URL, GITHUB_API_RELEASES_URL)
     }
@@ -760,17 +833,25 @@ impl AppUpdateReleaseClient {
         if let Some(ref etag) = cached_etag {
             req = req.header("If-None-Match", etag);
         }
+        let locale = active_locale();
         let mut resp = req.send().await.map_err(|e| {
             if e.is_timeout() {
                 UpdateError::new(
                     AppUpdateErrorCode::Timeout,
-                    "连接超时或下载长时间没有进度，请重试",
+                    locale.l(
+                        "连接超时或下载长时间没有进度，请重试",
+                        "Connection timed out or download stalled; please retry",
+                    ),
                     true,
                 )
             } else {
                 UpdateError::new(
                     AppUpdateErrorCode::Network,
-                    format!("网络连接失败: {e}"),
+                    if locale.is_en() {
+                        format!("Network connection failed: {e}")
+                    } else {
+                        format!("网络连接失败: {e}")
+                    },
                     true,
                 )
             }
@@ -794,14 +875,21 @@ impl AppUpdateReleaseClient {
         {
             return Err(UpdateError::new(
                 AppUpdateErrorCode::RateLimit,
-                "更新服务请求过于频繁，请稍后重试",
+                locale.l(
+                    "更新服务请求过于频繁，请稍后重试",
+                    "Too many update requests; please try again later",
+                ),
                 false,
             ));
         }
         if !status.is_success() {
             return Err(UpdateError::new(
                 AppUpdateErrorCode::Http,
-                format!("更新服务返回 HTTP {}", status.as_u16()),
+                if locale.is_en() {
+                    format!("Update service returned HTTP {}", status.as_u16())
+                } else {
+                    format!("更新服务返回 HTTP {}", status.as_u16())
+                },
                 status.is_server_error() || status.as_u16() == 408,
             ));
         }
@@ -821,7 +909,7 @@ impl AppUpdateReleaseClient {
             if buf.len() + chunk.len() > MAX_RELEASE_JSON_BYTES {
                 return Err(UpdateError::new(
                     AppUpdateErrorCode::InvalidRelease,
-                    "更新信息超出大小限制",
+                    locale.l("更新信息超出大小限制", "Update metadata exceeds size limit"),
                     false,
                 ));
             }
@@ -830,7 +918,10 @@ impl AppUpdateReleaseClient {
         let text = String::from_utf8(buf).map_err(|_| {
             UpdateError::new(
                 AppUpdateErrorCode::InvalidRelease,
-                "更新服务返回无效 UTF-8",
+                locale.l(
+                    "更新服务返回无效 UTF-8",
+                    "Update service returned invalid UTF-8",
+                ),
                 false,
             )
         })?;
@@ -853,6 +944,7 @@ impl AppUpdateReleaseClient {
         platform: &str,
         arch: &str,
     ) -> Result<(AppUpdateCheckResult, Option<UpdateAsset>), UpdateError> {
+        let locale = active_locale();
         let mut release: Option<GithubReleaseLike> = None;
         if channel == AppUpdateChannel::Stable
             && let Some(text) = self.fetch_text(&self.latest_url, true).await?
@@ -860,26 +952,35 @@ impl AppUpdateReleaseClient {
             let parsed: GithubReleaseLike = serde_json::from_str(&text).map_err(|_| {
                 UpdateError::new(
                     AppUpdateErrorCode::InvalidRelease,
-                    "更新服务返回无效信息",
+                    locale.l("更新服务返回无效信息", "Update service returned invalid metadata"),
                     false,
                 )
             })?;
-            release = Some(parsed);
+            if !self.gpui_only || pick_windows_asset_for(&parsed.assets, arch, true).is_some() {
+                release = Some(parsed);
+            }
         }
         if release.is_none() || channel == AppUpdateChannel::Preview {
             let text = self
                 .fetch_text(&self.releases_url, true)
                 .await?
                 .ok_or_else(|| {
-                    UpdateError::new(AppUpdateErrorCode::InvalidRelease, "版本列表为空", false)
+                    UpdateError::new(
+                        AppUpdateErrorCode::InvalidRelease,
+                        locale.l("版本列表为空", "Release list is empty"),
+                        false,
+                    )
                 })?;
-            let list: Vec<GithubReleaseLike> = serde_json::from_str(&text).map_err(|_| {
+            let mut list: Vec<GithubReleaseLike> = serde_json::from_str(&text).map_err(|_| {
                 UpdateError::new(
                     AppUpdateErrorCode::InvalidRelease,
-                    "版本列表格式无效",
+                    locale.l("版本列表格式无效", "Invalid release list format"),
                     false,
                 )
             })?;
+            if self.gpui_only {
+                list.retain(|r| pick_windows_asset_for(&r.assets, arch, true).is_some());
+            }
             release = pick_latest_available_release(&list, channel).cloned();
         }
         let Some(release) = release else {
@@ -888,23 +989,51 @@ impl AppUpdateReleaseClient {
                     has_update: false,
                     current_version: current_version.to_string(),
                     release_url: Some(RELEASES_URL.to_string()),
+                    error: self.gpui_only.then_some(AppUpdateErrorCode::NoAsset),
+                    message: self.gpui_only.then(|| {
+                        locale
+                            .l(
+                                "当前频道尚未发布适用于此架构的 GPUI 安装程序。",
+                                "No GPUI installer for this architecture has been published on this channel yet.",
+                            )
+                            .into()
+                    }),
                     ..Default::default()
                 },
                 None,
             ));
         };
+        self.resolve_release(release, current_version, channel, platform, arch)
+            .await
+    }
+
+    async fn resolve_release(
+        &self,
+        release: GithubReleaseLike,
+        current_version: &str,
+        channel: AppUpdateChannel,
+        platform: &str,
+        arch: &str,
+    ) -> Result<(AppUpdateCheckResult, Option<UpdateAsset>), UpdateError> {
+        let locale = active_locale();
         let tag = release.tag_name.as_deref().unwrap_or("");
         let version = parse_app_version(tag).ok_or_else(|| {
             UpdateError::new(
                 AppUpdateErrorCode::InvalidRelease,
-                "发布版本与所选更新频道不匹配",
+                locale.l(
+                    "发布版本与所选更新频道不匹配",
+                    "Release does not match the selected update channel",
+                ),
                 false,
             )
         })?;
         if pick_latest_available_release(std::slice::from_ref(&release), channel).is_none() {
             return Err(UpdateError::new(
                 AppUpdateErrorCode::InvalidRelease,
-                "发布版本与所选更新频道不匹配",
+                locale.l(
+                    "发布版本与所选更新频道不匹配",
+                    "Release does not match the selected update channel",
+                ),
                 false,
             ));
         }
@@ -936,12 +1065,26 @@ impl AppUpdateReleaseClient {
         }
         if platform != "win32" && platform != "windows" {
             check.error = Some(AppUpdateErrorCode::UnsupportedPlatform);
-            check.message = Some("当前平台请从发布页手动下载".into());
+            check.message = Some(
+                locale
+                    .l(
+                        "当前平台请从发布页手动下载",
+                        "Please download manually from the releases page for this platform",
+                    )
+                    .into(),
+            );
             return Ok((check, None));
         }
-        let Some(selected) = pick_windows_asset(&release.assets, arch) else {
+        let Some(selected) = pick_windows_asset_for(&release.assets, arch, self.gpui_only) else {
             check.error = Some(AppUpdateErrorCode::NoAsset);
-            check.message = Some("发布页未提供适合当前平台的 Windows 安装包".into());
+            check.message = Some(
+                locale
+                    .l(
+                        "发布页未提供适合当前平台的 Windows 安装包",
+                        "No Windows installer for this platform was found in the release",
+                    )
+                    .into(),
+            );
             return Ok((check, None));
         };
         let asset_name = selected.name.clone().unwrap_or_default();
@@ -972,7 +1115,10 @@ impl AppUpdateReleaseClient {
             });
             if let Some(sums_asset) = sums
                 && let Some(sums_url) = sums_asset.browser_download_url.as_deref()
-                && (sums_url.starts_with("https://") || sums_url.starts_with("http://127.0.0.1:"))
+                && (sums_url.starts_with("https://")
+                    || (self.allow_http_for_test
+                        && (sums_url.starts_with("http://127.0.0.1:")
+                            || sums_url.starts_with("http://localhost:"))))
                 && let Some(sums_text) = self.fetch_text(sums_url, false).await?
             {
                 sha256 = extract_checksum_from_body(&sums_text, &asset_name);
@@ -989,8 +1135,14 @@ impl AppUpdateReleaseClient {
         let Some(sha256) = sha256 else {
             check.has_checksum = Some(false);
             check.error = Some(AppUpdateErrorCode::NoChecksum);
-            check.message =
-                Some("GitHub Release 未提供 Windows 安装包的 SHA-256 校验和，已拒绝下载".into());
+            check.message = Some(
+                locale
+                    .l(
+                        "GitHub Release 未提供 Windows 安装包的 SHA-256 校验和，已拒绝下载",
+                        "GitHub Release did not provide a SHA-256 checksum for the Windows installer; download rejected",
+                    )
+                    .into(),
+            );
             return Ok((check, None));
         };
 
@@ -1001,10 +1153,18 @@ impl AppUpdateReleaseClient {
             url: asset_url,
             sha256,
         };
-        if !asset.is_valid_allow_http_for_test() {
+        #[cfg(test)]
+        let asset_valid = if self.allow_http_for_test {
+            asset.is_valid_allow_http_for_test()
+        } else {
+            asset.is_valid()
+        };
+        #[cfg(not(test))]
+        let asset_valid = asset.is_valid();
+        if !asset_valid {
             return Err(UpdateError::new(
                 AppUpdateErrorCode::InvalidRelease,
-                "安装包信息无效",
+                locale.l("安装包信息无效", "Invalid installer metadata"),
                 false,
             ));
         }
@@ -1056,6 +1216,35 @@ pub fn parse_and_validate_content_range(
         && end < expected_total
 }
 
+fn cancelled_download_error() -> UpdateError {
+    UpdateError::new(
+        AppUpdateErrorCode::Network,
+        active_locale().l("已取消下载", "Download cancelled"),
+        false,
+    )
+}
+
+async fn await_or_cancel<Fut, T>(
+    cancelled: &AtomicBool,
+    cancel_notify: &Notify,
+    fut: Fut,
+) -> Result<T, UpdateError>
+where
+    Fut: std::future::Future<Output = T>,
+{
+    let notified = cancel_notify.notified();
+    tokio::pin!(notified);
+    notified.as_mut().enable();
+    if cancelled.load(Ordering::Acquire) {
+        return Err(cancelled_download_error());
+    }
+    tokio::select! {
+        biased;
+        _ = &mut notified => Err(cancelled_download_error()),
+        out = fut => Ok(out),
+    }
+}
+
 /// Downloads `asset` into `<sha256>-<name>.part` with HTTP `Range` resume, 30s stall timeout,
 /// 3 retries, `250ms` throttled progress callbacks, and SHA-256 verification before atomic rename.
 pub async fn download_verified_update<F>(
@@ -1063,6 +1252,31 @@ pub async fn download_verified_update<F>(
     repository: &AppUpdateRepository,
     http: &reqwest::Client,
     cancelled: Arc<AtomicBool>,
+    on_progress: F,
+    options: DownloadOptions,
+) -> Result<PathBuf, UpdateError>
+where
+    F: FnMut(AppUpdateProgress),
+{
+    download_verified_update_with_notify(
+        asset,
+        repository,
+        http,
+        cancelled,
+        Arc::new(Notify::new()),
+        on_progress,
+        options,
+    )
+    .await
+}
+
+/// Same as [`download_verified_update`], plus immediate cancellation wake-up via `cancel_notify`.
+pub async fn download_verified_update_with_notify<F>(
+    asset: &UpdateAsset,
+    repository: &AppUpdateRepository,
+    http: &reqwest::Client,
+    cancelled: Arc<AtomicBool>,
+    cancel_notify: Arc<Notify>,
     mut on_progress: F,
     options: DownloadOptions,
 ) -> Result<PathBuf, UpdateError>
@@ -1082,7 +1296,11 @@ where
             total_bytes: asset.size,
             version: Some(asset.version.clone()),
             asset_name: Some(asset.name.clone()),
-            message: Some("正在校验安装包…".into()),
+            message: Some(
+                active_locale()
+                    .l("正在校验安装包…", "Verifying installer…")
+                    .into(),
+            ),
             ..Default::default()
         });
         if hash_update_file(&target)? == asset.sha256 {
@@ -1093,11 +1311,7 @@ where
 
     for attempt in 1..=3u32 {
         if cancelled.load(Ordering::Acquire) {
-            return Err(UpdateError::new(
-                AppUpdateErrorCode::Network,
-                "已取消下载",
-                false,
-            ));
+            return Err(cancelled_download_error());
         }
         let mut offset = repository.size(&partial);
         if offset > asset.size {
@@ -1115,32 +1329,45 @@ where
             }
 
             let step: Result<(), UpdateError> = async {
-                let mut resp = tokio::time::timeout(options.stall_timeout, req.send())
-                    .await
-                    .map_err(|_| {
-                        UpdateError::new(
-                            AppUpdateErrorCode::Timeout,
+                let locale = active_locale();
+                let mut resp = await_or_cancel(
+                    &cancelled,
+                    &cancel_notify,
+                    tokio::time::timeout(options.stall_timeout, req.send()),
+                )
+                .await?
+                .map_err(|_| {
+                    UpdateError::new(
+                        AppUpdateErrorCode::Timeout,
+                        locale.l(
                             "连接超时或下载长时间没有进度，请重试",
-                            true,
-                        )
-                    })?
-                    .map_err(|e| {
-                        UpdateError::new(AppUpdateErrorCode::Network, e.to_string(), true)
-                    })?;
+                            "Connection timed out or download stalled; please retry",
+                        ),
+                        true,
+                    )
+                })?
+                .map_err(|e| UpdateError::new(AppUpdateErrorCode::Network, e.to_string(), true))?;
 
                 let status = resp.status().as_u16();
                 if status == 416 {
                     let _ = fs::remove_file(&partial);
                     return Err(UpdateError::new(
                         AppUpdateErrorCode::Http,
-                        "下载缓存已失效，正在重新下载",
+                        locale.l(
+                            "下载缓存已失效，正在重新下载",
+                            "Download cache expired; restarting download",
+                        ),
                         true,
                     ));
                 }
                 if !resp.status().is_success() {
                     return Err(UpdateError::new(
                         AppUpdateErrorCode::Http,
-                        format!("更新服务返回 HTTP {status}"),
+                        if locale.is_en() {
+                            format!("Update service returned HTTP {status}")
+                        } else {
+                            format!("更新服务返回 HTTP {status}")
+                        },
                         status >= 500 || status == 408,
                     ));
                 }
@@ -1155,7 +1382,10 @@ where
                         let _ = fs::remove_file(&partial);
                         return Err(UpdateError::new(
                             AppUpdateErrorCode::InvalidRelease,
-                            "服务器返回的续传范围不正确，请重新下载",
+                            locale.l(
+                                "服务器返回的续传范围不正确，请重新下载",
+                                "Server returned an invalid resume byte range; please download again",
+                            ),
                             false,
                         ));
                     }
@@ -1164,7 +1394,11 @@ where
                 } else {
                     return Err(UpdateError::new(
                         AppUpdateErrorCode::Http,
-                        format!("下载服务返回意外状态 HTTP {status}"),
+                        if locale.is_en() {
+                            format!("Download service returned unexpected status HTTP {status}")
+                        } else {
+                            format!("下载服务返回意外状态 HTTP {status}")
+                        },
                         false,
                     ));
                 }
@@ -1192,33 +1426,36 @@ where
                     asset_name: Some(asset.name.clone()),
                     attempt: Some(attempt),
                     message: Some(if offset > 0 {
-                        "正在继续下载…".into()
+                        locale.l("正在继续下载…", "Resuming download…").into()
                     } else {
-                        "正在下载更新包…".into()
+                        locale.l("正在下载更新包…", "Downloading update…").into()
                     }),
                     ..Default::default()
                 });
 
                 loop {
                     if cancelled.load(Ordering::Acquire) {
-                        return Err(UpdateError::new(
-                            AppUpdateErrorCode::Network,
-                            "已取消下载",
-                            false,
-                        ));
+                        return Err(cancelled_download_error());
                     }
-                    let next_chunk = tokio::time::timeout(options.stall_timeout, resp.chunk())
-                        .await
-                        .map_err(|_| {
-                            UpdateError::new(
-                                AppUpdateErrorCode::Timeout,
+                    let next_chunk = await_or_cancel(
+                        &cancelled,
+                        &cancel_notify,
+                        tokio::time::timeout(options.stall_timeout, resp.chunk()),
+                    )
+                    .await?
+                    .map_err(|_| {
+                        UpdateError::new(
+                            AppUpdateErrorCode::Timeout,
+                            locale.l(
                                 "下载长时间没有进度，请重试",
-                                true,
-                            )
-                        })?
-                        .map_err(|e| {
-                            UpdateError::new(AppUpdateErrorCode::Network, e.to_string(), true)
-                        })?;
+                                "Download stalled; please retry",
+                            ),
+                            true,
+                        )
+                    })?
+                    .map_err(|e| {
+                        UpdateError::new(AppUpdateErrorCode::Network, e.to_string(), true)
+                    })?;
 
                     let Some(chunk) = next_chunk else {
                         break;
@@ -1227,7 +1464,10 @@ where
                         let _ = fs::remove_file(&partial);
                         return Err(UpdateError::new(
                             AppUpdateErrorCode::InvalidRelease,
-                            "安装包大小超过发布记录",
+                            locale.l(
+                                "安装包大小超过发布记录",
+                                "Installer size exceeds release metadata",
+                            ),
                             false,
                         ));
                     }
@@ -1264,7 +1504,10 @@ where
                 if received != asset.size {
                     return Err(UpdateError::new(
                         AppUpdateErrorCode::Network,
-                        "下载连接提前结束，将继续下载",
+                        locale.l(
+                            "下载连接提前结束，将继续下载",
+                            "Download connection closed early; continuing download",
+                        ),
                         true,
                     ));
                 }
@@ -1284,14 +1527,24 @@ where
                     version: Some(asset.version.clone()),
                     asset_name: Some(asset.name.clone()),
                     attempt: Some(attempt),
-                    message: Some(format!("{}（{attempt}/3）", err.message)),
+                    message: Some(if active_locale().is_en() {
+                        format!("{} ({attempt}/3)", err.message)
+                    } else {
+                        format!("{}（{attempt}/3）", err.message)
+                    }),
                     ..Default::default()
                 });
-                tokio::time::sleep(options.retry_delay_base * attempt).await;
+                await_or_cancel(
+                    &cancelled,
+                    &cancel_notify,
+                    tokio::time::sleep(options.retry_delay_base * attempt),
+                )
+                .await?;
                 continue;
             }
         }
 
+        let locale = active_locale();
         on_progress(AppUpdateProgress {
             phase: AppUpdateProgressPhase::Verifying,
             percent: 100,
@@ -1299,7 +1552,7 @@ where
             total_bytes: asset.size,
             version: Some(asset.version.clone()),
             asset_name: Some(asset.name.clone()),
-            message: Some("正在校验安装包…".into()),
+            message: Some(locale.l("正在校验安装包…", "Verifying installer…").into()),
             ..Default::default()
         });
         let actual_hash = hash_update_file(&partial)?;
@@ -1307,7 +1560,10 @@ where
             let _ = fs::remove_file(&partial);
             return Err(UpdateError::new(
                 AppUpdateErrorCode::Checksum,
-                "安装包校验失败（SHA-256 不匹配），已删除下载文件，请重新下载",
+                locale.l(
+                    "安装包校验失败（SHA-256 不匹配），已删除下载文件，请重新下载",
+                    "Installer verification failed (SHA-256 mismatch); deleted file, please download again",
+                ),
                 false,
             ));
         }
@@ -1318,7 +1574,7 @@ where
 
     Err(UpdateError::new(
         AppUpdateErrorCode::Network,
-        "下载失败，请重试",
+        active_locale().l("下载失败，请重试", "Download failed; please retry"),
         true,
     ))
 }
@@ -1328,6 +1584,13 @@ fn now_epoch_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as i64
+}
+
+#[derive(Clone)]
+struct DownloadControl {
+    cancel: Arc<AtomicBool>,
+    pause: Arc<AtomicBool>,
+    notify: Arc<Notify>,
 }
 
 /// High-level update manager coordinating state persistence, throttling, cancellation, and dual
@@ -1342,7 +1605,7 @@ pub struct AppUpdateManager {
     state: Mutex<AppUpdateSnapshot>,
     record: Mutex<UpdateRecord>,
     last_automatic_attempt_ms: Mutex<i64>,
-    cancel_flag: Mutex<Option<Arc<AtomicBool>>>,
+    download_control: Mutex<Option<DownloadControl>>,
     op_lock: AsyncMutex<()>,
 }
 
@@ -1369,15 +1632,60 @@ impl AppUpdateManager {
             state: Mutex::new(AppUpdateSnapshot::default()),
             record: Mutex::new(UpdateRecord::default()),
             last_automatic_attempt_ms: Mutex::new(0),
-            cancel_flag: Mutex::new(None),
+            download_control: Mutex::new(None),
             op_lock: AsyncMutex::new(()),
         };
         mgr.restore();
         Ok(mgr)
     }
 
+    fn set_notice(st: &mut AppUpdateSnapshot, kind: &str, version: &str) {
+        if version.is_empty() {
+            return;
+        }
+        let now = now_epoch_ms();
+        if kind != "installed"
+            && (st.preferences.skipped_version == version || st.preferences.remind_after > now)
+        {
+            return;
+        }
+        if st
+            .notice
+            .as_ref()
+            .is_some_and(|n| n.kind == kind && n.version == version)
+        {
+            return;
+        }
+        st.notice = Some(UpdateNotice {
+            id: format!("{kind}:{version}:{now}"),
+            kind: kind.to_string(),
+            version: version.to_string(),
+        });
+    }
+
     fn restore(&self) {
         let mut rec = self.repository.read();
+        if self.releases.gpui_only {
+            rec.asset = rec.asset.filter(|a|gpui_setup_name(&a.name,&self.arch));
+            rec.ready = rec.ready.filter(|a|gpui_setup_name(&a.name,&self.arch));
+            if rec.check.as_ref().and_then(|c|c.asset_name.as_deref()).is_some_and(|n| !gpui_setup_name(n,&self.arch)) {
+                rec.check=None; rec.checked_at=0;
+            }
+        }
+        if let Some(ref mut check) = rec.check {
+            check.current_version = self.current_version.clone();
+            check.has_update = check
+                .latest_version
+                .as_deref()
+                .and_then(parse_app_version)
+                .is_some()
+                && compare_app_versions(
+                    check.latest_version.as_deref().unwrap_or(""),
+                    &self.current_version,
+                )
+                .unwrap_or(-1)
+                    > 0;
+        }
         let mut st = AppUpdateSnapshot {
             preferences: rec.preferences.clone(),
             checked_at: rec.checked_at,
@@ -1389,11 +1697,7 @@ impl AppUpdateManager {
             && compare_app_versions(&self.current_version, &pending).unwrap_or(-1) >= 0
         {
             st.completed_version = Some(pending.clone());
-            st.notice = Some(UpdateNotice {
-                id: format!("installed:{pending}:{}", now_epoch_ms()),
-                kind: "installed".into(),
-                version: pending,
-            });
+            Self::set_notice(&mut st, "installed", &pending);
             rec.pending_install = None;
         } else {
             st.pending_install_version = rec.pending_install.clone();
@@ -1409,11 +1713,13 @@ impl AppUpdateManager {
             rec.ready = None;
         }
 
+        let locale = active_locale();
         if let Some(cached) = rec.ready.clone().or_else(|| rec.asset.clone())
             && self.repository.size(&self.repository.installer(&cached)) > 0
         {
             let target = self.repository.installer(&cached);
             if hash_update_file(&target).is_ok_and(|h| h == cached.sha256) {
+                rec.ready = Some(cached.clone());
                 st.ready_version = Some(cached.version.clone());
                 st.progress = AppUpdateProgress {
                     phase: AppUpdateProgressPhase::Ready,
@@ -1423,12 +1729,53 @@ impl AppUpdateManager {
                     version: Some(cached.version),
                     asset_name: Some(cached.name),
                     installer_path: Some(target.to_string_lossy().into_owned()),
-                    message: Some("SHA-256 校验通过，可以安装".into()),
+                    message: Some(
+                        locale
+                            .l("SHA-256 校验通过，可以安装", "SHA-256 verified; ready to install")
+                            .into(),
+                    ),
                     ..Default::default()
                 };
             } else {
                 rec.ready = None;
                 self.repository.remove_asset_files(&cached);
+                st.progress = AppUpdateProgress {
+                    phase: AppUpdateProgressPhase::Error,
+                    error: Some(
+                        locale
+                            .l(
+                                "更新缓存校验失败，已清理，请重新下载",
+                                "Cached update failed verification and was removed; please download again",
+                            )
+                            .into(),
+                    ),
+                    error_code: Some(AppUpdateErrorCode::Checksum),
+                    ..Default::default()
+                };
+            }
+        } else {
+            rec.ready = None;
+            if let Some(ref asset) = rec.asset {
+                let partial = self.repository.size(&self.repository.partial(asset));
+                if partial > 0 {
+                    st.progress = AppUpdateProgress {
+                        phase: AppUpdateProgressPhase::Cancelled,
+                        percent: ((partial * 100) / asset.size.max(1)).min(99) as u8,
+                        received_bytes: partial,
+                        total_bytes: asset.size,
+                        version: Some(asset.version.clone()),
+                        asset_name: Some(asset.name.clone()),
+                        message: Some(
+                            locale
+                                .l(
+                                    "上次下载尚未完成，可以继续下载",
+                                    "Previous download is incomplete and can be resumed",
+                                )
+                                .into(),
+                        ),
+                        ..Default::default()
+                    };
+                }
             }
         }
         let keep: Vec<&UpdateAsset> = rec.ready.iter().chain(rec.asset.iter()).collect();
@@ -1462,7 +1809,14 @@ impl AppUpdateManager {
                 has_update: false,
                 current_version: self.current_version.clone(),
                 error: Some(AppUpdateErrorCode::Busy),
-                message: Some("请等待当前更新任务结束".into()),
+                message: Some(
+                    active_locale()
+                        .l(
+                            "请等待当前更新任务结束",
+                            "Please wait for the current update task to finish",
+                        )
+                        .into(),
+                ),
                 ..Default::default()
             };
         };
@@ -1481,8 +1835,8 @@ impl AppUpdateManager {
             .resolve(&self.current_version, channel, "win32", &self.arch)
             .await;
 
-        let mut st = self.state.lock();
         let mut rec = self.record.lock();
+        let mut st = self.state.lock();
         st.checking = false;
         st.revision += 1;
 
@@ -1501,8 +1855,41 @@ impl AppUpdateManager {
                 }
                 if !check.has_update {
                     st.notice = None;
+                } else if !manual {
+                    let version = rec
+                        .ready
+                        .as_ref()
+                        .map(|r| r.version.as_str())
+                        .or(check.latest_version.as_deref())
+                        .unwrap_or("");
+                    let kind = if rec.ready.is_some() {
+                        "ready"
+                    } else {
+                        "available"
+                    };
+                    Self::set_notice(&mut st, kind, version);
                 }
-                let _ = self.repository.write(&rec);
+                if rec.ready.is_none()
+                    && matches!(
+                        st.progress.phase,
+                        AppUpdateProgressPhase::Error
+                            | AppUpdateProgressPhase::Cancelled
+                            | AppUpdateProgressPhase::Paused
+                    )
+                {
+                    st.progress = AppUpdateProgress::default();
+                }
+                if let Err(err) = self.repository.write(&rec) {
+                    let failed = AppUpdateCheckResult {
+                        has_update: false,
+                        current_version: self.current_version.clone(),
+                        error: Some(err.code),
+                        message: Some(err.message),
+                        ..Default::default()
+                    };
+                    st.check = Some(failed.clone());
+                    return failed;
+                }
                 check
             }
             Err(err) => {
@@ -1520,13 +1907,153 @@ impl AppUpdateManager {
         }
     }
 
-    pub fn cancel_download(&self) -> bool {
-        if let Some(flag) = self.cancel_flag.lock().as_ref()
-            && !flag.swap(true, Ordering::AcqRel)
+    /// Updates automatic check, channel, and interval preferences (`6 | 24 | 72` hours).
+    pub fn set_preferences(
+        &self,
+        auto_check: Option<bool>,
+        channel: Option<AppUpdateChannel>,
+        check_interval_hours: Option<u32>,
+    ) -> Result<AppUpdateSnapshot, UpdateError> {
+        let locale = active_locale();
+        let Ok(_guard) = self.op_lock.try_lock() else {
+            return Err(UpdateError::new(
+                AppUpdateErrorCode::Busy,
+                locale.l(
+                    "请等待当前更新任务结束",
+                    "Please wait for the current update task to finish",
+                ),
+                false,
+            ));
+        };
+        if let Some(hours) = check_interval_hours
+            && ![6u32, 24, 72].contains(&hours)
         {
+            return Err(UpdateError::new(
+                AppUpdateErrorCode::InvalidRelease,
+                locale.l("无效的更新设置", "Invalid update settings"),
+                false,
+            ));
+        }
+        let mut rec = self.record.lock();
+        let mut st = self.state.lock();
+        let prev_rec = rec.clone();
+        let mut next = rec.preferences.clone();
+        if let Some(v) = auto_check {
+            next.auto_check = v;
+        }
+        if let Some(c) = channel {
+            next.channel = c;
+        }
+        if let Some(h) = check_interval_hours {
+            next.check_interval_hours = h;
+        }
+        let changed_channel = next.channel != rec.preferences.channel;
+        if changed_channel {
+            next.skipped_version.clear();
+            next.remind_after = 0;
+            rec.asset = None;
+            rec.check = None;
+            rec.checked_at = 0;
+        }
+        rec.preferences = next.clone();
+        if let Err(err) = self.repository.write(&rec) {
+            *rec = prev_rec;
+            return Err(err);
+        }
+        st.preferences = next;
+        if changed_channel {
+            st.check = None;
+            st.checked_at = 0;
+            st.notice = None;
+        }
+        st.revision += 1;
+        Ok(st.clone())
+    }
+
+    /// Dismisses the active update notice (`skip = true` skips this version; `false` reminds in 24h).
+    pub fn dismiss_notice(&self, skip: bool) -> Result<AppUpdateSnapshot, UpdateError> {
+        let mut rec = self.record.lock();
+        let mut st = self.state.lock();
+        let version = st
+            .notice
+            .as_ref()
+            .map(|n| n.version.clone())
+            .or_else(|| st.ready_version.clone())
+            .or_else(|| st.check.as_ref().and_then(|c| c.latest_version.clone()));
+        let Some(version) = version else {
+            return Ok(st.clone());
+        };
+        let prev_prefs = rec.preferences.clone();
+        if skip {
+            rec.preferences.skipped_version = version;
+        } else {
+            rec.preferences.remind_after = now_epoch_ms() + 24 * 3_600_000;
+        }
+        if let Err(err) = self.repository.write(&rec) {
+            rec.preferences = prev_prefs;
+            return Err(err);
+        }
+        st.preferences = rec.preferences.clone();
+        st.notice = None;
+        st.revision += 1;
+        Ok(st.clone())
+    }
+
+    pub fn cancel_download(&self) -> bool {
+        let notify = {
+            let guard = self.download_control.lock();
+            if let Some(ctrl) = guard.as_ref()
+                && !ctrl.cancel.swap(true, Ordering::AcqRel)
+            {
+                ctrl.pause.store(false, Ordering::Release);
+                Some(ctrl.notify.clone())
+            } else {
+                None
+            }
+        };
+        if let Some(notify) = notify {
+            notify.notify_waiters();
             let mut st = self.state.lock();
             st.progress.phase = AppUpdateProgressPhase::Cancelling;
-            st.progress.message = Some("正在取消，已下载部分将保留…".into());
+            st.progress.message = Some(
+                active_locale()
+                    .l(
+                        "正在取消，已下载部分将保留…",
+                        "Cancelling; downloaded data will be kept…",
+                    )
+                    .into(),
+            );
+            st.revision += 1;
+            return true;
+        }
+        false
+    }
+
+    /// Pauses an active download while preserving the `.part` file for HTTP `Range` resumption.
+    pub fn pause_download(&self) -> bool {
+        let notify = {
+            let guard = self.download_control.lock();
+            if let Some(ctrl) = guard.as_ref()
+                && !ctrl.cancel.swap(true, Ordering::AcqRel)
+            {
+                ctrl.pause.store(true, Ordering::Release);
+                Some(ctrl.notify.clone())
+            } else {
+                None
+            }
+        };
+        if let Some(notify) = notify {
+            notify.notify_waiters();
+            let mut st = self.state.lock();
+            st.progress.phase = AppUpdateProgressPhase::Cancelling;
+            st.progress.message = Some(
+                active_locale()
+                    .l(
+                        "正在暂停，已下载部分将保留…",
+                        "Pausing; downloaded data will be kept…",
+                    )
+                    .into(),
+            );
             st.revision += 1;
             return true;
         }
@@ -1534,35 +2061,62 @@ impl AppUpdateManager {
     }
 
     pub async fn download(&self) -> Result<PathBuf, UpdateError> {
+        let locale = active_locale();
         let Ok(_guard) = self.op_lock.try_lock() else {
             return Err(UpdateError::new(
                 AppUpdateErrorCode::Busy,
-                "请等待当前更新任务结束",
+                locale.l(
+                    "请等待当前更新任务结束",
+                    "Please wait for the current update task to finish",
+                ),
                 false,
             ));
         };
-        let asset = self
-            .record
-            .lock()
-            .asset
-            .clone()
-            .or_else(|| self.record.lock().ready.clone())
-            .ok_or_else(|| {
-                UpdateError::new(
-                    AppUpdateErrorCode::NoAsset,
+        let asset = {
+            let rec = self.record.lock();
+            rec.asset.clone().or_else(|| rec.ready.clone())
+        }
+        .ok_or_else(|| {
+            UpdateError::new(
+                AppUpdateErrorCode::NoAsset,
+                locale.l(
                     "请先检查更新，获取可校验的安装包",
-                    false,
-                )
-            })?;
+                    "Check for updates first to obtain a verifiable installer",
+                ),
+                false,
+            )
+        })?;
 
         let cancel = Arc::new(AtomicBool::new(false));
-        *self.cancel_flag.lock() = Some(cancel.clone());
+        let pause = Arc::new(AtomicBool::new(false));
+        let notify = Arc::new(Notify::new());
+        *self.download_control.lock() = Some(DownloadControl {
+            cancel: cancel.clone(),
+            pause: pause.clone(),
+            notify: notify.clone(),
+        });
 
-        let res = download_verified_update(
+        {
+            let mut st = self.state.lock();
+            st.progress = AppUpdateProgress {
+                phase: AppUpdateProgressPhase::Resolving,
+                percent: 0,
+                received_bytes: 0,
+                total_bytes: asset.size,
+                version: Some(asset.version.clone()),
+                asset_name: Some(asset.name.clone()),
+                message: Some(locale.l("正在准备下载…", "Preparing download…").into()),
+                ..Default::default()
+            };
+            st.revision += 1;
+        }
+
+        let res = download_verified_update_with_notify(
             &asset,
             &self.repository,
             &self.http,
             cancel.clone(),
+            notify,
             |prog| {
                 let mut st = self.state.lock();
                 st.progress = prog;
@@ -1572,7 +2126,8 @@ impl AppUpdateManager {
         )
         .await;
 
-        *self.cancel_flag.lock() = None;
+        *self.download_control.lock() = None;
+        let locale = active_locale();
         match res {
             Ok(path) => {
                 let mut rec = self.record.lock();
@@ -1581,6 +2136,7 @@ impl AppUpdateManager {
                 self.repository.cleanup(&[&asset]);
                 let mut st = self.state.lock();
                 st.ready_version = Some(asset.version.clone());
+                Self::set_notice(&mut st, "ready", &asset.version);
                 st.progress = AppUpdateProgress {
                     phase: AppUpdateProgressPhase::Ready,
                     percent: 100,
@@ -1589,7 +2145,11 @@ impl AppUpdateManager {
                     version: Some(asset.version),
                     asset_name: Some(asset.name),
                     installer_path: Some(path.to_string_lossy().into_owned()),
-                    message: Some("SHA-256 校验通过，可以安装".into()),
+                    message: Some(
+                        locale
+                            .l("SHA-256 校验通过，可以安装", "SHA-256 verified; ready to install")
+                            .into(),
+                    ),
                     ..Default::default()
                 };
                 st.revision += 1;
@@ -1598,8 +2158,31 @@ impl AppUpdateManager {
             Err(err) => {
                 let mut st = self.state.lock();
                 if cancel.load(Ordering::Acquire) {
-                    st.progress.phase = AppUpdateProgressPhase::Cancelled;
-                    st.progress.message = Some("已取消下载，已保留续传进度".into());
+                    if pause.load(Ordering::Acquire) {
+                        st.progress.phase = AppUpdateProgressPhase::Paused;
+                        st.progress.message = Some(
+                            locale
+                                .l(
+                                    "已暂停下载，已保留续传进度",
+                                    "Download paused; resume progress saved",
+                                )
+                                .into(),
+                        );
+                    } else {
+                        st.progress.phase = AppUpdateProgressPhase::Cancelled;
+                        st.progress.message = Some(
+                            locale
+                                .l(
+                                    "已取消下载，已保留续传进度",
+                                    "Download cancelled; resume progress saved",
+                                )
+                                .into(),
+                        );
+                    }
+                    st.progress.error = None;
+                    st.progress.error_code = None;
+                    st.progress.bytes_per_second = None;
+                    st.progress.remaining_seconds = None;
                 } else {
                     st.progress.phase = AppUpdateProgressPhase::Error;
                     st.progress.error = Some(err.message.clone());
@@ -1613,23 +2196,50 @@ impl AppUpdateManager {
 
     /// Secondary SHA-256 gate immediately prior to spawning the installer executable.
     pub fn verify_before_install(&self) -> Result<PathBuf, UpdateError> {
+        let locale = active_locale();
         let ready = self.record.lock().ready.clone().ok_or_else(|| {
-            UpdateError::new(AppUpdateErrorCode::NoAsset, "尚未下载并校验安装包", false)
+            UpdateError::new(
+                AppUpdateErrorCode::NoAsset,
+                locale.l(
+                    "尚未下载并校验安装包",
+                    "No verified installer has been downloaded yet",
+                ),
+                false,
+            )
         })?;
         let path = self.repository.installer(&ready);
         if self.repository.size(&path) != ready.size {
+            let mut rec = self.record.lock();
+            rec.ready = None;
+            let _ = self.repository.write(&rec);
+            self.repository.remove_asset_files(&ready);
+            let mut st = self.state.lock();
+            st.ready_version = None;
+            st.revision += 1;
             return Err(UpdateError::new(
                 AppUpdateErrorCode::Checksum,
-                "安装包文件大小异常，请重新下载",
+                locale.l(
+                    "安装包文件大小异常，请重新下载",
+                    "Installer file size mismatch; please download again",
+                ),
                 false,
             ));
         }
         let actual = hash_update_file(&path)?;
         if actual != ready.sha256 {
+            let mut rec = self.record.lock();
+            rec.ready = None;
+            let _ = self.repository.write(&rec);
             self.repository.remove_asset_files(&ready);
+            let mut st = self.state.lock();
+            st.ready_version = None;
+            st.revision += 1;
             return Err(UpdateError::new(
                 AppUpdateErrorCode::Checksum,
-                "安装前 SHA-256 校验失败，已清理损坏安装包",
+                locale.l(
+                    "安装前 SHA-256 校验失败，已清理损坏安装包",
+                    "Pre-install SHA-256 verification failed; damaged installer removed",
+                ),
                 false,
             ));
         }
@@ -1637,6 +2247,114 @@ impl AppUpdateManager {
         rec.pending_install = Some(ready.version);
         self.repository.write(&rec)?;
         Ok(path)
+    }
+
+    /// Verifies the cached installer SHA-256 and launches it via `launcher`, rolling back
+    /// `pending_install` on failure.
+    pub fn launch_installer_with<F>(&self, launcher: F) -> Result<(), UpdateError>
+    where
+        F: FnOnce(&Path) -> Result<(), String>,
+    {
+        let locale = active_locale();
+        let Ok(_guard) = self.op_lock.try_lock() else {
+            return Err(UpdateError::new(
+                AppUpdateErrorCode::Busy,
+                locale.l(
+                    "请等待当前更新任务结束",
+                    "Please wait for the current update task to finish",
+                ),
+                false,
+            ));
+        };
+        if let Some(ready) = self.record.lock().ready.clone() {
+            let mut st = self.state.lock();
+            st.progress = AppUpdateProgress {
+                phase: AppUpdateProgressPhase::Installing,
+                percent: 100,
+                received_bytes: ready.size,
+                total_bytes: ready.size,
+                version: Some(ready.version),
+                asset_name: Some(ready.name),
+                message: Some(
+                    locale
+                        .l(
+                            "正在校验并启动安装程序…",
+                            "Verifying and launching installer…",
+                        )
+                        .into(),
+                ),
+                ..Default::default()
+            };
+            st.revision += 1;
+        }
+        let path = match self.verify_before_install() {
+            Ok(p) => p,
+            Err(err) => {
+                let mut st = self.state.lock();
+                st.progress.phase = AppUpdateProgressPhase::Error;
+                st.progress.error = Some(err.message.clone());
+                st.progress.error_code = Some(err.code);
+                st.revision += 1;
+                return Err(err);
+            }
+        };
+        if let Err(msg) = launcher(&path) {
+            {
+                let mut rec = self.record.lock();
+                rec.pending_install = None;
+                let _ = self.repository.write(&rec);
+            }
+            let err = UpdateError::new(
+                AppUpdateErrorCode::Install,
+                if locale.is_en() {
+                    format!("Failed to launch installer: {msg}")
+                } else {
+                    format!("无法启动安装程序：{msg}")
+                },
+                false,
+            );
+            let mut st = self.state.lock();
+            st.pending_install_version = None;
+            st.progress.phase = AppUpdateProgressPhase::Error;
+            st.progress.error = Some(err.message.clone());
+            st.progress.error_code = Some(err.code);
+            st.revision += 1;
+            return Err(err);
+        }
+        let pending = self.record.lock().pending_install.clone();
+        let mut st = self.state.lock();
+        st.pending_install_version = pending;
+        st.revision += 1;
+        Ok(())
+    }
+
+    /// Verifies the cached installer SHA-256 and launches it with Windows `ShellExecuteW("open")`,
+    /// rolling back `pending_install` on failure.
+    pub fn launch_installer(&self) -> Result<(), UpdateError> {
+        self.launch_installer_with(shell_open_installer)
+    }
+}
+
+fn shell_open_installer(path: &Path) -> Result<(), String> {
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows_core::{PCWSTR, w};
+
+    let path_w = crate::error::to_wide_null(&path.to_string_lossy());
+    let hinst = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            PCWSTR(path_w.as_ptr()),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        )
+    };
+    if (hinst.0 as isize) <= 32 {
+        Err(format!("ShellExecuteW failed with code {}", hinst.0 as isize))
+    } else {
+        Ok(())
     }
 }
 
@@ -1667,6 +2385,70 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn native_release_uses_only_its_architecture_and_own_installer() {
+        let client=AppUpdateReleaseClient::github_default().unwrap().for_gpui_desktop();
+        let release=|names:&[&str]|serde_json::from_value::<GithubReleaseLike>(serde_json::json!({
+            "tag_name":"v2.1.0","assets":names.iter().map(|n|serde_json::json!({"name":n,"size":4,"digest":format!("sha256:{}","a".repeat(64)),"browser_download_url":format!("https://github.com/test/releases/download/v2.1.0/{n}")})).collect::<Vec<_>>()
+        })).unwrap();
+        let mut names=vec!["TwilightEcho-x64-setup.exe","TwilightEcho-GPUI-x64-preview.zip","TwilightEcho-GPUI-arm64-setup.exe","twilight-echo-gpui.exe"];
+        let (check,asset)=client.resolve_release(release(&names),"1.0.0",AppUpdateChannel::Stable,"win32","x64").await.unwrap();
+        assert_eq!(check.error, Some(AppUpdateErrorCode::NoAsset));
+        assert!(asset.is_none());
+        names.push("TwilightEcho-GPUI-2.1.0-x64-setup.exe");
+        let (check,asset)=client.resolve_release(release(&names),"1.0.0",AppUpdateChannel::Stable,"win32","x64").await.unwrap();
+        assert!(check.has_update && check.has_checksum==Some(true));
+        assert_eq!(asset.unwrap().name,names[4]);
+    }
+
+    #[tokio::test]
+    async fn native_channel_skips_a_newer_electron_only_release() {
+        let release = |tag:&str,name:&str| serde_json::json!({"tag_name":tag,"assets":[{
+            "name":name,"size":4,"digest":format!("sha256:{}","c".repeat(64)),
+            "browser_download_url":format!("https://github.com/test/releases/download/{tag}/{name}")}]});
+        let latest=release("v3.0.0","TwilightEcho-x64-setup.exe");
+        let list=serde_json::json!([latest, release("v2.0.0","TwilightEcho-GPUI-2.0.0-x64-setup.exe")]);
+        let listener=TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address=listener.local_addr().unwrap();
+        let server=tokio::spawn(async move {
+            for (path,response) in [("/latest",latest),("/releases",list)] {
+                let (mut stream,_)=listener.accept().await.unwrap();let mut request=[0u8;4096];
+                let n=stream.read(&mut request).await.unwrap();
+                assert!(String::from_utf8_lossy(&request[..n]).starts_with(&format!("GET {path} ")));
+                let body=response.to_string();
+                stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            }
+        });
+        let client=AppUpdateReleaseClient::new_allow_http_for_test(format!("http://{address}/latest"),format!("http://{address}/releases")).unwrap().for_gpui_desktop();
+        let (status,asset)=client.resolve("1.0.0",AppUpdateChannel::Stable,"win32","x64").await.unwrap();
+        assert_eq!(status.latest_version.as_deref(),Some("2.0.0"));
+        assert_eq!(asset.unwrap().name,"TwilightEcho-GPUI-2.0.0-x64-setup.exe");
+        server.await.unwrap();
+    }
+
+    #[test]
+    fn native_cache_handoff_copies_schedule_only_and_keeps_legacy_state() {
+        let dir=TempDirGuard::new("gpui-update-prefs");
+        let old=AppUpdateRepository::new(dir.0.join("updates"));
+        let next=AppUpdateRepository::new(dir.0.join("gpui-updates"));
+        let mut legacy=UpdateRecord::default();
+        legacy.pending_install=Some("9.0.0".into());
+        legacy.preferences.auto_check=false;
+        legacy.preferences.channel=AppUpdateChannel::Preview;
+        legacy.preferences.check_interval_hours=72;
+        legacy.preferences.skipped_version="9.0.0".into();
+        old.write(&legacy).unwrap();
+        initialize_gpui_update_preferences(&dir.0,&next.directory).unwrap();
+        let mut prefs=next.read().preferences;
+        assert!(!prefs.auto_check && prefs.channel==AppUpdateChannel::Preview);
+        assert_eq!(prefs.check_interval_hours,72);
+        assert!(prefs.skipped_version.is_empty() && next.read().pending_install.is_none());
+        assert_eq!(old.read(),legacy);
+        prefs.channel=AppUpdateChannel::Stable;
+        next.write(&UpdateRecord{preferences:prefs,..Default::default()}).unwrap();
+        initialize_gpui_update_preferences(&dir.0,&next.directory).unwrap();
+        assert_eq!(next.read().preferences.channel,AppUpdateChannel::Stable);
+    }
     #[test]
     fn semver_ordering_asset_selection_and_checksum_extraction() {
         assert_eq!(compare_app_versions("1.10.0", "1.2.0").unwrap(), 1);
@@ -1779,7 +2561,7 @@ mod tests {
             }
         });
 
-        let client = AppUpdateReleaseClient::new(
+        let client = AppUpdateReleaseClient::new_allow_http_for_test(
             format!("http://{addr}/latest"),
             format!("http://{addr}/releases"),
         )
@@ -1819,5 +2601,370 @@ mod tests {
         assert_eq!(verified_install, final_path);
 
         srv.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn preferences_dismiss_restore_part_and_launch_rollback_behave_accurately() {
+        let dir = TempDirGuard::new("prefs-restore-rollback");
+        let payload = b"UPDATER-BINARY-PAYLOAD-FOR-PREFS-AND-ROLLBACK".to_vec();
+        let expected_sha = hex::encode(Sha256::digest(&payload));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let payload_srv = payload.clone();
+        let sha_srv = expected_sha.clone();
+
+        let srv = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf).await.unwrap();
+                let json = format!(
+                    r#"{{"tag_name":"v2.5.0","draft":false,"prerelease":false,"html_url":"https://github.com/Px-asen/Twilight_Echo/releases/tag/v2.5.0","body":"notes","assets":[{{"name":"TwilightEcho-x64-setup.exe","size":{},"browser_download_url":"http://{}/setup.exe","digest":"sha256:{}"}}]}}"#,
+                    payload_srv.len(),
+                    addr,
+                    sha_srv
+                );
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    json.len(),
+                    json
+                );
+                sock.write_all(resp.as_bytes()).await.unwrap();
+            }
+        });
+
+        let client = AppUpdateReleaseClient::new_allow_http_for_test(
+            format!("http://{addr}/latest"),
+            format!("http://{addr}/releases"),
+        )
+        .unwrap();
+        let mgr = AppUpdateManager::new(
+            &dir.0,
+            "1.0.0",
+            "x64",
+            client,
+            DownloadOptions::default(),
+        )
+        .unwrap();
+
+        // Reject invalid interval
+        let err = mgr
+            .set_preferences(None, None, Some(12))
+            .expect_err("invalid interval must fail");
+        assert_eq!(err.code, AppUpdateErrorCode::InvalidRelease);
+
+        // Automatic check sets `available` notice
+        let chk = mgr.check(false).await;
+        assert!(chk.has_update);
+        assert_eq!(
+            mgr.snapshot().notice.as_ref().map(|n| n.kind.as_str()),
+            Some("available")
+        );
+
+        // Dismiss with skip -> sets skipped_version and suppresses auto-check notice
+        let snap_skip = mgr.dismiss_notice(true).expect("dismiss skip");
+        assert_eq!(snap_skip.preferences.skipped_version, "2.5.0");
+        assert!(snap_skip.notice.is_none());
+
+        let _ = mgr.check(false).await;
+        assert!(
+            mgr.snapshot().notice.is_none(),
+            "skipped version must suppress auto-check notice"
+        );
+
+        // Switching channel clears skipped_version, check, checked_at, notice
+        let snap_chan = mgr
+            .set_preferences(Some(false), Some(AppUpdateChannel::Preview), Some(72))
+            .expect("switch channel");
+        assert!(!snap_chan.preferences.auto_check);
+        assert_eq!(snap_chan.preferences.channel, AppUpdateChannel::Preview);
+        assert_eq!(snap_chan.preferences.check_interval_hours, 72);
+        assert!(snap_chan.preferences.skipped_version.is_empty());
+        assert!(snap_chan.check.is_none());
+        assert_eq!(snap_chan.checked_at, 0);
+
+        srv.await.unwrap();
+
+        // Verify restore() surfaces partial .part download progress
+        let asset = UpdateAsset {
+            version: "2.5.0".into(),
+            name: "TwilightEcho-x64-setup.exe".into(),
+            size: payload.len() as u64,
+            url: "https://example.com/setup.exe".into(),
+            sha256: expected_sha.clone(),
+        };
+        let repo = AppUpdateRepository::new(&dir.0);
+        let mut rec = repo.read();
+        rec.asset = Some(asset.clone());
+        rec.ready = None;
+        repo.write(&rec).unwrap();
+        fs::write(repo.partial(&asset), &payload[..12]).unwrap();
+
+        let client2 = AppUpdateReleaseClient::new_allow_http_for_test(
+            format!("http://{addr}/latest"),
+            format!("http://{addr}/releases"),
+        )
+        .unwrap();
+        let mgr2 = AppUpdateManager::new(
+            &dir.0,
+            "1.0.0",
+            "x64",
+            client2,
+            DownloadOptions::default(),
+        )
+        .unwrap();
+        let restored = mgr2.snapshot();
+        assert_eq!(restored.progress.phase, AppUpdateProgressPhase::Cancelled);
+        assert_eq!(restored.progress.received_bytes, 12);
+        assert_eq!(restored.progress.total_bytes, payload.len() as u64);
+
+        // Put complete verified installer into repo and verify launch_installer_with rollback
+        fs::write(repo.installer(&asset), &payload).unwrap();
+        let mut rec2 = repo.read();
+        rec2.ready = Some(asset.clone());
+        repo.write(&rec2).unwrap();
+
+        let client3 = AppUpdateReleaseClient::new_allow_http_for_test(
+            format!("http://{addr}/latest"),
+            format!("http://{addr}/releases"),
+        )
+        .unwrap();
+        let mgr3 = AppUpdateManager::new(
+            &dir.0,
+            "1.0.0",
+            "x64",
+            client3,
+            DownloadOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(mgr3.snapshot().progress.phase, AppUpdateProgressPhase::Ready);
+
+        let launch_err = mgr3
+            .launch_installer_with(|_| Err("access denied".into()))
+            .expect_err("simulated launch failure");
+        assert_eq!(launch_err.code, AppUpdateErrorCode::Install);
+        assert!(mgr3.snapshot().pending_install_version.is_none());
+        assert!(repo.read().pending_install.is_none());
+
+        mgr3.launch_installer_with(|_| Ok(()))
+            .expect("simulated launch success");
+        assert_eq!(
+            mgr3.snapshot().pending_install_version.as_deref(),
+            Some("2.5.0")
+        );
+        assert_eq!(repo.read().pending_install.as_deref(), Some("2.5.0"));
+    }
+
+    #[tokio::test]
+    async fn github_default_rejects_http_urls_in_production_resolve() {
+        let client = AppUpdateReleaseClient::github_default().expect("github_default");
+        assert!(!client.allow_http_for_test);
+
+        for url in [
+            "http://127.0.0.1:8080/TwilightEcho-x64-setup.exe",
+            "http://localhost:8080/TwilightEcho-x64-setup.exe",
+        ] {
+            let release = GithubReleaseLike {
+                tag_name: Some("v9.9.9".into()),
+                draft: Some(false),
+                prerelease: Some(false),
+                html_url: Some("https://github.com/Px-asen/Twilight_Echo/releases/tag/v9.9.9".into()),
+                body: Some("notes".into()),
+                published_at: None,
+                assets: vec![GithubAssetLike {
+                    name: Some("TwilightEcho-x64-setup.exe".into()),
+                    size: Some(128),
+                    browser_download_url: Some(url.into()),
+                    content_type: None,
+                    digest: Some(format!("sha256:{}", "a".repeat(64))),
+                }],
+            };
+            let err = client
+                .resolve_release(release, "1.0.0", AppUpdateChannel::Stable, "win32", "x64")
+                .await
+                .expect_err("production client must reject plaintext http asset URLs");
+            assert_eq!(err.code, AppUpdateErrorCode::InvalidRelease);
+        }
+
+        // Also ensure AppUpdateReleaseClient::new (non-test constructor) enforces https://
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await.unwrap();
+            let json = format!(
+                r#"{{"tag_name":"v9.9.9","draft":false,"prerelease":false,"html_url":"https://github.com/Px-asen/Twilight_Echo/releases/tag/v9.9.9","body":"notes","assets":[{{"name":"TwilightEcho-x64-setup.exe","size":128,"browser_download_url":"http://{}/setup.exe","digest":"sha256:{}"}}]}}"#,
+                addr,
+                "b".repeat(64)
+            );
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                json.len(),
+                json
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+        });
+        let strict_client = AppUpdateReleaseClient::new(
+            format!("http://{addr}/latest"),
+            format!("http://{addr}/releases"),
+        )
+        .unwrap();
+        let err = strict_client
+            .resolve("1.0.0", AppUpdateChannel::Stable, "win32", "x64")
+            .await
+            .expect_err("AppUpdateReleaseClient::new must reject http://127.0.0.1: asset URLs");
+        assert_eq!(err.code, AppUpdateErrorCode::InvalidRelease);
+        srv.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn concurrent_check_dismiss_notice_and_set_preferences_never_deadlocks() {
+        let dir = TempDirGuard::new("lock-order-stress");
+        let sha = "c".repeat(64);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_srv = stop.clone();
+
+        let srv = tokio::spawn(async move {
+            while !stop_srv.load(Ordering::Acquire) {
+                let Ok(Ok((mut sock, _))) =
+                    tokio::time::timeout(Duration::from_millis(25), listener.accept()).await
+                else {
+                    continue;
+                };
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                let json = format!(
+                    r#"{{"tag_name":"v3.0.0","draft":false,"prerelease":false,"html_url":"https://github.com/Px-asen/Twilight_Echo/releases/tag/v3.0.0","body":"notes","assets":[{{"name":"TwilightEcho-x64-setup.exe","size":128,"browser_download_url":"http://{}/setup.exe","digest":"sha256:{}"}}]}}"#,
+                    addr, sha
+                );
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    json.len(),
+                    json
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let client = AppUpdateReleaseClient::new_allow_http_for_test(
+            format!("http://{addr}/latest"),
+            format!("http://{addr}/releases"),
+        )
+        .unwrap();
+        let mgr = Arc::new(
+            AppUpdateManager::new(&dir.0, "1.0.0", "x64", client, DownloadOptions::default())
+                .unwrap(),
+        );
+
+        let mgr_check = mgr.clone();
+        let check_task = tokio::spawn(async move {
+            for i in 0..30 {
+                let _ = mgr_check.check(i % 2 == 0).await;
+            }
+        });
+
+        let mgr_sync = mgr.clone();
+        let sync_thread = std::thread::spawn(move || {
+            for i in 0..60 {
+                let _ = mgr_sync.dismiss_notice(i % 2 == 0);
+                let _ = mgr_sync.set_preferences(
+                    Some(i % 3 == 0),
+                    Some(if i % 2 == 0 {
+                        AppUpdateChannel::Stable
+                    } else {
+                        AppUpdateChannel::Preview
+                    }),
+                    Some(24),
+                );
+                let _ = mgr_sync.snapshot();
+            }
+        });
+
+        tokio::time::timeout(Duration::from_secs(10), check_task)
+            .await
+            .expect("concurrent check must not deadlock")
+            .expect("check task join");
+        sync_thread.join().expect("sync thread must not deadlock");
+        stop.store(true, Ordering::Release);
+        let _ = srv.await;
+    }
+
+    #[tokio::test]
+    async fn cancel_download_aborts_stalled_http_response_within_200ms() {
+        let dir = TempDirGuard::new("cancel-stall");
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let payload_len = 4096usize;
+        let expected_sha = hex::encode(Sha256::digest(vec![b'x'; payload_len]));
+
+        let (stalled_tx, stalled_rx) = tokio::sync::oneshot::channel::<()>();
+        let srv = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await.unwrap();
+            let hdr = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {payload_len}\r\nConnection: close\r\n\r\n"
+            );
+            sock.write_all(hdr.as_bytes()).await.unwrap();
+            sock.write_all(&[b'x'; 64]).await.unwrap();
+            sock.flush().await.unwrap();
+            let _ = stalled_tx.send(());
+            // Hold the TCP stream open without sending remaining bytes to simulate a stalled stream.
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        });
+
+        let client = AppUpdateReleaseClient::new_allow_http_for_test(
+            format!("http://{addr}/latest"),
+            format!("http://{addr}/releases"),
+        )
+        .unwrap();
+        let mgr = Arc::new(
+            AppUpdateManager::new(
+                &dir.0,
+                "1.0.0",
+                "x64",
+                client,
+                DownloadOptions {
+                    stall_timeout: Duration::from_secs(15),
+                    retry_delay_base: Duration::from_secs(5),
+                },
+            )
+            .unwrap(),
+        );
+        {
+            let mut rec = mgr.record.lock();
+            rec.asset = Some(UpdateAsset {
+                version: "9.9.9".into(),
+                name: "TwilightEcho-x64-setup.exe".into(),
+                size: payload_len as u64,
+                url: format!("http://{addr}/setup.exe"),
+                sha256: expected_sha,
+            });
+        }
+
+        let mgr_dl = mgr.clone();
+        let dl_handle = tokio::spawn(async move { mgr_dl.download().await });
+        stalled_rx.await.unwrap();
+        // Give reqwest a brief moment to enter resp.chunk()
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        let cancel_started = Instant::now();
+        assert!(mgr.cancel_download(), "cancel_download must succeed while active");
+        let dl_res = tokio::time::timeout(Duration::from_millis(500), dl_handle)
+            .await
+            .expect("stalled download must abort immediately on cancel")
+            .expect("download task join");
+        let elapsed = cancel_started.elapsed();
+        assert!(dl_res.is_err());
+        assert!(
+            elapsed < Duration::from_millis(200),
+            "cancel_download took {elapsed:?}, expected < 200ms"
+        );
+        assert_eq!(mgr.snapshot().progress.phase, AppUpdateProgressPhase::Cancelled);
+        srv.abort();
     }
 }

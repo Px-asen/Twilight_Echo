@@ -1,6 +1,7 @@
 //! Shared state snapshots, playback commands, WCAG contrast utilities, Rhine Experience
 //! temporary window theme overrides, and Win32 HWND helpers for secondary GPUI windows.
 
+use gpui::prelude::{FluentBuilder, StatefulInteractiveElement};
 use gpui::{
     App, AppContext as _, Bounds, BoxShadow, DispatchPhase, ElementId, Hsla,
     InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
@@ -12,11 +13,12 @@ use serde::{Deserialize, Serialize};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use twilight_core::PlaybackOrderMode;
+use twilight_core::i18n::AppLocale;
 use twilight_theme::{
     ThemeIconSlot, ThemeRgbColor, mix_theme_colors, parse_theme_rgb, theme_contrast_ratio,
     theme_relative_luminance, theme_rgb_to_hex,
 };
-use twilight_ui::{hsla_from_rgb_u8, parse_css_color};
+use twilight_ui::{ActiveLocaleState, UiLocale, hsla_from_rgb_u8, l, parse_css_color};
 
 #[cfg(target_os = "windows")]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -81,12 +83,22 @@ impl From<MiniPlayerPlayMode> for PlaybackOrderMode {
 impl MiniPlayerPlayMode {
     /// Localized Chinese label matching `MiniPlayerApp.vue`.
     pub const fn label(self) -> &'static str {
-        match self {
-            Self::Sequential => "顺序播放",
-            Self::ListLoop => "列表循环",
-            Self::Repeat => "单曲循环",
-            Self::Shuffle => "随机播放",
-            Self::Heart => "心动模式",
+        self.localized_label(AppLocale::ZhCn)
+    }
+
+    /// Localized playback mode label for the requested locale.
+    pub const fn localized_label(self, locale: AppLocale) -> &'static str {
+        match (self, locale) {
+            (Self::Sequential, AppLocale::ZhCn) => "顺序播放",
+            (Self::Sequential, AppLocale::EnUs) => "Sequential",
+            (Self::ListLoop, AppLocale::ZhCn) => "列表循环",
+            (Self::ListLoop, AppLocale::EnUs) => "Repeat All",
+            (Self::Repeat, AppLocale::ZhCn) => "单曲循环",
+            (Self::Repeat, AppLocale::EnUs) => "Repeat One",
+            (Self::Shuffle, AppLocale::ZhCn) => "随机播放",
+            (Self::Shuffle, AppLocale::EnUs) => "Shuffle",
+            (Self::Heart, AppLocale::ZhCn) => "心动模式",
+            (Self::Heart, AppLocale::EnUs) => "Heart Mode",
         }
     }
 
@@ -102,8 +114,31 @@ impl MiniPlayerPlayMode {
     }
 }
 
+/// Converts [`AppLocale`] into the UI-layer [`UiLocale`].
+pub const fn ui_locale_from_app(locale: AppLocale) -> UiLocale {
+    match locale {
+        AppLocale::ZhCn => UiLocale::ZhCn,
+        AppLocale::EnUs => UiLocale::EnUs,
+    }
+}
+
+/// Converts [`UiLocale`] into [`AppLocale`].
+pub const fn app_locale_from_ui(locale: UiLocale) -> AppLocale {
+    match locale {
+        UiLocale::ZhCn => AppLocale::ZhCn,
+        UiLocale::EnUs => AppLocale::EnUs,
+    }
+}
+
+/// Resolves the active companion-window locale, preferring GPUI [`ActiveLocaleState`] when set.
+pub(crate) fn resolve_window_locale(cx: &App, snapshot_locale: AppLocale) -> UiLocale {
+    cx.try_global::<ActiveLocaleState>()
+        .map(|s| s.0)
+        .unwrap_or_else(|| ui_locale_from_app(snapshot_locale))
+}
+
 /// Companion-window track metadata snapshot shared by Mini Player, Tray Player, and Dynamic Island.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MiniPlayerTrackSnapshot {
     pub id: String,
@@ -198,6 +233,8 @@ pub struct MiniPlayerStateSnapshot {
     #[serde(default)]
     pub is_loading: bool,
     #[serde(default)]
+    pub is_live: bool,
+    #[serde(default)]
     pub current_time: f64,
     #[serde(default)]
     pub duration: f64,
@@ -219,6 +256,8 @@ pub struct MiniPlayerStateSnapshot {
     pub queue_index: isize,
     #[serde(default)]
     pub queue_length: usize,
+    #[serde(default)]
+    pub locale: AppLocale,
 }
 
 const fn default_playback_rate() -> f64 {
@@ -244,6 +283,7 @@ impl Default for MiniPlayerStateSnapshot {
             track: None,
             is_playing: false,
             is_loading: false,
+            is_live: false,
             current_time: 0.0,
             duration: 0.0,
             playback_rate: 1.0,
@@ -255,6 +295,7 @@ impl Default for MiniPlayerStateSnapshot {
             dominant_color: DEFAULT_DOMINANT_COLOR.to_string(),
             queue_index: -1,
             queue_length: 0,
+            locale: AppLocale::ZhCn,
         }
     }
 }
@@ -298,11 +339,12 @@ impl MiniPlayerStateSnapshot {
             self.dominant_color = DEFAULT_DOMINANT_COLOR.to_string();
         }
         if let Some(track) = self.track.as_mut() {
+            let ui_locale = ui_locale_from_app(self.locale);
             if track.title.trim().is_empty() {
-                track.title = "未知曲目".to_string();
+                track.title = l(ui_locale, "未知曲目", "Unknown Track").to_string();
             }
             if track.artist.trim().is_empty() {
-                track.artist = "未知艺术家".to_string();
+                track.artist = l(ui_locale, "未知艺术家", "Unknown Artist").to_string();
             }
             track.sample_rate = track
                 .sample_rate
@@ -879,8 +921,15 @@ pub(crate) struct ThemedScrubBar {
     idle_height: f32,
     hover_height: f32,
     hit_height: f32,
+    bottom_edge: bool,
     thumb: Option<(Hsla, f32)>,
+    persistent_thumb: bool,
+    pointer_inset: Option<f32>,
     disabled: bool,
+    keyboard_step: f64,
+    keyboard_value: Option<f64>,
+    focus: Option<gpui::FocusHandle>,
+    label: Option<SharedString>,
     on_scrub: Option<Rc<dyn Fn(f64, bool, &mut Window, &mut App)>>,
 }
 
@@ -894,8 +943,15 @@ impl ThemedScrubBar {
             idle_height: 3.0,
             hover_height: 4.0,
             hit_height: 16.0,
+            bottom_edge: false,
             thumb: None,
+            persistent_thumb: false,
+            pointer_inset: None,
             disabled: false,
+            keyboard_step: 1.0,
+            keyboard_value: None,
+            focus: None,
+            label: None,
             on_scrub: None,
         }
     }
@@ -907,13 +963,46 @@ impl ThemedScrubBar {
         self
     }
 
+    pub fn bottom_edge(mut self, bottom: bool) -> Self {
+        self.bottom_edge = bottom;
+        self
+    }
+
     pub fn thumb(mut self, color: Hsla, size_px: f32) -> Self {
         self.thumb = Some((color, size_px));
         self
     }
 
+    pub fn persistent_thumb(mut self) -> Self {
+        self.persistent_thumb = true;
+        self
+    }
+
+    /// Native HTML ranges reserve half the thumb width at both ends of the hit rail.
+    pub fn pointer_inset(mut self, inset: f32) -> Self {
+        self.pointer_inset = Some(inset.max(0.));
+        self
+    }
+
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    pub fn track_focus(mut self, focus: &gpui::FocusHandle) -> Self {
+        self.focus = Some(focus.clone());
+        self
+    }
+
+    pub fn keyboard(mut self, label: impl Into<SharedString>, step_percent: f64) -> Self {
+        self.label = Some(label.into());
+        self.keyboard_step = step_percent;
+        self
+    }
+
+    /// Keeps keyboard input anchored to the actual value when the painted rail is smoothed.
+    pub fn keyboard_value(mut self, percent: f64) -> Self {
+        self.keyboard_value = Some(percent.clamp(0.0, 100.0));
         self
     }
 
@@ -977,6 +1066,7 @@ impl RenderOnce for ThemedScrubBar {
             .h(px(self.hit_height))
             .flex()
             .items_center()
+            .when(self.bottom_edge, |d| d.items_end())
             .child(track);
 
         if !self.disabled
@@ -986,7 +1076,11 @@ impl RenderOnce for ThemedScrubBar {
                 .absolute()
                 .top(px((self.hit_height - thumb_sz) * 0.5))
                 .left(gpui::relative(fill_pct * 0.01))
-                .ml(px(-thumb_sz * 0.5))
+                .ml(px(if self.persistent_thumb {
+                    -thumb_sz * fill_pct * 0.01
+                } else {
+                    -thumb_sz * 0.5
+                }))
                 .size(px(thumb_sz))
                 .rounded_full()
                 .bg(thumb_color)
@@ -997,40 +1091,100 @@ impl RenderOnce for ThemedScrubBar {
                     spread_radius: px(0.0),
                     inset: false,
                 }])
-                .opacity(if is_scrubbing { 1.0 } else { 0.0 });
+                .opacity(if is_scrubbing || self.persistent_thumb {
+                    1.0
+                } else {
+                    0.0
+                });
             if !is_scrubbing {
                 thumb = thumb.group_hover(group_name.clone(), |s| s.opacity(1.0));
             }
             rail = rail.child(thumb);
         }
 
+        let aria_label = self.label.unwrap_or_else(|| {
+            l(
+                ActiveLocaleState::current(cx),
+                "播放进度",
+                "Playback progress",
+            )
+            .into()
+        });
         let mut wrap = div()
             .id(self.id)
+            .role(gpui::Role::Slider)
+            .aria_label(aria_label)
+            .aria_value(format!("{:.1}%", self.percent))
             .relative()
             .w_full()
             .h(px(self.hit_height))
             .child(rail);
 
         if !self.disabled {
-            wrap = wrap.cursor_pointer().group(group_name);
+            if let Some(focus) = &self.focus {
+                wrap = wrap.track_focus(focus);
+            }
+            let on_key = self.on_scrub.clone();
+            let value = self.keyboard_value.unwrap_or(self.percent);
+            let step = self.keyboard_step;
+            let focus = self.fill_bg;
+            wrap = wrap
+                .cursor_pointer()
+                .group(group_name)
+                .focusable()
+                .tab_stop(true)
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .focus_visible(move |s| s.rounded(px(4.)).bg(focus.opacity(0.16)))
+                .on_key_down(move |event, window, cx| {
+                    if event.keystroke.modifiers.modified() {
+                        return;
+                    }
+                    let next = match event.keystroke.key.as_str() {
+                        "left" | "down" => value - step,
+                        "right" | "up" => value + step,
+                        "pageup" => value + 10.0,
+                        "pagedown" => value - 10.0,
+                        "home" => 0.0,
+                        "end" => 100.0,
+                        _ => return,
+                    };
+                    if let Some(cb) = &on_key {
+                        cb(next.clamp(0.0, 100.0), true, window, cx);
+                    }
+                    window.prevent_default();
+                    cx.stop_propagation();
+                });
             let b_canvas = bounds_slot.clone();
             let d_canvas = dragging_slot.clone();
             let on_move = self.on_scrub.clone();
             let b_down = bounds_slot.clone();
             let d_down = dragging_slot.clone();
             let on_down = self.on_scrub.clone();
+            let focus_down = self.focus.clone();
             let b_up = bounds_slot.clone();
             let d_up = dragging_slot.clone();
             let on_up = self.on_scrub.clone();
             let b_out = bounds_slot;
             let d_out = dragging_slot;
             let on_out = self.on_scrub;
+            let pointer_inset = self.pointer_inset.unwrap_or_else(|| {
+                if self.persistent_thumb {
+                    self.thumb.map_or(0., |(_, size)| size * 0.5)
+                } else {
+                    0.
+                }
+            });
 
             wrap = wrap
                 .child(
                     canvas(
-                        move |bounds, _, _| bounds,
-                        move |bounds, _, win, _| {
+                        move |mut bounds, _, _| {
+                            bounds.origin.x += px(pointer_inset);
+                            bounds.size.width =
+                                (bounds.size.width - px(pointer_inset * 2.)).max(px(1.));
+                            bounds
+                        },
+                        move |_, bounds, win, _| {
                             if let Ok(mut guard) = b_canvas.lock() {
                                 *guard = bounds;
                             }
@@ -1057,6 +1211,10 @@ impl RenderOnce for ThemedScrubBar {
                     .size_full(),
                 )
                 .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, win, app| {
+                    app.stop_propagation();
+                    if let Some(focus) = &focus_down {
+                        win.focus(focus, app);
+                    }
                     if let Ok(mut guard) = d_down.lock() {
                         *guard = true;
                     }
@@ -1064,7 +1222,12 @@ impl RenderOnce for ThemedScrubBar {
                         cb(scrub_pointer_percent(&rect, ev.position.x), false, win, app);
                     }
                 })
-                .on_mouse_up(MouseButton::Left, move |ev: &MouseUpEvent, win, app| {
+                // Commit before click handlers stop bubbling; otherwise a normal release
+                // inside the rail leaves the optimistic drag active indefinitely.
+                .capture_any_mouse_up(move |ev: &MouseUpEvent, win, app| {
+                    if ev.button != MouseButton::Left {
+                        return;
+                    }
                     let was_dragging = d_up
                         .lock()
                         .map(|mut g| {
@@ -1147,5 +1310,88 @@ mod tests {
             ..Default::default()
         };
         assert!((state.estimate_playback_time(3_000, 1_000) - 13.0).abs() < 1e-6);
+
+        let without_live: MiniPlayerStateSnapshot =
+            serde_json::from_str(r#"{"isPlaying":true,"duration":24.0}"#).unwrap();
+        assert!(!without_live.is_live);
+
+        let with_live: MiniPlayerStateSnapshot =
+            serde_json::from_str(r#"{"isPlaying":true,"isLive":true,"duration":24.0}"#).unwrap();
+        assert!(with_live.is_live);
+        let roundtrip = serde_json::to_value(&with_live).unwrap();
+        assert_eq!(roundtrip["isLive"], serde_json::json!(true));
+        assert_eq!(without_live.locale, AppLocale::ZhCn);
+
+        assert_eq!(
+            MiniPlayerPlayMode::Sequential.localized_label(AppLocale::EnUs),
+            "Sequential"
+        );
+        assert_eq!(
+            MiniPlayerPlayMode::Heart.localized_label(AppLocale::EnUs),
+            "Heart Mode"
+        );
+        let en_normalized = MiniPlayerStateSnapshot {
+            locale: AppLocale::EnUs,
+            track: Some(MiniPlayerTrackSnapshot {
+                id: "t1".into(),
+                title: "   ".into(),
+                artist: "".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+        .normalized();
+        let tr = en_normalized.track.expect("track");
+        assert_eq!(tr.title, "Unknown Track");
+        assert_eq!(tr.artist, "Unknown Artist");
+    }
+}
+
+/// Modal RGB picker shared by the main appearance workspace and the companion editor.
+#[cfg(windows)]
+pub fn choose_rgb_color(raw: isize, seed: &str) -> Result<Option<String>, String> {
+    choose_rgb_color_for_locale(raw, seed, twilight_win32::locale::active_locale())
+}
+
+/// Locale-aware modal RGB picker shared by the main appearance workspace and the companion editor.
+#[cfg(windows)]
+pub fn choose_rgb_color_for_locale(
+    raw: isize,
+    seed: &str,
+    locale: twilight_win32::Win32Locale,
+) -> Result<Option<String>, String> {
+    use windows::Win32::{
+        Foundation::{COLORREF, HWND},
+        UI::Controls::Dialogs::{
+            CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW, CommDlgExtendedError,
+        },
+    };
+    let rgb = seed
+        .strip_prefix('#')
+        .and_then(|v| u32::from_str_radix(v, 16).ok())
+        .unwrap_or(0);
+    let swap = |v: u32| ((v & 0xff) << 16) | (v & 0xff00) | ((v >> 16) & 255);
+    let mut custom = [COLORREF(0xffffff); 16];
+    let mut dlg = CHOOSECOLORW {
+        lStructSize: std::mem::size_of::<CHOOSECOLORW>() as u32,
+        hwndOwner: HWND(raw as _),
+        rgbResult: COLORREF(swap(rgb)),
+        lpCustColors: custom.as_mut_ptr(),
+        Flags: CC_FULLOPEN | CC_RGBINIT,
+        ..Default::default()
+    };
+    if unsafe { ChooseColorW(&mut dlg) }.as_bool() {
+        Ok(Some(format!("#{:06x}", swap(dlg.rgbResult.0))))
+    } else {
+        let e = unsafe { CommDlgExtendedError() };
+        if e.0 == 0 {
+            Ok(None)
+        } else {
+            Err(if locale.is_en() {
+                format!("Unable to open color picker: {}", e.0)
+            } else {
+                format!("颜色选择器无法打开：{}", e.0)
+            })
+        }
     }
 }

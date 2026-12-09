@@ -222,15 +222,15 @@ fn shell_grid_4x4_solver_and_all_7_preset_layouts() {
     // Verify all 7 preset structural definitions match reference stylesheets.
     assert_eq!(BUILT_IN_THEME_PRESET_IDS.len(), 7);
     let obsidian = resolve_preset_shell_profile(BuiltInThemePresetId::ObsidianGlass);
-    assert_eq!(obsidian.navigation.outer_radii.top_right, 26.0);
-    assert_eq!(obsidian.navigation.outer_radii.bottom_right, 26.0);
-    assert_eq!(obsidian.navigation.top_inset_px, Some(22.0));
-    assert_eq!(obsidian.navigation.bottom_inset_px, Some(22.0));
+    assert_eq!(obsidian.navigation.outer_radii.top_right, 0.0);
+    assert_eq!(obsidian.navigation.outer_radii.bottom_right, 0.0);
+    assert_eq!(obsidian.navigation.top_inset_px, Some(44.0));
+    assert_eq!(obsidian.navigation.bottom_inset_px, Some(4.0));
     assert_eq!(obsidian.navigation.item_height_px, 45.0);
     assert_eq!(obsidian.default_player_bar_mode, PlayerBarMode::Compact);
 
     let paper = resolve_preset_shell_profile(BuiltInThemePresetId::PaperLight);
-    assert_eq!(paper.navigation.outer_radii.bottom_right, 26.0);
+    assert_eq!(paper.navigation.outer_radii.bottom_right, 0.0);
 
     let neon = resolve_preset_shell_profile(BuiltInThemePresetId::NeonGradient);
     let chamfer = neon.chamfer.expect("neon chamfer spec");
@@ -274,6 +274,7 @@ fn title_bar_hitboxes_pills_rule_dot_and_win32_close() {
     let layout = compute_title_bar_layout(1495.0, &model);
     assert_eq!(layout.bounds, ShellRect::new(0.0, 0.0, 1495.0, 40.0));
 
+    assert!(layout.find(&TitleBarItemKind::Forward).is_none(), "the mouse forward stack is not a second caption button");
     let back = layout.find(&TitleBarItemKind::Back).unwrap();
     assert_eq!(back.hitbox, ShellRect::new(0.0, 0.0, 46.0, 40.0));
     assert_eq!(back.visual_pill, Some(ShellRect::new(7.0, 5.0, 32.0, 30.0)));

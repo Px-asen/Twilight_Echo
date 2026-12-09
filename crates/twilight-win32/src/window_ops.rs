@@ -7,12 +7,21 @@
 //! - Associated local file argv extraction (`.tep`, `.cue`, audio formats)
 
 use std::collections::HashSet;
+use std::ffi::c_void;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use crossbeam_channel::{Receiver, Sender, unbounded};
 use serde::{Deserialize, Serialize};
 use windows::Wdk::System::SystemServices::RtlGetVersion;
-use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_IO_PENDING, ERROR_PIPE_BUSY,
+    ERROR_PIPE_CONNECTED, GetLastError, HANDLE, HWND, INVALID_HANDLE_VALUE, POINT, RECT,
+    WAIT_OBJECT_0,
+};
 use windows::Win32::Graphics::Dwm::{
     DWM_SYSTEMBACKDROP_TYPE, DWMSBT_AUTO, DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMSBT_TABBEDWINDOW,
     DWMSBT_TRANSIENTWINDOW, DWMWA_BORDER_COLOR, DWMWA_COLOR_DEFAULT, DWMWA_COLOR_NONE,
@@ -22,10 +31,22 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::Graphics::Gdi::{
     CombineRgn, CreateRectRgn, DeleteObject, HGDIOBJ, HRGN, RGN_OR, SetWindowRgn,
 };
+use windows::Win32::Storage::FileSystem::{
+    CreateFileW, FILE_FLAG_OVERLAPPED, FILE_FLAGS_AND_ATTRIBUTES, FILE_GENERIC_WRITE,
+    FILE_SHARE_NONE, FlushFileBuffers, OPEN_EXISTING, PIPE_ACCESS_INBOUND, ReadFile, WriteFile,
+};
+use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+use windows::Win32::System::Pipes::{
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
+    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT, WaitNamedPipeW,
+};
 use windows::Win32::System::Power::{
     ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
 };
 use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
+use windows::Win32::System::Threading::{
+    CreateEventW, CreateMutexW, INFINITE, ResetEvent, SetEvent, WaitForMultipleObjects,
+};
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GetCursorPos, GetWindowLongPtrW, GetWindowRect, HWND_NOTOPMOST, HWND_TOPMOST,
@@ -537,6 +558,7 @@ impl PowerBroadcastEvent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AssociatedFileKind {
     Plugin,
+    Theme,
     Cue,
     Audio,
 }
@@ -559,6 +581,8 @@ pub fn classify_associated_extension(path: &Path) -> Option<AssociatedFileKind> 
         .map(|s| format!(".{}", s.to_ascii_lowercase()))?;
     if ext == ".tep" {
         Some(AssociatedFileKind::Plugin)
+    } else if ext == ".tetheme" {
+        Some(AssociatedFileKind::Theme)
     } else if ext == ".cue" {
         Some(AssociatedFileKind::Cue)
     } else if SUPPORTED_AUDIO_EXTENSIONS.contains(&ext.as_str()) {
@@ -568,8 +592,67 @@ pub fn classify_associated_extension(path: &Path) -> Option<AssociatedFileKind> 
     }
 }
 
-/// Extracts deduplicated valid local associated file paths (`.tep`, `.cue`, audio files) from
-/// process `argv` (ignoring `argv[0]`, CLI flags, and URLs).
+fn normalize_path_lexical(path: &Path) -> PathBuf {
+    use std::path::Component;
+
+    let raw = path.to_string_lossy().replace('/', "\\");
+    let mut out = PathBuf::new();
+    let mut has_root = false;
+    let mut normal_depth = 0usize;
+    for comp in Path::new(&raw).components() {
+        match comp {
+            Component::Prefix(prefix) => {
+                out.push(prefix.as_os_str());
+            }
+            Component::RootDir => {
+                has_root = true;
+                out.push(Component::RootDir.as_os_str());
+            }
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if normal_depth > 0 {
+                    out.pop();
+                    normal_depth -= 1;
+                } else if !has_root {
+                    out.push(Component::ParentDir.as_os_str());
+                }
+            }
+            Component::Normal(part) => {
+                out.push(part);
+                normal_depth += 1;
+            }
+        }
+    }
+    if out.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        out
+    }
+}
+
+fn associated_path_dedup_key(resolved: &Path) -> String {
+    if let Ok(canon) = std::fs::canonicalize(resolved) {
+        let s = canon.to_string_lossy();
+        if let Some(unc) = s.strip_prefix(r"\\?\UNC\") {
+            return format!(r"\\{unc}").to_ascii_lowercase();
+        }
+        if let Some(local) = s.strip_prefix(r"\\?\") {
+            return local.to_ascii_lowercase();
+        }
+        return s.to_ascii_lowercase();
+    }
+    let s = resolved.to_string_lossy();
+    if let Some(unc) = s.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}").to_ascii_lowercase()
+    } else if let Some(local) = s.strip_prefix(r"\\?\") {
+        local.to_ascii_lowercase()
+    } else {
+        s.to_ascii_lowercase()
+    }
+}
+
+/// Extracts deduplicated valid local associated file paths (`.tep`, `.tetheme`, `.cue`, audio files)
+/// from process `argv` (ignoring `argv[0]`, CLI flags, and URLs).
 pub fn extract_associated_file_paths<F>(
     argv: &[String],
     cwd: &Path,
@@ -581,7 +664,10 @@ where
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for raw in argv.iter().skip(1) {
-        let trimmed = raw.trim();
+        let mut trimmed = raw.trim();
+        if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
+            trimmed = trimmed[1..trimmed.len() - 1].trim();
+        }
         if trimmed.is_empty() || trimmed.starts_with('-') || trimmed.contains('\0') {
             continue;
         }
@@ -597,13 +683,17 @@ where
         let Some(kind) = classify_associated_extension(candidate) else {
             continue;
         };
-        let resolved = if candidate.is_absolute() {
+        let joined = if candidate.is_absolute() {
             candidate.to_path_buf()
         } else {
             cwd.join(candidate)
         };
-        let key = resolved.to_string_lossy().to_ascii_lowercase();
-        if !seen.insert(key) || !file_exists(&resolved) {
+        let resolved = normalize_path_lexical(&joined);
+        if !file_exists(&resolved) {
+            continue;
+        }
+        let key = associated_path_dedup_key(&resolved);
+        if !seen.insert(key) {
             continue;
         }
         out.push(AssociatedFileEntry {
@@ -612,6 +702,582 @@ where
         });
     }
     out
+}
+
+const SINGLE_INSTANCE_MAX_PAYLOAD_BYTES: usize = 256 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SingleInstanceMessage {
+    pub cwd: String,
+    pub argv: Vec<String>,
+}
+
+fn fnv1a_hex(input: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in input.as_bytes() {
+        hash ^= u64::from(*b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+/// Computes the `(mutex_name, pipe_name)` pair for single-instance exclusion. When `scope` is
+/// `Some(...)` (such as `TWILIGHT_GPUI_PROFILE` or a test ID), both names are isolated via a
+/// stable FNV-1a hash so isolated profiles never collide with production.
+pub fn single_instance_names(scope: Option<&str>) -> (String, String) {
+    let normalized = scope
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.replace('/', "\\").to_ascii_lowercase());
+    match normalized {
+        Some(key) => {
+            let tag = fnv1a_hex(&key);
+            (
+                format!(r"Local\TwilightEchoGPUI_SingleInstance_{tag}"),
+                format!(r"\\.\pipe\TwilightEchoGPUI_SingleInstance_{tag}"),
+            )
+        }
+        None => (
+            r"Local\TwilightEchoGPUI_SingleInstance".to_string(),
+            r"\\.\pipe\TwilightEchoGPUI_SingleInstance".to_string(),
+        ),
+    }
+}
+
+/// Computes the `(mutex_name, pipe_name)` pair honoring `TWILIGHT_GPUI_PROFILE`.
+pub fn single_instance_names_for_env() -> (String, String) {
+    let profile = std::env::var("TWILIGHT_GPUI_PROFILE").ok();
+    single_instance_names(profile.as_deref())
+}
+
+/// Result of acquiring the OS-level single-instance named mutex.
+pub enum SingleInstanceAcquisition {
+    Primary(SingleInstanceLock),
+    Secondary { pipe_name: String },
+}
+
+/// RAII guard owning the Win32 named mutex (`CreateMutexW`) for the primary desktop instance.
+pub struct SingleInstanceLock {
+    handle_raw: isize,
+    mutex_name: String,
+    pipe_name: String,
+}
+
+impl SingleInstanceLock {
+    /// Attempts to acquire the single-instance mutex for `scope` (or default if `None`).
+    pub fn acquire(scope: Option<&str>) -> Win32Result<SingleInstanceAcquisition> {
+        let (mutex_name, pipe_name) = single_instance_names(scope);
+        let mutex_w = crate::error::to_wide_null(&mutex_name);
+        let handle = unsafe {
+            CreateMutexW(
+                None,
+                false,
+                windows_core::PCWSTR(mutex_w.as_ptr()),
+            )?
+        };
+        let last_err = unsafe { GetLastError() };
+        if last_err == ERROR_ALREADY_EXISTS {
+            unsafe {
+                let _ = CloseHandle(handle);
+            }
+            return Ok(SingleInstanceAcquisition::Secondary { pipe_name });
+        }
+        Ok(SingleInstanceAcquisition::Primary(Self {
+            handle_raw: handle.0 as isize,
+            mutex_name,
+            pipe_name,
+        }))
+    }
+
+    /// Acquires the single-instance mutex honoring `TWILIGHT_GPUI_PROFILE`.
+    pub fn acquire_for_env() -> Win32Result<SingleInstanceAcquisition> {
+        let profile = std::env::var("TWILIGHT_GPUI_PROFILE").ok();
+        Self::acquire(profile.as_deref())
+    }
+
+    pub fn mutex_name(&self) -> &str {
+        &self.mutex_name
+    }
+
+    pub fn pipe_name(&self) -> &str {
+        &self.pipe_name
+    }
+}
+
+impl Drop for SingleInstanceLock {
+    fn drop(&mut self) {
+        if self.handle_raw != 0 {
+            let handle = HANDLE(self.handle_raw as *mut c_void);
+            unsafe {
+                let _ = CloseHandle(handle);
+            }
+            self.handle_raw = 0;
+        }
+    }
+}
+
+struct Win32EventHandle {
+    raw: isize,
+}
+
+impl Win32EventHandle {
+    fn new_manual_reset() -> Win32Result<Self> {
+        let h = unsafe { CreateEventW(None, true, false, None)? };
+        Ok(Self { raw: h.0 as isize })
+    }
+
+    fn handle(&self) -> HANDLE {
+        HANDLE(self.raw as *mut c_void)
+    }
+}
+
+impl Drop for Win32EventHandle {
+    fn drop(&mut self) {
+        if self.raw != 0 {
+            unsafe {
+                let _ = CloseHandle(self.handle());
+            }
+            self.raw = 0;
+        }
+    }
+}
+
+/// Named-pipe IPC server receiving `{ cwd, argv }` activation payloads from secondary instances.
+pub struct SingleInstanceServer {
+    pipe_name: String,
+    alive: Arc<AtomicBool>,
+    stop_event: Arc<Win32EventHandle>,
+    events_rx: Receiver<SingleInstanceMessage>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl SingleInstanceServer {
+    pub fn start(pipe_name: impl Into<String>) -> Win32Result<Self> {
+        let pipe_name = pipe_name.into();
+        let (tx, rx) = unbounded();
+        let alive = Arc::new(AtomicBool::new(true));
+        let stop_event = Arc::new(Win32EventHandle::new_manual_reset()?);
+        let alive_worker = alive.clone();
+        let stop_worker = stop_event.clone();
+        let pipe_worker = pipe_name.clone();
+        let (ready_tx, ready_rx) = crossbeam_channel::bounded::<Win32Result<()>>(1);
+
+        let join = thread::Builder::new()
+            .name("twilight-single-instance-ipc".into())
+            .spawn(move || {
+                run_single_instance_pipe_server(
+                    &pipe_worker,
+                    tx,
+                    alive_worker,
+                    stop_worker,
+                    ready_tx,
+                );
+            })
+            .map_err(Win32Error::Io)?;
+
+        match ready_rx.recv_timeout(Duration::from_secs(3)) {
+            Ok(Ok(())) => Ok(Self {
+                pipe_name,
+                alive,
+                stop_event,
+                events_rx: rx,
+                join: Some(join),
+            }),
+            Ok(Err(err)) => {
+                alive.store(false, Ordering::Release);
+                unsafe {
+                    let _ = SetEvent(stop_event.handle());
+                }
+                let _ = join.join();
+                Err(err)
+            }
+            Err(_) => {
+                alive.store(false, Ordering::Release);
+                unsafe {
+                    let _ = SetEvent(stop_event.handle());
+                }
+                let _ = join.join();
+                Err(Win32Error::Timeout(
+                    "single-instance pipe server startup timed out".into(),
+                ))
+            }
+        }
+    }
+
+    pub fn pipe_name(&self) -> &str {
+        &self.pipe_name
+    }
+
+    pub fn events(&self) -> &Receiver<SingleInstanceMessage> {
+        &self.events_rx
+    }
+
+    pub fn stop(&mut self) {
+        if self.alive.swap(false, Ordering::AcqRel) {
+            unsafe {
+                let _ = SetEvent(self.stop_event.handle());
+            }
+        }
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+impl Drop for SingleInstanceServer {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn create_inbound_pipe_instance(pipe_w: &[u16]) -> Win32Result<HANDLE> {
+    let handle = unsafe {
+        CreateNamedPipeW(
+            windows_core::PCWSTR(pipe_w.as_ptr()),
+            PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+            8,
+            64 * 1024,
+            64 * 1024,
+            0,
+            None,
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(Win32Error::Windows(windows_core::Error::from_thread()));
+    }
+    Ok(handle)
+}
+
+fn connect_pipe_or_stop(
+    pipe: HANDLE,
+    connect_event: &Win32EventHandle,
+    stop_event: &Win32EventHandle,
+) -> Option<bool> {
+    unsafe {
+        let _ = ResetEvent(connect_event.handle());
+    }
+    let mut overlapped = OVERLAPPED {
+        hEvent: connect_event.handle(),
+        ..Default::default()
+    };
+    let res = unsafe { ConnectNamedPipe(pipe, Some(&mut overlapped)) };
+    if res.is_ok() {
+        return Some(true);
+    }
+    let code = unsafe { GetLastError() };
+    if code == ERROR_PIPE_CONNECTED {
+        return Some(true);
+    }
+    if code != ERROR_IO_PENDING {
+        return Some(false);
+    }
+    let handles = [connect_event.handle(), stop_event.handle()];
+    let wait = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
+    if wait == WAIT_OBJECT_0 {
+        let mut transferred = 0u32;
+        let ok = unsafe { GetOverlappedResult(pipe, &overlapped, &mut transferred, true) }.is_ok();
+        Some(ok)
+    } else {
+        unsafe {
+            let _ = CancelIoEx(pipe, Some(&overlapped));
+            let mut transferred = 0u32;
+            let _ = GetOverlappedResult(pipe, &overlapped, &mut transferred, true);
+        }
+        None
+    }
+}
+
+fn read_pipe_chunk_or_stop(
+    pipe: HANDLE,
+    buf: &mut [u8],
+    io_event: &Win32EventHandle,
+    stop_event: &Win32EventHandle,
+) -> Option<u32> {
+    unsafe {
+        let _ = ResetEvent(io_event.handle());
+    }
+    let mut overlapped = OVERLAPPED {
+        hEvent: io_event.handle(),
+        ..Default::default()
+    };
+    let mut read_bytes = 0u32;
+    let res = unsafe { ReadFile(pipe, Some(buf), Some(&mut read_bytes), Some(&mut overlapped)) };
+    if res.is_ok() {
+        return Some(read_bytes);
+    }
+    let code = unsafe { GetLastError() };
+    if code != ERROR_IO_PENDING {
+        return Some(0);
+    }
+    let handles = [io_event.handle(), stop_event.handle()];
+    let wait = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
+    if wait == WAIT_OBJECT_0 {
+        let mut transferred = 0u32;
+        if unsafe { GetOverlappedResult(pipe, &overlapped, &mut transferred, true) }.is_ok() {
+            Some(transferred)
+        } else {
+            Some(0)
+        }
+    } else {
+        unsafe {
+            let _ = CancelIoEx(pipe, Some(&overlapped));
+            let mut transferred = 0u32;
+            let _ = GetOverlappedResult(pipe, &overlapped, &mut transferred, true);
+        }
+        None
+    }
+}
+
+fn run_single_instance_pipe_server(
+    pipe_name: &str,
+    tx: Sender<SingleInstanceMessage>,
+    alive: Arc<AtomicBool>,
+    stop_event: Arc<Win32EventHandle>,
+    ready_tx: Sender<Win32Result<()>>,
+) {
+    let io_event = match Win32EventHandle::new_manual_reset() {
+        Ok(ev) => ev,
+        Err(err) => {
+            let _ = ready_tx.send(Err(err));
+            return;
+        }
+    };
+    let pipe_w = crate::error::to_wide_null(pipe_name);
+    let mut initial_pipe = match create_inbound_pipe_instance(&pipe_w) {
+        Ok(h) => Some(h),
+        Err(err) => {
+            let _ = ready_tx.send(Err(err));
+            return;
+        }
+    };
+    let _ = ready_tx.send(Ok(()));
+
+    while alive.load(Ordering::Acquire) {
+        let pipe = match initial_pipe.take() {
+            Some(h) => h,
+            None => match create_inbound_pipe_instance(&pipe_w) {
+                Ok(h) => h,
+                Err(_) => break,
+            },
+        };
+        match connect_pipe_or_stop(pipe, &io_event, &stop_event) {
+            Some(true) => {}
+            Some(false) => {
+                unsafe {
+                    let _ = CloseHandle(pipe);
+                }
+                continue;
+            }
+            None => {
+                unsafe {
+                    let _ = CloseHandle(pipe);
+                }
+                break;
+            }
+        }
+        if !alive.load(Ordering::Acquire) {
+            unsafe {
+                let _ = DisconnectNamedPipe(pipe);
+                let _ = CloseHandle(pipe);
+            }
+            break;
+        }
+
+        let mut payload = Vec::new();
+        let mut buf = [0u8; 4096];
+        let mut aborted = false;
+        loop {
+            if !alive.load(Ordering::Acquire) {
+                aborted = true;
+                break;
+            }
+            let Some(read_bytes) = read_pipe_chunk_or_stop(pipe, &mut buf, &io_event, &stop_event)
+            else {
+                aborted = true;
+                break;
+            };
+            if read_bytes == 0 {
+                break;
+            }
+            let next_len = payload.len() + (read_bytes as usize);
+            if next_len > SINGLE_INSTANCE_MAX_PAYLOAD_BYTES {
+                payload.clear();
+                break;
+            }
+            payload.extend_from_slice(&buf[..read_bytes as usize]);
+        }
+
+        unsafe {
+            let _ = DisconnectNamedPipe(pipe);
+            let _ = CloseHandle(pipe);
+        }
+
+        if !aborted
+            && !payload.is_empty()
+            && let Ok(msg) = serde_json::from_slice::<SingleInstanceMessage>(&payload)
+        {
+            let _ = tx.send(msg);
+        }
+    }
+    if let Some(leftover) = initial_pipe.take() {
+        unsafe {
+            let _ = CloseHandle(leftover);
+        }
+    }
+}
+
+/// Forwards `{ cwd, argv }` to an active primary instance over the single-instance named pipe.
+pub fn send_single_instance_message(
+    pipe_name: &str,
+    msg: &SingleInstanceMessage,
+) -> Win32Result<()> {
+    let bytes = serde_json::to_vec(msg)?;
+    if bytes.len() > SINGLE_INSTANCE_MAX_PAYLOAD_BYTES {
+        return Err(Win32Error::InvalidArgument(
+            "single-instance payload exceeds 256 KiB".into(),
+        ));
+    }
+    let pipe_w = crate::error::to_wide_null(pipe_name);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let handle = loop {
+        match unsafe {
+            CreateFileW(
+                windows_core::PCWSTR(pipe_w.as_ptr()),
+                FILE_GENERIC_WRITE.0,
+                FILE_SHARE_NONE,
+                None,
+                OPEN_EXISTING,
+                FILE_FLAGS_AND_ATTRIBUTES(0),
+                None,
+            )
+        } {
+            Ok(h) => break h,
+            Err(err) => {
+                let last = unsafe { GetLastError() };
+                if (last == ERROR_PIPE_BUSY || last == ERROR_FILE_NOT_FOUND)
+                    && Instant::now() < deadline
+                {
+                    if last == ERROR_PIPE_BUSY {
+                        unsafe {
+                            let _ = WaitNamedPipeW(windows_core::PCWSTR(pipe_w.as_ptr()), 200);
+                        }
+                    } else {
+                        thread::sleep(Duration::from_millis(30));
+                    }
+                    continue;
+                }
+                return Err(Win32Error::Windows(err));
+            }
+        }
+    };
+
+    let mut written = 0u32;
+    let write_res = unsafe { WriteFile(handle, Some(&bytes), Some(&mut written), None) };
+    unsafe {
+        let _ = FlushFileBuffers(handle);
+        let _ = CloseHandle(handle);
+    }
+    write_res?;
+    if written as usize != bytes.len() {
+        return Err(Win32Error::Message(
+            "incomplete write to single-instance pipe".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Validates an external `http://` or `https://` URL before opening it with the OS shell.
+pub fn validate_external_http_url(url: &str) -> Win32Result<&str> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.len() >= 4096 {
+        return Err(Win32Error::InvalidArgument("invalid external URL length".into()));
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if !(lower.starts_with("https://") || lower.starts_with("http://")) {
+        return Err(Win32Error::InvalidArgument(
+            "only http:// and https:// URLs can be opened externally".into(),
+        ));
+    }
+    Ok(trimmed)
+}
+
+/// Opens an `http://` or `https://` URL in the user's default Windows browser via `ShellExecuteW`.
+pub fn open_external_url(url: &str) -> Win32Result<()> {
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows_core::{PCWSTR, w};
+
+    let validated = validate_external_http_url(url)?;
+    let url_w = crate::error::to_wide_null(validated);
+    let hinst = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            PCWSTR(url_w.as_ptr()),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        )
+    };
+    if (hinst.0 as isize) <= 32 {
+        return Err(Win32Error::Message(format!(
+            "ShellExecuteW failed with code {}",
+            hinst.0 as isize
+        )));
+    }
+    Ok(())
+}
+
+/// Opens a directory in Windows Explorer via `ShellExecuteW("open")`.
+pub fn open_directory_in_explorer(dir: &Path) -> Win32Result<()> {
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows_core::{PCWSTR, w};
+
+    if !dir.is_dir() {
+        return Err(Win32Error::InvalidArgument(format!(
+            "directory does not exist: {}",
+            dir.display()
+        )));
+    }
+    let dir_w = crate::error::to_wide_null(&dir.to_string_lossy());
+    let hinst = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            PCWSTR(dir_w.as_ptr()),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        )
+    };
+    if (hinst.0 as isize) <= 32 {
+        return Err(Win32Error::Message(format!(
+            "ShellExecuteW failed with code {}",
+            hinst.0 as isize
+        )));
+    }
+    Ok(())
+}
+
+/// Reveals an existing file or directory in Windows Explorer (`explorer.exe /select,<path>`).
+pub fn reveal_file_in_explorer(path: &Path) -> Win32Result<()> {
+    if !path.exists() {
+        return Err(Win32Error::InvalidArgument(format!(
+            "path does not exist: {}",
+            path.display()
+        )));
+    }
+    if path.is_dir() {
+        return open_directory_in_explorer(path);
+    }
+    std::process::Command::new("explorer.exe")
+        .arg(format!("/select,{}", path.display()))
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| Win32Error::Message(format!("failed to launch explorer.exe: {e}")))
 }
 
 #[cfg(test)]
@@ -771,14 +1437,148 @@ mod tests {
             "tracks/demo.flac".into(),
             "tracks/demo.flac".into(),
             "skin.tep".into(),
+            "aurora.tetheme".into(),
             "disc.cue".into(),
             "notes.txt".into(),
         ];
         let cwd = Path::new(r"D:\Music");
         let found = extract_associated_file_paths(&argv, cwd, |_| true);
-        assert_eq!(found.len(), 3);
+        assert_eq!(found.len(), 4);
         assert_eq!(found[0].kind, AssociatedFileKind::Audio);
         assert_eq!(found[1].kind, AssociatedFileKind::Plugin);
-        assert_eq!(found[2].kind, AssociatedFileKind::Cue);
+        assert_eq!(found[2].kind, AssociatedFileKind::Theme);
+        assert_eq!(found[3].kind, AssociatedFileKind::Cue);
+    }
+
+    #[test]
+    fn single_instance_mutex_and_named_pipe_forward_roundtrip() {
+        let scope = format!(
+            "test-profile-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        );
+        let (default_mutex, default_pipe) = single_instance_names(None);
+        let (scoped_mutex, scoped_pipe) = single_instance_names(Some(&scope));
+        assert_ne!(default_mutex, scoped_mutex);
+        assert_ne!(default_pipe, scoped_pipe);
+
+        let primary = match SingleInstanceLock::acquire(Some(&scope)).expect("acquire primary") {
+            SingleInstanceAcquisition::Primary(lock) => lock,
+            SingleInstanceAcquisition::Secondary { .. } => panic!("expected primary"),
+        };
+
+        // Second acquisition with the same scope must detect ERROR_ALREADY_EXISTS.
+        let secondary_pipe =
+            match SingleInstanceLock::acquire(Some(&scope)).expect("acquire secondary") {
+                SingleInstanceAcquisition::Primary(_) => panic!("expected secondary"),
+                SingleInstanceAcquisition::Secondary { pipe_name } => pipe_name,
+            };
+        assert_eq!(secondary_pipe, primary.pipe_name());
+
+        let mut server =
+            SingleInstanceServer::start(primary.pipe_name()).expect("start named pipe server");
+        let msg = SingleInstanceMessage {
+            cwd: r"D:\Music".into(),
+            argv: vec![
+                "twilight-echo-gpui.exe".into(),
+                "tracks/hello.flac".into(),
+                "custom.tetheme".into(),
+            ],
+        };
+        send_single_instance_message(&secondary_pipe, &msg).expect("send forward message");
+
+        let received = server
+            .events()
+            .recv_timeout(Duration::from_secs(2))
+            .expect("receive forwarded message");
+        assert_eq!(received, msg);
+
+        server.stop();
+        drop(primary);
+
+        // Re-acquiring after dropping primary must succeed again as Primary.
+        match SingleInstanceLock::acquire(Some(&scope)).expect("re-acquire primary") {
+            SingleInstanceAcquisition::Primary(_) => {}
+            SingleInstanceAcquisition::Secondary { .. } => panic!("expected primary after drop"),
+        }
+    }
+
+    #[test]
+    fn extract_associated_file_paths_strips_quotes_and_deduplicates_normalized_paths() {
+        let cwd = Path::new(r"D:\Music");
+        let quoted_argv = vec![
+            "twilight-echo-gpui.exe".into(),
+            "\"--safe-mode\"".into(),
+            "\"https://example.com/stream.flac\"".into(),
+            "\"D:\\path\\demo.flac\"".into(),
+            "\"aurora.tetheme\"".into(),
+        ];
+        let quoted = extract_associated_file_paths(&quoted_argv, cwd, |_| true);
+        assert_eq!(quoted.len(), 2);
+        assert_eq!(quoted[0].path, PathBuf::from(r"D:\path\demo.flac"));
+        assert_eq!(quoted[0].kind, AssociatedFileKind::Audio);
+        assert_eq!(quoted[1].path, PathBuf::from(r"D:\Music\aurora.tetheme"));
+        assert_eq!(quoted[1].kind, AssociatedFileKind::Theme);
+
+        let dup_argv = vec![
+            "twilight-echo-gpui.exe".into(),
+            "song.flac".into(),
+            r".\SONG.FLAC".into(),
+            "sub/../song.flac".into(),
+            "D:/Music/song.flac".into(),
+        ];
+        let deduped = extract_associated_file_paths(&dup_argv, cwd, |_| true);
+        assert_eq!(deduped.len(), 1);
+        assert_eq!(deduped[0].path, PathBuf::from(r"D:\Music\song.flac"));
+        assert_eq!(deduped[0].kind, AssociatedFileKind::Audio);
+    }
+
+    #[test]
+    fn single_instance_server_start_connect_stop_stress_loop() {
+        let base_scope = format!(
+            "stress-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        );
+        for iter in 0..40u32 {
+            let scope = format!("{base_scope}-{iter}");
+            let (_, pipe_name) = single_instance_names(Some(&scope));
+            let mut server =
+                SingleInstanceServer::start(&pipe_name).expect("start pipe server");
+            if iter % 2 == 0 {
+                let msg = SingleInstanceMessage {
+                    cwd: r"D:\Music".into(),
+                    argv: vec!["twilight-echo-gpui.exe".into(), format!("track-{iter}.flac")],
+                };
+                send_single_instance_message(&pipe_name, &msg).expect("send message");
+                let got = server
+                    .events()
+                    .recv_timeout(Duration::from_secs(2))
+                    .expect("receive message");
+                assert_eq!(got, msg);
+            }
+            server.stop();
+        }
+    }
+
+    #[test]
+    fn external_url_and_explorer_reveal_validate_inputs() {
+        assert_eq!(
+            validate_external_http_url("  https://github.com/Px-asen/Twilight_Echo  ").unwrap(),
+            "https://github.com/Px-asen/Twilight_Echo"
+        );
+        assert!(validate_external_http_url("").is_err());
+        assert!(validate_external_http_url("javascript:alert(1)").is_err());
+        assert!(validate_external_http_url("file:///C:/Windows/System32/cmd.exe").is_err());
+
+        let missing = Path::new(r"D:\__nonexistent_twilight_probe_dir__\file.bin");
+        assert!(open_directory_in_explorer(missing).is_err());
+        assert!(reveal_file_in_explorer(missing).is_err());
     }
 }

@@ -11,7 +11,8 @@ use windows::UI::ViewManagement::{UIColorType, UISettings};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Shell::{
-    ITaskbarList3, THB_FLAGS, THB_ICON, THB_TOOLTIP, THBF_DISABLED, THBF_ENABLED, THBN_CLICKED,
+    ITaskbarList3, TBPFLAG, TBPF_ERROR, TBPF_INDETERMINATE, TBPF_NOPROGRESS, TBPF_NORMAL,
+    TBPF_PAUSED, THB_FLAGS, THB_ICON, THB_TOOLTIP, THBF_DISABLED, THBF_ENABLED, THBN_CLICKED,
     THUMBBUTTON, TaskbarList,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -20,6 +21,103 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows_core::PCWSTR;
 
 use crate::error::{ComApartmentGuard, OwnedIcon, Win32Error, Win32Result, to_wide_null};
+use crate::locale::Win32Locale;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskbarEvent {
+    Created,
+    Command(ThumbbarCommand),
+    BrowserHistory { forward: bool, at: std::time::Instant },
+}
+
+/// Main HWND subclass for taskbar notifications and Windows browser back/forward keys.
+pub struct TaskbarWindowHook {
+    hwnd: HWND,
+    sender: Box<crossbeam_channel::Sender<TaskbarEvent>>,
+    receiver: crossbeam_channel::Receiver<TaskbarEvent>,
+}
+
+unsafe extern "system" fn taskbar_subclass(
+    hwnd: HWND,
+    message: u32,
+    wparam: windows::Win32::Foundation::WPARAM,
+    lparam: windows::Win32::Foundation::LPARAM,
+    _: usize,
+    data: usize,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
+    use windows::Win32::UI::WindowsAndMessaging::{WM_COMMAND, WM_NCDESTROY};
+    let sender = unsafe { &*(data as *const crossbeam_channel::Sender<TaskbarEvent>) };
+    if message == windows::Win32::UI::WindowsAndMessaging::WM_APPCOMMAND {
+        // GET_APPCOMMAND_LPARAM excludes the high four device-type bits.
+        match ((lparam.0 as usize >> 16) & 0x0fff) as u16 {
+            command @ (1 | 2) => {
+                let _ = sender.send(TaskbarEvent::BrowserHistory { forward: command == 2, at: std::time::Instant::now() });
+                return windows::Win32::Foundation::LRESULT(1);
+            }
+            _ => {}
+        }
+    }
+    // A scroll view or floating panel may own GPUI's hitbox; side buttons are window
+    // shortcuts. Leave the ordinary mouse release to GPUI to balance its mouse-down.
+    if message == windows::Win32::UI::WindowsAndMessaging::WM_XBUTTONUP {
+        let button = (wparam.0 >> 16) & 0xffff;
+        if matches!(button, 1 | 2) {
+            let _ = sender.send(TaskbarEvent::BrowserHistory { forward: button == 2, at: std::time::Instant::now() });
+        }
+    }
+    if message == taskbar_button_created_message() {
+        let _ = sender.send(TaskbarEvent::Created);
+    }
+    if message == WM_COMMAND
+        && let Some(command) = parse_thumbbar_command(wparam.0)
+    {
+        let _ = sender.send(TaskbarEvent::Command(command));
+    }
+    if message == WM_NCDESTROY {
+        unsafe {
+            let _ = RemoveWindowSubclass(hwnd, Some(taskbar_subclass), 0x5445);
+        }
+    }
+    unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+}
+
+impl TaskbarWindowHook {
+    pub fn install(hwnd: HWND) -> Win32Result<Self> {
+        let (sender, receiver) = crossbeam_channel::unbounded();
+        let sender = Box::new(sender);
+        unsafe {
+            windows::Win32::UI::Shell::SetWindowSubclass(
+                hwnd,
+                Some(taskbar_subclass),
+                0x5445,
+                &*sender as *const _ as usize,
+            )
+            .ok()?;
+        }
+        Ok(Self {
+            hwnd,
+            sender,
+            receiver,
+        })
+    }
+    pub fn events(&self) -> &crossbeam_channel::Receiver<TaskbarEvent> {
+        &self.receiver
+    }
+}
+impl Drop for TaskbarWindowHook {
+    fn drop(&mut self) {
+        // Keep the callback data allocated until Windows has stopped referencing it.
+        unsafe {
+            let _ = windows::Win32::UI::Shell::RemoveWindowSubclass(
+                self.hwnd,
+                Some(taskbar_subclass),
+                0x5445,
+            );
+        }
+        let _ = &self.sender;
+    }
+}
 
 pub const THUMBBAR_BTN_PREVIOUS: u32 = 0;
 pub const THUMBBAR_BTN_PLAY_PAUSE: u32 = 1;
@@ -56,6 +154,7 @@ pub struct ThumbbarState {
     pub favorite_liked: bool,
     pub favorite_loading: bool,
     pub dark_system_ui: bool,
+    pub locale: Win32Locale,
 }
 
 impl ThumbbarState {
@@ -65,14 +164,15 @@ impl ThumbbarState {
 
     pub fn signature(&self) -> String {
         format!(
-            "{}:{}:{}:{}:{}:{}:{}",
+            "{}:{}:{}:{}:{}:{}:{}:{}",
             self.enabled,
             self.track_id.as_deref().unwrap_or(""),
             self.is_playing,
             self.favorite_available,
             self.favorite_liked,
             self.favorite_loading,
-            self.dark_system_ui
+            self.dark_system_ui,
+            self.locale.code()
         )
     }
 }
@@ -183,7 +283,29 @@ fn fill_tooltip(buf: &mut [u16; 260], text: &str) {
     }
 }
 
-/// Manages `ITaskbarList3` thumbbar buttons for a single main window `HWND`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TaskbarProgressState {
+    #[default]
+    NoProgress,
+    Indeterminate,
+    Normal,
+    Error,
+    Paused,
+}
+
+impl TaskbarProgressState {
+    pub fn to_tbpflag(self) -> TBPFLAG {
+        match self {
+            Self::NoProgress => TBPF_NOPROGRESS,
+            Self::Indeterminate => TBPF_INDETERMINATE,
+            Self::Normal => TBPF_NORMAL,
+            Self::Error => TBPF_ERROR,
+            Self::Paused => TBPF_PAUSED,
+        }
+    }
+}
+
+/// Manages `ITaskbarList3` thumbbar buttons and taskbar progress for a single main window `HWND`.
 pub struct TaskbarThumbbar {
     list: ITaskbarList3,
     hr_initialized: bool,
@@ -191,6 +313,7 @@ pub struct TaskbarThumbbar {
     asset_dir: Option<std::path::PathBuf>,
     added_for_hwnd: Option<isize>,
     last_signature: String,
+    last_progress_sig: Option<(isize, TaskbarProgressState, u64, u64)>,
     // Must stay last so `list` (and any COM state) is released before `CoUninitialize`.
     _com: ComApartmentGuard,
 }
@@ -208,6 +331,7 @@ impl TaskbarThumbbar {
             asset_dir: asset_dir.map(Path::to_path_buf),
             added_for_hwnd: None,
             last_signature: String::new(),
+            last_progress_sig: None,
             _com: com,
         })
     }
@@ -255,16 +379,42 @@ impl TaskbarThumbbar {
     }
 
     /// Resets cached `added_for_hwnd` when Explorer emits `TaskbarButtonCreated` so the next refresh
-    /// calls `ThumbBarAddButtons` instead of `ThumbBarUpdateButtons`.
+    /// calls `ThumbBarAddButtons` instead of `ThumbBarUpdateButtons`, and clears cached progress.
     pub fn on_taskbar_button_created(&mut self) {
         self.hr_initialized = false;
         self.added_for_hwnd = None;
         self.last_signature.clear();
+        self.last_progress_sig = None;
     }
 
-    /// Applies or updates the 4 thumbbar buttons for `hwnd`. Returns `Ok(true)` if the taskbar was
-    /// updated, `Ok(false)` if skipped due to identical signature or if Explorer shell is not ready.
-    pub fn refresh(&mut self, hwnd: HWND, state: &ThumbbarState, force: bool) -> Win32Result<bool> {
+    fn normalize_progress_args(
+        state: TaskbarProgressState,
+        completed: u64,
+        total: u64,
+    ) -> (u64, u64) {
+        match state {
+            TaskbarProgressState::NoProgress | TaskbarProgressState::Indeterminate => (0, 0),
+            TaskbarProgressState::Normal
+            | TaskbarProgressState::Error
+            | TaskbarProgressState::Paused => {
+                if total > 0 {
+                    (completed.min(total), total)
+                } else {
+                    (0, 0)
+                }
+            }
+        }
+    }
+
+    /// Updates the Windows taskbar progress indicator (`ITaskbarList3::SetProgressState` and
+    /// `SetProgressValue`) on the UI STA thread, deduplicating identical updates.
+    pub fn set_progress(
+        &mut self,
+        hwnd: HWND,
+        state: TaskbarProgressState,
+        completed: u64,
+        total: u64,
+    ) -> Win32Result<bool> {
         if hwnd.is_invalid() {
             return Err(Win32Error::InvalidArgument("invalid HWND".into()));
         }
@@ -274,7 +424,57 @@ impl TaskbarThumbbar {
             }
             self.hr_initialized = true;
         }
-        let sig = state.signature();
+        let (norm_completed, norm_total) = Self::normalize_progress_args(state, completed, total);
+        let sig = (hwnd.0 as isize, state, norm_completed, norm_total);
+        if self.last_progress_sig == Some(sig) {
+            return Ok(false);
+        }
+        unsafe {
+            self.list.SetProgressState(hwnd, state.to_tbpflag())?;
+            if matches!(
+                state,
+                TaskbarProgressState::Normal
+                    | TaskbarProgressState::Error
+                    | TaskbarProgressState::Paused
+            ) && norm_total > 0
+            {
+                self.list
+                    .SetProgressValue(hwnd, norm_completed, norm_total)?;
+            }
+        }
+        self.last_progress_sig = Some(sig);
+        Ok(true)
+    }
+
+    /// Clears the taskbar progress indicator for `hwnd` (`TBPF_NOPROGRESS`).
+    pub fn clear_progress(&mut self, hwnd: HWND) -> Win32Result<bool> {
+        self.set_progress(hwnd, TaskbarProgressState::NoProgress, 0, 0)
+    }
+
+    /// Applies or updates the 4 thumbbar buttons for `hwnd`. Returns `Ok(true)` if the taskbar was
+    /// updated, `Ok(false)` if skipped due to identical signature or if Explorer shell is not ready.
+    pub fn refresh(&mut self, hwnd: HWND, state: &ThumbbarState, force: bool) -> Win32Result<bool> {
+        self.refresh_with_locale(hwnd, state, state.locale, force)
+    }
+
+    /// Applies or updates the 4 thumbbar buttons for `hwnd` using an explicit `locale` for tooltips.
+    pub fn refresh_with_locale(
+        &mut self,
+        hwnd: HWND,
+        state: &ThumbbarState,
+        locale: Win32Locale,
+        force: bool,
+    ) -> Win32Result<bool> {
+        if hwnd.is_invalid() {
+            return Err(Win32Error::InvalidArgument("invalid HWND".into()));
+        }
+        if !self.hr_initialized {
+            if unsafe { self.list.HrInit() }.is_err() {
+                return Ok(false);
+            }
+            self.hr_initialized = true;
+        }
+        let sig = format!("{}:{}", state.signature(), locale.code());
         let hwnd_raw = hwnd.0 as isize;
         let needs_add = self.added_for_hwnd != Some(hwnd_raw);
         if !force && !needs_add && sig == self.last_signature {
@@ -314,7 +514,7 @@ impl TaskbarThumbbar {
         buttons[0].iId = THUMBBAR_BTN_PREVIOUS;
         buttons[0].hIcon = prev_icon;
         buttons[0].dwFlags = hidden_or_disabled(has_track);
-        fill_tooltip(&mut buttons[0].szTip, "上一首");
+        fill_tooltip(&mut buttons[0].szTip, locale.l("上一首", "Previous"));
 
         // Button 1: Play / Pause
         buttons[1].dwMask = THB_ICON | THB_TOOLTIP | THB_FLAGS;
@@ -323,7 +523,11 @@ impl TaskbarThumbbar {
         buttons[1].dwFlags = hidden_or_disabled(has_track);
         fill_tooltip(
             &mut buttons[1].szTip,
-            if state.is_playing { "暂停" } else { "播放" },
+            if state.is_playing {
+                locale.l("暂停", "Pause")
+            } else {
+                locale.l("播放", "Play")
+            },
         );
 
         // Button 2: Next
@@ -331,7 +535,7 @@ impl TaskbarThumbbar {
         buttons[2].iId = THUMBBAR_BTN_NEXT;
         buttons[2].hIcon = next_icon;
         buttons[2].dwFlags = hidden_or_disabled(has_track);
-        fill_tooltip(&mut buttons[2].szTip, "下一首");
+        fill_tooltip(&mut buttons[2].szTip, locale.l("下一首", "Next"));
 
         // Button 3: Favorite
         buttons[3].dwMask = THB_ICON | THB_TOOLTIP | THB_FLAGS;
@@ -340,11 +544,11 @@ impl TaskbarThumbbar {
         buttons[3].dwFlags =
             hidden_or_disabled(has_track && state.favorite_available && !state.favorite_loading);
         let fav_tip = if state.favorite_loading {
-            "正在更新喜欢状态"
+            locale.l("正在更新喜欢状态", "Updating favorite…")
         } else if state.favorite_liked {
-            "取消喜欢"
+            locale.l("取消喜欢", "Remove favorite")
         } else {
-            "喜欢"
+            locale.l("喜欢", "Favorite")
         };
         fill_tooltip(&mut buttons[3].szTip, fav_tip);
 
@@ -418,5 +622,54 @@ mod tests {
         bar.on_taskbar_button_created();
         assert!(!bar.is_shell_ready());
         assert_ne!(taskbar_button_created_message(), 0);
+    }
+
+    #[test]
+    fn maps_progress_states_and_deduplicates_taskbar_progress() {
+        assert_eq!(TaskbarProgressState::NoProgress.to_tbpflag(), TBPF_NOPROGRESS);
+        assert_eq!(
+            TaskbarProgressState::Indeterminate.to_tbpflag(),
+            TBPF_INDETERMINATE
+        );
+        assert_eq!(TaskbarProgressState::Normal.to_tbpflag(), TBPF_NORMAL);
+        assert_eq!(TaskbarProgressState::Error.to_tbpflag(), TBPF_ERROR);
+        assert_eq!(TaskbarProgressState::Paused.to_tbpflag(), TBPF_PAUSED);
+
+        assert_eq!(
+            TaskbarThumbbar::normalize_progress_args(TaskbarProgressState::Normal, 150, 100),
+            (100, 100)
+        );
+        assert_eq!(
+            TaskbarThumbbar::normalize_progress_args(TaskbarProgressState::Indeterminate, 50, 100),
+            (0, 0)
+        );
+
+        let mut bar = TaskbarThumbbar::new(None).expect("ITaskbarList3 CoCreateInstance");
+        assert!(
+            bar.set_progress(HWND::default(), TaskbarProgressState::Normal, 1, 10)
+                .is_err()
+        );
+        if !bar.is_shell_ready() {
+            assert_eq!(
+                bar.set_progress(HWND(1 as _), TaskbarProgressState::Normal, 10, 100)
+                    .expect("graceful noop when shell not ready"),
+                false
+            );
+            assert_eq!(
+                bar.clear_progress(HWND(1 as _))
+                    .expect("graceful clear noop"),
+                false
+            );
+        } else {
+            // Even with shell ready, a hidden dummy HWND or valid HWND exercises COM deduplication.
+            bar.last_progress_sig = Some((1, TaskbarProgressState::Normal, 42, 100));
+            assert_eq!(
+                bar.set_progress(HWND(1 as _), TaskbarProgressState::Normal, 42, 100)
+                    .expect("identical signature skipped"),
+                false
+            );
+            bar.on_taskbar_button_created();
+            assert!(bar.last_progress_sig.is_none());
+        }
     }
 }

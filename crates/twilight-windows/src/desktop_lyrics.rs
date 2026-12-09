@@ -16,31 +16,33 @@ use gpui::{
     Window, WindowOptions, div, point, px,
 };
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use twilight_gpu_fx::lyric_fx;
 use twilight_gpu_fx::{KaraokeMaskPlan, KaraokeWordTiming, build_karaoke_mask_plan};
-use twilight_theme::ThemeIconSlot;
-use twilight_ui::{ThemeIcon, hsla_from_rgb_u8};
+use twilight_ui::{ActiveLocaleState, UiLocale, hsla_from_rgb_u8, l};
 use twilight_win32::window_ops::{
     DESKTOP_LYRICS_HOVER_CHECK_INTERVAL_MS, DesktopLyricsHoverTracker, DesktopLyricsWindowConfig,
     TASKBAR_TOPMOST_GUARD_INTERVAL_MS, constrain_desktop_lyrics_bounds, taskbar_lyrics_bounds,
 };
+
+use twilight_ui::lyric_text;
 
 #[cfg(target_os = "windows")]
 use crate::common::{extract_win32_hwnd, move_win32_window};
 #[cfg(target_os = "windows")]
 use twilight_win32::window_ops::{apply_desktop_lyrics_window_styles, enforce_taskbar_topmost};
 
-/// Default floating horizontal desktop lyrics dimensions (`860x136`).
-pub const DEFAULT_DESKTOP_LYRICS_WIDTH: i32 = 860;
-pub const DEFAULT_DESKTOP_LYRICS_HEIGHT: i32 = 136;
+/// Default floating horizontal desktop lyrics dimensions (`960x196`).
+pub const DEFAULT_DESKTOP_LYRICS_WIDTH: i32 = 960;
+pub const DEFAULT_DESKTOP_LYRICS_HEIGHT: i32 = 196;
 
-/// Horizontal floating bounds clamps (`420..=1800 x 84..=360`).
-pub const DESKTOP_LYRICS_MIN_WIDTH: i32 = 420;
-pub const DESKTOP_LYRICS_MAX_WIDTH: i32 = 1800;
-pub const DESKTOP_LYRICS_MIN_HEIGHT: i32 = 84;
-pub const DESKTOP_LYRICS_MAX_HEIGHT: i32 = 360;
+/// Horizontal floating bounds clamps (`480..=1920 x 140..=320`).
+pub const DESKTOP_LYRICS_MIN_WIDTH: i32 = 480;
+pub const DESKTOP_LYRICS_MAX_WIDTH: i32 = 1920;
+pub const DESKTOP_LYRICS_MIN_HEIGHT: i32 = 140;
+pub const DESKTOP_LYRICS_MAX_HEIGHT: i32 = 320;
 
 /// Vertical desktop lyrics defaults and clamps (`176x610`).
 pub const DESKTOP_LYRICS_VERTICAL_DEFAULT_WIDTH: i32 = 176;
@@ -56,8 +58,8 @@ pub const DESKTOP_LYRICS_BOTTOM_MARGIN_PX: i32 = 56;
 pub const DESKTOP_LYRICS_TOOLBAR_HOVER_DELAY_MS: u64 = 500;
 /// Hover delay while locked before revealing the `30x30px` unlock button (`500ms`).
 pub const DESKTOP_LYRICS_LOCKED_HOVER_DELAY_MS: u64 = 500;
-/// Default hide-when-paused delay (`6s`).
-pub const DEFAULT_PAUSE_HIDE_DELAY_SECS: u32 = 6;
+/// Default hide-when-paused delay (`5s`).
+pub const DEFAULT_PAUSE_HIDE_DELAY_SECS: u32 = 5;
 /// Unlock pill square size inside the locked overlay (`30x30px`).
 pub const DESKTOP_LYRICS_UNLOCK_BUTTON_SIZE_PX: i32 = 30;
 /// Top padding before the unlock button center anchor (`7px` overlay top).
@@ -195,7 +197,7 @@ pub struct DesktopLyricsClockSnapshot {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct DesktopLyricsSettingsV3 {
     pub placement: DesktopLyricsPlacement,
     pub taskbar_width: i32,
@@ -312,7 +314,7 @@ impl DesktopLyricsSettingsV3 {
         self.background_opacity = self.background_opacity.clamp(0, 60);
         self.shadow_strength = self.shadow_strength.clamp(0, 100);
         self.motion_intensity = self.motion_intensity.clamp(0, 100);
-        self.pause_hide_delay_seconds = self.pause_hide_delay_seconds.min(30);
+        self.pause_hide_delay_seconds = self.pause_hide_delay_seconds.clamp(2, 30);
         if self.font_family.trim().is_empty() {
             self.font_family = "MiSans".to_string();
         }
@@ -345,6 +347,12 @@ impl DesktopLyricsSettingsV3 {
             s.romanization_visible = false;
             s.always_on_top = true;
             s.locked = true;
+        } else {
+            let visible = s.resolve_bounds(display_bounds, work_area);
+            s.window_x = visible.x;
+            s.window_y = visible.y;
+            s.window_width = visible.width;
+            s.window_height = visible.height;
         }
         s
     }
@@ -497,6 +505,14 @@ pub fn word_karaoke_progress(word: &DesktopLyricsWord, position_ms: f64) -> f64 
     ((position_ms - word.start_ms as f64) / duration).clamp(0.0, 1.0)
 }
 
+/// The original desktop slot shrinks long lines down to 72%, then clips the remainder.
+pub fn desktop_lyrics_fit_scale(content_extent: f32, available_extent: f32) -> f32 {
+    if !content_extent.is_finite() || content_extent <= 0.0 || available_extent <= 0.0 {
+        return 1.0;
+    }
+    (available_extent / content_extent).clamp(0.72, 1.0)
+}
+
 /// Builds a `twilight-gpu-fx` `KaraokeMaskPlan` from `DesktopLyricsLine` words for DX11 rendering.
 pub fn build_line_karaoke_plan(
     line: &DesktopLyricsLine,
@@ -561,9 +577,73 @@ pub fn unlock_button_rect(window_width: i32) -> LogicalRect {
 #[derive(Clone, Default)]
 pub struct DesktopLyricsCallbacks {
     pub on_transport: Option<Arc<dyn Fn(DesktopLyricsTransportAction) + Send + Sync>>,
+    pub persist: Option<
+        Arc<
+            dyn Fn(&DesktopLyricsSettingsV3, &DesktopLyricsSettingsV3) -> DesktopLyricsReceipt
+                + Send
+                + Sync,
+        >,
+    >,
     pub on_settings_patch: Option<Arc<dyn Fn(DesktopLyricsSettingsV3) + Send + Sync>>,
     pub on_close: Option<Arc<dyn Fn() + Send + Sync>>,
     pub on_bounds_committed: Option<Arc<dyn Fn(LogicalRect) + Send + Sync>>,
+}
+
+pub struct DesktopLyricsReceipt {
+    pub current: DesktopLyricsSettingsV3,
+    pub error: Option<String>,
+}
+
+/// Native color chooser used by desktop-lyric settings. Run on a background task.
+#[cfg(windows)]
+pub fn choose_lyric_color(initial: &str) -> Result<Option<String>, String> {
+    choose_lyric_color_for_locale(initial, twilight_win32::locale::active_locale())
+}
+
+/// Locale-aware native color chooser used by desktop-lyric settings. Run on a background task.
+#[cfg(windows)]
+pub fn choose_lyric_color_for_locale(
+    initial: &str,
+    locale: twilight_win32::Win32Locale,
+) -> Result<Option<String>, String> {
+    use windows::Win32::{
+        Foundation::COLORREF,
+        UI::Controls::Dialogs::{
+            CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW, CommDlgExtendedError,
+        },
+    };
+    let rgb =
+        u32::from_str_radix(initial.trim_start_matches('#'), 16).map_err(|e| e.to_string())?;
+    let mut custom = [COLORREF(0xffffff); 16];
+    let mut cc = CHOOSECOLORW {
+        lStructSize: std::mem::size_of::<CHOOSECOLORW>() as u32,
+        rgbResult: COLORREF((rgb & 0xff) << 16 | (rgb & 0xff00) | (rgb >> 16)),
+        lpCustColors: custom.as_mut_ptr(),
+        Flags: CC_FULLOPEN | CC_RGBINIT,
+        ..Default::default()
+    };
+    unsafe {
+        if ChooseColorW(&mut cc).as_bool() {
+            let c = cc.rgbResult.0;
+            Ok(Some(format!(
+                "#{:02x}{:02x}{:02x}",
+                c & 255,
+                (c >> 8) & 255,
+                (c >> 16) & 255
+            )))
+        } else {
+            let error = CommDlgExtendedError();
+            if error.0 == 0 {
+                Ok(None)
+            } else {
+                Err(if locale.is_en() {
+                    format!("Unable to open color picker: {}", error.0)
+                } else {
+                    format!("无法打开颜色选择器：{}", error.0)
+                })
+            }
+        }
+    }
 }
 
 /// GPUI view + Win32 interaction controller for the `desktop-lyrics` companion window.
@@ -572,12 +652,16 @@ pub struct DesktopLyricsWindow {
     pub session: DesktopLyricsSession,
     pub clock: DesktopLyricsClockSnapshot,
     pub clock_received_at: Instant,
+    clock_initialized: bool,
     pub experience_theme: ExperienceWindowTheme,
     pub display_bounds: LogicalRect,
     pub work_area: LogicalRect,
     pub hovering: bool,
     pub hover_entered_at: Option<Instant>,
     pub toolbar_visible: bool,
+    keyboard_tools: bool,
+    palette_focus: Option<gpui::FocusHandle>,
+    keyboard_focus: Option<gpui::FocusHandle>,
     pub locked_hovering: bool,
     pub locked_hover_entered_at: Option<Instant>,
     pub unlock_affordance_visible: bool,
@@ -588,13 +672,65 @@ pub struct DesktopLyricsWindow {
     pub dragging: bool,
     drag_origin_window: Option<(f32, f32, LogicalRect)>,
     pub callbacks: DesktopLyricsCallbacks,
+    pub error: Option<String>,
+    drag_base: Option<DesktopLyricsSettingsV3>,
+    placed_bounds: Option<LogicalRect>,
+    placement: Arc<std::sync::atomic::AtomicU64>,
     hover_tracker: DesktopLyricsHoverTracker,
     last_topmost_guard: Option<Instant>,
     last_applied_win32_cfg: Option<DesktopLyricsWindowConfig>,
     refresh_gate: FrameRefreshGate,
+    text_cache: RefCell<lyric_text::Cache>,
 }
 
 impl DesktopLyricsWindow {
+    fn place_bounds(&self, r: LogicalRect, window: &Window, cx: &gpui::App) {
+        #[cfg(windows)]
+        if let Some(hwnd) = extract_win32_hwnd(window) {
+            use std::sync::atomic::Ordering;
+            use windows::Win32::{
+                Foundation::{POINT, RECT},
+                Graphics::Gdi::ClientToScreen,
+                UI::WindowsAndMessaging::{GetClientRect, GetWindowRect},
+            };
+            let revision = self.placement.fetch_add(1, Ordering::Relaxed) + 1;
+            let life = Arc::downgrade(&self.placement);
+            let scale = window.scale_factor();
+            let raw = hwnd.0 as isize;
+            // SetWindowPos synchronously reenters GPUI; apply after this view update.
+            cx.foreground_executor()
+                .spawn(async move {
+                    if !life
+                        .upgrade()
+                        .is_some_and(|token| token.load(Ordering::Relaxed) == revision)
+                    {
+                        return;
+                    }
+                    let h = windows::Win32::Foundation::HWND(raw as _);
+                    let (mut outer, mut client, mut origin) =
+                        (RECT::default(), RECT::default(), POINT::default());
+                    unsafe {
+                        if GetWindowRect(h, &mut outer).is_err()
+                            || GetClientRect(h, &mut client).is_err()
+                            || !ClientToScreen(h, &mut origin).as_bool()
+                        {
+                            return;
+                        }
+                    }
+                    let physical = |v: i32| (v as f32 * scale).round() as i32;
+                    let rect = LogicalRect::new(
+                        physical(r.x) + outer.left - origin.x,
+                        physical(r.y) + outer.top - origin.y,
+                        physical(r.width) + outer.right - outer.left - client.right,
+                        physical(r.height) + outer.bottom - outer.top - client.bottom,
+                    );
+                    if let Err(e) = move_win32_window(h, rect) {
+                        tracing::warn!(%e, "could not place desktop lyrics");
+                    }
+                })
+                .detach();
+        }
+    }
     pub fn new(
         settings: DesktopLyricsSettingsV3,
         display_bounds: LogicalRect,
@@ -606,12 +742,16 @@ impl DesktopLyricsWindow {
             session: DesktopLyricsSession::default(),
             clock: DesktopLyricsClockSnapshot::default(),
             clock_received_at: Instant::now(),
+            clock_initialized: false,
             experience_theme: ExperienceWindowTheme::Default,
             display_bounds,
             work_area,
             hovering: false,
             hover_entered_at: None,
             toolbar_visible: false,
+            keyboard_tools: false,
+            palette_focus: None,
+            keyboard_focus: None,
             locked_hovering: false,
             locked_hover_entered_at: None,
             unlock_affordance_visible: false,
@@ -622,10 +762,15 @@ impl DesktopLyricsWindow {
             dragging: false,
             drag_origin_window: None,
             callbacks,
+            error: None,
+            drag_base: None,
+            placed_bounds: None,
+            placement: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             hover_tracker: DesktopLyricsHoverTracker::default(),
             last_topmost_guard: None,
             last_applied_win32_cfg: None,
             refresh_gate: FrameRefreshGate::default(),
+            text_cache: RefCell::default(),
         }
     }
 
@@ -652,17 +797,45 @@ impl DesktopLyricsWindow {
         self.refresh_pause_hide(Instant::now());
     }
 
+    pub fn accept_settings(&mut self, settings: DesktopLyricsSettingsV3) {
+        if !self.dragging && self.settings != settings {
+            self.update_settings(settings);
+        }
+    }
+
+    fn commit_settings(&mut self, next: DesktopLyricsSettingsV3) {
+        let base = self
+            .drag_base
+            .take()
+            .unwrap_or_else(|| self.settings.clone());
+        if let Some(persist) = &self.callbacks.persist {
+            let receipt = persist(&base, &next);
+            self.error = receipt.error;
+            self.update_settings(receipt.current);
+        } else {
+            self.update_settings(next.clone());
+            self.emit_patch(next);
+        }
+    }
+
     pub fn set_session(&mut self, session: DesktopLyricsSession) {
+        if session.session_id != self.session.session_id {
+            self.clock = DesktopLyricsClockSnapshot::default();
+            self.clock_initialized = false;
+            self.clock_received_at = Instant::now();
+        }
         self.session = session;
     }
 
     pub fn push_clock(&mut self, next: DesktopLyricsClockSnapshot) {
-        if next.epoch < self.clock.epoch
-            || (next.epoch == self.clock.epoch && next.sequence < self.clock.sequence)
+        if self.clock_initialized
+            && (next.epoch < self.clock.epoch
+                || (next.epoch == self.clock.epoch && next.sequence <= self.clock.sequence))
         {
             return;
         }
         self.clock = next;
+        self.clock_initialized = true;
         self.clock_received_at = Instant::now();
         self.refresh_pause_hide(self.clock_received_at);
     }
@@ -747,8 +920,10 @@ impl DesktopLyricsWindow {
             self.paused_since = None;
         } else {
             self.hover_entered_at = None;
-            self.toolbar_visible = false;
-            self.palette_menu_open = false;
+            if !self.keyboard_tools {
+                self.toolbar_visible = false;
+                self.palette_menu_open = false;
+            }
             self.refresh_pause_hide(now);
         }
     }
@@ -776,7 +951,7 @@ impl DesktopLyricsWindow {
     fn refresh_pause_hide(&mut self, now: Instant) {
         let eff = self.effective_settings();
         let playing = self.clock.state == DesktopLyricsTransportState::Playing;
-        if !eff.hide_when_paused || playing || self.hovering {
+        if !eff.hide_when_paused || playing || self.hovering || self.keyboard_tools {
             self.paused_hidden = false;
             self.paused_since = None;
             return;
@@ -802,6 +977,26 @@ impl DesktopLyricsWindow {
         ) {
             self.set_locked_hovering(inside, now);
         }
+        if eff.locked {
+            use windows::Win32::{
+                Foundation::POINT, Graphics::Gdi::ScreenToClient,
+                UI::WindowsAndMessaging::GetCursorPos,
+            };
+            let mut cursor = POINT::default();
+            unsafe {
+                if GetCursorPos(&mut cursor).is_ok() && ScreenToClient(hwnd, &mut cursor).as_bool()
+                {
+                    let scale = window.scale_factor();
+                    self.tick_timers(
+                        now,
+                        Some((
+                            (cursor.x as f32 / scale).round() as i32,
+                            (cursor.y as f32 / scale).round() as i32,
+                        )),
+                    );
+                }
+            }
+        }
         if eff.placement == DesktopLyricsPlacement::Taskbar {
             let needs_guard = self.last_topmost_guard.is_none_or(|prev| {
                 now.duration_since(prev) >= Duration::from_millis(TASKBAR_TOPMOST_GUARD_INTERVAL_MS)
@@ -824,6 +1019,7 @@ impl DesktopLyricsWindow {
         }
         self.dragging = false;
         self.drag_origin_window = None;
+        self.commit_settings(self.settings.clone());
         if let Some(cb) = &self.callbacks.on_bounds_committed {
             cb(LogicalRect::new(
                 self.settings.window_x,
@@ -847,15 +1043,21 @@ impl DesktopLyricsWindow {
         }
     }
 
-    fn placeholder_label(&self) -> Option<&'static str> {
+    fn placeholder_label(&self, locale: UiLocale) -> Option<&'static str> {
         if self.session.track.is_none() || self.session.status == DesktopLyricsStatus::Idle {
-            return Some("等待播放");
+            return Some(l(locale, "等待播放", "Waiting for playback"));
         }
         match self.session.status {
-            DesktopLyricsStatus::Loading => Some("正在获取歌词…"),
-            DesktopLyricsStatus::Error => Some("歌词加载失败"),
-            DesktopLyricsStatus::Empty => Some("纯音乐，请欣赏"),
-            _ if self.session.lines.is_empty() => Some("纯音乐，请欣赏"),
+            DesktopLyricsStatus::Loading => Some(l(locale, "正在获取歌词…", "Loading lyrics…")),
+            DesktopLyricsStatus::Error => {
+                Some(l(locale, "歌词加载失败", "Failed to load lyrics"))
+            }
+            DesktopLyricsStatus::Empty => {
+                Some(l(locale, "纯音乐，请欣赏", "Instrumental, enjoy the music"))
+            }
+            _ if self.session.lines.is_empty() => {
+                Some(l(locale, "纯音乐，请欣赏", "Instrumental, enjoy the music"))
+            }
             _ => None,
         }
     }
@@ -903,10 +1105,7 @@ impl DesktopLyricsWindow {
         ResolvedLyricsVisualPalette {
             active: css_to_hsla(&active_hex, 1.0),
             active_end: css_to_hsla(&active_end_hex, 1.0),
-            inactive: css_to_hsla(
-                &inactive_hex,
-                (f32::from(eff.inactive_opacity) / 100.0).max(0.86),
-            ),
+            inactive: css_to_hsla(&inactive_hex, f32::from(eff.inactive_opacity) / 100.0),
             board_bg: hsla_from_rgb_u8(16, 18, 24, board_alpha),
             board_border,
             toolbar_bg: hsla_from_rgb_u8(20, 22, 28, 0.90),
@@ -927,59 +1126,206 @@ impl DesktopLyricsWindow {
         &self,
         line: &DesktopLyricsLine,
         active: bool,
-        align_right: bool,
+        _align_right: bool,
         pos_ms: f64,
         eff: &DesktopLyricsSettingsV3,
         pal: &ResolvedLyricsVisualPalette,
+        window: &Window,
     ) -> Div {
-        let mut col = div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .justify_center()
-            .gap(px(3.0));
-        col = match (eff.text_align, align_right) {
-            (DesktopLyricsTextAlign::Left, _) => col.items_start(),
-            (DesktopLyricsTextAlign::Right, _) => col.items_end(),
-            _ => col.items_center(),
+        let taskbar = eff.placement == DesktopLyricsPlacement::Taskbar;
+        let annotation_scale = if taskbar { 0.65 } else { 0.5 };
+        let annotation_gap = if taskbar { 2.0 } else { 3.0 };
+        let annotation_alpha = if taskbar { 0.85 } else { 0.58 };
+        let vertical = eff.writing_mode == DesktopLyricsWritingMode::Vertical;
+        let measure = |text: &str, size: f32, weight: u16| {
+            let mut font = gpui::font(pal.font_family.clone());
+            font.weight = FontWeight(weight as f32);
+            lyric_text::extent(text, &font, size, vertical, window)
         };
-
-        let main_row = self.render_primary_lyric_text(line, active, pos_ms, eff, pal);
-        col = col.child(main_row);
-
-        if eff.translation_visible
-            && let Some(tr) = line
-                .translation
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        {
-            col = col.child(
-                div()
-                    .text_size(px(eff.font_size * 0.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(hsla_from_rgb_u8(255, 255, 255, 0.58))
-                    .child(tr.to_string()),
-            );
+        let mut extent: f32 = if active && !line.words.is_empty() {
+            line.words
+                .iter()
+                .map(|word| measure(&word.text, eff.font_size, eff.font_weight))
+                .sum()
+        } else {
+            measure(&line.text, eff.font_size, eff.font_weight)
+        };
+        for (shown, text) in [
+            (eff.translation_visible, &line.translation),
+            (eff.romanization_visible, &line.romanization),
+        ] {
+            if shown && let Some(text) = text.as_deref() {
+                extent = extent.max(
+                    measure(text, eff.font_size * annotation_scale, 500)
+                        + if vertical { 3.0 } else { 0.0 },
+                );
+            }
         }
-
-        if eff.romanization_visible
-            && let Some(rom) = line
-                .romanization
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        {
-            col = col.child(
-                div()
-                    .text_size(px(eff.font_size * 0.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(hsla_from_rgb_u8(255, 255, 255, 0.50))
-                    .child(rom.to_string()),
-            );
+        let available = if vertical {
+            f32::from(window.viewport_size().height) - 34.0
+        } else {
+            f32::from(window.viewport_size().width)
+                - if eff.placement == DesktopLyricsPlacement::Taskbar {
+                    18.0
+                } else {
+                    62.0
+                }
+        };
+        let scale = desktop_lyrics_fit_scale(extent, available);
+        let vertical_slot_width = eff.font_size * 1.08
+            + [
+                (eff.translation_visible, &line.translation),
+                (eff.romanization_visible, &line.romanization),
+            ]
+            .iter()
+            .filter(|(shown, text)| *shown && text.as_deref().is_some_and(|s| !s.trim().is_empty()))
+            .count() as f32
+                * eff.font_size
+                * 0.54;
+        let mut fitted = eff.clone();
+        fitted.font_size *= scale;
+        let mut palette = pal.clone();
+        palette.outline_px *= scale;
+        let eff = &fitted;
+        let pal = &palette;
+        // Horizontal max-width applies before the source CSS scale. Vertical max-content
+        // has no max-height: its centered overflow is clipped by the slot instead.
+        let content_extent = if vertical {
+            extent * scale
+        } else {
+            extent.min(available).max(0.0) * scale
+        };
+        let clipped = extent * scale > available + 1.0;
+        let fade = clipped.then_some(content_extent);
+        let mut col = div().flex().justify_center().overflow_hidden();
+        let mut content = div().flex().flex_shrink_0();
+        if vertical {
+            col = col
+                .w(px(vertical_slot_width))
+                .flex_shrink_0()
+                .h_full()
+                .flex_col()
+                .items_center();
+            content = content
+                .flex_row_reverse()
+                .h(px(content_extent))
+                .items_start();
+        } else {
+            col = col.w_full().flex_1().min_h_0().flex_col();
+            content = content
+                .flex_col()
+                .gap(px(annotation_gap * scale))
+                .w(px(content_extent));
+            col = match eff.text_align {
+                DesktopLyricsTextAlign::Left => col.items_start(),
+                DesktopLyricsTextAlign::Right => col.items_end(),
+                _ => col.items_center(),
+            };
+            content = if extent > available {
+                content.items_start()
+            } else {
+                match eff.text_align {
+                    DesktopLyricsTextAlign::Left => content.items_start(),
+                    DesktopLyricsTextAlign::Right => content.items_end(),
+                    _ => content.items_center(),
+                }
+            };
+            if clipped {
+                content = content.overflow_hidden();
+            }
         }
-
-        col
+        let mut main_font = gpui::font(pal.font_family.clone());
+        main_font.weight = FontWeight(eff.font_weight as f32);
+        let main_extent = if active && !line.words.is_empty() {
+            line.words
+                .iter()
+                .map(|word| {
+                    lyric_text::extent(&word.text, &main_font, eff.font_size, vertical, window)
+                })
+                .sum()
+        } else {
+            lyric_text::extent(&line.text, &main_font, eff.font_size, vertical, window)
+        };
+        let aligned_offset = |available: f32, measured: f32| match eff.text_align {
+            DesktopLyricsTextAlign::Left => 0.0,
+            DesktopLyricsTextAlign::Right => (available - measured).max(0.0),
+            _ => (available - measured).max(0.0) / 2.0,
+        };
+        let main_offset = if vertical {
+            aligned_offset(content_extent, main_extent)
+        } else {
+            0.0
+        };
+        let mut primary = self.render_primary_lyric_text(
+            line,
+            active,
+            pos_ms,
+            eff,
+            pal,
+            fade.map(|extent| (main_offset, extent)),
+            window,
+        );
+        if vertical {
+            primary = div()
+                .relative()
+                .w(px(eff.font_size * 1.08))
+                .h(px(content_extent))
+                .child(div().absolute().top(px(main_offset)).child(primary));
+        }
+        content = content.child(primary);
+        for (shown, text) in [
+            (eff.translation_visible, &line.translation),
+            (eff.romanization_visible, &line.romanization),
+        ] {
+            if shown && let Some(text) = text.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                let mut font = gpui::font(pal.font_family.clone());
+                font.weight = FontWeight::MEDIUM;
+                let annotation_extent = lyric_text::extent(
+                    text,
+                    &font,
+                    eff.font_size * annotation_scale,
+                    vertical,
+                    window,
+                );
+                let annotation_available =
+                    (content_extent - if vertical { 3.0 * scale } else { 0.0 }).max(0.0);
+                let offset = if vertical || extent <= available {
+                    aligned_offset(annotation_available, annotation_extent)
+                } else {
+                    0.0
+                };
+                let bitmap = self.text_cache.borrow_mut().get(
+                    text,
+                    lyric_text::Style {
+                        font,
+                        size: eff.font_size * annotation_scale,
+                        height: eff.font_size * annotation_scale * 1.08,
+                        vertical,
+                        color: hsla_from_rgb_u8(255, 255, 255, annotation_alpha),
+                        end_color: None,
+                        outline: 0.0,
+                        shadow: pal.shadow_alpha,
+                        shadow_blur: 10.0,
+                        scale: window.scale_factor(),
+                        fade: fade.map(|extent| {
+                            (offset + if vertical { 3.0 * scale } else { 0.0 }, extent)
+                        }),
+                    },
+                    window,
+                );
+                let mut annotation = bitmap.element();
+                if vertical {
+                    annotation = div()
+                        .relative()
+                        .w(px(bitmap.width))
+                        .h(px(annotation_available))
+                        .mt(px(3.0 * scale))
+                        .child(div().absolute().top(px(offset)).child(annotation));
+                }
+                content = content.child(annotation);
+            }
+        }
+        col.child(content)
     }
 
     fn render_primary_lyric_text(
@@ -989,71 +1335,75 @@ impl DesktopLyricsWindow {
         pos_ms: f64,
         eff: &DesktopLyricsSettingsV3,
         pal: &ResolvedLyricsVisualPalette,
+        fade: Option<(f32, f32)>,
+        window: &Window,
     ) -> Div {
-        let weight = if eff.font_weight >= 700 {
-            FontWeight::BOLD
-        } else if eff.font_weight >= 600 {
-            FontWeight::SEMIBOLD
-        } else if eff.font_weight >= 500 {
-            FontWeight::MEDIUM
-        } else {
-            FontWeight::NORMAL
+        let vertical = eff.writing_mode == DesktopLyricsWritingMode::Vertical;
+        let mut font = gpui::font(pal.font_family.clone());
+        font.weight = FontWeight(eff.font_weight as f32);
+        let style = lyric_text::Style {
+            font,
+            size: eff.font_size,
+            height: eff.font_size * 1.08,
+            vertical,
+            color: if active { pal.active } else { pal.inactive },
+            end_color: None,
+            outline: pal.outline_px,
+            shadow: pal.shadow_alpha,
+            shadow_blur: 10.0,
+            scale: window.scale_factor(),
+            fade,
         };
-
-        let mut row = div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .text_size(px(eff.font_size))
-            .font_weight(weight)
-            .font_family(pal.font_family.clone());
-
-        if !active || line.words.is_empty() {
-            let color = if active { pal.active } else { pal.inactive };
-            row = row.text_color(color).child(render_outlined_text(
-                &line.text,
-                color,
-                pal.outline_px,
-                pal.shadow_alpha,
-            ));
-            return row;
+        let mut row = div().flex().flex_shrink_0().items_center();
+        if vertical {
+            row = row.flex_col();
         }
-
-        // Karaoke word-by-word wipe matching `.dl-word-fill`.
+        if !active || line.words.is_empty() {
+            return row.child(
+                self.text_cache
+                    .borrow_mut()
+                    .get(&line.text, style, window)
+                    .element(),
+            );
+        }
+        // Both native glyph surfaces remain cached while playback only changes the clip.
+        let mut offset = 0.0;
         for word in &line.words {
             let progress = word_karaoke_progress(word, pos_ms) as f32;
+            let mut base_style = style.clone();
+            base_style.color = pal.inactive;
+            base_style.fade = fade.map(|(start, extent)| (start + offset, extent));
+            let base = self
+                .text_cache
+                .borrow_mut()
+                .get(&word.text, base_style.clone(), window);
             let mut word_box = div()
                 .relative()
                 .flex()
-                .items_center()
-                .child(render_outlined_text(
-                    &word.text,
-                    pal.inactive,
-                    pal.outline_px,
-                    pal.shadow_alpha,
-                ));
+                .flex_shrink_0()
+                .child(base.element());
+            let mut fill_style = base_style;
+            fill_style.color = pal.active;
+            fill_style.end_color = Some(pal.active_end);
+            let highlight = self
+                .text_cache
+                .borrow_mut()
+                .get(&word.text, fill_style, window);
             if progress > 0.001 {
-                let mut fill_badge = div()
+                let mut fill = div()
                     .absolute()
                     .top_0()
-                    .bottom_0()
                     .left_0()
-                    .w(gpui::relative(progress))
                     .overflow_hidden()
-                    .child(render_outlined_text(
-                        &word.text,
-                        pal.active,
-                        pal.outline_px,
-                        pal.shadow_alpha,
-                    ));
-                if progress >= 0.999 {
-                    fill_badge = fill_badge.text_color(pal.active);
+                    .child(highlight.element());
+                fill = if vertical {
+                    fill.w(px(base.width)).h(px(base.height * progress))
                 } else {
-                    fill_badge = fill_badge.text_color(pal.active_end);
-                }
-                word_box = word_box.child(fill_badge);
+                    fill.h(px(base.height)).w(px(base.width * progress))
+                };
+                word_box = word_box.child(fill);
             }
+            offset += if vertical { base.height } else { base.width };
             row = row.child(word_box);
         }
         row
@@ -1063,20 +1413,17 @@ impl DesktopLyricsWindow {
         &self,
         eff: &DesktopLyricsSettingsV3,
         pal: &ResolvedLyricsVisualPalette,
+        locale: UiLocale,
         cx: &mut Context<Self>,
     ) -> Div {
         let rhine = self.experience_theme.is_active();
         let is_vertical = eff.writing_mode == DesktopLyricsWritingMode::Vertical;
         let is_playing = self.clock.state == DesktopLyricsTransportState::Playing;
-        let play_icon = if is_playing {
-            ThemeIconSlot::PlaybackPause
-        } else {
-            ThemeIconSlot::PlaybackPlay
-        };
+        let play_icon = if is_playing { '\u{e39e}' } else { '\u{e3d0}' };
         let toolbar_bg = if rhine {
             pal.toolbar_bg
         } else {
-            hsla_from_rgb_u8(16, 18, 24, 0.72)
+            hsla_from_rgb_u8(17, 19, 25, 0.88)
         };
         let toolbar_border = if rhine {
             pal.board_border
@@ -1088,10 +1435,27 @@ impl DesktopLyricsWindow {
         let hover_fill = hsla_from_rgb_u8(255, 255, 255, 0.14);
         let active_fill = hsla_from_rgb_u8(255, 255, 255, 0.18);
         let icon_fg = pal.toolbar_text;
+        let focus_color = pal.active;
+        let accent_swatch = css_to_hsla(eff.accent_color.as_deref().unwrap_or("#7aa2ff"), 1.0);
 
-        let icon_pill = |id: &'static str, slot: ThemeIconSlot, active: bool| {
+        let icon_pill = |id: &'static str, slot: char, active: bool| {
             div()
+                .on_children_prepainted(move |b, _, cx| {
+                    twilight_ui::audit::record(id.into(), b, cx)
+                })
                 .id(id)
+                .role(gpui::Role::Button)
+                .aria_label(match id {
+                    "dl-prev" => l(locale, "上一首", "Previous track"),
+                    "dl-play" if is_playing => l(locale, "暂停", "Pause"),
+                    "dl-play" => l(locale, "播放", "Play"),
+                    "dl-next" => l(locale, "下一首", "Next track"),
+                    "dl-lock" => l(locale, "锁定桌面歌词", "Lock desktop lyrics"),
+                    _ => id,
+                })
+                .focusable()
+                .tab_stop(true)
+                .focus_visible(move |s| s.border_2().border_color(focus_color))
                 .size(px(30.0))
                 .rounded(px(btn_radius))
                 .flex()
@@ -1104,12 +1468,25 @@ impl DesktopLyricsWindow {
                     Hsla::transparent_black()
                 })
                 .hover(move |s| s.bg(hover_fill))
-                .child(ThemeIcon::new(slot).size(px(14.0)).color(icon_fg))
+                .child(lyric_toolbar_icon(slot, icon_fg))
         };
 
         let text_pill = |id: &'static str, label: &'static str, active: bool| {
             div()
+                .on_children_prepainted(move |b, _, cx| {
+                    twilight_ui::audit::record(id.into(), b, cx)
+                })
                 .id(id)
+                .role(gpui::Role::Button)
+                .aria_label(match id {
+                    "dl-font-minus" => l(locale, "减小字号", "Decrease font size"),
+                    "dl-font-plus" => l(locale, "增大字号", "Increase font size"),
+                    "dl-translate" => l(locale, "显示翻译", "Toggle translation"),
+                    _ => label,
+                })
+                .focusable()
+                .tab_stop(true)
+                .focus_visible(move |s| s.border_2().border_color(focus_color))
                 .size(px(30.0))
                 .rounded(px(btn_radius))
                 .flex()
@@ -1133,13 +1510,13 @@ impl DesktopLyricsWindow {
                 div()
                     .w(px(18.0))
                     .h(px(1.0))
-                    .my(px(2.0))
+                    .my(px(3.0))
                     .bg(hsla_from_rgb_u8(255, 255, 255, 0.16))
             } else {
                 div()
                     .w(px(1.0))
                     .h(px(18.0))
-                    .mx(px(2.0))
+                    .mx(px(3.0))
                     .bg(hsla_from_rgb_u8(255, 255, 255, 0.16))
             }
         };
@@ -1147,7 +1524,7 @@ impl DesktopLyricsWindow {
         let mut bar = div()
             .flex()
             .items_center()
-            .gap(px(3.0))
+            .gap(px(2.0))
             .rounded(px(if rhine {
                 2.0
             } else if is_vertical {
@@ -1172,14 +1549,149 @@ impl DesktopLyricsWindow {
             bar.px(px(6.0)).py(px(4.0))
         };
 
+        let mut palette_anchor = div().relative().child(
+            div()
+                .id("dl-palette-btn")
+                .role(gpui::Role::Button)
+                .aria_label(l(locale, "歌词配色", "Lyrics palette"))
+                .track_focus(
+                    self.palette_focus
+                        .as_ref()
+                        .expect("render initialized palette focus"),
+                )
+                .focusable()
+                .tab_stop(true)
+                .focus_visible(move |s| s.border_2().border_color(focus_color))
+                .size(px(30.))
+                .rounded(px(btn_radius))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .bg(if self.palette_menu_open {
+                    active_fill
+                } else {
+                    Hsla::transparent_black()
+                })
+                .hover(move |s| s.bg(hover_fill))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.palette_menu_open = !this.palette_menu_open;
+                    cx.notify();
+                }))
+                .child(lyric_toolbar_icon('\u{e6c8}', icon_fg)),
+        );
+        if self.palette_menu_open {
+            let swatches = [
+                (
+                    DesktopLyricsPalette::Accent,
+                    l(locale, "封面强调色", "Cover accent"),
+                    accent_swatch,
+                ),
+                (
+                    DesktopLyricsPalette::Sunset,
+                    l(locale, "落日晖", "Sunset"),
+                    css_to_hsla("#f3a6a6", 1.),
+                ),
+                (
+                    DesktopLyricsPalette::Twilight,
+                    "Twilight",
+                    css_to_hsla("#7aa2ff", 1.),
+                ),
+                (
+                    DesktopLyricsPalette::Warm,
+                    l(locale, "暖白", "Warm White"),
+                    css_to_hsla("#ffd27a", 1.),
+                ),
+                (
+                    DesktopLyricsPalette::Custom,
+                    l(locale, "自定义", "Custom"),
+                    css_to_hsla(&eff.custom_active_color, 1.),
+                ),
+            ];
+            let mut menu = div()
+                .absolute()
+                .w(px(142.))
+                .p(px(5.))
+                .rounded(px(if rhine { 2. } else { 13. }))
+                .bg(if rhine {
+                    toolbar_bg
+                } else {
+                    hsla_from_rgb_u8(17, 19, 25, 0.96)
+                })
+                .border_1()
+                .border_color(toolbar_border)
+                .shadow(vec![BoxShadow {
+                    color: hsla_from_rgb_u8(0, 0, 0, 0.38),
+                    offset: point(px(0.), px(14.)),
+                    blur_radius: px(30.),
+                    spread_radius: px(0.),
+                    inset: false,
+                }])
+                .flex()
+                .flex_col();
+            menu = if is_vertical {
+                menu.left(px(36.)).top(px(-66.))
+            } else {
+                menu.left(px(-56.)).top(px(36.))
+            };
+            for (idx, (pid, label, swatch)) in swatches.into_iter().enumerate() {
+                let trigger = self.palette_focus.clone();
+                menu = menu.child(
+                    div()
+                        .id(("dl-pal", idx))
+                        .role(gpui::Role::Button)
+                        .aria_label(label)
+                        .focusable()
+                        .tab_stop(true)
+                        .focus_visible(move |s| s.border_2().border_color(focus_color))
+                        .w_full()
+                        .h(px(30.))
+                        .px(px(7.))
+                        .rounded(px(if rhine { 2. } else { 9. }))
+                        .flex()
+                        .items_center()
+                        .gap(px(7.))
+                        .text_size(px(12.))
+                        .text_color(icon_fg)
+                        .cursor_pointer()
+                        .bg(if eff.palette == pid {
+                            active_fill
+                        } else {
+                            Hsla::transparent_black()
+                        })
+                        .hover(move |s| s.bg(hover_fill))
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            let mut next = this.settings.clone();
+                            next.palette = pid;
+                            this.palette_menu_open = false;
+                            this.commit_settings(next);
+                            // The selected swatch is removed; return to its trigger rather than losing focus.
+                            if let Some(trigger) = &trigger {
+                                w.focus(trigger, cx);
+                            }
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .size(px(12.))
+                                .flex_shrink_0()
+                                .rounded_full()
+                                .bg(swatch)
+                                .border_1()
+                                .border_color(hsla_from_rgb_u8(255, 255, 255, 0.42)),
+                        )
+                        .child(label),
+                );
+            }
+            palette_anchor = palette_anchor.child(menu);
+        }
+
         bar = bar
             .child(
-                icon_pill("dl-prev", ThemeIconSlot::PlaybackPrevious, false).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.emit_transport(DesktopLyricsTransportAction::Previous);
-                        cx.notify();
-                    },
-                )),
+                icon_pill("dl-prev", '\u{e5a4}', false).on_click(cx.listener(|this, _, _, cx| {
+                    this.emit_transport(DesktopLyricsTransportAction::Previous);
+                    cx.notify();
+                })),
             )
             .child(icon_pill("dl-play", play_icon, false).on_click(cx.listener(
                 |this, _, _, cx| {
@@ -1188,20 +1700,17 @@ impl DesktopLyricsWindow {
                 },
             )))
             .child(
-                icon_pill("dl-next", ThemeIconSlot::PlaybackNext, false).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.emit_transport(DesktopLyricsTransportAction::Next);
-                        cx.notify();
-                    },
-                )),
+                icon_pill("dl-next", '\u{e5a6}', false).on_click(cx.listener(|this, _, _, cx| {
+                    this.emit_transport(DesktopLyricsTransportAction::Next);
+                    cx.notify();
+                })),
             )
             .child(divider())
             .child(
-                text_pill("dl-font-minus", "A-", false).on_click(cx.listener(|this, _, _, cx| {
+                text_pill("dl-font-minus", "A−", false).on_click(cx.listener(|this, _, _, cx| {
                     let mut next = this.settings.clone();
                     next.font_size = (next.font_size - 2.0).clamp(20.0, 64.0);
-                    this.update_settings(next.clone());
-                    this.emit_patch(next);
+                    this.commit_settings(next);
                     cx.notify();
                 })),
             )
@@ -1209,64 +1718,40 @@ impl DesktopLyricsWindow {
                 |this, _, _, cx| {
                     let mut next = this.settings.clone();
                     next.font_size = (next.font_size + 2.0).clamp(20.0, 64.0);
-                    this.update_settings(next.clone());
-                    this.emit_patch(next);
+                    this.commit_settings(next);
                     cx.notify();
                 },
             )))
+            .child(palette_anchor)
             .child(
-                div()
-                    .id("dl-palette-btn")
-                    .size(px(30.0))
-                    .rounded(px(btn_radius))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .bg(if self.palette_menu_open {
-                        active_fill
-                    } else {
-                        Hsla::transparent_black()
-                    })
-                    .hover(move |s| s.bg(hover_fill))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.palette_menu_open = !this.palette_menu_open;
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .size(px(14.0))
-                            .rounded_full()
-                            .bg(pal.active)
-                            .border_2()
-                            .border_color(hsla_from_rgb_u8(255, 255, 255, 0.42)),
-                    ),
+                text_pill(
+                    "dl-translate",
+                    l(locale, "译", "Tr"),
+                    eff.translation_visible,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let mut next = this.settings.clone();
+                    next.translation_visible = !next.translation_visible;
+                    this.commit_settings(next);
+                    cx.notify();
+                })),
             )
             .child(
-                text_pill("dl-translate", "译", eff.translation_visible).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        let mut next = this.settings.clone();
-                        next.translation_visible = !next.translation_visible;
-                        this.update_settings(next.clone());
-                        this.emit_patch(next);
-                        cx.notify();
-                    },
-                )),
-            )
-            .child(
-                icon_pill("dl-lock", ThemeIconSlot::NavigationQuiet, false).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        let mut next = this.settings.clone();
-                        next.locked = true;
-                        this.update_settings(next.clone());
-                        this.emit_patch(next);
-                        cx.notify();
-                    },
-                )),
+                icon_pill("dl-lock", '\u{e2fa}', false).on_click(cx.listener(|this, _, _, cx| {
+                    let mut next = this.settings.clone();
+                    next.locked = true;
+                    this.commit_settings(next);
+                    cx.notify();
+                })),
             )
             .child(
                 div()
                     .id("dl-close")
+                    .role(gpui::Role::Button)
+                    .aria_label(l(locale, "关闭桌面歌词", "Close desktop lyrics"))
+                    .focusable()
+                    .tab_stop(true)
+                    .focus_visible(move |s| s.border_2().border_color(focus_color))
                     .size(px(30.0))
                     .rounded(px(btn_radius))
                     .flex()
@@ -1275,105 +1760,18 @@ impl DesktopLyricsWindow {
                     .cursor_pointer()
                     .hover(|s| s.bg(hsla_from_rgb_u8(255, 107, 107, 0.22)))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(cb) = &this.callbacks.on_close {
-                            cb();
+                        let mut next = this.settings.clone();
+                        next.enabled = false;
+                        this.commit_settings(next);
+                        if this.error.is_none() {
+                            if let Some(cb) = &this.callbacks.on_close {
+                                cb();
+                            }
                         }
                         cx.notify();
                     }))
-                    .child(
-                        ThemeIcon::new(ThemeIconSlot::LibraryClear)
-                            .size(px(14.0))
-                            .color(icon_fg),
-                    ),
+                    .child(lyric_toolbar_icon('\u{e4f6}', icon_fg)),
             );
-
-        if self.palette_menu_open {
-            let swatches = [
-                (DesktopLyricsPalette::Accent, "封面强调色", pal.active),
-                (
-                    DesktopLyricsPalette::Sunset,
-                    "落日晖",
-                    css_to_hsla("#f3a6a6", 1.0),
-                ),
-                (
-                    DesktopLyricsPalette::Twilight,
-                    "Twilight",
-                    css_to_hsla("#9b8cff", 1.0),
-                ),
-                (
-                    DesktopLyricsPalette::Warm,
-                    "暖白",
-                    css_to_hsla("#fff1d6", 1.0),
-                ),
-                (
-                    DesktopLyricsPalette::Custom,
-                    "自定义",
-                    css_to_hsla(&eff.custom_active_color, 1.0),
-                ),
-            ];
-            let mut menu = div()
-                .mt(px(4.0))
-                .p(px(6.0))
-                .rounded(px(if rhine { 2.0 } else { 12.0 }))
-                .bg(toolbar_bg)
-                .border_1()
-                .border_color(toolbar_border)
-                .shadow(vec![BoxShadow {
-                    color: hsla_from_rgb_u8(0, 0, 0, 0.40),
-                    offset: point(px(0.0), px(12.0)),
-                    blur_radius: px(28.0),
-                    spread_radius: px(0.0),
-                    inset: false,
-                }])
-                .flex()
-                .flex_col()
-                .gap(px(2.0));
-            for (idx, (pid, label, swatch_color)) in swatches.into_iter().enumerate() {
-                let selected = eff.palette == pid;
-                menu = menu.child(
-                    div()
-                        .id(("dl-pal", idx))
-                        .px(px(8.0))
-                        .py(px(4.0))
-                        .rounded(px(if rhine { 2.0 } else { 7.0 }))
-                        .flex()
-                        .items_center()
-                        .gap(px(7.0))
-                        .text_size(px(12.0))
-                        .text_color(icon_fg)
-                        .cursor_pointer()
-                        .bg(if selected {
-                            active_fill
-                        } else {
-                            Hsla::transparent_black()
-                        })
-                        .hover(move |s| s.bg(hover_fill))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let mut next = this.settings.clone();
-                            next.palette = pid;
-                            this.palette_menu_open = false;
-                            this.update_settings(next.clone());
-                            this.emit_patch(next);
-                            cx.notify();
-                        }))
-                        .child(
-                            div()
-                                .size(px(11.0))
-                                .rounded_full()
-                                .bg(swatch_color)
-                                .border_1()
-                                .border_color(hsla_from_rgb_u8(255, 255, 255, 0.35)),
-                        )
-                        .child(label),
-                );
-            }
-            return div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .child(bar)
-                .child(menu);
-        }
 
         if !is_vertical
             && let Some(song_label) = self.session.track.as_ref().and_then(|t| {
@@ -1404,54 +1802,15 @@ impl DesktopLyricsWindow {
     }
 }
 
-fn render_outlined_text(text: &str, color: Hsla, outline_px: f32, shadow_alpha: f32) -> Div {
-    if outline_px <= 0.0 && shadow_alpha <= 0.01 {
-        return div()
-            .relative()
-            .whitespace_nowrap()
-            .text_color(color)
-            .child(text.to_string());
-    }
-    let d = outline_px.max(1.6);
-    let stroke = hsla_from_rgb_u8(8, 10, 16, (0.90_f32).max(shadow_alpha));
-    let drop_shadow = hsla_from_rgb_u8(0, 0, 0, 0.55);
-    let mut base = div().relative().whitespace_nowrap();
-    base = base.child(
-        div()
-            .absolute()
-            .left(px(0.0))
-            .top(px(d + 1.4))
-            .whitespace_nowrap()
-            .text_color(drop_shadow)
-            .child(text.to_string()),
-    );
-    for (ox, oy) in [
-        (-d, -d),
-        (0.0, -d),
-        (d, -d),
-        (-d, 0.0),
-        (d, 0.0),
-        (-d, d),
-        (0.0, d),
-        (d, d),
-    ] {
-        base = base.child(
-            div()
-                .absolute()
-                .left(px(ox))
-                .top(px(oy))
-                .whitespace_nowrap()
-                .text_color(stroke)
-                .child(text.to_string()),
-        );
-    }
-    base.child(
-        div()
-            .relative()
-            .whitespace_nowrap()
-            .text_color(color)
-            .child(text.to_string()),
-    )
+fn lyric_toolbar_icon(glyph: char, color: Hsla) -> Div {
+    div()
+        .size(px(12.))
+        .font_family("Phosphor")
+        .font_weight(FontWeight::NORMAL)
+        .text_size(px(12.))
+        .line_height(px(12.))
+        .text_color(color)
+        .child(glyph.to_string())
 }
 
 #[derive(Clone)]
@@ -1471,21 +1830,68 @@ struct ResolvedLyricsVisualPalette {
 
 impl Render for DesktopLyricsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.text_cache.borrow_mut().begin();
+        self.palette_focus
+            .get_or_insert_with(|| cx.focus_handle().tab_stop(true));
+        let keyboard_focus = self
+            .keyboard_focus
+            .get_or_insert_with(|| cx.focus_handle())
+            .clone();
+        if window.focused(cx).is_none() {
+            window.focus(&keyboard_focus, cx);
+        }
+        let display = if self.settings.placement == DesktopLyricsPlacement::Taskbar {
+            cx.primary_display()
+        } else {
+            window.display(cx)
+        };
+        if let Some(display) = display {
+            let rect = |b: Bounds<Pixels>| {
+                LogicalRect::new(
+                    f32::from(b.origin.x).round() as i32,
+                    f32::from(b.origin.y).round() as i32,
+                    f32::from(b.size.width).round() as i32,
+                    f32::from(b.size.height).round() as i32,
+                )
+            };
+            self.display_bounds = rect(display.bounds());
+            self.work_area = rect(display.visible_bounds());
+        }
+        if !self.dragging {
+            let bounds = self
+                .settings
+                .resolve_bounds(self.display_bounds, self.work_area);
+            if self.placed_bounds != Some(bounds) {
+                self.placed_bounds = Some(bounds);
+                self.place_bounds(bounds, window, cx);
+            }
+        }
         #[cfg(target_os = "windows")]
         self.sync_native_win32(window);
 
         let now = Instant::now();
         self.tick_timers(now, None);
 
-        // Schedule periodic timer refresh at 120ms while locked/playing/hovered for responsive poll.
+        // Cursor polling can stay at 120ms; an active word wipe needs frame-rate updates.
+        let karaoke_active = self.clock.state == DesktopLyricsTransportState::Playing
+            && find_active_lyric_index(&self.session.lines, self.current_position_ms(now))
+                .try_into()
+                .ok()
+                .and_then(|index: usize| self.session.lines.get(index))
+                .is_some_and(|line| !line.words.is_empty());
         if self.clock.state == DesktopLyricsTransportState::Playing
             || self.hovering
             || self.settings.locked
             || self.settings.placement == DesktopLyricsPlacement::Taskbar
+            || (self.settings.hide_when_paused && !self.paused_hidden)
         {
             schedule_gpui_refresh_tick(
                 &self.refresh_gate,
-                Duration::from_millis(DESKTOP_LYRICS_HOVER_CHECK_INTERVAL_MS),
+                Duration::from_millis(if karaoke_active {
+                    16
+                } else {
+                    DESKTOP_LYRICS_HOVER_CHECK_INTERVAL_MS
+                }),
                 cx,
                 |this, window, _cx| {
                     let pos = window.mouse_position();
@@ -1496,6 +1902,7 @@ impl Render for DesktopLyricsWindow {
             );
         }
 
+        let locale = ActiveLocaleState::current(cx);
         let eff = self.effective_settings();
         let pal = self.resolved_visual_palette(&eff);
         let pos_ms = self.current_position_ms(now);
@@ -1529,16 +1936,29 @@ impl Render for DesktopLyricsWindow {
         }
 
         board = if is_taskbar {
-            board.px(px(10.0)).py(px(2.0))
+            board
+                .px(px(8.0))
+                .py(px(0.0))
+                .rounded(px(6.0))
+                .bg(Hsla::transparent_black())
         } else if is_vertical {
-            board.pt(px(16.0)).pr(px(12.0)).pb(px(16.0)).pl(px(54.0))
-        } else if self.toolbar_visible && !eff.locked {
-            board.pt(px(38.0)).px(px(26.0)).pb(px(12.0))
+            board
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left_0()
+                .w_auto()
+                .max_w_full()
+                .justify_end()
+                .pt(px(16.0))
+                .pr(px(12.0))
+                .pb(px(16.0))
+                .pl(px(54.0))
         } else {
-            board.py(px(10.0)).px(px(24.0))
+            board.pt(px(38.0)).px(px(30.0)).pb(px(14.0))
         };
 
-        if let Some(placeholder) = self.placeholder_label() {
+        if let Some(placeholder) = self.placeholder_label(locale) {
             board = board.child(
                 div()
                     .text_size(px(eff.font_size * 0.72))
@@ -1553,8 +1973,15 @@ impl Render for DesktopLyricsWindow {
                 &slots[1]
             };
             if let Some(line) = primary.line {
-                board =
-                    board.child(self.render_line(line, primary.active, false, pos_ms, &eff, &pal));
+                board = board.child(self.render_line(
+                    line,
+                    primary.active,
+                    false,
+                    pos_ms,
+                    &eff,
+                    &pal,
+                    window,
+                ));
             }
         } else {
             let mut container = div()
@@ -1563,11 +1990,20 @@ impl Render for DesktopLyricsWindow {
                 .gap(px(eff.line_gap))
                 .justify_center();
             container = if is_vertical {
-                container.flex_row()
+                container
+                    .w_auto()
+                    .h_full()
+                    .flex_row_reverse()
+                    .gap(px(eff.line_gap.min(12.)))
             } else {
                 container.flex_col()
             };
-            for slot in &slots {
+            let ordered = if is_vertical && slots[1].active {
+                [&slots[1], &slots[0]]
+            } else {
+                [&slots[0], &slots[1]]
+            };
+            for slot in ordered {
                 if let Some(line) = slot.line {
                     container = container.child(self.render_line(
                         line,
@@ -1576,6 +2012,7 @@ impl Render for DesktopLyricsWindow {
                         pos_ms,
                         &eff,
                         &pal,
+                        window,
                     ));
                 }
             }
@@ -1584,6 +2021,49 @@ impl Render for DesktopLyricsWindow {
 
         let mut root = div()
             .id("desktop-lyrics-root")
+            .track_focus(&keyboard_focus)
+            .tab_stop(false)
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, w, cx| {
+                let stroke = &event.keystroke;
+                if stroke.modifiers.control || stroke.modifiers.alt || stroke.modifiers.platform {
+                    return;
+                }
+                if stroke.key == "tab" && this.settings.placement != DesktopLyricsPlacement::Taskbar
+                {
+                    this.keyboard_tools = true;
+                    if this.settings.locked {
+                        this.unlock_affordance_visible = true;
+                    } else {
+                        this.toolbar_visible = true;
+                    }
+                    let backwards = stroke.modifiers.shift;
+                    w.on_next_frame(move |w, cx| {
+                        if backwards {
+                            w.focus_prev(cx)
+                        } else {
+                            w.focus_next(cx)
+                        }
+                    });
+                    this.refresh_pause_hide(Instant::now());
+                    w.prevent_default();
+                    cx.stop_propagation();
+                    cx.notify();
+                } else if stroke.key == "escape" {
+                    if this.palette_menu_open {
+                        this.palette_menu_open = false;
+                        if let Some(trigger) = &this.palette_focus {
+                            w.focus(trigger, cx);
+                        }
+                    } else {
+                        this.keyboard_tools = false;
+                        this.toolbar_visible = this.hovering;
+                        w.blur(cx);
+                    }
+                    w.prevent_default();
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
             .relative()
             .size_full()
             .overflow_hidden()
@@ -1600,6 +2080,7 @@ impl Render for DesktopLyricsWindow {
                         return;
                     }
                     let b: Bounds<Pixels> = window.bounds();
+                    this.drag_base = Some(this.settings.clone());
                     this.dragging = true;
                     this.drag_origin_window = Some((
                         f32::from(event.position.x),
@@ -1615,23 +2096,32 @@ impl Render for DesktopLyricsWindow {
                 }),
             )
             .on_mouse_move(
-                cx.listener(|this, event: &gpui::MouseMoveEvent, _window, _cx| {
+                cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
                     if !this.dragging {
                         return;
                     }
                     if let Some((ox, oy, start_rect)) = this.drag_origin_window {
-                        let dx = (f32::from(event.position.x) - ox).round() as i32;
-                        let dy = (f32::from(event.position.y) - oy).round() as i32;
+                        let current = window.bounds();
+                        let dx = (f32::from(event.position.x) + f32::from(current.origin.x)
+                            - ox
+                            - start_rect.x as f32)
+                            .round() as i32;
+                        let dy = (f32::from(event.position.y) + f32::from(current.origin.y)
+                            - oy
+                            - start_rect.y as f32)
+                            .round() as i32;
                         let moved = LogicalRect::new(
                             start_rect.x + dx,
                             start_rect.y + dy,
                             start_rect.width,
                             start_rect.height,
                         );
-                        #[cfg(target_os = "windows")]
-                        if let Some(hwnd) = extract_win32_hwnd(_window) {
-                            let _ = move_win32_window(hwnd, moved);
-                        }
+                        let moved = LogicalRect::from_win32_rect(constrain_desktop_lyrics_bounds(
+                            moved.to_win32_rect(),
+                            this.work_area.to_win32_rect(),
+                        ));
+                        this.place_bounds(moved, window, cx);
+                        this.placed_bounds = Some(moved);
                         this.settings.window_x = moved.x;
                         this.settings.window_y = moved.y;
                     }
@@ -1676,7 +2166,7 @@ impl Render for DesktopLyricsWindow {
             root = root.child(
                 toolbar_host
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(self.render_toolbar(&eff, &pal, cx)),
+                    .child(self.render_toolbar(&eff, &pal, locale, cx)),
             );
         }
 
@@ -1686,6 +2176,11 @@ impl Render for DesktopLyricsWindow {
             root = root.child(
                 div()
                     .id("dl-unlock-btn")
+                    .role(gpui::Role::Button)
+                    .aria_label(l(locale, "解锁桌面歌词", "Unlock desktop lyrics"))
+                    .focusable()
+                    .tab_stop(true)
+                    .focus_visible(|s| s.border_2().border_color(Hsla::white()))
                     .absolute()
                     .left(px(unlock_rect.x as f32))
                     .top(px(unlock_rect.y as f32))
@@ -1722,18 +2217,29 @@ impl Render for DesktopLyricsWindow {
                         let mut next = this.settings.clone();
                         next.locked = false;
                         this.clear_locked_hover();
-                        this.update_settings(next.clone());
-                        this.emit_patch(next);
+                        this.commit_settings(next);
                         cx.notify();
                     }))
-                    .child(
-                        ThemeIcon::new(ThemeIconSlot::NavigationQuiet)
-                            .size(px(14.0))
-                            .color(pal.toolbar_text),
-                    ),
+                    .child(lyric_toolbar_icon('\u{e306}', pal.toolbar_text)),
             );
         }
 
+        if let Some(error) = &self.error {
+            root = root.child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .right_0()
+                    .text_size(px(12.))
+                    .text_color(hsla_from_rgb_u8(255, 180, 180, 1.))
+                    .bg(hsla_from_rgb_u8(16, 18, 24, 0.95))
+                    .px(px(12.))
+                    .py(px(4.))
+                    .child(error.clone()),
+            );
+        }
+        self.text_cache.borrow_mut().finish(cx);
         root
     }
 }
@@ -1743,18 +2249,77 @@ mod tests {
     use super::*;
 
     #[test]
+    fn repeated_clock_publications_do_not_reset_word_progress_and_new_sessions_can_restart() {
+        let bounds = LogicalRect::new(0, 0, 1920, 1080);
+        let mut view = DesktopLyricsWindow::new(
+            DesktopLyricsSettingsV3::default(),
+            bounds,
+            bounds,
+            DesktopLyricsCallbacks::default(),
+        );
+        view.set_session(DesktopLyricsSession {
+            session_id: "one".into(),
+            ..Default::default()
+        });
+        let first = DesktopLyricsClockSnapshot {
+            epoch: 9,
+            sequence: 5,
+            position_ms: 1000.,
+            rate: 1.,
+            state: DesktopLyricsTransportState::Playing,
+            ..Default::default()
+        };
+        view.push_clock(first);
+        let received = view.clock_received_at;
+        view.push_clock(first);
+        assert_eq!(view.clock_received_at, received);
+        assert_eq!(
+            view.current_position_ms(received + Duration::from_millis(500)),
+            1500.
+        );
+        view.push_clock(DesktopLyricsClockSnapshot {
+            epoch: 8,
+            sequence: 99,
+            position_ms: 50.,
+            ..first
+        });
+        assert_eq!(view.clock, first);
+        view.set_session(DesktopLyricsSession {
+            session_id: "two".into(),
+            ..Default::default()
+        });
+        assert_eq!(view.current_position_ms(Instant::now()), 0.);
+        view.push_clock(DesktopLyricsClockSnapshot {
+            epoch: 0,
+            sequence: 0,
+            position_ms: 200.,
+            ..first
+        });
+        assert_eq!(view.clock.position_ms, 200.);
+    }
+
+    #[test]
     fn desktop_lyrics_bounds_palettes_and_taskbar_clamps() {
         let display = LogicalRect::new(0, 0, 1920, 1080);
         let work_area = LogicalRect::new(0, 0, 1920, 1032);
 
         let defaults = DesktopLyricsSettingsV3::default();
-        assert_eq!(defaults.window_width, 860);
-        assert_eq!(defaults.window_height, 136);
+        assert_eq!(defaults.window_width, 960);
+        assert_eq!(defaults.window_height, 196);
         let placed = defaults.resolve_bounds(display, work_area);
-        assert_eq!(placed.x, (1920 - 860) / 2);
-        assert_eq!(placed.y, 1032 - 136 - 56);
-        assert_eq!(placed.width, 860);
-        assert_eq!(placed.height, 136);
+        assert_eq!(placed.x, (1920 - 960) / 2);
+        assert_eq!(placed.y, 1032 - 196 - 56);
+        assert_eq!(placed.width, 960);
+        assert_eq!(placed.height, 196);
+        let mut wide = defaults.clone();
+        wide.window_width = 1920;
+        let small_screen = LogicalRect::new(0, 0, 1280, 720);
+        let visible = wide.effective_for_bounds(small_screen, small_screen);
+        assert_eq!(visible.window_width, 1280);
+        assert_eq!(
+            unlock_button_rect_in(visible.window_width, visible.window_height).x,
+            625
+        );
 
         // Taskbar placement forces horizontal locked single-line geometry inside taskbar band.
         let mut tb_cfg = defaults.clone();
@@ -1820,7 +2385,7 @@ mod tests {
         win.tick_timers(tl + Duration::from_millis(550), Some((10, 10)));
         assert!(win.unlock_affordance_visible);
         assert!(!win.interaction_active);
-        let rect = unlock_button_rect(860);
+        let rect = unlock_button_rect(960);
         assert_eq!(rect.width, 30);
         assert_eq!(rect.height, 30);
         win.tick_timers(
@@ -1868,5 +2433,11 @@ mod tests {
         assert!(win.finish_window_drag());
         assert!(!win.dragging);
         assert!(!win.finish_window_drag());
+
+        assert_eq!(win.placeholder_label(UiLocale::ZhCn), Some("等待播放"));
+        assert_eq!(
+            win.placeholder_label(UiLocale::EnUs),
+            Some("Waiting for playback")
+        );
     }
 }

@@ -29,13 +29,14 @@ use windows_core::PCWSTR;
 use windows_registry::CURRENT_USER;
 
 use crate::error::{Win32Error, Win32Result, to_wide_null};
+use crate::locale::{Win32Locale, active_locale};
 
 const HOTKEY_WINDOW_CLASS: &str = "TwilightEchoRustHotkeyWindow";
 const WM_HOTKEY_APPLY: u32 = WM_APP + 20;
 const WM_HOTKEY_SHUTDOWN: u32 = WM_APP + 21;
 
 pub const RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-pub const AUTO_LAUNCH_VALUE_NAME: &str = "TwilightEcho";
+pub const AUTO_LAUNCH_VALUE_NAME: &str = crate::app_identity::WINDOWS_APP_USER_MODEL_ID;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -102,83 +103,99 @@ pub fn build_player_shortcut_definitions(
     bindings: &GlobalShortcutBindings,
     disabled_ids: &[&str],
 ) -> Vec<ShortcutDefinition> {
+    build_player_shortcut_definitions_with_locale(bindings, disabled_ids, active_locale())
+}
+
+pub fn build_player_shortcut_definitions_with_locale(
+    bindings: &GlobalShortcutBindings,
+    disabled_ids: &[&str],
+    locale: Win32Locale,
+) -> Vec<ShortcutDefinition> {
     let is_enabled = |id: &str| !disabled_ids.contains(&id);
     vec![
         ShortcutDefinition {
             id: "volumeUp".into(),
             accelerator: bindings.volume_up.clone(),
             action: PlayerShortcutAction::VolumeUp,
-            label: "增加音量".into(),
+            label: locale.l("增加音量", "Volume Up").into(),
             enabled: is_enabled("volumeUp"),
         },
         ShortcutDefinition {
             id: "volumeDown".into(),
             accelerator: bindings.volume_down.clone(),
             action: PlayerShortcutAction::VolumeDown,
-            label: "降低音量".into(),
+            label: locale.l("降低音量", "Volume Down").into(),
             enabled: is_enabled("volumeDown"),
         },
         ShortcutDefinition {
             id: "previous".into(),
             accelerator: bindings.previous.clone(),
             action: PlayerShortcutAction::Previous,
-            label: "上一首".into(),
+            label: locale.l("上一首", "Previous Track").into(),
             enabled: is_enabled("previous"),
         },
         ShortcutDefinition {
             id: "next".into(),
             accelerator: bindings.next.clone(),
             action: PlayerShortcutAction::Next,
-            label: "下一首".into(),
+            label: locale.l("下一首", "Next Track").into(),
             enabled: is_enabled("next"),
         },
         ShortcutDefinition {
             id: "playPause".into(),
             accelerator: bindings.play_pause.clone(),
             action: PlayerShortcutAction::PlayPause,
-            label: "播放 / 暂停".into(),
+            label: locale.l("播放 / 暂停", "Play / Pause").into(),
             enabled: is_enabled("playPause"),
         },
         ShortcutDefinition {
             id: "toggleDesktopLyrics".into(),
             accelerator: bindings.toggle_desktop_lyrics.clone(),
             action: PlayerShortcutAction::ToggleDesktopLyrics,
-            label: "桌面歌词".into(),
+            label: locale.l("桌面歌词", "Desktop Lyrics").into(),
             enabled: is_enabled("toggleDesktopLyrics"),
         },
         ShortcutDefinition {
             id: "toggleDesktopLyricsLock".into(),
             accelerator: bindings.toggle_desktop_lyrics_lock.clone(),
             action: PlayerShortcutAction::ToggleDesktopLyricsLock,
-            label: "锁定 / 解锁桌面歌词".into(),
+            label: locale
+                .l("锁定 / 解锁桌面歌词", "Lock / Unlock Desktop Lyrics")
+                .into(),
             enabled: is_enabled("toggleDesktopLyricsLock"),
         },
         ShortcutDefinition {
             id: "MediaPreviousTrack".into(),
             accelerator: "MediaPreviousTrack".into(),
             action: PlayerShortcutAction::Previous,
-            label: "上一首（媒体键）".into(),
+            label: locale
+                .l("上一首（媒体键）", "Previous Track (Media Key)")
+                .into(),
             enabled: is_enabled("MediaPreviousTrack"),
         },
         ShortcutDefinition {
             id: "MediaNextTrack".into(),
             accelerator: "MediaNextTrack".into(),
             action: PlayerShortcutAction::Next,
-            label: "下一首（媒体键）".into(),
+            label: locale
+                .l("下一首（媒体键）", "Next Track (Media Key)")
+                .into(),
             enabled: is_enabled("MediaNextTrack"),
         },
         ShortcutDefinition {
             id: "MediaPlayPause".into(),
             accelerator: "MediaPlayPause".into(),
             action: PlayerShortcutAction::PlayPause,
-            label: "播放 / 暂停（媒体键）".into(),
+            label: locale
+                .l("播放 / 暂停（媒体键）", "Play / Pause (Media Key)")
+                .into(),
             enabled: is_enabled("MediaPlayPause"),
         },
         ShortcutDefinition {
             id: "MediaStop".into(),
             accelerator: "MediaStop".into(),
             action: PlayerShortcutAction::Pause,
-            label: "停止（媒体键）".into(),
+            label: locale.l("停止（媒体键）", "Stop (Media Key)").into(),
             enabled: is_enabled("MediaStop"),
         },
     ]
@@ -355,6 +372,7 @@ impl HotkeyWorkerState {
                 });
                 continue;
             }
+            let locale = active_locale();
             if is_command_palette_accelerator(&def.accelerator) {
                 statuses.push(ShortcutRegistrationStatus {
                     id: def.id.clone(),
@@ -363,7 +381,14 @@ impl HotkeyWorkerState {
                     label: def.label.clone(),
                     enabled: def.enabled,
                     registered: false,
-                    error: Some("Ctrl+K / ⌘K 已保留给应用内命令面板，请选择其他全局组合键".into()),
+                    error: Some(
+                        locale
+                            .l(
+                                "Ctrl+K / ⌘K 已保留给应用内命令面板，请选择其他全局组合键",
+                                "Ctrl+K / ⌘K is reserved for the in-app Command Palette; choose another global shortcut.",
+                            )
+                            .into(),
+                    ),
                 });
                 continue;
             }
@@ -375,7 +400,14 @@ impl HotkeyWorkerState {
                     label: def.label.clone(),
                     enabled: def.enabled,
                     registered: false,
-                    error: Some("Ctrl+W / ⌘W 已保留给应用内关闭窗口，请选择其他全局组合键".into()),
+                    error: Some(
+                        locale
+                            .l(
+                                "Ctrl+W / ⌘W 已保留给应用内关闭窗口，请选择其他全局组合键",
+                                "Ctrl+W / ⌘W is reserved for closing the window in-app; choose another global shortcut.",
+                            )
+                            .into(),
+                    ),
                 });
                 continue;
             }
@@ -433,10 +465,17 @@ impl HotkeyWorkerState {
                     label: def.label.clone(),
                     enabled: def.enabled,
                     registered: false,
-                    error: Some(format!(
-                        "快捷键注册失败，可能已被系统或其他应用占用：{}",
-                        def.accelerator
-                    )),
+                    error: Some(if locale.is_en() {
+                        format!(
+                            "Failed to register shortcut; it may be in use by the system or another app: {}",
+                            def.accelerator
+                        )
+                    } else {
+                        format!(
+                            "快捷键注册失败，可能已被系统或其他应用占用：{}",
+                            def.accelerator
+                        )
+                    }),
                 });
             }
         }
@@ -463,6 +502,17 @@ unsafe extern "system" fn hotkey_wnd_proc(
                 let state = unsafe { &*ptr };
                 if let Some(ev) = state.id_to_meta.get(&(wparam.0 as i32)) {
                     let _ = state.tx.send(ev.clone());
+                } else if wparam.0 == 0 {
+                    let mods = (lparam.0 & 0xFFFF) as u32;
+                    let vk = ((lparam.0 >> 16) & 0xFFFF) as u16;
+                    for ev in state.id_to_meta.values() {
+                        if let Ok(parsed) = parse_accelerator(&ev.accelerator)
+                            && (parsed.modifiers.0 & !MOD_NOREPEAT.0) == mods
+                            && parsed.vk.0 == vk
+                        {
+                            let _ = state.tx.send(ev.clone());
+                        }
+                    }
                 }
             }
             LRESULT(0)
@@ -751,8 +801,13 @@ pub fn apply_auto_launch_at(
         let key = CURRENT_USER.create(subkey)?;
         let cmd = format!("\"{}\"", exec_path.to_string_lossy());
         key.set_string(value_name, &cmd)?;
-    } else if let Ok(key) = CURRENT_USER.create(subkey) {
-        let _ = key.remove_value(value_name);
+    } else {
+        let key = CURRENT_USER.create(subkey)?;
+        if let Err(error) = key.remove_value(value_name)
+            && error.code() != windows::core::HRESULT::from_win32(windows::Win32::Foundation::ERROR_FILE_NOT_FOUND.0)
+        {
+            return Err(error.into());
+        }
     }
     Ok(())
 }
@@ -773,12 +828,30 @@ pub fn apply_auto_launch(enabled: bool, exec_path: Option<&Path>) -> Win32Result
             exe_buf.as_path()
         }
     };
-    apply_auto_launch_at(RUN_SUBKEY, AUTO_LAUNCH_VALUE_NAME, enabled, target)
+    let preview = target
+        .parent()
+        .is_some_and(|p| p.join("gpui-preview.txt").is_file());
+    apply_auto_launch_at(RUN_SUBKEY, auto_launch_value_name(preview), enabled, target)
+}
+
+fn auto_launch_value_name(preview: bool) -> &'static str {
+    if preview {
+        "com.TwilightEcho.gpui.preview"
+    } else {
+        AUTO_LAUNCH_VALUE_NAME
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gpui_launch_names_are_separate_from_electron_and_each_other() {
+        assert_eq!(auto_launch_value_name(false), "com.TwilightEcho.gpui");
+        assert_eq!(auto_launch_value_name(true), "com.TwilightEcho.gpui.preview");
+        assert_ne!(auto_launch_value_name(false), "TwilightEcho");
+    }
 
     #[test]
     fn parses_accelerators_and_rejects_reserved_shortcuts() {

@@ -1,4 +1,4 @@
-//! Renderer-free Afterglow Headless Anchor Window & Lifecycle Coordinator (`< 15 MB` RAM).
+//! Renderer-free Afterglow anchor window and lifecycle helpers.
 //!
 //! Mirrors `afterglowAnchorWindow.ts`, `AfterglowModeService.ts`, and `src/shared/afterglowMode.ts`:
 //! - Lightweight native Win32 HWND placed off-screen at `(-32000, -32000)` (`320x180`) with
@@ -33,6 +33,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows_core::PCWSTR;
 
 use crate::error::{Win32Error, Win32Result, to_wide_null};
+use crate::locale::{Win32Locale, active_locale};
 use crate::hotkeys::{GlobalHotkeyManager, PlayerShortcutAction, ShortcutDefinition};
 
 const ANCHOR_WINDOW_CLASS: &str = "TwilightEchoRustAfterglowAnchor";
@@ -136,6 +137,7 @@ pub fn afterglow_transport_command_for_action(action: &str) -> Option<AfterglowT
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnchorWindowEvent {
     RestoreRequested,
+    Taskbar(crate::taskbar::TaskbarEvent),
 }
 
 struct AnchorWndState {
@@ -155,6 +157,22 @@ unsafe extern "system" fn anchor_wnd_proc(
             windows::Win32::UI::WindowsAndMessaging::GWLP_USERDATA,
         )
     } as *mut AnchorWndState;
+
+    if !ptr.is_null() {
+        let state = unsafe { &*ptr };
+        if msg == crate::taskbar::taskbar_button_created_message() {
+            let _ = state.tx.send(AnchorWindowEvent::Taskbar(
+                crate::taskbar::TaskbarEvent::Created,
+            ));
+        }
+        if msg == windows::Win32::UI::WindowsAndMessaging::WM_COMMAND
+            && let Some(command) = crate::taskbar::parse_thumbbar_command(wparam.0)
+        {
+            let _ = state.tx.send(AnchorWindowEvent::Taskbar(
+                crate::taskbar::TaskbarEvent::Command(command),
+            ));
+        }
+    }
 
     match msg {
         WM_SYSCOMMAND => {
@@ -396,13 +414,22 @@ pub fn register_afterglow_restore_fallback_hotkey(
     hotkey_mgr: &GlobalHotkeyManager,
     candidates: &[&str],
 ) -> Win32Result<String> {
+    register_afterglow_restore_fallback_hotkey_with_locale(hotkey_mgr, candidates, active_locale())
+}
+
+/// Registers the first available fallback restore shortcut using an explicit `locale` label.
+pub fn register_afterglow_restore_fallback_hotkey_with_locale(
+    hotkey_mgr: &GlobalHotkeyManager,
+    candidates: &[&str],
+    locale: Win32Locale,
+) -> Win32Result<String> {
     for &accel in candidates {
         let statuses = hotkey_mgr.register_shortcuts(
             vec![ShortcutDefinition {
                 id: "afterglowRestore".into(),
                 accelerator: accel.to_string(),
                 action: PlayerShortcutAction::RestoreAfterglow,
-                label: "恢复界面".into(),
+                label: locale.l("恢复界面", "Restore Window").into(),
                 enabled: true,
             }],
             true,

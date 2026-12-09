@@ -1,4 +1,4 @@
-//! Windows Shell AppUserModelID (`com.TwilightEcho.music`) & Start Menu `.lnk` registration.
+//! Windows Shell AppUserModelID (`com.TwilightEcho.gpui`) & Start Menu `.lnk` registration.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,9 +16,9 @@ use crate::error::{
     ComApartmentGuard, OwnedPropVariant, Win32Error, Win32Result, to_wide_null, wide_buf_to_string,
 };
 
-pub const WINDOWS_APP_USER_MODEL_ID: &str = "com.TwilightEcho.music";
-pub const WINDOWS_APP_DISPLAY_NAME: &str = "TwilightEcho";
-pub const WINDOWS_APP_DESCRIPTION: &str = "Twilight Echo music player";
+pub const WINDOWS_APP_USER_MODEL_ID: &str = "com.TwilightEcho.gpui";
+pub const WINDOWS_APP_DISPLAY_NAME: &str = "Twilight Echo GPUI";
+pub const WINDOWS_APP_DESCRIPTION: &str = "Twilight Echo GPUI music player";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowsIdentityShortcutPaths {
@@ -46,7 +46,7 @@ pub struct WindowsShellIdentityResult {
 }
 
 /// Sets the explicit AppUserModelID for the current process so taskbar grouping, Jump Lists,
-/// notifications, and SMTC resolve to `TwilightEcho` (`com.TwilightEcho.music`).
+/// notifications, and SMTC resolve to `Twilight Echo GPUI` (`com.TwilightEcho.gpui`).
 pub fn set_current_process_aumid(aumid: &str) -> Win32Result<()> {
     let wide = to_wide_null(aumid);
     unsafe { SetCurrentProcessExplicitAppUserModelID(PCWSTR(wide.as_ptr())) }?;
@@ -80,7 +80,7 @@ pub fn get_windows_identity_shortcut_paths(app_data_dir: &Path) -> WindowsIdenti
     WindowsIdentityShortcutPaths {
         preferred: programs.join(format!("{WINDOWS_APP_DISPLAY_NAME}.lnk")),
         development_fallback: programs
-            .join("TwilightEcho Development")
+            .join(format!("{WINDOWS_APP_DISPLAY_NAME} Development"))
             .join(format!("{WINDOWS_APP_DISPLAY_NAME}.lnk")),
     }
 }
@@ -336,6 +336,20 @@ mod tests {
         let app_dir = PathBuf::from(r"D:\Twilight_Echo_GPUI");
         let dev_exe = std::env::current_exe().expect("current_exe");
 
+        // An Electron installation may already own both of its Start Menu locations.
+        let programs = get_windows_identity_shortcut_paths(&app_data)
+            .preferred
+            .parent()
+            .unwrap()
+            .to_owned();
+        let legacy_links = [
+            programs.join("TwilightEcho.lnk"),
+            programs.join("TwilightEcho Development/TwilightEcho.lnk"),
+        ];
+        for link in &legacy_links {
+            fs::create_dir_all(link.parent().unwrap()).unwrap();
+            fs::write(link, b"Electron shortcut sentinel").unwrap();
+        }
         let first = ensure_windows_shell_identity_in(&app_data, &dev_exe, &app_dir, true);
         assert!(first.ok, "unexpected error: {:?}", first.error);
         assert!(first.created_or_updated);
@@ -366,5 +380,10 @@ mod tests {
         assert_eq!(fallback_link.app_user_model_id, WINDOWS_APP_USER_MODEL_ID);
         assert!(same_path(&fallback_link.target, &other_exe));
         assert!(fallback_link.args.contains("Twilight_Echo_GPUI"));
+        assert_eq!(preferred_path, programs.join("Twilight Echo GPUI.lnk"));
+        assert_eq!(read_back.app_user_model_id, "com.TwilightEcho.gpui");
+        for link in &legacy_links {
+            assert_eq!(fs::read(link).unwrap(), b"Electron shortcut sentinel");
+        }
     }
 }

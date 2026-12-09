@@ -34,6 +34,7 @@ pub use dynamic_island::{
     DynamicIslandMotion, DynamicIslandOwnership, DynamicIslandVisibility, DynamicIslandWindow,
     HOST_DYNAMIC_ISLAND_OWNER, VISUALIZER_BAR_COUNT,
 };
+#[cfg(feature="visual-tests")] pub use mini_player::{EqualizerCaptureTime, MarqueeCaptureTime, MetaCaptureTime};
 pub use mini_player::{
     CUSTOMIZER_MIN_HEIGHT, CUSTOMIZER_MIN_WIDTH, DEFAULT_MINI_PLAYER_HEIGHT,
     DEFAULT_MINI_PLAYER_STYLE_ID, DEFAULT_MINI_PLAYER_WIDTH, MINI_PLAYER_SIZE_PRESETS,
@@ -103,8 +104,8 @@ mod tests {
         let mp = SecondaryWindowKind::MiniPlayer.default_size();
         let tp = SecondaryWindowKind::TrayPlayer.default_size();
         let di = SecondaryWindowKind::DynamicIsland.default_size();
-        assert_eq!((f32::from(dl.width), f32::from(dl.height)), (860.0, 136.0));
-        assert_eq!((f32::from(mp.width), f32::from(mp.height)), (380.0, 180.0));
+        assert_eq!((f32::from(dl.width), f32::from(dl.height)), (960.0, 196.0));
+        assert_eq!((f32::from(mp.width), f32::from(mp.height)), (440.0, 184.0));
         assert_eq!((f32::from(tp.width), f32::from(tp.height)), (360.0, 176.0));
         assert_eq!((f32::from(di.width), f32::from(di.height)), (430.0, 223.0));
 

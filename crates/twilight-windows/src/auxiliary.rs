@@ -5,14 +5,19 @@
 //!   hotkeys (`Ctrl+Shift+E`), and `6s` post-stop auto-restore.
 
 use crate::common::{LogicalRect, MiniPlayerCommand, css_to_hsla};
+
+#[path = "dsp_editor.rs"]
+pub mod dsp_editor;
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, Context, FontWeight, Pixels, Render, TitlebarOptions, Window, WindowBounds,
-    WindowKind, WindowOptions, div, px, size,
+    App, Bounds, Context, DisplayId, FontWeight, Pixels, Render, TitlebarOptions, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, px, size,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+use twilight_ui::{ActiveLocaleState, l};
 use twilight_win32::afterglow::{
     AFTERGLOW_RESTORE_ACCELERATORS, AFTERGLOW_RESTORE_READY_TIMEOUT_MS,
     AFTERGLOW_WINDOWED_AUTO_RESTORE_DELAY_MS, AfterglowAnchorWindow, AfterglowAutoRestoreGuard,
@@ -29,11 +34,12 @@ use crate::common::extract_win32_hwnd;
 #[cfg(target_os = "windows")]
 use std::ffi::c_void;
 #[cfg(target_os = "windows")]
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, RECT};
 #[cfg(target_os = "windows")]
 use windows::Win32::UI::WindowsAndMessaging::{
-    GWL_STYLE, GetWindowLongPtrW, MoveWindow, SetParent, SetWindowLongPtrW, WS_CHILD, WS_POPUP,
-    WS_VISIBLE,
+    GWL_STYLE, GetClientRect, GetWindowLongPtrW, HWND_TOP, IsWindow, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_SHOWWINDOW, SetParent, SetWindowLongPtrW, SetWindowPos, WS_CAPTION,
+    WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_POPUP, WS_THICKFRAME, WS_VISIBLE,
 };
 
 pub const DSP_EDITOR_WINDOW_NAME: &str = "twilight-dsp-editor";
@@ -44,19 +50,31 @@ pub const DSP_EDITOR_MIN_WIDTH: i32 = 600;
 pub const DSP_EDITOR_MIN_HEIGHT: i32 = 480;
 pub const DSP_EDITOR_BACKGROUND_HEX: &str = "#202024";
 
-const AFTERGLOW_MEDIA_KEYS: [(&str, PlayerShortcutAction, &str); 4] = [
+const AFTERGLOW_MEDIA_KEYS: [(&str, PlayerShortcutAction, &str, &str); 4] = [
     (
         "MediaPlayPause",
         PlayerShortcutAction::PlayPause,
         "播放/暂停",
+        "Play / Pause",
     ),
     (
         "MediaPreviousTrack",
         PlayerShortcutAction::Previous,
         "上一首",
+        "Previous track",
     ),
-    ("MediaNextTrack", PlayerShortcutAction::Next, "下一首"),
-    ("MediaStop", PlayerShortcutAction::Custom(0xB2), "停止"),
+    (
+        "MediaNextTrack",
+        PlayerShortcutAction::Next,
+        "下一首",
+        "Next track",
+    ),
+    (
+        "MediaStop",
+        PlayerShortcutAction::Custom(0xB2),
+        "停止",
+        "Stop",
+    ),
 ];
 
 /// Computes exact `DspEditorWindow` bounds matching `dspEditorWindowOptions(workArea)`.
@@ -100,6 +118,68 @@ pub struct AttachedDspPluginInfo {
     pub node_id: String,
     #[serde(default)]
     pub child_hwnd_raw: isize,
+    #[serde(default)]
+    pub preferred_width: Option<i32>,
+    #[serde(default)]
+    pub preferred_height: Option<i32>,
+    #[serde(default)]
+    pub can_resize: bool,
+    #[serde(default)]
+    pub error_message: Option<String>,
+}
+
+/// Computes `WindowOptions` sized from a VST3 plugin's physical `ViewRect` and DPI `scale_factor`.
+pub fn dsp_editor_window_options_for_plugin(
+    work_area: LogicalRect,
+    display_id: Option<DisplayId>,
+    scale_factor: f32,
+    plugin_physical_size: Option<(i32, i32)>,
+    can_resize: bool,
+    title: Option<&str>,
+) -> WindowOptions {
+    let scale = if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor.max(0.5)
+    } else {
+        1.0
+    };
+    let max_w = work_area.width.max(1);
+    let max_h = work_area.height.max(1);
+    let (bounds, min_size) = if let Some((phys_w, phys_h)) = plugin_physical_size {
+        let logical_w = ((phys_w.max(1) as f32) / scale).round().max(1.0) as i32;
+        let logical_h = ((phys_h.max(1) as f32) / scale).round().max(1.0) as i32;
+        let width = logical_w.min(max_w).max(1);
+        let height = logical_h.min(max_h).max(1);
+        let x = work_area.x + (work_area.width - width) / 2;
+        let y = work_area.y + (work_area.height - height) / 2;
+        let min_sz = if can_resize {
+            (320.min(width), 240.min(height))
+        } else {
+            (width, height)
+        };
+        (LogicalRect::new(x, y, width, height), min_sz)
+    } else {
+        dsp_editor_window_bounds(work_area)
+    };
+
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds.to_gpui_bounds())),
+        titlebar: Some(TitlebarOptions {
+            title: Some(title.unwrap_or(DSP_EDITOR_TITLE).to_string().into()),
+            appears_transparent: false,
+            traffic_light_position: None,
+        }),
+        focus: true,
+        show: true,
+        kind: WindowKind::Normal,
+        is_movable: true,
+        is_resizable: can_resize,
+        is_minimizable: true,
+        display_id,
+        window_background: WindowBackgroundAppearance::Opaque,
+        app_id: Some(DSP_EDITOR_WINDOW_NAME.to_string()),
+        window_min_size: Some(size(px(min_size.0 as f32), px(min_size.1 as f32))),
+        ..Default::default()
+    }
 }
 
 /// GPUI framed container window for external native VST3 / CLAP DSP plugin GUIs.
@@ -108,7 +188,10 @@ pub struct DspEditorWindow {
     pub attached_plugin: Option<AttachedDspPluginInfo>,
     #[cfg(target_os = "windows")]
     reparented_child_hwnd: isize,
+    last_child_size: (i32, i32),
+    pub on_resize: Option<Arc<dyn Fn(i32, i32) + Send + Sync>>,
     pub on_close: Option<Arc<dyn Fn() + Send + Sync>>,
+    close_notified: Arc<AtomicBool>,
 }
 
 impl DspEditorWindow {
@@ -118,7 +201,10 @@ impl DspEditorWindow {
             attached_plugin: plugin,
             #[cfg(target_os = "windows")]
             reparented_child_hwnd: 0,
+            last_child_size: (0, 0),
+            on_resize: None,
             on_close: None,
+            close_notified: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -145,11 +231,36 @@ impl DspEditorWindow {
     }
 
     pub fn attach_native_child(&mut self, info: AttachedDspPluginInfo) {
-        self.attached_plugin = Some(info);
         #[cfg(target_os = "windows")]
         {
-            self.reparented_child_hwnd = 0;
+            if self.reparented_child_hwnd != 0
+                && self.reparented_child_hwnd != info.child_hwnd_raw
+            {
+                let old_child = HWND(self.reparented_child_hwnd as *mut c_void);
+                unsafe {
+                    if IsWindow(Some(old_child)).as_bool() {
+                        let _ = SetParent(old_child, None);
+                    }
+                }
+            }
+            if self.reparented_child_hwnd != info.child_hwnd_raw {
+                self.reparented_child_hwnd = 0;
+            }
         }
+        self.attached_plugin = Some(info);
+        self.last_child_size = (0, 0);
+    }
+
+    /// Resizes the host GPUI window to match a plugin's `IPlugFrame::resizeView` request
+    /// without firing a redundant `on_resize` echo back to the plugin.
+    pub fn resize_host_for_plugin(&mut self, window: &mut Window, phys_w: i32, phys_h: i32) {
+        let pw = phys_w.max(1);
+        let ph = phys_h.max(1);
+        let scale = window.scale_factor().max(0.5);
+        let logical_w = (pw as f32 / scale).round().max(1.0);
+        let logical_h = (ph as f32 / scale).round().max(1.0);
+        self.last_child_size = (pw, ph);
+        window.resize(size(px(logical_w), px(logical_h)));
     }
 
     /// Reparents and resizes an external VST3/CLAP child `HWND` into this GPUI host window.
@@ -158,6 +269,29 @@ impl DspEditorWindow {
         let Some(host_hwnd) = extract_win32_hwnd(window) else {
             return;
         };
+        let b: Bounds<Pixels> = window.bounds();
+        self.sync_native_child_to_host_hwnd(
+            host_hwnd.0 as isize,
+            (f32::from(b.size.width), f32::from(b.size.height)),
+            window.scale_factor(),
+        );
+    }
+
+    /// Reparents and resizes an external VST3/CLAP child `HWND` into an explicit Win32 host `HWND`.
+    #[cfg(target_os = "windows")]
+    pub fn sync_native_child_to_host_hwnd(
+        &mut self,
+        host_hwnd_raw: isize,
+        fallback_logical_size: (f32, f32),
+        scale_factor: f32,
+    ) {
+        if host_hwnd_raw == 0 {
+            return;
+        }
+        let host_hwnd = HWND(host_hwnd_raw as *mut c_void);
+        if host_hwnd.is_invalid() || unsafe { !IsWindow(Some(host_hwnd)).as_bool() } {
+            return;
+        }
         let Some(info) = &self.attached_plugin else {
             return;
         };
@@ -165,32 +299,91 @@ impl DspEditorWindow {
             return;
         }
         let child = HWND(info.child_hwnd_raw as *mut c_void);
-        if child.is_invalid() {
+        if child.is_invalid() || unsafe { !IsWindow(Some(child)).as_bool() } {
             return;
         }
+        let mut reparented = false;
         if self.reparented_child_hwnd != info.child_hwnd_raw {
+            let host_style = unsafe { GetWindowLongPtrW(host_hwnd, GWL_STYLE) } as u32;
+            if (host_style & WS_CLIPCHILDREN.0) == 0 {
+                unsafe {
+                    SetWindowLongPtrW(
+                        host_hwnd,
+                        GWL_STYLE,
+                        (host_style | WS_CLIPCHILDREN.0) as isize,
+                    );
+                }
+            }
             let style = unsafe { GetWindowLongPtrW(child, GWL_STYLE) } as u32;
-            let next_style = (style & !WS_POPUP.0) | WS_CHILD.0 | WS_VISIBLE.0;
+            let next_style = (style & !(WS_POPUP.0 | WS_CAPTION.0 | WS_THICKFRAME.0))
+                | WS_CHILD.0
+                | WS_VISIBLE.0
+                | WS_CLIPSIBLINGS.0;
             unsafe {
                 SetWindowLongPtrW(child, GWL_STYLE, next_style as isize);
                 let _ = SetParent(child, Some(host_hwnd));
             }
             self.reparented_child_hwnd = info.child_hwnd_raw;
+            self.last_child_size = (0, 0);
+            reparented = true;
         }
-        let b: Bounds<Pixels> = window.bounds();
-        let w = f32::from(b.size.width).round().max(1.0) as i32;
-        let h = f32::from(b.size.height).round().max(1.0) as i32;
-        unsafe {
-            let _ = MoveWindow(child, 0, 0, w, h, true);
+        let mut rect = RECT::default();
+        let got_rect = unsafe { GetClientRect(host_hwnd, &mut rect).is_ok() };
+        let (w, h) = if got_rect && rect.right > rect.left && rect.bottom > rect.top {
+            ((rect.right - rect.left).max(1), (rect.bottom - rect.top).max(1))
+        } else {
+            let sf = scale_factor.max(0.5);
+            (
+                (fallback_logical_size.0 * sf).round().max(1.0) as i32,
+                (fallback_logical_size.1 * sf).round().max(1.0) as i32,
+            )
+        };
+        if reparented || (w, h) != self.last_child_size {
+            unsafe {
+                let _ = SetWindowPos(
+                    child,
+                    Some(HWND_TOP),
+                    0,
+                    0,
+                    w,
+                    h,
+                    SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+                );
+            }
+            self.last_child_size = (w, h);
+            if let Some(cb) = &self.on_resize {
+                cb(w, h);
+            }
+        }
+    }
+}
+
+impl Drop for DspEditorWindow {
+    fn drop(&mut self) {
+        #[cfg(target_os = "windows")]
+        if self.reparented_child_hwnd != 0 {
+            let child = HWND(self.reparented_child_hwnd as *mut c_void);
+            unsafe {
+                if IsWindow(Some(child)).as_bool() {
+                    let _ = SetParent(child, None);
+                }
+            }
+            self.reparented_child_hwnd = 0;
+        }
+        if !self.close_notified.swap(true, Ordering::AcqRel)
+            && let Some(cb) = &self.on_close
+        {
+            cb();
         }
     }
 }
 
 impl Render for DspEditorWindow {
-    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(target_os = "windows")]
         self.sync_native_child_hwnd(window);
         let _ = window;
+        let locale = ActiveLocaleState::current(cx);
 
         let bg = css_to_hsla(DSP_EDITOR_BACKGROUND_HEX, 1.0);
         let fg = css_to_hsla("#e4e4e7", 1.0);
@@ -203,11 +396,26 @@ impl Render for DspEditorWindow {
             .unwrap_or_else(|| "VST3 / CLAP Native DSP Editor Host".to_string());
 
         let subtitle = match &self.attached_plugin {
-            Some(p) if p.child_hwnd_raw != 0 => {
-                format!("原生插件界面已嵌入宿主窗口 (HWND 0x{:X})", p.child_hwnd_raw)
+            Some(p) if p.error_message.as_ref().is_some_and(|e| !e.trim().is_empty()) => {
+                p.error_message.clone().unwrap_or_default()
             }
-            Some(_) => "等待原生插件 HWND 就绪…".to_string(),
-            None => "未挂载插件编辑器".to_string(),
+            Some(p) if p.child_hwnd_raw != 0 => {
+                if locale.is_en() {
+                    format!(
+                        "Native plugin editor embedded in host window (HWND 0x{:X})",
+                        p.child_hwnd_raw
+                    )
+                } else {
+                    format!("原生插件界面已嵌入宿主窗口 (HWND 0x{:X})", p.child_hwnd_raw)
+                }
+            }
+            Some(_) => l(
+                locale,
+                "等待原生插件 HWND 就绪…",
+                "Waiting for native plugin HWND…",
+            )
+            .to_string(),
+            None => l(locale, "未挂载插件编辑器", "No plugin editor attached").to_string(),
         };
 
         div()
@@ -461,6 +669,24 @@ impl AfterglowCoordinator {
             while let Ok(ev) = anchor.events().try_recv() {
                 match ev {
                     AnchorWindowEvent::RestoreRequested => wants_restore = true,
+                    AnchorWindowEvent::Taskbar(event) => {
+                        use twilight_win32::taskbar::{TaskbarEvent, ThumbbarCommand};
+                        match event {
+                            TaskbarEvent::Command(ThumbbarCommand::Previous) => {
+                                dispatched_cmds.push(AfterglowTransportCommand::Previous)
+                            }
+                            TaskbarEvent::Command(ThumbbarCommand::Next) => {
+                                dispatched_cmds.push(AfterglowTransportCommand::Next)
+                            }
+                            TaskbarEvent::Command(ThumbbarCommand::TogglePlay) => {
+                                dispatched_cmds.push(AfterglowTransportCommand::TogglePlay)
+                            }
+                            TaskbarEvent::Command(ThumbbarCommand::ToggleFavorite) => {
+                                wants_restore = true
+                            }
+                            TaskbarEvent::Created | TaskbarEvent::BrowserHistory { .. } => {}
+                        }
+                    }
                 }
             }
         }
@@ -488,14 +714,15 @@ impl AfterglowCoordinator {
     }
 
     fn register_media_fallback_keys(&self) {
+        let locale = twilight_win32::locale::active_locale();
         let defs: Vec<ShortcutDefinition> = AFTERGLOW_MEDIA_KEYS
             .iter()
             .enumerate()
-            .map(|(i, (accel, action, label))| ShortcutDefinition {
+            .map(|(i, (accel, action, zh, en))| ShortcutDefinition {
                 id: format!("afterglow-media-{i}"),
                 accelerator: (*accel).to_string(),
                 action: *action,
-                label: (*label).to_string(),
+                label: locale.pick(zh, en).to_string(),
                 enabled: true,
             })
             .collect();

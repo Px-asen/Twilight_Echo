@@ -70,8 +70,8 @@ pub fn resolve_preset_shell_profile(preset_id: BuiltInThemePresetId) -> PresetSh
                 bottom_inset_px: None,
                 outer_radii: ShellCornerRadii {
                     top_left: 0.0,
-                    top_right: 10.0,
-                    bottom_right: 10.0,
+                    top_right: 0.0,
+                    bottom_right: 0.0,
                     bottom_left: 0.0,
                 },
                 right_border_px: 0.0,
@@ -99,7 +99,7 @@ pub fn resolve_preset_shell_profile(preset_id: BuiltInThemePresetId) -> PresetSh
             content_max_width_px: None,
             navigation: PresetNavigationStructure {
                 top_inset_px: Some(40.0),
-                bottom_inset_px: None,
+                bottom_inset_px: Some(0.),
                 outer_radii: ShellCornerRadii::zero(),
                 right_border_px: 1.0,
                 backdrop_blur_px: 0.0,
@@ -116,7 +116,7 @@ pub fn resolve_preset_shell_profile(preset_id: BuiltInThemePresetId) -> PresetSh
             },
             chamfer: None,
         },
-        // Night Harbor floating curved console geometry (`obsidian-glass.css:837-898`).
+        // The mounted App's shell rules override the theme demo's standalone rail.
         BuiltInThemePresetId::ObsidianGlass => PresetShellProfile {
             preset_id,
             layout_key: preset_id.layout_key(),
@@ -126,18 +126,18 @@ pub fn resolve_preset_shell_profile(preset_id: BuiltInThemePresetId) -> PresetSh
             default_rail_navigation: false,
             content_max_width_px: None,
             navigation: PresetNavigationStructure {
-                top_inset_px: Some(22.0),
-                bottom_inset_px: Some(22.0),
+                top_inset_px: Some(44.),
+                bottom_inset_px: Some(4.),
                 outer_radii: ShellCornerRadii {
-                    top_left: 0.0,
-                    top_right: 26.0,
-                    bottom_right: 26.0,
-                    bottom_left: 0.0,
+                    top_left: 8.0,
+                    top_right: 0.0,
+                    bottom_right: 0.0,
+                    bottom_left: 8.0,
                 },
-                right_border_px: 1.0,
-                backdrop_blur_px: 26.0,
+                right_border_px: 0.0,
+                backdrop_blur_px: 0.0,
                 backdrop_saturation: 1.40,
-                has_shadow: true,
+                has_shadow: false,
                 item_height_px: 45.0,
                 item_radius_px: 13.0,
                 vertical_tile_items: false,
@@ -149,7 +149,7 @@ pub fn resolve_preset_shell_profile(preset_id: BuiltInThemePresetId) -> PresetSh
             },
             chamfer: None,
         },
-        // Sound Field keeps Night Harbor floating curved console geometry (`paper-light.css:115-174`).
+        // Sound Field uses the mounted shell rail around its own session sidebar.
         BuiltInThemePresetId::PaperLight => PresetShellProfile {
             preset_id,
             layout_key: preset_id.layout_key(),
@@ -159,18 +159,18 @@ pub fn resolve_preset_shell_profile(preset_id: BuiltInThemePresetId) -> PresetSh
             default_rail_navigation: false,
             content_max_width_px: None,
             navigation: PresetNavigationStructure {
-                top_inset_px: Some(22.0),
-                bottom_inset_px: Some(22.0),
+                top_inset_px: Some(44.),
+                bottom_inset_px: Some(4.),
                 outer_radii: ShellCornerRadii {
-                    top_left: 0.0,
-                    top_right: 26.0,
-                    bottom_right: 26.0,
-                    bottom_left: 0.0,
+                    top_left: 8.0,
+                    top_right: 0.0,
+                    bottom_right: 0.0,
+                    bottom_left: 8.0,
                 },
-                right_border_px: 1.0,
-                backdrop_blur_px: 26.0,
+                right_border_px: 0.0,
+                backdrop_blur_px: 0.0,
                 backdrop_saturation: 1.40,
-                has_shadow: true,
+                has_shadow: false,
                 item_height_px: 45.0,
                 item_radius_px: 13.0,
                 vertical_tile_items: false,

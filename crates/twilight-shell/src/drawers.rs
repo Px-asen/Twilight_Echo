@@ -1,16 +1,25 @@
 //! Upward VolumeDrawer, virtualized LibraryQueueDrawer, and drag-resizable PlayerHifiPanel.
 
 use crate::metrics::{ShellCornerRadii, ShellRect, TITLEBAR_HEIGHT_PX};
-use crate::title_bar::TitleBarTool;
+use crate::player_bar::{CastDeckAction, CastDeckBridge, SVG_CAST_BROADCAST};
 use crate::view_model::{
-    HifiPanelTab, HifiStatusTone, QueueDrawerState, QueueRowViewModel, ShellAction, ShellActions,
+    HifiPanelTab, QueueDrawerState, QueueRowViewModel, ShellAction, ShellActions,
     ShellInteractionState, ShellViewModel,
 };
 use gpui::prelude::*;
-use gpui::{AnyElement, FontWeight, Hsla, MouseButton, canvas, div, px, rgb, rgba};
+use gpui::{
+    AnyElement, App, FontWeight, Hsla, MouseButton, UniformListScrollHandle, div, px, rgb, rgba,
+};
 use serde::{Deserialize, Serialize};
 use twilight_theme::{ThemeIconSlot, ThemeMode};
-use twilight_ui::{CoverImg, PlayingBarsIndicator, ThemeIcon};
+use twilight_ui::{PlayingBarsIndicator, ThemeIcon, VirtualTable, ui_svg_icon};
+
+#[derive(Clone)]
+pub struct QueueRowsSource {
+    pub read: std::sync::Arc<
+        dyn Fn(std::ops::Range<usize>, bool) -> Result<Vec<QueueRowViewModel>, String> + Send + Sync,
+    >,
+}
 
 /// Volume drawer vertical track width (`width: 28px`).
 pub const VOLUME_SLIDER_TRACK_WIDTH_PX: f32 = 28.0;
@@ -50,12 +59,12 @@ pub fn volume_from_vertical_pointer(local_y_from_top: f32) -> f32 {
     if !local_y_from_top.is_finite() {
         return 0.0;
     }
-    (1.0 - local_y_from_top / VOLUME_SLIDER_TRACK_HEIGHT_PX).clamp(0.0, 1.0)
+    ((1.0 - local_y_from_top / VOLUME_SLIDER_TRACK_HEIGHT_PX).clamp(0.0, 1.0) * 100.0).round() / 100.0
 }
 
 /// True when volume sits at unity `1.0` (`0 dB`).
 pub fn is_volume_unity(volume: f32) -> bool {
-    (volume - 1.0).abs() < 0.005
+    volume >= 0.999
 }
 
 /// Visible index window `(start..end)` computed by `getPlaybackQueueWindow`.
@@ -178,8 +187,8 @@ pub fn resolve_queue_drawer_rect(
     } else {
         12.0
     };
-    let right_edge = (player_bar_rect.right()).min(viewport_width - 18.0);
-    let x = (right_edge - width).max(18.0);
+    let right_edge = player_bar_rect.right().min(viewport_width);
+    let x = (right_edge - width).max(0.0);
     let y = (player_bar_rect.y - margin_bottom - height).max(TITLEBAR_HEIGHT_PX + 8.0);
     ShellRect::new(x, y, width, height)
 }
@@ -233,7 +242,7 @@ fn drawer_palette(model: &ShellViewModel) -> (Hsla, Hsla, Hsla, Hsla, Hsla, Hsla
     (bg, border, ink, muted, accent, soft)
 }
 
-/// Renders the upward `VolumeDrawer` (`28x96px` vertical slider track + Unity `0dB` button + numeric value).
+/// Renders the upward `VolumeDrawer` (`28x96px` vertical slider track + conditional Unity button + numeric value).
 pub fn render_volume_drawer(model: &ShellViewModel, actions: &ShellActions) -> AnyElement {
     render_volume_drawer_interactive(model, actions, &ShellInteractionState::default())
 }
@@ -244,297 +253,12 @@ pub fn render_volume_drawer_interactive(
     actions: &ShellActions,
     interaction: &ShellInteractionState,
 ) -> AnyElement {
-    let (bg, border, ink, muted, accent, soft) = drawer_palette(model);
-    let volume = model.playback.volume.clamp(0.0, 1.0);
-    let pct = if model.playback.muted {
-        0
-    } else {
-        (volume * 100.0).round() as i32
-    };
-    let unity = is_volume_unity(volume) && !model.playback.muted;
-    let fill_height =
-        (VOLUME_SLIDER_TRACK_HEIGHT_PX * if model.playback.muted { 0.0 } else { volume }).max(0.0);
-
-    let act_unity = actions.clone();
-    let act_mute = actions.clone();
-    let act_max = actions.clone();
-
-    let vol_bounds_paint = interaction.volume_track_bounds.clone();
-    let vol_bounds_down = interaction.volume_track_bounds.clone();
-    let vol_drag_down = interaction.volume_dragging.clone();
-    let act_down = actions.clone();
-
-    div()
-        .id("volume-drawer")
-        .occlude()
-        .on_mouse_down(MouseButton::Left, |_ev, _w, cx| {
-            cx.stop_propagation();
-        })
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap(px(5.0))
-        .pt(px(8.0))
-        .px(px(8.0))
-        .pb(px(7.0))
-        .rounded(px(VOLUME_DRAWER_RADIUS_PX))
-        .bg(bg)
-        .border_1()
-        .border_color(border)
-        .child(
-            div()
-                .id("volume-track")
-                .relative()
-                .w(px(VOLUME_SLIDER_TRACK_WIDTH_PX))
-                .h(px(VOLUME_SLIDER_TRACK_HEIGHT_PX))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .child(
-                    canvas(
-                        move |bounds, _w, _cx| {
-                            *vol_bounds_paint.lock().unwrap_or_else(|e| e.into_inner()) =
-                                Some(bounds);
-                        },
-                        |_bounds, _p, _w, _cx| {},
-                    )
-                    .absolute()
-                    .inset_0(),
-                )
-                .on_mouse_down(MouseButton::Left, move |ev, _w, cx| {
-                    cx.stop_propagation();
-                    *vol_drag_down.lock().unwrap_or_else(|e| e.into_inner()) = true;
-                    let origin_y = vol_bounds_down
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .map(|b| b.origin.y.as_f32())
-                        .unwrap_or(ev.position.y.as_f32() - VOLUME_SLIDER_TRACK_HEIGHT_PX * 0.5);
-                    let v = volume_from_vertical_pointer(ev.position.y.as_f32() - origin_y);
-                    act_down.dispatch(&ShellAction::SetVolume(v));
-                })
-                .child(
-                    div()
-                        .relative()
-                        .w(px(VOLUME_SLIDER_BAR_THICKNESS_PX))
-                        .h(px(VOLUME_SLIDER_TRACK_HEIGHT_PX))
-                        .rounded_full()
-                        .bg(soft)
-                        .overflow_hidden()
-                        .flex()
-                        .flex_col()
-                        .justify_end()
-                        .child(div().w_full().h(px(fill_height)).rounded_full().bg(accent)),
-                ),
-        )
-        .child(
-            div()
-                .text_size(px(11.0))
-                .text_color(muted)
-                .child(format!("{pct}%")),
-        )
-        .child(
-            div()
-                .id("volume-unity-btn")
-                .px(px(8.0))
-                .py(px(2.0))
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(accent.opacity(0.35))
-                .bg(accent.opacity(if unity { 0.2 } else { 0.1 }))
-                .text_color(if unity { ink } else { accent })
-                .text_size(px(10.0))
-                .font_weight(FontWeight::BOLD)
-                .cursor_pointer()
-                .on_mouse_down(MouseButton::Left, move |_ev, _w, _cx| {
-                    act_unity.dispatch(&ShellAction::SetVolumeUnity);
-                })
-                .child("0dB"),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .gap(px(4.0))
-                .child(
-                    div()
-                        .id("volume-mute-toggle")
-                        .px(px(6.0))
-                        .py(px(2.0))
-                        .rounded(px(6.0))
-                        .bg(soft)
-                        .text_color(ink)
-                        .text_size(px(10.0))
-                        .cursor_pointer()
-                        .on_mouse_down(MouseButton::Left, move |_ev, _w, _cx| {
-                            act_mute.dispatch(&ShellAction::ToggleMute);
-                        })
-                        .child(if model.playback.muted {
-                            "取消静音"
-                        } else {
-                            "静音"
-                        }),
-                )
-                .child(
-                    div()
-                        .id("volume-max-btn")
-                        .px(px(5.0))
-                        .py(px(2.0))
-                        .rounded(px(6.0))
-                        .bg(soft)
-                        .text_color(ink)
-                        .text_size(px(10.0))
-                        .cursor_pointer()
-                        .on_mouse_down(MouseButton::Left, move |_ev, _w, _cx| {
-                            act_max.dispatch(&ShellAction::SetVolume(1.0));
-                        })
-                        .child("最大"),
-                ),
-        )
-        .into_any_element()
+    crate::volume_dial::drawer(model, actions, interaction)
 }
 
-fn render_queue_row(
-    row: &QueueRowViewModel,
-    is_current: bool,
-    is_playing: bool,
-    ink: Hsla,
-    muted: Hsla,
-    accent: Hsla,
-    soft: Hsla,
-    actions: &ShellActions,
-) -> AnyElement {
-    let play_id = row.queue_entry_id.clone();
-    let rm_id = row.queue_entry_id.clone();
-    let act_play = actions.clone();
-    let act_rm = actions.clone();
-
-    let index_cell = if is_current {
-        div()
-            .w(px(26.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .flex_shrink_0()
-            .child(PlayingBarsIndicator::new(!is_playing).color(accent))
-    } else {
-        div()
-            .w(px(26.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .flex_shrink_0()
-            .text_size(px(12.0))
-            .text_color(muted)
-            .child(format!("{}", row.index + 1))
-    };
-
-    let group_id = gpui::SharedString::from(format!("q-row-grp-{}", row.queue_entry_id));
-    div()
-        .id(gpui::SharedString::from(format!(
-            "q-row-{}",
-            row.queue_entry_id
-        )))
-        .group(group_id.clone())
-        .flex()
-        .flex_row()
-        .items_center()
-        .h(px(PLAYBACK_QUEUE_ROW_HEIGHT_PX))
-        .w_full()
-        .px(px(10.0))
-        .gap(px(10.0))
-        .rounded(px(14.0))
-        .border_1()
-        .border_color(if is_current {
-            rgba(0xf59e0b38)
-        } else {
-            rgba(0x00000000)
-        })
-        .bg(if is_current {
-            rgba(0xf59e0b16)
-        } else {
-            rgba(0x00000000)
-        })
-        .hover(move |s| if is_current { s } else { s.bg(soft) })
-        .cursor_pointer()
-        .on_mouse_down(MouseButton::Left, move |_ev, _w, _cx| {
-            act_play.dispatch(&ShellAction::QueuePlayEntry(play_id.clone()));
-        })
-        .child(index_cell)
-        .child(
-            CoverImg::new(row.cover_url.clone(), px(38.0), px(10.0))
-                .fallback_slot(ThemeIconSlot::NavigationSongs),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w(px(0.0))
-                .overflow_hidden()
-                .child(
-                    div()
-                        .min_w(px(0.0))
-                        .whitespace_nowrap()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .text_size(px(13.0))
-                        .font_weight(if is_current {
-                            FontWeight::BOLD
-                        } else {
-                            FontWeight::SEMIBOLD
-                        })
-                        .text_color(if is_current {
-                            rgb(0x60a5fa).into()
-                        } else {
-                            ink
-                        })
-                        .child(row.title.clone()),
-                )
-                .child(
-                    div()
-                        .min_w(px(0.0))
-                        .whitespace_nowrap()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .text_size(px(11.5))
-                        .text_color(if is_current {
-                            rgba(0x94a3b8e0).into()
-                        } else {
-                            muted
-                        })
-                        .child(row.artist.clone()),
-                ),
-        )
-        .child(
-            div()
-                .id(gpui::SharedString::from(format!(
-                    "q-rm-{}",
-                    row.queue_entry_id
-                )))
-                .w(px(24.0))
-                .h(px(24.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .flex_shrink_0()
-                .rounded_full()
-                .opacity(0.0)
-                .group_hover(group_id, |s| s.opacity(1.0))
-                .text_color(muted)
-                .hover(move |s| s.bg(soft).text_color(ink))
-                .on_mouse_down(MouseButton::Left, move |_ev, _w, cx| {
-                    cx.stop_propagation();
-                    act_rm.dispatch(&ShellAction::QueueRemoveEntry(rm_id.clone()));
-                })
-                .child(
-                    ThemeIcon::new(ThemeIconSlot::LibraryClear)
-                        .size(px(12.0))
-                        .color(muted),
-                ),
-        )
-        .into_any_element()
-}
+#[path = "queue_row.rs"]
+mod queue_row;
+use queue_row::render_queue_row;
 
 fn queue_pill_button(
     id: &'static str,
@@ -542,11 +266,18 @@ fn queue_pill_button(
     border: Hsla,
     ink: Hsla,
     soft: Hsla,
+    disabled: bool,
     action: ShellAction,
     actions: ShellActions,
 ) -> AnyElement {
     div()
+        .on_children_prepainted(move |bounds, _, cx| {
+            twilight_ui::audit::record(id.to_string(), bounds, cx)
+        })
         .id(id)
+        .role(gpui::Role::Button).focusable().tab_stop(!disabled)
+        .focus_visible(move |s| s.border_color(ink))
+        .h(px(28.0)).flex().items_center()
         .px(px(10.0))
         .py(px(4.0))
         .rounded_full()
@@ -554,13 +285,14 @@ fn queue_pill_button(
         .border_color(border)
         .bg(soft.opacity(0.6))
         .hover(move |s| s.bg(soft))
-        .text_size(px(11.5))
-        .font_weight(FontWeight::MEDIUM)
+        .text_size(px(12.))
+        .font_weight(FontWeight::SEMIBOLD)
         .text_color(ink)
-        .cursor_pointer()
-        .on_mouse_down(MouseButton::Left, move |_ev, _w, cx| {
+        .when(disabled,|d|d.opacity(0.42).cursor_not_allowed())
+        .when(!disabled,|d|d.cursor_pointer())
+        .on_click(move |_ev, _w, cx| {
             cx.stop_propagation();
-            actions.dispatch(&action);
+            if !disabled {actions.dispatch(&action);}
         })
         .child(label)
         .into_any_element()
@@ -572,7 +304,49 @@ pub fn render_library_queue_drawer(
     bounds: ShellRect,
     actions: &ShellActions,
 ) -> AnyElement {
-    let (bg, border, ink, muted, accent, soft) = drawer_palette(model);
+    render_library_queue_drawer_with_source(
+        model,
+        bounds,
+        actions,
+        None,
+        UniformListScrollHandle::new(),
+    )
+}
+
+pub fn render_library_queue_drawer_with_source(
+    model: &ShellViewModel,
+    bounds: ShellRect,
+    actions: &ShellActions,
+    source: Option<QueueRowsSource>,
+    scroll: UniformListScrollHandle,
+) -> AnyElement {
+    render_library_queue_drawer_themed(model,bounds,actions,source,scroll,None,None)
+}
+
+pub(crate) fn render_library_queue_drawer_themed(
+    model: &ShellViewModel,
+    bounds: ShellRect,
+    actions: &ShellActions,
+    source: Option<QueueRowsSource>,
+    scroll: UniformListScrollHandle,
+    theme: Option<&twilight_ui::ActiveThemeState>,
+    dismiss_outside: Option<Box<dyn Fn(&gpui::MouseDownEvent,&mut gpui::Window,&mut gpui::App)>>,
+) -> AnyElement {
+    let (bg, border, ink, muted, accent, soft) = theme
+        .filter(|_| !model.window.immersive)
+        .map(|t| (t.tokens.color("material.glass"), t.palette.card_border,
+            t.tokens.color("color.neutral.900"),t.tokens.color("color.neutral.500"),
+            t.palette.primary,t.palette.hover_bg))
+        .unwrap_or_else(|| drawer_palette(model));
+    let bars = PlayingBarsIndicator::new(!model.playback.is_playing)
+        .motion(model.bar_motion_ms > 120, model.system_reduced_motion);
+    let bars = if let Some(t) = theme {
+        if model.window.immersive {
+            bars.gradient(gpui::white(), t.tokens.color("color.primary.300"))
+        } else {
+            bars.gradient(t.tokens.color("color.primary.400"), t.tokens.color("color.primary.500"))
+        }
+    } else { bars.color(accent) };
     let q: &QueueDrawerState = &model.queue;
     let body_height = (bounds.height - 76.0).max(120.0);
     let scroll_top = q
@@ -581,34 +355,62 @@ pub fn render_library_queue_drawer(
         .unwrap_or(0.0);
     let geom = library_queue_scroll_geometry(q.total, f64::from(body_height), scroll_top);
 
+    let locale = model.locale;
+    let is_en = locale == twilight_core::AppLocale::EnUs;
     let subtitle_text = q
         .current_index
-        .map(|idx| format!("正在播放第 {} 首", idx + 1))
-        .unwrap_or_else(|| "点击歌曲开始播放".to_string());
+        .map(|idx| {
+            if is_en {
+                format!("Playing track #{}", idx + 1)
+            } else {
+                format!("正在播放第 {} 首", idx + 1)
+            }
+        })
+        .unwrap_or_else(|| {
+            if q.busy {
+                if is_en {
+                    "Preparing queue…"
+                } else {
+                    "正在准备队列…"
+                }
+            } else if is_en {
+                "Play songs from your library to start a queue"
+            } else {
+                "从曲库播放歌曲，开始新的队列"
+            }
+            .to_string()
+        });
 
     let mut panel = div()
+        .on_children_prepainted(|b,_,cx|twilight_ui::audit::record("queue-drawer-panel".into(),b,cx))
         .id("library-queue-drawer")
+        .when_some(dismiss_outside, |d,listener| d.on_mouse_down_out(listener))
         .occlude()
         .on_mouse_down(MouseButton::Left, |_ev, _w, cx| {
             cx.stop_propagation();
         })
         .flex()
         .flex_col()
+        .relative()
         .w(px(bounds.width))
-        .h(px(bounds.height))
+        .max_h(px(bounds.height))
         .rounded(px(QUEUE_DRAWER_RADIUS_PX))
         .bg(bg)
         .border_1()
         .border_color(border)
-        .overflow_hidden();
+        .shadow_xl()
+        .overflow_hidden()
+        .child(twilight_ui::BackdropBlur::new("queue-backdrop-blur",px(26.)).rounded_filter(px(QUEUE_DRAWER_RADIUS_PX),1.7));
 
     panel = panel.child(
         div()
             .flex()
             .flex_row()
+            .flex_shrink_0()
+            .flex_wrap()
             .items_center()
             .justify_between()
-            .gap(px(10.0))
+            .gap(px(14.0))
             .px(px(20.0))
             .pt(px(18.0))
             .pb(px(13.0))
@@ -628,27 +430,34 @@ pub fn render_library_queue_drawer(
                             .child(
                                 div()
                                     .text_size(px(17.0))
-                                    .font_weight(FontWeight::BOLD)
+                                    .line_height(px(21.25))
+                                    .font_weight(FontWeight::EXTRA_BOLD)
                                     .text_color(ink)
-                                    .child("播放列表"),
+                                    .child(if is_en { "Queue" } else { "播放列表" }),
                             )
                             .child(
                                 div()
-                                    .px(px(8.0))
-                                    .py(px(2.0))
+                                    .px(px(9.0))
+                                    .py(px(3.0))
                                     .rounded_full()
                                     .bg(accent.opacity(0.11))
                                     .border_1()
                                     .border_color(accent.opacity(0.24))
                                     .text_size(px(11.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .line_height(px(18.15))
+                                    .font_weight(FontWeight::BOLD)
                                     .text_color(accent)
-                                    .child(format!("{} 首", q.total)),
+                                    .child(if is_en {
+                                        format!("{} tracks", q.total)
+                                    } else {
+                                        format!("{} 首", q.total)
+                                    }),
                             ),
                     )
                     .child(
                         div()
                             .text_size(px(12.0))
+                            .line_height(px(19.8))
                             .text_color(muted)
                             .child(subtitle_text),
                     ),
@@ -657,50 +466,56 @@ pub fn render_library_queue_drawer(
                 div()
                     .flex()
                     .flex_row()
+                    .flex_shrink_0()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(px(8.0))
                     .child(queue_pill_button(
                         "q-save-btn",
-                        "存为歌单",
+                        if is_en { "Save Playlist" } else { "存为歌单" },
                         border,
                         ink,
                         soft,
+                        q.total==0,
                         ShellAction::QueueSavePlaylist,
                         actions.clone(),
                     ))
                     .child(queue_pill_button(
                         "q-sessions-btn",
-                        "会话",
+                        if is_en { "Sessions" } else { "会话" },
                         border,
                         ink,
                         soft,
+                        false,
                         ShellAction::QueueOpenSessions,
                         actions.clone(),
                     ))
                     .child(queue_pill_button(
                         "q-refresh-btn",
-                        "刷新",
+                        if is_en { "Refresh" } else { "刷新" },
                         border,
                         ink,
                         soft,
+                        q.busy,
                         ShellAction::QueueRefresh,
                         actions.clone(),
                     ))
                     .child(queue_pill_button(
                         "q-locate-btn",
-                        "定位",
+                        if is_en { "Locate" } else { "定位" },
                         border,
                         ink,
                         soft,
+                        q.selected_entry_id.is_none(),
                         ShellAction::QueueLocateCurrent,
                         actions.clone(),
                     ))
                     .child(queue_pill_button(
                         "q-clear-btn",
-                        "清空",
+                        if is_en { "Clear" } else { "清空" },
                         border,
                         ink,
                         soft,
+                        q.busy||q.total==0,
                         ShellAction::QueueClear,
                         actions.clone(),
                     )),
@@ -710,19 +525,65 @@ pub fn render_library_queue_drawer(
     let mut list_box = div()
         .flex()
         .flex_col()
-        .flex_1()
+        .min_h_0()
+        .when(q.total>0,|d|d.h(px((q.total as f32*PLAYBACK_QUEUE_ROW_HEIGHT_PX+20.).min(bounds.height))).flex_shrink_1())
         .px(px(10.0))
-        .py(px(8.0))
+        .pr(px(if q.total as f32 * PLAYBACK_QUEUE_ROW_HEIGHT_PX > bounds.height - 100. {20.} else {10.}))
+        .pt(px(8.0))
+        .pb(px(12.0))
         .gap(px(2.0))
         .overflow_hidden();
 
     if let Some(err) = &q.error {
+        panel = panel.child(div().flex().items_center().justify_between().gap(px(8.)).px(px(20.)).py(px(8.))
+            .text_size(px(14.)).text_color(rgb(0xdc2626)).child(err.clone())
+            .child(queue_pill_button("q-retry-btn",if is_en { "Retry" } else { "重试" },border,ink,soft,q.busy,ShellAction::QueueRefresh,actions.clone())));
+    }
+    if q.total==0 && !q.busy && q.error.is_none() {
+        list_box = list_box.child(div().flex().flex_col().items_center().gap(px(4.)).px(px(24.)).pt(px(34.)).pb(px(40.))
+            .child(div().text_size(px(14.)).font_weight(FontWeight::BOLD).text_color(ink).child(if is_en { "Queue is empty" } else { "队列还是空的" }))
+            .child(div().text_size(px(12.)).text_color(muted).child(if is_en { "Play any song to line it up here" } else { "播放任意歌曲后，会在这里排队等候" })));
+    } else if let Some(source) = source {
+        let current = q.selected_entry_id.clone();
+        let current_index = q.current_index;
+
+        let row_queue = q.clone();
+        let actions = actions.clone();
         list_box = list_box.child(
-            div()
-                .p(px(12.0))
-                .text_size(px(12.0))
-                .text_color(rgb(0xf87171))
-                .child(err.clone()),
+            VirtualTable::new(
+                "queue-virtual-rows",
+                q.total,
+                move |range, _, _| match (source.read)(range.clone(), row_queue.busy) {
+                    Ok(rows) => rows
+                        .iter()
+                        .map(|row| {
+                            render_queue_row(
+                                locale,
+                                row,
+                                current_index == Some(row.index)
+                                    || current.as_deref() == Some(row.queue_entry_id.as_str()),
+                                bars.clone(),
+                                ink,
+                                muted,
+                                accent,
+                                soft,
+                                &actions,
+                                &row_queue,
+                            )
+                        })
+                        .collect(),
+                    Err(error) => range
+                        .map(|_| {
+                            div()
+                                .h(px(PLAYBACK_QUEUE_ROW_HEIGHT_PX))
+                                .text_color(rgb(0xf87171))
+                                .child(error.clone())
+                                .into_any_element()
+                        })
+                        .collect(),
+                },
+            )
+            .scroll_handle(scroll),
         );
     } else if q.rows.is_empty() {
         list_box = list_box.child(
@@ -733,7 +594,7 @@ pub fn render_library_queue_drawer(
                 .justify_center()
                 .text_size(px(13.0))
                 .text_color(muted)
-                .child("当前播放列表为空"),
+                .child(if is_en { "Queue is empty" } else { "当前播放列表为空" }),
         );
     } else {
         for row in q
@@ -745,14 +606,16 @@ pub fn render_library_queue_drawer(
             let is_current = q.current_index == Some(row.index)
                 || q.selected_entry_id.as_deref() == Some(row.queue_entry_id.as_str());
             list_box = list_box.child(render_queue_row(
+                locale,
                 row,
                 is_current,
-                model.playback.is_playing,
+                bars.clone(),
                 ink,
                 muted,
                 accent,
                 soft,
                 actions,
+                q,
             ));
         }
     }
@@ -777,23 +640,35 @@ pub fn render_hifi_panel_interactive(
     actions: &ShellActions,
     interaction: &ShellInteractionState,
 ) -> AnyElement {
-    let (bg, border, ink, muted, accent, soft) = drawer_palette(model);
+    render_hifi_with_lyrics(model,bounds,actions,interaction,None,None)
+}
+/// Ink accent shared by the HiFi instruments and the live lyric editor.
+pub fn hifi_tone(model:&ShellViewModel)->(bool,Hsla){
     let dark = model.theme_mode == ThemeMode::Dark || model.window.immersive;
     let h = &model.hifi;
+    let base = if h.use_cover_theme {
+        h.cover_color.unwrap_or(0x1a73e8)
+    } else {
+        0x7c4dff
+    };
+    let mut accent: Hsla = rgb(base).into();
+    accent.s = (accent.s * 0.56 + 0.18).clamp(0.32, 0.64);
+    accent.l = (accent.l * 0.42 + 0.25).clamp(0.34, 0.52);
+    if dark {
+        accent = accent.blend(Hsla::white().opacity(0.18));
+    }
+    (dark,accent)
+}
+pub(crate) fn render_hifi_with_lyrics(model:&ShellViewModel,bounds:ShellRect,actions:&ShellActions,interaction:&ShellInteractionState,lyrics:Option<gpui::AnyView>,output_extras:Option<gpui::AnyView>)->AnyElement {
+    let (_bg, border, ink, muted, _, soft) = drawer_palette(model);
+    let (dark,accent)=hifi_tone(model);
+    let h=&model.hifi;
+    let strong = accent.blend(if dark {
+        Hsla::white().opacity(0.16)
+    } else {
+        Hsla::from(rgb(0x312e81)).opacity(0.32)
+    });
     let pb = &model.playback;
-
-    let card_bg: Hsla = if dark {
-        rgb(0x171a21).into()
-    } else {
-        rgb(0xf8fafc).into()
-    };
-    let subcard_bg: Hsla = if dark {
-        rgb(0x13161d).into()
-    } else {
-        rgb(0xf1f5f9).into()
-    };
-    let amber: Hsla = rgb(0xf59e0b).into();
-    let emerald: Hsla = rgb(0x34d399).into();
 
     let mut panel = div()
         .id("player-hifi-panel")
@@ -806,11 +681,10 @@ pub fn render_hifi_panel_interactive(
         .flex_col()
         .w(px(bounds.width))
         .h(px(bounds.height))
-        .bg(bg)
         .border_l_1()
         .border_t_1()
         .border_color(border)
-        .overflow_hidden();
+        .overflow_hidden().child(twilight_ui::BackdropBlur::new("hifi-console-blur",px(32.)).rounded_filter(px(0.),1.6)).child(gpui::img(crate::hifi_surface::surface(model.window.immersive,dark)).absolute().inset_0().size_full().rounded_tl(px(HIFI_TOP_LEFT_RADIUS_PX)).object_fit(gpui::ObjectFit::Fill));
 
     panel.style().corner_radii = ShellCornerRadii {
         top_left: HIFI_TOP_LEFT_RADIUS_PX,
@@ -842,27 +716,38 @@ pub fn render_hifi_panel_interactive(
 
     // 1. Top Hero Card (`NOW DECODING` + large kHz readout + codec/bitrate stack).
     let khz = (h.sample_rate_hz as f64) / 1000.0;
-    let is_lossless = matches!(
-        h.codec.to_ascii_uppercase().as_str(),
-        "FLAC" | "ALAC" | "WAV" | "WAVE" | "PCM" | "DSD" | "DSD64" | "DSD128" | "APE"
-    );
-    let track_caption = if pb.artist.is_empty() {
+    let tier_color = match h.source_tier.as_str() {
+        "DSD" | "HI-RES" | "LOSSLESS" => rgb(0x34d399).into(),
+        "HIGH" => rgb(0xf59e0b).into(),
+        _ => muted,
+    };
+    let track_caption = if pb.track_id.is_none() {
+        "NO SIGNAL".into()
+    } else if pb.artist.is_empty() {
         pb.title.clone()
     } else {
-        format!("{} - {}", pb.title, pb.artist)
+        format!("{} — {}", pb.title, pb.artist)
     };
     let hero_card = div()
-        .mx(px(12.0))
+        .mx(px(14.0))
         .mt(px(12.0))
-        .mb(px(10.0))
-        .p(px(16.0))
-        .rounded(px(16.0))
-        .bg(card_bg)
+        .mb(px(6.0))
+        .px(px(16.))
+        .pt(px(14.))
+        .pb(px(16.))
+        .rounded(px(18.))
+        .bg(gpui::linear_gradient(
+            160.,
+            gpui::linear_color_stop(accent.opacity(if dark { 0.16 } else { 0.11 }), 0.),
+            gpui::linear_color_stop(accent.opacity(0.03), 1.),
+        ))
         .border_1()
-        .border_color(border)
+        .border_color(accent.opacity(0.28))
         .flex()
         .flex_col()
-        .gap(px(10.0))
+        .font_family("Twilight Deck Mono")
+        .line_height(px(17.))
+        .gap(px(8.0))
         .child(
             div()
                 .flex()
@@ -872,10 +757,10 @@ pub fn render_hifi_panel_interactive(
                 .gap(px(10.0))
                 .child(
                     div()
-                        .text_size(px(10.5))
+                        .text_size(px(9.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(accent.opacity(0.75))
-                        .child("NOW DECODING"),
+                        .child(crate::hifi_tools::tracked("NOW DECODING", 2.7)),
                 )
                 .child(
                     div()
@@ -883,7 +768,7 @@ pub fn render_hifi_panel_interactive(
                         .whitespace_nowrap()
                         .overflow_hidden()
                         .text_ellipsis()
-                        .text_size(px(11.5))
+                        .text_size(px(10.))
                         .text_color(muted)
                         .child(track_caption),
                 ),
@@ -903,11 +788,15 @@ pub fn render_hifi_panel_interactive(
                         .gap(px(5.0))
                         .child(
                             div()
-                                .text_size(px(40.0))
-                                .line_height(px(42.0))
-                                .font_weight(FontWeight::LIGHT)
-                                .text_color(if dark { rgb(0x93c5fd).into() } else { accent })
-                                .child(format!("{khz:.1}")),
+                                .text_size(px(52.0))
+                                .line_height(px(52.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(strong)
+                                .child(if h.sample_rate_hz >= 1000 {
+                                    format!("{khz:.1}")
+                                } else {
+                                    "--.-".into()
+                                }),
                         )
                         .child(
                             div()
@@ -922,78 +811,82 @@ pub fn render_hifi_panel_interactive(
                         .flex()
                         .flex_col()
                         .items_end()
-                        .gap(px(4.0))
+                        .gap(px(5.0))
                         .child(
                             div()
-                                .px(px(9.0))
-                                .py(px(3.0))
+                                .px(px(10.0))
+                                .py(px(4.0))
                                 .rounded(px(7.0))
                                 .bg(accent.opacity(0.16))
                                 .border_1()
                                 .border_color(accent.opacity(0.32))
-                                .text_size(px(11.5))
+                                .text_size(px(12.))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(accent)
-                                .child(h.codec.clone()),
+                                .child(crate::hifi_tools::tracked(&h.codec, 2.64)),
                         )
                         .child(
                             div()
-                                .text_size(px(10.5))
+                                .text_size(px(9.5))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(if is_lossless { emerald } else { muted })
-                                .child(if is_lossless { "LOSSLESS" } else { "LOSSY" }),
+                                .text_color(tier_color)
+                                .child(h.source_tier.clone()),
                         )
+                        .child(div().text_size(px(11.0)).text_color(muted).child(format!(
+                            "{} · {}",
+                            if h.bit_depth > 0 {
+                                format!("{} bit", h.bit_depth)
+                            } else {
+                                "—".into()
+                            },
+                            if h.bitrate_kbps > 0 {
+                                format!("{} kbps", h.bitrate_kbps)
+                            } else {
+                                "—".into()
+                            }
+                        )))
                         .child(
                             div()
-                                .text_size(px(11.0))
-                                .text_color(muted)
-                                .child(format!("{} bit · {} kbps", h.bit_depth, h.bitrate_kbps)),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(10.5))
+                                .text_size(px(9.5))
                                 .text_color(muted.opacity(0.8))
-                                .child("本地库"),
+                                .child(h.source_label.clone()),
                         ),
                 ),
         );
 
     // 2. Left 56px vertical icon tab rail (`链路`, `输出`, `DSP`, `工具`, `Aa 歌词`, bottom `设置`).
+    let locale = model.locale;
+    let is_en = locale == twilight_core::AppLocale::EnUs;
     let rail_tabs = [
         (
             "hifi-tab-path",
             HifiPanelTab::SignalPath,
-            ThemeIconSlot::LibraryPlaying,
-            "链路",
+            '\u{e802}',
+            if is_en { "Path" } else { "链路" },
         ),
         (
             "hifi-tab-output",
             HifiPanelTab::Output,
-            ThemeIconSlot::NavigationZones,
-            "输出",
+            '\u{ea08}',
+            if is_en { "Output" } else { "输出" },
         ),
-        (
-            "hifi-tab-dsp",
-            HifiPanelTab::Dsp,
-            ThemeIconSlot::PlaybackEqualizer,
-            "DSP",
-        ),
+        ("hifi-tab-dsp", HifiPanelTab::Dsp, '\u{e434}', "DSP"),
         (
             "hifi-tab-tools",
             HifiPanelTab::Tools,
-            ThemeIconSlot::NavigationLayers,
-            "工具",
+            '\u{eca0}',
+            if is_en { "Tools" } else { "工具" },
         ),
         (
             "hifi-tab-lyrics",
             HifiPanelTab::Lyrics,
-            ThemeIconSlot::NavigationAnalytics,
-            "歌词",
+            '\u{e6ee}',
+            if is_en { "Lyrics" } else { "歌词" },
         ),
     ];
 
     let mut rail_col = div()
-        .w(px(56.0))
+        .w(px(62.0))
         .flex_shrink_0()
         .h_full()
         .border_r_1()
@@ -1003,30 +896,29 @@ pub fn render_hifi_panel_interactive(
         .flex()
         .flex_col()
         .items_center()
-        .gap(px(6.0));
+        .gap(px(4.0));
 
-    for (id, tab, slot, label) in rail_tabs {
+    for (id, tab, glyph, label) in rail_tabs {
         let active = h.active_tab == tab;
         let act = actions.clone();
-        let icon_el: AnyElement = if tab == HifiPanelTab::Lyrics {
-            div()
-                .text_size(px(13.0))
-                .font_weight(FontWeight::BOLD)
-                .text_color(if active { accent } else { muted })
-                .child("Aa")
-                .into_any_element()
-        } else {
-            ThemeIcon::new(slot)
-                .size(px(16.0))
-                .color(if active { accent } else { muted })
-                .into_any_element()
-        };
+        let icon_el = div()
+            .text_size(px(17.))
+            .line_height(px(17.))
+            .font_family("Phosphor")
+            .text_color(if active { accent } else { muted })
+            .child(glyph.to_string());
         rail_col = rail_col.child(
             div()
+                .on_children_prepainted(move |b, _, cx| {
+                    twilight_ui::audit::record(id.into(), b, cx)
+                })
                 .id(id)
-                .w(px(44.0))
-                .py(px(8.0))
-                .rounded(px(11.0))
+                .role(gpui::Role::Tab).aria_label(label.to_string()).aria_selected(active)
+                .focusable().tab_stop(true)
+                .w(px(48.0))
+                .pt(px(10.))
+                .pb(px(8.))
+                .rounded(px(13.0))
                 .border_1()
                 .border_color(if active {
                     accent.opacity(0.35)
@@ -1044,14 +936,15 @@ pub fn render_hifi_panel_interactive(
                 .flex_col()
                 .items_center()
                 .gap(px(4.0))
-                .on_mouse_down(MouseButton::Left, move |_ev, _w, cx| {
+                .on_click(move |_, _, cx| {
                     cx.stop_propagation();
                     act.dispatch(&ShellAction::SelectHifiTab(tab));
                 })
                 .child(icon_el)
                 .child(
                     div()
-                        .text_size(px(10.5))
+                        .text_size(px(10.))
+                        .line_height(px(15.))
                         .font_weight(if active {
                             FontWeight::SEMIBOLD
                         } else {
@@ -1066,6 +959,9 @@ pub fn render_hifi_panel_interactive(
     let act_settings = actions.clone();
     rail_col = rail_col.child(div().flex_1()).child(
         div()
+            .on_children_prepainted(|b, _, cx| {
+                twilight_ui::audit::record("hifi-rail-settings".into(), b, cx)
+            })
             .id("hifi-rail-settings")
             .w(px(44.0))
             .py(px(8.0))
@@ -1078,532 +974,63 @@ pub fn render_hifi_panel_interactive(
             .gap(px(4.0))
             .on_mouse_down(MouseButton::Left, move |_ev, _w, cx| {
                 cx.stop_propagation();
-                act_settings.dispatch(&ShellAction::OpenTool(TitleBarTool::Settings));
+                act_settings.dispatch(&ShellAction::OpenPlaybackSettings);
             })
             .child(
                 ThemeIcon::new(ThemeIconSlot::NavigationSettings)
                     .size(px(16.0))
                     .color(muted),
             )
-            .child(div().text_size(px(10.5)).text_color(muted).child("设置")),
+            .child(div().text_size(px(10.5)).text_color(muted).child(if is_en { "Settings" } else { "设置" })),
     );
 
     // 3. Right Content Area (Signal Path + Telemetry or active tab details).
-    let vol_pct = (pb.volume * 100.0).round() as i32;
-    let is_unity = is_volume_unity(pb.volume) && !pb.muted;
-    let act_unity = actions.clone();
-    let act_dsp = actions.clone();
-
-    let node_box = |label: &'static str, sub: String, dot_color: Hsla| -> AnyElement {
-        div()
-            .flex_1()
-            .min_w(px(0.0))
-            .p(px(9.0))
-            .rounded(px(10.0))
-            .bg(subcard_bg)
-            .border_1()
-            .border_color(border)
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(px(3.0))
-            .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(dot_color))
-            .child(
-                div()
-                    .text_size(px(11.0))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(ink)
-                    .child(label),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .whitespace_nowrap()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .text_size(px(9.5))
-                    .text_color(muted)
-                    .child(sub),
-            )
-            .into_any_element()
+    let tab_body:AnyElement=match h.active_tab{
+        HifiPanelTab::SignalPath=>crate::hifi_signal::Console{locale,state:h,actions,dark,ink,muted,accent,border,volume:pb.volume,playing_track:pb.track_id.is_some()}.render(),
+        HifiPanelTab::Output => crate::hifi_output::Panel{locale,extra:output_extras,h:h.clone(),actions:actions.clone(),dark,ink,muted,accent,border}.into_any_element(),
+        HifiPanelTab::Dsp => crate::hifi_dsp::Panel{locale,h:h.clone(),actions:actions.clone(),dark,ink,muted,accent,border}.into_any_element(),
+        HifiPanelTab::Tools => crate::hifi_tools::ToolsPanel {
+            locale, state: h.clone(), actions: actions.clone(), dark, ink, muted, accent, border,
+        }.into_any_element(),
+        HifiPanelTab::Lyrics=>lyrics.map(IntoElement::into_any_element).unwrap_or_else(||div().text_color(muted).child(if is_en { "No track playing" } else { "当前没有播放歌曲" }).into_any_element()),
     };
 
-    let mut chips_row = div().flex().flex_row().flex_wrap().gap(px(6.0));
-    if h.chips.is_empty() {
-        for (lbl, tone) in [
-            ("SOURCE EXACT", HifiStatusTone::Muted),
-            ("OUTPUT PERFECT", HifiStatusTone::Muted),
-            (
-                if h.exclusive_mode {
-                    "EXCLUSIVE"
-                } else {
-                    "RESAMPLED"
-                },
-                if h.exclusive_mode {
-                    HifiStatusTone::Success
-                } else {
-                    HifiStatusTone::Warning
-                },
-            ),
-            (
-                if h.exclusive_mode {
-                    "BIT-PERFECT"
-                } else {
-                    "SHARED"
-                },
-                HifiStatusTone::Muted,
-            ),
-        ] {
-            let tc: Hsla = match tone {
-                HifiStatusTone::Success => emerald,
-                HifiStatusTone::Warning => amber,
-                HifiStatusTone::Muted => muted,
-            };
-            chips_row = chips_row.child(
-                div()
-                    .px(px(8.0))
-                    .py(px(3.0))
-                    .rounded(px(7.0))
-                    .bg(if tone == HifiStatusTone::Warning {
-                        amber.opacity(0.14)
-                    } else {
-                        subcard_bg
-                    })
-                    .border_1()
-                    .border_color(if tone == HifiStatusTone::Warning {
-                        amber.opacity(0.45)
-                    } else {
-                        border
-                    })
-                    .text_size(px(10.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(tc)
-                    .child(lbl),
-            );
+    // Source HiFiSidebar: the shared extension card follows the active tab (including Lyrics).
+    let extensions = (!model.player_extension_buttons.is_empty()).then(|| {
+        let mut card=div().w_full().mt(px(10.)).p(px(12.)).rounded(px(14.)).bg(soft)
+            .border_1().border_color(border).flex().flex_col().gap(px(6.))
+            .child(div().flex().justify_between().items_center()
+                .child(div().flex().items_center().gap(px(8.)).font_family("Twilight Deck Mono")
+                    .text_size(px(10.)).text_color(muted)
+                    .child(div().text_color(accent).child("EX")).child("EXTENSIONS"))
+                .child(div().text_size(px(10.)).text_color(muted).child(if is_en { "Plugins" } else { "插件" })));
+        for item in &model.player_extension_buttons {
+            let id=item.contribution_id.clone();
+            let plugin_id=item.plugin_id.clone();
+            let send=actions.clone();
+            let audit_id=format!("player-extension-{plugin_id}-{id}");
+            card=card.child(div().on_children_prepainted(move |bounds,_,cx|twilight_ui::audit::record(audit_id.clone(),bounds.to_vec(),cx))
+                .id(gpui::SharedString::from(format!("player-extension-{plugin_id}-{id}")))
+                .w_full().px(px(12.)).py(px(10.)).rounded(px(12.)).border_1().border_color(border)
+                .bg(muted.opacity(0.045)).hover(move|style|style.border_color(accent)).cursor_pointer()
+                .flex().flex_col().gap(px(2.)).on_click(move|_,_,_|send.dispatch(&ShellAction::RunPlayerExtension{
+                    plugin_id:plugin_id.clone(),contribution_id:id.clone()}))
+                .child(div().text_size(px(12.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(ink).child(item.title.clone()))
+                .child(div().text_size(px(10.5)).text_color(muted).child(item.description.clone())));
         }
-    } else {
-        for chip in &h.chips {
-            let tc: Hsla = match chip.tone {
-                HifiStatusTone::Success => emerald,
-                HifiStatusTone::Warning => amber,
-                HifiStatusTone::Muted => muted,
-            };
-            chips_row = chips_row.child(
-                div()
-                    .px(px(8.0))
-                    .py(px(3.0))
-                    .rounded(px(7.0))
-                    .bg(if chip.tone == HifiStatusTone::Warning {
-                        amber.opacity(0.14)
-                    } else {
-                        subcard_bg
-                    })
-                    .border_1()
-                    .border_color(if chip.tone == HifiStatusTone::Warning {
-                        amber.opacity(0.45)
-                    } else {
-                        border
-                    })
-                    .text_size(px(10.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(tc)
-                    .child(chip.label.clone()),
-            );
-        }
-    }
-
-    let signal_path_card = div()
-        .p(px(14.0))
-        .rounded(px(14.0))
-        .bg(card_bg)
-        .border_1()
-        .border_color(border)
-        .flex()
-        .flex_col()
-        .gap(px(10.0))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(
-                            div()
-                                .text_size(px(10.5))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(accent)
-                                .child("01"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(ink)
-                                .child("SIGNAL PATH"),
-                        ),
-                )
-                .child(div().text_size(px(10.5)).text_color(muted).child("实时链路")),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(6.0))
-                .child(node_box(
-                    "SRC",
-                    format!("{} · {}b", h.codec, h.bit_depth),
-                    emerald,
-                ))
-                .child(div().w(px(10.0)).h(px(1.0)).bg(border))
-                .child(node_box(
-                    "DSP",
-                    if h.dsp_active {
-                        "ACTIVE".into()
-                    } else {
-                        "BYPASS".into()
-                    },
-                    if h.dsp_active { accent } else { muted },
-                ))
-                .child(div().w(px(10.0)).h(px(1.0)).bg(border))
-                .child(node_box(
-                    "OUT",
-                    h.output_backend.clone(),
-                    if h.exclusive_mode { emerald } else { amber },
-                )),
-        )
-        .child(chips_row)
-        .child(
-            div()
-                .p(px(10.0))
-                .rounded(px(10.0))
-                .bg(subcard_bg)
-                .border_1()
-                .border_color(border)
-                .text_size(px(11.0))
-                .text_color(ink.opacity(0.84))
-                .child(h.output_chain_summary.clone()),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(if h.exclusive_mode && is_unity {
-                            emerald
-                        } else {
-                            amber
-                        })
-                        .child(if h.exclusive_mode && is_unity {
-                            "已达成：原生 Bit-Perfect 直通"
-                        } else if !pb.is_playing {
-                            "未达成：暂停淡出"
-                        } else {
-                            "未达成：共享混音或非 Unity 音量"
-                        }),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(muted)
-                        .child("暂停或调节数字音量会临时改变样本电平，恢复播放并启用 Unity 100% 后恢复原生直通。"),
-                ),
-        )
-        .child(
-            div()
-                .p(px(11.0))
-                .rounded(px(12.0))
-                .bg(amber.opacity(0.10))
-                .border_1()
-                .border_color(amber.opacity(0.32))
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .gap(px(3.0))
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(amber)
-                                .child("UNITY 音量"),
-                        )
-                        .child(div().text_size(px(10.5)).text_color(muted).child(format!(
-                            "当前 {vol_pct}%；bit-perfect 需 Unity (100%)"
-                        ))),
-                )
-                .child(
-                    div()
-                        .id("hifi-unity-cta")
-                        .px(px(11.0))
-                        .py(px(6.0))
-                        .rounded(px(9.0))
-                        .bg(if dark {
-                            rgba(0xffffff16)
-                        } else {
-                            rgba(0x0f172a12)
-                        })
-                        .border_1()
-                        .border_color(border)
-                        .hover(move |s| s.bg(amber.opacity(0.24)))
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(ink)
-                        .cursor_pointer()
-                        .on_mouse_down(MouseButton::Left, move |_ev, _w, cx| {
-                            cx.stop_propagation();
-                            act_unity.dispatch(&ShellAction::SetVolumeUnity);
-                        })
-                        .child("Unity 100%"),
-                ),
-        );
-
-    let telemetry_card = div()
-        .p(px(14.0))
-        .rounded(px(14.0))
-        .bg(card_bg)
-        .border_1()
-        .border_color(border)
-        .flex()
-        .flex_col()
-        .gap(px(10.0))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(
-                            div()
-                                .text_size(px(10.5))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(accent)
-                                .child("02"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(ink)
-                                .child("TELEMETRY"),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_size(px(10.5))
-                        .text_color(muted)
-                        .child("延迟 · 诊断"),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .p(px(10.0))
-                        .rounded(px(10.0))
-                        .bg(subcard_bg)
-                        .border_1()
-                        .border_color(border)
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.0))
-                        .child(
-                            div()
-                                .text_size(px(10.0))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(muted)
-                                .child("LATENCY"),
-                        )
-                        .child(div().text_size(px(11.0)).text_color(ink).child(format!(
-                            "Buffer {} · Driver 0.0 ms · 4800 frames",
-                            h.output_latency_text
-                        ))),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .p(px(10.0))
-                        .rounded(px(10.0))
-                        .bg(subcard_bg)
-                        .border_1()
-                        .border_color(border)
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.0))
-                        .child(
-                            div()
-                                .text_size(px(10.0))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(muted)
-                                .child("DIAGNOSTICS"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(ink)
-                                .child("Underrun 0 · Drop 0 · Restart 0 · Lost 0 · SWR Native"),
-                        ),
-                ),
-        )
-        .child(div().text_size(px(10.5)).text_color(muted).child(format!(
-            "输出设备：{} ({}) · Gapless {}",
-            h.output_device,
-            h.output_backend,
-            if h.gapless_active { "开启" } else { "关闭" }
-        )));
-
-    let tab_body: AnyElement = match h.active_tab {
-        HifiPanelTab::SignalPath => div()
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .child(signal_path_card)
-            .child(telemetry_card)
-            .into_any_element(),
-        HifiPanelTab::Output => div()
-            .p(px(14.0))
-            .rounded(px(14.0))
-            .bg(card_bg)
-            .border_1()
-            .border_color(border)
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .child(
-                div()
-                    .text_size(px(13.0))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(ink)
-                    .child("输出设备与路由"),
-            )
-            .child(div().text_size(px(12.0)).text_color(muted).child(format!(
-                "当前后端：{} · {}",
-                h.output_backend, h.output_device
-            )))
-            .child(div().text_size(px(12.0)).text_color(ink).child(format!(
-                "独占直通：{} · 无缝切换：{}",
-                if h.exclusive_mode {
-                    "已开启"
-                } else {
-                    "共享模式"
-                },
-                if h.gapless_active {
-                    "已开启"
-                } else {
-                    "已关闭"
-                }
-            )))
-            .into_any_element(),
-        HifiPanelTab::Dsp => div()
-            .p(px(14.0))
-            .rounded(px(14.0))
-            .bg(card_bg)
-            .border_1()
-            .border_color(border)
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .child(
-                div()
-                    .text_size(px(13.0))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(ink)
-                    .child("DSP 效果与均衡器"),
-            )
-            .child(div().text_size(px(12.0)).text_color(muted).child(format!(
-                "当前状态：{} · ReplayGain：{}",
-                if h.dsp_active {
-                    "处理中"
-                } else {
-                    "Direct 直通旁路"
-                },
-                h.replay_gain_mode
-            )))
-            .child(
-                div()
-                    .id("hifi-open-dsp-btn")
-                    .px(px(12.0))
-                    .py(px(7.0))
-                    .rounded(px(9.0))
-                    .bg(accent)
-                    .text_size(px(12.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(0xffffff))
-                    .cursor_pointer()
-                    .on_mouse_down(MouseButton::Left, move |_ev, _w, cx| {
-                        cx.stop_propagation();
-                        act_dsp.dispatch(&ShellAction::OpenEqualizer);
-                    })
-                    .child("打开均衡器与 DSP 机架"),
-            )
-            .into_any_element(),
-        HifiPanelTab::Tools | HifiPanelTab::Lyrics => div()
-            .p(px(14.0))
-            .rounded(px(14.0))
-            .bg(card_bg)
-            .border_1()
-            .border_color(border)
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .child(
-                div()
-                    .text_size(px(13.0))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(ink)
-                    .child(if h.active_tab == HifiPanelTab::Tools {
-                        "音频诊断工具"
-                    } else {
-                        "歌词同步与偏移"
-                    }),
-            )
-            .child(div().text_size(px(12.0)).text_color(muted).child(
-                if h.active_tab == HifiPanelTab::Tools {
-                    "声道校验、采样率锁定与缓冲延迟诊断已就绪。"
-                } else {
-                    "当前歌词源：本地内嵌 / LRC 逐字双语同步 · 偏移 0 ms。"
-                },
-            ))
-            .into_any_element(),
-    };
-
+        card
+    });
     let right_scroll = div()
         .id("hifi-right-scroll")
         .flex_1()
         .min_w(px(0.0))
         .h_full()
         .overflow_y_scroll()
-        .p(px(12.0))
-        .child(tab_body);
+        .px(px(14.0))
+        .pt(px(6.))
+        .pb(px(18.))
+        .mr(px(10.))
+        .child(crate::drawer_motion::ConsoleSections{tab:h.active_tab,body:tab_body,policy_ms:model.bar_motion_ms}).children(extensions);
 
     panel
         .child(hero_card)
@@ -1613,10 +1040,279 @@ pub fn render_hifi_panel_interactive(
                 .flex_row()
                 .flex_1()
                 .min_h(px(0.0))
-                .border_t_1()
-                .border_color(border)
+                .on_children_prepainted(|b,_,cx|{if let Some(rect)=b.get(1){twilight_ui::audit::record("hifi-contents".into(),vec![*rect],cx);}})
                 .child(rail_col)
                 .child(right_scroll),
         )
         .into_any_element()
+}
+
+pub(super) fn render_cast_deck_card(
+    locale: twilight_core::AppLocale,
+    bridge: &CastDeckBridge,
+    dark: bool,
+    ink: Hsla,
+    muted: Hsla,
+    accent: Hsla,
+    border: Hsla,
+) -> AnyElement {
+    let is_en = locale == twilight_core::AppLocale::EnUs;
+    let tracked = |text: &str, gap: f32| {
+        div()
+            .flex()
+            .items_baseline()
+            .gap(px(gap))
+            .children(text.chars().map(|c| {
+                div().child(if c == ' ' {
+                    "\u{a0}".into()
+                } else {
+                    c.to_string()
+                })
+            }))
+    };
+
+    let well_bg: Hsla = if dark {
+        rgba(0xffffff0a).into()
+    } else {
+        rgba(0x0f172a08).into()
+    };
+    let hover_bg: Hsla = if dark {
+        rgba(0xffffff18).into()
+    } else {
+        rgba(0x0f172a12).into()
+    };
+
+    let mut card = div()
+        .id("hifi-cast-dlna-card")
+        .w_full()
+        .p(px(13.))
+        .rounded(px(16.))
+        .border_1()
+        .border_color(border)
+        .bg(if dark {
+            rgba(0xffffff0d)
+        } else {
+            rgba(0xffffffd9)
+        })
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .text_size(px(12.))
+        .line_height(px(18.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .font_family("Twilight Deck Mono")
+                        .child(div().text_size(px(9.5)).text_color(accent).child("04"))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(ink)
+                                .text_size(px(11.))
+                                .child(tracked("CAST / DLNA", 1.98)),
+                        ),
+                )
+                .child(div().text_color(muted).text_size(px(10.5)).child(if is_en { "Cast to Device" } else { "投送到设备" })),
+        );
+
+    let target_label = bridge
+        .target_name
+        .clone()
+        .unwrap_or_else(|| if is_en { "Not casting" } else { "未投送" }.to_string());
+    let has_target = bridge.target_name.is_some();
+    let busy = bridge.busy;
+    let can_cast = bridge.can_cast;
+
+    let refresh_bridge = bridge.clone();
+    let mut refresh_btn = div()
+        .id("hifi-cast-refresh")
+        .px(px(14.))
+        .h(px(34.))
+        .flex().items_center().justify_center()
+        .rounded(px(10.))
+        .border_1()
+        .border_color(border)
+        .bg(well_bg)
+        .text_size(px(12.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(ink)
+        .child(if busy {
+            if is_en { "Searching…" } else { "搜索中…" }
+        } else if is_en {
+            "Refresh"
+        } else {
+            "刷新"
+        });
+    if busy {
+        refresh_btn = refresh_btn.opacity(0.55);
+    } else {
+        refresh_btn = refresh_btn
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover_bg))
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                cx.stop_propagation();
+                refresh_bridge.dispatch(CastDeckAction::Refresh, cx);
+            });
+    }
+
+    let mut actions_row = div().flex().items_center().gap(px(6.)).child(refresh_btn);
+    if has_target {
+        let stop_bridge = bridge.clone();
+        let mut stop_btn = div()
+            .on_children_prepainted(|b,_,cx|twilight_ui::audit::record("hifi-cast-stop".into(),b,cx))
+            .id("hifi-cast-stop")
+            .px(px(14.))
+            .h(px(34.))
+            .flex().items_center().justify_center()
+            .rounded(px(10.))
+            .border_1()
+            .border_color(border)
+            .text_size(px(12.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(muted)
+            .child(if is_en { "Stop" } else { "停止" });
+        if busy {
+            stop_btn = stop_btn.opacity(0.55);
+        } else {
+            stop_btn = stop_btn
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover_bg))
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    cx.stop_propagation();
+                    stop_bridge.dispatch(CastDeckAction::Stop, cx);
+                });
+        }
+        actions_row = actions_row.child(stop_btn);
+    }
+
+    card = card.child(
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w(px(0.))
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(ink)
+                            .child(target_label),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(muted)
+                            .child(if can_cast {
+                                if is_en { "Current track can be cast" } else { "当前曲目可投送" }
+                            } else if is_en {
+                                "Current track cannot be cast"
+                            } else {
+                                "当前曲目不可投送"
+                            }),
+                    ),
+            )
+            .child(actions_row),
+    );
+
+    if busy {
+        card = card.child(
+            div()
+                .text_size(px(11.))
+                .line_height(px(17.))
+                .text_color(muted)
+                .child(if is_en { "Searching for devices…" } else { "正在搜索设备…" }),
+        );
+    } else if bridge.devices.is_empty() {
+        card = card.child(
+            div()
+                .text_size(px(11.))
+                .line_height(px(17.))
+                .text_color(muted)
+                .child(if is_en {
+                    "No cast devices found (DLNA / Chromecast). Make sure the device is online and remote control is enabled."
+                } else {
+                    "未发现投送设备（DLNA / Chromecast）。请确认设备在线且本机已开启远程控制服务。"
+                }),
+        );
+    } else {
+        let mut list = div().flex().flex_col().gap(px(6.));
+        for (idx, dev) in bridge.devices.iter().enumerate() {
+            let usn = dev.usn.clone();
+            let dev_bridge = bridge.clone();
+            let meta = dev.meta_label().to_string();
+            let disabled = busy || !can_cast;
+            let mut row = div()
+                .on_children_prepainted(move|b,_,cx|twilight_ui::audit::record(format!("hifi-cast-device-{idx}"),b,cx))
+                .id(("hifi-cast-dev", idx))
+                .w_full()
+                .px(px(12.))
+                .py(px(10.))
+                .rounded(px(12.))
+                .border_1()
+                .border_color(border)
+                .bg(well_bg)
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .child(ui_svg_icon(
+                    SVG_CAST_BROADCAST,
+                    px(15.),
+                    muted,
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(ink)
+                        .child(dev.name.clone()),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .font_family("Twilight Deck Mono")
+                        .text_color(muted)
+                        .child(meta),
+                );
+            if disabled {
+                row = row.opacity(0.55);
+            } else {
+                row = row
+                    .cursor_pointer()
+                    .hover(move |s| s.border_color(accent.opacity(0.55)).bg(accent.opacity(0.12)))
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        cx.stop_propagation();
+                        dev_bridge.dispatch(CastDeckAction::CastTo(usn.clone()), cx);
+                    });
+            }
+            list = list.child(row);
+        }
+        card = card.child(list);
+    }
+
+    if let Some(ref err) = bridge.error {
+        let summary=err.trim_start_matches("bridge error: ").trim_start_matches("protocol error: ");
+        let note=if let Some(s)=summary.strip_prefix("DLNA SOAP HTTP ") && let Some((status,reason))=s.split_once(": "){
+            format!("DLNA SOAP failed ({}): {}",status.split_whitespace().next().unwrap_or(status),reason)
+        }else{summary.to_owned()};
+        card=card.child(div().text_size(px(11.)).line_height(px(17.)).text_color(rgb(if dark{0xfbbf24}else{0xd97706})).child(note));
+    }
+
+    card.into_any_element()
 }
