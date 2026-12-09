@@ -1,6 +1,7 @@
 #include "Vst3ModuleProbe.h"
 #include "Vst3SharedProtocol.h"
 
+#include "pluginterfaces/gui/iplugview.h"
 #include "pluginterfaces/vst/ivstaudioprocessor.h"
 #include "pluginterfaces/vst/ivstcomponent.h"
 #include "pluginterfaces/vst/ivsteditcontroller.h"
@@ -9,6 +10,9 @@
 #include "public.sdk/source/vst/hosting/module.h"
 #include "public.sdk/source/vst/hosting/plugprovider.h"
 #include "public.sdk/source/vst/utility/stringconvert.h"
+
+#include <objbase.h>
+#include <ole2.h>
 
 #include <algorithm>
 #include <cmath>
@@ -82,6 +86,11 @@ void populateRuntimeMetadata(
   }
 
   if (!controller) return;
+  {
+    auto view = Steinberg::owned(controller->createView(Steinberg::Vst::ViewType::kEditor));
+    descriptor->hasEditor =
+        view && view->isPlatformTypeSupported(Steinberg::kPlatformTypeHWND) == Steinberg::kResultTrue;
+  }
   const Steinberg::int32 count = std::clamp(controller->getParameterCount(), 0, kMaximumScannedParameters);
   descriptor->parameters.reserve(static_cast<size_t>(count));
   for (Steinberg::int32 index = 0; index < count; ++index) {
@@ -104,7 +113,8 @@ std::string descriptorJson(const AudioEffectDescriptor& descriptor) {
   out << "{\"classId\":\"" << jsonEscape(descriptor.classId) << "\",\"name\":\""
       << jsonEscape(descriptor.name) << "\",\"vendor\":\"" << jsonEscape(descriptor.vendor)
       << "\",\"version\":\"" << jsonEscape(descriptor.version) << "\",\"category\":\""
-      << jsonEscape(descriptor.category) << "\",\"supportedLayouts\":[";
+      << jsonEscape(descriptor.category) << "\",\"hasEditor\":"
+      << (descriptor.hasEditor ? "true" : "false") << ",\"supportedLayouts\":[";
   for (size_t index = 0; index < descriptor.supportedLayouts.size(); ++index) {
     if (index > 0) out << ",";
     out << "\"" << jsonEscape(descriptor.supportedLayouts[index]) << "\"";
@@ -125,7 +135,17 @@ std::string descriptorJson(const AudioEffectDescriptor& descriptor) {
 }  // namespace
 
 ModuleProbeResult probeModule(const std::string& modulePath) {
+  const HRESULT oleResult = OleInitialize(nullptr);
+  const bool oleInitialized = (oleResult == S_OK || oleResult == S_FALSE);
+  struct OleGuard {
+    bool active = false;
+    ~OleGuard() {
+      if (active) OleUninitialize();
+    }
+  } oleGuard{oleInitialized};
+
   ModuleProbeResult result;
+  Steinberg::Vst::HostApplication hostApplication;
   std::string error;
   const auto module = VST3::Hosting::Module::create(modulePath, error);
   if (!module) {
@@ -133,7 +153,6 @@ ModuleProbeResult probeModule(const std::string& modulePath) {
     return result;
   }
 
-  Steinberg::Vst::HostApplication hostApplication;
   module->getFactory().setHostContext(&hostApplication);
   Steinberg::Vst::PluginContextFactory::instance().setPluginContext(&hostApplication);
   Steinberg::Vst::PlugProvider::setErrorStream(nullptr);
@@ -149,6 +168,7 @@ ModuleProbeResult probeModule(const std::string& modulePath) {
     result.audioEffects.push_back(std::move(descriptor));
   }
   Steinberg::Vst::PluginContextFactory::instance().setPluginContext(nullptr);
+  module->getFactory().setHostContext(nullptr);
 
   if (result.audioEffects.empty()) {
     result.error = "The VST3 module does not expose an audio-effect class";

@@ -3,15 +3,19 @@
 
 use crate::error::{TaeError, TaeResult};
 use crate::ffi::{AutoMixCancel, Engine, RenderedPcmSegment};
+use crate::host::AnalysisWorkerClient;
+use crate::host_protocol::{HostMethod, HostValue};
 use crate::types::{
-    AutoMixAnalysisResult, BpmAnalysisResult, CueRange, LIBRARY_LOUDNESS_ALGORITHM_VERSION,
-    LoudnessAnalysisOptions, LoudnessAnalysisResult, LoudnessGroupMeasurement, LoudnessGroupMode,
-    LoudnessInputGroup, LoudnessSegment, MAX_LOUDNESS_ALBUM_TRACKS, MAX_LOUDNESS_BATCH_TRACKS,
-    QueueItem, ReplayGainTags, VisualizationData, VisualizationOptions, loudness_gain_values,
+    AutoMixAnalysisResult, AutoMixFeatures, BpmAnalysisResult, CueRange,
+    LIBRARY_LOUDNESS_ALGORITHM_VERSION, LoudnessAnalysisOptions, LoudnessAnalysisResult,
+    LoudnessGroupMeasurement, LoudnessGroupMode, LoudnessInputGroup, LoudnessSegment,
+    MAX_LOUDNESS_ALBUM_TRACKS, MAX_LOUDNESS_BATCH_TRACKS, QueueItem, ReplayGainTags,
+    VisualizationData, VisualizationOptions, loudness_gain_values,
 };
 use crossbeam_channel::{Receiver, Sender};
 use parking_lot::{Condvar, Mutex};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -100,6 +104,7 @@ struct PoolShared {
     consecutive_startup_failures: usize,
     circuit_open_until: Option<Instant>,
     active_workers: usize,
+    worker_pids: HashMap<usize, u32>,
 }
 
 /// Pool configuration for [`AudioAnalysisPool`].
@@ -122,16 +127,17 @@ impl Default for AnalysisPoolConfig {
     }
 }
 
-/// Bounded `1..=4` worker pool owning lazy per-thread native `Engine` instances.
+/// Bounded `1..=4` worker pool owning lazy per-thread isolated `twilight-audio-host.exe --mode analysis-worker` processes.
 pub struct AudioAnalysisPool {
     config: AnalysisPoolConfig,
     shared: Arc<(Mutex<PoolShared>, Condvar)>,
     next_job_id: AtomicU64,
+    next_worker_slot: AtomicUsize,
     workers: Mutex<Vec<JoinHandle<()>>>,
 }
 
 impl AudioAnalysisPool {
-    /// Creates an analysis worker pool configured to spawn up to `1..=4` lazy worker threads.
+    /// Creates an analysis worker pool configured to spawn up to `1..=4` lazy worker processes.
     #[must_use]
     pub fn new(mut config: AnalysisPoolConfig) -> Self {
         config.max_workers = config.max_workers.clamp(1, MAX_POOL_WORKERS);
@@ -145,12 +151,20 @@ impl AudioAnalysisPool {
                     consecutive_startup_failures: 0,
                     circuit_open_until: None,
                     active_workers: 0,
+                    worker_pids: HashMap::new(),
                 }),
                 Condvar::new(),
             )),
             next_job_id: AtomicU64::new(1),
+            next_worker_slot: AtomicUsize::new(1),
             workers: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Returns the OS PIDs of currently live isolated `--mode analysis-worker` processes.
+    #[must_use]
+    pub fn active_worker_pids(&self) -> Vec<u32> {
+        self.shared.0.lock().worker_pids.values().copied().collect()
     }
 
     /// Bumps the cancellation generation fence so queued lower-priority jobs fail with `Cancelled`.
@@ -244,10 +258,11 @@ impl AudioAnalysisPool {
     fn spawn_worker(&self) {
         let shared = Arc::clone(&self.shared);
         let cfg = self.config.clone();
+        let slot_id = self.next_worker_slot.fetch_add(1, Ordering::Relaxed);
         let handle = thread::Builder::new()
             .name("tae-analysis-worker".to_string())
             .spawn(move || {
-                worker_loop(shared, cfg);
+                worker_loop(slot_id, shared, cfg);
             });
         match handle {
             Ok(h) => self.workers.lock().push(h),
@@ -285,8 +300,12 @@ impl Drop for AudioAnalysisPool {
     }
 }
 
-fn worker_loop(shared: Arc<(Mutex<PoolShared>, Condvar)>, config: AnalysisPoolConfig) {
-    let mut lazy_engine: Option<Engine> = None;
+fn worker_loop(
+    slot_id: usize,
+    shared: Arc<(Mutex<PoolShared>, Condvar)>,
+    config: AnalysisPoolConfig,
+) {
+    let mut lazy_worker: Option<Arc<AnalysisWorkerClient>> = None;
 
     loop {
         let (lock, cv) = &*shared;
@@ -295,6 +314,7 @@ fn worker_loop(shared: Arc<(Mutex<PoolShared>, Condvar)>, config: AnalysisPoolCo
             let mut waited_idle = false;
             loop {
                 if st.shutdown {
+                    st.worker_pids.remove(&slot_id);
                     st.active_workers = st.active_workers.saturating_sub(1);
                     return;
                 }
@@ -314,13 +334,15 @@ fn worker_loop(shared: Arc<(Mutex<PoolShared>, Condvar)>, config: AnalysisPoolCo
                     break Some(st.queue.remove(best_idx));
                 }
                 if waited_idle {
+                    st.worker_pids.remove(&slot_id);
                     st.active_workers = st.active_workers.saturating_sub(1);
                     return;
                 }
                 let res = cv.wait_for(&mut st, config.idle_timeout);
                 if res.timed_out() && st.queue.is_empty() {
-                    // Drop native worker engine on idle timeout before exiting thread cleanly.
-                    lazy_engine = None;
+                    // Drop isolated analysis worker process on idle timeout before exiting cleanly.
+                    st.worker_pids.remove(&slot_id);
+                    lazy_worker = None;
                     waited_idle = true;
                 }
             }
@@ -341,34 +363,45 @@ fn worker_loop(shared: Arc<(Mutex<PoolShared>, Condvar)>, config: AnalysisPoolCo
             continue;
         }
 
-        // Lazy-initialize dedicated native Engine instance on this worker OS thread.
-        let engine = match &lazy_engine {
-            Some(eng) => eng.clone(),
-            None => match Engine::new() {
-                Ok(eng) => {
-                    lock.lock().consecutive_startup_failures = 0;
-                    lazy_engine = Some(eng.clone());
-                    eng
-                }
-                Err(err) => {
-                    let mut st = lock.lock();
-                    st.consecutive_startup_failures += 1;
-                    if st.consecutive_startup_failures >= config.max_startup_failures {
-                        st.circuit_open_until = Some(Instant::now() + config.circuit_cooldown);
+        // Lazy-initialize isolated `--mode analysis-worker` child process (respawn if dead).
+        let worker = match lazy_worker.as_ref().filter(|w| w.is_alive()) {
+            Some(w) => Arc::clone(w),
+            None => {
+                lazy_worker = None;
+                match AnalysisWorkerClient::spawn() {
+                    Ok(w) => {
+                        let w = Arc::new(w);
+                        let mut st = lock.lock();
+                        st.consecutive_startup_failures = 0;
+                        st.worker_pids.insert(slot_id, w.pid());
+                        lazy_worker = Some(Arc::clone(&w));
+                        w
                     }
-                    let _ = job.reply.send(Err(err));
-                    continue;
+                    Err(err) => {
+                        let mut st = lock.lock();
+                        st.worker_pids.remove(&slot_id);
+                        st.consecutive_startup_failures += 1;
+                        if st.consecutive_startup_failures >= config.max_startup_failures {
+                            st.circuit_open_until = Some(Instant::now() + config.circuit_cooldown);
+                        }
+                        let _ = job.reply.send(Err(err));
+                        continue;
+                    }
                 }
-            },
+            }
         };
 
-        let outcome = execute_task(&engine, job.task, job.cancel.as_deref());
+        let outcome = execute_task(&worker, job.task, job.cancel.as_deref());
+        if !worker.is_alive() {
+            lock.lock().worker_pids.remove(&slot_id);
+            lazy_worker = None;
+        }
         let _ = job.reply.send(outcome);
     }
 }
 
 fn execute_task(
-    engine: &Engine,
+    worker: &Arc<AnalysisWorkerClient>,
     task: AnalysisTask,
     cancel: Option<&AutoMixCancel>,
 ) -> TaeResult<AnalysisOutput> {
@@ -376,21 +409,84 @@ fn execute_task(
         AnalysisTask::Bpm {
             source,
             options_json,
-        } => engine
-            .analyze_bpm(&source, options_json.as_deref())
-            .map(AnalysisOutput::Bpm),
-        AnalysisTask::Loudness { source, options } => engine
-            .analyze_loudness(&source, &options)
-            .map(AnalysisOutput::Loudness),
-        AnalysisTask::LoudnessGroup { options } => engine
-            .analyze_loudness_group(&options)
-            .map(AnalysisOutput::LoudnessGroup),
+        } => match worker.call(HostMethod::AnalyzeBpm {
+            source,
+            options_json,
+        })? {
+            HostValue::Bpm(res) => Ok(AnalysisOutput::Bpm(res)),
+            _ => Err(TaeError::InternalError),
+        },
+        AnalysisTask::Loudness { source, options } => {
+            match worker.call(HostMethod::AnalyzeLoudness { source, options })? {
+                HostValue::Loudness(res) => Ok(AnalysisOutput::Loudness(res)),
+                _ => Err(TaeError::InternalError),
+            }
+        }
+        AnalysisTask::LoudnessGroup { options } => {
+            match worker.call(HostMethod::AnalyzeLoudnessGroup { options })? {
+                HostValue::LoudnessGroup(res) => Ok(AnalysisOutput::LoudnessGroup(res)),
+                _ => Err(TaeError::InternalError),
+            }
+        }
         AnalysisTask::AutoMix {
             source,
             options_json,
-        } => engine
-            .analyze_automix(&source, options_json.as_deref(), cancel)
-            .map(AnalysisOutput::AutoMix),
+        } => {
+            if cancel.is_some_and(AutoMixCancel::is_cancelled) {
+                return Err(TaeError::Cancelled);
+            }
+            let cancel_id = cancel.map(AutoMixCancel::id);
+            let _hook_guard = cancel.map(|c| {
+                let w = Arc::downgrade(worker);
+                let cid = c.id();
+                c.register_hook(Box::new(move || {
+                    if let Some(worker_ref) = w.upgrade() {
+                        worker_ref.send_cancel_automix(cid);
+                    }
+                }))
+            });
+            let json = match worker.call(HostMethod::AnalyzeAutoMixJson {
+                source,
+                options_json,
+                cancel_id,
+            })? {
+                HostValue::String(s) => s,
+                _ => return Err(TaeError::InternalError),
+            };
+            if cancel.is_some_and(AutoMixCancel::is_cancelled) {
+                return Err(TaeError::Cancelled);
+            }
+            let val: Value = serde_json::from_str(&json)?;
+            let explicit_ok = val.get("ok").and_then(Value::as_bool);
+            let err_str = val
+                .get("error")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty());
+            let reason_str = val
+                .get("reason")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty());
+            if explicit_ok == Some(false) || err_str.is_some() {
+                let msg = err_str
+                    .or(reason_str)
+                    .unwrap_or("automix_analysis_failed");
+                if msg.to_ascii_lowercase().contains("cancel") {
+                    return Err(TaeError::Cancelled);
+                }
+                return Err(TaeError::EngineOperation(msg.to_string()));
+            }
+            let mut features: AutoMixFeatures = serde_json::from_value(val)?;
+            if features.ok {
+                features.available = true;
+            } else if !features.available && features.error.as_deref().unwrap_or("").is_empty() {
+                features.available = true;
+                features.ok = true;
+            }
+            if features.duration_seconds <= 0.0 && features.coverage.duration_seconds > 0.0 {
+                features.duration_seconds = features.coverage.duration_seconds;
+            }
+            Ok(AnalysisOutput::AutoMix(AutoMixAnalysisResult { features }))
+        }
         AnalysisTask::RenderPcmSegment {
             source,
             output_path,
@@ -398,18 +494,24 @@ fn execute_task(
             end_seconds,
             virtual_pregap_seconds,
         } => {
-            Engine::render_pcm_segment_to_file(
-                &source,
-                &output_path,
+            let out_str = output_path
+                .to_str()
+                .ok_or(TaeError::InvalidArgument)?
+                .to_string();
+            match worker.call(HostMethod::RenderPcmSegment {
+                source,
+                output_path: out_str,
                 start_seconds,
                 end_seconds,
                 virtual_pregap_seconds,
-            )?;
-            Ok(AnalysisOutput::PcmSegment(RenderedPcmSegment {
-                output_path,
-                start_seconds,
-                end_seconds,
-            }))
+            })? {
+                HostValue::Unit => Ok(AnalysisOutput::PcmSegment(RenderedPcmSegment {
+                    output_path,
+                    start_seconds,
+                    end_seconds,
+                })),
+                _ => Err(TaeError::InternalError),
+            }
         }
     }
 }
@@ -534,6 +636,12 @@ impl LoudnessAnalysisCache {
     pub fn remove(&mut self, key: &str) -> Option<LoudnessAnalysisResult> {
         self.order.retain(|k| k != key);
         self.entries.remove(key)
+    }
+
+    /// Removes all entries from the LRU cache.
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.order.clear();
     }
 
     /// Serializes cache contents in LRU order using JSON v1 format.
@@ -1065,6 +1173,33 @@ pub fn decode_waveform_peaks_base64(encoded: &str) -> TaeResult<Vec<u8>> {
         .map_err(|e| TaeError::EngineOperation(format!("invalid waveformPeaks base64: {e}")))
 }
 
+/// Decodes Base64 `waveformPeaks` into normalized `[0.0, 1.0]` bars via max-pooling,
+/// matching `src/shared/waveformPeaks.ts`. Returns an empty `Vec` on empty or invalid input.
+#[must_use]
+pub fn decode_waveform_peaks_bars(encoded: &str, target_points: usize) -> Vec<f32> {
+    let trimmed = encoded.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let Ok(bytes) = decode_waveform_peaks_base64(trimmed) else {
+        return Vec::new();
+    };
+    if bytes.is_empty() {
+        return Vec::new();
+    }
+    let count = target_points.clamp(1, 2000);
+    let n = bytes.len();
+    let mut bars = Vec::with_capacity(count);
+    for i in 0..count {
+        let start = (i * n) / count;
+        let end = (((i + 1) * n) / count).max(start + 1).min(n);
+        let max_byte = bytes[start..end].iter().copied().max().unwrap_or(0);
+        let norm = (f32::from(max_byte) / 255.0).clamp(0.0, 1.0);
+        bars.push((norm * 1000.0).round() / 1000.0);
+    }
+    bars
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1155,5 +1290,33 @@ mod tests {
         let g2 = pool.advance_generation(Some(AnalysisPriority::BoundaryTransition));
         assert_eq!(g2, g1 + 1);
         pool.shutdown();
+    }
+
+    #[test]
+    fn decode_waveform_peaks_bars_max_pools_and_handles_invalid_inputs() {
+        use base64::Engine as _;
+        let encoded =
+            base64::engine::general_purpose::STANDARD.encode([0u8, 64, 128, 255, 128, 64, 32, 0]);
+        let bars = decode_waveform_peaks_bars(&encoded, 4);
+        assert_eq!(bars.len(), 4);
+        assert!((bars[0] - 0.251).abs() < 0.002);
+        assert!((bars[1] - 1.0).abs() < 0.002);
+        assert!((bars[2] - 0.502).abs() < 0.002);
+        assert!((bars[3] - 0.125).abs() < 0.002);
+
+        // 120 alternating high/low bars
+        let raw_120: Vec<u8> = (0..120)
+            .map(|i| if (i / 20) % 2 == 0 { 255 } else { 16 })
+            .collect();
+        let encoded_120 = base64::engine::general_purpose::STANDARD.encode(&raw_120);
+        let bars_120 = decode_waveform_peaks_bars(&encoded_120, 120);
+        assert_eq!(bars_120.len(), 120);
+        assert!((bars_120[0] - 1.0).abs() < 1e-4);
+        assert!(bars_120[25] < 0.1);
+
+        // Empty / invalid Base64 falls back cleanly to empty Vec
+        assert!(decode_waveform_peaks_bars("", 120).is_empty());
+        assert!(decode_waveform_peaks_bars("   ", 120).is_empty());
+        assert!(decode_waveform_peaks_bars("!!!not-valid-base64!!!", 120).is_empty());
     }
 }

@@ -298,6 +298,16 @@ pub fn resolve_compatible_device(
         }
     }
 
+    // Bridge device IDs describe a negotiated wire format, never a local hardware endpoint.
+    // Selecting a system-default device here would replace e.g. `48000/2` with a WASAPI ID.
+    if matches!(effective_backend.as_str(), "bridge-pcm" | "bridge-stream") {
+        return Ok(ResolvedDevice {
+            backend: effective_backend,
+            device_id: requested.device_id.clone(),
+            option: None,
+            used_default_fallback: false,
+        });
+    }
     let pool = device_options_for_output(&effective_backend, devices);
     let host_arch = DeviceArch::host_arch();
 
@@ -414,6 +424,13 @@ pub fn verify_output_ready_ack(
         true
     } else if !actual_device_id.is_empty() {
         actual_device_id == target.device_id
+    } else if matches!(target.output.as_str(), "bridge-pcm" | "bridge-stream") {
+        // Bridge publishes a human-readable device name and keeps its negotiated ID
+        // in outputDevice. Require both that ID and the observed wire rate/channels.
+        let mut format = target.device_id.split('/');
+        info.output_device == target.device_id
+            && format.next().and_then(|s| s.parse::<u32>().ok()) == Some(info.output_info.actual_sample_rate)
+            && format.next().and_then(|s| s.parse::<u32>().ok()) == Some(info.output_info.actual_channels)
     } else {
         actual_device == target.device_id
             || target_option.is_some_and(|opt| {
@@ -519,17 +536,21 @@ impl OutputRouter {
 
     /// Sets user desired software volume, clamping against any active device profile ceiling.
     pub fn set_desired_volume(&self, volume: f64) -> TaeResult<f64> {
-        let effective = {
-            let mut st = self.state.lock();
-            st.desired_volume = volume.clamp(0.0, 2.0);
-            let active_profile = st
-                .known_devices
-                .iter()
-                .find(|d| d.id == st.committed_config.device_id)
-                .and_then(|d| st.profiles.match_profile(d));
-            DeviceProfileStore::clamp_volume(st.desired_volume, active_profile)
-        };
+        let mut st = self.state.lock();
+        let desired = volume.clamp(0., 2.);
+        let active_profile = st
+            .known_devices
+            .iter()
+            .find(|d| d.id == st.committed_config.device_id)
+            .or_else(|| {
+                is_default_device_alias(&st.committed_config.device_id)
+                    .then(|| st.known_devices.iter().find(|d| d.is_default))
+                    .flatten()
+            })
+            .and_then(|d| st.profiles.match_profile(d));
+        let effective = DeviceProfileStore::clamp_volume(desired, active_profile);
         self.engine.set_volume(effective)?;
+        st.desired_volume = desired;
         Ok(effective)
     }
 
@@ -537,6 +558,23 @@ impl OutputRouter {
     /// `prepare -> validate -> mute -> backend -> device/config -> targetReady ACK -> commit -> unmute`.
     pub fn apply_output_config(&self, requested: OutputConfig) -> TaeResult<OutputRouteOutcome> {
         let _tx_guard = self.tx_lock.lock();
+        self.apply_output_config_locked(requested)
+    }
+
+    /// Configuration precedes DSP and native lifetime locks, matching ordinary route edits.
+    pub fn recover_engine(&self,requested:OutputConfig,dsp:&crate::DspOrchestrator,maintenance:impl FnOnce()->TaeResult<()>)->TaeResult<()> {
+        let _tx=self.tx_lock.lock();
+        let mut maintenance_error=None;
+        dsp.recover_engine(|| {
+            self.engine.restart_with(||{maintenance_error=maintenance().err();Ok(())})?;
+            self.apply_output_config_locked(requested)?;
+            Ok(())
+        })?;
+        if let Some(error)=maintenance_error {return Err(error);}
+        Ok(())
+    }
+
+    fn apply_output_config_locked(&self, requested:OutputConfig)->TaeResult<OutputRouteOutcome> {
 
         // Step 1: prepare
         let previous_playback = self.engine.playback_info()?;
@@ -544,6 +582,7 @@ impl OutputRouter {
         let previous_config = self.state.lock().committed_config.clone();
 
         // Step 2: validate & resolve device + auto-apply device profile
+        let requested_alias = is_default_device_alias(&requested.device_id);
         let backends = self.engine.enumerate_backends()?;
         let devices = self.engine.enumerate_devices()?;
         let resolved = resolve_compatible_device(&requested, &backends, &devices)?;
@@ -565,7 +604,14 @@ impl OutputRouter {
         let resolved = resolve_compatible_device(&target_config, &backends, &devices)?;
         let mut target_config = target_config;
         target_config.output = resolved.backend.clone();
-        target_config.device_id = resolved.device_id.clone();
+        if target_config.output.is_asio() {
+            target_config.device_id = resolved.device_id.clone();
+            target_config.follow_default_device = false;
+        } else if requested_alias && target_config.follow_default_device {
+            target_config.device_id = "auto".to_string();
+        } else {
+            target_config.device_id = resolved.device_id.clone();
+        }
 
         // Step 3: mute before device teardown/open
         if !was_muted {
@@ -693,12 +739,19 @@ impl OutputRouter {
         match &action {
             HotplugAction::FollowDefault { new_device_id } => {
                 let mut next = self.committed_config();
-                next.device_id = new_device_id.clone();
+                if next.output.is_asio() {
+                    next.device_id = new_device_id.clone();
+                    next.follow_default_device = false;
+                } else {
+                    next.device_id = "auto".to_string();
+                    next.follow_default_device = true;
+                }
                 self.apply_output_config(next)?;
             }
             HotplugAction::DeviceRebound { fallback_device_id } => {
                 let mut next = self.committed_config();
                 next.device_id = fallback_device_id.clone();
+                next.follow_default_device = false;
                 self.apply_output_config(next)?;
             }
             HotplugAction::Unchanged | HotplugAction::DeviceDisconnected { .. } => {}
@@ -714,6 +767,12 @@ pub fn compute_hotplug_action(
     prev_default: &str,
     current_devices: &[AudioDeviceOption],
 ) -> (HotplugAction, String) {
+    if matches!(
+        committed.output.as_str(),
+        "bridge-pcm" | "bridge-stream" | "null"
+    ) {
+        return (HotplugAction::Unchanged, prev_default.to_string());
+    }
     let compatible = device_options_for_output(&committed.output, current_devices);
     let new_default = compatible
         .iter()
@@ -722,16 +781,30 @@ pub fn compute_hotplug_action(
         .unwrap_or_default();
 
     let ids: HashSet<&str> = compatible.iter().map(|d| d.id.as_str()).collect();
-    let current_exists = committed.device_id.is_empty()
-        || committed.device_id == "default"
-        || ids.contains(committed.device_id.as_str());
+    let current_exists = if committed.output.is_asio() {
+        !is_default_device_alias(&committed.device_id)
+            && ids.contains(committed.device_id.as_str())
+    } else {
+        is_default_device_alias(&committed.device_id) || ids.contains(committed.device_id.as_str())
+    };
 
     let action = if !current_exists {
-        if let Some(fallback) = compatible
-            .iter()
-            .find(|d| d.is_default)
-            .or(compatible.first())
-        {
+        let host_arch = DeviceArch::host_arch();
+        let fallback = if committed.output.is_asio() {
+            compatible
+                .iter()
+                .find(|d| {
+                    let arch = DeviceArch::from_raw(&d.arch);
+                    arch == DeviceArch::Unknown || arch == host_arch
+                })
+                .or_else(|| compatible.first())
+        } else {
+            compatible
+                .iter()
+                .find(|d| d.is_default)
+                .or_else(|| compatible.first())
+        };
+        if let Some(fallback) = fallback {
             HotplugAction::DeviceRebound {
                 fallback_device_id: fallback.id.clone(),
             }
@@ -758,6 +831,20 @@ pub fn compute_hotplug_action(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bridge_negotiation_is_not_replaced_by_hardware_and_ack_checks_observed_format() {
+        let target=OutputConfig{output:OutputBackend::from_wire("bridge-pcm"),device_id:"48000/2".into(),..Default::default()};
+        let hardware=vec![AudioDeviceOption{id:"speakers".into(),backend:"wasapi".into(),is_default:true,..Default::default()}];
+        let resolved=resolve_compatible_device(&target,&[],&hardware).unwrap();
+        assert_eq!(resolved.device_id,"48000/2");assert!(resolved.option.is_none());
+        let mut info=PlaybackInfo{state:PlaybackState::Paused,output_device:"48000/2".into(),..Default::default()};
+        info.output_info.actual_backend="bridge-pcm".into();info.output_info.actual_sample_rate=48000;info.output_info.actual_channels=2;
+        assert!(verify_output_ready_ack(&target,&info,None,None).is_ok());
+        info.output_info.actual_sample_rate=44100;
+        assert!(verify_output_ready_ack(&target,&info,None,None).is_err());
+        info.output_info.actual_sample_rate=48000;info.output_device="44100/2".into();
+        assert!(verify_output_ready_ack(&target,&info,None,None).is_err());
+    }
 
     fn sample_devices() -> Vec<AudioDeviceOption> {
         vec![
@@ -783,7 +870,7 @@ mod tests {
                 backend: "asio".into(),
                 path_kind: "asio".into(),
                 arch: "x64".into(),
-                supports_native_dsd: true,
+                supports_native_dsd: Some(true),
                 active: true,
                 ..Default::default()
             },
@@ -942,5 +1029,67 @@ mod tests {
                 new_device_id: "wasapi:dac".into()
             }
         );
+    }
+
+    #[test]
+    fn hotplug_preserves_auto_for_non_asio_and_promotes_asio_auto() {
+        let devs = sample_devices();
+        let wasapi_auto = OutputConfig {
+            output: OutputBackend::Wasapi,
+            device_id: "auto".into(),
+            follow_default_device: true,
+            ..Default::default()
+        };
+        let switched_default = vec![
+            AudioDeviceOption {
+                is_default: false,
+                ..devs[0].clone()
+            },
+            AudioDeviceOption {
+                is_default: true,
+                ..devs[1].clone()
+            },
+        ];
+        let (act, _) = compute_hotplug_action(&wasapi_auto, "wasapi:spk", &switched_default);
+        assert_eq!(
+            act,
+            HotplugAction::FollowDefault {
+                new_device_id: "wasapi:dac".into()
+            }
+        );
+
+        let asio_auto = OutputConfig {
+            output: OutputBackend::Asio,
+            device_id: "auto".into(),
+            follow_default_device: false,
+            ..Default::default()
+        };
+        let (asio_act, _) = compute_hotplug_action(&asio_auto, "", &devs);
+        assert_eq!(
+            asio_act,
+            HotplugAction::DeviceRebound {
+                fallback_device_id: "asio:FiiO ASIO".into()
+            }
+        );
+    }
+
+    #[test]
+    fn hotplug_ignores_virtual_bridge_and_null_backends() {
+        let devs = sample_devices();
+        for (backend, device_id) in [
+            ("bridge-pcm", "48000/2"),
+            ("bridge-stream", "48000/2"),
+            ("null", "default"),
+        ] {
+            let committed = OutputConfig {
+                output: OutputBackend::from_wire(backend),
+                device_id: device_id.into(),
+                follow_default_device: false,
+                ..Default::default()
+            };
+            let (act, def) = compute_hotplug_action(&committed, "wasapi:spk", &devs);
+            assert_eq!(act, HotplugAction::Unchanged, "backend={backend}");
+            assert_eq!(def, "wasapi:spk");
+        }
     }
 }

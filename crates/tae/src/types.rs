@@ -53,7 +53,7 @@ const fn default_crossfade_ms() -> u32 {
     2500
 }
 const fn default_crossfeed_strength() -> f64 {
-    0.3
+    0.0
 }
 const fn default_limiter_ceiling_db() -> f64 {
     -0.1
@@ -382,6 +382,13 @@ pub struct ReplayGainTags {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct QueueItem {
+    /// SQLite occurrence understood by the bridge source timeline, independent of the existing id contract.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub queue_entry_id:Option<String>,
+
+    /// Last occurrence in the logical SQLite order, independent of the two-slot native lookahead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logical_queue_end: Option<bool>,
     #[serde(default)]
     pub id: String,
     #[serde(default)]
@@ -394,7 +401,7 @@ pub struct QueueItem {
     pub album: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, alias = "duration", skip_serializing_if = "Option::is_none")]
     pub duration_seconds: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cue_range: Option<CueRange>,
@@ -403,9 +410,15 @@ pub struct QueueItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cue_end_seconds: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cue_virtual_pregap_seconds: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sub_track: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replay_gain: Option<ReplayGainTags>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measured_integrated_lufs: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measured_true_peak_db: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replay_gain_track_db: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1020,10 +1033,23 @@ pub struct AudioDeviceOption {
     pub supports_hog_mode: bool,
     #[serde(default)]
     pub supports_direct_hw: bool,
+    // Absent is unreported, not a negative probe.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_dop: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_native_dsd: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dop_support_state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_dsd_support_state: Option<String>,
     #[serde(default)]
-    pub supports_dop: bool,
+    pub dop_carrier_sample_rates: Vec<u32>,
     #[serde(default)]
-    pub supports_native_dsd: bool,
+    pub dop_carrier_formats: Vec<String>,
+    #[serde(default)]
+    pub native_dsd_sample_rates: Vec<u32>,
+    #[serde(default)]
+    pub native_dsd_sample_formats: Vec<String>,
     #[serde(default)]
     pub supported_dsd_rates: Vec<u32>,
     #[serde(default)]
@@ -1031,7 +1057,10 @@ pub struct AudioDeviceOption {
     #[serde(default)]
     pub capability_probed: bool,
     #[serde(default)]
+    #[serde(alias = "channels")]
     pub channel_count: u32,
+    #[serde(default)]
+    pub bit_depths: Vec<u32>,
     #[serde(default)]
     pub sample_rates: Vec<u32>,
     #[serde(default, alias = "driverArchitecture")]
@@ -1271,10 +1300,47 @@ pub struct EngineCapabilities {
     pub queue_rebind: Value,
 }
 
+/// The C ABI reads these spellings literally; buffer size is in frames, not ms.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChannelRouting {
+    #[default]
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "stereo")]
+    Stereo,
+    #[serde(rename = "stereo-to-5.1")]
+    Stereo51,
+    #[serde(rename = "stereo-to-7.1")]
+    Stereo71,
+    #[serde(rename = "mono-to-stereo")]
+    MonoStereo,
+    #[serde(rename = "mono-to-multichannel")]
+    MonoMulti,
+}
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PcmToDsd {
+    #[default]
+    Off,
+    Dsd64,
+    Dsd128,
+    Dsd256,
+    Dsd512,
+}
+
 /// Output pipeline configuration passed to `TAE_SetOutputConfig`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OutputConfig {
+    #[serde(default)]
+    pub preferred_buffer_size: u32,
+    #[serde(default)]
+    pub routing_mode: ChannelRouting,
+    #[serde(default)]
+    pub pcm_to_dsd_mode: PcmToDsd,
+    /// Keep the selected DAC's continuity, ASIO, upmix and USB parameters across partial edits.
+    #[serde(default, flatten)]
+    pub device_parameters: BTreeMap<String, Value>,
     #[serde(default)]
     pub output: OutputBackend,
     #[serde(default)]
@@ -1330,6 +1396,10 @@ pub struct OutputConfig {
 impl Default for OutputConfig {
     fn default() -> Self {
         Self {
+            preferred_buffer_size: 0,
+            routing_mode: ChannelRouting::Auto,
+            pcm_to_dsd_mode: PcmToDsd::Off,
+            device_parameters: BTreeMap::new(),
             output: OutputBackend::Auto,
             device_id: String::new(),
             exclusive: false,
@@ -1380,7 +1450,32 @@ fn default_band_type() -> String {
     "peak".to_string()
 }
 
-/// Classic processing settings matching `DspChain::parseConfigJson` (`DspChain.cpp:1125-1185`).
+/// Independent DSD compatibility route, using the original nested `processing.dsdRoute` contract.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DsdRouteSettings {
+    pub enabled: bool,
+    pub backend: String,
+    pub device: String,
+    pub apply_to_pcm_to_dsd: bool,
+    pub strict_passthrough: bool,
+}
+impl Default for DsdRouteSettings {
+    fn default() -> Self {
+        Self { enabled:false, backend:String::new(), device:String::new(), apply_to_pcm_to_dsd:true, strict_passthrough:false }
+    }
+}
+impl DsdRouteSettings {
+    pub fn normalize(&mut self) {
+        self.backend=self.backend.trim().to_owned();
+        self.device=self.device.trim().to_owned();
+    }
+    pub fn targets_distinct_route(&self)->bool {
+        self.enabled && (!self.backend.is_empty() || !self.device.is_empty())
+    }
+}
+
+/// Classic processing settings matching `DspChain::parseConfigJson`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AudioProcessingSettings {
@@ -1399,6 +1494,8 @@ pub struct AudioProcessingSettings {
     pub gapless: bool,
     #[serde(default)]
     pub dsd_output_mode: DsdMode,
+    #[serde(default)]
+    pub dsd_route: DsdRouteSettings,
     #[serde(default = "default_dsd_rate_policy_str")]
     pub dsd_rate_policy: String,
     #[serde(default = "default_sacd_program_mode")]
@@ -1510,6 +1607,7 @@ impl Default for AudioProcessingSettings {
             fft_resolution: default_fft_resolution(),
             gapless: true,
             dsd_output_mode: DsdMode::Auto,
+            dsd_route: DsdRouteSettings::default(),
             dsd_rate_policy: default_dsd_rate_policy_str(),
             sacd_program_mode: default_sacd_program_mode(),
             volume_normalization: ReplayGainMode::Off,
@@ -1780,10 +1878,12 @@ pub struct DiagnosticLogEntry {
     pub timestamp: String,
     #[serde(default)]
     pub level: String,
-    #[serde(default)]
+    #[serde(default, rename = "event", alias = "category")]
     pub category: String,
     #[serde(default)]
     pub message: String,
+    #[serde(default)]
+    pub details: Value,
 }
 
 /// Paginated response returned by `TAE_GetDiagnosticLog`.
@@ -1800,6 +1900,18 @@ pub struct DiagnosticLogResponse {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct BpmAnalysisResult {
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub analyzed_at: String,
+    #[serde(default)]
+    pub algorithm_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variable_tempo: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bpm_range: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tempo_map: Vec<BpmTempoSegment>,
     #[serde(default, deserialize_with = "de_f64_or_null")]
     pub bpm: f64,
     #[serde(default, deserialize_with = "de_f64_or_null")]
@@ -1812,6 +1924,43 @@ pub struct BpmAnalysisResult {
     pub available: bool,
     #[serde(default)]
     pub error: String,
+}
+
+/// Segment boundaries are milliseconds in the original recording.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BpmTempoSegment {
+    pub start_ms: f64,
+    pub end_ms: f64,
+    pub bpm: f64,
+    pub confidence: f64,
+}
+impl BpmAnalysisResult {
+    /// Portable Core's analysis document. Keep the original time, tempo map and
+    /// confidence rather than stamping playback time or serializing FFI defaults.
+    pub fn recording_analysis(&self) -> Option<serde_json::Value> {
+        if self.source != "analyzed"
+            || self.analyzed_at.is_empty()
+            || self.algorithm_version == 0
+            || !self.bpm.is_finite()
+            || self.bpm <= 0.
+            || !self.confidence.is_finite()
+        {
+            return None;
+        }
+        let mut v = serde_json::json!({"bpm":self.bpm,"confidence":self.confidence,"source":self.source,
+            "analyzedAt":self.analyzed_at,"algorithmVersion":self.algorithm_version});
+        if let Some(variable) = self.variable_tempo {
+            v["variableTempo"] = variable.into();
+        }
+        if let Some(range) = self.bpm_range {
+            v["bpmRange"] = serde_json::json!(range);
+        }
+        if !self.tempo_map.is_empty() {
+            v["tempoMap"] = serde_json::json!(self.tempo_map);
+        }
+        Some(v)
+    }
 }
 
 pub const LIBRARY_LOUDNESS_ALGORITHM_VERSION: u32 = 3;
@@ -2126,6 +2275,15 @@ impl Default for OutputStageConfig {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct OutputStageStatus {
+    /// Live decoder observations; absence must not turn a requested SRC into a verified one.
+    #[serde(default)]
+    pub effective_resampler: Option<String>,
+    #[serde(default)]
+    pub effective_resampler_quality: Option<String>,
+    #[serde(default)]
+    pub effective_resampler_fallback: bool,
+    #[serde(default)]
+    pub resampled: Option<bool>,
     #[serde(default)]
     pub target_sample_rate: Option<u32>,
     #[serde(default)]
@@ -2156,6 +2314,9 @@ pub struct OutputStageStatus {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DspNode {
+    /// Keep unedited source metadata (plugin references, scene rules, platform settings).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
     pub id: String,
     #[serde(rename = "type")]
     pub node_type: DspNodeType,
@@ -2270,6 +2431,10 @@ pub struct DspMeterSnapshot {
 #[serde(rename_all = "camelCase")]
 pub struct DspGraphStatus {
     #[serde(default)]
+    pub apply_state: Option<String>,
+    #[serde(default)]
+    pub apply_error: Option<String>,
+    #[serde(default)]
     pub revision: u64,
     #[serde(default)]
     pub active_scene_id: Option<String>,
@@ -2289,51 +2454,149 @@ pub struct DspGraphStatus {
     pub output_stage: OutputStageStatus,
 }
 
-/// AutoMix transition mode.
+/// AutoMix transition mode (`"off" | "natural" | "dj"`, with legacy aliases).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
-#[serde(rename_all = "kebab-case")]
 pub enum AutoMixMode {
     #[default]
+    #[serde(rename = "off")]
     Off,
+    #[serde(rename = "natural", alias = "smart-transition")]
     SmartTransition,
+    #[serde(rename = "dj", alias = "ai-dj", alias = "ai-d-j")]
     AiDJ,
 }
 
-/// AutoMix feature vector extracted by `TAE_AnalyzeAutoMix` or `AutoMixWindowCache`.
+impl AutoMixMode {
+    /// Canonical wire string expected by `AudioPipeline::setAutoMixMode` and Electron.
+    #[must_use]
+    pub const fn as_wire(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::SmartTransition => "natural",
+            Self::AiDJ => "dj",
+        }
+    }
+
+    /// Parses a wire string (including legacy `"smart-transition"` / `"ai-dj"` aliases).
+    #[must_use]
+    pub fn from_wire_str(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "natural" | "smart-transition" => Self::SmartTransition,
+            "dj" | "ai-dj" | "ai-d-j" => Self::AiDJ,
+            _ => Self::Off,
+        }
+    }
+}
+
+/// Window coverage metadata inside [`AutoMixFeatures`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoMixWindowCoverage {
+    #[serde(default, deserialize_with = "de_f64_or_null")]
+    pub start_seconds: f64,
+    #[serde(default, deserialize_with = "de_f64_or_null")]
+    pub end_seconds: f64,
+    #[serde(default, deserialize_with = "de_f64_or_null")]
+    pub duration_seconds: f64,
+    #[serde(default)]
+    pub complete: bool,
+}
+
+/// Voice-activity segment inside [`AutoMixFeatures`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoMixVoiceSegment {
+    #[serde(default, deserialize_with = "de_f64_or_null")]
+    pub start_seconds: f64,
+    #[serde(default, deserialize_with = "de_f64_or_null")]
+    pub end_seconds: f64,
+    #[serde(default, deserialize_with = "de_f64_or_null")]
+    pub probability: f64,
+    #[serde(default, deserialize_with = "de_f64_or_null")]
+    pub music: f64,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+fn is_zero_f64(v: &f64) -> bool {
+    *v == 0.0
+}
+
+/// AutoMix feature vector extracted by `TAE_AnalyzeAutoMix` or `TwilightAutoMixWindowCache`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct AutoMixFeatures {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub algorithm: String,
+    #[serde(default)]
+    pub model_version: String,
+    #[serde(default)]
+    pub source_identity: String,
+    #[serde(default)]
+    pub coverage: AutoMixWindowCoverage,
     #[serde(default, deserialize_with = "de_f64_or_null")]
     pub bpm: f64,
     #[serde(default, deserialize_with = "de_f64_or_null")]
+    pub tempo_confidence: f64,
+    #[serde(default, deserialize_with = "de_f64_or_null")]
+    pub rms_db: f64,
+    #[serde(default, deserialize_with = "de_f64_or_null")]
+    pub peak: f64,
+    #[serde(default)]
+    pub key: i32,
+    #[serde(default, deserialize_with = "de_f64_or_null")]
+    pub key_confidence: f64,
+    #[serde(default)]
+    pub beats: Vec<f64>,
+    #[serde(default)]
+    pub downbeats: Vec<f64>,
+    #[serde(default)]
+    pub voice: Vec<AutoMixVoiceSegment>,
+    #[serde(default)]
+    pub frame_db: Vec<f64>,
+    #[serde(default)]
+    pub frame_peak: Vec<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frame_onset: Vec<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frame_low_db: Vec<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+
+    // Legacy compatibility fields for existing Rust callers.
+    #[serde(default, skip_serializing_if = "is_zero_f64", deserialize_with = "de_f64_or_null")]
     pub bpm_confidence: f64,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub camelot_key: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub musical_key: String,
-    #[serde(default, deserialize_with = "de_f64_or_null")]
+    #[serde(default, skip_serializing_if = "is_zero_f64", deserialize_with = "de_f64_or_null")]
     pub energy: f64,
-    #[serde(default, deserialize_with = "de_f64_or_null")]
+    #[serde(default, skip_serializing_if = "is_zero_f64", deserialize_with = "de_f64_or_null")]
     pub integrated_lufs: f64,
-    #[serde(default, deserialize_with = "de_f64_or_null")]
+    #[serde(default, skip_serializing_if = "is_zero_f64", deserialize_with = "de_f64_or_null")]
     pub true_peak_db: f64,
-    #[serde(default, deserialize_with = "de_f64_or_null")]
+    #[serde(default, skip_serializing_if = "is_zero_f64", deserialize_with = "de_f64_or_null")]
     pub duration_seconds: f64,
-    #[serde(default, deserialize_with = "de_f64_or_null")]
+    #[serde(default, skip_serializing_if = "is_zero_f64", deserialize_with = "de_f64_or_null")]
     pub cue_in_seconds: f64,
-    #[serde(default, deserialize_with = "de_f64_or_null")]
+    #[serde(default, skip_serializing_if = "is_zero_f64", deserialize_with = "de_f64_or_null")]
     pub cue_out_seconds: f64,
-    #[serde(default, deserialize_with = "de_f64_or_null")]
+    #[serde(default, skip_serializing_if = "is_zero_f64", deserialize_with = "de_f64_or_null")]
     pub intro_end_seconds: f64,
-    #[serde(default, deserialize_with = "de_f64_or_null")]
+    #[serde(default, skip_serializing_if = "is_zero_f64", deserialize_with = "de_f64_or_null")]
     pub outro_start_seconds: f64,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub vocal_activity: Vec<f64>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub energy_curve: Vec<f64>,
-    #[serde(default, deserialize_with = "de_f64_or_null")]
+    #[serde(default, skip_serializing_if = "is_zero_f64", deserialize_with = "de_f64_or_null")]
     pub spectral_centroid_hz: f64,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub available: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -2346,16 +2609,66 @@ pub struct AutoMixAnalysisResult {
     pub features: AutoMixFeatures,
 }
 
+/// Exported stem material input descriptor returned by `TAE_SelectAutoMix`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoMixStemInputDescriptor {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub sha256: String,
+    #[serde(default)]
+    pub source_identity: String,
+    #[serde(default)]
+    pub origin: u64,
+    #[serde(default)]
+    pub frames: u64,
+}
+
 /// Plan decision returned by `TAE_SelectAutoMix` / `AutoMixBridgeState`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct AutoMixSelection {
-    #[serde(default, deserialize_with = "de_string_or_int")]
-    pub plan_id: String,
     #[serde(default)]
-    pub strategy: String,
+    pub ok: bool,
     #[serde(default)]
     pub reason: String,
+    #[serde(default)]
+    pub selection_id: u64,
+    #[serde(default, deserialize_with = "de_f64_or_null")]
+    pub current_start_seconds: f64,
+    #[serde(default, deserialize_with = "de_f64_or_null")]
+    pub current_end_seconds: f64,
+    #[serde(default, deserialize_with = "de_f64_or_null")]
+    pub next_start_seconds: f64,
+    #[serde(default, deserialize_with = "de_f64_or_null")]
+    pub next_end_seconds: f64,
+    #[serde(default)]
+    pub output_frames: u64,
+    #[serde(default, deserialize_with = "de_f64_or_null")]
+    pub current_rate: f64,
+    #[serde(default, deserialize_with = "de_f64_or_null")]
+    pub next_rate: f64,
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default, deserialize_with = "de_f64_or_null")]
+    pub next_gain: f64,
+    #[serde(default)]
+    pub sample_rate: u32,
+    #[serde(default)]
+    pub channels: u32,
+    #[serde(default)]
+    pub strategy: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stem_directory: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<AutoMixStemInputDescriptor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_plan: Option<Value>,
+
+    // Legacy compatibility fields for existing Rust callers.
+    #[serde(default, deserialize_with = "de_string_or_int")]
+    pub plan_id: String,
     #[serde(default, deserialize_with = "de_f64_or_null")]
     pub transition_duration_seconds: f64,
     #[serde(default, deserialize_with = "de_f64_or_null")]
@@ -2376,10 +2689,50 @@ pub struct AutoMixSelection {
     pub curves: BTreeMap<String, Value>,
 }
 
+impl AutoMixSelection {
+    /// Populates legacy compatibility aliases from canonical `TAE_SelectAutoMix` fields.
+    pub fn sync_compat_fields(&mut self) {
+        if self.plan_id.is_empty() && self.selection_id > 0 {
+            self.plan_id = self.selection_id.to_string();
+        }
+        if self.current_exit_seconds == 0.0 && self.current_start_seconds > 0.0 {
+            self.current_exit_seconds = self.current_start_seconds;
+        }
+        if self.next_entry_seconds == 0.0 && self.next_start_seconds > 0.0 {
+            self.next_entry_seconds = self.next_start_seconds;
+        }
+        if self.transition_duration_seconds == 0.0
+            && self.current_end_seconds > self.current_start_seconds
+        {
+            self.transition_duration_seconds = self.current_end_seconds - self.current_start_seconds;
+        }
+        if self.current_tempo_ratio == 0.0 && self.current_rate > 0.0 {
+            self.current_tempo_ratio = self.current_rate;
+        }
+        if self.next_tempo_ratio == 0.0 && self.next_rate > 0.0 {
+            self.next_tempo_ratio = self.next_rate;
+        }
+        if self.ok {
+            self.compatible = true;
+            if !self.inputs.is_empty() && self.stem_directory.is_some() {
+                self.use_stem_enhancement = true;
+            }
+        }
+    }
+}
+
 /// Source identity probe returned by `TAE_IdentifyAutoMixSource`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct AutoMixSourceIdentity {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub source_identity: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
     #[serde(default)]
     pub track_key: String,
     #[serde(default)]
@@ -2397,6 +2750,15 @@ pub struct AutoMixSourceIdentity {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crossfeed_starts_at_zero_and_preserves_explicit_existing_values() {
+        assert_eq!(AudioProcessingSettings::default().crossfeed_strength, 0.);
+        let missing:AudioProcessingSettings=serde_json::from_value(serde_json::json!({"crossfeedEnabled":true})).unwrap();
+        let explicit:AudioProcessingSettings=serde_json::from_value(serde_json::json!({"crossfeedStrength":0.3})).unwrap();
+        assert_eq!(missing.crossfeed_strength,0.);
+        assert_eq!(explicit.crossfeed_strength,0.3);
+    }
 
     #[test]
     fn target_sample_rate_serializes_device_or_number() {
@@ -2502,5 +2864,39 @@ mod tests {
         assert!((gains.r128_db - (-9.0)).abs() < 1e-9);
         assert_eq!(gains.r128_q78, -2304);
         assert!((gains.peak_linear - 10.0_f64.powf(-0.3)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn automix_mode_serializes_canonical_wire_and_accepts_legacy_aliases() {
+        assert_eq!(serde_json::to_string(&AutoMixMode::Off).unwrap(), "\"off\"");
+        assert_eq!(
+            serde_json::to_string(&AutoMixMode::SmartTransition).unwrap(),
+            "\"natural\""
+        );
+        assert_eq!(
+            serde_json::to_string(&AutoMixMode::AiDJ).unwrap(),
+            "\"dj\""
+        );
+        assert_eq!(
+            serde_json::from_str::<AutoMixMode>("\"natural\"").unwrap(),
+            AutoMixMode::SmartTransition
+        );
+        assert_eq!(
+            serde_json::from_str::<AutoMixMode>("\"smart-transition\"").unwrap(),
+            AutoMixMode::SmartTransition
+        );
+        assert_eq!(
+            serde_json::from_str::<AutoMixMode>("\"dj\"").unwrap(),
+            AutoMixMode::AiDJ
+        );
+        assert_eq!(
+            serde_json::from_str::<AutoMixMode>("\"ai-dj\"").unwrap(),
+            AutoMixMode::AiDJ
+        );
+        assert_eq!(AutoMixMode::Off.as_wire(), "off");
+        assert_eq!(AutoMixMode::SmartTransition.as_wire(), "natural");
+        assert_eq!(AutoMixMode::AiDJ.as_wire(), "dj");
+        assert_eq!(AutoMixMode::from_wire_str("smart-transition"), AutoMixMode::SmartTransition);
+        assert_eq!(AutoMixMode::from_wire_str("ai-dj"), AutoMixMode::AiDJ);
     }
 }

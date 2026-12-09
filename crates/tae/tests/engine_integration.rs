@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tae::analysis::{
     AnalysisPoolConfig, AnalysisPriority, AudioAnalysisPool, LibraryLoudnessManager,
     LoudnessAnalysisManager, VisualizationTap, decode_waveform_peaks_base64,
@@ -270,6 +270,7 @@ fn dsp_orchestrator_revision_ack_preservation_and_audition_calibration() {
     let orch = Arc::new(DspOrchestrator::new(engine.clone(), catalog));
 
     let eq_node = DspNode {
+        extra: Default::default(),
         id: "eq-main".into(),
         node_type: DspNodeType::Equalizer,
         enabled: true,
@@ -283,6 +284,7 @@ fn dsp_orchestrator_revision_ack_preservation_and_audition_calibration() {
         label: Some("Warm Boost".into()),
     };
     let dyn_eq_node = DspNode {
+        extra: Default::default(),
         id: "dyneq-main".into(),
         node_type: DspNodeType::DynamicEq,
         enabled: true,
@@ -296,6 +298,7 @@ fn dsp_orchestrator_revision_ack_preservation_and_audition_calibration() {
         label: None,
     };
     let limiter_node = DspNode {
+        extra: Default::default(),
         id: "lim-main".into(),
         node_type: DspNodeType::Limiter,
         enabled: true,
@@ -304,6 +307,7 @@ fn dsp_orchestrator_revision_ack_preservation_and_audition_calibration() {
         label: None,
     };
     let meter_node = DspNode {
+        extra: Default::default(),
         id: "meter-main".into(),
         node_type: DspNodeType::LoudnessMeter,
         enabled: true,
@@ -312,6 +316,7 @@ fn dsp_orchestrator_revision_ack_preservation_and_audition_calibration() {
         label: None,
     };
     let stereo_node = DspNode {
+        extra: Default::default(),
         id: "stereo-main".into(),
         node_type: DspNodeType::StereoField,
         enabled: true,
@@ -414,11 +419,35 @@ fn dsp_orchestrator_revision_ack_preservation_and_audition_calibration() {
     assert!(direct_status.nodes.iter().all(|n| !n.enabled && n.bypassed));
     assert!(orch.processing().fft_enabled);
 
-    // Equal-loudness A/B Audition 4-pass calibration.
+    // Equal-loudness A/B Audition 4-pass calibration (requires EQ-only + native OutputStage).
+    let audition_graph = DspGraphConfig {
+        version: 2,
+        enabled: true,
+        bypass_all: false,
+        nodes: vec![DspNode {
+            extra: Default::default(),
+            id: "eq-main".into(),
+            node_type: DspNodeType::Equalizer,
+            enabled: true,
+            bypassed: false,
+            params: serde_json::from_value(serde_json::json!({
+                "mode": "parametric",
+                "preampDb": 0.0,
+                "bands": [
+                    { "frequency": 120.0, "gain": 3.5, "q": 1.2, "filterType": "peak", "enabled": true },
+                    { "frequency": 4000.0, "gain": 2.0, "q": 1.4, "filterType": "peak", "enabled": true }
+                ]
+            }))
+            .unwrap(),
+            label: None,
+        }],
+        output_stage: OutputStageConfig::default(),
+        audition_transition: false,
+    };
     let analysis_engine = Engine::new().unwrap();
     let audition = DspAuditionManager::new(Arc::clone(&orch), analysis_engine);
     let audit_status = audition
-        .measure_and_calibrate(&wav_str, 0.0, 12.0, proc_cfg, graph, 60)
+        .measure_and_calibrate(&wav_str, 0.0, 12.0, proc_cfg, audition_graph, 60)
         .expect("4-pass equal-loudness calibration");
     assert!(audit_status.active);
     assert!(
@@ -545,32 +574,62 @@ fn visualization_tap_output_router_and_analysis_pool_work_end_to_end() {
     assert!(queue[0].replay_gain_album_db.is_some());
 
     // 4. AutoMix pipeline smoke check against live DLL
-    let automix_raw = engine.analyze_automix_json(&wav_str, None, None).unwrap();
-    let automix = TwilightAutoMixCoordinator::new(engine, Arc::clone(&pool), None);
+    let id_res = engine.identify_automix_source(&wav_str, None).unwrap();
+    assert!(!id_res.source_identity.is_empty());
+    let opts = serde_json::json!({
+        "sourceIdentity": id_res.source_identity,
+        "sourceStartSeconds": 0.0,
+        "sourceEndSeconds": 11.0,
+        "rangeStartSeconds": 0.0,
+    })
+    .to_string();
+    let analyzed = engine.analyze_automix(&wav_str, Some(&opts), None).unwrap();
+    assert!(analyzed.features.ok && analyzed.features.available);
+
+    let am_wav_path = tmp.path().join("automix_track.wav");
+    write_synthetic_wav(&am_wav_path, 22, 44_100);
+    let am_wav_str = am_wav_path.to_string_lossy().into_owned();
+    router
+        .apply_output_config(OutputConfig {
+            output: OutputBackend::from_wire("bridge-pcm"),
+            device_id: "48000/2".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    engine.set_automix_mode("natural").unwrap();
     let q1 = QueueItem {
         id: "q1".into(),
-        source: wav_str.clone(),
+        source: am_wav_str.clone(),
+        duration_seconds: Some(22.0),
         ..Default::default()
     };
     let q2 = QueueItem {
         id: "q2".into(),
-        source: wav_str,
+        source: am_wav_str.clone(),
+        duration_seconds: Some(22.0),
         ..Default::default()
     };
+    engine.load_queue(&[q1.clone(), q2.clone()], 0).unwrap();
+    engine.play(&am_wav_str, 0.0).unwrap();
+    let _ = engine.pull_bridge_audio(1024);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if engine.playback_info().is_ok_and(|p| p.preload_ready) {
+            break;
+        }
+        let _ = engine.pull_bridge_audio(512);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let automix = TwilightAutoMixCoordinator::new(engine.clone(), Arc::clone(&pool), None);
     let plan = automix
         .prepare_transition(AutoMixMode::SmartTransition, &q1, &q2, false)
-        .expect("AutoMix 6-step pipeline");
-    assert!(plan.current_features.available, "automix_raw={automix_raw}");
-    assert!(
-        !plan.selection.strategy.is_empty()
-            || !plan.selection.reason.is_empty()
-            || plan.bridge_bound,
-        "selection={:?}, bridge_resp={}, automix_raw={}",
-        plan.selection,
-        plan.bridge_response,
-        automix_raw
-    );
+        .expect("AutoMix 8-stage pipeline");
+    assert!(plan.current_features.ok && plan.current_features.available);
+    assert!(plan.selection.ok && plan.plan_id > 0);
+    assert!(!plan.selection.strategy.is_empty());
 
+    let _ = engine.stop();
     pool.shutdown();
 }
 

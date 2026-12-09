@@ -21,6 +21,7 @@ struct AudioEffectDescriptor {
   std::string vendor;
   std::string version;
   std::string category;
+  bool hasEditor = false;
   std::vector<std::string> supportedLayouts;
   std::vector<Vst3ParameterDescriptor> parameters;
 };

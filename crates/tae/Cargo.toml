@@ -7,6 +7,10 @@ license.workspace = true
 authors.workspace = true
 description = "Safe Rust wrapper around twilight-audio-engine (tae-sys)"
 
+[[bin]]
+name = "twilight-audio-host"
+path = "src/bin/twilight_audio_host.rs"
+
 [lints]
 workspace = true
 
