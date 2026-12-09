@@ -10,6 +10,9 @@ use twilight_db::search::normalize_search_text;
 
 use crate::i18n::{AppLocale, Translator};
 
+#[path = "navigation_catalog.rs"] mod catalog;
+pub use catalog::NavigationCatalog;
+
 /// Maximum navigation history depth retained for backward/forward travel.
 pub const MAX_NAVIGATION_HISTORY: usize = 50;
 /// Deduplication window (ms) suppressing duplicate Windows `WM_APPCOMMAND` + `mouseup` XBUTTON
@@ -151,17 +154,31 @@ pub struct NavigationPageDefinition {
 /// Shared sidebar ordering & hidden-page preferences (`AppSettings.navigation_pages`).
 pub use crate::settings::NavigationPagePreferences;
 
-/// Returns the 16 canonical built-in sidebar page definitions (13 default-visible + 3 optional).
+#[inline]
+const fn pick_locale(locale: AppLocale, zh: &'static str, en: &'static str) -> &'static str {
+    match locale {
+        AppLocale::ZhCn => zh,
+        AppLocale::EnUs => en,
+    }
+}
+
+/// Returns the 16 canonical built-in sidebar page definitions localized for `locale`
+/// (13 default-visible + 3 optional).
 ///
 /// Alongside [`NavigationPageTarget::Zones`] and [`NavigationPageTarget::Plugin`], this forms
 /// the full 18-target application navigation surface.
-pub fn builtin_navigation_pages() -> Vec<NavigationPageDefinition> {
+pub fn builtin_navigation_pages_for(locale: AppLocale) -> Vec<NavigationPageDefinition> {
     vec![
         NavigationPageDefinition {
             id: "local-home".to_string(),
             kind: NavigationPageKind::Builtin,
-            title: "主页".to_string(),
-            description: "本地音乐库概览、推荐专辑与快速入口".to_string(),
+            title: pick_locale(locale, "主页", "Home").to_string(),
+            description: pick_locale(
+                locale,
+                "继续收听、本地音乐与在线发现",
+                "Resume listening, local music, and online discovery",
+            )
+            .to_string(),
             default_visible: true,
             unavailable_reason: None,
             target: NavigationPageTarget::Local {
@@ -172,8 +189,13 @@ pub fn builtin_navigation_pages() -> Vec<NavigationPageDefinition> {
         NavigationPageDefinition {
             id: "streaming-home".to_string(),
             kind: NavigationPageKind::Builtin,
-            title: "发现首页".to_string(),
-            description: "流媒体首页推荐与每日精选".to_string(),
+            title: pick_locale(locale, "推荐主页", "Discover Home").to_string(),
+            description: pick_locale(
+                locale,
+                "各音源推荐与私人 FM",
+                "Recommendations across sources and Private FM",
+            )
+            .to_string(),
             default_visible: true,
             unavailable_reason: None,
             target: NavigationPageTarget::Streaming {
@@ -183,8 +205,13 @@ pub fn builtin_navigation_pages() -> Vec<NavigationPageDefinition> {
         NavigationPageDefinition {
             id: "discover".to_string(),
             kind: NavigationPageKind::Builtin,
-            title: "发现音乐".to_string(),
-            description: "歌单广场、排行榜与新歌速递".to_string(),
+            title: pick_locale(locale, "发现歌单", "Discover Playlists").to_string(),
+            description: pick_locale(
+                locale,
+                "按平台浏览在线歌单",
+                "Browse online playlists by source",
+            )
+            .to_string(),
             default_visible: true,
             unavailable_reason: None,
             target: NavigationPageTarget::Streaming {
@@ -194,8 +221,13 @@ pub fn builtin_navigation_pages() -> Vec<NavigationPageDefinition> {
         NavigationPageDefinition {
             id: "library".to_string(),
             kind: NavigationPageKind::Builtin,
-            title: "在线曲库".to_string(),
-            description: "已登录音源的个人收藏、歌单与关注".to_string(),
+            title: pick_locale(locale, "我的音乐库", "My Music Library").to_string(),
+            description: pick_locale(
+                locale,
+                "平台的我喜欢、歌单、收藏专辑和歌手",
+                "Liked songs, playlists, saved albums, and artists",
+            )
+            .to_string(),
             default_visible: true,
             unavailable_reason: None,
             target: NavigationPageTarget::Streaming {
@@ -205,8 +237,9 @@ pub fn builtin_navigation_pages() -> Vec<NavigationPageDefinition> {
         NavigationPageDefinition {
             id: "cloud".to_string(),
             kind: NavigationPageKind::Builtin,
-            title: "音乐云盘".to_string(),
-            description: "流媒体平台私人云盘曲库".to_string(),
+            title: pick_locale(locale, "音乐云盘", "Cloud Drive").to_string(),
+            description: pick_locale(locale, "网易云音乐云盘", "NetEase Cloud Music Drive")
+                .to_string(),
             default_visible: true,
             unavailable_reason: None,
             target: NavigationPageTarget::Streaming {
@@ -216,8 +249,9 @@ pub fn builtin_navigation_pages() -> Vec<NavigationPageDefinition> {
         NavigationPageDefinition {
             id: "allSongs".to_string(),
             kind: NavigationPageKind::Builtin,
-            title: "所有歌曲".to_string(),
-            description: "浏览全部本地曲目与多版本分组".to_string(),
+            title: pick_locale(locale, "所有歌曲", "All Songs").to_string(),
+            description: pick_locale(locale, "浏览本地曲库", "Browse local music library")
+                .to_string(),
             default_visible: true,
             unavailable_reason: None,
             target: NavigationPageTarget::Local {
@@ -228,8 +262,8 @@ pub fn builtin_navigation_pages() -> Vec<NavigationPageDefinition> {
         NavigationPageDefinition {
             id: "albums".to_string(),
             kind: NavigationPageKind::Builtin,
-            title: "专辑".to_string(),
-            description: "按发行专辑整理本地曲库".to_string(),
+            title: pick_locale(locale, "专辑", "Albums").to_string(),
+            description: pick_locale(locale, "本地专辑", "Local albums").to_string(),
             default_visible: true,
             unavailable_reason: None,
             target: NavigationPageTarget::Local {
@@ -240,8 +274,8 @@ pub fn builtin_navigation_pages() -> Vec<NavigationPageDefinition> {
         NavigationPageDefinition {
             id: "artists".to_string(),
             kind: NavigationPageKind::Builtin,
-            title: "艺人".to_string(),
-            description: "按音乐人及参与演唱者浏览".to_string(),
+            title: pick_locale(locale, "艺术家", "Artists").to_string(),
+            description: pick_locale(locale, "本地艺术家", "Local artists").to_string(),
             default_visible: true,
             unavailable_reason: None,
             target: NavigationPageTarget::Local {
@@ -252,8 +286,13 @@ pub fn builtin_navigation_pages() -> Vec<NavigationPageDefinition> {
         NavigationPageDefinition {
             id: "playlists".to_string(),
             kind: NavigationPageKind::Builtin,
-            title: "歌单".to_string(),
-            description: "本地歌单、智能聚合歌单与外部导入列表".to_string(),
+            title: pick_locale(locale, "歌单", "Playlists").to_string(),
+            description: pick_locale(
+                locale,
+                "应用收藏、应用歌单与聚合歌单",
+                "Favorites, local playlists, and aggregate playlists",
+            )
+            .to_string(),
             default_visible: true,
             unavailable_reason: None,
             target: NavigationPageTarget::Local {
@@ -264,8 +303,9 @@ pub fn builtin_navigation_pages() -> Vec<NavigationPageDefinition> {
         NavigationPageDefinition {
             id: "folders".to_string(),
             kind: NavigationPageKind::Builtin,
-            title: "文件夹".to_string(),
-            description: "按磁盘目录层次浏览音频文件".to_string(),
+            title: pick_locale(locale, "文件夹", "Folders").to_string(),
+            description: pick_locale(locale, "按目录浏览本地音乐", "Browse local music by directory")
+                .to_string(),
             default_visible: true,
             unavailable_reason: None,
             target: NavigationPageTarget::Local {
@@ -276,8 +316,9 @@ pub fn builtin_navigation_pages() -> Vec<NavigationPageDefinition> {
         NavigationPageDefinition {
             id: "genres".to_string(),
             kind: NavigationPageKind::Builtin,
-            title: "流派".to_string(),
-            description: "按流派标签与层次分类筛选音乐".to_string(),
+            title: pick_locale(locale, "流派", "Genres").to_string(),
+            description: pick_locale(locale, "按流派浏览本地音乐", "Browse local music by genre")
+                .to_string(),
             default_visible: true,
             unavailable_reason: None,
             target: NavigationPageTarget::Local {
@@ -288,8 +329,13 @@ pub fn builtin_navigation_pages() -> Vec<NavigationPageDefinition> {
         NavigationPageDefinition {
             id: "search".to_string(),
             kind: NavigationPageKind::Builtin,
-            title: "搜索".to_string(),
-            description: "本地与流媒体统一即时检索".to_string(),
+            title: pick_locale(locale, "搜索", "Search").to_string(),
+            description: pick_locale(
+                locale,
+                "搜索本地与在线歌曲、歌单和歌手",
+                "Search local and online tracks, playlists, and artists",
+            )
+            .to_string(),
             default_visible: true,
             unavailable_reason: None,
             target: NavigationPageTarget::Streaming {
@@ -299,8 +345,13 @@ pub fn builtin_navigation_pages() -> Vec<NavigationPageDefinition> {
         NavigationPageDefinition {
             id: "recent".to_string(),
             kind: NavigationPageKind::Builtin,
-            title: "最近播放".to_string(),
-            description: "本机与跨来源的近期播放足迹".to_string(),
+            title: pick_locale(locale, "最近播放", "Recently Played").to_string(),
+            description: pick_locale(
+                locale,
+                "分别查看本机记录与平台历史",
+                "View local playback history and platform history",
+            )
+            .to_string(),
             default_visible: true,
             unavailable_reason: None,
             target: NavigationPageTarget::Recent {
@@ -310,8 +361,9 @@ pub fn builtin_navigation_pages() -> Vec<NavigationPageDefinition> {
         NavigationPageDefinition {
             id: "analytics".to_string(),
             kind: NavigationPageKind::Builtin,
-            title: "听歌报告".to_string(),
-            description: "每日时长日历、最爱艺人排行榜与完成率洞察".to_string(),
+            title: pick_locale(locale, "统计仪表盘", "Listening Stats").to_string(),
+            description: pick_locale(locale, "聆听统计与排行", "Listening analytics and rankings")
+                .to_string(),
             default_visible: false,
             unavailable_reason: None,
             target: NavigationPageTarget::Local {
@@ -322,8 +374,13 @@ pub fn builtin_navigation_pages() -> Vec<NavigationPageDefinition> {
         NavigationPageDefinition {
             id: "radio".to_string(),
             kind: NavigationPageKind::Builtin,
-            title: "电台与播客".to_string(),
-            description: "网络电台直播流与 RSS 播客订阅".to_string(),
+            title: pick_locale(locale, "电台 / 播客", "Radio / Podcasts").to_string(),
+            description: pick_locale(
+                locale,
+                "电台与播客订阅",
+                "Radio stations and podcast subscriptions",
+            )
+            .to_string(),
             default_visible: false,
             unavailable_reason: None,
             target: NavigationPageTarget::Radio,
@@ -331,13 +388,23 @@ pub fn builtin_navigation_pages() -> Vec<NavigationPageDefinition> {
         NavigationPageDefinition {
             id: "network".to_string(),
             kind: NavigationPageKind::Builtin,
-            title: "网络存储".to_string(),
-            description: "WebDAV、SMB、Subsonic 与云端挂载源".to_string(),
+            title: pick_locale(locale, "网络源", "Network Sources").to_string(),
+            description: pick_locale(
+                locale,
+                "浏览与管理网络音乐源",
+                "Browse and manage network music sources",
+            )
+            .to_string(),
             default_visible: false,
             unavailable_reason: None,
             target: NavigationPageTarget::Network,
         },
     ]
+}
+
+/// Returns the 16 canonical built-in sidebar page definitions in the default `zh-CN` locale.
+pub fn builtin_navigation_pages() -> Vec<NavigationPageDefinition> {
+    builtin_navigation_pages_for(AppLocale::ZhCn)
 }
 
 /// Returns all 18 canonical [`NavigationPageTarget`] kinds/variants including [`NavigationPageTarget::Zones`]
@@ -361,9 +428,12 @@ pub fn all_canonical_navigation_targets() -> Vec<NavigationPageTarget> {
     out
 }
 
-/// Merges the 16 built-in pages with active sidebar plugin contributions.
-pub fn build_navigation_pages(plugins: &[PluginPageContribution]) -> Vec<NavigationPageDefinition> {
-    let mut out = builtin_navigation_pages();
+/// Merges the 16 built-in pages (localized for `locale`) with active sidebar plugin contributions.
+pub fn build_navigation_pages_for(
+    locale: AppLocale,
+    plugins: &[PluginPageContribution],
+) -> Vec<NavigationPageDefinition> {
+    let mut out = builtin_navigation_pages_for(locale);
     for plugin in plugins {
         out.push(NavigationPageDefinition {
             id: format!("plugin:{}:{}", plugin.plugin_id, plugin.id),
@@ -378,6 +448,11 @@ pub fn build_navigation_pages(plugins: &[PluginPageContribution]) -> Vec<Navigat
         });
     }
     out
+}
+
+/// Merges the 16 built-in pages with active sidebar plugin contributions.
+pub fn build_navigation_pages(plugins: &[PluginPageContribution]) -> Vec<NavigationPageDefinition> {
+    build_navigation_pages_for(AppLocale::ZhCn, plugins)
 }
 
 /// Orders `pages` according to `preferences.order`, appending unknown/new pages at the end.
@@ -424,15 +499,19 @@ pub fn create_navigation_page_draft(
     saved: &NavigationPagePreferences,
 ) -> NavigationPagePreferences {
     let mut order = saved.order.clone();
+    let mut hidden = saved.hidden.clone();
     for page in pages {
         if !order.contains(&page.id) {
             order.push(page.id.clone());
+        }
+        if !is_navigation_page_visible(page, saved) && !hidden.contains(&page.id) {
+            hidden.push(page.id.clone());
         }
     }
     NavigationPagePreferences {
         version: 1,
         order,
-        hidden: saved.hidden.clone(),
+        hidden,
     }
 }
 
@@ -461,6 +540,16 @@ pub enum SidebarGroupId {
     Streaming,
     #[serde(rename = "local-library")]
     LocalLibrary,
+}
+
+impl SidebarGroupId {
+    /// Localized sidebar group heading (`流媒体音乐` / `Streaming`, `音乐库` / `Music Library`).
+    pub const fn label(self, locale: AppLocale) -> &'static str {
+        match self {
+            Self::Streaming => pick_locale(locale, "流媒体音乐", "Streaming"),
+            Self::LocalLibrary => pick_locale(locale, "音乐库", "Music Library"),
+        }
+    }
 }
 
 /// Returns the sidebar group owning `page_id`, or `None` for standalone entries (`local-home`, `search`, `recent`, plugin pages).
@@ -2105,6 +2194,158 @@ pub fn builtin_settings_search_index() -> Vec<SettingsSearchEntry> {
         .collect()
 }
 
+/// Returns built-in Settings search entries localized for `locale`.
+pub fn builtin_settings_search_index_for(locale: AppLocale) -> Vec<SettingsSearchEntry> {
+    let mut entries = builtin_settings_search_index();
+    if locale == AppLocale::ZhCn {
+        return entries;
+    }
+    for entry in &mut entries {
+        let en_title = match entry.id.as_str() {
+            "audio-restart" => "Restart audio engine",
+            "windows-audio-restart" => "Restart Windows audio services",
+            "appearance-workspace" => "Appearance Workspace",
+            "audio-device" => "Output device",
+            "library-folders" => "Music folders",
+            "genre-separators" => "Genre separators",
+            "metadata-new-imports" => "Enrich metadata for new imports",
+            "metadata-history" => "Backfill library metadata",
+            "metadata-language" => "Preferred metadata language",
+            "metadata-ncm-fallback" => "NetEase metadata fallback",
+            "metadata-sources" => "Metadata sources",
+            "watch-library" => "Watch library folders",
+            "lyrics-fallback" => "Online lyrics fallback (LRCLIB)",
+            "watcher-status" => "Library watcher status",
+            "library-rescan" => "Full library rescan",
+            "check-login" => "Check NetEase login on startup",
+            "ncm-listening-sync" => "Sync listening history to NetEase",
+            "system-media" => "System Media Transport Controls (SMTC)",
+            "taskbar-controls" => "Taskbar thumbnail controls",
+            "discord" => "Discord Rich Presence",
+            "remote-control" => "LAN remote control",
+            "remote-pairing" => "Pairing PIN / Access URL",
+            "track-activation" => "Track list activation",
+            "home-page-mode" => "Home content mode",
+            "launch-at-login" => "Launch at login",
+            "close-window" => "When closing main window",
+            "mini-taskbar" => "Show mini player in taskbar",
+            "onboarding" => "Welcome wizard",
+            "settings-backup" => "Settings backup",
+            "reset-settings" => "Reset settings by section",
+            "plugin-settings" => "Plugin settings",
+            "developer-mode" => "Developer mode",
+            "proxy-mode" => "Proxy mode",
+            "proxy-host" => "Proxy host",
+            "proxy-port" => "Proxy port",
+            "proxy-fallback" => "Allow direct connection on proxy failure",
+            "audio-output" => "Output mode",
+            "dsd-output-mode" => "DSD passthrough routing",
+            "exclusive-mode" => "Exclusive mode",
+            "exclusive-release" => "Auto-release exclusive device",
+            "software-volume" => "Software volume",
+            "autoMixMode" => "Twilight AutoMix",
+            "gapless" => "Gapless playback",
+            "playback-resume" => "Resume playback on startup",
+            "previous-action" => "Previous button behavior",
+            "sleep-timer" => "Sleep timer",
+            "streaming-quality" => "NetEase streaming quality",
+            "advanced-engine-parameters" => "Advanced engine parameters",
+            "wasapi-push" => "WASAPI exclusive push mode",
+            "dsp-master" => "DSP effects",
+            "clip-guard" => "Clip guard protection",
+            "volume-normalization" => "Volume normalization (ReplayGain / Loudnorm)",
+            "replaygain-preamp" => "Preamp",
+            "replaygain-fallback" => "Fallback Gain",
+            "replaygain-clip" => "ReplayGain Clip",
+            "parametric-eq" => "Parametric EQ",
+            "crossfeed" => "Headphone Crossfeed",
+            "crossfeed-delay" => "Crossfeed Delay",
+            "crossfeed-cutoff" => "Crossfeed Cutoff",
+            "vst3-enabled" => "Enable VST3 host",
+            "vst3-paths" => "VST3 search paths",
+            "vst3-catalog" => "Plugin catalog status",
+            "cache-directory" => "Cache directory",
+            "cache-cover" => "Cover cache",
+            "cache-lyrics" => "Lyrics cache",
+            "cache-metadata" => "Track metadata cache",
+            "cache-audio" => "Streaming audio cache",
+            "bpm-analysis" => "Automatic BPM analysis",
+            "cache-bpm" => "BPM analysis cache",
+            "cache-loudness" => "Loudnorm / loudness analysis cache",
+            "cache-usage" => "Cache usage",
+            "hardware-acceleration" => "Hardware acceleration",
+            "window-transparency" => "Window transparency",
+            "window-surface-opacity" => "Surface opacity",
+            "window-surface-blur" => "Surface blur",
+            "window-card-opacity" => "Card opacity",
+            "window-card-blur" => "Card blur",
+            "theme-studio" => "Custom themes",
+            "color-mode" => "Theme mode",
+            "motion" => "Interface motion",
+            "accent-light" => "Light accent color",
+            "accent-dark" => "Dark accent color",
+            "background-editor" => "Background & surface materials",
+            "cover-theme" => "Cover-adaptive theme color",
+            "global-font" => "Interface font",
+            "font-rendering" => "Text rendering",
+            "ui-density" => "UI density",
+            "playing-lyrics" => "Now-playing lyrics",
+            "lyrics-word-highlight" => "Word-by-word highlight",
+            "player-bar-mode" => "Player bar style",
+            "player-page-mode" => "Player page style",
+            "player-bar-layout" => "Player bar layout",
+            "player-bar-visibility" => "Player bar visibility",
+            "player-page-visibility" => "Player page visibility",
+            "desktop-enabled" => "Enable desktop lyrics",
+            "desktop-font" => "Lyrics font family",
+            "desktop-font-size" => "Lyrics font size",
+            "desktop-font-weight" => "Lyrics font weight",
+            "desktop-outline" => "Text outline",
+            "desktop-lines" => "Display lines",
+            "desktop-writing" => "Writing mode",
+            "desktop-palette" => "Lyrics color palette",
+            "desktop-align" => "Lyrics alignment",
+            "desktop-on-top" => "Always on top",
+            "desktop-locked" => "Lock & click-through",
+            "desktop-translation" => "Show translation",
+            "desktop-romanization" => "Show romanization",
+            "local-shortcuts" => "In-app shortcuts",
+            "global-shortcuts" => "Global shortcuts",
+            "shortcut-status" => "Shortcut status",
+            "shortcut-bindings" => "Custom keybindings",
+            "media-keys" => "System media keys",
+            "app-version" => "Version info",
+            "app-update" => "Check for updates",
+            "app-update-install" => "Download / install update",
+            "project-support" => "Support the project",
+            "project-links" => "Open-source acknowledgements & community",
+            "language" => "Language",
+            "download-directory" => "Download directory",
+            "download-naming" => "Download filename template",
+            "download-metadata" => "Embed metadata & cover art",
+            "download-lyrics" => "Save lyrics sidecar file",
+            "personal-backup" => "Personal data backup & migration",
+            "mini-player" => "Mini Player",
+            "compact-visualizer" => "Compact lyrics spectrum",
+            "dsd-compatible-route" => "DSD compatibility routing",
+            "playback-policy" => "Continuous playback policy",
+            "buffer-size" => "Buffer size",
+            "channel-routing" => "Channel routing",
+            "pcm-to-dsd" => "PCM to DSD",
+            "pause-on-disconnect" => "Pause when output disconnects",
+            "dynamic-island" => "Dynamic Island overlay",
+            "telemetry-enabled" => "Anonymous usage telemetry",
+            _ => continue,
+        };
+        if !entry.terms.to_ascii_lowercase().contains(&en_title.to_ascii_lowercase()) {
+            entry.terms.push(' ');
+            entry.terms.push_str(en_title);
+        }
+        entry.title = en_title.to_string();
+    }
+    entries
+}
+
 /// Command palette display section group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CommandPaletteGroup {
@@ -2212,69 +2453,117 @@ impl CommandPaletteRegistry {
             CommandPaletteAction {
                 id: "toggle-play".to_string(),
                 title: if ctx.playing {
-                    "暂停播放".to_string()
+                    pick_locale(locale, "暂停播放", "Pause playback").to_string()
                 } else {
-                    "播放 / 继续".to_string()
+                    pick_locale(locale, "播放 / 继续", "Play / Resume").to_string()
                 },
-                description: ctx
-                    .current_track_title
-                    .clone()
-                    .unwrap_or_else(|| "控制当前音频播放状态".to_string()),
+                description: ctx.current_track_title.clone().unwrap_or_else(|| {
+                    pick_locale(locale, "控制当前音频播放状态", "Control current audio playback")
+                        .to_string()
+                }),
                 terms: "play pause toggle 播放 暂停 继续 停止".to_string(),
                 group: CommandPaletteGroup::Operation,
                 disabled_reason: (!ctx.has_current_track && ctx.queue_len == 0)
-                    .then(|| "当前队列为空".to_string()),
+                    .then(|| pick_locale(locale, "当前队列为空", "Queue is empty").to_string()),
                 target: CommandPaletteTarget::TogglePlay,
             },
             CommandPaletteAction {
                 id: "previous-track".to_string(),
-                title: "上一首".to_string(),
-                description: "切换到队列中的上一首曲目".to_string(),
+                title: pick_locale(locale, "上一首", "Previous track").to_string(),
+                description: pick_locale(
+                    locale,
+                    "切换到队列中的上一首曲目",
+                    "Switch to the previous track in the queue",
+                )
+                .to_string(),
                 terms: "prev previous track 上一首 上一曲 重播".to_string(),
                 group: CommandPaletteGroup::Operation,
-                disabled_reason: (!ctx.has_current_track).then(|| "当前没有歌曲".to_string()),
+                disabled_reason: (!ctx.has_current_track)
+                    .then(|| pick_locale(locale, "当前没有歌曲", "No current track").to_string()),
                 target: CommandPaletteTarget::PreviousTrack,
             },
             CommandPaletteAction {
                 id: "next-track".to_string(),
-                title: "下一首".to_string(),
-                description: "切换到队列中的下一首曲目".to_string(),
+                title: pick_locale(locale, "下一首", "Next track").to_string(),
+                description: pick_locale(
+                    locale,
+                    "切换到队列中的下一首曲目",
+                    "Switch to the next track in the queue",
+                )
+                .to_string(),
                 terms: "next track skip 下一首 下一曲 切歌".to_string(),
                 group: CommandPaletteGroup::Operation,
-                disabled_reason: (ctx.queue_len == 0).then(|| "当前队列为空".to_string()),
+                disabled_reason: (ctx.queue_len == 0)
+                    .then(|| pick_locale(locale, "当前队列为空", "Queue is empty").to_string()),
                 target: CommandPaletteTarget::NextTrack,
             },
             CommandPaletteAction {
                 id: "now-playing".to_string(),
-                title: "定位正在播放 / 打开播放页".to_string(),
-                description: "展开全屏播放页与滚动歌词".to_string(),
+                title: pick_locale(
+                    locale,
+                    "定位正在播放 / 打开播放页",
+                    "Locate Now Playing / Open Player",
+                )
+                .to_string(),
+                description: pick_locale(
+                    locale,
+                    "展开全屏播放页与滚动歌词",
+                    "Expand full-screen player and scrolling lyrics",
+                )
+                .to_string(),
                 terms: "now playing locate current track 正在播放 播放页 歌词".to_string(),
                 group: CommandPaletteGroup::Operation,
-                disabled_reason: (!ctx.has_current_track).then(|| "当前没有歌曲".to_string()),
+                disabled_reason: (!ctx.has_current_track)
+                    .then(|| pick_locale(locale, "当前没有歌曲", "No current track").to_string()),
                 target: CommandPaletteTarget::OpenNowPlaying,
             },
             CommandPaletteAction {
                 id: "lyrics".to_string(),
-                title: "显示桌面歌词".to_string(),
-                description: "开启悬浮桌面歌词窗口".to_string(),
+                title: pick_locale(locale, "显示桌面歌词", "Show desktop lyrics").to_string(),
+                description: pick_locale(
+                    locale,
+                    "开启悬浮桌面歌词窗口",
+                    "Open floating desktop lyrics window",
+                )
+                .to_string(),
                 terms: "desktop lyrics show 桌面歌词 显示歌词".to_string(),
                 group: CommandPaletteGroup::Operation,
-                disabled_reason: ctx.lyrics_visible.then(|| "桌面歌词已显示".to_string()),
+                disabled_reason: ctx.lyrics_visible.then(|| {
+                    pick_locale(
+                        locale,
+                        "桌面歌词已显示",
+                        "Desktop lyrics are already visible",
+                    )
+                    .to_string()
+                }),
                 target: CommandPaletteTarget::ShowDesktopLyrics,
             },
             CommandPaletteAction {
                 id: "hide-lyrics".to_string(),
-                title: "隐藏桌面歌词".to_string(),
-                description: "关闭桌面歌词悬浮窗口".to_string(),
+                title: pick_locale(locale, "隐藏桌面歌词", "Hide desktop lyrics").to_string(),
+                description: pick_locale(
+                    locale,
+                    "关闭桌面歌词悬浮窗口",
+                    "Close floating desktop lyrics window",
+                )
+                .to_string(),
                 terms: "hide desktop lyrics 隐藏 桌面歌词 关闭歌词".to_string(),
                 group: CommandPaletteGroup::Operation,
-                disabled_reason: (!ctx.lyrics_visible).then(|| "桌面歌词未开启".to_string()),
+                disabled_reason: (!ctx.lyrics_visible).then(|| {
+                    pick_locale(locale, "桌面歌词未开启", "Desktop lyrics are not enabled")
+                        .to_string()
+                }),
                 target: CommandPaletteTarget::HideDesktopLyrics,
             },
             CommandPaletteAction {
                 id: "equalizer".to_string(),
-                title: "打开均衡器".to_string(),
-                description: "10 段参量均衡器与耳机频响补偿".to_string(),
+                title: pick_locale(locale, "打开均衡器", "Open Equalizer").to_string(),
+                description: pick_locale(
+                    locale,
+                    "10 段参量均衡器与耳机频响补偿",
+                    "10-band parametric EQ and headphone compensation",
+                )
+                .to_string(),
                 terms: "eq equalizer parametric 均衡器 音效".to_string(),
                 group: CommandPaletteGroup::Operation,
                 disabled_reason: None,
@@ -2282,8 +2571,13 @@ impl CommandPaletteRegistry {
             },
             CommandPaletteAction {
                 id: "dsp".to_string(),
-                title: "打开 DSP 工作台".to_string(),
-                description: "音频效果链、AutoMix、VST3 宿主与防破音保护".to_string(),
+                title: pick_locale(locale, "打开 DSP 工作台", "Open DSP Workbench").to_string(),
+                description: pick_locale(
+                    locale,
+                    "音频效果链、AutoMix、VST3 宿主与防破音保护",
+                    "Audio effects chain, AutoMix, VST3 host, and clip protection",
+                )
+                .to_string(),
                 terms: "DSP 工作台 workbench DSP Rack 机架 音效".to_string(),
                 group: CommandPaletteGroup::Operation,
                 disabled_reason: None,
@@ -2291,8 +2585,18 @@ impl CommandPaletteRegistry {
             },
             CommandPaletteAction {
                 id: "device-profiles".to_string(),
-                title: "音频输出与设备预设".to_string(),
-                description: "切换声卡、独占模式与独立设备 DSP 配置".to_string(),
+                title: pick_locale(
+                    locale,
+                    "音频输出与设备预设",
+                    "Audio output & device profiles",
+                )
+                .to_string(),
+                description: pick_locale(
+                    locale,
+                    "切换声卡、独占模式与独立设备 DSP 配置",
+                    "Switch audio device, exclusive mode, and per-device DSP",
+                )
+                .to_string(),
                 terms: "device profiles audio output 设备 预设 声卡 独占".to_string(),
                 group: CommandPaletteGroup::Operation,
                 disabled_reason: None,
@@ -2303,8 +2607,13 @@ impl CommandPaletteRegistry {
             },
             CommandPaletteAction {
                 id: "settings".to_string(),
-                title: "进入设置".to_string(),
-                description: "应用偏好、音频输出与音乐库管理".to_string(),
+                title: pick_locale(locale, "进入设置", "Open Settings").to_string(),
+                description: pick_locale(
+                    locale,
+                    "应用偏好、音频输出与音乐库管理",
+                    "App preferences, audio output, and library management",
+                )
+                .to_string(),
                 terms: "settings preferences 设置 偏好 配置".to_string(),
                 group: CommandPaletteGroup::Operation,
                 disabled_reason: None,
@@ -2315,8 +2624,14 @@ impl CommandPaletteRegistry {
             },
             CommandPaletteAction {
                 id: "appearance".to_string(),
-                title: "打开外观工作区".to_string(),
-                description: "背景壁纸、液态玻璃、强调色与界面排版".to_string(),
+                title: pick_locale(locale, "打开外观工作区", "Open Appearance Workspace")
+                    .to_string(),
+                description: pick_locale(
+                    locale,
+                    "背景壁纸、液态玻璃、强调色与界面排版",
+                    "Backgrounds, liquid glass, accent colors, and layout",
+                )
+                .to_string(),
                 terms: "appearance wallpaper liquid glass 外观 背景 玻璃".to_string(),
                 group: CommandPaletteGroup::Operation,
                 disabled_reason: None,
@@ -2324,8 +2639,13 @@ impl CommandPaletteRegistry {
             },
             CommandPaletteAction {
                 id: "theme-studio".to_string(),
-                title: "打开主题工坊".to_string(),
-                description: "预设皮肤、TEP 主题导入导出与高级 Token".to_string(),
+                title: pick_locale(locale, "打开主题工坊", "Open Theme Studio").to_string(),
+                description: pick_locale(
+                    locale,
+                    "预设皮肤、TEP 主题导入导出与高级 Token",
+                    "Preset skins, TEP theme import/export, and advanced tokens",
+                )
+                .to_string(),
                 terms: "theme studio preset 主题 工坊 皮肤".to_string(),
                 group: CommandPaletteGroup::Operation,
                 disabled_reason: None,
@@ -2333,8 +2653,13 @@ impl CommandPaletteRegistry {
             },
             CommandPaletteAction {
                 id: "plugins".to_string(),
-                title: "管理插件".to_string(),
-                description: "查看、启用或安装音源及扩展插件".to_string(),
+                title: pick_locale(locale, "管理插件", "Manage Extensions").to_string(),
+                description: pick_locale(
+                    locale,
+                    "查看、启用或安装音源及扩展插件",
+                    "View, enable, or install audio sources and extensions",
+                )
+                .to_string(),
                 terms: "plugins extensions 插件 扩展 音源".to_string(),
                 group: CommandPaletteGroup::Operation,
                 disabled_reason: None,
@@ -2342,8 +2667,14 @@ impl CommandPaletteRegistry {
             },
             CommandPaletteAction {
                 id: "login".to_string(),
-                title: "账号与在线服务登录".to_string(),
-                description: "管理流媒体音源账号与登录状态".to_string(),
+                title: pick_locale(locale, "账号与在线服务登录", "Accounts & Online Services")
+                    .to_string(),
+                description: pick_locale(
+                    locale,
+                    "管理流媒体音源账号与登录状态",
+                    "Manage streaming source accounts and login status",
+                )
+                .to_string(),
                 terms: "login account profile 账号 登录 网易云".to_string(),
                 group: CommandPaletteGroup::Operation,
                 disabled_reason: None,
@@ -2351,8 +2682,13 @@ impl CommandPaletteRegistry {
             },
             CommandPaletteAction {
                 id: "afterglow".to_string(),
-                title: "进入余晖模式".to_string(),
-                description: "挂起完整渲染界面，以超低内存占用继续后台播放".to_string(),
+                title: pick_locale(locale, "进入余晖模式", "Enter Afterglow Mode").to_string(),
+                description: pick_locale(
+                    locale,
+                    "挂起完整渲染界面，以超低内存占用继续后台播放",
+                    "Suspend full UI rendering for ultra-low-memory background playback",
+                )
+                .to_string(),
                 terms: "afterglow low memory 余晖模式 后台 低占用".to_string(),
                 group: CommandPaletteGroup::Operation,
                 disabled_reason: None,
@@ -2360,8 +2696,13 @@ impl CommandPaletteRegistry {
             },
             CommandPaletteAction {
                 id: "mini-player".to_string(),
-                title: "打开迷你播放器".to_string(),
-                description: "切换悬浮迷你播放器小窗".to_string(),
+                title: pick_locale(locale, "打开迷你播放器", "Open Mini Player").to_string(),
+                description: pick_locale(
+                    locale,
+                    "切换悬浮迷你播放器小窗",
+                    "Toggle floating mini player window",
+                )
+                .to_string(),
                 terms: "mini player compact window 迷你播放器 小窗".to_string(),
                 group: CommandPaletteGroup::Operation,
                 disabled_reason: None,
@@ -2369,8 +2710,13 @@ impl CommandPaletteRegistry {
             },
             CommandPaletteAction {
                 id: "toggle-tone".to_string(),
-                title: "切换明暗色调".to_string(),
-                description: "在浅色 / 深色主题模式间快速切换".to_string(),
+                title: pick_locale(locale, "切换明暗色调", "Toggle Light / Dark Mode").to_string(),
+                description: pick_locale(
+                    locale,
+                    "在浅色 / 深色主题模式间快速切换",
+                    "Quickly switch between light and dark theme modes",
+                )
+                .to_string(),
                 terms: "theme tone light dark 切换 浅色 深色 暗色 明暗".to_string(),
                 group: CommandPaletteGroup::Operation,
                 disabled_reason: None,
@@ -2378,8 +2724,13 @@ impl CommandPaletteRegistry {
             },
             CommandPaletteAction {
                 id: "shortcut-cheat-sheet".to_string(),
-                title: "快捷键速查".to_string(),
-                description: "查看所有应用内快捷键与全局组合键".to_string(),
+                title: pick_locale(locale, "快捷键速查", "Keyboard Shortcuts").to_string(),
+                description: pick_locale(
+                    locale,
+                    "查看所有应用内快捷键与全局组合键",
+                    "View all in-app and global keyboard shortcuts",
+                )
+                .to_string(),
                 terms: "shortcut cheat sheet keybindings 快捷键 速查 组合键".to_string(),
                 group: CommandPaletteGroup::Operation,
                 disabled_reason: None,
@@ -2387,8 +2738,13 @@ impl CommandPaletteRegistry {
             },
             CommandPaletteAction {
                 id: "queue-sessions".to_string(),
-                title: "队列会话管理".to_string(),
-                description: "恢复或管理已保存的播放队列快照".to_string(),
+                title: pick_locale(locale, "队列会话管理", "Queue Sessions").to_string(),
+                description: pick_locale(
+                    locale,
+                    "恢复或管理已保存的播放队列快照",
+                    "Restore or manage saved playback queue snapshots",
+                )
+                .to_string(),
                 terms: "queue sessions snapshots 队列 会话 快照".to_string(),
                 group: CommandPaletteGroup::Operation,
                 disabled_reason: None,
@@ -2396,8 +2752,18 @@ impl CommandPaletteRegistry {
             },
             CommandPaletteAction {
                 id: "playback-order".to_string(),
-                title: "切换播放模式 / 播放历史".to_string(),
-                description: "在顺序、单曲循环、列表循环与随机播放之间切换".to_string(),
+                title: pick_locale(
+                    locale,
+                    "切换播放模式 / 播放历史",
+                    "Cycle Playback Order / History",
+                )
+                .to_string(),
+                description: pick_locale(
+                    locale,
+                    "在顺序、单曲循环、列表循环与随机播放之间切换",
+                    "Cycle between sequential, repeat one, repeat all, and shuffle",
+                )
+                .to_string(),
                 terms: "playback order mode shuffle repeat 播放模式 顺序 随机 循环".to_string(),
                 group: CommandPaletteGroup::Operation,
                 disabled_reason: None,
@@ -2405,33 +2771,61 @@ impl CommandPaletteRegistry {
             },
             CommandPaletteAction {
                 id: "save-queue-session".to_string(),
-                title: "保存当前队列快照".to_string(),
-                description: "将当前待播队列保存为命名会话".to_string(),
+                title: pick_locale(locale, "保存当前队列快照", "Save Current Queue Snapshot")
+                    .to_string(),
+                description: pick_locale(
+                    locale,
+                    "将当前待播队列保存为命名会话",
+                    "Save the current playback queue as a named session",
+                )
+                .to_string(),
                 terms: "save queue session 保存 队列 会话".to_string(),
                 group: CommandPaletteGroup::Operation,
-                disabled_reason: (ctx.queue_len == 0).then(|| "当前队列为空".to_string()),
+                disabled_reason: (ctx.queue_len == 0)
+                    .then(|| pick_locale(locale, "当前队列为空", "Queue is empty").to_string()),
                 target: CommandPaletteTarget::SaveQueueSession,
             },
             CommandPaletteAction {
                 id: "undo-queue".to_string(),
-                title: ctx
-                    .undo_label
-                    .as_ref()
-                    .map(|l| format!("撤销队列操作 ({l})"))
-                    .unwrap_or_else(|| "撤销上次队列操作".to_string()),
-                description: "恢复到上一次队列变更前的状态".to_string(),
+                title: match locale {
+                    AppLocale::ZhCn => ctx
+                        .undo_label
+                        .as_ref()
+                        .map(|l| format!("撤销队列操作 ({l})"))
+                        .unwrap_or_else(|| "撤销上次队列操作".to_string()),
+                    AppLocale::EnUs => ctx
+                        .undo_label
+                        .as_ref()
+                        .map(|l| format!("Undo queue action ({l})"))
+                        .unwrap_or_else(|| "Undo last queue action".to_string()),
+                },
+                description: pick_locale(
+                    locale,
+                    "恢复到上一次队列变更前的状态",
+                    "Restore the queue state before the last change",
+                )
+                .to_string(),
                 terms: "undo queue 撤销 队列".to_string(),
                 group: CommandPaletteGroup::Operation,
-                disabled_reason: (!ctx.can_undo_queue).then(|| "没有可撤销的队列操作".to_string()),
+                disabled_reason: (!ctx.can_undo_queue).then(|| {
+                    pick_locale(locale, "没有可撤销的队列操作", "No undoable queue action")
+                        .to_string()
+                }),
                 target: CommandPaletteTarget::UndoQueue,
             },
             CommandPaletteAction {
                 id: "clear-queue".to_string(),
-                title: "清空播放队列".to_string(),
-                description: "移除待播列表中的全部曲目".to_string(),
+                title: pick_locale(locale, "清空播放队列", "Clear Playback Queue").to_string(),
+                description: pick_locale(
+                    locale,
+                    "移除待播列表中的全部曲目",
+                    "Remove all tracks from the upcoming queue",
+                )
+                .to_string(),
                 terms: "clear queue 清空 队列".to_string(),
                 group: CommandPaletteGroup::Operation,
-                disabled_reason: (ctx.queue_len == 0).then(|| "当前队列为空".to_string()),
+                disabled_reason: (ctx.queue_len == 0)
+                    .then(|| pick_locale(locale, "当前队列为空", "Queue is empty").to_string()),
                 target: CommandPaletteTarget::ClearQueue,
             },
         ];
@@ -2443,7 +2837,10 @@ impl CommandPaletteRegistry {
                 .unwrap_or_else(|| page.description.clone());
             actions.push(CommandPaletteAction {
                 id: format!("page:{}", page.id),
-                title: format!("打开{}", page.title),
+                title: match locale {
+                    AppLocale::ZhCn => format!("打开{}", page.title),
+                    AppLocale::EnUs => format!("Open {}", page.title),
+                },
                 description: desc,
                 terms: format!(
                     "{} {} page navigation 打开 页面",
@@ -2455,7 +2852,7 @@ impl CommandPaletteRegistry {
             });
         }
 
-        for entry in builtin_settings_search_index() {
+        for entry in builtin_settings_search_index_for(locale) {
             actions.push(CommandPaletteAction {
                 id: format!("setting:{}", entry.id),
                 title: entry.title,

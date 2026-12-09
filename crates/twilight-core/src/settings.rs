@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use tae::dsp::DspScene;
-use tae::router::AudioDeviceProfile;
+
 use tae::types::{AudioProcessingSettings, AutoMixMode, OutputBackend, OutputConfig};
 use twilight_media::atomic_json::{
     JsonFileLoadResult, JsonFileOptions, load_json_file_with_backup, write_json_value_atomic,
@@ -18,7 +18,7 @@ use twilight_theme::{
 };
 
 use crate::error::CoreResult;
-use crate::i18n::LanguagePreference;
+use crate::i18n::{AppLocale, LanguagePreference, pick, resolve_locale};
 
 /// Maximum persisted size accepted for `settings.json` (`2 MiB`).
 pub const MAX_SETTINGS_FILE_BYTES: usize = 2 * 1024 * 1024;
@@ -305,6 +305,71 @@ impl Default for MusicCachePolicySettings {
     }
 }
 
+/// Naming scheme for downloaded streaming tracks (`provider | artist-title | title-artist | title`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+pub enum DownloadNamingMode {
+    #[default]
+    #[serde(rename = "provider")]
+    Provider,
+    #[serde(rename = "artist-title")]
+    ArtistTitle,
+    #[serde(rename = "title-artist")]
+    TitleArtist,
+    #[serde(rename = "title")]
+    Title,
+}
+
+impl<'de> Deserialize<'de> for DownloadNamingMode {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = Option::<String>::deserialize(deserializer)?;
+        Ok(raw
+            .as_deref()
+            .map(Self::from_str_id)
+            .unwrap_or(Self::Provider))
+    }
+}
+
+impl DownloadNamingMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Provider => "provider",
+            Self::ArtistTitle => "artist-title",
+            Self::TitleArtist => "title-artist",
+            Self::Title => "title",
+        }
+    }
+
+    pub fn from_str_id(raw: &str) -> Self {
+        match raw.trim() {
+            "artist-title" => Self::ArtistTitle,
+            "title-artist" => Self::TitleArtist,
+            "title" => Self::Title,
+            _ => Self::Provider,
+        }
+    }
+
+    pub fn format_track_name(self, artist: &str, title: &str) -> Option<String> {
+        match self {
+            Self::Provider => None,
+            Self::ArtistTitle => Some(format!("{artist} - {title}")),
+            Self::TitleArtist => Some(format!("{title} - {artist}")),
+            Self::Title => Some(title.to_string()),
+        }
+    }
+}
+
+/// Download behavior preferences matching Electron `src/shared/downloadPreferences.ts`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DownloadPreferences {
+    pub naming: DownloadNamingMode,
+    pub embed_metadata: bool,
+    pub save_lyrics: bool,
+}
+
 /// Sidebar navigation ordering & hidden-page preferences.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -342,6 +407,37 @@ impl Default for WindowTransparencyEffectSettings {
     }
 }
 
+/// Startup full-interface experience plugin override (`"完整界面"`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartupExperienceSelection {
+    pub plugin_id: String,
+    pub experience_id: String,
+}
+
+impl StartupExperienceSelection {
+    /// Validates `pluginId` and `experienceId` matching `normalizeStartupExperience`.
+    pub fn is_valid(&self) -> bool {
+        let p_bytes = self.plugin_id.as_bytes();
+        let valid_plugin = !p_bytes.is_empty()
+            && p_bytes.len() <= 255
+            && p_bytes[0].is_ascii_alphanumeric()
+            && p_bytes[1..]
+                .iter()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+
+        let e_bytes = self.experience_id.as_bytes();
+        let valid_exp = !e_bytes.is_empty()
+            && e_bytes.len() <= 64
+            && e_bytes[0].is_ascii_lowercase()
+            && e_bytes[1..]
+                .iter()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-');
+
+        valid_plugin && valid_exp
+    }
+}
+
 /// Default sleep timer user preferences (`defaultMinutes`, `fadeSeconds`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -362,23 +458,7 @@ impl Default for SleepTimerSettings {
 }
 
 /// Audio device profile ceiling & stored DAC profiles.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct AudioDeviceProfileSettings {
-    /// Maximum allowed software volume ceiling (`0.0..=1.0`, default `1.0`).
-    pub volume_ceiling: f64,
-    /// Saved device-specific audio output / DSP profiles.
-    pub profiles: Vec<AudioDeviceProfile>,
-}
-
-impl Default for AudioDeviceProfileSettings {
-    fn default() -> Self {
-        Self {
-            volume_ceiling: 1.0,
-            profiles: Vec::new(),
-        }
-    }
-}
+pub use crate::device_profile_settings::ProfileSettings as AudioDeviceProfileSettings;
 
 /// Typed `settings.json` v2 root configuration struct covering every Twilight Echo subsystem.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -426,6 +506,9 @@ pub struct AppSettings {
     pub startup_home_page: StartupHomePage,
     /// Explicit local vs streaming home routing policy.
     pub home_page_mode: HomePageMode,
+    /// Optional startup full-interface experience plugin (`"完整界面"`).
+    #[serde(default)]
+    pub startup_experience: Option<StartupExperienceSelection>,
     /// Sidebar ordering & visibility preferences.
     pub navigation_pages: NavigationPagePreferences,
     /// Click behavior on track tables (`singleClick` vs `doubleClick`).
@@ -433,6 +516,7 @@ pub struct AppSettings {
     /// Language preference (`system | zh-CN | en-US`).
     pub language: LanguagePreference,
     /// Base theme tone preference (`light | dark | system`).
+    #[serde(with="portable_theme_mode")]
     pub theme: ThemeMode,
     /// Active plugin theme ID (`pluginId:themeId`), if a plugin theme is active.
     pub plugin_theme_id: Option<String>,
@@ -458,10 +542,14 @@ pub struct AppSettings {
     pub last_library_folder: String,
     /// Download target directory.
     pub download_folder: String,
+    /// Download naming & metadata/lyrics sidecar preferences.
+    #[serde(default)]
+    pub download_preferences: DownloadPreferences,
     /// Genre tag delimiter string.
     pub genre_separators: String,
     /// Automatically watch `library_folders` with `notify`.
     pub watch_library: bool,
+    pub music_identification: crate::music_metadata_settings::MusicIdentificationSettings,
     /// Allow fallback queries to LRCLIB online lyrics search.
     pub online_lyrics_fallback: bool,
     /// Windows SMTC (System Media Transport Controls) integration.
@@ -509,6 +597,7 @@ pub struct AppSettings {
     /// Stem separation compute device (`"auto"`, `"cpu"`, `"gpu"`).
     pub auto_mix_stem_device: String,
     /// Demucs stem disk cache cap (MiB).
+    #[serde(rename = "autoMixStemCacheMiB", alias = "autoMixStemCacheMib")]
     pub auto_mix_stem_cache_mib: u32,
     /// Sleep timer defaults.
     pub sleep_timer: SleepTimerSettings,
@@ -536,6 +625,17 @@ pub struct AppSettings {
     pub audio_device_profiles: AudioDeviceProfileSettings,
     /// Active DSP processing flags, EQ, convolver, crossfeed, and limiter (`tae`).
     pub audio_processing: AudioProcessingSettings,
+    #[serde(default, deserialize_with="crate::eq_settings::read_builtin")]
+    pub audio_eq_built_in_presets: Option<Vec<crate::eq_settings::EqPreset>>,
+    #[serde(default, deserialize_with="crate::eq_settings::read_custom")]
+    pub audio_eq_presets: Vec<crate::eq_settings::EqPreset>,
+    #[serde(default, deserialize_with="crate::eq_settings::read_auto")]
+    pub audio_eq_auto_preamp: Option<crate::eq_settings::AutoPreamp>,
+    #[serde(default, deserialize_with="crate::eq_settings::read_headphone")]
+    pub headphone_compensation: crate::eq_settings::HeadphoneCompensation,
+    /// Last acknowledged native rack, stored atomically with its processing settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dsp_rack_graph: Option<tae::types::DspGraphConfig>,
     /// Named DSP scenes (`tae`).
     pub dsp_scenes: Vec<DspScene>,
     /// Currently pinned DSP scene ID.
@@ -552,16 +652,33 @@ pub struct AppSettings {
     pub streaming_active_provider: String,
     /// Enable LAN Web Remote + HTTP media proxy server.
     pub remote_control_enabled: bool,
+    /// Explicit GPUI consent. Old configuration/demo flags alone cannot expose a listener.
+    #[serde(default)]
+    pub remote_control_native_opt_in: bool,
+    /// Permit paired encrypted clients to review and manage plugin packages.
+    #[serde(default)]
+    pub remote_plugin_management: bool,
     /// Preferred LAN Remote HTTP port (`0` = ephemeral).
     pub remote_control_port: u16,
     /// Optional raw desktop lyrics settings JSON preserved cleanly across versions.
     pub desktop_lyrics: Option<serde_json::Value>,
     /// Optional raw mini-player settings JSON preserved cleanly across versions.
     pub mini_player: Option<serde_json::Value>,
+    /// Portable home and playing-page presentation, including each layout's slots.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub player_bar:Option<serde_json::Value>,
     /// Optional raw lyrics appearance settings JSON preserved cleanly.
     pub lyrics_appearance: Option<serde_json::Value>,
+    /// User-named lyric profiles and the active profile are separate from the current appearance.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub lyrics_presets:Option<serde_json::Value>,
 }
 
+fn graphic_eq_defaults()->Vec<tae::EqBand>{
+    [31.,62.,125.,250.,500.,1000.,2000.,4000.,8000.,16000.].into_iter().map(|frequency|tae::EqBand{
+        frequency,gain:0.,q:1.,filter_type:"peak".into(),enabled:true,channel_mask:Some(u32::MAX),
+    }).collect()
+}
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
@@ -586,6 +703,7 @@ impl Default for AppSettings {
             developer_mode: false,
             startup_home_page: StartupHomePage::Local,
             home_page_mode: HomePageMode::Auto,
+            startup_experience: None,
             navigation_pages: NavigationPagePreferences {
                 version: 1,
                 order: Vec::new(),
@@ -606,8 +724,10 @@ impl Default for AppSettings {
             library_exclusions: Vec::new(),
             last_library_folder: String::new(),
             download_folder: String::new(),
-            genre_separators: ",;/|、；".to_string(),
+            download_preferences: DownloadPreferences::default(),
+            genre_separators: twilight_db::identity::DEFAULT_GENRE_SEPARATORS.into(),
             watch_library: true,
+            music_identification: Default::default(),
             online_lyrics_fallback: false,
             smtc_enabled: true,
             discord_rpc_enabled: false,
@@ -644,7 +764,16 @@ impl Default for AppSettings {
             pause_on_output_disconnect: true,
             audio_output_config: OutputConfig::default(),
             audio_device_profiles: AudioDeviceProfileSettings::default(),
-            audio_processing: AudioProcessingSettings::default(),
+            audio_processing: AudioProcessingSettings {
+                // The desktop starts with its DSP master off (normalized to direct mode).
+                dsp_enabled: false,
+                direct_mode: true,
+                eq_bands:graphic_eq_defaults(),
+                ..AudioProcessingSettings::default()
+            },
+            audio_eq_built_in_presets: None, audio_eq_presets: Vec::new(),
+            audio_eq_auto_preamp: None, headphone_compensation: Default::default(),
+            dsp_rack_graph: None,
             dsp_scenes: Vec::new(),
             dsp_pinned_scene_id: None,
             proxy_mode: ProxyMode::Auto,
@@ -653,10 +782,14 @@ impl Default for AppSettings {
             proxy_allow_direct_fallback: false,
             streaming_active_provider: "ncm".to_string(),
             remote_control_enabled: false,
+            remote_control_native_opt_in: false,
+            remote_plugin_management: false,
             remote_control_port: 0,
             desktop_lyrics: None,
             mini_player: None,
+            player_bar:None,
             lyrics_appearance: None,
+            lyrics_presets:None,
         }
     }
 }
@@ -664,6 +797,13 @@ impl Default for AppSettings {
 impl AppSettings {
     /// Normalizes invariants, compatibility mirrors, paths, and numeric clamps in-place.
     pub fn normalize(&mut self, default_cache_path: &Path) {
+        self.auto_mix_stem_cache_mib = normalize_stem_cache_mib(self.auto_mix_stem_cache_mib);
+        if self.audio_processing.eq_mode=="graphic" && self.audio_processing.eq_bands.len()<10 {
+            let present=self.audio_processing.eq_bands.len();self.audio_processing.eq_bands.extend(graphic_eq_defaults().into_iter().skip(present));
+        }
+        self.genre_separators =
+            twilight_db::identity::normalize_genre_separators(&self.genre_separators);
+        self.music_identification.normalize();
         self.auto_launch = self.launch_at_login;
         self.close_to_tray = self.close_window_behavior == CloseWindowBehavior::Tray;
 
@@ -696,10 +836,12 @@ impl AppSettings {
 
         self.sleep_timer.default_minutes = self.sleep_timer.default_minutes.clamp(1, 720);
         self.sleep_timer.fade_seconds = self.sleep_timer.fade_seconds.clamp(0, 120);
+        self.audio_processing.dsd_route.normalize();
+        crate::playback::normalize_advanced_output(&mut self.audio_output_config);
 
         self.audio_device_profiles.volume_ceiling =
             if self.audio_device_profiles.volume_ceiling.is_finite() {
-                self.audio_device_profiles.volume_ceiling.clamp(0.05, 1.0)
+                self.audio_device_profiles.volume_ceiling.clamp(0.0, 1.0)
             } else {
                 1.0
             };
@@ -741,6 +883,27 @@ impl AppSettings {
             _ => None,
         };
 
+        // Normalize all appearance & typography settings
+        self.accent_color =
+            twilight_theme::normalize_app_accent_color(Some(&self.accent_color), "blue");
+        self.light_accent_color =
+            twilight_theme::normalize_app_accent_color(Some(&self.light_accent_color), "blue");
+        self.dark_accent_color =
+            twilight_theme::normalize_app_accent_color(Some(&self.dark_accent_color), "blue");
+        self.font_family = twilight_theme::normalize_app_font_family(Some(&self.font_family));
+        self.app_background =
+            twilight_theme::normalize_app_background_settings(&self.app_background);
+        self.card_appearance =
+            twilight_theme::normalize_card_appearance_settings(&self.card_appearance);
+        self.appearance_layers =
+            twilight_theme::normalize_appearance_layers_settings(&self.appearance_layers);
+        self.liquid_glass = twilight_theme::clamp_liquid_glass_settings(self.liquid_glass);
+        if let Some(ref exp) = self.startup_experience
+            && !exp.is_valid()
+        {
+            self.startup_experience = None;
+        }
+
         // Ensure pinned DSP scene exists
         if let Some(ref pinned) = self.dsp_pinned_scene_id
             && !self.dsp_scenes.iter().any(|s| &s.id == pinned)
@@ -777,6 +940,15 @@ pub struct SettingsStore {
     file_path: PathBuf,
     default_cache_path: PathBuf,
     current: RwLock<AppSettings>,
+    system_locale_hint: RwLock<Option<String>>,
+    metadata_changes: tokio::sync::watch::Sender<()>,
+    backup_revision:std::sync::atomic::AtomicU64,
+    pub(crate) backup_paths:parking_lot::Mutex<crate::settings_backup::PathGrants>,
+}
+
+/// Canonical cache choices from twilightAutoMix.ts. Zero disables the stem cache.
+pub(crate) fn normalize_stem_cache_mib(mib:u32)->u32 {
+    match mib {0|256|1024|2048=>mib,_=>512}
 }
 
 impl SettingsStore {
@@ -806,6 +978,10 @@ impl SettingsStore {
             file_path,
             default_cache_path,
             current: RwLock::new(settings),
+            system_locale_hint: RwLock::new(None),
+            metadata_changes: tokio::sync::watch::channel(()).0,
+            backup_revision:Default::default(),
+            backup_paths:Default::default(),
         })
     }
 
@@ -819,12 +995,38 @@ impl SettingsStore {
             file_path: file_path.as_ref().to_path_buf(),
             default_cache_path,
             current: RwLock::new(settings),
+            system_locale_hint: RwLock::new(None),
+            metadata_changes: tokio::sync::watch::channel(()).0,
+            backup_revision:Default::default(),
+            backup_paths:Default::default(),
         }
     }
 
+    /// Sets host OS BCP-47 locale string used when `settings.language == LanguagePreference::System`.
+    pub fn set_system_locale_hint(&self, locale: Option<String>) {
+        *self.system_locale_hint.write() = locale;
+    }
+
+    /// Resolves effective UI locale from `settings.language` + system locale hint (`zh-CN` fallback).
+    pub fn resolved_locale(&self) -> AppLocale {
+        let lang = self.current.read().language;
+        let hint = self.system_locale_hint.read();
+        resolve_locale(lang, hint.as_deref(), AppLocale::ZhCn)
+    }
+
+    pub fn hifi_preferences(&self) -> (SleepTimerSettings, bool) {
+        let s = self.current.read();
+        (s.sleep_timer, s.use_cover_theme)
+    }
+
     /// Returns a cloned snapshot of current normalized settings.
+    pub fn cover_cache_root(&self)->Option<std::path::PathBuf>{let s=self.current.read();s.cache_policy.cover.then(||std::path::Path::new(&s.cache_path).join("cover-cache"))}
     pub fn snapshot(&self) -> AppSettings {
         self.current.read().clone()
+    }
+
+    pub(crate) fn subscribe_metadata(&self) -> tokio::sync::watch::Receiver<()> {
+        self.metadata_changes.subscribe()
     }
 
     /// Applies an in-place mutation closure, re-normalizes, and atomically writes `settings.json`.
@@ -832,16 +1034,38 @@ impl SettingsStore {
     where
         F: FnOnce(&mut AppSettings),
     {
-        let next = {
-            let mut guard = self.current.write();
-            mutate(&mut guard);
-            guard.normalize(&self.default_cache_path);
-            guard.clone()
-        };
+        self.try_update(|s|{mutate(s);Ok(())})
+    }
+    pub fn try_update<F>(&self, mutate: F) -> CoreResult<AppSettings>
+    where
+        F: FnOnce(&mut AppSettings) -> CoreResult<()>,
+    {
+        let mut guard = self.current.write();
+        let mut next = guard.clone();
+        mutate(&mut next)?;
+        next.normalize(&self.default_cache_path);
         write_json_value_atomic(&self.file_path, &next, Self::JSON_OPTS, |_| true)?;
+        let changed = guard.music_identification != next.music_identification
+            || guard.language != next.language;
+        self.backup_paths.lock().remember_removed(&guard,&next);
+        *guard = next.clone();
+        self.backup_revision.fetch_add(1,std::sync::atomic::Ordering::Release);
+        if changed {
+            self.metadata_changes.send_replace(());
+        }
         Ok(next)
     }
 
+    pub(crate) fn default_cache_for_backup(&self)->&Path{&self.default_cache_path}
+    pub(crate) fn backup_snapshot(&self)->(AppSettings,u64){let v=self.current.read();(v.clone(),self.backup_revision.load(std::sync::atomic::Ordering::Acquire))}
+    pub(crate) fn commit_settings_pair(&self,rev:u64,old:&AppSettings,next:AppSettings,preflight:impl FnOnce()->CoreResult<()>,after:impl FnOnce()->CoreResult<()>,effects:impl Fn(&AppSettings,&AppSettings)->CoreResult<()>)->CoreResult<AppSettings>{
+       let locale = self.resolved_locale();
+       let mut guard=self.current.write();if self.backup_revision.load(std::sync::atomic::Ordering::Acquire)!=rev||&*guard!=old{return Err(crate::CoreError::Conflict(pick(locale, "设置已变化，请重新选择备份", "Settings changed, please reselect the backup").into()))}
+       preflight()?;let mut wrote_settings=false;
+       let result=(||->CoreResult<()>{effects(old,&next)?;write_json_value_atomic(&self.file_path,&next,Self::JSON_OPTS,|_|true)?;wrote_settings=true;after()})();
+       if let Err(e)=result{let restore=effects(&next,old);if wrote_settings{write_json_value_atomic(&self.file_path,old,Self::JSON_OPTS,|_|true)?;}if let Err(rollback)=restore{return Err(crate::CoreError::Conflict(match locale { AppLocale::ZhCn => format!("设置恢复失败：{e}；恢复先前的状态失败：{rollback}"), AppLocale::EnUs => format!("Failed to restore settings: {e}; failed to roll back prior state: {rollback}") }))}return Err(e)}
+       let changed=old.music_identification!=next.music_identification||old.language!=next.language;self.backup_paths.lock().remember_removed(old,&next);*guard=next.clone();self.backup_revision.fetch_add(1,std::sync::atomic::Ordering::Release);if changed{self.metadata_changes.send_replace(());}Ok(next)
+    }
     /// Persists the current in-memory snapshot atomically to `settings.json`.
     pub fn save(&self) -> CoreResult<()> {
         let snap = self.snapshot();
@@ -855,8 +1079,291 @@ impl SettingsStore {
         self.update(|s| *s = partial)
     }
 
+    /// Exports the current normalized settings snapshot as formatted JSON.
+    pub fn export_json(&self) -> CoreResult<String> {
+        let snap = self.snapshot();
+        Ok(format!("{}\n", serde_json::to_string_pretty(&snap)?))
+    }
+
     /// Returns the path of `settings.json`.
     pub fn file_path(&self) -> &Path {
         &self.file_path
+    }
+}
+
+/// Resettable settings groups matching Electron `BackupAndResetSettingsSection.vue`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsResetGroup {
+    Appearance,
+    Playback,
+    Lyrics,
+    DesktopLyrics,
+}
+
+impl SettingsResetGroup {
+    pub fn from_str_id(raw: &str) -> Option<Self> {
+        match raw {
+            "appearance" => Some(Self::Appearance),
+            "playback" => Some(Self::Playback),
+            "lyrics" => Some(Self::Lyrics),
+            "desktopLyrics" => Some(Self::DesktopLyrics),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        self.label_for(AppLocale::ZhCn)
+    }
+
+    pub fn label_for(self, locale: AppLocale) -> &'static str {
+        match self {
+            Self::Appearance => pick(locale, "外观与播放条", "Appearance & Player Bar"),
+            Self::Playback => pick(locale, "播放与音效", "Playback & Audio"),
+            Self::Lyrics => pick(locale, "播放页歌词", "Now Playing Lyrics"),
+            Self::DesktopLyrics => pick(locale, "桌面歌词", "Desktop Lyrics"),
+        }
+    }
+}
+
+impl AppSettings {
+    /// Resets only the fields belonging to `group` back to defaults without touching library
+    /// folders, plugins, or unrelated user preferences.
+    pub fn reset_group(&mut self, group: SettingsResetGroup) {
+        let group = match group {SettingsResetGroup::Appearance=>"appearance",SettingsResetGroup::Playback=>"playback",SettingsResetGroup::Lyrics=>"lyrics",SettingsResetGroup::DesktopLyrics=>"desktopLyrics"};
+        static PATCHES:std::sync::LazyLock<serde_json::Value>=std::sync::LazyLock::new(||serde_json::from_str(include_str!("../assets/settings-group-defaults.json")).expect("source reset actions produce JSON"));
+        let mut current=serde_json::to_value(&*self).expect("serializable settings");for(key,value)in PATCHES[group].as_object().expect("known source reset group"){
+            // Both are partial surface/processing updates on the original page; device- and DSP-specific fields are retained.
+            if matches!(key.as_str(),"audioProcessing"|"audioOutputConfig"){current[key].as_object_mut().expect("typed settings object").extend(value.as_object().expect("source setting patch").clone())}else{current[key]=value.clone()}
+        }
+        *self=serde_json::from_value(current).expect("validated source defaults");
+
+    }
+}
+
+mod portable_theme_mode{
+ use super::*;use serde::{Serializer,Deserializer};
+ pub fn serialize<S:Serializer>(v:&ThemeMode,s:S)->Result<S::Ok,S::Error>{s.serialize_str(match v{ThemeMode::Light=>"pureWhite",ThemeMode::Dark=>"dark",ThemeMode::System=>"system"})}
+ pub fn deserialize<'de,D:Deserializer<'de>>(d:D)->Result<ThemeMode,D::Error>{match String::deserialize(d)?.as_str(){"pureWhite"|"light"=>Ok(ThemeMode::Light),"dark"=>Ok(ThemeMode::Dark),"system"=>Ok(ThemeMode::System),v=>Err(serde::de::Error::unknown_variant(v,&["pureWhite","dark","system"]))}}
+}
+
+#[cfg(test)]
+mod appearance_settings_tests {
+    use super::*;
+    use twilight_theme::{AppBackgroundPage, LiquidGlassCoverage};
+
+    #[test]
+    fn normalize_clamps_appearance_fields_and_validates_startup_experience() {
+        let mut s = AppSettings::default();
+        s.accent_color = "invalid!".into();
+        s.light_accent_color = "#12ABEF".into();
+        s.dark_accent_color = "rose".into();
+        s.font_family = "local:bad;font".into();
+        s.liquid_glass.coverage = LiquidGlassCoverage::Expanded;
+        s.liquid_glass.home_cards.enabled = true;
+        s.liquid_glass.dark.blur_amount = 999.0;
+        s.card_appearance.light.border_width = 50.0;
+        s.app_background.global.light = "not-hex".into();
+        s.startup_experience = Some(StartupExperienceSelection {
+            plugin_id: "../bad".into(),
+            experience_id: "main".into(),
+        });
+
+        s.normalize(Path::new("C:/cache"));
+
+        assert_eq!(s.accent_color, "blue");
+        assert_eq!(s.light_accent_color, "#12abef");
+        assert_eq!(s.dark_accent_color, "rose");
+        assert_eq!(s.font_family, "system");
+        assert_eq!(s.liquid_glass.coverage, LiquidGlassCoverage::Functional);
+        assert!(!s.liquid_glass.home_cards.enabled);
+        assert_eq!(s.liquid_glass.dark.blur_amount, 40.0);
+        assert_eq!(s.card_appearance.light.border_width, 3.0);
+        assert_eq!(s.app_background.global.light, "#f4f4f7");
+        assert_eq!(s.app_background.pages.len(), 4);
+        assert!(s.app_background.pages[&AppBackgroundPage::Local].inherit);
+        assert!(s.startup_experience.is_none());
+    }
+
+    #[test]
+    fn startup_experience_persists_across_settings_store_reload() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("settings.json");
+        let cache = dir.path().join("cache");
+        let store = SettingsStore::new_default(&file, &cache);
+        store
+            .update(|s| {
+                s.startup_experience = Some(StartupExperienceSelection {
+                    plugin_id: "com.twilight.rhine-archive".into(),
+                    experience_id: "rhine-lab".into(),
+                });
+                s.font_family = "local:  LXGW WenKai ".into();
+                s.font_rendering = twilight_theme::AppFontRendering::Crisp;
+                s.ui_density = UiDensity::Compact;
+            })
+            .expect("save settings");
+
+        let reloaded = SettingsStore::load_or_default(&file, &cache).expect("reload settings");
+        let snap = reloaded.snapshot();
+        assert_eq!(
+            snap.startup_experience,
+            Some(StartupExperienceSelection {
+                plugin_id: "com.twilight.rhine-archive".into(),
+                experience_id: "rhine-lab".into(),
+            })
+        );
+        assert_eq!(snap.font_family, "local:LXGW WenKai");
+        assert_eq!(snap.font_rendering, twilight_theme::AppFontRendering::Crisp);
+        assert_eq!(snap.ui_density, UiDensity::Compact);
+    }
+
+    #[test]
+    fn download_preferences_default_and_camelcase_roundtrip() {
+        // Legacy settings.json without downloadPreferences deserializes cleanly to Electron defaults.
+        let legacy: AppSettings = serde_json::from_str(r#"{"downloadFolder":"D:\\Music"}"#)
+            .expect("legacy settings deserialize");
+        assert_eq!(legacy.download_folder, r"D:\Music");
+        assert_eq!(legacy.download_preferences.naming, DownloadNamingMode::Provider);
+        assert!(!legacy.download_preferences.embed_metadata);
+        assert!(!legacy.download_preferences.save_lyrics);
+        assert_eq!(
+            legacy.download_preferences.naming.format_track_name("歌手", "歌曲名"),
+            None
+        );
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("settings.json");
+        let cache = dir.path().join("cache");
+        let store = SettingsStore::new_default(&file, &cache);
+        store
+            .update(|s| {
+                s.download_preferences = DownloadPreferences {
+                    naming: DownloadNamingMode::ArtistTitle,
+                    embed_metadata: true,
+                    save_lyrics: true,
+                };
+            })
+            .expect("save download preferences");
+
+        let raw_json = std::fs::read_to_string(&file).expect("read settings.json");
+        let parsed: serde_json::Value = serde_json::from_str(&raw_json).expect("json value");
+        assert_eq!(parsed["downloadPreferences"]["naming"], "artist-title");
+        assert_eq!(parsed["downloadPreferences"]["embedMetadata"], true);
+        assert_eq!(parsed["downloadPreferences"]["saveLyrics"], true);
+
+        let reloaded = SettingsStore::load_or_default(&file, &cache).expect("reload");
+        assert_eq!(
+            reloaded.snapshot().download_preferences,
+            DownloadPreferences {
+                naming: DownloadNamingMode::ArtistTitle,
+                embed_metadata: true,
+                save_lyrics: true,
+            }
+        );
+        assert_eq!(
+            DownloadNamingMode::TitleArtist.format_track_name("歌手", "歌曲名"),
+            Some("歌曲名 - 歌手".to_string())
+        );
+        assert_eq!(
+            DownloadNamingMode::Title.format_track_name("歌手", "歌曲名"),
+            Some("歌曲名".to_string())
+        );
+    }
+
+    #[test]
+    fn download_naming_mode_unknown_string_falls_back_to_provider() {
+        let unknown: DownloadNamingMode =
+            serde_json::from_str(r#""unexpected-mode""#).expect("unknown naming fallback");
+        assert_eq!(unknown, DownloadNamingMode::Provider);
+
+        let null_mode: DownloadNamingMode =
+            serde_json::from_str("null").expect("null naming fallback");
+        assert_eq!(null_mode, DownloadNamingMode::Provider);
+
+        let settings: AppSettings = serde_json::from_str(
+            r#"{"downloadPreferences":{"naming":"legacy-custom","embedMetadata":true,"saveLyrics":true}}"#,
+        )
+        .expect("app settings with unknown naming deserializes");
+        assert_eq!(settings.download_preferences.naming, DownloadNamingMode::Provider);
+        assert!(settings.download_preferences.embed_metadata);
+        assert!(settings.download_preferences.save_lyrics);
+    }
+
+    #[test]
+    fn reset_group_only_resets_selected_group_and_export_roundtrips() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("settings.json");
+        let cache = dir.path().join("cache");
+        let store = SettingsStore::new_default(&file, &cache);
+        store
+            .update(|s| {
+                s.library_folders = vec![r"D:\Music".into()];
+                s.developer_mode = true;
+                s.theme = ThemeMode::Dark;
+                s.light_accent_color = "rose".into();
+                s.software_volume = 0.25;
+                s.audio_exclusive_mode = true;
+                s.online_lyrics_fallback = true;
+                s.lyrics_appearance = Some(serde_json::json!({"fontSize": 32}));
+                s.desktop_lyrics = Some(serde_json::json!({"enabled": true}));
+            })
+            .expect("update settings");
+
+        let exported = store.export_json().expect("export json");
+
+        store
+            .update(|s| s.reset_group(SettingsResetGroup::Appearance))
+            .expect("reset appearance");
+        let after_app = store.snapshot();
+        assert_eq!(after_app.theme, ThemeMode::System);
+        assert_eq!(after_app.light_accent_color, "rose");
+        assert_eq!(after_app.library_folders, vec!["d:/Music".to_string()]);
+        assert!(after_app.developer_mode);
+        assert!(after_app.audio_exclusive_mode);
+        assert!(after_app.online_lyrics_fallback);
+        assert!(after_app.desktop_lyrics.is_some());
+
+        store
+            .update(|s| s.reset_group(SettingsResetGroup::Playback))
+            .expect("reset playback");
+        let after_pb = store.snapshot();
+        assert!(!after_pb.audio_exclusive_mode);
+        assert!((after_pb.software_volume - 0.25).abs() < 1e-6);
+        assert!(after_pb.online_lyrics_fallback);
+
+        store
+            .update(|s| s.reset_group(SettingsResetGroup::Lyrics))
+            .expect("reset lyrics");
+        let after_lyr = store.snapshot();
+        assert!(after_lyr.online_lyrics_fallback);
+        assert_eq!(after_lyr.lyrics_appearance.as_ref().unwrap()["fontSize"],serde_json::json!(18));
+        assert!(after_lyr.desktop_lyrics.is_some());
+
+        store
+            .update(|s| s.reset_group(SettingsResetGroup::DesktopLyrics))
+            .expect("reset desktopLyrics");
+        assert_eq!(store.snapshot().desktop_lyrics.as_ref().unwrap()["enabled"],false);
+
+        // Importing the exported JSON restores the pre-reset state.
+        let imported = store.import_legacy_json(&exported).expect("import json");
+        assert_eq!(imported.theme, ThemeMode::Dark);
+        assert!(imported.audio_exclusive_mode);
+        assert!(imported.desktop_lyrics.is_some());
+    }
+
+    #[test]
+    fn telemetry_enabled_persists_and_defaults_to_true() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("settings.json");
+        let cache = dir.path().join("cache");
+        let store = SettingsStore::new_default(&file, &cache);
+        assert!(store.snapshot().telemetry_enabled);
+
+        store.update(|s| s.telemetry_enabled = false).expect("disable telemetry");
+        let raw = std::fs::read_to_string(&file).expect("read settings.json");
+        let parsed: serde_json::Value = serde_json::from_str(&raw).expect("json");
+        assert_eq!(parsed["telemetryEnabled"], serde_json::json!(false));
+
+        let reloaded = SettingsStore::load_or_default(&file, &cache).expect("reload");
+        assert!(!reloaded.snapshot().telemetry_enabled);
     }
 }

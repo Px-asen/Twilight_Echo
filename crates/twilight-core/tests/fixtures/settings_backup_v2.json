@@ -1,0 +1,1727 @@
+{
+  "schemaVersion": 2,
+  "settings": {
+    "autoCheckLogin": true,
+    "autoLaunch": false,
+    "launchAtLogin": false,
+    "hardwareAcceleration": true,
+    "globalShortcuts": false,
+    "shortcutEnabled": {},
+    "globalShortcutBindings": {
+      "volumeUp": "CommandOrControl+Alt+Up",
+      "volumeDown": "CommandOrControl+Alt+Down",
+      "previous": "CommandOrControl+Alt+Left",
+      "next": "CommandOrControl+Alt+Right",
+      "playPause": "CommandOrControl+Alt+Space",
+      "toggleDesktopLyrics": "CommandOrControl+Alt+D",
+      "toggleDesktopLyricsLock": "CommandOrControl+Alt+L"
+    },
+    "minimizeToTray": false,
+    "musicCachePath": "D:\\isolated\\cache",
+    "cachePath": "D:\\isolated\\cache",
+    "cachePolicy": {
+      "cover": true,
+      "lyrics": true,
+      "metadata": true,
+      "streamingAudio": "provider"
+    },
+    "autoAnalyzeBpm": true,
+    "closeWindowBehavior": "quit",
+    "closeToTray": false,
+    "taskbarThumbarButtonsEnabled": true,
+    "afterglowAutoEntry": "off",
+    "unloadHiddenMainWindow": true,
+    "onboardingCompleted": false,
+    "developerMode": false,
+    "startupHomePage": "local",
+    "homePageMode": "auto",
+    "startupExperience": null,
+    "navigationPages": {
+      "version": 1,
+      "order": [],
+      "hidden": []
+    },
+    "trackActivationMode": "singleClick",
+    "language": "system",
+    "theme": "system",
+    "pluginThemeId": null,
+    "activeTheme": {
+      "kind": "builtin",
+      "id": "builtin:twilight-echo-default"
+    },
+    "themeWindowInheritance": {
+      "miniPlayer": true,
+      "desktopLyrics": true
+    },
+    "motionPreference": "system",
+    "blurEffect": true,
+    "windowTransparency": false,
+    "windowTransparencyEffect": {
+      "surfaceOpacity": 55,
+      "surfaceBlur": 0,
+      "cardOpacity": 60,
+      "cardBlur": 24
+    },
+    "useCoverTheme": true,
+    "lyricsAppearance": {
+      "schemaVersion": 6,
+      "fontFamily": "inherit",
+      "fontSize": 18,
+      "fontWeight": 600,
+      "lineHeight": 1.85,
+      "align": "center",
+      "inactiveOpacity": 100,
+      "focusLineCount": "all",
+      "colorMode": "theme",
+      "textColor": "#ffffff",
+      "activeColor": "#ffffff",
+      "karaokeColor": "#fff8df",
+      "karaokeEnabled": true,
+      "coverGap": 40,
+      "lyricsMaxWidth": 820,
+      "lyricsOffsetX": 0,
+      "coverSize": 100,
+      "coverRadius": 26,
+      "anchorPosition": 0.5,
+      "translationSpacing": 0,
+      "hidePassedLines": false,
+      "scaleIntensity": 100,
+      "blurIntensity": 100,
+      "cascadeSpeed": 50,
+      "styles": {
+        "normal": {
+          "fontFamily": "inherit",
+          "customFontFamily": "",
+          "fontSize": 18,
+          "fontWeight": 600,
+          "lineHeight": 1.85,
+          "letterSpacing": 0,
+          "fontStyle": "normal",
+          "align": "center",
+          "colorMode": "theme",
+          "color": "#ffffff",
+          "opacity": 100,
+          "backgroundStyle": "none",
+          "backgroundColor": "#0f172a",
+          "backgroundOpacity": 0,
+          "highlightEffect": "none",
+          "highlightColor": "#ffffff",
+          "highlightIntensity": 30
+        },
+        "active": {
+          "fontFamily": "inherit",
+          "customFontFamily": "",
+          "fontSize": 18,
+          "fontWeight": 600,
+          "lineHeight": 1.65,
+          "letterSpacing": 0,
+          "fontStyle": "normal",
+          "align": "center",
+          "colorMode": "theme",
+          "color": "#ffffff",
+          "opacity": 100,
+          "backgroundStyle": "none",
+          "backgroundColor": "#0f172a",
+          "backgroundOpacity": 0,
+          "highlightEffect": "none",
+          "highlightColor": "#fff8df",
+          "highlightIntensity": 32
+        },
+        "harmony": {
+          "fontFamily": "inherit",
+          "customFontFamily": "",
+          "fontSize": 14,
+          "fontWeight": 500,
+          "lineHeight": 1.3,
+          "letterSpacing": 0,
+          "fontStyle": "normal",
+          "align": "center",
+          "colorMode": "theme",
+          "color": "#ffffff",
+          "opacity": 62,
+          "backgroundStyle": "none",
+          "backgroundColor": "#0f172a",
+          "backgroundOpacity": 0,
+          "highlightEffect": "none",
+          "highlightColor": "#ffffff",
+          "highlightIntensity": 20
+        },
+        "translation": {
+          "fontFamily": "inherit",
+          "customFontFamily": "",
+          "fontSize": 14,
+          "fontWeight": 500,
+          "lineHeight": 1.3,
+          "letterSpacing": 0,
+          "fontStyle": "normal",
+          "align": "center",
+          "colorMode": "theme",
+          "color": "#ffffff",
+          "opacity": 82,
+          "backgroundStyle": "none",
+          "backgroundColor": "#0f172a",
+          "backgroundOpacity": 0,
+          "highlightEffect": "none",
+          "highlightColor": "#ffffff",
+          "highlightIntensity": 24
+        },
+        "romanization": {
+          "fontFamily": "inherit",
+          "customFontFamily": "",
+          "fontSize": 13,
+          "fontWeight": 400,
+          "lineHeight": 1.25,
+          "letterSpacing": 0,
+          "fontStyle": "normal",
+          "align": "center",
+          "colorMode": "theme",
+          "color": "#ffffff",
+          "opacity": 70,
+          "backgroundStyle": "none",
+          "backgroundColor": "#0f172a",
+          "backgroundOpacity": 0,
+          "highlightEffect": "none",
+          "highlightColor": "#ffffff",
+          "highlightIntensity": 24
+        }
+      }
+    },
+    "lyricsPresets": {
+      "activeId": "default",
+      "custom": []
+    },
+    "libraryFolders": [],
+    "lastLibraryFolder": "",
+    "downloadPreferences": {
+      "naming": "provider",
+      "embedMetadata": false,
+      "saveLyrics": false
+    },
+    "downloadFolder": "",
+    "genreSeparators": ",，;；、/",
+    "watchLibrary": true,
+    "musicIdentification": {
+      "newImports": false,
+      "history": false,
+      "ncmLocalFallback": true,
+      "setup": "pending",
+      "sources": [
+        "musicbrainz",
+        "vocadb",
+        "theaudiodb",
+        "discogs",
+        "platform.ncm"
+      ]
+    },
+    "onlineLyricsFallback": false,
+    "smtcEnabled": true,
+    "discordRpcEnabled": false,
+    "accentColor": "blue",
+    "lightAccentColor": "blue",
+    "darkAccentColor": "blue",
+    "fontFamily": "system",
+    "fontRendering": "auto",
+    "uiDensity": "standard",
+    "appBackground": {
+      "global": {
+        "light": "#f4f4f7",
+        "dark": "#17181a",
+        "kind": "color",
+        "image": "",
+        "customized": false,
+        "effects": {
+          "light": {
+            "blur": 0,
+            "brightness": 100,
+            "dim": 0,
+            "scale": 1,
+            "positionX": 50,
+            "positionY": 50,
+            "textTone": "theme"
+          },
+          "dark": {
+            "blur": 0,
+            "brightness": 100,
+            "dim": 0,
+            "scale": 1,
+            "positionX": 50,
+            "positionY": 50,
+            "textTone": "theme"
+          }
+        }
+      },
+      "pages": {
+        "local": {
+          "light": "#ffffff",
+          "dark": "#17181a",
+          "kind": "color",
+          "image": "",
+          "customized": false,
+          "effects": {
+            "light": {
+              "blur": 0,
+              "brightness": 100,
+              "dim": 0,
+              "scale": 1,
+              "positionX": 50,
+              "positionY": 50,
+              "textTone": "theme"
+            },
+            "dark": {
+              "blur": 0,
+              "brightness": 100,
+              "dim": 0,
+              "scale": 1,
+              "positionX": 50,
+              "positionY": 50,
+              "textTone": "theme"
+            }
+          },
+          "inherit": true
+        },
+        "settings": {
+          "light": "#f4f4f7",
+          "dark": "#17181a",
+          "kind": "color",
+          "image": "",
+          "customized": false,
+          "effects": {
+            "light": {
+              "blur": 0,
+              "brightness": 100,
+              "dim": 0,
+              "scale": 1,
+              "positionX": 50,
+              "positionY": 50,
+              "textTone": "theme"
+            },
+            "dark": {
+              "blur": 0,
+              "brightness": 100,
+              "dim": 0,
+              "scale": 1,
+              "positionX": 50,
+              "positionY": 50,
+              "textTone": "theme"
+            }
+          },
+          "inherit": true
+        },
+        "streaming": {
+          "light": "#fafbfe",
+          "dark": "#17181a",
+          "kind": "color",
+          "image": "",
+          "customized": false,
+          "effects": {
+            "light": {
+              "blur": 0,
+              "brightness": 100,
+              "dim": 0,
+              "scale": 1,
+              "positionX": 50,
+              "positionY": 50,
+              "textTone": "theme"
+            },
+            "dark": {
+              "blur": 0,
+              "brightness": 100,
+              "dim": 0,
+              "scale": 1,
+              "positionX": 50,
+              "positionY": 50,
+              "textTone": "theme"
+            }
+          },
+          "inherit": true
+        },
+        "player": {
+          "light": "#080e17",
+          "dark": "#17181a",
+          "kind": "color",
+          "image": "",
+          "customized": false,
+          "effects": {
+            "light": {
+              "blur": 0,
+              "brightness": 100,
+              "dim": 0,
+              "scale": 1,
+              "positionX": 50,
+              "positionY": 50,
+              "textTone": "theme"
+            },
+            "dark": {
+              "blur": 0,
+              "brightness": 100,
+              "dim": 0,
+              "scale": 1,
+              "positionX": 50,
+              "positionY": 50,
+              "textTone": "theme"
+            }
+          },
+          "inherit": true
+        }
+      }
+    },
+    "cardAppearance": {
+      "enabled": false,
+      "light": {
+        "blurRadius": 20,
+        "blurSaturation": 150,
+        "backgroundColor": "#ffffff",
+        "backgroundOpacity": 100,
+        "borderColor": "#0f172a",
+        "borderOpacity": 8,
+        "borderWidth": 1,
+        "borderRadius": 16,
+        "shadowStrength": "medium",
+        "hoverEffect": "lift",
+        "glassHighlight": true
+      },
+      "dark": {
+        "blurRadius": 20,
+        "blurSaturation": 150,
+        "backgroundColor": "#181818",
+        "backgroundOpacity": 100,
+        "borderColor": "#ffffff",
+        "borderOpacity": 10,
+        "borderWidth": 1,
+        "borderRadius": 16,
+        "shadowStrength": "medium",
+        "hoverEffect": "lift",
+        "glassHighlight": true
+      },
+      "background": {
+        "enabled": false,
+        "light": {
+          "blur": 0,
+          "brightness": 100,
+          "dim": 0
+        },
+        "dark": {
+          "blur": 0,
+          "brightness": 100,
+          "dim": 0
+        }
+      }
+    },
+    "appearanceLayers": {
+      "version": 1,
+      "innerRadius": 8,
+      "scopes": {
+        "inner-panel": {
+          "light": {
+            "material": {
+              "colorSource": "auto",
+              "color": "#ffffff",
+              "mode": "theme",
+              "opacity": 58,
+              "blur": 20,
+              "saturation": 115,
+              "refraction": 2
+            },
+            "body": {
+              "enabled": false,
+              "color": "#ffffff",
+              "opacity": 100
+            },
+            "skin": {
+              "enabled": false,
+              "image": "",
+              "opacity": 100,
+              "scale": 100,
+              "x": 0,
+              "y": 0,
+              "placement": "outside",
+              "fit": "fill",
+              "frame": {
+                "top": 0,
+                "right": 0,
+                "bottom": 0,
+                "left": 0
+              }
+            },
+            "effect": {
+              "enabled": false,
+              "color": "#637695",
+              "opacity": 30,
+              "image": "",
+              "imageScale": 100,
+              "imageX": 0,
+              "imageY": 0,
+              "spread": 6,
+              "blur": 16,
+              "motion": "none",
+              "placement": "outside"
+            }
+          },
+          "dark": {
+            "material": {
+              "colorSource": "auto",
+              "color": "#202226",
+              "mode": "theme",
+              "opacity": 58,
+              "blur": 20,
+              "saturation": 115,
+              "refraction": 2
+            },
+            "body": {
+              "enabled": false,
+              "color": "#202226",
+              "opacity": 100
+            },
+            "skin": {
+              "enabled": false,
+              "image": "",
+              "opacity": 100,
+              "scale": 100,
+              "x": 0,
+              "y": 0,
+              "placement": "outside",
+              "fit": "fill",
+              "frame": {
+                "top": 0,
+                "right": 0,
+                "bottom": 0,
+                "left": 0
+              }
+            },
+            "effect": {
+              "enabled": false,
+              "color": "#aab6d2",
+              "opacity": 30,
+              "image": "",
+              "imageScale": 100,
+              "imageX": 0,
+              "imageY": 0,
+              "spread": 6,
+              "blur": 16,
+              "motion": "none",
+              "placement": "outside"
+            }
+          }
+        },
+        "outer-panel": {
+          "light": {
+            "material": {
+              "colorSource": "auto",
+              "color": "#ffffff",
+              "mode": "theme",
+              "opacity": 58,
+              "blur": 20,
+              "saturation": 115,
+              "refraction": 2
+            },
+            "body": {
+              "enabled": false,
+              "color": "#ffffff",
+              "opacity": 100
+            },
+            "skin": {
+              "enabled": false,
+              "image": "",
+              "opacity": 100,
+              "scale": 100,
+              "x": 0,
+              "y": 0,
+              "placement": "outside",
+              "fit": "fill",
+              "frame": {
+                "top": 0,
+                "right": 0,
+                "bottom": 0,
+                "left": 0
+              }
+            },
+            "effect": {
+              "enabled": false,
+              "color": "#637695",
+              "opacity": 30,
+              "image": "",
+              "imageScale": 100,
+              "imageX": 0,
+              "imageY": 0,
+              "spread": 6,
+              "blur": 16,
+              "motion": "none",
+              "placement": "outside"
+            }
+          },
+          "dark": {
+            "material": {
+              "colorSource": "auto",
+              "color": "#202226",
+              "mode": "theme",
+              "opacity": 58,
+              "blur": 20,
+              "saturation": 115,
+              "refraction": 2
+            },
+            "body": {
+              "enabled": false,
+              "color": "#202226",
+              "opacity": 100
+            },
+            "skin": {
+              "enabled": false,
+              "image": "",
+              "opacity": 100,
+              "scale": 100,
+              "x": 0,
+              "y": 0,
+              "placement": "outside",
+              "fit": "fill",
+              "frame": {
+                "top": 0,
+                "right": 0,
+                "bottom": 0,
+                "left": 0
+              }
+            },
+            "effect": {
+              "enabled": false,
+              "color": "#aab6d2",
+              "opacity": 30,
+              "image": "",
+              "imageScale": 100,
+              "imageX": 0,
+              "imageY": 0,
+              "spread": 6,
+              "blur": 16,
+              "motion": "none",
+              "placement": "outside"
+            }
+          }
+        },
+        "controls": {
+          "light": {
+            "material": {
+              "colorSource": "auto",
+              "color": "#ffffff",
+              "mode": "theme",
+              "opacity": 58,
+              "blur": 20,
+              "saturation": 115,
+              "refraction": 2
+            },
+            "body": {
+              "enabled": false,
+              "color": "#ffffff",
+              "opacity": 100
+            },
+            "skin": {
+              "enabled": false,
+              "image": "",
+              "opacity": 100,
+              "scale": 100,
+              "x": 0,
+              "y": 0,
+              "placement": "outside",
+              "fit": "fill",
+              "frame": {
+                "top": 0,
+                "right": 0,
+                "bottom": 0,
+                "left": 0
+              }
+            },
+            "effect": {
+              "enabled": false,
+              "color": "#637695",
+              "opacity": 30,
+              "image": "",
+              "imageScale": 100,
+              "imageX": 0,
+              "imageY": 0,
+              "spread": 6,
+              "blur": 16,
+              "motion": "none",
+              "placement": "outside"
+            }
+          },
+          "dark": {
+            "material": {
+              "colorSource": "auto",
+              "color": "#202226",
+              "mode": "theme",
+              "opacity": 58,
+              "blur": 20,
+              "saturation": 115,
+              "refraction": 2
+            },
+            "body": {
+              "enabled": false,
+              "color": "#202226",
+              "opacity": 100
+            },
+            "skin": {
+              "enabled": false,
+              "image": "",
+              "opacity": 100,
+              "scale": 100,
+              "x": 0,
+              "y": 0,
+              "placement": "outside",
+              "fit": "fill",
+              "frame": {
+                "top": 0,
+                "right": 0,
+                "bottom": 0,
+                "left": 0
+              }
+            },
+            "effect": {
+              "enabled": false,
+              "color": "#aab6d2",
+              "opacity": 30,
+              "image": "",
+              "imageScale": 100,
+              "imageX": 0,
+              "imageY": 0,
+              "spread": 6,
+              "blur": 16,
+              "motion": "none",
+              "placement": "outside"
+            }
+          }
+        },
+        "navigation": {
+          "light": {
+            "material": {
+              "colorSource": "auto",
+              "color": "#ffffff",
+              "mode": "theme",
+              "opacity": 58,
+              "blur": 20,
+              "saturation": 115,
+              "refraction": 2
+            },
+            "body": {
+              "enabled": false,
+              "color": "#ffffff",
+              "opacity": 100
+            },
+            "skin": {
+              "enabled": false,
+              "image": "",
+              "opacity": 100,
+              "scale": 100,
+              "x": 0,
+              "y": 0,
+              "placement": "outside",
+              "fit": "fill",
+              "frame": {
+                "top": 0,
+                "right": 0,
+                "bottom": 0,
+                "left": 0
+              }
+            },
+            "effect": {
+              "enabled": false,
+              "color": "#637695",
+              "opacity": 30,
+              "image": "",
+              "imageScale": 100,
+              "imageX": 0,
+              "imageY": 0,
+              "spread": 6,
+              "blur": 16,
+              "motion": "none",
+              "placement": "outside"
+            }
+          },
+          "dark": {
+            "material": {
+              "colorSource": "auto",
+              "color": "#202226",
+              "mode": "theme",
+              "opacity": 58,
+              "blur": 20,
+              "saturation": 115,
+              "refraction": 2
+            },
+            "body": {
+              "enabled": false,
+              "color": "#202226",
+              "opacity": 100
+            },
+            "skin": {
+              "enabled": false,
+              "image": "",
+              "opacity": 100,
+              "scale": 100,
+              "x": 0,
+              "y": 0,
+              "placement": "outside",
+              "fit": "fill",
+              "frame": {
+                "top": 0,
+                "right": 0,
+                "bottom": 0,
+                "left": 0
+              }
+            },
+            "effect": {
+              "enabled": false,
+              "color": "#aab6d2",
+              "opacity": 30,
+              "image": "",
+              "imageScale": 100,
+              "imageX": 0,
+              "imageY": 0,
+              "spread": 6,
+              "blur": 16,
+              "motion": "none",
+              "placement": "outside"
+            }
+          }
+        },
+        "material": {
+          "light": {
+            "material": {
+              "colorSource": "auto",
+              "color": "#ffffff",
+              "mode": "theme",
+              "opacity": 58,
+              "blur": 20,
+              "saturation": 115,
+              "refraction": 2
+            },
+            "body": {
+              "enabled": false,
+              "color": "#ffffff",
+              "opacity": 100
+            },
+            "skin": {
+              "enabled": false,
+              "image": "",
+              "opacity": 100,
+              "scale": 100,
+              "x": 0,
+              "y": 0,
+              "placement": "outside",
+              "fit": "fill",
+              "frame": {
+                "top": 0,
+                "right": 0,
+                "bottom": 0,
+                "left": 0
+              }
+            },
+            "effect": {
+              "enabled": false,
+              "color": "#637695",
+              "opacity": 30,
+              "image": "",
+              "imageScale": 100,
+              "imageX": 0,
+              "imageY": 0,
+              "spread": 6,
+              "blur": 16,
+              "motion": "none",
+              "placement": "outside"
+            }
+          },
+          "dark": {
+            "material": {
+              "colorSource": "auto",
+              "color": "#202226",
+              "mode": "theme",
+              "opacity": 58,
+              "blur": 20,
+              "saturation": 115,
+              "refraction": 2
+            },
+            "body": {
+              "enabled": false,
+              "color": "#202226",
+              "opacity": 100
+            },
+            "skin": {
+              "enabled": false,
+              "image": "",
+              "opacity": 100,
+              "scale": 100,
+              "x": 0,
+              "y": 0,
+              "placement": "outside",
+              "fit": "fill",
+              "frame": {
+                "top": 0,
+                "right": 0,
+                "bottom": 0,
+                "left": 0
+              }
+            },
+            "effect": {
+              "enabled": false,
+              "color": "#aab6d2",
+              "opacity": 30,
+              "image": "",
+              "imageScale": 100,
+              "imageX": 0,
+              "imageY": 0,
+              "spread": 6,
+              "blur": 16,
+              "motion": "none",
+              "placement": "outside"
+            }
+          }
+        },
+        "player-bar": {
+          "light": {
+            "material": {
+              "colorSource": "auto",
+              "color": "#ffffff",
+              "mode": "theme",
+              "opacity": 58,
+              "blur": 20,
+              "saturation": 115,
+              "refraction": 2
+            },
+            "body": {
+              "enabled": false,
+              "color": "#ffffff",
+              "opacity": 100
+            },
+            "skin": {
+              "enabled": false,
+              "image": "",
+              "opacity": 100,
+              "scale": 100,
+              "x": 0,
+              "y": 0,
+              "placement": "outside",
+              "fit": "fill",
+              "frame": {
+                "top": 0,
+                "right": 0,
+                "bottom": 0,
+                "left": 0
+              }
+            },
+            "effect": {
+              "enabled": false,
+              "color": "#637695",
+              "opacity": 30,
+              "image": "",
+              "imageScale": 100,
+              "imageX": 0,
+              "imageY": 0,
+              "spread": 6,
+              "blur": 16,
+              "motion": "none",
+              "placement": "outside"
+            }
+          },
+          "dark": {
+            "material": {
+              "colorSource": "auto",
+              "color": "#202226",
+              "mode": "theme",
+              "opacity": 58,
+              "blur": 20,
+              "saturation": 115,
+              "refraction": 2
+            },
+            "body": {
+              "enabled": false,
+              "color": "#202226",
+              "opacity": 100
+            },
+            "skin": {
+              "enabled": false,
+              "image": "",
+              "opacity": 100,
+              "scale": 100,
+              "x": 0,
+              "y": 0,
+              "placement": "outside",
+              "fit": "fill",
+              "frame": {
+                "top": 0,
+                "right": 0,
+                "bottom": 0,
+                "left": 0
+              }
+            },
+            "effect": {
+              "enabled": false,
+              "color": "#aab6d2",
+              "opacity": 30,
+              "image": "",
+              "imageScale": 100,
+              "imageX": 0,
+              "imageY": 0,
+              "spread": 6,
+              "blur": 16,
+              "motion": "none",
+              "placement": "outside"
+            }
+          }
+        },
+        "card": {
+          "light": {
+            "material": {
+              "colorSource": "auto",
+              "color": "#ffffff",
+              "mode": "theme",
+              "opacity": 58,
+              "blur": 20,
+              "saturation": 115,
+              "refraction": 2
+            },
+            "body": {
+              "enabled": false,
+              "color": "#ffffff",
+              "opacity": 100
+            },
+            "skin": {
+              "enabled": false,
+              "image": "",
+              "opacity": 100,
+              "scale": 100,
+              "x": 0,
+              "y": 0,
+              "placement": "outside",
+              "fit": "fill",
+              "frame": {
+                "top": 0,
+                "right": 0,
+                "bottom": 0,
+                "left": 0
+              }
+            },
+            "effect": {
+              "enabled": false,
+              "color": "#637695",
+              "opacity": 30,
+              "image": "",
+              "imageScale": 100,
+              "imageX": 0,
+              "imageY": 0,
+              "spread": 6,
+              "blur": 16,
+              "motion": "none",
+              "placement": "outside"
+            }
+          },
+          "dark": {
+            "material": {
+              "colorSource": "auto",
+              "color": "#202226",
+              "mode": "theme",
+              "opacity": 58,
+              "blur": 20,
+              "saturation": 115,
+              "refraction": 2
+            },
+            "body": {
+              "enabled": false,
+              "color": "#202226",
+              "opacity": 100
+            },
+            "skin": {
+              "enabled": false,
+              "image": "",
+              "opacity": 100,
+              "scale": 100,
+              "x": 0,
+              "y": 0,
+              "placement": "outside",
+              "fit": "fill",
+              "frame": {
+                "top": 0,
+                "right": 0,
+                "bottom": 0,
+                "left": 0
+              }
+            },
+            "effect": {
+              "enabled": false,
+              "color": "#aab6d2",
+              "opacity": 30,
+              "image": "",
+              "imageScale": 100,
+              "imageX": 0,
+              "imageY": 0,
+              "spread": 6,
+              "blur": 16,
+              "motion": "none",
+              "placement": "outside"
+            }
+          }
+        }
+      }
+    },
+    "surfaceMaterial": "standard",
+    "liquidGlass": {
+      "coverage": "functional",
+      "followPointer": true,
+      "overLight": false,
+      "adaptiveTone": true,
+      "light": {
+        "displacementScale": 95,
+        "blurAmount": 5,
+        "saturation": 150,
+        "aberrationIntensity": 1.1,
+        "elasticity": 12,
+        "specularOpacity": 74,
+        "tintOpacity": 4
+      },
+      "dark": {
+        "displacementScale": 100,
+        "blurAmount": 5,
+        "saturation": 155,
+        "aberrationIntensity": 1.2,
+        "elasticity": 10,
+        "specularOpacity": 76,
+        "tintOpacity": 4
+      },
+      "navigationEnabled": false,
+      "playbarEnabled": false,
+      "settingsNavigationEnabled": false,
+      "homeCards": {
+        "enabled": false,
+        "overLight": false,
+        "light": {
+          "displacementScale": 95,
+          "blurAmount": 5,
+          "saturation": 150,
+          "aberrationIntensity": 1.1,
+          "elasticity": 12,
+          "specularOpacity": 74,
+          "tintOpacity": 4
+        },
+        "dark": {
+          "displacementScale": 100,
+          "blurAmount": 5,
+          "saturation": 155,
+          "aberrationIntensity": 1.2,
+          "elasticity": 10,
+          "specularOpacity": 76,
+          "tintOpacity": 4
+        }
+      }
+    },
+    "playerBar": {
+      "mode": "standard",
+      "modeSource": "theme",
+      "playingPageMode": "inherit",
+      "visibility": "visible",
+      "playingPageVisibility": "inherit",
+      "compactVisualizerEnabled": true,
+      "layout": {
+        "standard": {
+          "left": [
+            "cover",
+            "trackInfo"
+          ],
+          "center": [
+            "transport"
+          ],
+          "right": [
+            "favorite",
+            "playMode",
+            "volume",
+            "queue",
+            "miniPlayer",
+            "desktopLyrics",
+            "hifi"
+          ]
+        },
+        "mini": {
+          "left": [
+            "playPause"
+          ],
+          "center": [],
+          "right": [
+            "playMode",
+            "volume",
+            "queue",
+            "hifi",
+            "exitPlayingPage"
+          ]
+        },
+        "compact": {
+          "left": [
+            "cover",
+            "trackInfo",
+            "favorite",
+            "miniPlayer"
+          ],
+          "center": [
+            "playMode",
+            "transport",
+            "equalizer"
+          ],
+          "right": [
+            "time",
+            "hifi",
+            "volume",
+            "desktopLyrics",
+            "queue",
+            "exitPlayingPage"
+          ]
+        }
+      },
+      "revealThresholdPx": 120,
+      "hideDelayMs": 900
+    },
+    "nowPlayingBackground": "fluid",
+    "nowPlayingFluid": {
+      "speed": 1,
+      "audioReactive": true
+    },
+    "playbackResumeMode": "off",
+    "previousButtonAction": "restart",
+    "sleepTimer": {
+      "defaultMinutes": 30,
+      "fadeSeconds": 10
+    },
+    "ncmPlaybackQuality": "auto",
+    "ncmListeningSyncEnabled": true,
+    "playMode": "sequential",
+    "softwareVolume": 0.7,
+    "audioOutput": "wasapi",
+    "audioDevice": "auto",
+    "audioExclusiveMode": false,
+    "audioExclusiveAutoRelease": false,
+    "autoMixMode": "off",
+    "autoMixStemMode": "auto",
+    "autoMixStemDevice": "auto",
+    "autoMixStemCacheMiB": 512,
+    "audioOutputConfig": {
+      "playbackPolicy": "bit-perfect-first",
+      "continuitySampleRate": 48000,
+      "preferredBufferSize": 0,
+      "routingMode": "auto",
+      "asioOutputChannelStart": 0,
+      "wasapiExclusivePushMode": false,
+      "pcmToDsdMode": "off",
+      "dsdMutePreRollFrames": 256,
+      "dsdMutePostRollFrames": 256,
+      "dsdMuteTimeoutFrames": 4096,
+      "upmixCenterGain": 0.7071,
+      "upmixLfeGain": 0.5,
+      "upmixLfeLowpassHz": 120,
+      "upmixSurroundGain": 0.5,
+      "upmixSideGain": 0.3,
+      "upmixSurroundDelayMs": 0
+    },
+    "audioDeviceProfiles": {
+      "version": 1,
+      "profiles": [],
+      "activeProfileId": null,
+      "volumeCeiling": 1,
+      "outputStageOverride": null
+    },
+    "audioProcessing": {
+      "dspEnabled": false,
+      "directMode": true,
+      "clipGuard": true,
+      "fftEnabled": true,
+      "fftResolution": 8192,
+      "highResolution": true,
+      "dsdToPcm": false,
+      "dsdOutputMode": "auto",
+      "dsdRatePolicy": "pcm-fallback",
+      "dsdRoute": {
+        "enabled": false,
+        "backend": "",
+        "device": "",
+        "applyToPcmToDsd": true,
+        "strictPassthrough": false
+      },
+      "sacdProgramMode": "auto",
+      "eqEnabled": false,
+      "eqMode": "graphic",
+      "eqPreamp": 0,
+      "eqBands": [
+        {
+          "frequency": 31,
+          "gain": 0,
+          "q": 1,
+          "filterType": "peak",
+          "enabled": true,
+          "channelMask": 4294967295
+        },
+        {
+          "frequency": 62,
+          "gain": 0,
+          "q": 1,
+          "filterType": "peak",
+          "enabled": true,
+          "channelMask": 4294967295
+        },
+        {
+          "frequency": 125,
+          "gain": 0,
+          "q": 1,
+          "filterType": "peak",
+          "enabled": true,
+          "channelMask": 4294967295
+        },
+        {
+          "frequency": 250,
+          "gain": 0,
+          "q": 1,
+          "filterType": "peak",
+          "enabled": true,
+          "channelMask": 4294967295
+        },
+        {
+          "frequency": 500,
+          "gain": 0,
+          "q": 1,
+          "filterType": "peak",
+          "enabled": true,
+          "channelMask": 4294967295
+        },
+        {
+          "frequency": 1000,
+          "gain": 0,
+          "q": 1,
+          "filterType": "peak",
+          "enabled": true,
+          "channelMask": 4294967295
+        },
+        {
+          "frequency": 2000,
+          "gain": 0,
+          "q": 1,
+          "filterType": "peak",
+          "enabled": true,
+          "channelMask": 4294967295
+        },
+        {
+          "frequency": 4000,
+          "gain": 0,
+          "q": 1,
+          "filterType": "peak",
+          "enabled": true,
+          "channelMask": 4294967295
+        },
+        {
+          "frequency": 8000,
+          "gain": 0,
+          "q": 1,
+          "filterType": "peak",
+          "enabled": true,
+          "channelMask": 4294967295
+        },
+        {
+          "frequency": 16000,
+          "gain": 0,
+          "q": 1,
+          "filterType": "peak",
+          "enabled": true,
+          "channelMask": 4294967295
+        }
+      ],
+      "volumeNormalization": "off",
+      "replayGainPreamp": 0,
+      "replayGainFallback": 0,
+      "replayGainClip": true,
+      "convolverEnabled": false,
+      "convolverIrPath": "",
+      "crossfeedEnabled": false,
+      "crossfeedStrength": 0,
+      "crossfeedDelayMs": 0.35,
+      "crossfeedCutoffHz": 700,
+      "gapless": true,
+      "crossfadeSeconds": 0,
+      "crossfadeCurve": "linear",
+      "crossfadeContent": "conservative"
+    },
+    "dspScenes": [
+      {
+        "id": "default",
+        "name": "Default",
+        "enabled": true,
+        "priority": 0,
+        "rules": {},
+        "graph": {
+          "version": 2,
+          "nodes": [
+            {
+              "id": "replay-gain",
+              "type": "replayGain",
+              "enabled": false,
+              "params": {
+                "mode": "off",
+                "preampDb": 0,
+                "fallbackDb": 0,
+                "clip": true,
+                "targetLufs": -23,
+                "truePeakCeilingDb": -1
+              }
+            },
+            {
+              "id": "equalizer",
+              "type": "equalizer",
+              "enabled": false,
+              "params": {
+                "mode": "graphic",
+                "preampDb": 0,
+                "bands": [
+                  {
+                    "frequency": 31,
+                    "gain": 0,
+                    "q": 1,
+                    "filterType": "peak"
+                  },
+                  {
+                    "frequency": 62,
+                    "gain": 0,
+                    "q": 1,
+                    "filterType": "peak"
+                  },
+                  {
+                    "frequency": 125,
+                    "gain": 0,
+                    "q": 1,
+                    "filterType": "peak"
+                  },
+                  {
+                    "frequency": 250,
+                    "gain": 0,
+                    "q": 1,
+                    "filterType": "peak"
+                  },
+                  {
+                    "frequency": 500,
+                    "gain": 0,
+                    "q": 1,
+                    "filterType": "peak"
+                  },
+                  {
+                    "frequency": 1000,
+                    "gain": 0,
+                    "q": 1,
+                    "filterType": "peak"
+                  },
+                  {
+                    "frequency": 2000,
+                    "gain": 0,
+                    "q": 1,
+                    "filterType": "peak"
+                  },
+                  {
+                    "frequency": 4000,
+                    "gain": 0,
+                    "q": 1,
+                    "filterType": "peak"
+                  },
+                  {
+                    "frequency": 8000,
+                    "gain": 0,
+                    "q": 1,
+                    "filterType": "peak"
+                  },
+                  {
+                    "frequency": 16000,
+                    "gain": 0,
+                    "q": 1,
+                    "filterType": "peak"
+                  }
+                ]
+              }
+            },
+            {
+              "id": "convolver",
+              "type": "convolver",
+              "enabled": false,
+              "params": {
+                "impulseResponsePath": "",
+                "wet": 1,
+                "dry": 0
+              }
+            },
+            {
+              "id": "crossfeed",
+              "type": "crossfeed",
+              "enabled": false,
+              "params": {
+                "algorithm": "custom",
+                "strength": 0,
+                "delayMs": 0.35,
+                "cutoffHz": 700
+              }
+            },
+            {
+              "id": "channel-strip",
+              "type": "channelStrip",
+              "enabled": false,
+              "params": {
+                "channels": [
+                  {
+                    "gainDb": 0,
+                    "delayMs": 0,
+                    "polarityInverted": false,
+                    "muted": false
+                  },
+                  {
+                    "gainDb": 0,
+                    "delayMs": 0,
+                    "polarityInverted": false,
+                    "muted": false
+                  }
+                ]
+              }
+            },
+            {
+              "id": "bass-management",
+              "type": "bassManagement",
+              "enabled": false,
+              "params": {}
+            },
+            {
+              "id": "gate",
+              "type": "gate",
+              "enabled": false,
+              "params": {}
+            },
+            {
+              "id": "compressor",
+              "type": "compressor",
+              "enabled": false,
+              "params": {}
+            },
+            {
+              "id": "dynamic-equalizer",
+              "type": "dynamicEqualizer",
+              "enabled": false,
+              "params": {
+                "bands": []
+              }
+            },
+            {
+              "id": "multiband-compressor",
+              "type": "multibandCompressor",
+              "enabled": false,
+              "params": {
+                "bands": []
+              }
+            },
+            {
+              "id": "stereo-field",
+              "type": "stereoField",
+              "enabled": false,
+              "params": {
+                "width": 1,
+                "balance": 0,
+                "midGainDb": 0,
+                "sideGainDb": 0,
+                "swap": false,
+                "mono": false,
+                "invertLeft": false,
+                "invertRight": false
+              }
+            },
+            {
+              "id": "loudness-contour",
+              "type": "loudnessContour",
+              "enabled": false,
+              "params": {}
+            },
+            {
+              "id": "true-peak-limiter",
+              "type": "truePeakLimiter",
+              "enabled": false,
+              "params": {
+                "ceilingDb": -0.1
+              }
+            },
+            {
+              "id": "meter",
+              "type": "meter",
+              "enabled": true,
+              "params": {}
+            }
+          ],
+          "outputStage": {
+            "targetSampleRate": "device",
+            "resamplerQuality": "native",
+            "dither": "off",
+            "safetyClamp": true
+          }
+        }
+      }
+    ],
+    "dspPinnedSceneId": null,
+    "headphoneCompensation": {
+      "enabled": false,
+      "productId": "",
+      "productName": "",
+      "vendorName": "",
+      "eqId": "",
+      "author": "",
+      "details": "",
+      "link": "",
+      "preampDb": 0,
+      "bands": []
+    },
+    "audioEqBuiltInPresets": null,
+    "audioEqPresets": [],
+    "audioEqAutoPreamp": null,
+    "desktopLyrics": {
+      "version": 3,
+      "placement": "desktop",
+      "taskbarWidth": 320,
+      "taskbarOffset": 8,
+      "taskbarFontSize": 18,
+      "enabled": false,
+      "windowWidth": 960,
+      "windowHeight": 196,
+      "windowX": -1,
+      "windowY": -1,
+      "alwaysOnTop": true,
+      "locked": false,
+      "fontFamily": "MiSans",
+      "fontSize": 36,
+      "fontWeight": 400,
+      "lineGap": 12,
+      "palette": "sunset",
+      "customActiveColor": "#f3a6a6",
+      "customInactiveColor": "#f4e4df",
+      "inactiveOpacity": 48,
+      "translationVisible": false,
+      "romanizationVisible": false,
+      "displayMode": "double",
+      "writingMode": "horizontal",
+      "textAlign": "center",
+      "textOutline": true,
+      "backgroundOpacity": 0,
+      "shadowStrength": 55,
+      "motionIntensity": 70,
+      "hideWhenPaused": false,
+      "pauseHideDelaySeconds": 5
+    },
+    "miniPlayer": {
+      "windowX": -1,
+      "windowY": -1,
+      "windowWidth": 440,
+      "windowHeight": 184,
+      "alwaysOnTop": false,
+      "showInTaskbar": true,
+      "positionLocked": false,
+      "activeStyleId": "aurora-glass",
+      "profiles": {
+        "aurora-glass": {
+          "background": {
+            "kind": "cover",
+            "solidColor": "#0a0c10",
+            "fallbackColor": "#0a0c10",
+            "gradientStart": "#1b252b",
+            "gradientEnd": "#080b0f",
+            "gradientAngle": 138,
+            "imageUrl": "",
+            "imageFit": "cover",
+            "blur": 40,
+            "brightness": 84,
+            "saturation": 150,
+            "opacity": 72,
+            "overlayColor": "#05070b",
+            "overlayOpacity": 34
+          },
+          "appearance": {
+            "accentMode": "track",
+            "accentColor": "#8fa8b5",
+            "textMode": "auto",
+            "primaryTextColor": "#ffffff",
+            "mutedTextColor": "#b8b7c2",
+            "fontFamily": "'Inter', 'MiSans', 'Microsoft YaHei UI', system-ui, sans-serif",
+            "surfaceOpacity": 62,
+            "glassBlur": 24,
+            "cornerRadius": 22,
+            "borderWidth": 1,
+            "borderColor": "rgba(255, 255, 255, 0.10)",
+            "shadowStrength": 80,
+            "shadowColor": "#000000"
+          },
+          "layout": {
+            "preference": "auto"
+          },
+          "visibility": {
+            "artwork": true,
+            "album": true,
+            "equalizer": true,
+            "time": true,
+            "volume": true,
+            "playMode": true,
+            "queuePosition": true
+          }
+        },
+        "porcelain": {
+          "background": {
+            "kind": "cover",
+            "solidColor": "#f4f5fb",
+            "fallbackColor": "#f4f5fb",
+            "gradientStart": "#ffffff",
+            "gradientEnd": "#f1f3fc",
+            "gradientAngle": 145,
+            "imageUrl": "",
+            "imageFit": "cover",
+            "blur": 40,
+            "brightness": 118,
+            "saturation": 120,
+            "opacity": 34,
+            "overlayColor": "#f5f7ff",
+            "overlayOpacity": 52
+          },
+          "appearance": {
+            "accentMode": "custom",
+            "accentColor": "#5966d9",
+            "textMode": "auto",
+            "primaryTextColor": "#1b2034",
+            "mutedTextColor": "#656a7b",
+            "fontFamily": "'Inter', 'MiSans', 'Microsoft YaHei UI', system-ui, sans-serif",
+            "surfaceOpacity": 78,
+            "glassBlur": 20,
+            "cornerRadius": 22,
+            "borderWidth": 1,
+            "borderColor": "#d7d9e5",
+            "shadowStrength": 35,
+            "shadowColor": "#1b2034"
+          },
+          "layout": {
+            "preference": "auto"
+          },
+          "visibility": {
+            "artwork": true,
+            "album": true,
+            "equalizer": true,
+            "time": true,
+            "volume": true,
+            "playMode": true,
+            "queuePosition": true
+          }
+        }
+      }
+    },
+    "proxyMode": "auto",
+    "proxyHost": "",
+    "proxyPort": 0,
+    "proxyAllowDirectFallback": false,
+    "streamingActiveProvider": "ncm",
+    "remoteControlEnabled": false,
+    "remoteControlPort": 0
+  },
+  "themeLibrary": {
+    "schemaVersion": 1,
+    "activeTheme": {
+      "kind": "builtin",
+      "id": "builtin:twilight-echo-default"
+    },
+    "profiles": [],
+    "windowInheritance": {
+      "miniPlayer": true,
+      "desktopLyrics": true
+    },
+    "profileHistory": {}
+  }
+}

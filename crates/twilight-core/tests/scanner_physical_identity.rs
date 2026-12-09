@@ -1,0 +1,450 @@
+use std::{
+    fs,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+use tempfile::tempdir;
+use twilight_core::{
+    LibraryScanner, ScanMode, ScanOptions,
+    scanner::{SacdIsoProbe, SacdIsoSubTrack},
+};
+use twilight_db::{
+    TwilightDb,
+    library::{
+        CueSheetInput, PhysicalFileInput, TrackInput, upsert_cue_sheets, upsert_physical_files,
+        upsert_tracks,
+    },
+};
+
+fn wav(path: &Path) {
+    let data = 8000u32 * 2 * 6;
+    let mut b = Vec::new();
+    b.extend(b"RIFF");
+    b.extend((36 + data).to_le_bytes());
+    b.extend(b"WAVEfmt ");
+    b.extend(16u32.to_le_bytes());
+    b.extend(1u16.to_le_bytes());
+    b.extend(1u16.to_le_bytes());
+    b.extend(8000u32.to_le_bytes());
+    b.extend(16000u32.to_le_bytes());
+    b.extend(2u16.to_le_bytes());
+    b.extend(16u16.to_le_bytes());
+    b.extend(b"data");
+    b.extend(data.to_le_bytes());
+    b.resize(b.len() + data as usize, 0);
+    fs::write(path, b).unwrap();
+}
+fn sheet(count: usize) -> String {
+    let mut text = "TITLE \"Edition\"\nFILE \"Disc.wav\" WAVE\n".to_owned();
+    for i in 0..count {
+        text += &format!(" TRACK {:02} AUDIO\n TITLE \"Part {}\"\n", i + 1, i + 1);
+        if i == 1 {
+            text += " INDEX 00 00:00:60\n";
+        }
+        if i == 2 {
+            text += " PREGAP 00:00:15\n";
+        }
+        text += &format!(" INDEX 01 00:{i:02}:00\n");
+    }
+    text
+}
+fn ids(db: &TwilightDb) -> Vec<String> {
+    db.read(|c| {
+        Ok(c.prepare("SELECT id FROM tracks ORDER BY id")?
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?)
+    })
+    .unwrap()
+}
+fn raw(db: &TwilightDb, id: &str) -> serde_json::Value {
+    db.read(|c| {
+        let payload: String = c.query_row(
+            "SELECT source_payload_json FROM track_ext WHERE track_id=?1",
+            [id],
+            |r| r.get(0),
+        )?;
+        Ok(serde_json::from_str(&payload)?)
+    })
+    .unwrap()
+}
+fn legacy_file(db: &TwilightDb, path: &Path) {
+    upsert_physical_files(
+        db,
+        &[PhysicalFileInput {
+            file_key: "old-file-key".into(),
+            abs_path: path.to_string_lossy().into_owned(),
+            ..Default::default()
+        }],
+    )
+    .unwrap();
+}
+fn track(id: &str, path: &Path, source: &str) -> TrackInput {
+    TrackInput {
+        id: id.into(),
+        file_key: "old-file-key".into(),
+        source: source.into(),
+        file_path: path.to_string_lossy().into_owned(),
+        title: "Same title".into(),
+        artist: "Artist".into(),
+        album: "Edition".into(),
+        ..Default::default()
+    }
+}
+fn options(root: &Path) -> ScanOptions {
+    ScanOptions {
+        roots: vec![root.to_owned()],
+        mode: ScanMode::Incremental,
+        ..Default::default()
+    }
+}
+#[test]
+fn whole_file_keeps_the_migrated_row_and_does_not_adopt_another_provider() {
+    let d = tempdir().unwrap();
+    let root = d.path().join("Music");
+    fs::create_dir(&root).unwrap();
+    let f = root.join("Disc.wav");
+    wav(&f);
+    let db = TwilightDb::open(d.path().join("db")).unwrap();
+    legacy_file(&db, &f);
+    let mut local = track("migrated-recording", &f, "local");
+    local.is_favorite = true;
+    local.album_id = Some("source-album-key".into());
+    upsert_tracks(&db, &[local, track("provider-track", &f, "ncm")]).unwrap();
+    let scanner = LibraryScanner::new(db.clone());
+    let s = scanner.scan(&options(&root)).unwrap();
+    assert!(s.errors.is_empty(), "{:?}", s.errors);
+    assert_eq!(ids(&db), ["migrated-recording", "provider-track"]);
+    db.read(|c|{let v:(String,bool,String,String)=c.query_row("SELECT file_key,is_favorite,source,album_key FROM tracks WHERE id='migrated-recording'",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;assert_eq!(v,("old-file-key".into(),true,"local".into(),"id:source-album-key".into()));
+        assert_eq!(c.query_row("SELECT title FROM tracks WHERE id='provider-track'",[],|r|r.get::<_,String>(0))?,"Same title");Ok(())}).unwrap();
+    assert_eq!(scanner.scan(&options(&root)).unwrap().skipped_unchanged, 1);
+}
+#[test]
+fn sidecar_edits_keep_ids_audio_facts_and_measured_ranges_and_retire_only_vanished_segments() {
+    let d = tempdir().unwrap();
+    let root = d.path().join("Music");
+    fs::create_dir(&root).unwrap();
+    let f = root.join("Disc.wav");
+    let cue = root.join("Disc.cue");
+    wav(&f);
+    fs::write(&cue, sheet(3)).unwrap();
+    let db = TwilightDb::open(d.path().join("db")).unwrap();
+    legacy_file(&db, &f);
+    upsert_cue_sheets(
+        &db,
+        &[CueSheetInput {
+            cue_key: "legacy-sheet-key".into(),
+            audio_file_key: Some("old-file-key".into()),
+            cue_path: cue.to_string_lossy().into_owned(),
+            ..Default::default()
+        }],
+    )
+    .unwrap();
+    let mut t = track("original-second", &f, "local");
+    t.cue_sheet_key = Some("legacy-sheet-key".into());
+    t.cue_track_no = Some(2);
+    t.track_number = Some(2);
+    t.cue_start_sec = Some(1.);
+    t.cue_end_sec = Some(2.);
+    upsert_tracks(&db, &[t]).unwrap();
+    let scanner = LibraryScanner::new(db.clone());
+    let opts = options(&root);
+    let s = scanner.scan(&opts).unwrap();
+    assert!(s.errors.is_empty(), "{:?}", s.errors);
+    assert_eq!(s.tracks_upserted, 3);
+    let originals = ids(&db);
+    assert!(originals.iter().any(|s| s == "original-second"));
+    let source = raw(&db, "original-second");
+    let range = &source["cueRange"];
+    assert_eq!(
+        range
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        [
+            "startSeconds",
+            "endSeconds",
+            "pregapSeconds",
+            "virtualPregapSeconds",
+            "sourcePregapSeconds"
+        ]
+    );
+    assert!((range["sourcePregapSeconds"].as_f64().unwrap() - 0.2).abs() < 1e-8);
+    assert_eq!(range["virtualPregapSeconds"], 0.);
+    assert_eq!(range["endSeconds"], 2.);
+    assert_eq!(scanner.scan(&opts).unwrap().skipped_unchanged, 1);
+    fs::write(&cue, sheet(2)).unwrap();
+    let s = scanner.scan(&opts).unwrap();
+    assert!(s.errors.is_empty(), "{:?}", s.errors);
+    assert_eq!(s.tracks_removed, 1);
+    assert_eq!(ids(&db).len(), 2);
+    assert_eq!(raw(&db, "original-second")["cueRange"]["endSeconds"], 6.);
+    let after = ids(&db);
+    let facts:(i64,i64,String,String)=db.read(|c|Ok(c.query_row("SELECT sample_rate,bits_per_sample,file_key,cue_sheet_key FROM tracks WHERE id='original-second'",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?)).unwrap();
+    assert_eq!(
+        facts,
+        (8000, 16, "old-file-key".into(), "legacy-sheet-key".into())
+    );
+    fs::write(
+        &cue,
+        "FILE \"Disc.wav\" WAVE\nTRACK 01 AUDIO\nINDEX 01 20:00:00\n",
+    )
+    .unwrap();
+    let bad = scanner.scan(&opts).unwrap();
+    assert!(!bad.errors.is_empty());
+    assert_eq!(ids(&db), after);
+    // The CUE now points elsewhere. A failed read there is not a valid replacement
+    // for the still-readable previous backing and its original track IDs.
+    let moved = root.join("Moved.wav");
+    fs::write(&moved, b"invalid wave").unwrap();
+    fs::write(&cue, sheet(1).replace("Disc.wav", "Moved.wav")).unwrap();
+    let bad = scanner.scan(&opts).unwrap();
+    assert!(!bad.errors.is_empty());
+    assert_eq!(ids(&db), after);
+    fs::remove_file(moved).unwrap();
+    fs::write(&cue, sheet(1)).unwrap();
+    fs::write(&f, b"unreadable audio").unwrap();
+    let bad = scanner.scan(&opts).unwrap();
+    assert!(!bad.errors.is_empty());
+    assert_eq!(ids(&db), after);
+    wav(&f);
+    fs::remove_file(&cue).unwrap();
+    let s = scanner.scan(&opts).unwrap();
+    assert!(s.errors.is_empty(), "{:?}", s.errors);
+    assert_eq!(s.tracks_removed, 2);
+    assert_eq!(ids(&db).len(), 1);
+}
+struct MultiArea(AtomicUsize);
+impl SacdIsoProbe for MultiArea {
+    fn probe_iso(&self, path: &Path) -> Vec<SacdIsoSubTrack> {
+        ["stereo", "multi"]
+            .into_iter()
+            .take(self.0.load(Ordering::SeqCst))
+            .map(|area| SacdIsoSubTrack {
+                track_number: 1,
+                disc_number: None,
+                sub_track: format!("{area}:1"),
+                source_uri: Some(format!("{}?area={area}&track=1", path.display())),
+                title: "Same programme title".into(),
+                artist: "Artist".into(),
+                album: "Album".into(),
+                album_artist: None,
+                genre: None,
+                year: None,
+                duration_seconds: 3.,
+                sample_rate: Some(2822400),
+                bit_depth: Some(1),
+                codec: "SACD ISO".into(),
+            })
+            .collect()
+    }
+}
+#[test]
+fn sacd_stereo_and_multichannel_track_one_retain_separate_migrated_ids() {
+    let d = tempdir().unwrap();
+    let root = d.path().join("Music");
+    fs::create_dir(&root).unwrap();
+    let f = root.join("Disc.iso");
+    fs::write(&f, b"iso fixture").unwrap();
+    let db = TwilightDb::open(d.path().join("db")).unwrap();
+    legacy_file(&db, &f);
+    let ts:Vec<_>=["stereo","multi"].into_iter().map(|area|{let mut t=track(area,&f,"local");t.track_number=Some(1);
+        t.source_payload_json=Some(serde_json::json!({"subTrack":format!("{}?area={area}&track=1",f.display()),"__legacySynced":true}).to_string());t}).collect();
+    upsert_tracks(&db, &ts).unwrap();
+    let probe = Arc::new(MultiArea(AtomicUsize::new(2)));
+    let scanner = LibraryScanner::new(db.clone()).with_sacd_probe(probe.clone());
+    let opts = ScanOptions {
+        mode: ScanMode::Full,
+        ..options(&root)
+    };
+    let s = scanner.scan(&opts).unwrap();
+    assert!(s.errors.is_empty(), "{:?}", s.errors);
+    assert_eq!(ids(&db), ["multi", "stereo"]);
+    assert_eq!(
+        raw(&db, "multi")["subTrack"],
+        format!("{}?area=multi&track=1", f.display())
+    );
+    probe.0.store(0, Ordering::SeqCst);
+    let s = scanner.scan(&opts).unwrap();
+    assert!(!s.errors.is_empty());
+    assert_eq!(ids(&db), ["multi", "stereo"]);
+    probe.0.store(1, Ordering::SeqCst);
+    let s = scanner.scan(&opts).unwrap();
+    assert!(s.errors.is_empty(), "{:?}", s.errors);
+    assert_eq!(s.tracks_removed, 1);
+    assert_eq!(ids(&db), ["stereo"]);
+    assert_eq!(raw(&db, "stereo")["__legacySynced"], true);
+}
+
+/// Only STREAMINFO and the Vorbis comment block are needed for a metadata scan.
+fn flac_with_cue(path: &Path, cue: &str) {
+    let mut bytes = b"fLaC\0\0\0\x22".to_vec();
+    bytes.extend([0x10, 0, 0x10, 0, 0, 0, 0, 0, 0, 0]);
+    bytes.extend(((8000_u64 << 44) | (15_u64 << 36) | 48000).to_be_bytes());
+    bytes.extend([0; 16]);
+    let comments = [format!("CUESHEET={cue}"), "ARTIST=Ensemble".to_string()];
+    let mut block = 0u32.to_le_bytes().to_vec();
+    block.extend((comments.len() as u32).to_le_bytes());
+    for comment in comments {
+        block.extend((comment.len() as u32).to_le_bytes());
+        block.extend(comment.as_bytes());
+    }
+    bytes.push(0x84);
+    bytes.extend(&(block.len() as u32).to_be_bytes()[1..]);
+    bytes.extend(block);
+    fs::write(path, bytes).unwrap();
+}
+
+#[test]
+fn embedded_cue_exposes_a_full_range_and_removes_only_changed_container_segments() {
+    let d = tempdir().unwrap();
+    let root = d.path().join("Music");
+    fs::create_dir(&root).unwrap();
+    let path = root.join("Disc.flac");
+    let third = sheet(3).replace("Disc.wav", "Disc.flac");
+    flac_with_cue(&path, &third);
+    // An invalid sibling is not a competing valid definition; preserve the embedded one.
+    fs::write(
+        root.join("OutOfRange.cue"),
+        sheet(2)
+            .replace("Disc.wav", "Disc.flac")
+            .replace("00:01:00", "01:00:00"),
+    )
+    .unwrap();
+
+    let db = TwilightDb::open(d.path().join("db")).unwrap();
+    let scanner = LibraryScanner::new(db.clone());
+    let opts = options(&root);
+    let s = scanner.scan(&opts).unwrap();
+    assert!(s.errors.is_empty(), "{:?}", s.errors);
+    assert_eq!(s.tracks_upserted, 3);
+    let third_id: String = db
+        .read(|c| {
+            Ok(
+                c.query_row("SELECT id FROM tracks WHERE cue_track_no=3", [], |r| {
+                    r.get(0)
+                })?,
+            )
+        })
+        .unwrap();
+    let second_id: String = db
+        .read(|c| {
+            Ok(
+                c.query_row("SELECT id FROM tracks WHERE cue_track_no=2", [], |r| {
+                    r.get(0)
+                })?,
+            )
+        })
+        .unwrap();
+    let initial = raw(&db, &third_id);
+    assert_eq!(initial["cueSheetPath"], path.to_str().unwrap());
+    assert_eq!(initial["cueRange"]["virtualPregapSeconds"], 0.2);
+    assert_eq!(initial["cueRange"]["sourcePregapSeconds"], 0.);
+    assert_eq!(initial["cueRange"]["endSeconds"], 6.);
+    assert_eq!(scanner.scan(&opts).unwrap().skipped_unchanged, 1);
+    flac_with_cue(&path, &sheet(2).replace("Disc.wav", "Disc.flac"));
+    let s = scanner.scan(&opts).unwrap();
+    assert!(s.errors.is_empty(), "{:?}", s.errors);
+    assert_eq!(s.tracks_removed, 1);
+    assert!(!ids(&db).contains(&third_id));
+    assert_eq!(raw(&db, &second_id)["cueRange"]["endSeconds"], 6.);
+}
+
+#[test]
+fn competing_valid_siblings_keep_the_whole_file_then_resolve_only_the_unique_valid_sheet() {
+    let d = tempdir().unwrap();
+    let root = d.path().join("Music");
+    fs::create_dir(&root).unwrap();
+    let f = root.join("Disc.wav");
+    let named = root.join("Disc.cue");
+    let alternative = root.join("Other.cue");
+    wav(&f);
+    fs::write(&named, sheet(3)).unwrap();
+    fs::write(&alternative, sheet(2)).unwrap();
+    let db = TwilightDb::open(d.path().join("db")).unwrap();
+    let scanner = LibraryScanner::new(db.clone());
+    let opts = options(&root);
+    let shape = || {
+        db.read(|c| {
+            Ok(
+                c.query_row("SELECT count(*),count(cue_track_no) FROM tracks", [], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+                })?,
+            )
+        })
+        .unwrap()
+    };
+    let s = scanner.scan(&opts).unwrap();
+    assert!(s.errors.is_empty(), "{:?}", s.errors);
+    assert_eq!(shape(), (1, 0));
+    assert_eq!(s.cue_sheets_parsed, 0);
+    assert_eq!(scanner.scan(&opts).unwrap().skipped_unchanged, 1);
+    // Both files still exist, but the other sheet's INDEX 01 is outside this six-second WAV.
+    fs::write(&alternative, sheet(2).replace("00:01:00", "00:12:00")).unwrap();
+    let s = scanner.scan(&opts).unwrap();
+    assert!(s.errors.is_empty(), "{:?}", s.errors);
+    assert_eq!(shape(), (3, 3));
+    assert_eq!(s.tracks_removed, 1);
+    let s = scanner.scan(&opts).unwrap();
+    assert_eq!(s.skipped_unchanged, 1);
+    // Reintroducing the competitor invalidates the now-ambiguous segmentation on unchanged audio.
+    fs::write(&alternative, sheet(2).replace("00:00:60", "00:02:00")).unwrap();
+    let invalid_index00 = scanner.scan(&opts).unwrap();
+    assert_eq!(invalid_index00.skipped_unchanged, 1);
+    assert_eq!(shape(), (3, 3));
+    fs::write(&alternative, sheet(2)).unwrap();
+    let s = scanner.scan(&opts).unwrap();
+    assert!(s.errors.is_empty(), "{:?}", s.errors);
+    assert_eq!(shape(), (1, 0));
+    assert_eq!(s.tracks_removed, 3);
+    fs::remove_file(&named).unwrap();
+    let s = scanner.scan(&opts).unwrap();
+    assert!(s.errors.is_empty(), "{:?}", s.errors);
+    assert_eq!(shape(), (2, 2));
+}
+
+#[test]
+fn cue_cannot_partition_audio_in_a_different_directory() {
+    let d = tempdir().unwrap();
+    let root = d.path().join("Music");
+    let sub = root.join("Sub");
+    fs::create_dir_all(&sub).unwrap();
+    wav(&root.join("Disc.wav"));
+    wav(&sub.join("Disc.wav"));
+    fs::write(
+        root.join("parent.cue"),
+        sheet(2).replace("Disc.wav", "Sub/Disc.wav"),
+    )
+    .unwrap();
+    fs::write(
+        sub.join("child.cue"),
+        sheet(2).replace("Disc.wav", "../Disc.wav"),
+    )
+    .unwrap();
+    let db = TwilightDb::open(d.path().join("db")).unwrap();
+    let scanner = LibraryScanner::new(db.clone());
+    let opts = options(&root);
+    let s = scanner.scan(&opts).unwrap();
+    assert_eq!(s.cue_sheets_parsed, 0);
+    assert_eq!(ids(&db).len(), 2);
+    assert!(s.errors.iter().any(|e| e.contains("child.cue")));
+    // An unrelated parent's file must not compete with the actual sibling sheet.
+    fs::write(sub.join("Disc.cue"), sheet(3)).unwrap();
+    let s = scanner.scan(&opts).unwrap();
+    assert_eq!(s.cue_sheets_parsed, 1);
+    assert_eq!(ids(&db).len(), 4);
+    db.read(|c| {
+        let segmented: Vec<String> = c
+            .prepare("SELECT DISTINCT dir_path FROM tracks WHERE cue_track_no IS NOT NULL")?
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        assert_eq!(segmented.len(), 1);
+        assert!(segmented[0].ends_with("/Sub"));
+        Ok(())
+    })
+    .unwrap();
+}

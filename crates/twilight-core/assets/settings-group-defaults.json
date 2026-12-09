@@ -1,0 +1,281 @@
+{
+  "appearance": {
+    "activeTheme": {
+      "kind": "builtin",
+      "id": "builtin:twilight-echo-default"
+    },
+    "pluginThemeId": null,
+    "theme": "system",
+    "motionPreference": "system",
+    "blurEffect": true,
+    "useCoverTheme": true,
+    "playerBar": {
+      "mode": "standard",
+      "modeSource": "theme",
+      "playingPageMode": "inherit",
+      "visibility": "visible",
+      "playingPageVisibility": "inherit",
+      "compactVisualizerEnabled": true,
+      "layout": {
+        "standard": {
+          "left": [
+            "cover",
+            "trackInfo"
+          ],
+          "center": [
+            "transport"
+          ],
+          "right": [
+            "favorite",
+            "playMode",
+            "volume",
+            "queue",
+            "miniPlayer",
+            "desktopLyrics",
+            "hifi"
+          ]
+        },
+        "mini": {
+          "left": [
+            "playPause"
+          ],
+          "center": [],
+          "right": [
+            "playMode",
+            "volume",
+            "queue",
+            "hifi",
+            "exitPlayingPage"
+          ]
+        },
+        "compact": {
+          "left": [
+            "cover",
+            "trackInfo",
+            "favorite",
+            "miniPlayer"
+          ],
+          "center": [
+            "playMode",
+            "transport",
+            "equalizer"
+          ],
+          "right": [
+            "time",
+            "hifi",
+            "volume",
+            "desktopLyrics",
+            "queue",
+            "exitPlayingPage"
+          ]
+        }
+      },
+      "revealThresholdPx": 120,
+      "hideDelayMs": 900
+    },
+    "fontFamily": "system",
+    "fontRendering": "auto",
+    "uiDensity": "standard"
+  },
+  "playback": {
+    "playbackResumeMode": "off",
+    "previousButtonAction": "restart",
+    "sleepTimer": {
+      "defaultMinutes": 30,
+      "fadeSeconds": 10
+    },
+    "ncmPlaybackQuality": "auto",
+    "audioExclusiveMode": false,
+    "audioExclusiveAutoRelease": false,
+    "audioOutputConfig": {
+      "preferredBufferSize": 0,
+      "routingMode": "auto",
+      "wasapiExclusivePushMode": false,
+      "pcmToDsdMode": "off"
+    },
+    "audioProcessing": {
+      "dspEnabled": false,
+      "clipGuard": true,
+      "fftEnabled": true,
+      "fftResolution": 8192,
+      "highResolution": true,
+      "dsdToPcm": false,
+      "dsdOutputMode": "auto",
+      "dsdRatePolicy": "pcm-fallback",
+      "sacdProgramMode": "auto",
+      "eqEnabled": false,
+      "volumeNormalization": "off",
+      "replayGainPreamp": 0,
+      "replayGainFallback": 0,
+      "replayGainClip": true,
+      "convolverEnabled": false,
+      "convolverIrPath": "",
+      "crossfeedEnabled": false,
+      "crossfeedStrength": 0,
+      "crossfeedDelayMs": 0.35,
+      "crossfeedCutoffHz": 700,
+      "gapless": true,
+      "crossfadeSeconds": 0
+    }
+  },
+  "lyrics": {
+    "lyricsAppearance": {
+      "schemaVersion": 6,
+      "fontFamily": "inherit",
+      "fontSize": 18,
+      "fontWeight": 600,
+      "lineHeight": 1.85,
+      "align": "center",
+      "inactiveOpacity": 100,
+      "focusLineCount": "all",
+      "colorMode": "theme",
+      "textColor": "#ffffff",
+      "activeColor": "#ffffff",
+      "karaokeColor": "#fff8df",
+      "karaokeEnabled": true,
+      "coverGap": 40,
+      "lyricsMaxWidth": 820,
+      "lyricsOffsetX": 0,
+      "coverSize": 100,
+      "coverRadius": 26,
+      "anchorPosition": 0.5,
+      "translationSpacing": 0,
+      "hidePassedLines": false,
+      "scaleIntensity": 100,
+      "blurIntensity": 100,
+      "cascadeSpeed": 50,
+      "styles": {
+        "normal": {
+          "fontFamily": "inherit",
+          "customFontFamily": "",
+          "fontSize": 18,
+          "fontWeight": 600,
+          "lineHeight": 1.85,
+          "letterSpacing": 0,
+          "fontStyle": "normal",
+          "align": "center",
+          "colorMode": "theme",
+          "color": "#ffffff",
+          "opacity": 100,
+          "backgroundStyle": "none",
+          "backgroundColor": "#0f172a",
+          "backgroundOpacity": 0,
+          "highlightEffect": "none",
+          "highlightColor": "#ffffff",
+          "highlightIntensity": 30
+        },
+        "active": {
+          "fontFamily": "inherit",
+          "customFontFamily": "",
+          "fontSize": 18,
+          "fontWeight": 600,
+          "lineHeight": 1.65,
+          "letterSpacing": 0,
+          "fontStyle": "normal",
+          "align": "center",
+          "colorMode": "theme",
+          "color": "#ffffff",
+          "opacity": 100,
+          "backgroundStyle": "none",
+          "backgroundColor": "#0f172a",
+          "backgroundOpacity": 0,
+          "highlightEffect": "none",
+          "highlightColor": "#fff8df",
+          "highlightIntensity": 32
+        },
+        "harmony": {
+          "fontFamily": "inherit",
+          "customFontFamily": "",
+          "fontSize": 14,
+          "fontWeight": 500,
+          "lineHeight": 1.3,
+          "letterSpacing": 0,
+          "fontStyle": "normal",
+          "align": "center",
+          "colorMode": "theme",
+          "color": "#ffffff",
+          "opacity": 62,
+          "backgroundStyle": "none",
+          "backgroundColor": "#0f172a",
+          "backgroundOpacity": 0,
+          "highlightEffect": "none",
+          "highlightColor": "#ffffff",
+          "highlightIntensity": 20
+        },
+        "translation": {
+          "fontFamily": "inherit",
+          "customFontFamily": "",
+          "fontSize": 14,
+          "fontWeight": 500,
+          "lineHeight": 1.3,
+          "letterSpacing": 0,
+          "fontStyle": "normal",
+          "align": "center",
+          "colorMode": "theme",
+          "color": "#ffffff",
+          "opacity": 82,
+          "backgroundStyle": "none",
+          "backgroundColor": "#0f172a",
+          "backgroundOpacity": 0,
+          "highlightEffect": "none",
+          "highlightColor": "#ffffff",
+          "highlightIntensity": 24
+        },
+        "romanization": {
+          "fontFamily": "inherit",
+          "customFontFamily": "",
+          "fontSize": 13,
+          "fontWeight": 400,
+          "lineHeight": 1.25,
+          "letterSpacing": 0,
+          "fontStyle": "normal",
+          "align": "center",
+          "colorMode": "theme",
+          "color": "#ffffff",
+          "opacity": 70,
+          "backgroundStyle": "none",
+          "backgroundColor": "#0f172a",
+          "backgroundOpacity": 0,
+          "highlightEffect": "none",
+          "highlightColor": "#ffffff",
+          "highlightIntensity": 24
+        }
+      }
+    }
+  },
+  "desktopLyrics": {
+    "desktopLyrics": {
+      "version": 3,
+      "placement": "desktop",
+      "taskbarWidth": 320,
+      "taskbarOffset": 8,
+      "taskbarFontSize": 18,
+      "enabled": false,
+      "windowWidth": 960,
+      "windowHeight": 196,
+      "windowX": -1,
+      "windowY": -1,
+      "alwaysOnTop": true,
+      "locked": false,
+      "fontFamily": "MiSans",
+      "fontSize": 36,
+      "fontWeight": 400,
+      "lineGap": 12,
+      "palette": "sunset",
+      "customActiveColor": "#f3a6a6",
+      "customInactiveColor": "#f4e4df",
+      "inactiveOpacity": 48,
+      "translationVisible": false,
+      "romanizationVisible": false,
+      "displayMode": "double",
+      "writingMode": "horizontal",
+      "textAlign": "center",
+      "textOutline": true,
+      "backgroundOpacity": 0,
+      "shadowStrength": 55,
+      "motionIntensity": 70,
+      "hideWhenPaused": false,
+      "pauseHideDelaySeconds": 5
+    }
+  }
+}

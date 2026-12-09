@@ -14,6 +14,7 @@ use tae::types::{
     AudioProcessingSettings, DspGraphConfig, DspNode, DspNodeType, VisualizationOptions,
 };
 use tempfile::TempDir;
+use twilight_core::navigation::{build_navigation_pages_for, builtin_navigation_pages_for};
 use twilight_core::{
     AppCore, AppCorePaths, AppLocale, AppSettings, BackStack, CommandPaletteContext,
     CommandPaletteGroup, CommandPaletteRegistry, CoreRuntimeInfo, HistoryCommandRouter,
@@ -25,10 +26,11 @@ use twilight_core::{
     PlaybackClockSample, PlaybackClockTransition, PlaybackCoordinator, PlaybackOrderMode,
     PlaybackResumeMode, PlaybackSampleSource, PlaybackTransportState, PlaybackWorkspacePersistence,
     PreviousButtonAction, RecentScope, SacdIsoProbe, SacdIsoSubTrack, ScanMode, ScanOptions,
-    SettingsStore, SleepTimerAction, SleepTimerController, SleepTimerMode, SleepTimerSettings,
-    StreamingPageTab, TrackActivationMode, TrackLyricsRequest, WatchChangeKind,
-    all_canonical_navigation_targets, build_navigation_pages, build_sidebar_entries,
-    build_tae_queue_item, builtin_navigation_pages, create_navigation_page_draft,
+    SettingsStore, SidebarGroupId, SleepTimerAction, SleepTimerController, SleepTimerMode,
+    SleepTimerSettings, StreamingPageTab, TrackActivationMode, TrackLyricsRequest, Translator,
+    WatchChangeKind, all_canonical_navigation_targets, build_navigation_pages,
+    build_sidebar_entries, build_tae_queue_item, builtin_navigation_pages,
+    create_navigation_page_draft,
     filter_command_palette_actions, format_message, is_listening_stats_day,
     is_navigation_page_visible, match_system_locale, message_keys, move_navigation_page,
     order_navigation_pages, parse_sacd_iso_metadata_json, resolve_locale, sidebar_group_id,
@@ -113,8 +115,8 @@ impl SacdIsoProbe for MockSacdProbe {
 fn i18n_catalog_parity_formatting_and_locale_resolution() {
     let zh_keys: HashSet<&str> = message_keys(AppLocale::ZhCn).into_iter().collect();
     let en_keys: HashSet<&str> = message_keys(AppLocale::EnUs).into_iter().collect();
-    assert_eq!(zh_keys.len(), 475);
-    assert_eq!(en_keys.len(), 475);
+    assert_eq!(zh_keys.len(), 499);
+    assert_eq!(en_keys.len(), 499);
     assert_eq!(zh_keys, en_keys);
 
     assert_eq!(match_system_locale("zh-Hans-CN"), Some(AppLocale::ZhCn));
@@ -154,6 +156,17 @@ fn i18n_catalog_parity_formatting_and_locale_resolution() {
         translate_with(AppLocale::ZhCn, "missing.{name}", &params),
         "missing.夜航星"
     );
+}
+
+#[test]
+fn editing_current_lyrics_preserves_imported_named_profiles() {
+    let dir=TempDir::new().unwrap();let file=dir.path().join("settings.json");
+    let preset=serde_json::json!({"schemaVersion":1,"activeId":"custom-reading","custom":[{"id":"custom-reading","name":"阅读","appearance":{"focusLineCount":3}}]});
+    std::fs::write(&file,serde_json::to_vec(&serde_json::json!({"lyricsPresets":preset})).unwrap()).unwrap();
+    let store=SettingsStore::load_or_default(&file,&dir.path().join("cache")).unwrap();
+    store.update(|s|s.lyrics_appearance=Some(serde_json::json!({"fontSize":20}))).unwrap();
+    let disk:serde_json::Value=serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    assert_eq!(disk["lyricsPresets"],preset);assert_eq!(disk["lyricsAppearance"]["fontSize"],20);
 }
 
 #[test]
@@ -532,6 +545,7 @@ fn playback_clock_sleep_timer_coordinator_and_live_tae_integration() {
     let mut eq_params = serde_json::Map::new();
     eq_params.insert("preampDb".to_string(), serde_json::json!(1.0));
     dsp_cfg.nodes.push(DspNode {
+        extra: Default::default(),
         id: "eq-main".to_string(),
         node_type: DspNodeType::Equalizer,
         enabled: true,
@@ -970,6 +984,61 @@ fn navigation_command_palette_lyrics_and_listening_stats() {
             .any(|a| a.group == CommandPaletteGroup::Settings)
     );
 
+    // 2b. English navigation pages, sidebar group names, and Command Palette localization
+    let en_pages = builtin_navigation_pages_for(AppLocale::EnUs);
+    assert_eq!(en_pages.len(), 16);
+    assert_eq!(en_pages[0].title, "Home");
+    assert_eq!(SidebarGroupId::Streaming.label(AppLocale::EnUs), "Streaming");
+    assert_eq!(
+        SidebarGroupId::LocalLibrary.label(AppLocale::EnUs),
+        "Music Library"
+    );
+    let en_actions = CommandPaletteRegistry::build_actions(
+        &CommandPaletteContext {
+            has_current_track: false,
+            playing: false,
+            lyrics_visible: false,
+            queue_len: 0,
+            can_undo_queue: false,
+            translator: Some(Translator::new(AppLocale::EnUs)),
+            ..Default::default()
+        },
+        &build_navigation_pages_for(AppLocale::EnUs, &[]),
+    );
+    let has_cjk = |s: &str| s.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c));
+    for action in &en_actions {
+        assert!(
+            !has_cjk(&action.title),
+            "unexpected CJK in en-US action title {}: {:?}",
+            action.id,
+            action.title
+        );
+        assert!(
+            !has_cjk(&action.description),
+            "unexpected CJK in en-US action description {}: {:?}",
+            action.id,
+            action.description
+        );
+        if let Some(reason) = &action.disabled_reason {
+            assert!(
+                !has_cjk(reason),
+                "unexpected CJK in en-US disabled_reason {}: {:?}",
+                action.id,
+                reason
+            );
+        }
+    }
+    assert!(
+        filter_command_palette_actions(&en_actions, "Equalizer")
+            .iter()
+            .any(|a| a.id == "equalizer")
+    );
+    assert!(
+        filter_command_palette_actions(&en_actions, "Settings")
+            .iter()
+            .any(|a| a.id == "settings")
+    );
+
     // 3. LyricsSessionController & ListeningStatsService
     let dir = TempDir::new().unwrap();
     let db = TwilightDb::open(dir.path().join("analytics.sqlite")).unwrap();
@@ -1114,6 +1183,11 @@ fn app_core_bootstrap_legacy_sync_and_runtime_info() {
         .with_legacy_userdata_dir(&legacy_dir);
     let core = AppCore::bootstrap(paths, None, true).unwrap();
 
+    assert!(
+        core.last_legacy_sync_error().is_none(),
+        "{:?}",
+        core.last_legacy_sync_error()
+    );
     assert_eq!(core.resolved_locale(), AppLocale::EnUs);
     assert!((core.settings().snapshot().software_volume - 0.55).abs() < 1e-6);
 
@@ -1129,4 +1203,36 @@ fn app_core_bootstrap_legacy_sync_and_runtime_info() {
     assert_eq!(pref, PreferenceState::Favorite);
 
     core.shutdown().unwrap();
+}
+
+#[test]
+fn lyric_edits_are_per_recording_and_conflicts_preserve_the_newest_document(){
+    let dir=TempDir::new().unwrap();let db=TwilightDb::open(dir.path().join("lyrics.sqlite")).unwrap();
+    let path=dir.path().join("lyrics.json");let controller=LyricsSessionController::load_or_default(db.clone(),&path).unwrap();
+    let first=LyricTrackOverride{original:Some("first".into()),..Default::default()};
+    let linked=dir.path().join("associated.lrc");
+    controller.save_sidecar_lrc("one",&linked,"[00:01.00]File original").unwrap();
+    let read_link=||db.read(|c|Ok(c.query_row("SELECT lrc_path FROM lyrics_overrides WHERE track_id='one'",[],|r|r.get::<_,String>(0))?)).unwrap();
+    let original_link=read_link();
+    controller.edit_track_lyrics("one",None,first.clone()).unwrap();
+    let (old,_,_)=controller.track_preferences("one");
+    controller.edit_track_lyrics("two",None,first.clone()).unwrap();
+    controller.toggle_display_layer(1).unwrap();controller.set_global_offset_ms(123).unwrap();
+    let mut second=first.clone();second.original=Some("second".into());controller.edit_track_lyrics("one",old.as_ref(),second.clone()).unwrap();
+    assert!(controller.edit_track_lyrics("one",old.as_ref(),first).is_err());
+    assert_eq!(read_link(),original_link);
+    let loaded=LyricsSessionController::load_or_default(db,&path).unwrap();let(entry,vis,offset)=loaded.track_preferences("one");
+    assert_eq!(entry.unwrap().original,second.original);assert!(!vis[1]);assert_eq!(offset,123);assert!(loaded.track_preferences("two").0.is_some());
+}
+
+
+#[test]
+fn lyric_persistence_failure_keeps_the_active_track_and_display_flags_unchanged(){
+    let dir=TempDir::new().unwrap();
+    let db=TwilightDb::open(dir.path().join("lyrics.sqlite")).unwrap();
+    let parent=dir.path().join("unavailable");let ctrl=LyricsSessionController::load_or_default(db,parent.join("lyrics.json")).unwrap();
+    std::fs::write(parent,"cannot be a directory").unwrap();
+    assert!(ctrl.edit_track_lyrics("one",None,LyricTrackOverride::default()).is_err());
+    assert!(ctrl.set_global_offset_ms(700).is_err());assert!(ctrl.toggle_display_layer(1).is_err());
+    assert_eq!(ctrl.track_preferences("one"),(None,[true,true,false],0));
 }

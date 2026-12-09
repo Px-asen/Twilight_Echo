@@ -10,7 +10,20 @@ description = "Core playback, queue, library, DSP orchestration, settings, and d
 [lints]
 workspace = true
 
+[features]
+provider-fixtures = ["twilight-plugins/provider-fixtures"]
+visual-tests = []
+
 [dependencies]
+base64 = "0.22.1"
+chrono = { version = "0.4", features = ["serde"] }
+zip = { version = "2.6", default-features = false, features = ["deflate"] }
+image = {version="0.25.1",default-features=false,features=["jpeg","png","webp","gif","bmp","ico","tiff"]}
+resvg = {version="0.46.0",default-features=false,features=["text","raster-images"]}
+unicode-normalization="0.1"
+regex="1"
+url="2"
+tempfile = "3.27.0"
 crossbeam-channel = "0.5.17"
 notify = "8.2.2"
 parking_lot = "0.12.5"
@@ -18,6 +31,7 @@ rayon = "1.12.0"
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+rquickjs = {version="0.14",features=["full-async","parallel"]}
 sha2 = "0.10.9"
 tae.workspace = true
 thiserror.workspace = true
@@ -32,5 +46,6 @@ twilight-theme.workspace = true
 uuid = { version = "1.29.3", features = ["v4"] }
 walkdir = "2.5.0"
 
+
 [dev-dependencies]
-tempfile = "3.27.0"
+tokio-rustls = "0.26"

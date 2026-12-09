@@ -39,6 +39,33 @@ impl AppLocale {
 
     /// All supported locales.
     pub const ALL: [Self; 2] = [Self::ZhCn, Self::EnUs];
+
+    /// Encodes this locale into a compact integer for lock-free atomic storage.
+    #[inline]
+    pub const fn to_u8(self) -> u8 {
+        match self {
+            Self::ZhCn => 0,
+            Self::EnUs => 1,
+        }
+    }
+
+    /// Decodes a locale from [`Self::to_u8`], defaulting to [`Self::ZhCn`].
+    #[inline]
+    pub const fn from_u8(raw: u8) -> Self {
+        match raw {
+            1 => Self::EnUs,
+            _ => Self::ZhCn,
+        }
+    }
+}
+
+/// Selects a static string literal for `locale` (`zh-CN` baseline vs `en-US`).
+#[inline]
+pub const fn pick(locale: AppLocale, zh: &'static str, en: &'static str) -> &'static str {
+    match locale {
+        AppLocale::ZhCn => zh,
+        AppLocale::EnUs => en,
+    }
 }
 
 impl fmt::Display for AppLocale {
@@ -48,7 +75,7 @@ impl fmt::Display for AppLocale {
 }
 
 /// User language setting (`system` follows the OS locale).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum LanguagePreference {
     /// Follow the host operating system locale.
@@ -63,7 +90,21 @@ pub enum LanguagePreference {
     EnUs,
 }
 
+impl<'de> Deserialize<'de> for LanguagePreference {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        Ok(value.as_str().map(Self::parse_lossy).unwrap_or_default())
+    }
+}
+
 impl LanguagePreference {
+    pub const fn tag(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::ZhCn => "zh-CN",
+            Self::EnUs => "en-US",
+        }
+    }
     /// Parses a persisted raw language tag (`"system"`, `"zh-CN"`, `"zh-Hans-CN"`, `"en-GB"`, etc.)
     /// into a normalized [`LanguagePreference`].
     pub fn parse_lossy(raw: &str) -> Self {

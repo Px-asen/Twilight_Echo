@@ -1,0 +1,472 @@
+//! Source resolution for the native current/next window. Queues retain recording identities,
+//! not short-lived CDN addresses. Jumping to an unvisited page obtains a fresh audio grant.
+use super::{IoRuntimeGuard, LocalFileSeekableStream};
+use crate::{CoreError, CoreResult};
+use parking_lot::RwLock;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    collections::VecDeque,
+    path::PathBuf,
+    sync::{Arc, OnceLock, Weak, atomic::AtomicBool},
+};
+use tae::SeekableInputStream;
+use tokio::sync::{Mutex, watch};
+use twilight_db::queue::{QueueEntryView, QueueInsertItem, QueuePlaybackWindow};
+use twilight_plugins::{
+    PluginManager,
+    mv_media::{MediaReader, RecordingSource},
+};
+#[path="provider_audio/legacy_search.rs"] mod legacy_search;
+const PREFIX: &str = "twilight-provider://audio/";
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Binding {
+    provider_id: String,
+    plugin_id: String,
+    // Library history can outlive a registration. Only resolve the currently registered owner
+    // on activation; queue construction must not fetch or use any recorded media URL.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    from_history: bool,
+    quality: String,
+    token: String,
+}
+#[derive(Clone)]
+pub(super) struct Record {
+    binding: Binding,
+    dto: Value,
+}
+impl Record {
+    fn read(raw: &str) -> Option<Self> {
+        let mut dto: Value = serde_json::from_str(raw).ok()?;
+        let binding: Binding =
+            serde_json::from_value(dto.as_object_mut()?.remove("nativeProviderAudio")?).ok()?;
+        if binding.provider_id.is_empty()
+            || (binding.plugin_id.is_empty() && !binding.from_history)
+            || binding.token.is_empty()
+        {
+            return None;
+        }
+        Some(Self { binding, dto })
+    }
+}
+pub(super) fn queue_item(
+    track: &Value,
+    provider: &str,
+    plugin: &str,
+    quality: &str,
+) -> CoreResult<QueueInsertItem> {
+    queue_item_for(track, provider, plugin, quality, crate::i18n::AppLocale::ZhCn)
+}
+pub(super) fn queue_item_for(
+    track: &Value,
+    provider: &str,
+    plugin: &str,
+    quality: &str,
+    locale: crate::i18n::AppLocale,
+) -> CoreResult<QueueInsertItem> {
+    make_queue_item(track, provider, plugin, quality, false, locale)
+}
+pub(super) fn history_queue_item(
+    track: &Value,
+    provider: &str,
+    quality: &str,
+) -> CoreResult<QueueInsertItem> {
+    history_queue_item_for(track, provider, quality, crate::i18n::AppLocale::ZhCn)
+}
+pub(super) fn history_queue_item_for(
+    track: &Value,
+    provider: &str,
+    quality: &str,
+    locale: crate::i18n::AppLocale,
+) -> CoreResult<QueueInsertItem> {
+    make_queue_item(track, provider, "", quality, true, locale)
+}
+fn make_queue_item(
+    track: &Value,
+    provider: &str,
+    plugin: &str,
+    quality: &str,
+    from_history: bool,
+    locale: crate::i18n::AppLocale,
+) -> CoreResult<QueueInsertItem> {
+    let mut dto = track.clone();
+    let id = dto["id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| {
+            CoreError::invalid_arg(crate::i18n::pick(
+                locale,
+                "音源曲目标识为空",
+                "Provider track ID is empty",
+            ))
+        })?
+        .to_owned();
+    let record = dto
+        .as_object_mut()
+        .ok_or_else(|| {
+            CoreError::invalid_arg(crate::i18n::pick(
+                locale,
+                "无效音源曲目",
+                "Invalid provider track",
+            ))
+        })?;
+    for key in [
+        "streamUrl",
+        "url",
+        "audioUrl",
+        "filePath",
+        "portablePath",
+        "cachedPath",
+        "providerSource",
+        "sacdSource",
+        "networkSource",
+        "headers",
+        "referer",
+        "queueEntryId",
+        "nativeProviderAudio",
+    ] {
+        record.remove(key);
+    }
+    record.insert("source".into(), provider.into());
+    record.insert("playlistSourceSnapshot".into(), true.into());
+    record.insert(
+        "nativeProviderAudio".into(),
+        serde_json::to_value(Binding {
+            provider_id: provider.into(),
+            plugin_id: plugin.into(),
+            from_history,
+            quality: quality.into(),
+            token: uuid::Uuid::new_v4().to_string(),
+        })?,
+    );
+    Ok(QueueInsertItem {
+        track_id: id,
+        snapshot_json: Some(dto.to_string()),
+    })
+}
+pub(crate) fn legacy_ticket(entry:&QueueEntryView)->bool{
+    entry.snapshot_json.as_deref().is_some_and(|raw|!matches!(legacy_search::inspect(entry,raw,""),legacy_search::Legacy::NotApplicable))
+}
+pub(crate) fn source(entry: &QueueEntryView) -> Option<String> {
+    let raw = entry.snapshot_json.as_deref()?;
+    if !(raw.contains("\"nativeProviderAudio\"") && Record::read(raw).is_some()) && matches!(legacy_search::inspect(entry,raw,""),legacy_search::Legacy::NotApplicable){return None}
+    Some(format!("{PREFIX}{}", entry.entry_id))
+}
+pub(crate) struct Slots {
+    external_queues:RwLock<std::collections::HashMap<String,(twilight_db::TwilightDb,String)>>,
+    legacy_quality:RwLock<&'static str>,
+    restore_error:RwLock<Option<(String,String)>>,
+    electron_slots:RwLock<Vec<(String,String)>>,
+    rows: RwLock<Vec<(String, Record)>>,
+    pub(crate) attached: AtomicBool,
+    settings: OnceLock<Weak<crate::settings::SettingsStore>>,
+}
+impl Slots {
+    pub(crate) fn new(quality:crate::settings::NcmPlaybackQuality)->Self{
+        Self{external_queues:Default::default(),rows:Default::default(),attached:Default::default(),restore_error:Default::default(),electron_slots:Default::default(),legacy_quality:RwLock::new(super::ncm_quality_str(quality)),settings:OnceLock::new()}
+    }
+    pub(crate) fn attach_settings(&self, store: &Arc<crate::settings::SettingsStore>) {
+        let _ = self.settings.set(Arc::downgrade(store));
+    }
+    fn resolved_locale(&self) -> crate::i18n::AppLocale {
+        self.settings
+            .get()
+            .and_then(Weak::upgrade)
+            .map(|s| s.resolved_locale())
+            .unwrap_or(crate::i18n::AppLocale::ZhCn)
+    }
+    pub(crate) fn set_legacy_quality(&self,q:crate::settings::NcmPlaybackQuality){*self.legacy_quality.write()=super::ncm_quality_str(q);}
+    pub(crate) fn legacy_failure(&self,entry:&QueueEntryView)->Option<CoreError>{
+        let locale = self.resolved_locale();
+        let raw=entry.snapshot_json.as_deref()?;
+        match legacy_search::inspect(entry,raw,""){
+            legacy_search::Legacy::NotApplicable if self.original_source(entry).is_some()=>Some(CoreError::Conflict(crate::i18n::pick(locale, "原版队列中的音源录音未能加载，请检查该音源登录与权限后重试", "Provider recording in the legacy queue failed to load; please check login and permissions and retry").into())),
+            legacy_search::Legacy::NotApplicable=>None,
+            legacy_search::Legacy::Incomplete=>Some(CoreError::Conflict(crate::i18n::pick(locale, "旧队列中缺少可核实的录音标识，请从音源重新选择这首歌", "Legacy queue is missing a verifiable recording ID; please re-select this song from the provider").into())),
+            legacy_search::Legacy::Known(_)=>{
+                let uri=format!("{PREFIX}{}",entry.entry_id);
+                let mut f=self.restore_error.write();
+                if f.as_ref().is_some_and(|(key,_)|key==&uri){Some(CoreError::Conflict(f.take()?.1))}else{None}
+            }
+        }
+    }
+    pub(crate) fn bind(&self, win: &QueuePlaybackWindow) {
+        let mut rows=Vec::with_capacity(2);let mut originals=Vec::new();let q=*self.legacy_quality.read();
+        for e in win.current.iter().chain(win.next.iter()){
+            let Some(raw)=e.snapshot_json.as_deref()else{continue};
+            let rec=if let Some(record)=raw.contains("\"nativeProviderAudio\"").then(||Record::read(raw)).flatten(){Some(record)}
+                else{match legacy_search::inspect(e,raw,q){
+                    legacy_search::Legacy::Known(r)=>Some(r),
+                    legacy_search::Legacy::NotApplicable if matches!(win.queue.source_kind.as_str(),"legacy"|"electron-active")=>{
+                        match legacy_search::electron(e,raw,q){
+                            legacy_search::Legacy::Known(r)=>{originals.push((e.entry_id.clone(),e.track_id.clone()));Some(r)}
+                            legacy_search::Legacy::Incomplete=>{originals.push((e.entry_id.clone(),e.track_id.clone()));None}
+                            legacy_search::Legacy::NotApplicable=>None
+                        }
+                    }
+                    _=>None
+                }};
+            if let Some(r)=rec{rows.push((e.entry_id.clone(),r));}
+        }
+        *self.electron_slots.write()=originals;*self.rows.write()=rows;
+    }
+    pub(crate) fn original_source(&self,e:&QueueEntryView)->Option<String>{
+        self.electron_slots.read().iter().any(|(occ,tid)|occ==&e.entry_id && tid==&e.track_id).then(||format!("{PREFIX}{}",e.entry_id))
+    }
+    pub(crate) fn register_external_queue(&self,owner:&str,db:&twilight_db::TwilightDb,id:Option<&str>){let mut q=self.external_queues.write();if let Some(id)=id{q.insert(owner.into(),(db.clone(),id.into()));}else{q.remove(owner);}}
+    fn find(&self, source: &str) -> Option<Record> {
+        let id = source.strip_prefix(PREFIX)?;
+        let current=self.rows
+            .read()
+            .iter()
+            .find(|(k, _)| k == id)
+            .map(|x| x.1.clone());
+        if current.is_some(){return current}
+        // Explicit session ownership allows independent decoders to resolve only their
+        // registered durable queues, without replacing the main player's current slots.
+        let queues=self.external_queues.read().values().cloned().collect::<Vec<_>>();
+        for(db,queue)in queues{let raw=db.read(|c|{use rusqlite::OptionalExtension;Ok(c.query_row("SELECT payload_json FROM queue_snapshots WHERE queue_id=?1 AND entry_id=?2",rusqlite::params![queue,id],|r|r.get::<_,String>(0)).optional()?)}).ok().flatten();if let Some(r)=raw.as_deref().and_then(Record::read){return Some(r)}}None
+    }
+}
+#[cfg(test)]mod session_tests{
+    use super::*;
+    #[test]fn independent_queue_bindings_survive_main_window_rebind_and_revoke(){
+        let dir=tempfile::tempdir().unwrap();let db=twilight_db::TwilightDb::open(dir.path().join("library.sqlite")).unwrap();
+        let item=queue_item(&serde_json::json!({"id":"provider-a","title":"A"}),"qa","plugin.qa","high").unwrap();
+        let q=twilight_db::queue::create_library_queue(&db,None,&[item],twilight_db::queue::QueueOrder::Original,None,Some(0),"zone",None).unwrap();
+        let entry=twilight_db::queue::read_queue_page(&db,&q.id,0,1).unwrap().items.remove(0);let uri=source(&entry).unwrap();let slots=Slots::new(crate::settings::NcmPlaybackQuality::default());
+        assert!(slots.find(&uri).is_none());slots.register_external_queue("zone:a",&db,Some(&q.id));assert_eq!(slots.find(&uri).unwrap().binding.provider_id,"qa");
+        let other=twilight_db::queue::create_library_queue(&db,None,&[],twilight_db::queue::QueueOrder::Original,None,None,"main",None).unwrap();slots.bind(&twilight_db::queue::get_queue_playback_window(&db,&other.id).unwrap());assert!(slots.find(&uri).is_some());
+        slots.register_external_queue("zone:a",&db,None);assert!(slots.find(&uri).is_none());
+    }
+}
+#[derive(Clone)]
+enum Bytes {
+    Remote(Arc<MediaReader>),
+    File(PathBuf),
+}
+struct Prepared {
+    token: String,
+    context: String,
+    bytes: Bytes,
+    expires: i64,
+    refresh_at: i64,
+}
+pub(super) struct Host {
+    pm: Arc<PluginManager>,
+    root: PathBuf,
+    slots: Arc<Slots>,
+    io: Arc<IoRuntimeGuard>,
+    recent: Mutex<VecDeque<Prepared>>,
+    settings: OnceLock<Weak<crate::settings::SettingsStore>>,
+}
+impl Host {
+    pub(super) fn new(
+        pm: Arc<PluginManager>,
+        root: PathBuf,
+        slots: Arc<Slots>,
+        io: Arc<IoRuntimeGuard>,
+    ) -> Self {
+        Self {
+            pm,
+            root,
+            slots,
+            io,
+            recent: Default::default(),
+            settings: OnceLock::new(),
+        }
+    }
+    pub(super) fn attach_settings(&self, store: &Arc<crate::settings::SettingsStore>) {
+        let _ = self.settings.set(Arc::downgrade(store));
+    }
+    fn resolved_locale(&self) -> crate::i18n::AppLocale {
+        self.settings
+            .get()
+            .and_then(Weak::upgrade)
+            .map(|s| s.resolved_locale())
+            .unwrap_or(self.slots.resolved_locale())
+    }
+    async fn resolve(&self, r: &Record) -> CoreResult<Bytes> {
+        let locale = self.resolved_locale();
+        let now = super::now_epoch_ms();
+        let b = &r.binding;
+        if b.from_history && matches!(b.provider_id.as_str(),"local"|"network"|"podcast"|"radio"){
+            return Err(CoreError::NotFound(crate::i18n::pick(locale, "此历史来源已不可用，请重新选择可用的录音", "This history source is no longer available; please select an available recording again").into()));
+        }
+        let (registration, context) = self
+            .pm
+            .browse_identity(&b.provider_id)
+            .await?
+            .filter(|(p, _)| {
+                (b.from_history || p.plugin_id == b.plugin_id)
+                    && p.health.as_ref().is_none_or(|h| h["available"] != false)
+            })
+            .ok_or_else(|| CoreError::Conflict(crate::i18n::pick(locale, "音源不可用", "Audio source is unavailable").into()))?;
+        let mut refresh = {
+            let cache = self.recent.lock().await;
+            if let Some(p) = cache
+                .iter()
+                .find(|p| p.token == b.token && p.context == context && p.refresh_at > now)
+            {
+                return Ok(p.bytes.clone());
+            }
+            cache
+                .iter()
+                .any(|p| p.token == b.token && p.context == context)
+        };
+        let (bytes, expires) = loop {
+            let result = self
+                .pm
+                .resolve_recording(
+                    &registration.plugin_id,
+                    &b.provider_id,
+                    &r.dto,
+                    &b.quality,
+                    refresh,
+                )
+                .await?;
+            match result {
+                RecordingSource::Remote { media, expires_at } => {
+                    let expires = expires_at.unwrap_or_else(|| super::now_epoch_ms() + 480_000);
+                    if expires <= super::now_epoch_ms() {
+                        if !refresh {
+                            refresh = true;
+                            continue;
+                        }
+                        return Err(CoreError::Conflict(
+                            crate::i18n::pick(
+                                locale,
+                                "音频播放授权已过期",
+                                "Audio playback authorization expired",
+                            )
+                            .into(),
+                        ));
+                    }
+                    let reader = media.open().await?;
+                    break (Bytes::Remote(Arc::new(reader)), expires);
+                }
+                RecordingSource::ManagedCache(path) => {
+                    let (path, root) = (
+                        std::fs::canonicalize(path)?,
+                        std::fs::canonicalize(&self.root)?,
+                    );
+                    if !path.starts_with(root) || !path.is_file() {
+                        return Err(CoreError::invalid_arg(crate::i18n::pick(
+                            locale,
+                            "音频不在已授权的音源缓存中",
+                            "Audio is not in an authorized provider cache",
+                        )));
+                    }
+                    break (Bytes::File(path), i64::MAX);
+                }
+            }
+        };
+        if !self
+            .pm
+            .browse_identity(&b.provider_id)
+            .await?
+            .is_some_and(|(p, s)| {
+                s == context
+                    && p.plugin_id == registration.plugin_id
+                    && p.health.as_ref().is_none_or(|h| h["available"] != false)
+            })
+        {
+            return Err(CoreError::Conflict(
+                crate::i18n::pick(locale, "音源或账号已变化", "Provider or account changed")
+                    .into(),
+            ));
+        }
+        let mut cache = self.recent.lock().await;
+        cache.retain(|p| p.token != b.token && p.expires > now);
+        while cache.len() >= 4 {
+            cache.pop_front();
+        }
+        cache.push_back(Prepared {
+            token: b.token.clone(),
+            context,
+            bytes: bytes.clone(),
+            refresh_at: expires - 120_000.min((expires - super::now_epoch_ms()).max(0) / 2),
+            expires,
+        });
+        Ok(bytes)
+    }
+    pub(super) fn open(self: &Arc<Self>, source: &str) -> Option<Box<dyn SeekableInputStream>> {
+        let locale = self.resolved_locale();
+        let record = self.slots.find(source)?;
+        let host = self.clone();
+        let restored=record.binding.token.starts_with("restored:");
+        let provider=record.binding.provider_id.clone();
+        let bytes=match self.io.run_blocking(async move{host.resolve(&record).await})? {
+            Ok(b)=>b,
+            Err(e)=>{
+                if restored{
+                    let reason=e.to_string();
+                    let lower = reason.to_ascii_lowercase();
+                    let hint=if reason.contains("登录")||lower.contains("login")||lower.contains("sign in"){
+                        crate::i18n::pick(locale, "请登录该音源后重试", "Please sign in to this provider and retry")
+                    }else if reason.contains("授权")||reason.contains("权限")||lower.contains("auth")||lower.contains("permission")||lower.contains("expired"){
+                        crate::i18n::pick(locale, "请检查音源授权后重试", "Please check provider authorization and retry")
+                    }else{
+                        crate::i18n::pick(locale, "请检查音源是否启用、账号权限和网络，然后重试", "Please check that the provider is enabled, account permissions, and network, then retry")
+                    };
+                    *self.slots.restore_error.write()=Some((source.into(),match locale{
+                        crate::i18n::AppLocale::ZhCn => format!("无法恢复 {provider} 的录音：{hint}"),
+                        crate::i18n::AppLocale::EnUs => format!("Failed to restore {provider} recording: {hint}"),
+                    }));
+                }
+                return None;
+            }
+        };
+        match bytes {
+            Bytes::File(p) => Some(Box::new(LocalFileSeekableStream::open(p).ok()?)),
+            Bytes::Remote(reader) => Some(Box::new(Stream {
+                reader,
+                io: self.io.clone(),
+                stop: watch::channel(false).0,
+            })),
+        }
+    }
+    pub(super) async fn prime(&self, item: &QueueInsertItem) -> CoreResult<()> {
+        let r = item
+            .snapshot_json
+            .as_deref()
+            .and_then(Record::read)
+            .ok_or_else(|| {
+                CoreError::invalid_arg(crate::i18n::pick(
+                    self.resolved_locale(),
+                    "无效的音源队列条目",
+                    "Invalid provider queue entry",
+                ))
+            })?;
+        self.resolve(&r).await?;
+        Ok(())
+    }
+}
+struct Stream {
+    reader: Arc<MediaReader>,
+    io: Arc<IoRuntimeGuard>,
+    stop: watch::Sender<bool>,
+}
+impl SeekableInputStream for Stream {
+    fn size(&self) -> i64 {
+        self.reader.byte_len() as i64
+    }
+    fn read_at(&self, offset: u64, dst: &mut [u8]) -> i32 {
+        if dst.is_empty() {
+            return 0;
+        }
+        let mut stop = self.stop.subscribe();
+        let reader = self.reader.clone();
+        let len = dst.len();
+        let data=self.io.run_blocking(async move{let mut buf=vec![0;len];let n=tokio::select!{
+            biased;_=stop.wait_for(|s|*s)=>return None,r=reader.read_at(offset,&mut buf)=>r.ok()?
+        };buf.truncate(n);Some(buf)}).flatten();
+        let Some(data) = data else { return -1 };
+        dst[..data.len()].copy_from_slice(&data);
+        data.len() as i32
+    }
+    fn cancel(&self) {
+        self.stop.send_replace(true);
+    }
+}
