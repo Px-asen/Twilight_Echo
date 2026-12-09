@@ -2,8 +2,8 @@
 //! `.bak` staging, startup reverse-order rollback recovery, explicit undo,
 //! strict input/cover validation, and `lofty` + DSD tag persistence.
 
+use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -20,7 +20,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::atomic_json::{
-    JsonFileLoadResult, JsonFileOptions, load_json_file_with_backup, write_json_value_atomic,
+    JsonFileLoadResult, JsonFileOptions, clear_json_file_artifacts, load_json_file_with_backup,
+    try_clear_json_file_artifacts, write_json_value_atomic,
 };
 use crate::audio_formats::{
     read_dff_metadata, read_dsf_metadata, write_dff_id3v2_tag, write_dsf_id3v2_tag,
@@ -36,6 +37,7 @@ pub const MAX_COVER_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_COVER_DIMENSION: u32 = 4_096;
 pub const MAX_COVER_PIXELS: u64 = 16_777_216;
 pub const TAG_WRITE_JOURNAL_FILE: &str = "tag-write-journal.json";
+pub const TAG_WRITE_LAST_COMPLETED_JOURNAL_FILE: &str = "last-completed-journal.json";
 pub const TAG_WRITE_JOURNAL_MAX_BYTES: usize = 2 * 1024 * 1024;
 
 static BATCH_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -116,6 +118,79 @@ pub struct TagWriteInput {
 pub struct TagWriteItem {
     pub file_path: PathBuf,
     pub tags: TagWriteInput,
+}
+
+impl TagWriteInput {
+    pub fn has_any_update(&self) -> bool {
+        !self.title.is_keep()
+            || !self.artists.is_keep()
+            || !self.album.is_keep()
+            || !self.album_artists.is_keep()
+            || !self.track_number.is_keep()
+            || !self.disc_number.is_keep()
+            || !self.year.is_keep()
+            || !self.genres.is_keep()
+            || !self.composer.is_keep()
+            || !self.conductor.is_keep()
+            || !self.comment.is_keep()
+            || !self.bpm.is_keep()
+            || !self.initial_key.is_keep()
+            || !self.isrc.is_keep()
+            || !self.lyricist.is_keep()
+            || !self.work.is_keep()
+            || !self.movement.is_keep()
+            || !self.disc_subtitle.is_keep()
+            || !matches!(self.cover, TagCoverUpdate::Keep)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplayGainTagWriteInput {
+    #[serde(default)]
+    pub replaygain_track_gain: TagFieldUpdate<String>,
+    #[serde(default)]
+    pub replaygain_track_peak: TagFieldUpdate<String>,
+    #[serde(default)]
+    pub replaygain_album_gain: TagFieldUpdate<String>,
+    #[serde(default)]
+    pub replaygain_album_peak: TagFieldUpdate<String>,
+    #[serde(default)]
+    pub r128_track_gain: TagFieldUpdate<String>,
+    #[serde(default)]
+    pub r128_album_gain: TagFieldUpdate<String>,
+}
+
+impl ReplayGainTagWriteInput {
+    pub fn has_any_update(&self) -> bool {
+        !self.replaygain_track_gain.is_keep()
+            || !self.replaygain_track_peak.is_keep()
+            || !self.replaygain_album_gain.is_keep()
+            || !self.replaygain_album_peak.is_keep()
+            || !self.r128_track_gain.is_keep()
+            || !self.r128_album_gain.is_keep()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplayGainTagWriteItem {
+    pub file_path: PathBuf,
+    pub tags: ReplayGainTagWriteInput,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TagWriteJournalSummary {
+    pub batch_id: String,
+    pub state: TagWriteJournalState,
+    pub started_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_at_ms: Option<i64>,
+    pub interrupted: bool,
+    pub entry_count: usize,
+    pub written_paths: Vec<PathBuf>,
+    pub backup_available: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -202,9 +277,53 @@ pub fn tag_journal_path(backup_root: &Path) -> PathBuf {
     backup_root.join(TAG_WRITE_JOURNAL_FILE)
 }
 
-pub fn tag_backup_path(backup_root: &Path, file_path: &Path) -> PathBuf {
+pub fn tag_completed_journal_path(backup_root: &Path) -> PathBuf {
+    backup_root.join(TAG_WRITE_LAST_COMPLETED_JOURNAL_FILE)
+}
+
+fn sha256_hex_bytes(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+fn legacy_tag_backup_path(backup_root: &Path, file_path: &Path) -> PathBuf {
     let encoded = URL_SAFE_NO_PAD.encode(file_path.to_string_lossy().as_bytes());
     backup_root.join(format!("{encoded}.bak"))
+}
+
+pub fn tag_backup_path(backup_root: &Path, file_path: &Path) -> PathBuf {
+    let sha256_hex = sha256_hex_bytes(file_path.to_string_lossy().as_bytes());
+    backup_root.join(format!("{sha256_hex}.bak"))
+}
+
+fn resolve_existing_backup_path(backup_root: &Path, file_path: &Path) -> Option<PathBuf> {
+    let primary = tag_backup_path(backup_root, file_path);
+    if primary.is_file() {
+        return Some(primary);
+    }
+    let legacy = legacy_tag_backup_path(backup_root, file_path);
+    if legacy != primary && legacy.is_file() {
+        return Some(legacy);
+    }
+    None
+}
+
+fn normalized_target_path_key(file_path: &Path) -> String {
+    let resolved = fs::canonicalize(file_path).unwrap_or_else(|_| file_path.to_path_buf());
+    let raw = resolved.to_string_lossy();
+    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    let portable = crate::playlists::normalize_portable_library_path(stripped);
+    if cfg!(windows) {
+        portable.to_lowercase()
+    } else {
+        portable
+    }
 }
 
 pub fn is_valid_tag_write_journal(journal: &TagWriteJournal) -> bool {
@@ -649,8 +768,132 @@ fn mutate_lofty_tag(tag: &mut Tag, input: &TagWriteInput) -> Result<()> {
     Ok(())
 }
 
-pub fn write_tags_direct(file_path: &Path, input: &TagWriteInput) -> Result<()> {
-    let validated = validate_tag_write_input(input)?;
+fn validate_replaygain_gain(
+    field_name: &str,
+    update: &TagFieldUpdate<String>,
+) -> Result<TagFieldUpdate<String>> {
+    match validate_text_update(field_name, update, MAX_SHORT_TAG_LENGTH)? {
+        TagFieldUpdate::Keep => Ok(TagFieldUpdate::Keep),
+        TagFieldUpdate::Clear => Ok(TagFieldUpdate::Clear),
+        TagFieldUpdate::Set(val) => {
+            let num_part = val
+                .strip_suffix("dB")
+                .or_else(|| val.strip_suffix("db"))
+                .or_else(|| val.strip_suffix("DB"))
+                .or_else(|| val.strip_suffix("Db"))
+                .unwrap_or(&val)
+                .trim();
+            let parsed = num_part.parse::<f64>().map_err(|_| {
+                MediaError::InvalidInput(format!(
+                    "{field_name} ({val}) must be a finite dB gain string"
+                ))
+            })?;
+            if !parsed.is_finite() || parsed.abs() > 120.0 {
+                return Err(MediaError::InvalidInput(format!(
+                    "{field_name} ({val}) must be finite within -120..=120 dB"
+                )));
+            }
+            Ok(TagFieldUpdate::Set(val))
+        }
+    }
+}
+
+fn validate_replaygain_peak(
+    field_name: &str,
+    update: &TagFieldUpdate<String>,
+) -> Result<TagFieldUpdate<String>> {
+    match validate_text_update(field_name, update, MAX_SHORT_TAG_LENGTH)? {
+        TagFieldUpdate::Keep => Ok(TagFieldUpdate::Keep),
+        TagFieldUpdate::Clear => Ok(TagFieldUpdate::Clear),
+        TagFieldUpdate::Set(val) => {
+            let parsed = val.parse::<f64>().map_err(|_| {
+                MediaError::InvalidInput(format!(
+                    "{field_name} ({val}) must be a finite peak value"
+                ))
+            })?;
+            if !parsed.is_finite() || !(0.0..=100.0).contains(&parsed) {
+                return Err(MediaError::InvalidInput(format!(
+                    "{field_name} ({val}) must be finite within 0..=100"
+                )));
+            }
+            Ok(TagFieldUpdate::Set(val))
+        }
+    }
+}
+
+fn validate_r128_gain(
+    field_name: &str,
+    update: &TagFieldUpdate<String>,
+) -> Result<TagFieldUpdate<String>> {
+    match validate_text_update(field_name, update, MAX_SHORT_TAG_LENGTH)? {
+        TagFieldUpdate::Keep => Ok(TagFieldUpdate::Keep),
+        TagFieldUpdate::Clear => Ok(TagFieldUpdate::Clear),
+        TagFieldUpdate::Set(val) => {
+            val.parse::<i16>().map_err(|_| {
+                MediaError::InvalidInput(format!(
+                    "{field_name} ({val}) must be a signed 16-bit Q7.8 integer string"
+                ))
+            })?;
+            Ok(TagFieldUpdate::Set(val))
+        }
+    }
+}
+
+pub fn validate_replaygain_tag_write_input(
+    input: &ReplayGainTagWriteInput,
+) -> Result<ReplayGainTagWriteInput> {
+    Ok(ReplayGainTagWriteInput {
+        replaygain_track_gain: validate_replaygain_gain(
+            "replaygainTrackGain",
+            &input.replaygain_track_gain,
+        )?,
+        replaygain_track_peak: validate_replaygain_peak(
+            "replaygainTrackPeak",
+            &input.replaygain_track_peak,
+        )?,
+        replaygain_album_gain: validate_replaygain_gain(
+            "replaygainAlbumGain",
+            &input.replaygain_album_gain,
+        )?,
+        replaygain_album_peak: validate_replaygain_peak(
+            "replaygainAlbumPeak",
+            &input.replaygain_album_peak,
+        )?,
+        r128_track_gain: validate_r128_gain("r128TrackGain", &input.r128_track_gain)?,
+        r128_album_gain: validate_r128_gain("r128AlbumGain", &input.r128_album_gain)?,
+    })
+}
+
+fn mutate_lofty_replaygain_tag(tag: &mut Tag, input: &ReplayGainTagWriteInput) -> Result<()> {
+    set_or_clear_text(
+        tag,
+        ItemKey::ReplayGainTrackGain,
+        &input.replaygain_track_gain,
+    );
+    set_or_clear_text(
+        tag,
+        ItemKey::ReplayGainTrackPeak,
+        &input.replaygain_track_peak,
+    );
+    set_or_clear_text(
+        tag,
+        ItemKey::ReplayGainAlbumGain,
+        &input.replaygain_album_gain,
+    );
+    set_or_clear_text(
+        tag,
+        ItemKey::ReplayGainAlbumPeak,
+        &input.replaygain_album_peak,
+    );
+    set_or_clear_text(tag, ItemKey::R128TrackGain, &input.r128_track_gain);
+    set_or_clear_text(tag, ItemKey::R128AlbumGain, &input.r128_album_gain);
+    Ok(())
+}
+
+fn write_tag_mutation_direct<F>(file_path: &Path, mutate: F) -> Result<()>
+where
+    F: FnOnce(&mut Tag) -> Result<()>,
+{
     let ext = file_path
         .extension()
         .and_then(|s| s.to_str())
@@ -666,7 +909,7 @@ pub fn write_tags_direct(file_path: &Path, input: &TagWriteInput) -> Result<()> 
             .id3v2_tag
             .map(Tag::from)
             .unwrap_or_else(|| Tag::new(TagType::Id3v2));
-        mutate_lofty_tag(&mut tag, &validated)?;
+        mutate(&mut tag)?;
         let id3v2 = Id3v2Tag::from(tag);
         return write_dsf_id3v2_tag(file_path, &id3v2);
     }
@@ -680,7 +923,7 @@ pub fn write_tags_direct(file_path: &Path, input: &TagWriteInput) -> Result<()> 
             .id3v2_tag
             .map(Tag::from)
             .unwrap_or_else(|| Tag::new(TagType::Id3v2));
-        mutate_lofty_tag(&mut tag, &validated)?;
+        mutate(&mut tag)?;
         let id3v2 = Id3v2Tag::from(tag);
         return write_dff_id3v2_tag(file_path, &id3v2);
     }
@@ -708,7 +951,7 @@ pub fn write_tags_direct(file_path: &Path, input: &TagWriteInput) -> Result<()> 
     let tag = tagged_file
         .tag_mut(primary_type)
         .ok_or_else(|| MediaError::TagWrite("Unable to acquire writable audio tag".into()))?;
-    mutate_lofty_tag(tag, &validated)?;
+    mutate(tag)?;
 
     tagged_file
         .save_to_path(file_path, WriteOptions::default())
@@ -718,27 +961,58 @@ pub fn write_tags_direct(file_path: &Path, input: &TagWriteInput) -> Result<()> 
         })
 }
 
+pub fn write_tags_direct(file_path: &Path, input: &TagWriteInput) -> Result<()> {
+    let validated = validate_tag_write_input(input)?;
+    write_tag_mutation_direct(file_path, |tag| mutate_lofty_tag(tag, &validated))
+}
+
+/// Tag a private download staging copy. Keep the original recording's artwork
+/// when it already has pictures; only write the supplied, validated cover into an empty tag.
+pub fn write_download_tags_direct(file_path: &Path, input: &TagWriteInput, lyrics: Option<&str>, had_cover: bool) -> Result<bool> {
+    let validated = validate_tag_write_input(input)?;
+    let mut contains_cover = had_cover;
+    write_tag_mutation_direct(file_path, |tag| {
+        let mut update = validated.clone();
+        if had_cover || !tag.pictures().is_empty() { update.cover = TagCoverUpdate::Keep; }
+        mutate_lofty_tag(tag, &update)?;
+        if let Some(text) = lyrics { tag.insert_text(ItemKey::Lyrics, text.to_owned()); }
+        contains_cover |= !tag.pictures().is_empty();
+        Ok(())
+    })?;
+    Ok(contains_cover)
+}
+
+pub fn write_replaygain_tags_direct(
+    file_path: &Path,
+    input: &ReplayGainTagWriteInput,
+) -> Result<()> {
+    let validated = validate_replaygain_tag_write_input(input)?;
+    write_tag_mutation_direct(file_path, |tag| {
+        mutate_lofty_replaygain_tag(tag, &validated)
+    })
+}
+
 fn copy_file_synced(src: &Path, dst: &Path) -> Result<()> {
     if let Some(parent) = dst.parent()
         && !parent.as_os_str().is_empty()
     {
         fs::create_dir_all(parent)?;
     }
-    let bytes = fs::read(src)?;
+    let mut source = File::open(src)?;
     let mut file = File::create(dst)?;
-    file.write_all(&bytes)?;
+    std::io::copy(&mut source, &mut file)?;
     file.sync_all()?;
     Ok(())
 }
 
-fn new_batch_id(items: &[TagWriteItem]) -> String {
+fn new_batch_id_for_paths(paths: &[PathBuf]) -> String {
     let seq = BATCH_COUNTER.fetch_add(1, Ordering::Relaxed);
     let now = Utc::now().to_rfc3339();
     let mut hasher = Sha256::new();
     hasher.update(now.as_bytes());
     hasher.update(seq.to_le_bytes());
-    for item in items {
-        hasher.update(item.file_path.to_string_lossy().as_bytes());
+    for path in paths {
+        hasher.update(path.to_string_lossy().as_bytes());
     }
     let digest = hasher.finalize();
     URL_SAFE_NO_PAD.encode(&digest[..12])
@@ -752,6 +1026,69 @@ fn persist_journal(backup_root: &Path, journal: &TagWriteJournal) -> Result<()> 
         journal_options(),
         is_valid_tag_write_journal,
     )
+}
+
+fn persist_completed_journal(backup_root: &Path, journal: &TagWriteJournal) -> Result<()> {
+    let path = tag_completed_journal_path(backup_root);
+    write_json_value_atomic(
+        &path,
+        journal,
+        journal_options(),
+        is_valid_tag_write_journal,
+    )
+}
+
+fn parse_rfc3339_ms(raw: &str) -> i64 {
+    chrono::DateTime::parse_from_rfc3339(raw)
+        .map(|dt| dt.timestamp_millis())
+        .unwrap_or(0)
+}
+
+fn summarize_journal(journal: &TagWriteJournal) -> TagWriteJournalSummary {
+    let interrupted = journal.state == TagWriteJournalState::Writing;
+    let started_at_ms = parse_rfc3339_ms(&journal.created_at);
+    let completed_at_ms = (journal.state == TagWriteJournalState::Completed)
+        .then(|| parse_rfc3339_ms(&journal.updated_at));
+    let relevant_entries: Vec<&TagWriteJournalEntry> = journal
+        .entries
+        .iter()
+        .filter(|entry| {
+            if interrupted {
+                matches!(
+                    entry.status,
+                    TagWriteEntryStatus::Written | TagWriteEntryStatus::BackedUp | TagWriteEntryStatus::Failed
+                )
+            } else {
+                entry.status == TagWriteEntryStatus::Written
+            }
+        })
+        .collect();
+    let written_paths: Vec<PathBuf> = relevant_entries
+        .iter()
+        .map(|entry| PathBuf::from(&entry.file_path))
+        .collect();
+    let backup_available = !relevant_entries.is_empty()
+        && relevant_entries
+            .iter()
+            .all(|entry| Path::new(&entry.backup_path).is_file());
+
+    TagWriteJournalSummary {
+        batch_id: journal.batch_id.clone(),
+        state: journal.state,
+        started_at_ms,
+        completed_at_ms,
+        interrupted,
+        entry_count: journal.entries.len(),
+        written_paths,
+        backup_available,
+    }
+}
+
+fn load_journal_if_present(path: &Path) -> Result<Option<TagWriteJournal>> {
+    match load_json_file_with_backup(path, journal_options(), is_valid_tag_write_journal)? {
+        JsonFileLoadResult::Missing => Ok(None),
+        JsonFileLoadResult::Loaded(j) | JsonFileLoadResult::Recovered { value: j, .. } => Ok(Some(j)),
+    }
 }
 
 fn rollback_journal_entries(backup_root: &Path, journal: &mut TagWriteJournal) {
@@ -779,11 +1116,19 @@ fn rollback_journal_entries(backup_root: &Path, journal: &mut TagWriteJournal) {
             }
             Err(err) => {
                 entry.status = TagWriteEntryStatus::Failed;
-                entry.error = Some(format!("Rollback failed: {err}"));
+                entry.error = Some(match entry.error.take() {
+                    Some(prev) => format!("{prev}; rollback failed: {err}"),
+                    None => format!("Rollback failed: {err}"),
+                });
             }
         }
     }
-    journal.state = TagWriteJournalState::RolledBack;
+    // Targets whose copy-back failed still need the original backup on the next recovery.
+    journal.state = if journal.entries.iter().any(|e| e.status == TagWriteEntryStatus::Failed) {
+        TagWriteJournalState::Writing
+    } else {
+        TagWriteJournalState::RolledBack
+    };
     journal.updated_at = Utc::now().to_rfc3339();
     let _ = persist_journal(backup_root, journal);
 }
@@ -803,6 +1148,11 @@ fn results_from_journal(journal: &TagWriteJournal) -> Vec<TagOperationResult> {
                 TagWriteEntryStatus::RolledBack => TagOperationResult {
                     file_path,
                     status: TagOperationStatus::RolledBack,
+                    message: entry.error.clone(),
+                },
+                TagWriteEntryStatus::Pending if entry.error.is_some() => TagOperationResult {
+                    file_path,
+                    status: TagOperationStatus::Failed,
                     message: entry.error.clone(),
                 },
                 TagWriteEntryStatus::Pending => TagOperationResult {
@@ -828,57 +1178,47 @@ fn results_from_journal(journal: &TagWriteJournal) -> Vec<TagOperationResult> {
         .collect()
 }
 
-pub fn write_tags_batch_with_rollback(
+fn run_batch_with_rollback<T, FWrite>(
     backup_root: &Path,
-    items: &[TagWriteItem],
-) -> Result<TagWriteBatchResult> {
-    if items.is_empty() || items.len() > MAX_TAG_MUTATION_ITEMS {
-        return Err(MediaError::InvalidInput(format!(
-            "Tag batch size must be within 1..={MAX_TAG_MUTATION_ITEMS}"
-        )));
-    }
-
-    let mut validated_items = Vec::with_capacity(items.len());
-    for item in items {
-        if item.file_path.as_os_str().is_empty() {
-            return Err(MediaError::InvalidInput(
-                "Tag target filePath is empty".into(),
-            ));
-        }
-        if !item.file_path.is_file() {
+    validated_items: &[(PathBuf, T)],
+    write_direct: FWrite,
+) -> Result<TagWriteBatchResult>
+where
+    FWrite: Fn(&Path, &T) -> Result<()>,
+{
+    let mut seen_targets = HashSet::with_capacity(validated_items.len());
+    for (file_path, _) in validated_items {
+        let key = normalized_target_path_key(file_path);
+        if !seen_targets.insert(key) {
             return Err(MediaError::InvalidInput(format!(
-                "Tag target does not exist: {}",
-                item.file_path.display()
+                "Duplicate target file path in tag batch: {}",
+                file_path.display()
             )));
         }
-        validated_items.push(TagWriteItem {
-            file_path: item.file_path.clone(),
-            tags: validate_tag_write_input(&item.tags)?,
-        });
     }
 
     fs::create_dir_all(backup_root)?;
     let journal_path = tag_journal_path(backup_root);
-    match load_json_file_with_backup(&journal_path, journal_options(), is_valid_tag_write_journal)?
+    if let Some(existing) = load_journal_if_present(&journal_path)?
+        && existing.state == TagWriteJournalState::Writing
     {
-        JsonFileLoadResult::Loaded(existing)
-        | JsonFileLoadResult::Recovered {
-            value: existing, ..
-        } if existing.state == TagWriteJournalState::Writing => {
-            return Err(MediaError::TagWrite(
-                "Interrupted tag write batch requires startup recovery before starting a new batch"
-                    .into(),
-            ));
-        }
-        _ => {}
+        return Err(MediaError::TagWrite(
+            "Interrupted tag write batch requires startup recovery before starting a new batch"
+                .into(),
+        ));
     }
 
+    // Once a new validated batch begins mutating `.bak` snapshots, invalidate any
+    // previous completed journal so a failed/rolled-back batch cannot expose stale snapshots.
+    clear_json_file_artifacts(&tag_completed_journal_path(backup_root));
+
     let now = Utc::now().to_rfc3339();
+    let paths: Vec<PathBuf> = validated_items.iter().map(|(p, _)| p.clone()).collect();
     let entries = validated_items
         .iter()
-        .map(|item| TagWriteJournalEntry {
-            file_path: item.file_path.to_string_lossy().to_string(),
-            backup_path: tag_backup_path(backup_root, &item.file_path)
+        .map(|(file_path, _)| TagWriteJournalEntry {
+            file_path: file_path.to_string_lossy().to_string(),
+            backup_path: tag_backup_path(backup_root, file_path)
                 .to_string_lossy()
                 .to_string(),
             status: TagWriteEntryStatus::Pending,
@@ -888,7 +1228,7 @@ pub fn write_tags_batch_with_rollback(
 
     let mut journal = TagWriteJournal {
         version: 2,
-        batch_id: new_batch_id(&validated_items),
+        batch_id: new_batch_id_for_paths(&paths),
         state: TagWriteJournalState::Writing,
         created_at: now.clone(),
         updated_at: now,
@@ -896,11 +1236,15 @@ pub fn write_tags_batch_with_rollback(
     };
     persist_journal(backup_root, &journal)?;
 
-    for (idx, item) in validated_items.iter().enumerate() {
+    for (idx, (file_path, payload)) in validated_items.iter().enumerate() {
         let backup = PathBuf::from(&journal.entries[idx].backup_path);
-        if let Err(err) = copy_file_synced(&item.file_path, &backup) {
-            journal.entries[idx].status = TagWriteEntryStatus::Failed;
-            journal.entries[idx].error = Some(format!("Failed to create backup: {err}"));
+        let prepared = File::options().write(true).open(file_path)
+            .map_err(|e| format!("Cannot write file: {e}"))
+            .and_then(|_| copy_file_synced(file_path, &backup).map_err(|e| format!("Failed to create backup: {e}")));
+        if let Err(err) = prepared {
+            // No write began for this target: a previous or partial backup must never
+            // be copied onto an untouched music file. Keep the entry pending for recovery.
+            journal.entries[idx].error = Some(err);
             rollback_journal_entries(backup_root, &mut journal);
             return Ok(TagWriteBatchResult {
                 batch_id: journal.batch_id.clone(),
@@ -913,7 +1257,7 @@ pub fn write_tags_batch_with_rollback(
         journal.updated_at = Utc::now().to_rfc3339();
         persist_journal(backup_root, &journal)?;
 
-        if let Err(err) = write_tags_direct(&item.file_path, &item.tags) {
+        if let Err(err) = write_direct(file_path, payload) {
             journal.entries[idx].status = TagWriteEntryStatus::Failed;
             journal.entries[idx].error = Some(err.to_string());
             rollback_journal_entries(backup_root, &mut journal);
@@ -932,6 +1276,7 @@ pub fn write_tags_batch_with_rollback(
     journal.state = TagWriteJournalState::Completed;
     journal.updated_at = Utc::now().to_rfc3339();
     persist_journal(backup_root, &journal)?;
+    persist_completed_journal(backup_root, &journal)?;
 
     Ok(TagWriteBatchResult {
         batch_id: journal.batch_id.clone(),
@@ -941,15 +1286,70 @@ pub fn write_tags_batch_with_rollback(
     })
 }
 
+fn validate_batch_target_path(file_path: &Path) -> Result<()> {
+    if file_path.as_os_str().is_empty() {
+        return Err(MediaError::InvalidInput(
+            "Tag target filePath is empty".into(),
+        ));
+    }
+    if !file_path.is_file() {
+        return Err(MediaError::InvalidInput(format!(
+            "Tag target does not exist: {}",
+            file_path.display()
+        )));
+    }
+    Ok(())
+}
+
+pub fn write_tags_batch_with_rollback(
+    backup_root: &Path,
+    items: &[TagWriteItem],
+) -> Result<TagWriteBatchResult> {
+    if items.is_empty() || items.len() > MAX_TAG_MUTATION_ITEMS {
+        return Err(MediaError::InvalidInput(format!(
+            "Tag batch size must be within 1..={MAX_TAG_MUTATION_ITEMS}"
+        )));
+    }
+
+    let mut validated_items = Vec::with_capacity(items.len());
+    for item in items {
+        validate_batch_target_path(&item.file_path)?;
+        validated_items.push((item.file_path.clone(), validate_tag_write_input(&item.tags)?));
+    }
+
+    run_batch_with_rollback(backup_root, &validated_items, |path, tags| {
+        write_tag_mutation_direct(path, |tag| mutate_lofty_tag(tag, tags))
+    })
+}
+
+pub fn write_replaygain_tags_batch_with_rollback(
+    backup_root: &Path,
+    items: &[ReplayGainTagWriteItem],
+) -> Result<TagWriteBatchResult> {
+    if items.is_empty() || items.len() > MAX_TAG_MUTATION_ITEMS {
+        return Err(MediaError::InvalidInput(format!(
+            "Tag batch size must be within 1..={MAX_TAG_MUTATION_ITEMS}"
+        )));
+    }
+
+    let mut validated_items = Vec::with_capacity(items.len());
+    for item in items {
+        validate_batch_target_path(&item.file_path)?;
+        validated_items.push((
+            item.file_path.clone(),
+            validate_replaygain_tag_write_input(&item.tags)?,
+        ));
+    }
+
+    run_batch_with_rollback(backup_root, &validated_items, |path, tags| {
+        write_tag_mutation_direct(path, |tag| mutate_lofty_replaygain_tag(tag, tags))
+    })
+}
+
 pub fn recover_interrupted_tag_writes(backup_root: &Path) -> Result<Option<TagWriteBatchResult>> {
     let journal_path = tag_journal_path(backup_root);
-    let mut journal = match load_json_file_with_backup(
-        &journal_path,
-        journal_options(),
-        is_valid_tag_write_journal,
-    )? {
-        JsonFileLoadResult::Missing => return Ok(None),
-        JsonFileLoadResult::Loaded(j) | JsonFileLoadResult::Recovered { value: j, .. } => j,
+    let Some(mut journal) = load_journal_if_present(&journal_path)? else {
+        return Ok(None);
     };
 
     if journal.state != TagWriteJournalState::Writing {
@@ -965,6 +1365,94 @@ pub fn recover_interrupted_tag_writes(backup_root: &Path) -> Result<Option<TagWr
     }))
 }
 
+pub fn read_tag_write_journal(backup_root: &Path) -> Result<Option<TagWriteJournalSummary>> {
+    let active_path = tag_journal_path(backup_root);
+    let active = load_journal_if_present(&active_path)?;
+    if let Some(ref journal) = active
+        && journal.state == TagWriteJournalState::Writing
+    {
+        return Ok(Some(summarize_journal(journal)));
+    }
+
+    let completed_path = tag_completed_journal_path(backup_root);
+    if let Some(completed) = load_journal_if_present(&completed_path)?
+        && completed.state == TagWriteJournalState::Completed
+    {
+        return Ok(Some(summarize_journal(&completed)));
+    }
+
+    if let Some(journal) = active
+        && journal.state == TagWriteJournalState::Completed
+    {
+        return Ok(Some(summarize_journal(&journal)));
+    }
+
+    Ok(None)
+}
+
+pub fn restore_last_batch_from_journal(backup_root: &Path) -> Result<Vec<TagOperationResult>> {
+    let active_path = tag_journal_path(backup_root);
+    let active = load_journal_if_present(&active_path)?;
+    if let Some(ref journal) = active
+        && journal.state == TagWriteJournalState::Writing
+    {
+        return Err(MediaError::TagWrite(
+            "Interrupted tag write batch requires startup recovery before restoring last completed batch"
+                .into(),
+        ));
+    }
+
+    let completed_path = tag_completed_journal_path(backup_root);
+    let completed = match load_journal_if_present(&completed_path)? {
+        Some(j) if j.state == TagWriteJournalState::Completed => Some(j),
+        _ => active.filter(|j| j.state == TagWriteJournalState::Completed),
+    };
+
+    let Some(journal) = completed else {
+        return Ok(Vec::new());
+    };
+
+    let written_paths: Vec<PathBuf> = journal
+        .entries
+        .iter()
+        .filter(|entry| entry.status == TagWriteEntryStatus::Written)
+        .map(|entry| PathBuf::from(&entry.file_path))
+        .collect();
+
+    if written_paths.is_empty() {
+        try_clear_json_file_artifacts(&completed_path)?;
+        try_clear_json_file_artifacts(&active_path)?;
+        return Ok(Vec::new());
+    }
+
+    let results = restore_tags_from_backup(backup_root, &written_paths)?;
+    let all_restored = results
+        .iter()
+        .all(|res| res.status == TagOperationStatus::RolledBack);
+    if all_restored {
+        try_clear_json_file_artifacts(&completed_path)?;
+        try_clear_json_file_artifacts(&active_path)?;
+        for entry in &journal.entries {
+            if entry.status == TagWriteEntryStatus::Written {
+                let recorded = Path::new(&entry.backup_path);
+                if recorded.is_file() {
+                    let _ = fs::remove_file(recorded);
+                }
+            }
+        }
+        for path in &written_paths {
+            let primary = tag_backup_path(backup_root, path);
+            let _ = fs::remove_file(primary);
+            let legacy = legacy_tag_backup_path(backup_root, path);
+            if legacy.is_file() {
+                let _ = fs::remove_file(legacy);
+            }
+        }
+    }
+
+    Ok(results)
+}
+
 pub fn restore_tags_from_backup(
     backup_root: &Path,
     file_paths: &[PathBuf],
@@ -976,15 +1464,14 @@ pub fn restore_tags_from_backup(
     }
     let mut out = Vec::with_capacity(file_paths.len());
     for file_path in file_paths {
-        let backup = tag_backup_path(backup_root, file_path);
-        if !backup.is_file() {
+        let Some(backup) = resolve_existing_backup_path(backup_root, file_path) else {
             out.push(TagOperationResult {
                 file_path: file_path.clone(),
                 status: TagOperationStatus::Failed,
                 message: Some("No backup exists for file".into()),
             });
             continue;
-        }
+        };
         match copy_file_synced(&backup, file_path) {
             Ok(()) => out.push(TagOperationResult {
                 file_path: file_path.clone(),
@@ -1001,11 +1488,89 @@ pub fn restore_tags_from_backup(
     Ok(out)
 }
 
-pub fn clear_tag_backup(backup_root: &Path, file_path: &Path) -> Result<()> {
-    let backup = tag_backup_path(backup_root, file_path);
-    match fs::remove_file(&backup) {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(MediaError::Io(err)),
+fn cleanup_completed_journal_if_backups_gone(backup_root: &Path) -> Result<()> {
+    let completed_path = tag_completed_journal_path(backup_root);
+    let active_path = tag_journal_path(backup_root);
+
+    let active = load_journal_if_present(&active_path)?;
+    if let Some(ref journal) = active
+        && journal.state == TagWriteJournalState::Writing
+    {
+        return Ok(());
     }
+
+    let completed = match load_journal_if_present(&completed_path)? {
+        Some(j) if j.state == TagWriteJournalState::Completed => Some(j),
+        _ => active.filter(|j| j.state == TagWriteJournalState::Completed),
+    };
+
+    if let Some(journal) = completed {
+        let any_backup_left = journal
+            .entries
+            .iter()
+            .filter(|entry| entry.status == TagWriteEntryStatus::Written)
+            .any(|entry| Path::new(&entry.backup_path).is_file());
+        if !any_backup_left {
+            try_clear_json_file_artifacts(&completed_path)?;
+            try_clear_json_file_artifacts(&active_path)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn clear_tag_backup(backup_root: &Path, file_path: &Path) -> Result<()> {
+    let primary = tag_backup_path(backup_root, file_path);
+    match fs::remove_file(&primary) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(MediaError::Io(err)),
+    }
+    let legacy = legacy_tag_backup_path(backup_root, file_path);
+    if legacy != primary && legacy.is_file() {
+        match fs::remove_file(&legacy) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(MediaError::Io(err)),
+        }
+    }
+    cleanup_completed_journal_if_backups_gone(backup_root)?;
+    Ok(())
+}
+
+pub fn clear_tag_write_journal(backup_root: &Path) -> Result<()> {
+    let active_path = tag_journal_path(backup_root);
+    let active = load_journal_if_present(&active_path)?;
+    if let Some(ref journal) = active
+        && journal.state == TagWriteJournalState::Writing
+    {
+        return Err(MediaError::TagWrite(
+            "Cannot clear an interrupted tag write journal; run recovery first".into(),
+        ));
+    }
+
+    let completed_path = tag_completed_journal_path(backup_root);
+    if let Some(completed) = load_journal_if_present(&completed_path)? {
+        for entry in &completed.entries {
+            let backup = Path::new(&entry.backup_path);
+            match fs::remove_file(backup) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(MediaError::Io(err)),
+            }
+        }
+    }
+    if let Some(journal) = active {
+        for entry in &journal.entries {
+            let backup = Path::new(&entry.backup_path);
+            match fs::remove_file(backup) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(MediaError::Io(err)),
+            }
+        }
+    }
+
+    try_clear_json_file_artifacts(&completed_path)?;
+    try_clear_json_file_artifacts(&active_path)?;
+    Ok(())
 }

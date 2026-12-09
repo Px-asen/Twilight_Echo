@@ -83,10 +83,15 @@ pub struct LibraryQuery {
     pub artist_key: Option<String>,
     /// Filter to tracks belonging to `album_key`.
     pub album_key: Option<String>,
-    /// Filter by genre substring (`genre` column).
+    /// Exact tag value after splitting, matching the original `LibraryQuery.genre`.
     pub genre: Option<String>,
+    /// Effective separators for genre filtering; omitted uses the original defaults.
+    pub genre_separators: Option<String>,
     /// Filter by directory prefix or exact directory path.
     pub dir_path: Option<String>,
+    /// Folder collection scope. An empty root list selects direct members only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_roots: Option<Vec<String>>,
     /// Filter by source provider (`local`, `ncm`, `webdav`, etc.).
     pub source: Option<String>,
     /// Require `is_favorite = 1`.
@@ -451,6 +456,85 @@ pub struct LibraryCollectionSummary {
     pub index_letter: String,
 }
 
+/// Genre cards use the same counts as collection browsing and order by the
+/// newest member, not a catalog dictionary edit or the first imported track.
+pub fn genre_collections(
+    db: &TwilightDb,
+    separators: &str,
+) -> DbResult<Vec<(LibraryCollectionSummary, i64)>> {
+    db.read(|conn| read_genre_collections(conn, separators))
+}
+
+/// A slot is a track, not an image. The original genre mosaic samples the
+/// newest library track IDs and resolves artwork after picking candidates.
+pub fn recent_genre_cover_references(db: &TwilightDb, limit: usize) -> DbResult<Vec<Option<String>>> {
+    db.read(|conn| {
+        let mut query = conn.prepare_cached(
+            "SELECT cover_ref FROM tracks ORDER BY added_at DESC, rowid_seq DESC LIMIT ?1",
+        )?;
+        Ok(query.query_map([limit], |row| row.get(0))?.collect::<Result<Vec<_>, _>>()?)
+    })
+}
+
+fn read_genre_collections(
+    conn: &rusqlite::Connection,
+    separators: &str,
+) -> DbResult<Vec<(LibraryCollectionSummary, i64)>> {
+    #[derive(Default)]
+    struct Group {
+        label: String,
+        count: i64,
+        duration: f64,
+        albums: HashSet<String>,
+        latest: i64,
+        cover: Option<String>,
+    }
+    let mut groups: BTreeMap<String, Group> = BTreeMap::new();
+    let mut stmt = conn.prepare_cached(
+        "SELECT genre, duration, album_key, added_at, cover_ref FROM tracks ORDER BY rowid_seq",
+    )?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let raw: String = row.get(0)?;
+        let duration: f64 = row.get(1)?;
+        let album: String = row.get(2)?;
+        let added: i64 = row.get(3)?;
+        let cover: Option<String> = row.get(4)?;
+        let mut genres = crate::identity::split_genre_values_with_separators(&raw, separators);
+        if genres.is_empty() {
+            genres.push("未知流派".into());
+        }
+        for name in genres {
+            let group = groups.entry(name.to_lowercase()).or_default();
+            if group.label.is_empty() {
+                group.label = name;
+            }
+            group.count += 1;
+            group.duration += duration.max(0.0);
+            group.albums.insert(album.clone());
+            group.latest = group.latest.max(added);
+            if group.cover.is_none() {
+                group.cover = cover.as_ref().filter(|value| !value.trim().is_empty()).cloned();
+            }
+        }
+    }
+    let mut result: Vec<_> = groups.into_values().map(|group| {
+        let letter = collection_index_letter(&group.label).to_string();
+        (LibraryCollectionSummary {
+            key: group.label.clone(),
+            name: group.label,
+            subtitle: String::new(),
+            track_count: group.count,
+            album_count: group.albums.len() as i64,
+            total_duration: group.duration,
+            cover_ref: group.cover,
+            index_letter: letter,
+        }, group.latest)
+    }).collect();
+    result.sort_by(|(a, _), (b, _)| a.name.cmp(&b.name));
+    Ok(result)
+}
+
 /// Paginated response for collection browsing.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -728,6 +812,91 @@ fn merge_disjoint_ranges(mut ranges: Vec<SelectionRange>) -> Vec<SelectionRange>
     out
 }
 
+/// Only the database inputs that determined a displayed order. A plain library query
+/// does not depend on preferred versions or on listening history.
+#[derive(Clone,Debug)]
+pub struct QueryFence {
+    pub library_revision:i64,
+    pub versions:Option<crate::music_search::VersionStamp>,
+    pub history_revision:Option<i64>,
+}
+impl QueryFence {
+    pub fn library(revision:i64)->Self { Self{library_revision:revision,versions:None,history_revision:None} }
+    pub fn check(&self,conn:&Connection)->DbResult<()> {
+        for (scope,expected) in [("library",Some(self.library_revision)),("albumHistory",self.history_revision)] {
+            if let Some(expected)=expected {let actual=get_browse_revision_conn(conn,scope)?; if expected!=actual {return Err(DbError::StaleRevision{expected,actual})}}
+        }
+        if let Some(expected)=&self.versions && crate::music_search::read_versions(conn)?.0!=*expected {
+            return Err(DbError::invalid_arg("版本偏好已变化，请刷新后重试"));
+        }
+        Ok(())
+    }
+}
+
+/// Resolve operation targets from the exact view order in one SQLite read snapshot.
+/// A stale view is rejected instead of applying its row numbers to a changed library.
+pub fn capture_selection_tracks(
+    db: &TwilightDb,
+    snapshot: &QueryWindowSnapshot,
+    ranges: Vec<SelectionRange>,
+) -> DbResult<Vec<TrackRecord>> {
+    capture_selection_tracks_fenced(db,snapshot,ranges,&QueryFence::library(snapshot.library_revision))
+}
+
+pub fn capture_selection_tracks_fenced(db:&TwilightDb,snapshot:&QueryWindowSnapshot,ranges:Vec<SelectionRange>,fence:&QueryFence)->DbResult<Vec<TrackRecord>> {
+    let ranges = merge_disjoint_ranges(ranges);
+    if ranges.len() > SELECTION_MAX_RANGES
+        || ranges
+            .iter()
+            .any(|r| r.start >= r.end || r.end > snapshot.total)
+    {
+        return Err(DbError::invalid_arg(
+            "selection ranges are outside the library view",
+        ));
+    }
+    db.read(|conn| {
+        let tx = conn.unchecked_transaction()?;
+        fence.check(&tx)?;
+        let mut tracks = Vec::new();
+        for range in ranges {
+            for rowids in snapshot.rowids[range.start..range.end].chunks(LIBRARY_PAGE_SIZE) {
+                let page = hydrate_rowids_in_order(&tx, rowids)?;
+                if page.len() != rowids.len() {
+                    return Err(DbError::NotFound(
+                        "selected library track disappeared".into(),
+                    ));
+                }
+                tracks.extend(page);
+            }
+        }
+        tx.commit()?;
+        Ok(tracks)
+    })
+}
+
+pub(crate) fn validate_track_fences(conn: &Connection, tracks: &[TrackRecord]) -> DbResult<()> {
+    let mut stmt =
+        conn.prepare_cached("SELECT rowid_seq,version,file_key FROM tracks WHERE id=?1")?;
+    for track in tracks {
+        let current: Option<(i64, i64, String)> = stmt
+            .query_row([&track.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .optional()?;
+        let Some((rowid, version, file_key)) = current else {
+            return Err(DbError::NotFound(track.id.clone()));
+        };
+        if version != track.version {
+            return Err(DbError::StaleRevision {
+                expected: track.version,
+                actual: version,
+            });
+        }
+        if rowid != track.rowid_seq || file_key != track.file_key {
+            return Err(DbError::invalid_arg("selected track identity changed"));
+        }
+    }
+    Ok(())
+}
+
 fn toggle_interval_in_sorted(
     existing: &[SelectionRange],
     toggle: SelectionRange,
@@ -761,6 +930,7 @@ fn toggle_interval_in_sorted(
 /// 200-row LRU page cache + virtualized row-ID window reader for 100k+ track lists.
 pub struct LibraryPagedReader {
     capacity_pages: usize,
+    snapshot_rows: Option<Arc<[i64]>>,
     order: VecDeque<(i64, usize)>,
     pages: HashMap<(i64, usize), Arc<[TrackRecord]>>,
 }
@@ -776,6 +946,7 @@ impl LibraryPagedReader {
     pub fn new(capacity_pages: usize) -> Self {
         Self {
             capacity_pages: capacity_pages.max(4),
+            snapshot_rows: None,
             order: VecDeque::new(),
             pages: HashMap::new(),
         }
@@ -785,6 +956,7 @@ impl LibraryPagedReader {
     pub fn invalidate(&mut self) {
         self.order.clear();
         self.pages.clear();
+        self.snapshot_rows = None;
     }
 
     /// Reads an arbitrary `[offset, offset + limit)` window (`limit <= 1000`) directly via
@@ -816,6 +988,16 @@ impl LibraryPagedReader {
         snapshot: &QueryWindowSnapshot,
         page_index: usize,
     ) -> DbResult<Arc<[TrackRecord]>> {
+        // A database revision identifies the data, not the query or sort order. Keep the
+        // snapshot allocation alive and invalidate when a different view is requested.
+        if !self
+            .snapshot_rows
+            .as_ref()
+            .is_some_and(|rows| Arc::ptr_eq(rows, &snapshot.rowids))
+        {
+            self.invalidate();
+            self.snapshot_rows = Some(snapshot.rowids.clone());
+        }
         let key = (snapshot.library_revision, page_index);
         if let Some(hit) = self.pages.get(&key).cloned() {
             self.order.retain(|k| *k != key);
@@ -1009,6 +1191,67 @@ pub fn upsert_tracks(db: &TwilightDb, tracks: &[TrackInput]) -> DbResult<i64> {
     db.write(|tx| upsert_tracks_tx(tx, tracks, now, true))
 }
 
+/// Commits a scanner pass atomically: a new file fingerprint must never become visible
+/// before its tracks. Personal preferences are read under the same write transaction.
+pub fn commit_scanned_library(
+    db: &TwilightDb,
+    files: &[PhysicalFileInput],
+    cues: &[CueSheetInput],
+    tracks: &[TrackInput],
+) -> DbResult<()> {
+    commit_scanned_library_replacing(db, files, cues, tracks, &[]).map(|_| ())
+}
+
+/// A fingerprint cannot commit without both its new tracks and the removal of obsolete siblings.
+pub fn commit_scanned_library_replacing(
+    db: &TwilightDb,
+    files: &[PhysicalFileInput],
+    cues: &[CueSheetInput],
+    tracks: &[TrackInput],
+    stale_ids: &[String],
+) -> DbResult<(i64, usize)> {
+    let now = now_epoch_ms();
+    db.write(|tx| {
+        let mut tracks = tracks.to_vec();
+        let mut files=files.to_vec();
+        let mut cues=cues.to_vec();
+        crate::local_catalog::adopt_scanned_ids(tx,&mut files,&mut cues,&mut tracks)?;
+        {
+            let mut personal =
+                tx.prepare_cached("SELECT is_favorite, rating_steps FROM tracks WHERE id = ?1")?;
+            for track in &mut tracks {
+                if let Some((favorite, rating)) = personal
+                    .query_row([&track.id], |row| {
+                        Ok((row.get::<_, bool>(0)?, row.get::<_, Option<i64>>(1)?))
+                    })
+                    .optional()?
+                {
+                    track.is_favorite = favorite;
+                    track.rating_steps = rating;
+                }
+            }
+        }
+        upsert_physical_files_tx(tx, &files, now)?;
+        upsert_cue_sheets_tx(tx, &cues, now)?;
+        if !tracks.is_empty() {
+            upsert_tracks_tx(tx, &tracks, now, true)?;
+            crate::local_catalog::index_committed(tx,tracks.iter().map(|t|&t.id),now)?;
+        }
+        let kept:HashSet<&str>=tracks.iter().map(|t|t.id.as_str()).collect();
+        let mut stale=Vec::new();
+        let mut seen=HashSet::new();
+        for id in stale_ids {
+            if !kept.contains(id.as_str()) && seen.insert(id) && tx.query_row("SELECT EXISTS(SELECT 1 FROM tracks WHERE id=?1 AND source='local')",[id],|r|r.get::<_,bool>(0))?{stale.push(id.clone());}
+        }
+        let removed=if stale.is_empty(){0}else{remove_tracks_tx(tx,&stale,now)?};
+        if removed>0{
+            tx.execute("INSERT INTO library_history(revision,kind,payload_json,created_at) SELECT COALESCE(MAX(revision),0)+1,'removal',?1,?2 FROM library_history",
+                 params![serde_json::json!({"removedTrackIds":stale}).to_string(),now])?;
+        }
+        Ok((get_browse_revision_conn(tx,"library")?,removed))
+    })
+}
+
 /// Internal high-throughput batch upsert used by both `upsert_tracks` and `legacy_sync`.
 pub(crate) fn upsert_tracks_tx(
     tx: &Transaction<'_>,
@@ -1094,7 +1337,7 @@ pub(crate) fn upsert_tracks_tx(
             cue_meta_json = COALESCE(excluded.cue_meta_json, track_ext.cue_meta_json),
             external_urls_json = COALESCE(excluded.external_urls_json, track_ext.external_urls_json),
             extra_tags_json = COALESCE(excluded.extra_tags_json, track_ext.extra_tags_json),
-            source_payload_json = COALESCE(excluded.source_payload_json, track_ext.source_payload_json)",
+            source_payload_json = CASE WHEN ?7 THEN json_set(COALESCE(track_ext.source_payload_json,'{}'),'$.filePath',?8) ELSE COALESCE(excluded.source_payload_json, track_ext.source_payload_json) END",
     )?;
 
     let mut del_credit_stmt =
@@ -1206,7 +1449,17 @@ pub(crate) fn upsert_tracks_tx(
             t.rating_steps,
         ])?;
 
-        if t.replaygain_json.is_some()
+        // Keep the original JS spelling for source identities (bookmarks). Search and
+        // physical lookup continue to use portable_path. A path-only update must not
+        // replace an existing provider payload.
+        let path_only = t.source_payload_json.is_none() && t.source=="local" && t.file_path != portable;
+        let path_payload = if path_only {Some(serde_json::json!({"filePath":t.file_path}).to_string())}
+        else if t.source=="local" && t.file_path!=portable {
+            t.source_payload_json.as_deref().and_then(|raw|serde_json::from_str::<serde_json::Value>(raw).ok())
+                .filter(|v|v.is_object() && v["filePath"].as_str().is_none())
+                .map(|mut v|{v["filePath"]=t.file_path.clone().into();v.to_string()})
+        } else {None};
+        if path_only || t.replaygain_json.is_some()
             || t.cue_meta_json.is_some()
             || t.external_urls_json.is_some()
             || t.extra_tags_json.is_some()
@@ -1218,7 +1471,8 @@ pub(crate) fn upsert_tracks_tx(
                 t.cue_meta_json,
                 t.external_urls_json,
                 t.extra_tags_json,
-                t.source_payload_json,
+                path_payload.as_deref().or(t.source_payload_json.as_deref()),
+                path_only, t.file_path,
             ])?;
         }
 
@@ -1436,7 +1690,19 @@ fn rebuild_artist_summaries_tx(
 /// Applies an optimistic CAS metadata patch to a single track (`StaleRevision` on `version` mismatch).
 pub fn patch_track(db: &TwilightDb, track_id: &str, patch: &TrackPatch) -> DbResult<TrackRecord> {
     let now = now_epoch_ms();
-    db.write(|tx| {
+    db.write(|tx| patch_track_tx(tx, track_id, patch, None, now))
+}
+
+#[path = "track_metadata.rs"]
+pub mod metadata_match;
+
+fn patch_track_tx(
+    tx: &Transaction<'_>,
+    track_id: &str,
+    patch: &TrackPatch,
+    metadata: Option<&serde_json::Map<String, serde_json::Value>>,
+    now: i64,
+) -> DbResult<TrackRecord> {
         let mut current = get_track_by_id_conn(tx, track_id)?
             .ok_or_else(|| DbError::NotFound(format!("track {track_id}")))?;
         if let Some(expected) = patch.expected_version
@@ -1493,6 +1759,17 @@ pub fn patch_track(db: &TwilightDb, track_id: &str, patch: &TrackPatch) -> DbRes
             current.rating_steps = rating;
         }
 
+        let source_payload_json = if let Some(fields) = metadata {
+            let mut current_payload = crate::music_search::track_data(tx, &current)?;
+            if !fields.contains_key("filePath") {
+                let original: Option<String> = tx.query_row("SELECT json_extract(source_payload_json,'$.filePath') FROM track_ext WHERE track_id=?1",[&current.id],|r|r.get(0)).optional()?.flatten();
+                if let Some(raw)=original.filter(|v|normalize_portable_library_path(v)==current.portable_path){current_payload["filePath"]=raw.into();}
+            }
+            current_payload.as_object_mut().unwrap().extend(fields.clone());
+            Some(current_payload.to_string())
+        } else {
+            None
+        };
         let input = TrackInput {
             id: current.id.clone(),
             file_key: current.file_key.clone(),
@@ -1502,7 +1779,7 @@ pub fn patch_track(db: &TwilightDb, track_id: &str, patch: &TrackPatch) -> DbRes
             artist: current.artist.clone(),
             album: current.album.clone(),
             album_artist: current.album_artist.clone(),
-            album_id: None,
+            album_id: current.album_key.strip_prefix("id:").map(str::to_owned),
             genre: current.genre.clone(),
             composer: current.composer.clone(),
             year: current.year,
@@ -1535,12 +1812,12 @@ pub fn patch_track(db: &TwilightDb, track_id: &str, patch: &TrackPatch) -> DbRes
             cue_meta_json: None,
             external_urls_json: None,
             extra_tags_json: None,
-            source_payload_json: None,
+            source_payload_json,
         };
         upsert_tracks_tx(tx, &[input], now, true)?;
+        crate::local_catalog::index_committed(tx, std::iter::once(track_id), now)?;
         get_track_by_id_conn(tx, track_id)?
             .ok_or_else(|| DbError::NotFound(format!("track {track_id}")))
-    })
 }
 
 /// Removes tracks by IDs in a single transaction, pruning affected artists/albums and bumping
@@ -1550,36 +1827,103 @@ pub fn remove_tracks(db: &TwilightDb, track_ids: &[String]) -> DbResult<usize> {
         return Ok(0);
     }
     let now = now_epoch_ms();
-    db.write(|tx| {
-        let mut touched_albums = HashSet::new();
-        let mut touched_artists = HashSet::new();
-        let mut find_album = tx.prepare_cached("SELECT album_key FROM tracks WHERE id = ?1")?;
-        let mut find_artists =
-            tx.prepare_cached("SELECT artist_key FROM track_artist_credits WHERE track_id = ?1")?;
-        let mut del_track = tx.prepare_cached("DELETE FROM tracks WHERE id = ?1")?;
-        let mut deleted = 0usize;
+    db.write(|tx| remove_tracks_tx(tx, track_ids, now))
+}
+fn remove_tracks_tx(tx: &Transaction<'_>, track_ids: &[String], now: i64) -> DbResult<usize> {
+    let mut touched_albums = HashSet::new();
+    let mut touched_artists = HashSet::new();
+    let mut find_album = tx.prepare_cached("SELECT album_key FROM tracks WHERE id = ?1")?;
+    let mut find_artists =
+        tx.prepare_cached("SELECT artist_key FROM track_artist_credits WHERE track_id = ?1")?;
+    let mut del_track = tx.prepare_cached("DELETE FROM tracks WHERE id = ?1")?;
+    let mut deleted = 0usize;
 
-        for id in track_ids {
-            if let Some(akey) = find_album
-                .query_row(params![id], |r| r.get::<_, String>(0))
-                .optional()?
-                && !akey.is_empty()
-            {
-                touched_albums.insert(akey);
-            }
-            for row in find_artists.query_map(params![id], |r| r.get::<_, String>(0))? {
-                touched_artists.insert(row?);
-            }
-            deleted += del_track.execute(params![id])?;
+    for id in track_ids {
+        if let Some(akey) = find_album
+            .query_row(params![id], |r| r.get::<_, String>(0))
+            .optional()?
+            && !akey.is_empty()
+        {
+            touched_albums.insert(akey);
         }
-        drop(find_album);
-        drop(find_artists);
-        drop(del_track);
+        for row in find_artists.query_map(params![id], |r| r.get::<_, String>(0))? {
+            touched_artists.insert(row?);
+        }
+        deleted += del_track.execute(params![id])?;
+    }
+    drop(find_album);
+    drop(find_artists);
+    drop(del_track);
+    crate::local_catalog::retire(tx, track_ids, now)?;
 
+    rebuild_album_summaries_tx(tx, &touched_albums, now)?;
+    rebuild_artist_summaries_tx(tx, &touched_artists, now)?;
+    bump_browse_revision_tx(tx, "library", now)?;
+    Ok(deleted)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryResetResult {
+    pub revision: i64,
+    pub reset_epoch: i64,
+    pub removed_tracks: usize,
+    pub removed_files: usize,
+}
+
+/// Persistent invalidation fence for scan journals saved before a library reset.
+pub fn library_reset_epoch(db: &TwilightDb) -> DbResult<i64> {
+    db.read(library_reset_epoch_conn)
+}
+
+fn library_reset_epoch_conn(conn: &Connection) -> DbResult<i64> {
+    Ok(conn
+        .query_row(
+            "SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'library_reset_epoch'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(0))
+}
+
+/// Clears the local media index atomically. Files on disk, configured roots,
+/// exclusions, playlists, queue occurrences and personal/history records remain.
+/// Callers must drain scanner work before invoking this mutation.
+pub fn reset_local_library(
+    db: &TwilightDb,
+    expected_revision: i64,
+) -> DbResult<LibraryResetResult> {
+    db.write(|tx| {
+        let actual = get_browse_revision_conn(tx, "library")?;
+        if actual != expected_revision {
+            return Err(DbError::StaleRevision { expected: expected_revision, actual });
+        }
+        let mut albums = tx.prepare("SELECT DISTINCT album_key FROM tracks WHERE source = 'local'")?;
+        let touched_albums = albums.query_map([], |r| r.get::<_, String>(0))?
+            .collect::<Result<HashSet<_>, _>>()?;
+        let mut artists = tx.prepare("SELECT DISTINCT c.artist_key FROM track_artist_credits c JOIN tracks t ON t.id = c.track_id WHERE t.source = 'local'")?;
+        let touched_artists = artists.query_map([], |r| r.get::<_, String>(0))?
+            .collect::<Result<HashSet<_>, _>>()?;
+        let removed_files: usize = tx.query_row(
+            "SELECT count(DISTINCT lower(portable_path)) FROM tracks WHERE source = 'local' AND portable_path <> ''",
+            [], |r| r.get(0),
+        )?;
+        crate::local_catalog::retire_all_local_tracks(tx,now_epoch_ms())?;
+        let removed_tracks = tx.execute("DELETE FROM tracks WHERE source = 'local'", [])?;
+        // Clearing fingerprints ensures explicit reimport parses unchanged files again.
+        tx.execute("DELETE FROM cue_sheets WHERE audio_file_key IS NULL OR NOT EXISTS (SELECT 1 FROM tracks WHERE file_key = cue_sheets.audio_file_key)", [])?;
+        tx.execute("DELETE FROM physical_files WHERE NOT EXISTS (SELECT 1 FROM tracks WHERE file_key = physical_files.file_key)", [])?;
+        let now = now_epoch_ms();
         rebuild_album_summaries_tx(tx, &touched_albums, now)?;
         rebuild_artist_summaries_tx(tx, &touched_artists, now)?;
-        bump_browse_revision_tx(tx, "library", now)?;
-        Ok(deleted)
+        let reset_epoch = library_reset_epoch_conn(tx)? + 1;
+        tx.execute(
+            "INSERT INTO meta(key, value) VALUES ('library_reset_epoch', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [reset_epoch.to_string()],
+        )?;
+        let revision = bump_browse_revision_tx(tx, "library", now)?;
+        Ok(LibraryResetResult { revision, reset_epoch, removed_tracks, removed_files })
     })
 }
 
@@ -1588,7 +1932,7 @@ pub fn get_track_by_id(db: &TwilightDb, id: &str) -> DbResult<Option<TrackRecord
     db.read(|conn| get_track_by_id_conn(conn, id))
 }
 
-fn get_track_by_id_conn(conn: &Connection, id: &str) -> DbResult<Option<TrackRecord>> {
+pub(crate) fn get_track_by_id_conn(conn: &Connection, id: &str) -> DbResult<Option<TrackRecord>> {
     let sql = format!("{TRACK_SELECT_COLS} FROM tracks t WHERE t.id = ?1");
     conn.query_row(&sql, params![id], row_to_track_record)
         .optional()
@@ -1629,9 +1973,30 @@ pub(crate) fn bump_browse_revision_tx(
     Ok(rev)
 }
 
+/// The web remote requests a literal title/artist/album substring in insertion order.
+pub fn remote_literal_window(db:&TwilightDb,needle:&str,selected:Option<&str>)->DbResult<QueryWindowSnapshot>{
+    if needle.trim().is_empty(){
+        return query_window_snapshot(db,&LibraryQuery{sort:LibrarySort::RowOrder,anchor_id:selected.map(str::to_owned),..Default::default()});
+    }
+    let needle=needle.trim().to_lowercase();
+    db.read(|conn|{
+        let tx=conn.unchecked_transaction()?;let library_revision=get_browse_revision_conn(&tx,"library")?;
+        let mut ids=Vec::new();let mut total_duration=0.;let mut anchor_index=None;
+        {let mut stmt=tx.prepare_cached("SELECT rowid_seq,id,title,artist,album,duration FROM tracks ORDER BY rowid_seq")?;
+        let mut rows=stmt.query([])?;while let Some(row)=rows.next()?{
+           if ![row.get::<_,String>(2)?,row.get(3)?,row.get(4)?].iter().any(|s|s.to_lowercase().contains(&needle)){continue;}
+           if selected.is_some_and(|id|row.get_ref(1).ok().and_then(|v|v.as_str().ok())==Some(id)){anchor_index=Some(ids.len());}
+           ids.push(row.get(0)?);total_duration+=row.get::<_,f64>(5)?;
+        }}
+        tx.commit()?;Ok(QueryWindowSnapshot{total:ids.len(),rowids:ids.into(),total_duration,anchor_index,library_revision,letter_offsets:vec![]})
+    })
+}
+
+
 /// Executes a [`LibraryQuery`] and builds a lightweight [`QueryWindowSnapshot`] using covering
 /// B-tree index scans (`< 15 ms` for 100k+ unfiltered rows) or FTS5 + BM25 re-ranking when
 /// `query.search` is active.
+
 pub fn query_window_snapshot(
     db: &TwilightDb,
     query: &LibraryQuery,
@@ -1715,7 +2080,7 @@ fn query_search_snapshot_conn(
     search_raw: &str,
     library_revision: i64,
 ) -> DbResult<QueryWindowSnapshot> {
-    let candidate_ids = query_search_candidate_rowids(conn, search_raw, 2000)?;
+    let candidate_ids = query_search_candidate_rowids(conn, search_raw, i64::MAX as usize)?;
     if candidate_ids.is_empty() {
         return Ok(QueryWindowSnapshot {
             rowids: Arc::from(Vec::new()),
@@ -1821,11 +2186,19 @@ fn build_indexed_snapshot_sql(query: &LibraryQuery) -> (String, Vec<Value>) {
     } else {
         format!("WHERE {}", where_parts.join(" AND "))
     };
-    let dir = match query.direction {
+    let order_by = snapshot_order_by(query.sort, query.direction);
+    let sql = format!(
+        "SELECT t.rowid_seq, t.index_letter, t.duration FROM tracks t {where_clause} {order_by}"
+    );
+    (sql, params)
+}
+
+fn snapshot_order_by(sort: LibrarySort, direction: SortDirection) -> String {
+    let dir = match direction {
         SortDirection::Asc => "ASC",
         SortDirection::Desc => "DESC",
     };
-    let order_by = match query.sort {
+    match sort {
         LibrarySort::Title => format!("ORDER BY t.sort_title_blob {dir}, t.rowid_seq {dir}"),
         LibrarySort::Artist => format!(
             "ORDER BY t.sort_artist_blob {dir}, t.sort_album_blob {dir}, t.disc_number ASC, t.track_number ASC, t.rowid_seq {dir}"
@@ -1840,7 +2213,7 @@ fn build_indexed_snapshot_sql(query: &LibraryQuery) -> (String, Vec<Value>) {
             format!("ORDER BY t.sample_rate {dir}, t.sort_title_blob ASC, t.rowid_seq ASC")
         }
         LibrarySort::AddedAt => {
-            let d = if matches!(query.direction, SortDirection::Asc) {
+            let d = if matches!(direction, SortDirection::Asc) {
                 "DESC"
             } else {
                 "ASC"
@@ -1848,7 +2221,7 @@ fn build_indexed_snapshot_sql(query: &LibraryQuery) -> (String, Vec<Value>) {
             format!("ORDER BY t.added_at {d}, t.rowid_seq ASC")
         }
         LibrarySort::LastPlayed => {
-            let d = if matches!(query.direction, SortDirection::Asc) {
+            let d = if matches!(direction, SortDirection::Asc) {
                 "DESC"
             } else {
                 "ASC"
@@ -1856,7 +2229,7 @@ fn build_indexed_snapshot_sql(query: &LibraryQuery) -> (String, Vec<Value>) {
             format!("ORDER BY t.last_played_at {d}, t.rowid_seq ASC")
         }
         LibrarySort::PlayCount => {
-            let d = if matches!(query.direction, SortDirection::Asc) {
+            let d = if matches!(direction, SortDirection::Asc) {
                 "DESC"
             } else {
                 "ASC"
@@ -1864,14 +2237,8 @@ fn build_indexed_snapshot_sql(query: &LibraryQuery) -> (String, Vec<Value>) {
             format!("ORDER BY t.play_count {d}, t.rowid_seq ASC")
         }
         LibrarySort::RowOrder => format!("ORDER BY t.rowid_seq {dir}"),
-    };
-
-    let sql = format!(
-        "SELECT t.rowid_seq, t.index_letter, t.duration FROM tracks t {where_clause} {order_by}"
-    );
-    (sql, params)
+    }
 }
-
 fn append_non_search_filters(
     query: &LibraryQuery,
     where_parts: &mut Vec<String>,
@@ -1889,14 +2256,24 @@ fn append_non_search_filters(
         params.push(Value::from(album_key.clone()));
     }
     if let Some(ref genre) = query.genre {
-        where_parts.push("instr(lower(t.genre), ?) > 0".to_string());
-        params.push(Value::from(genre.trim().to_lowercase()));
+        where_parts.push("library_has_genre(t.genre, ?, ?) = 1".to_string());
+        params.push(Value::from(genre.clone()));
+        params.push(Value::from(crate::identity::normalize_genre_separators(
+            query.genre_separators.as_deref().unwrap_or_default(),
+        )));
     }
     if let Some(ref dir) = query.dir_path {
         let norm = normalize_portable_library_path(dir);
-        where_parts.push("(t.dir_path = ? OR t.dir_path LIKE ?)".to_string());
-        params.push(Value::from(norm.clone()));
-        params.push(Value::from(format!("{norm}/%")));
+        if let Some(roots) = &query.folder_roots {
+            where_parts.push("te_folder_member(te_folder_directory(t.portable_path,(SELECT json_extract(e.source_payload_json,'$.dir') FROM track_ext e WHERE e.track_id=t.id),?),?,?)".into());
+            params.push(Value::from(serde_json::json!(roots).to_string()));
+            params.push(Value::from(crate::folder_browse::key(dir)));
+            params.push(Value::Integer(i64::from(!roots.is_empty())));
+        } else {
+            where_parts.push("(t.dir_path = ? OR instr(t.dir_path, ?) = 1)".into());
+            params.push(Value::from(norm.clone()));
+            params.push(Value::from(format!("{norm}/")));
+        }
     }
     if let Some(ref source) = query.source {
         where_parts.push("t.source = ?".to_string());
@@ -2002,7 +2379,7 @@ pub(crate) fn hydrate_rowids_in_order(
     Ok(ordered)
 }
 
-const TRACK_SELECT_COLS: &str = "
+pub(crate) const TRACK_SELECT_COLS: &str = "
 SELECT
     t.rowid_seq, t.id, t.file_key, t.version, t.source, t.source_track_id,
     t.logical_track_key, t.recording_key, t.recording_version_hint, t.album_key,
@@ -2017,7 +2394,7 @@ SELECT
     t.is_favorite, t.rating_steps
 ";
 
-fn row_to_track_record(r: &rusqlite::Row<'_>) -> rusqlite::Result<TrackRecord> {
+pub(crate) fn row_to_track_record(r: &rusqlite::Row<'_>) -> rusqlite::Result<TrackRecord> {
     Ok(TrackRecord {
         rowid_seq: r.get(0)?,
         id: r.get(1)?,
@@ -2090,6 +2467,25 @@ pub fn browse_collections(
     offset: usize,
     limit: usize,
 ) -> DbResult<LibraryCollectionPage> {
+    browse_collections_with_genre_separators(
+        db,
+        kind,
+        search,
+        offset,
+        limit,
+        crate::identity::DEFAULT_GENRE_SEPARATORS,
+    )
+}
+
+/// Collection browsing with the same effective separators as the track query.
+pub fn browse_collections_with_genre_separators(
+    db: &TwilightDb,
+    kind: CollectionKind,
+    search: Option<&str>,
+    offset: usize,
+    limit: usize,
+    genre_separators: &str,
+) -> DbResult<LibraryCollectionPage> {
     let capped = limit.clamp(1, LIBRARY_MAX_PAGE_SIZE);
     let q = search.map(str::trim).unwrap_or("").to_lowercase();
     db.read(|conn| {
@@ -2158,35 +2554,10 @@ pub fn browse_collections(
                 })?
                 .collect::<Result<Vec<_>, _>>()?
             }
-            CollectionKind::Genres => {
-                let mut map: BTreeMap<String, (i64, f64)> = BTreeMap::new();
-                let mut stmt = conn
-                    .prepare_cached("SELECT genre, duration FROM tracks WHERE genre <> ''")?;
-                let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?)))?;
-                for row in rows {
-                    let (raw_genre, dur) = row?;
-                    for g in crate::identity::split_genre_values(&raw_genre) {
-                        let entry = map.entry(g).or_insert((0, 0.0));
-                        entry.0 += 1;
-                        entry.1 += dur;
-                    }
-                }
-                map.into_iter()
-                    .map(|(name, (count, dur))| {
-                        let letter = collection_index_letter(&name).to_string();
-                        LibraryCollectionSummary {
-                            key: name.to_lowercase(),
-                            name,
-                            subtitle: String::new(),
-                            track_count: count,
-                            album_count: 0,
-                            total_duration: dur,
-                            cover_ref: None,
-                            index_letter: letter,
-                        }
-                    })
-                    .collect()
-            }
+            CollectionKind::Genres => read_genre_collections(conn, genre_separators)?
+                .into_iter()
+                .map(|(summary, _)| summary)
+                .collect(),
         };
 
         let filtered: Vec<LibraryCollectionSummary> = if q.is_empty() {
@@ -2314,4 +2685,1305 @@ pub(crate) fn now_epoch_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+/// A projected collection is not necessarily a tracks.album_key / artist_key: one release can
+/// span several folders, and a credited artist can be one of several contributors to a recording.
+#[derive(Clone, Debug)]
+pub struct CollectionMemberFacts {
+    pub album_count: usize,
+    pub duration_sec: f64,
+    pub formats: Vec<String>,
+    pub quality_label: Option<String>,
+    pub release_date: Option<String>,
+    /// The canonical first album track supplies the summary genre even when filtered out.
+    pub album_genre: Option<String>,
+    /// The first loaded table page, in the selected display order.
+    pub sample_genres: Vec<String>,
+}
+
+impl CollectionMemberFacts {
+    pub fn album_genres(&self, separators: &str) -> Vec<String> {
+        collect_album_genres(self.album_genre.as_deref(), self.sample_genres.iter().map(String::as_str), separators)
+    }
+}
+
+pub fn collect_album_genres<'a>(summary: Option<&'a str>, samples: impl IntoIterator<Item=&'a str>, separators: &str) -> Vec<String> {
+        let mut genres = Vec::new();
+        for raw in summary.into_iter().chain(samples) {
+            for genre in crate::identity::split_genre_values_with_separators(raw, separators) {
+                if genre != "未知" && !genres.contains(&genre) {
+                    genres.push(genre);
+                    if genres.len() == 6 { return genres; }
+                }
+            }
+        }
+        genres
+}
+
+pub struct CollectionMemberWindow {
+    pub versioned_members:bool,
+    pub history_revision: Option<i64>,
+    pub snapshot: QueryWindowSnapshot,
+    pub ids: Vec<String>,
+    pub versions: crate::music_search::VersionStamp,
+    pub facts: CollectionMemberFacts,
+}
+
+pub fn collection_member_window(
+    db: &TwilightDb,
+    members: &[String],
+    revision: i64,
+    search: &str,
+    sort: Option<(LibrarySort, SortDirection)>,
+) -> DbResult<CollectionMemberWindow> {
+    member_window(db, Some((members, revision)), search, sort, None, None)
+}
+
+pub fn album_member_window(
+    db: &TwilightDb,
+    members: &[String],
+    revision: i64,
+    search: &str,
+    state: &crate::album_view::AlbumViewState,
+) -> DbResult<CollectionMemberWindow> {
+    member_window(db, Some((members, revision)), search, None, Some(state), None)
+}
+/// The main Electron song table uses the same sort and filter contract as an
+/// album, but targets the whole local catalog rather than a materialized ID list.
+pub fn catalog_table_window(db: &TwilightDb, search: &str, state: &crate::album_view::AlbumViewState) -> DbResult<CollectionMemberWindow> {
+    member_window(db, None, search, None, Some(state), None)
+}
+pub fn folder_table_window(db:&TwilightDb, path:&str, roots:&[String], search:&str, state:&crate::album_view::AlbumViewState) -> DbResult<CollectionMemberWindow> {
+    member_window(db,None,search,None,Some(state),Some((path,roots)))
+}
+fn member_window(
+    db: &TwilightDb,
+    members: Option<(&[String], i64)>,
+    search: &str,
+    sort: Option<(LibrarySort, SortDirection)>,
+    album: Option<&crate::album_view::AlbumViewState>,
+    folder: Option<(&str,&[String])>,
+) -> DbResult<CollectionMemberWindow> {
+    use crate::album_view::{AlbumSort as A, ValueOrder};
+    let order = sort
+        .map(|(field, dir)| snapshot_order_by(field, dir))
+        .unwrap_or_else(|| "ORDER BY CAST(m.key AS INTEGER)".into());
+    let filter = crate::search_relevance::normalize(search);
+    let (from, seq) = if members.is_some() {
+        ("json_each(?1) m JOIN tracks t ON t.id=m.value", "m.key")
+    } else { ("tracks t", "t.rowid_seq") };
+    let order = if members.is_none() { "ORDER BY t.rowid_seq".to_string() } else { order };
+    let scope = if folder.is_some() {"WHERE te_folder_member(te_folder_directory(t.portable_path,json_extract(e.source_payload_json,'$.dir'),?1),?2,?3)"} else {""};
+    let sql = format!(
+        "SELECT t.id,t.rowid_seq,t.duration,t.index_letter,t.album_key,
+                t.title,t.artist,t.album,t.file_name,t.pinyin_title,t.pinyin_artist,t.pinyin_album,
+                t.codec,COALESCE(NULLIF(t.release_date,''),CAST(t.year AS TEXT)),{seq},t.sample_rate,t.bits_per_sample,COALESCE(NULLIF(json_extract(e.source_payload_json,'$.dir'),''),t.dir_path),t.added_at,t.disc_number,t.track_number,t.genre
+         FROM {from} LEFT JOIN track_ext e ON e.track_id=t.id {scope} {order}"
+    );
+    let params = if let Some((path,roots))=folder {
+        vec![Value::Text(serde_json::json!(roots).to_string()),Value::Text(crate::folder_browse::key(path)),Value::Integer(i64::from(!roots.is_empty()))]
+    } else { members.map(|(ids,_)|serde_json::to_string(ids)).transpose()?.into_iter().map(Value::Text).collect() };
+    db.read(|conn| {
+        let tx = conn.unchecked_transaction()?;
+        let library_revision = get_browse_revision_conn(&tx, "library")?;
+        if let Some((_,revision))=members && library_revision != revision {
+            return Err(DbError::StaleRevision {
+                expected: revision,
+                actual: library_revision,
+            });
+        }
+        let versions = crate::music_search::read_versions(&tx)?.0;
+        let history_revision = if album.is_some_and(|s| s.sort_key == A::LastPlayed) {
+            Some(get_browse_revision_conn(&tx, "albumHistory")?)
+        } else {
+            None
+        };
+        let history = if album.is_some_and(|s| s.sort_key == A::LastPlayed) {
+            crate::album_view::last_played(&tx)?
+        } else {
+            Default::default()
+        };
+        let mut sorted = Vec::new();
+        let mut ids = Vec::new();
+        let mut rowids = Vec::new();
+        let mut albums = HashSet::new();
+        let mut formats = BTreeMap::<String, usize>::new();
+        let mut quality_label: Option<(usize, String)> = None;
+        let mut date: Option<(usize, String)> = None;
+        let mut letter_counts = BTreeMap::new();
+        let mut duration = 0.;
+        let mut full_duration = 0.;
+        let mut album_genre: Option<(usize, String)> = None;
+        let mut genres_by_id = HashMap::new();
+        {
+            let mut stmt = tx.prepare(&sql)?;
+            let mut rows = stmt.query(params_from_iter(params.iter()))?;
+            let mut visited = 0usize;
+            while let Some(r) = rows.next()? {
+                visited += 1;
+                albums.insert(r.get::<_, String>(4)?);
+                let dur = r.get::<_, f64>(2)?;
+                full_duration += dur;
+                let index = r.get::<_, usize>(14)?;
+                if members.is_some() && album.is_some() {
+                    let genre = r.get::<_, String>(21)?;
+                    if album_genre.as_ref().is_none_or(|(n, _)| index < *n) {
+                        album_genre = Some((index, genre.clone()));
+                    }
+                    genres_by_id.insert(r.get::<_, String>(0)?, genre);
+                }
+                let codec = r.get::<_, String>(12)?;
+                let filename = r.get::<_, String>(8)?;
+                let format = if codec.trim().is_empty() {
+                    Path::new(&filename)
+                        .extension()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("")
+                } else {
+                    codec.trim()
+                }
+                .to_ascii_uppercase();
+                if quality_label.as_ref().is_none_or(|(n, _)| index < *n) {
+                    let mut label =
+                        crate::album_view::quality_label(&codec, r.get(15)?, r.get(16)?);
+                    if label.is_empty() && format.len() <= 5 {
+                        label = format.clone();
+                    }
+                    if !label.is_empty() {
+                        quality_label = Some((index, label));
+                    }
+                }
+                if !format.is_empty() {
+                    formats
+                        .entry(format)
+                        .and_modify(|n| *n = (*n).min(index))
+                        .or_insert(index);
+                }
+                if date.as_ref().is_none_or(|(n, _)| index < *n)
+                    && let Some(raw) = r.get::<_, Option<String>>(13)?
+                    && !raw.is_empty()
+                {
+                    date = Some((index, raw));
+                }
+                if !filter.is_empty() {
+                    let mut matches = false;
+                    for column in [5, 6, 7, 9, 10, 11] {
+                        let raw = r.get::<_, String>(column)?;
+                        matches = if column < 9 {
+                            crate::search_relevance::normalize(&raw).contains(&filter)
+                        } else {
+                            raw.contains(&filter)
+                        };
+                        if matches {
+                            break;
+                        }
+                    }
+                    if !matches {
+                        continue;
+                    }
+                }
+                let letter = r
+                    .get::<_, String>(3)?
+                    .chars()
+                    .next()
+                    .filter(char::is_ascii_uppercase)
+                    .unwrap_or('#');
+                let id = r.get::<_, String>(0)?;
+                let rid = r.get::<_, i64>(1)?;
+                if let Some(state) = album {
+                    let f = &state.filters;
+                    let sr = r.get::<_, Option<i64>>(15)?.unwrap_or(0);
+                    let depth = r.get::<_, Option<i64>>(16)?.unwrap_or(0);
+                    let fmt = codec.trim().to_ascii_lowercase();
+                    if (f.lossless
+                        && depth < 16
+                        && !matches!(
+                            fmt.as_str(),
+                            "flac"
+                                | "alac"
+                                | "wav"
+                                | "wave"
+                                | "aiff"
+                                | "aif"
+                                | "ape"
+                                | "wv"
+                                | "dsf"
+                                | "dff"
+                                | "mqa"
+                        ))
+                        || (f.dsd && !matches!(fmt.as_str(), "dsf" | "dff" | "dsd" | "sacd iso"))
+                        || f.sample_rate.is_some_and(|v| v != sr)
+                        || f.bit_depth.is_some_and(|v| v != depth)
+                        || f.provider.as_ref().is_some_and(|v| v != "local")
+                        || (if let Some(folder) = &f.folder {
+                            crate::album_view::folder_key(folder)
+                                != crate::album_view::folder_key(&r.get::<_, String>(17)?)
+                        } else {
+                            false
+                        })
+                    {
+                        continue;
+                    }
+                    let value = match state.sort_key {
+                        A::Playlist => ValueOrder::Integer(rid),
+                        A::Title => ValueOrder::Text(r.get(5)?),
+                        A::Artist => ValueOrder::Text(r.get(6)?),
+                        A::Album => ValueOrder::Text(r.get(7)?),
+                        A::Format => ValueOrder::Text(codec),
+                        A::Duration => ValueOrder::Number(dur),
+                        A::SampleRate => ValueOrder::Integer(sr),
+                        A::AddedAt => ValueOrder::Integer(r.get(18)?),
+                        A::LastPlayed => ValueOrder::Integer(*history.get(&id).unwrap_or(&0)),
+                        A::TrackNumber => ValueOrder::Track(
+                            r.get::<_, Option<i64>>(19)?
+                                .filter(|n| *n > 0)
+                                .unwrap_or(i64::MAX),
+                            r.get::<_, Option<i64>>(20)?
+                                .filter(|n| *n > 0)
+                                .unwrap_or(i64::MAX),
+                            filename,
+                            r.get(5)?,
+                        ),
+                    };
+                    sorted.push((value, rid, id, letter));
+                    duration += dur;
+                    continue;
+                }
+                letter_counts
+                    .entry(letter)
+                    .and_modify(|(_, n)| *n += 1)
+                    .or_insert((ids.len(), 1));
+                ids.push(r.get(0)?);
+                rowids.push(r.get(1)?);
+                duration += dur;
+            }
+            if members.is_some_and(|(ids,_)|visited!=ids.len()) {
+                return Err(DbError::invalid_arg("集合成员已变化，请返回搜索结果"));
+            }
+        }
+        if let Some(state) = album {
+            sorted.sort_by(|a, b| {
+                let ord = a.0.cmp(&b.0);
+                let ord = if state.sort_direction == SortDirection::Desc && (members.is_some() || state.sort_key != A::Playlist) {
+                    ord.reverse()
+                } else {
+                    ord
+                };
+                ord.then(a.1.cmp(&b.1))
+            });
+            for (_, rid, id, letter) in sorted {
+                letter_counts
+                    .entry(letter)
+                    .and_modify(|(_, n)| *n += 1)
+                    .or_insert((ids.len(), 1));
+                rowids.push(rid);
+                ids.push(id);
+            }
+        }
+        tx.commit()?;
+        let mut formats = formats.into_iter().collect::<Vec<_>>();
+        formats.sort_by_key(|(_, n)| *n);
+        let sample_genres = ids.iter().take(LIBRARY_PAGE_SIZE)
+            .filter_map(|id| genres_by_id.remove(id)).collect();
+        Ok(CollectionMemberWindow {
+            versioned_members:members.is_some(),
+            history_revision,
+            snapshot: QueryWindowSnapshot {
+                total: ids.len(),
+                rowids: Arc::from(rowids),
+                total_duration: duration,
+                anchor_index: None,
+                letter_offsets: build_letter_offsets(letter_counts),
+                library_revision,
+            },
+            ids,
+            versions,
+            facts: CollectionMemberFacts {
+                album_count: albums.len(),
+                duration_sec: full_duration,
+                quality_label: quality_label.map(|(_, s)| s),
+                formats: formats.into_iter().map(|(f, _)| f).collect(),
+                release_date: date.map(|(_, d)| d),
+                album_genre: album_genre.map(|(_, g)| g).filter(|g| !g.is_empty()),
+                sample_genres,
+            },
+        })
+    })
+}
+
+// =========================================================================
+// M1c Maintenance Persistence: Loudness, Duplicates, Health & Batch Tags
+// =========================================================================
+
+/// Loudness measurement update payload persisted into `physical_files` and `track_ext`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackLoudnessUpdate {
+    pub file_key: String,
+    pub track_id: String,
+    pub replaygain_track_db: Option<f64>,
+    pub replaygain_album_db: Option<f64>,
+    pub lufs_integrated: Option<f64>,
+    pub true_peak_db: Option<f64>,
+    pub dynamic_range: Option<f64>,
+    pub replaygain_json: Option<String>,
+}
+
+/// Local track + cached loudness measurement row returned by [`list_tracks_for_loudness`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoudnessTrackRow {
+    pub track_id: String,
+    pub file_key: String,
+    pub file_path: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub album_key: String,
+    pub size: i64,
+    pub mtime_ms: i64,
+    pub duration: f64,
+    pub cue_start_sec: Option<f64>,
+    pub cue_end_sec: Option<f64>,
+    pub lufs_integrated: Option<f64>,
+    pub replaygain_track_db: Option<f64>,
+    pub replaygain_album_db: Option<f64>,
+    pub true_peak_db: Option<f64>,
+    pub dynamic_range: Option<f64>,
+}
+
+fn validate_finite_loudness(value: Option<f64>) -> DbResult<Option<f64>> {
+    match value {
+        Some(v) if !v.is_finite() => Err(DbError::invalid_arg("non-finite loudness measurement")),
+        other => Ok(other),
+    }
+}
+
+fn json_finite_f64(val: &serde_json::Value, keys: &[&str]) -> Option<f64> {
+    for key in keys {
+        if let Some(v) = val.get(*key).and_then(|v| v.as_f64())
+            && v.is_finite()
+        {
+            return Some(v);
+        }
+    }
+    None
+}
+
+fn parse_cue_loudness_from_json(
+    raw: Option<&str>,
+) -> (Option<f64>, Option<f64>, Option<f64>, Option<f64>, Option<f64>) {
+    let Some(text) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return (None, None, None, None, None);
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(text) else {
+        return (None, None, None, None, None);
+    };
+    if !val.is_object() {
+        return (None, None, None, None, None);
+    }
+    (
+        json_finite_f64(&val, &["trackLufs", "lufsIntegrated"]),
+        json_finite_f64(&val, &["trackGainDb", "replaygainTrackDb"]),
+        json_finite_f64(&val, &["albumGainDb", "replaygainAlbumDb"]),
+        json_finite_f64(&val, &["truePeakDb"]),
+        json_finite_f64(&val, &["dynamicRange"]),
+    )
+}
+
+fn build_cue_replaygain_json(
+    raw: Option<&str>,
+    rg_track: Option<f64>,
+    rg_album: Option<f64>,
+    lufs: Option<f64>,
+    true_peak: Option<f64>,
+    dr: Option<f64>,
+) -> Option<String> {
+    let mut map = match raw.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(text) => match serde_json::from_str::<serde_json::Value>(text) {
+            Ok(serde_json::Value::Object(m)) => m,
+            _ => serde_json::Map::new(),
+        },
+        None => {
+            if rg_track.is_none()
+                && rg_album.is_none()
+                && lufs.is_none()
+                && true_peak.is_none()
+                && dr.is_none()
+            {
+                return None;
+            }
+            serde_json::Map::new()
+        }
+    };
+    let insert_if_missing = |m: &mut serde_json::Map<String, serde_json::Value>,
+                             key: &str,
+                             alt: Option<&str>,
+                             val: Option<f64>| {
+        let Some(v) = val.filter(|x| x.is_finite()) else {
+            return;
+        };
+        let has_key = m.get(key).is_some_and(|x| x.is_number())
+            || alt.is_some_and(|a| m.get(a).is_some_and(|x| x.is_number()));
+        if !has_key {
+            m.insert(key.to_string(), serde_json::json!(v));
+        }
+    };
+    insert_if_missing(&mut map, "trackGainDb", Some("replaygainTrackDb"), rg_track);
+    insert_if_missing(&mut map, "albumGainDb", Some("replaygainAlbumDb"), rg_album);
+    insert_if_missing(&mut map, "trackLufs", Some("lufsIntegrated"), lufs);
+    insert_if_missing(&mut map, "truePeakDb", None, true_peak);
+    insert_if_missing(&mut map, "dynamicRange", None, dr);
+    Some(serde_json::Value::Object(map).to_string())
+}
+
+/// Lists local tracks along with their physical file metadata and any cached loudness measurements.
+/// For CUE sub-tracks (`cue_start_sec IS NOT NULL`), reads per-track cached loudness exclusively
+/// from `track_ext.replaygain_json` instead of shared `physical_files.*` columns.
+pub fn list_tracks_for_loudness(
+    db: &TwilightDb,
+    track_ids: Option<&[String]>,
+) -> DbResult<Vec<LoudnessTrackRow>> {
+    if let Some(ids) = track_ids
+        && ids.is_empty()
+    {
+        return Ok(Vec::new());
+    }
+    let filter_json = track_ids.map(serde_json::to_string).transpose()?;
+    db.read(|conn| {
+        let map_row = |r: &rusqlite::Row<'_>| {
+            let cue_start_sec: Option<f64> = r.get(10)?;
+            let cue_end_sec: Option<f64> = r.get(11)?;
+            let (lufs_integrated, replaygain_track_db, replaygain_album_db, true_peak_db, dynamic_range) =
+                if cue_start_sec.is_some() {
+                    let rg_json: Option<String> = r.get(17)?;
+                    parse_cue_loudness_from_json(rg_json.as_deref())
+                } else {
+                    (r.get(12)?, r.get(13)?, r.get(14)?, r.get(15)?, r.get(16)?)
+                };
+            Ok(LoudnessTrackRow {
+                track_id: r.get(0)?,
+                file_key: r.get(1)?,
+                file_path: r.get(2)?,
+                title: r.get(3)?,
+                artist: r.get(4)?,
+                album: r.get(5)?,
+                album_key: r.get(6)?,
+                size: r.get(7)?,
+                mtime_ms: r.get(8)?,
+                duration: r.get(9)?,
+                cue_start_sec,
+                cue_end_sec,
+                lufs_integrated,
+                replaygain_track_db,
+                replaygain_album_db,
+                true_peak_db,
+                dynamic_range,
+            })
+        };
+        if let Some(ref raw_ids) = filter_json {
+            let mut stmt = conn.prepare_cached(
+                "SELECT
+                    t.id,
+                    t.file_key,
+                    COALESCE(NULLIF(f.abs_path, ''), t.portable_path),
+                    t.title,
+                    t.artist,
+                    t.album,
+                    t.album_key,
+                    COALESCE(f.size, 0),
+                    COALESCE(f.mtime_ms, 0),
+                    t.duration,
+                    t.cue_start_sec,
+                    t.cue_end_sec,
+                    f.lufs_integrated,
+                    f.replaygain_track_db,
+                    f.replaygain_album_db,
+                    f.true_peak_db,
+                    f.dynamic_range,
+                    e.replaygain_json
+                 FROM tracks t
+                 LEFT JOIN physical_files f ON f.file_key = t.file_key
+                 LEFT JOIN track_ext e ON e.track_id = t.id
+                 WHERE t.source = 'local'
+                   AND t.id IN (SELECT value FROM json_each(?1))
+                 ORDER BY t.album_key ASC, t.disc_number ASC, t.track_number ASC, t.rowid_seq ASC",
+            )?;
+            let rows = stmt
+                .query_map([raw_ids], map_row)?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        } else {
+            let mut stmt = conn.prepare_cached(
+                "SELECT
+                    t.id,
+                    t.file_key,
+                    COALESCE(NULLIF(f.abs_path, ''), t.portable_path),
+                    t.title,
+                    t.artist,
+                    t.album,
+                    t.album_key,
+                    COALESCE(f.size, 0),
+                    COALESCE(f.mtime_ms, 0),
+                    t.duration,
+                    t.cue_start_sec,
+                    t.cue_end_sec,
+                    f.lufs_integrated,
+                    f.replaygain_track_db,
+                    f.replaygain_album_db,
+                    f.true_peak_db,
+                    f.dynamic_range,
+                    e.replaygain_json
+                 FROM tracks t
+                 LEFT JOIN physical_files f ON f.file_key = t.file_key
+                 LEFT JOIN track_ext e ON e.track_id = t.id
+                 WHERE t.source = 'local'
+                 ORDER BY t.album_key ASC, t.disc_number ASC, t.track_number ASC, t.rowid_seq ASC",
+            )?;
+            let rows = stmt
+                .query_map([], map_row)?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        }
+    })
+}
+
+/// Persists finite loudness measurements into `physical_files` (non-CUE tracks only) and
+/// `track_ext.replaygain_json` in a single transaction. Rejects any `NaN` or `±Inf` float upfront
+/// before mutating SQLite.
+pub fn update_track_loudness(
+    db: &TwilightDb,
+    updates: &[TrackLoudnessUpdate],
+) -> DbResult<usize> {
+    if updates.is_empty() {
+        return Ok(0);
+    }
+    let mut validated = Vec::with_capacity(updates.len());
+    for u in updates {
+        let rg_track = validate_finite_loudness(u.replaygain_track_db)?;
+        let rg_album = validate_finite_loudness(u.replaygain_album_db)?;
+        let lufs = validate_finite_loudness(u.lufs_integrated)?;
+        let true_peak = validate_finite_loudness(u.true_peak_db)?;
+        let dr = validate_finite_loudness(u.dynamic_range)?;
+        validated.push((
+            u.file_key.trim(),
+            u.track_id.trim(),
+            rg_track,
+            rg_album,
+            lufs,
+            true_peak,
+            dr,
+            u.replaygain_json.as_deref(),
+        ));
+    }
+
+    let now = now_epoch_ms();
+    db.write(|tx| {
+        let mut find_track_info =
+            tx.prepare_cached("SELECT file_key, cue_start_sec FROM tracks WHERE id = ?1")?;
+        let mut upd_pf = tx.prepare_cached(
+            "UPDATE physical_files
+             SET replaygain_track_db = COALESCE(?2, replaygain_track_db),
+                 replaygain_album_db = COALESCE(?3, replaygain_album_db),
+                 lufs_integrated = COALESCE(?4, lufs_integrated),
+                 true_peak_db = COALESCE(?5, true_peak_db),
+                 dynamic_range = COALESCE(?6, dynamic_range),
+                 updated_at = ?7
+             WHERE file_key = ?1",
+        )?;
+        let mut upsert_ext = tx.prepare_cached(
+            "INSERT INTO track_ext(track_id, replaygain_json)
+             SELECT id, ?2 FROM tracks WHERE id = ?1
+             ON CONFLICT(track_id) DO UPDATE SET
+                 replaygain_json = excluded.replaygain_json",
+        )?;
+
+        let mut updated = 0usize;
+        for (file_key_raw, track_id, rg_track, rg_album, lufs, true_peak, dr, rg_json) in validated
+        {
+            let (resolved_file_key, is_cue) = if !track_id.is_empty() {
+                let row: Option<(String, Option<f64>)> = find_track_info
+                    .query_row([track_id], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .optional()?;
+                match row {
+                    Some((fk, cue_start)) => {
+                        let fk_use = if !file_key_raw.is_empty() {
+                            file_key_raw.to_string()
+                        } else {
+                            fk
+                        };
+                        (fk_use, cue_start.is_some())
+                    }
+                    None => (file_key_raw.to_string(), false),
+                }
+            } else {
+                (file_key_raw.to_string(), false)
+            };
+
+            let pf_changed = if !is_cue && !resolved_file_key.is_empty() {
+                upd_pf.execute(params![
+                    resolved_file_key,
+                    rg_track,
+                    rg_album,
+                    lufs,
+                    true_peak,
+                    dr,
+                    now,
+                ])?
+            } else {
+                0
+            };
+
+            let effective_json = if is_cue {
+                build_cue_replaygain_json(rg_json, rg_track, rg_album, lufs, true_peak, dr)
+            } else {
+                rg_json.map(str::to_string)
+            };
+            let ext_changed = if !track_id.is_empty()
+                && let Some(json_str) = effective_json.as_deref()
+            {
+                upsert_ext.execute(params![track_id, json_str])?
+            } else {
+                0
+            };
+
+            if pf_changed > 0 || ext_changed > 0 {
+                updated += 1;
+            }
+        }
+
+        drop(find_track_info);
+        drop(upd_pf);
+        drop(upsert_ext);
+
+        if updated > 0 {
+            bump_browse_revision_tx(tx, "library", now)?;
+        }
+        Ok(updated)
+    })
+}
+
+/// Clears cached loudness measurements from `physical_files` and `track_ext.replaygain_json`
+/// for either the specified `track_ids` or the entire library when `None`.
+pub fn clear_loudness_measurements(
+    db: &TwilightDb,
+    track_ids: Option<&[String]>,
+) -> DbResult<usize> {
+    if let Some(ids) = track_ids
+        && ids.is_empty()
+    {
+        return Ok(0);
+    }
+    let filter_json = track_ids.map(serde_json::to_string).transpose()?;
+    let now = now_epoch_ms();
+    db.write(|tx| {
+        let (pf_cleared, ext_cleared) = if let Some(ref raw_ids) = filter_json {
+            let pf = tx.execute(
+                "UPDATE physical_files
+                 SET replaygain_track_db = NULL,
+                     replaygain_album_db = NULL,
+                     lufs_integrated = NULL,
+                     true_peak_db = NULL,
+                     dynamic_range = NULL,
+                     updated_at = ?2
+                 WHERE file_key IN (
+                     SELECT DISTINCT file_key
+                     FROM tracks
+                     WHERE cue_start_sec IS NULL
+                       AND file_key <> ''
+                       AND id IN (SELECT value FROM json_each(?1))
+                 )
+                 AND (
+                     replaygain_track_db IS NOT NULL
+                     OR replaygain_album_db IS NOT NULL
+                     OR lufs_integrated IS NOT NULL
+                     OR true_peak_db IS NOT NULL
+                     OR dynamic_range IS NOT NULL
+                 )",
+                params![raw_ids, now],
+            )?;
+            let ext = tx.execute(
+                "UPDATE track_ext
+                 SET replaygain_json = NULL
+                 WHERE track_id IN (SELECT value FROM json_each(?1))
+                   AND replaygain_json IS NOT NULL",
+                params![raw_ids],
+            )?;
+            (pf, ext)
+        } else {
+            let pf = tx.execute(
+                "UPDATE physical_files
+                 SET replaygain_track_db = NULL,
+                     replaygain_album_db = NULL,
+                     lufs_integrated = NULL,
+                     true_peak_db = NULL,
+                     dynamic_range = NULL,
+                     updated_at = ?1
+                 WHERE replaygain_track_db IS NOT NULL
+                    OR replaygain_album_db IS NOT NULL
+                    OR lufs_integrated IS NOT NULL
+                    OR true_peak_db IS NOT NULL
+                    OR dynamic_range IS NOT NULL",
+                params![now],
+            )?;
+            let ext = tx.execute(
+                "UPDATE track_ext
+                 SET replaygain_json = NULL
+                 WHERE replaygain_json IS NOT NULL",
+                [],
+            )?;
+            (pf, ext)
+        };
+        let cleared = pf_cleared.max(ext_cleared);
+        if cleared > 0 {
+            bump_browse_revision_tx(tx, "library", now)?;
+        }
+        Ok(cleared)
+    })
+}
+
+/// Candidate row fed into the 5-pass duplicate detection engine, preserving CUE/SACD sub-track
+/// identity so multi-track CUE sheets sharing one audio image never false-collide.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateCandidateRow {
+    pub id: String,
+    pub file_key: String,
+    pub file_path: String,
+    pub sub_track: Option<i32>,
+    pub cue_start_sec: Option<f64>,
+    pub cue_end_sec: Option<f64>,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub duration: f64,
+    pub size: i64,
+    pub sample_rate: i64,
+    pub bitrate: i64,
+    pub format: String,
+    pub content_hash: Option<String>,
+}
+
+/// Lists all local tracks with physical file size, hash, and CUE/SACD sub-track fields for
+/// 5-pass duplicate detection.
+pub fn list_duplicate_candidates(db: &TwilightDb) -> DbResult<Vec<DuplicateCandidateRow>> {
+    db.read(|conn| {
+        let mut stmt = conn.prepare_cached(
+            "SELECT
+                t.id,
+                t.file_key,
+                COALESCE(NULLIF(f.abs_path, ''), t.portable_path),
+                COALESCE(t.cue_track_no, t.sacd_iso_track),
+                t.cue_start_sec,
+                t.cue_end_sec,
+                t.title,
+                t.artist,
+                t.album,
+                t.duration,
+                COALESCE(f.size, 0),
+                COALESCE(t.sample_rate, 0),
+                COALESCE(t.bitrate, 0),
+                COALESCE(NULLIF(t.codec, ''), f.ext, ''),
+                f.content_hash
+             FROM tracks t
+             LEFT JOIN physical_files f ON f.file_key = t.file_key
+             WHERE t.source = 'local'
+             ORDER BY t.rowid_seq ASC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                let sub_raw: Option<i64> = r.get(3)?;
+                Ok(DuplicateCandidateRow {
+                    id: r.get(0)?,
+                    file_key: r.get(1)?,
+                    file_path: r.get(2)?,
+                    sub_track: sub_raw.and_then(|v| i32::try_from(v).ok()),
+                    cue_start_sec: r.get(4)?,
+                    cue_end_sec: r.get(5)?,
+                    title: r.get(6)?,
+                    artist: r.get(7)?,
+                    album: r.get(8)?,
+                    duration: r.get(9)?,
+                    size: r.get(10)?,
+                    sample_rate: r.get(11)?,
+                    bitrate: r.get(12)?,
+                    format: r.get(13)?,
+                    content_hash: r.get(14)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    })
+}
+
+/// Persists computed content SHA-256 hashes `(file_key, content_hash)` back to `physical_files`.
+pub fn update_physical_file_hashes(
+    db: &TwilightDb,
+    hashes: &[(String, String)],
+) -> DbResult<usize> {
+    if hashes.is_empty() {
+        return Ok(0);
+    }
+    let now = now_epoch_ms();
+    db.write(|tx| {
+        let mut stmt = tx.prepare_cached(
+            "UPDATE physical_files
+             SET content_hash = ?2, updated_at = ?3
+             WHERE file_key = ?1
+               AND (content_hash IS NULL OR content_hash <> ?2)",
+        )?;
+        let mut updated = 0usize;
+        for (file_key, hash) in hashes {
+            let fk = file_key.trim();
+            let h = hash.trim();
+            if fk.is_empty() || h.is_empty() {
+                continue;
+            }
+            updated += stmt.execute(params![fk, h, now])?;
+        }
+        Ok(updated)
+    })
+}
+
+/// Local track projection scanned by the Library Health analyzer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HealthTrackRow {
+    pub id: String,
+    pub file_key: String,
+    pub file_path: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub genre: String,
+    pub cover_ref: Option<String>,
+    pub missing_since: Option<i64>,
+    pub size: i64,
+    pub format: String,
+}
+
+/// Active catalog entity projection highlighting missing identity, introduction, or artwork.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HealthEntityRow {
+    pub entity_id: String,
+    pub kind: String,
+    pub title: String,
+    pub artist: String,
+    pub link_state: Option<String>,
+    pub has_confirmed_identity: bool,
+    pub has_intro: bool,
+    pub has_image: bool,
+    pub pending_candidates: usize,
+    pub active_jobs: usize,
+}
+
+/// Snapshot of local tracks, unhealthy catalog entities, and maintenance counters for Library Health.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryHealthRawSnapshot {
+    pub tracks: Vec<HealthTrackRow>,
+    pub entities: Vec<HealthEntityRow>,
+    pub pending_candidate_count: usize,
+    pub active_job_count: usize,
+    pub exclusion_count: usize,
+}
+
+/// Reads a consistent snapshot of local track metadata/missing status, active catalog entity
+/// enrichment gaps, pending candidate/job counts, and exclusion count.
+pub fn query_library_health_rows(db: &TwilightDb) -> DbResult<LibraryHealthRawSnapshot> {
+    db.read(|conn| {
+        let tx = conn.unchecked_transaction()?;
+
+        let tracks = {
+            let mut stmt = tx.prepare_cached(
+                "SELECT
+                    t.id,
+                    t.file_key,
+                    COALESCE(NULLIF(f.abs_path, ''), t.portable_path),
+                    t.title,
+                    t.artist,
+                    t.album,
+                    t.genre,
+                    t.cover_ref,
+                    f.missing_since,
+                    COALESCE(f.size, 0),
+                    COALESCE(NULLIF(t.codec, ''), f.ext, '')
+                 FROM tracks t
+                 LEFT JOIN physical_files f ON f.file_key = t.file_key
+                 WHERE t.source = 'local'
+                 ORDER BY t.rowid_seq ASC",
+            )?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok(HealthTrackRow {
+                        id: r.get(0)?,
+                        file_key: r.get(1)?,
+                        file_path: r.get(2)?,
+                        title: r.get(3)?,
+                        artist: r.get(4)?,
+                        album: r.get(5)?,
+                        genre: r.get(6)?,
+                        cover_ref: r.get(7)?,
+                        missing_since: r.get(8)?,
+                        size: r.get(9)?,
+                        format: r.get(10)?,
+                    })
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows
+        };
+
+        let entities = {
+            let mut stmt = tx.prepare_cached(
+                "WITH entity_status AS (
+                    SELECT
+                        e.id AS entity_id,
+                        e.kind AS kind,
+                        e.title AS title,
+                        e.artist AS artist,
+                        l.state AS link_state,
+                        CASE WHEN l.state = 'confirmed' AND l.target_id IS NOT NULL THEN 1 ELSE 0 END AS has_confirmed_identity,
+                        CASE WHEN (
+                            EXISTS(
+                                SELECT 1 FROM metadata_overrides o
+                                WHERE o.entity_id = e.id
+                                  AND json_extract(o.payload, '$.mode') = 'value'
+                                  AND length(trim(COALESCE(json_extract(o.payload, '$.value'), ''))) > 0
+                            ) OR (
+                                l.state = 'confirmed' AND l.target_id IS NOT NULL AND EXISTS(
+                                    SELECT 1 FROM metadata_facts f
+                                    WHERE f.target_id = l.target_id
+                                      AND f.field IN ('introduction', 'description')
+                                )
+                            )
+                        ) THEN 1 ELSE 0 END AS has_intro,
+                        CASE WHEN (
+                            EXISTS(
+                                SELECT 1 FROM metadata_artwork_overrides a
+                                WHERE a.entity_id = e.id
+                                  AND json_extract(a.payload, '$.mode') = 'value'
+                            ) OR (
+                                l.state = 'confirmed' AND l.target_id IS NOT NULL AND EXISTS(
+                                    SELECT 1 FROM metadata_facts f
+                                    WHERE f.target_id = l.target_id
+                                      AND f.field = 'artwork'
+                                )
+                            )
+                        ) THEN 1 ELSE 0 END AS has_image,
+                        (SELECT COUNT(*) FROM metadata_identity_candidates c
+                         WHERE c.entity_id = e.id AND c.state = 'candidate') AS pending_candidates,
+                        (SELECT COUNT(*) FROM metadata_jobs j
+                         WHERE (j.entity_id = e.id OR (l.target_id IS NOT NULL AND j.entity_id = l.target_id))
+                           AND j.state IN ('queued', 'running', 'retry_wait', 'retrying', 'waiting_rate_limit')) AS active_jobs
+                    FROM catalog_entities e
+                    LEFT JOIN metadata_identity_links l ON l.entity_id = e.id AND l.kind = e.kind
+                    WHERE e.kind IN ('artist', 'album_project', 'release', 'recording')
+                      AND EXISTS(
+                          SELECT 1
+                          FROM catalog_native_entity_sources b
+                          JOIN catalog_sources s ON s.id = b.source_id
+                          WHERE b.entity_id = e.id
+                            AND s.availability <> 'missing'
+                            AND EXISTS(SELECT 1 FROM catalog_memberships m WHERE m.source_id = s.id)
+                            AND (
+                                s.provider <> 'local'
+                                OR (
+                                    EXISTS(SELECT 1 FROM tracks t WHERE t.id = s.track_id)
+                                    AND NOT EXISTS(SELECT 1 FROM catalog_pending p WHERE p.track_id = s.track_id)
+                                )
+                            )
+                      )
+                 )
+                 SELECT
+                    entity_id,
+                    kind,
+                    title,
+                    artist,
+                    link_state,
+                    has_confirmed_identity,
+                    has_intro,
+                    has_image,
+                    pending_candidates,
+                    active_jobs
+                 FROM entity_status
+                 WHERE has_confirmed_identity = 0
+                    OR (kind IN ('artist', 'album_project') AND (has_intro = 0 OR has_image = 0))
+                    OR (kind = 'release' AND has_image = 0)
+                 ORDER BY kind ASC, entity_id ASC",
+            )?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok(HealthEntityRow {
+                        entity_id: r.get(0)?,
+                        kind: r.get(1)?,
+                        title: r.get(2)?,
+                        artist: r.get(3)?,
+                        link_state: r.get(4)?,
+                        has_confirmed_identity: r.get::<_, i64>(5)? != 0,
+                        has_intro: r.get::<_, i64>(6)? != 0,
+                        has_image: r.get::<_, i64>(7)? != 0,
+                        pending_candidates: r.get::<_, i64>(8)?.max(0) as usize,
+                        active_jobs: r.get::<_, i64>(9)?.max(0) as usize,
+                    })
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows
+        };
+
+        let pending_candidate_count: usize = tx
+            .query_row(
+                "SELECT COUNT(*) FROM metadata_identity_candidates WHERE state = 'candidate'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )?
+            .max(0) as usize;
+        let active_job_count: usize = tx
+            .query_row(
+                "SELECT COUNT(*) FROM metadata_jobs
+                 WHERE state IN ('queued', 'running', 'retry_wait', 'retrying', 'waiting_rate_limit')",
+                [],
+                |r| r.get::<_, i64>(0),
+            )?
+            .max(0) as usize;
+        let exclusion_count: usize = tx
+            .query_row("SELECT COUNT(*) FROM library_exclusions", [], |r| {
+                r.get::<_, i64>(0)
+            })?
+            .max(0) as usize;
+
+        tx.commit()?;
+        Ok(LibraryHealthRawSnapshot {
+            tracks,
+            entities,
+            pending_candidate_count,
+            active_job_count,
+            exclusion_count,
+        })
+    })
+}
+
+/// Removes missing tracks using the canonical track-removal transaction and prunes any
+/// `physical_files` entries left unreferenced by remaining tracks.
+pub fn remove_missing_tracks(db: &TwilightDb, track_ids: &[String]) -> DbResult<usize> {
+    if track_ids.is_empty() {
+        return Ok(0);
+    }
+    let now = now_epoch_ms();
+    db.write(|tx| {
+        let mut file_keys = HashSet::new();
+        {
+            let mut stmt = tx.prepare_cached("SELECT file_key FROM tracks WHERE id = ?1")?;
+            for id in track_ids {
+                if let Some(fk) = stmt
+                    .query_row(params![id], |r| r.get::<_, String>(0))
+                    .optional()?
+                    && !fk.is_empty()
+                {
+                    file_keys.insert(fk);
+                }
+            }
+        }
+        let deleted = remove_tracks_tx(tx, track_ids, now)?;
+        if deleted > 0 && !file_keys.is_empty() {
+            let mut del_pf = tx.prepare_cached(
+                "DELETE FROM physical_files
+                 WHERE file_key = ?1
+                   AND NOT EXISTS (SELECT 1 FROM tracks WHERE file_key = ?1)",
+            )?;
+            for fk in file_keys {
+                del_pf.execute(params![fk])?;
+            }
+        }
+        Ok(deleted)
+    })
+}
+
+/// Lightweight local track metadata summary used by the Batch Audio Tag Writer UI and service.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchTagTrackSummary {
+    pub id: String,
+    pub file_path: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub album_artist: String,
+    pub genre: String,
+    pub year: Option<i32>,
+    pub track_no: Option<i32>,
+    pub disc_no: Option<i32>,
+    pub format: String,
+}
+
+/// Lists local tracks with editable tag fields for batch tag writing.
+pub fn list_tracks_for_batch_tags(
+    db: &TwilightDb,
+    track_ids: Option<&[String]>,
+    limit: usize,
+) -> DbResult<Vec<BatchTagTrackSummary>> {
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    if let Some(ids) = track_ids
+        && ids.is_empty()
+    {
+        return Ok(Vec::new());
+    }
+    let capped = limit.min(10_000) as i64;
+    let filter_json = track_ids.map(serde_json::to_string).transpose()?;
+    db.read(|conn| {
+        let map_row = |r: &rusqlite::Row<'_>| {
+            let year: Option<i64> = r.get(7)?;
+            let track_no: Option<i64> = r.get(8)?;
+            let disc_no: Option<i64> = r.get(9)?;
+            Ok(BatchTagTrackSummary {
+                id: r.get(0)?,
+                file_path: r.get(1)?,
+                title: r.get(2)?,
+                artist: r.get(3)?,
+                album: r.get(4)?,
+                album_artist: r.get(5)?,
+                genre: r.get(6)?,
+                year: year.and_then(|v| i32::try_from(v).ok()),
+                track_no: track_no.and_then(|v| i32::try_from(v).ok()),
+                disc_no: disc_no.and_then(|v| i32::try_from(v).ok()),
+                format: r.get(10)?,
+            })
+        };
+        if let Some(ref raw_ids) = filter_json {
+            let mut stmt = conn.prepare_cached(
+                "SELECT
+                    t.id,
+                    COALESCE(NULLIF(f.abs_path, ''), t.portable_path),
+                    t.title,
+                    t.artist,
+                    t.album,
+                    t.album_artist,
+                    t.genre,
+                    t.year,
+                    t.track_number,
+                    t.disc_number,
+                    COALESCE(NULLIF(t.codec, ''), f.ext, '')
+                 FROM tracks t
+                 LEFT JOIN physical_files f ON f.file_key = t.file_key
+                 WHERE t.source = 'local'
+                   AND t.id IN (SELECT value FROM json_each(?1))
+                 ORDER BY t.rowid_seq ASC
+                 LIMIT ?2",
+            )?;
+            let rows = stmt
+                .query_map(params![raw_ids, capped], map_row)?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        } else {
+            let mut stmt = conn.prepare_cached(
+                "SELECT
+                    t.id,
+                    COALESCE(NULLIF(f.abs_path, ''), t.portable_path),
+                    t.title,
+                    t.artist,
+                    t.album,
+                    t.album_artist,
+                    t.genre,
+                    t.year,
+                    t.track_number,
+                    t.disc_number,
+                    COALESCE(NULLIF(t.codec, ''), f.ext, '')
+                 FROM tracks t
+                 LEFT JOIN physical_files f ON f.file_key = t.file_key
+                 WHERE t.source = 'local'
+                 ORDER BY t.rowid_seq ASC
+                 LIMIT ?1",
+            )?;
+            let rows = stmt
+                .query_map(params![capped], map_row)?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        }
+    })
+}
+
+/// Fetches the lightweight `track_ext.replaygain_json` blob for `track_id` without
+/// bloating virtualized 100k-row `TrackRecord` queries.
+pub fn get_track_replaygain_json(db: &TwilightDb, track_id: &str) -> DbResult<Option<String>> {
+    let trimmed = track_id.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    db.read(|conn| {
+        let mut stmt = conn.prepare_cached(
+            "SELECT replaygain_json FROM track_ext WHERE track_id = ?1 LIMIT 1",
+        )?;
+        let raw: Option<String> = stmt
+            .query_row(params![trimmed], |row| row.get(0))
+            .optional()?
+            .flatten();
+        Ok(raw
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()))
+    })
+}
+
+#[cfg(test)]
+mod genre_cover_tests {
+    use super::*;
+
+    #[test]
+    fn genre_cover_slots_use_newest_sequence_for_ties_and_keep_empty_images() {
+        let db = TwilightDb::open_in_memory().unwrap();
+        let rows = [
+            ("first", 9, Some("first.jpg")),
+            ("no-cover", 9, None),
+            ("third", 9, Some("shared.jpg")),
+            ("newest", 10, Some("shared.jpg")),
+            ("inserted-last", 8, Some("old.jpg")),
+        ].map(|(id, added_at, cover)| TrackInput {
+            id: id.into(),
+            title: id.into(),
+            source: "local".into(),
+            file_path: format!("C:/genre/{id}.wav"),
+            added_at,
+            cover_ref: cover.map(str::to_owned),
+            ..Default::default()
+        });
+        upsert_tracks(&db, &rows).unwrap();
+        assert_eq!(recent_genre_cover_references(&db, 4).unwrap(), [
+            Some("shared.jpg".into()), Some("shared.jpg".into()), None, Some("first.jpg".into()),
+        ]);
+    }
+}
+
+#[cfg(test)]
+mod replaygain_json_tests {
+    use super::*;
+
+    #[test]
+    fn get_track_replaygain_json_reads_seeded_and_absent_rows() {
+        let db = TwilightDb::open_in_memory().unwrap();
+        assert_eq!(get_track_replaygain_json(&db, "").unwrap(), None);
+        assert_eq!(get_track_replaygain_json(&db, "missing-track").unwrap(), None);
+
+        upsert_tracks(
+            &db,
+            &[TrackInput {
+                id: "tr-wf-1".into(),
+                source: "local".into(),
+                title: "A".into(),
+                artist: "Art".into(),
+                album: "Alb".into(),
+                file_path: "C:/music/a.wav".into(),
+                duration: 12.0,
+                replaygain_json: Some("{\"waveformPeaks\":\"AAAA\"}".into()),
+                ..Default::default()
+            }],
+        )
+        .unwrap();
+
+        assert_eq!(
+            get_track_replaygain_json(&db, "tr-wf-1").unwrap().as_deref(),
+            Some("{\"waveformPeaks\":\"AAAA\"}")
+        );
+    }
 }

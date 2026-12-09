@@ -49,27 +49,43 @@ pub fn decode_lyrics(bytes: &[u8]) -> Result<DecodedLyrics> {
         });
     }
 
-    if contains_gb18030_four_byte_sequence(bytes) {
-        let (s, _, had_err) = GB18030.decode(bytes);
-        if had_err {
-            return Err(MediaError::Encoding("Invalid GB18030 lyrics bytes".into()));
-        }
-        return Ok(DecodedLyrics {
-            text: s.into_owned(),
-            encoding: LyricsEncoding::Gb18030,
-        });
+    let gb18030 = || {
+        GB18030
+            .decode_without_bom_handling_and_without_replacement(bytes)
+            .map(|text| DecodedLyrics {
+                text: text.into_owned(),
+                encoding: LyricsEncoding::Gb18030,
+            })
+    };
+    if contains_gb18030_four_byte_sequence(bytes)
+        && let Some(decoded) = gb18030()
+    {
+        return Ok(decoded);
     }
-
-    if let Some(s) = GBK.decode_without_bom_handling_and_without_replacement(bytes) {
+    if let Some(text) = GBK.decode_without_bom_handling_and_without_replacement(bytes) {
         return Ok(DecodedLyrics {
-            text: s.into_owned(),
+            text: text.into_owned(),
             encoding: LyricsEncoding::Gbk,
         });
     }
-
-    let (s, _, _) = GB18030.decode(bytes);
-    Ok(DecodedLyrics {
-        text: s.into_owned(),
-        encoding: LyricsEncoding::Gb18030,
+    gb18030().ok_or_else(|| {
+        MediaError::Encoding(
+            "Unsupported or malformed lyrics encoding (expected UTF-8, GBK, or GB18030)".into(),
+        )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn import_does_not_sniff_utf16_as_gb18030_or_replace_invalid_bytes() {
+        assert!(decode_lyrics(&[0xff, 0xfe, 0x5b, 0x00, 0x30, 0x00]).is_err());
+        assert!(decode_lyrics(&[0x81]).is_err());
+        assert_eq!(decode_lyrics(&[0x94, 0x39, 0xfc, 0x36]).unwrap().text, "😀");
+        assert_eq!(
+            decode_lyrics(b"\xef\xbb\xbf[00:01]Rain").unwrap().encoding,
+            LyricsEncoding::Utf8Bom
+        );
+    }
 }

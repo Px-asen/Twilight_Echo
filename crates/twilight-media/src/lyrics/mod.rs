@@ -8,7 +8,10 @@ pub mod encoding;
 pub mod lrc_yrc;
 pub mod qrc;
 pub mod resolver;
+pub mod voice_draft;
 pub mod ttml;
+mod ttml_rows;
+pub use ttml_rows::parse_amll_playback_rows;
 
 use serde::{Deserialize, Serialize};
 
@@ -46,6 +49,7 @@ pub struct LyricWord {
 pub enum LyricVoiceRole {
     Lead,
     Background,
+    Harmony,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -89,6 +93,10 @@ pub struct LyricVoiceLayer {
     pub translation: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub romanization: Option<String>,
+    #[serde(default,skip_serializing_if="Vec::is_empty")]
+    pub translation_words:Vec<LyricWord>,
+    #[serde(default,skip_serializing_if="Vec::is_empty")]
+    pub romanization_words:Vec<LyricWord>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

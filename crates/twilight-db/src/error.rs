@@ -30,6 +30,16 @@ pub enum DbError {
         actual: i64,
     },
 
+    /// The frozen library classification can no longer authorize this action.
+    #[error("分类或音乐库已变化，请刷新后重试")]
+    GenreBrowseChanged,
+
+    #[error("人物作品或音乐库已变化，请刷新后重试")]
+    ExplorationChanged,
+    /// The displayed album can no longer authorize this particular release.
+    #[error("专辑收录的具体发行已变化，请重新读取专辑")]
+    AlbumReleaseChanged,
+
     /// Requested record, lease, or queue entry was not found or expired.
     #[error("not found: {0}")]
     NotFound(String),

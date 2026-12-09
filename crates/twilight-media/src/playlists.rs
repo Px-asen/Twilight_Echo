@@ -1,11 +1,13 @@
 //! External playlist parser (`m3u`, `m3u8`, `pls`, `xspf`, `wpl`, `asx`, `wax`,
-//! `kgl`, Apple XML `plist`, `csv`, `tsv`, `txt`) and portable path suffix resolution.
+//! `kgl`, Apple XML `plist`, `csv`, `tsv`, `txt`), 5-format pure-Rust exporter
+//! (`m3u`, `m3u8`, `pls`, `xspf`, `csv`), and portable path suffix resolution.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use encoding_rs::{BIG5, Encoding, GB18030, SHIFT_JIS, UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1252};
-use quick_xml::events::Event;
+use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
+use quick_xml::events::{BytesRef, Event};
 use quick_xml::{Reader, XmlVersion};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -147,35 +149,32 @@ pub fn decode_playlist_bytes(bytes: &[u8], extension: &str) -> Result<String> {
     }
 
     if bytes.starts_with(&[0xFF, 0xFE]) {
-        return Ok(decode_utf16(&bytes[2..], true)
+        let decoded = decode_utf16(&bytes[2..], true)
             .trim_start_matches('\u{FEFF}')
-            .to_string());
+            .to_string();
+        if decoded.contains('\0') {
+            return Err(MediaError::Encoding(
+                "Playlist file contains binary NUL bytes".into(),
+            ));
+        }
+        return Ok(decoded);
     }
     if bytes.starts_with(&[0xFE, 0xFF]) {
-        return Ok(decode_utf16(&bytes[2..], false)
+        let decoded = decode_utf16(&bytes[2..], false)
             .trim_start_matches('\u{FEFF}')
-            .to_string());
+            .to_string();
+        if decoded.contains('\0') {
+            return Err(MediaError::Encoding(
+                "Playlist file contains binary NUL bytes".into(),
+            ));
+        }
+        return Ok(decoded);
     }
 
-    let head = &bytes[..bytes.len().min(80)];
-    if head.len() >= 4 {
-        let mut even_nul = 0usize;
-        let mut odd_nul = 0usize;
-        for (i, &b) in head.iter().enumerate() {
-            if b == 0 {
-                if i % 2 == 0 {
-                    even_nul += 1;
-                } else {
-                    odd_nul += 1;
-                }
-            }
-        }
-        if odd_nul > even_nul && odd_nul >= 2 {
-            return Ok(decode_utf16(bytes, true));
-        }
-        if even_nul > odd_nul && even_nul >= 2 {
-            return Ok(decode_utf16(bytes, false));
-        }
+    if bytes.contains(&0) {
+        return Err(MediaError::Encoding(
+            "Playlist file contains binary NUL bytes".into(),
+        ));
     }
 
     if let Some(decl) = extract_xml_declared_encoding(bytes) {
@@ -192,7 +191,13 @@ pub fn decode_playlist_bytes(bytes: &[u8], extension: &str) -> Result<String> {
         if let Some(encoding) = enc {
             let (s, _, had_err) = encoding.decode(bytes);
             if !had_err {
-                return Ok(s.trim_start_matches('\u{FEFF}').to_string());
+                let decoded = s.trim_start_matches('\u{FEFF}').to_string();
+                if decoded.contains('\0') {
+                    return Err(MediaError::Encoding(
+                        "Playlist file contains binary NUL bytes".into(),
+                    ));
+                }
+                return Ok(decoded);
             }
         }
     }
@@ -209,7 +214,13 @@ pub fn decode_playlist_bytes(bytes: &[u8], extension: &str) -> Result<String> {
     }
 
     let (gb, _, _) = GB18030.decode(trimmed);
-    Ok(gb.into_owned())
+    let decoded = gb.into_owned();
+    if decoded.contains('\0') {
+        return Err(MediaError::Encoding(
+            "Playlist file contains binary NUL bytes".into(),
+        ));
+    }
+    Ok(decoded)
 }
 
 fn check_xml_safety(raw: &str) -> Result<()> {
@@ -222,25 +233,64 @@ fn check_xml_safety(raw: &str) -> Result<()> {
     Ok(())
 }
 
+fn resolve_file_uri(value: &str) -> Option<String> {
+    if !value
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file://"))
+    {
+        return None;
+    }
+    let after = &value[7..];
+    let local_part = if after.starts_with('/') {
+        Some(after)
+    } else if after
+        .get(..10)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("localhost/"))
+    {
+        Some(&after[9..])
+    } else {
+        None
+    };
+
+    if let Some(local_raw) = local_part {
+        let decoded = if let Ok(url) = Url::parse(value) {
+            url_percent_decode(url.path())
+        } else {
+            url_percent_decode(local_raw)
+        };
+        if decoded.len() >= 3
+            && decoded.as_bytes()[0] == b'/'
+            && decoded.as_bytes()[1].is_ascii_alphabetic()
+            && decoded.as_bytes()[2] == b':'
+        {
+            return Some(decoded[1..].replace('/', "\\"));
+        }
+        return Some(decoded);
+    }
+
+    // UNC file URI: `file://host/share/path` -> `//host/share/path` with percent-decoding.
+    let unc_decoded = if let Ok(url) = Url::parse(value) {
+        let host = after
+            .split_once('/')
+            .map(|(h, _)| url_percent_decode(h))
+            .or_else(|| url.host_str().map(str::to_string))
+            .unwrap_or_default();
+        let path = url_percent_decode(url.path());
+        format!("//{host}{path}")
+    } else {
+        format!("//{}", url_percent_decode(after))
+    };
+    Some(unc_decoded)
+}
+
 fn resolve_location(raw_value: &str, base_path: Option<&Path>) -> String {
     let value = raw_value.trim();
     if value.is_empty() {
         return String::new();
     }
 
-    if let Some(rest) = value.strip_prefix("file:///")
-        && let Ok(url) = Url::parse(value)
-    {
-        let decoded = url_percent_decode(url.path());
-        if decoded.len() >= 3
-            && decoded.as_bytes()[0] == b'/'
-            && decoded.as_bytes()[1].is_ascii_alphabetic()
-            && decoded.as_bytes()[2] == b':'
-        {
-            return decoded[1..].replace('/', "\\");
-        }
-        let _ = rest;
-        return decoded;
+    if let Some(resolved) = resolve_file_uri(value) {
+        return resolved;
     }
 
     let lower = value.to_ascii_lowercase();
@@ -504,6 +554,7 @@ fn parse_pls(
     let mut files: BTreeMap<usize, String> = BTreeMap::new();
     let mut titles: HashMap<usize, String> = HashMap::new();
     let mut lengths: HashMap<usize, f64> = HashMap::new();
+    let mut declared_entries: Option<usize> = None;
 
     for raw_line in text.lines() {
         let line = raw_line.trim();
@@ -520,7 +571,11 @@ fn parse_pls(
         let key = k.trim();
         let val = v.trim();
         let lower = key.to_ascii_lowercase();
-        if let Some(idx_str) = lower.strip_prefix("file")
+        if lower == "numberofentries" {
+            if let Ok(n) = val.parse::<usize>() {
+                declared_entries = Some(n);
+            }
+        } else if let Some(idx_str) = lower.strip_prefix("file")
             && let Ok(idx) = idx_str.parse::<usize>()
         {
             files.insert(idx, val.to_string());
@@ -558,6 +613,16 @@ fn parse_pls(
         push_bounded(&mut songs, song)?;
     }
 
+    let mut warnings = Vec::new();
+    if let Some(declared) = declared_entries
+        && declared != songs.len()
+    {
+        warnings.push(format!(
+            "PLS declared NumberOfEntries={declared}, but parsed {} entries",
+            songs.len()
+        ));
+    }
+
     Ok(PlaylistImportDocument {
         name: default_name.to_string(),
         total: Some(songs.len()),
@@ -566,7 +631,7 @@ fn parse_pls(
             kind: "file".into(),
             label: default_name.into(),
         },
-        warnings: Vec::new(),
+        warnings,
         complete: true,
         playlists: None,
     })
@@ -592,6 +657,43 @@ fn local_tag_name(bytes: &[u8]) -> String {
         .to_ascii_lowercase()
 }
 
+fn resolve_xml_general_ref(e: &BytesRef<'_>) -> Result<String> {
+    if let Some(ch) = e
+        .resolve_char_ref()
+        .map_err(|err| MediaError::Xml(err.to_string()))?
+    {
+        return Ok(ch.to_string());
+    }
+    let name = e
+        .decode()
+        .map_err(|err| MediaError::Xml(err.to_string()))?;
+    match name.as_ref() {
+        "amp" => Ok("&".to_string()),
+        "lt" => Ok("<".to_string()),
+        "gt" => Ok(">".to_string()),
+        "quot" => Ok("\"".to_string()),
+        "apos" => Ok("'".to_string()),
+        other => Ok(format!("&{other};")),
+    }
+}
+
+fn decode_xspf_location(raw: String) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("file://")
+        || lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("spotify:")
+        || lower.starts_with("smb://")
+    {
+        return trimmed.to_string();
+    }
+    url_percent_decode(trimmed)
+}
+
 fn parse_xspf(
     text: &str,
     base_path: Option<&Path>,
@@ -599,12 +701,14 @@ fn parse_xspf(
 ) -> Result<PlaylistImportDocument> {
     check_xml_safety(text)?;
     let mut reader = Reader::from_str(text);
-    reader.config_mut().trim_text(true);
+    reader.config_mut().trim_text(false);
 
     let mut name = default_name.to_string();
     let mut songs = Vec::new();
     let mut in_track = false;
+    let mut depth = 0usize;
     let mut cur_tag = String::new();
+    let mut cur_text = String::new();
     let mut title = None;
     let mut creator = None;
     let mut album = None;
@@ -614,7 +718,9 @@ fn parse_xspf(
     loop {
         match reader.read_event() {
             Ok(Event::Start(e)) => {
+                depth += 1;
                 cur_tag = local_tag_name(e.name().as_ref());
+                cur_text.clear();
                 if cur_tag == "track" {
                     in_track = true;
                     title = None;
@@ -627,33 +733,41 @@ fn parse_xspf(
             Ok(Event::Text(e)) => {
                 let txt = e
                     .decode()
-                    .map_err(|err| MediaError::Xml(err.to_string()))?
-                    .trim()
-                    .to_string();
-                if txt.is_empty() {
-                    continue;
-                }
-                if in_track {
-                    match cur_tag.as_str() {
-                        "location" => location = Some(txt),
-                        "title" => title = Some(txt),
-                        "creator" => creator = Some(txt),
-                        "album" => album = Some(txt),
-                        "duration" => {
-                            if let Ok(ms) = txt.parse::<f64>()
-                                && ms > 0.0
-                            {
-                                duration_ms = Some(ms / 1000.0);
-                            }
-                        }
-                        _ => {}
-                    }
-                } else if cur_tag == "title" {
-                    name = txt;
-                }
+                    .map_err(|err| MediaError::Xml(err.to_string()))?;
+                cur_text.push_str(&txt);
+            }
+            Ok(Event::CData(e)) => {
+                let txt = e
+                    .decode()
+                    .map_err(|err| MediaError::Xml(err.to_string()))?;
+                cur_text.push_str(&txt);
+            }
+            Ok(Event::GeneralRef(e)) => {
+                cur_text.push_str(&resolve_xml_general_ref(&e)?);
             }
             Ok(Event::End(e)) => {
                 let tag = local_tag_name(e.name().as_ref());
+                let txt = cur_text.trim().to_string();
+                if !txt.is_empty() {
+                    if in_track {
+                        match tag.as_str() {
+                            "location" => location = Some(decode_xspf_location(txt)),
+                            "title" => title = Some(txt),
+                            "creator" => creator = Some(txt),
+                            "album" => album = Some(txt),
+                            "duration" => {
+                                if let Ok(ms) = txt.parse::<f64>()
+                                    && ms > 0.0
+                                {
+                                    duration_ms = Some(ms / 1000.0);
+                                }
+                            }
+                            _ => {}
+                        }
+                    } else if tag == "title" && depth <= 2 {
+                        name = txt;
+                    }
+                }
                 if tag == "track" && in_track {
                     in_track = false;
                     let song = make_song(
@@ -669,7 +783,9 @@ fn parse_xspf(
                         push_bounded(&mut songs, song)?;
                     }
                 }
+                depth = depth.saturating_sub(1);
                 cur_tag.clear();
+                cur_text.clear();
             }
             Ok(Event::Eof) => break,
             Err(e) => return Err(MediaError::Xml(e.to_string())),
@@ -698,11 +814,12 @@ fn parse_wpl(
 ) -> Result<PlaylistImportDocument> {
     check_xml_safety(text)?;
     let mut reader = Reader::from_str(text);
-    reader.config_mut().trim_text(true);
+    reader.config_mut().trim_text(false);
 
     let mut name = default_name.to_string();
     let mut songs = Vec::new();
     let mut in_title = false;
+    let mut cur_text = String::new();
 
     loop {
         match reader.read_event() {
@@ -716,6 +833,7 @@ fn parse_wpl(
                 }
                 if tag == "title" {
                     in_title = true;
+                    cur_text.clear();
                 }
                 if tag == "media"
                     && let Some(src) = attr_val(&e, b"src")
@@ -743,17 +861,31 @@ fn parse_wpl(
                 if in_title {
                     let txt = e
                         .decode()
-                        .map_err(|err| MediaError::Xml(err.to_string()))?
-                        .trim()
-                        .to_string();
-                    if !txt.is_empty() {
-                        name = txt;
-                    }
+                        .map_err(|err| MediaError::Xml(err.to_string()))?;
+                    cur_text.push_str(&txt);
+                }
+            }
+            Ok(Event::CData(e)) => {
+                if in_title {
+                    let txt = e
+                        .decode()
+                        .map_err(|err| MediaError::Xml(err.to_string()))?;
+                    cur_text.push_str(&txt);
+                }
+            }
+            Ok(Event::GeneralRef(e)) => {
+                if in_title {
+                    cur_text.push_str(&resolve_xml_general_ref(&e)?);
                 }
             }
             Ok(Event::End(e)) => {
                 if local_tag_name(e.name().as_ref()) == "title" {
+                    let txt = cur_text.trim().to_string();
+                    if !txt.is_empty() {
+                        name = txt;
+                    }
                     in_title = false;
+                    cur_text.clear();
                 }
             }
             Ok(Event::Eof) => break,
@@ -783,12 +915,13 @@ fn parse_asx(
 ) -> Result<PlaylistImportDocument> {
     check_xml_safety(text)?;
     let mut reader = Reader::from_str(text);
-    reader.config_mut().trim_text(true);
+    reader.config_mut().trim_text(false);
 
     let mut name = default_name.to_string();
     let mut songs = Vec::new();
     let mut in_entry = false;
     let mut cur_tag = String::new();
+    let mut cur_text = String::new();
     let mut title = None;
     let mut author = None;
     let mut href = None;
@@ -797,6 +930,7 @@ fn parse_asx(
         match reader.read_event() {
             Ok(Event::Start(e)) => {
                 cur_tag = local_tag_name(e.name().as_ref());
+                cur_text.clear();
                 if cur_tag == "entryref" {
                     return Err(MediaError::Playlist(
                         "Nested ASX <entryref> playlists are not supported".into(),
@@ -825,24 +959,32 @@ fn parse_asx(
             Ok(Event::Text(e)) => {
                 let txt = e
                     .decode()
-                    .map_err(|err| MediaError::Xml(err.to_string()))?
-                    .trim()
-                    .to_string();
-                if txt.is_empty() {
-                    continue;
-                }
-                if in_entry {
-                    match cur_tag.as_str() {
-                        "title" => title = Some(txt),
-                        "author" => author = Some(txt),
-                        _ => {}
-                    }
-                } else if cur_tag == "title" {
-                    name = txt;
-                }
+                    .map_err(|err| MediaError::Xml(err.to_string()))?;
+                cur_text.push_str(&txt);
+            }
+            Ok(Event::CData(e)) => {
+                let txt = e
+                    .decode()
+                    .map_err(|err| MediaError::Xml(err.to_string()))?;
+                cur_text.push_str(&txt);
+            }
+            Ok(Event::GeneralRef(e)) => {
+                cur_text.push_str(&resolve_xml_general_ref(&e)?);
             }
             Ok(Event::End(e)) => {
                 let tag = local_tag_name(e.name().as_ref());
+                let txt = cur_text.trim().to_string();
+                if !txt.is_empty() {
+                    if in_entry {
+                        match tag.as_str() {
+                            "title" => title = Some(txt),
+                            "author" => author = Some(txt),
+                            _ => {}
+                        }
+                    } else if tag == "title" {
+                        name = txt;
+                    }
+                }
                 if tag == "entry" && in_entry {
                     in_entry = false;
                     let song = make_song(
@@ -859,6 +1001,7 @@ fn parse_asx(
                     }
                 }
                 cur_tag.clear();
+                cur_text.clear();
             }
             Ok(Event::Eof) => break,
             Err(e) => return Err(MediaError::Xml(e.to_string())),
@@ -880,6 +1023,26 @@ fn parse_asx(
     })
 }
 
+fn parse_kgl_duration(raw: &str) -> Option<f64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.contains(':') {
+        let mut acc = 0.0f64;
+        for part in trimmed.split(':') {
+            let n = part.trim().parse::<f64>().ok()?;
+            if !n.is_finite() {
+                return None;
+            }
+            acc = acc * 60.0 + n;
+        }
+        return (acc > 0.0).then_some(acc);
+    }
+    let val = trimmed.parse::<f64>().ok()?;
+    (val.is_finite() && val > 0.0).then_some(val / 1000.0)
+}
+
 fn parse_kgl(
     text: &str,
     base_path: Option<&Path>,
@@ -887,20 +1050,25 @@ fn parse_kgl(
 ) -> Result<PlaylistImportDocument> {
     check_xml_safety(text)?;
     let mut reader = Reader::from_str(text);
-    reader.config_mut().trim_text(true);
+    reader.config_mut().trim_text(false);
 
     let mut name = default_name.to_string();
     let mut songs = Vec::new();
     let mut in_file = false;
     let mut cur_tag = String::new();
+    let mut cur_text = String::new();
     let mut file_name = None;
     let mut file_path = None;
+    let mut song_name = None;
+    let mut singer_name = None;
+    let mut album_name = None;
     let mut duration = None;
 
     loop {
         match reader.read_event() {
             Ok(Event::Start(e)) => {
                 cur_tag = local_tag_name(e.name().as_ref());
+                cur_text.clear();
                 if cur_tag == "list"
                     && let Some(ln) = attr_val(&e, b"ListName").or_else(|| attr_val(&e, b"Name"))
                     && !ln.trim().is_empty()
@@ -910,6 +1078,9 @@ fn parse_kgl(
                     in_file = true;
                     file_name = None;
                     file_path = None;
+                    song_name = None;
+                    singer_name = None;
+                    album_name = None;
                     duration = None;
                 }
             }
@@ -919,27 +1090,42 @@ fn parse_kgl(
                 }
                 let txt = e
                     .decode()
-                    .map_err(|err| MediaError::Xml(err.to_string()))?
-                    .trim()
-                    .to_string();
-                if txt.is_empty() {
+                    .map_err(|err| MediaError::Xml(err.to_string()))?;
+                cur_text.push_str(&txt);
+            }
+            Ok(Event::CData(e)) => {
+                if !in_file {
                     continue;
                 }
-                match cur_tag.as_str() {
-                    "filename" => file_name = Some(txt),
-                    "filepath" => file_path = Some(txt),
-                    "duration" => {
-                        if let Ok(ms) = txt.parse::<f64>()
-                            && ms > 0.0
-                        {
-                            duration = Some(ms / 1000.0);
-                        }
-                    }
-                    _ => {}
+                let txt = e
+                    .decode()
+                    .map_err(|err| MediaError::Xml(err.to_string()))?;
+                cur_text.push_str(&txt);
+            }
+            Ok(Event::GeneralRef(e)) => {
+                if !in_file {
+                    continue;
                 }
+                cur_text.push_str(&resolve_xml_general_ref(&e)?);
             }
             Ok(Event::End(e)) => {
                 let tag = local_tag_name(e.name().as_ref());
+                if in_file {
+                    let txt = cur_text.trim().to_string();
+                    if !txt.is_empty() {
+                        match tag.as_str() {
+                            "filename" => file_name = Some(txt),
+                            "filepath" => file_path = Some(txt),
+                            "songname" => song_name = Some(txt),
+                            "singername" => singer_name = Some(txt),
+                            "albumname" => album_name = Some(txt),
+                            "duration" => {
+                                duration = parse_kgl_duration(&txt);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
                 if tag == "file" && in_file {
                     in_file = false;
                     let loc = match (file_path.as_deref(), file_name.as_deref()) {
@@ -956,22 +1142,46 @@ fn parse_kgl(
                         (None, Some(f)) => Some(f.to_string()),
                         (None, None) => None,
                     };
-                    let (artist, title) = match file_name.as_deref() {
+                    let stem_source = file_name.as_deref().or_else(|| {
+                        file_path
+                            .as_deref()
+                            .and_then(|p| p.rsplit(['/', '\\']).next())
+                            .filter(|s| !s.is_empty())
+                    });
+                    let (fallback_artist, fallback_title, fallback_album) = match stem_source {
                         Some(f) => {
-                            let stem = Path::new(f)
+                            let normalized = f.replace('\\', "/");
+                            let stem = Path::new(&normalized)
                                 .file_stem()
                                 .and_then(|s| s.to_str())
                                 .unwrap_or(f);
-                            let (a, t) = split_extinf_display(stem);
-                            (a, (!t.is_empty()).then_some(t))
+                            let parts: Vec<&str> = stem
+                                .split(" - ")
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .collect();
+                            if parts.len() == 3 {
+                                (
+                                    Some(parts[0].to_string()),
+                                    Some(parts[1].to_string()),
+                                    Some(parts[2].to_string()),
+                                )
+                            } else {
+                                let (a, t) = split_extinf_display(stem);
+                                (a, (!t.is_empty()).then_some(t), None)
+                            }
                         }
-                        None => (None, None),
+                        None => (None, None, None),
                     };
+                    let title = song_name.take().or(fallback_title);
+                    let artist = singer_name.take().or(fallback_artist);
+                    let album = album_name.take().or(fallback_album);
                     let song =
-                        make_song(loc, title, artist, None, duration.take(), None, base_path);
+                        make_song(loc, title, artist, album, duration.take(), None, base_path);
                     push_bounded(&mut songs, song)?;
                 }
                 cur_tag.clear();
+                cur_text.clear();
             }
             Ok(Event::Eof) => break,
             Err(e) => return Err(MediaError::Xml(e.to_string())),
@@ -1069,7 +1279,7 @@ fn parse_apple_plist_xml(
     }
 
     let mut reader = Reader::from_str(text);
-    reader.config_mut().trim_text(true);
+    reader.config_mut().trim_text(false);
 
     let mut stack: Vec<PlistFrame> = Vec::new();
     let mut root: Option<PlistValue> = None;
@@ -1109,9 +1319,17 @@ fn parse_apple_plist_xml(
             Ok(Event::Text(e)) => {
                 let txt = e
                     .decode()
-                    .map_err(|err| MediaError::Xml(err.to_string()))?
-                    .to_string();
+                    .map_err(|err| MediaError::Xml(err.to_string()))?;
                 cur_text.push_str(&txt);
+            }
+            Ok(Event::CData(e)) => {
+                let txt = e
+                    .decode()
+                    .map_err(|err| MediaError::Xml(err.to_string()))?;
+                cur_text.push_str(&txt);
+            }
+            Ok(Event::GeneralRef(e)) => {
+                cur_text.push_str(&resolve_xml_general_ref(&e)?);
             }
             Ok(Event::End(e)) => {
                 let tag = local_tag_name(e.name().as_ref());
@@ -1501,6 +1719,11 @@ pub fn parse_external_playlist_bytes(
         .and_then(|s| s.to_str())
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
+    if matches!(ext.as_str(), "fpl" | "fplite") {
+        return Err(MediaError::Playlist(
+            "FPL / FPLite 暂不支持直接解析，请使用歌单文件桥接插件或导出为 M3U8".into(),
+        ));
+    }
     let default_name = p
         .file_stem()
         .and_then(|s| s.to_str())
@@ -1543,4 +1766,519 @@ pub fn parse_external_playlist_file(path: &Path) -> Result<PlaylistImportDocumen
     }
     let bytes = std::fs::read(path)?;
     parse_external_playlist_bytes(&bytes, &path.to_string_lossy(), Some(path))
+}
+
+// ---------------------------------------------------------------------------
+// Pure-Rust 5-Format Playlist Exporter (M3U / M3U8 / PLS / XSPF / CSV)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PlaylistExportFormat {
+    M3u,
+    M3u8,
+    Pls,
+    Xspf,
+    Csv,
+}
+
+impl PlaylistExportFormat {
+    pub fn from_str_lossy(raw: &str) -> Option<Self> {
+        match raw
+            .trim()
+            .trim_start_matches('.')
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "m3u" => Some(Self::M3u),
+            "m3u8" => Some(Self::M3u8),
+            "pls" => Some(Self::Pls),
+            "xspf" => Some(Self::Xspf),
+            "csv" => Some(Self::Csv),
+            _ => None,
+        }
+    }
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::M3u => "m3u",
+            Self::M3u8 => "m3u8",
+            Self::Pls => "pls",
+            Self::Xspf => "xspf",
+            Self::Csv => "csv",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaylistExportTrack {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub duration_sec: f64,
+    pub file_path: String,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaylistExportOptions {
+    pub playlist_name: String,
+    pub relative_to: Option<PathBuf>,
+    pub include_utf8_bom: bool,
+}
+
+const XSPF_URI_ENCODE_SET: &AsciiSet = &CONTROLS
+    .add(b' ')
+    .add(b'"')
+    .add(b'#')
+    .add(b'%')
+    .add(b'<')
+    .add(b'>')
+    .add(b'?')
+    .add(b'[')
+    .add(b'\\')
+    .add(b']')
+    .add(b'^')
+    .add(b'`')
+    .add(b'{')
+    .add(b'|')
+    .add(b'}');
+
+pub fn sanitize_playlist_filename(name: &str, format: PlaylistExportFormat) -> String {
+    let trimmed = name.trim();
+    let stem = if trimmed.is_empty() {
+        "playlist".to_string()
+    } else {
+        let cleaned: String = trimmed
+            .chars()
+            .map(|c| {
+                if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+                    || c.is_control()
+                {
+                    '_'
+                } else {
+                    c
+                }
+            })
+            .collect();
+        let cleaned = cleaned.trim().trim_end_matches('.');
+        if cleaned.is_empty() {
+            "playlist".to_string()
+        } else {
+            cleaned.to_string()
+        }
+    };
+    format!("{stem}.{}", format.extension())
+}
+
+pub fn manual_playlist_document_filename(name: &str, format: PlaylistExportFormat) -> String {
+    let stem = name.replace(['<', '>', ':', '"', '/', '\\', '|', '?', '*'], "_");
+    format!("{stem}.{}", format.extension())
+}
+
+fn has_uri_scheme(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        // Distinguish Windows drive letter (`C:\` or `C:/`) from URI schemes like `spotify:`
+        if bytes.len() == 2 || bytes[2] == b'\\' || bytes[2] == b'/' {
+            return false;
+        }
+    }
+    let Some(colon) = value.find(':') else {
+        return false;
+    };
+    if colon < 2 {
+        return false;
+    }
+    let scheme = &value[..colon];
+    scheme.as_bytes()[0].is_ascii_alphabetic()
+        && scheme
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PortableRoot {
+    Drive(u8),
+    Unc(String, String),
+    Posix,
+    Relative,
+}
+
+fn split_portable_path(raw: &str) -> (PortableRoot, Vec<String>) {
+    let slashed = raw.trim().replace('\\', "/");
+    let bytes = slashed.as_bytes();
+
+    let (root, rest) = if bytes.len() >= 2
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes.len() == 2 || bytes[2] == b'/')
+    {
+        (
+            PortableRoot::Drive(bytes[0].to_ascii_lowercase()),
+            slashed[2..].trim_start_matches('/'),
+        )
+    } else if let Some(after_unc) = slashed.strip_prefix("//") {
+        let mut parts = after_unc.splitn(3, '/');
+        let host = parts.next().unwrap_or("").to_ascii_lowercase();
+        let share = parts.next().unwrap_or("").to_ascii_lowercase();
+        let rem = parts.next().unwrap_or("");
+        if !host.is_empty() && !share.is_empty() {
+            (PortableRoot::Unc(host, share), rem)
+        } else {
+            (PortableRoot::Posix, slashed.trim_start_matches('/'))
+        }
+    } else if slashed.starts_with('/') {
+        (PortableRoot::Posix, slashed.trim_start_matches('/'))
+    } else {
+        (PortableRoot::Relative, slashed.as_str())
+    };
+
+    let absolute = root != PortableRoot::Relative;
+    let mut stack: Vec<String> = Vec::new();
+    for seg in rest.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                if !stack.is_empty() && stack.last().map(String::as_str) != Some("..") {
+                    stack.pop();
+                } else if !absolute {
+                    stack.push("..".to_string());
+                }
+            }
+            other => stack.push(other.to_string()),
+        }
+    }
+    (root, stack)
+}
+
+pub fn portable_or_relative_path(raw: &str, relative_to: Option<&Path>) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if has_uri_scheme(trimmed) {
+        return trimmed.to_string();
+    }
+
+    let portable = trimmed.replace('\\', "/");
+    let Some(base) = relative_to else {
+        return portable;
+    };
+    let base_lossy = base.to_string_lossy();
+    if base_lossy.trim().is_empty() {
+        return portable;
+    }
+
+    let (target_root, target_segs) = split_portable_path(&portable);
+    let (base_root, base_segs) = split_portable_path(&base_lossy);
+
+    if target_root == PortableRoot::Relative || target_root != base_root {
+        return portable;
+    }
+
+    let case_insensitive = matches!(
+        target_root,
+        PortableRoot::Drive(_) | PortableRoot::Unc(_, _)
+    );
+    let mut common = 0usize;
+    while common < target_segs.len() && common < base_segs.len() {
+        let same = if case_insensitive {
+            target_segs[common].eq_ignore_ascii_case(&base_segs[common])
+        } else {
+            target_segs[common] == base_segs[common]
+        };
+        if !same {
+            break;
+        }
+        common += 1;
+    }
+
+    let mut rel_parts: Vec<&str> = Vec::with_capacity(
+        base_segs.len().saturating_sub(common) + target_segs.len().saturating_sub(common),
+    );
+    for _ in common..base_segs.len() {
+        rel_parts.push("..");
+    }
+    for seg in &target_segs[common..] {
+        rel_parts.push(seg.as_str());
+    }
+
+    if rel_parts.is_empty() {
+        ".".to_string()
+    } else {
+        rel_parts.join("/")
+    }
+}
+
+fn sanitize_single_line(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_newline = false;
+    for ch in raw.chars() {
+        if ch == '\0' {
+            continue;
+        }
+        if ch == '\r' || ch == '\n' {
+            if !prev_newline {
+                out.push(' ');
+                prev_newline = true;
+            }
+        } else {
+            prev_newline = false;
+            out.push(ch);
+        }
+    }
+    out.trim().to_string()
+}
+
+fn format_export_display_label(track: &PlaylistExportTrack) -> String {
+    let artist = sanitize_single_line(&track.artist);
+    let title = sanitize_single_line(&track.title);
+    match (artist.is_empty(), title.is_empty()) {
+        (false, false) => format!("{artist} - {title}"),
+        (true, false) => title,
+        (false, true) => artist,
+        (true, true) => "Unknown Track".to_string(),
+    }
+}
+
+fn format_export_duration_secs(duration_sec: f64) -> i64 {
+    if duration_sec.is_finite() && duration_sec > 0.0 {
+        duration_sec.round() as i64
+    } else {
+        0
+    }
+}
+
+fn format_export_duration_ms(duration_sec: f64) -> u64 {
+    if duration_sec.is_finite() && duration_sec > 0.0 {
+        (duration_sec * 1000.0).round().max(0.0) as u64
+    } else {
+        0
+    }
+}
+
+fn xml_escape(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        let code = ch as u32;
+        let is_valid_xml_char = matches!(ch, '\t' | '\n' | '\r')
+            || (code >= 0x20 && code != 0xFFFE && code != 0xFFFF);
+        if !is_valid_xml_char {
+            continue;
+        }
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn to_xspf_location(raw: &str, relative_to: Option<&Path>) -> Option<String> {
+    let path = portable_or_relative_path(raw, relative_to);
+    let path = sanitize_single_line(&path);
+    if path.is_empty() {
+        return None;
+    }
+    if has_uri_scheme(&path) {
+        return Some(path);
+    }
+
+    let bytes = path.as_bytes();
+    if bytes.len() >= 2
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes.len() == 2 || bytes[2] == b'/')
+    {
+        let drive = &path[..2];
+        let rest = &path[2..];
+        let encoded_rest = utf8_percent_encode(rest, XSPF_URI_ENCODE_SET).to_string();
+        return Some(format!("file:///{drive}{encoded_rest}"));
+    }
+    if let Some(unc_rest) = path.strip_prefix("//") {
+        let encoded = utf8_percent_encode(unc_rest, XSPF_URI_ENCODE_SET).to_string();
+        return Some(format!("file://{encoded}"));
+    }
+    if path.starts_with('/') {
+        let encoded = utf8_percent_encode(&path, XSPF_URI_ENCODE_SET).to_string();
+        return Some(format!("file://{encoded}"));
+    }
+
+    Some(utf8_percent_encode(&path, XSPF_URI_ENCODE_SET).to_string())
+}
+
+fn csv_escape_field(raw: &str) -> String {
+    let cleaned: String = raw.chars().filter(|&c| c != '\0').collect();
+    if cleaned.contains([',', '"', '\r', '\n']) {
+        format!("\"{}\"", cleaned.replace('"', "\"\""))
+    } else {
+        cleaned
+    }
+}
+
+/// Byte-compatible with the ordinary playlist download. In particular, an
+/// existing provider occurrence with no file path still has a document entry.
+pub fn export_manual_playlist_document(
+    format: PlaylistExportFormat,
+    tracks: &[PlaylistExportTrack],
+) -> std::result::Result<String, String> {
+    let pls = match format {
+        PlaylistExportFormat::Pls => true,
+        PlaylistExportFormat::M3u | PlaylistExportFormat::M3u8 => false,
+        _ => return Err("Manual playlist exports support M3U, M3U8 and PLS".into()),
+    };
+    use std::fmt::Write as _;
+    let mut out = String::from(if pls { "[playlist]\r\n" } else { "#EXTM3U\r\n" });
+    for (i, track) in tracks.iter().enumerate() {
+        let number = i + 1;
+        let path = track.file_path.replace('\\', "/");
+        let label = if track.artist.is_empty() {
+            track.title.clone()
+        } else {
+            format!("{} - {}", track.artist, track.title)
+        };
+        let seconds = format_export_duration_secs(track.duration_sec);
+        if pls {
+            write!(out, "File{number}={path}\r\nTitle{number}={label}\r\nLength{number}={seconds}\r\n").unwrap();
+        } else {
+            write!(out, "#EXTINF:{seconds},{label}\r\n{path}\r\n").unwrap();
+        }
+    }
+    if pls {
+        write!(out, "NumberOfEntries={}\r\nVersion=2\r\n", tracks.len()).unwrap();
+    }
+    Ok(out)
+}
+
+pub fn export_playlist(
+    format: PlaylistExportFormat,
+    tracks: &[PlaylistExportTrack],
+    options: &PlaylistExportOptions,
+) -> std::result::Result<String, String> {
+    if tracks.len() > EXTERNAL_PLAYLIST_MAX_ENTRIES {
+        return Err(format!(
+            "Playlist exceeds {EXTERNAL_PLAYLIST_MAX_ENTRIES} entries limit"
+        ));
+    }
+
+    let mut out = String::new();
+    if options.include_utf8_bom {
+        out.push('\u{FEFF}');
+    }
+    let rel_base = options.relative_to.as_deref();
+
+    match format {
+        PlaylistExportFormat::M3u | PlaylistExportFormat::M3u8 => {
+            out.push_str("#EXTM3U\r\n");
+            for track in tracks {
+                let loc = sanitize_single_line(&portable_or_relative_path(&track.file_path, rel_base));
+                if loc.is_empty() {
+                    continue;
+                }
+                let secs = format_export_duration_secs(track.duration_sec);
+                let label = format_export_display_label(track);
+                out.push_str(&format!("#EXTINF:{secs},{label}\r\n{loc}\r\n"));
+            }
+        }
+        PlaylistExportFormat::Pls => {
+            out.push_str("[playlist]\r\n");
+            let mut count = 0usize;
+            for track in tracks {
+                let loc = sanitize_single_line(&portable_or_relative_path(&track.file_path, rel_base));
+                if loc.is_empty() {
+                    continue;
+                }
+                count += 1;
+                let label = format_export_display_label(track);
+                let secs = format_export_duration_secs(track.duration_sec);
+                out.push_str(&format!(
+                    "File{count}={loc}\r\nTitle{count}={label}\r\nLength{count}={secs}\r\n"
+                ));
+            }
+            out.push_str(&format!("NumberOfEntries={count}\r\nVersion=2\r\n"));
+        }
+        PlaylistExportFormat::Xspf => {
+            out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+            out.push_str("<playlist version=\"1\" xmlns=\"http://xspf.org/ns/0/\">\n");
+            let pl_title = options.playlist_name.trim();
+            if !pl_title.is_empty() {
+                out.push_str(&format!("  <title>{}</title>\n", xml_escape(pl_title)));
+            }
+            out.push_str("  <trackList>\n");
+            for track in tracks {
+                let location = to_xspf_location(&track.file_path, rel_base);
+                let title = track.title.trim();
+                let artist = track.artist.trim();
+                let album = track.album.trim();
+                let source = track.source.trim();
+                let duration_ms = format_export_duration_ms(track.duration_sec);
+                if location.is_none() && title.is_empty() {
+                    continue;
+                }
+                out.push_str("    <track>\n");
+                if let Some(loc) = location {
+                    out.push_str(&format!("      <location>{}</location>\n", xml_escape(&loc)));
+                }
+                if !title.is_empty() {
+                    out.push_str(&format!("      <title>{}</title>\n", xml_escape(title)));
+                }
+                if !artist.is_empty() {
+                    out.push_str(&format!(
+                        "      <creator>{}</creator>\n",
+                        xml_escape(artist)
+                    ));
+                }
+                if !album.is_empty() {
+                    out.push_str(&format!("      <album>{}</album>\n", xml_escape(album)));
+                }
+                if duration_ms > 0 {
+                    out.push_str(&format!("      <duration>{duration_ms}</duration>\n"));
+                }
+                if !source.is_empty() && !source.eq_ignore_ascii_case("local") {
+                    out.push_str(&format!(
+                        "      <meta rel=\"https://twilight-echo.app/source\">{}</meta>\n",
+                        xml_escape(source)
+                    ));
+                }
+                out.push_str("    </track>\n");
+            }
+            out.push_str("  </trackList>\n");
+            out.push_str("</playlist>\n");
+        }
+        PlaylistExportFormat::Csv => {
+            out.push_str("Title,Artist,Album,Duration,Path,Source\r\n");
+            for track in tracks {
+                let secs = format_export_duration_secs(track.duration_sec);
+                let duration_str = if secs > 0 {
+                    secs.to_string()
+                } else {
+                    String::new()
+                };
+                let loc = portable_or_relative_path(&track.file_path, rel_base);
+                let row = [
+                    csv_escape_field(track.title.trim()),
+                    csv_escape_field(track.artist.trim()),
+                    csv_escape_field(track.album.trim()),
+                    duration_str,
+                    csv_escape_field(&loc),
+                    csv_escape_field(track.source.trim()),
+                ];
+                out.push_str(&row.join(","));
+                out.push_str("\r\n");
+            }
+        }
+    }
+
+    if out.len() > EXTERNAL_PLAYLIST_MAX_BYTES {
+        return Err("Exported playlist exceeds 8 MiB limit".into());
+    }
+
+    Ok(out)
 }

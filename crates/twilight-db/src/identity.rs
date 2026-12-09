@@ -319,12 +319,36 @@ fn unprotect_acdc(input: &str) -> String {
     input.replace(ACDC_SENTINEL, "AC/DC")
 }
 
-/// Splits multi-genre tag strings (`"Rock, Post-Rock; Shoegaze"`) into trimmed, case-insensitively
-/// deduplicated genre values.
+pub const DEFAULT_GENRE_SEPARATORS: &str = ",，;；、/";
+
+/// Matches the original settings contract: unique scalar values, no CR/LF/tab,
+/// at most 32 separators, and the default when none remain.
+pub fn normalize_genre_separators(value: &str) -> String {
+    let mut seen = BTreeSet::new();
+    let separators: String = value
+        .chars()
+        .filter(|ch| !matches!(ch, '\r' | '\n' | '\t') && seen.insert(*ch))
+        .take(32)
+        .collect();
+    if separators.is_empty() {
+        DEFAULT_GENRE_SEPARATORS.into()
+    } else {
+        separators
+    }
+}
+
+/// Splits tag values using the original default separators.
 pub fn split_genre_values(raw: &str) -> Vec<String> {
+    split_genre_values_with_separators(raw, DEFAULT_GENRE_SEPARATORS)
+}
+
+/// Splits configured separators literally, preserving the first spelling of
+/// each case-insensitively deduplicated value within a track.
+pub fn split_genre_values_with_separators(raw: &str, separators: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
-    for piece in raw.split([',', '、', ';', '；', '/', '|', '\n', '\r']) {
+    let separators = normalize_genre_separators(separators);
+    for piece in raw.split(|ch| separators.contains(ch)) {
         let trimmed = piece.trim();
         if trimmed.is_empty() {
             continue;

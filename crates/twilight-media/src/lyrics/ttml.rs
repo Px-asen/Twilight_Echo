@@ -396,6 +396,7 @@ pub fn parse_amll_ttml(xml: &str) -> Result<ParsedAmllTtml> {
                                 let idx = p.backgrounds.len();
                                 let base_key = p.key.as_deref().unwrap_or("p");
                                 p.backgrounds.push(LyricVoiceLayer {
+                    translation_words:vec![],romanization_words:vec![],
                                     voice_key: format!("bg:{base_key}:{idx}"),
                                     role: LyricVoiceRole::Background,
                                     lane: None,
@@ -491,6 +492,7 @@ pub fn parse_amll_ttml(xml: &str) -> Result<ParsedAmllTtml> {
 
         if has_duet || !p.backgrounds.is_empty() {
             voices.push(LyricVoiceLayer {
+                    translation_words:vec![],romanization_words:vec![],
                 voice_key: format!("lead:{}", p.key.as_deref().unwrap_or(&idx.to_string())),
                 role: LyricVoiceRole::Lead,
                 lane,

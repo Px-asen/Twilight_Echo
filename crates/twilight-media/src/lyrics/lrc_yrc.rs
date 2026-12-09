@@ -54,6 +54,7 @@ fn parse_voice_attrs(attr_str: &str) -> Option<LyricVoiceMetadata> {
             "role" => match value.to_ascii_lowercase().as_str() {
                 "lead" => role = Some(LyricVoiceRole::Lead),
                 "background" | "bg" => role = Some(LyricVoiceRole::Background),
+                "harmony" => role = Some(LyricVoiceRole::Harmony),
                 _ => {}
             },
             "lane" => match value.to_ascii_lowercase().as_str() {
@@ -75,7 +76,20 @@ fn parse_voice_attrs(attr_str: &str) -> Option<LyricVoiceMetadata> {
     })
 }
 
+fn canonical_lane(raw: &str) -> bool {
+    raw.split(|c: char| c.is_whitespace() || c == ']')
+        .any(|a| matches!(a, "lane=start" | "lane=end" | "lane=center"))
+}
+
 pub fn parse_lyric_voice_tag(raw: &str) -> Option<LyricVoiceMetadata> {
+    if let Some((rest, meta)) = super::voice_draft::extract(raw) {
+        return rest.trim().is_empty().then_some(meta);
+    }
+    // Electron uses start/end/center; a malformed canonical marker must stay literal.
+    // Older native sidecars used left/right (or no lane) and quoted attributes.
+    if canonical_lane(raw) {
+        return None;
+    }
     let caps = VOICE_TAG_RE.captures(raw)?;
     parse_voice_attrs(&caps[1])
 }
@@ -84,6 +98,7 @@ pub fn serialize_lyric_voice_tag(meta: &LyricVoiceMetadata) -> String {
     let role = match meta.role {
         LyricVoiceRole::Lead => "lead",
         LyricVoiceRole::Background => "background",
+        LyricVoiceRole::Harmony => "harmony",
     };
     let mut parts = vec![format!("role={role}")];
     if let Some(lane) = meta.lane {
@@ -103,7 +118,11 @@ pub fn serialize_lyric_voice_tag(meta: &LyricVoiceMetadata) -> String {
 }
 
 pub fn extract_lyric_voice_tag(text: &str) -> (Option<LyricVoiceMetadata>, String) {
+    if let Some((without, meta)) = super::voice_draft::extract(text) {
+        return (Some(meta), without);
+    }
     if let Some(m) = VOICE_TAG_RE.find(text)
+        && !canonical_lane(m.as_str())
         && let Some(meta) = parse_lyric_voice_tag(&text[..m.end()])
     {
         return (Some(meta), text[m.end()..].trim().to_string());
@@ -189,11 +208,11 @@ pub fn parse_yrc(raw: &str) -> Vec<TimedLyricEntry> {
         };
         let start_ms: f64 = caps[1].parse().unwrap_or(0.0);
         let dur_ms: f64 = caps[2].parse().unwrap_or(0.0);
-        let body = &caps[3];
+        let (prefix_voice, body) = extract_lyric_voice_tag(&caps[3]);
 
         let mut words = Vec::new();
         let mut full_text = String::new();
-        for wcap in YRC_WORD_RE.captures_iter(body) {
+        for wcap in YRC_WORD_RE.captures_iter(&body) {
             let w_start: f64 = wcap[1].parse().unwrap_or(start_ms);
             let w_dur: f64 = wcap[2].parse().unwrap_or(0.0);
             let w_text = wcap[3].to_string();
@@ -206,7 +225,8 @@ pub fn parse_yrc(raw: &str) -> Vec<TimedLyricEntry> {
             });
         }
 
-        let (voice, cleaned_text) = extract_lyric_voice_tag(&full_text);
+        let (old_voice, cleaned_text) = extract_lyric_voice_tag(&full_text);
+        let voice = prefix_voice.or(old_voice);
         if cleaned_text.is_empty() && words.is_empty() {
             continue;
         }

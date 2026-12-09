@@ -2,7 +2,6 @@ use std::fs;
 use std::path::Path;
 
 use rusqlite::{Connection, params};
-use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 use twilight_db::library::{TrackInput, get_track_by_id, upsert_tracks};
 use twilight_db::personal::{
@@ -12,9 +11,8 @@ use twilight_db::personal::{
 use twilight_db::queue::{QueuePlayMode, get_queue_snapshot, read_queue_page};
 use twilight_db::{TwilightDb, sync_from_legacy_userdata};
 
-fn sha256_file(path: &Path) -> Vec<u8> {
-    let bytes = fs::read(path).expect("read file for sha256");
-    Sha256::digest(&bytes).to_vec()
+fn file_bytes(path: &Path) -> Vec<u8> {
+    fs::read(path).expect("read synthetic legacy file")
 }
 
 fn create_synthetic_legacy_userdata(root: &Path) {
@@ -199,7 +197,7 @@ fn create_synthetic_legacy_userdata(root: &Path) {
     )
     .unwrap();
     lib.execute(
-        "INSERT INTO personal_tag_members VALUES('default', 'tag:chill', 'local:1')",
+        "INSERT INTO personal_tag_members VALUES('default', 'tag:chill', 'rec:1')",
         [],
     )
     .unwrap();
@@ -287,8 +285,8 @@ fn incremental_legacy_sync_is_readonly_lossless_and_watermark_driven() {
 
     let lib_file = legacy_dir.path().join("music-library.sqlite");
     let core_file = legacy_dir.path().join("core-state.sqlite");
-    let lib_hash_before = sha256_file(&lib_file);
-    let core_hash_before = sha256_file(&core_file);
+    let lib_hash_before = file_bytes(&lib_file);
+    let core_hash_before = file_bytes(&core_file);
     let lib_mtime_before = fs::metadata(&lib_file).unwrap().modified().unwrap();
 
     let gpui_dir = TempDir::new().expect("gpui tempdir");
@@ -341,8 +339,8 @@ fn incremental_legacy_sync_is_readonly_lossless_and_watermark_driven() {
     assert!(settings.1.contains("obsidian"));
 
     // Verify legacy DBs were NEVER mutated (bytes & mtime preserved)
-    assert_eq!(sha256_file(&lib_file), lib_hash_before);
-    assert_eq!(sha256_file(&core_file), core_hash_before);
+    assert_eq!(file_bytes(&lib_file), lib_hash_before);
+    assert_eq!(file_bytes(&core_file), core_hash_before);
     assert_eq!(
         fs::metadata(&lib_file).unwrap().modified().unwrap(),
         lib_mtime_before
@@ -463,7 +461,7 @@ fn incremental_legacy_sync_is_readonly_lossless_and_watermark_driven() {
         .unwrap();
     }
 
-    let lib_hash_mutated = sha256_file(&lib_file);
+    let lib_hash_mutated = file_bytes(&lib_file);
 
     // Pass 3: Delta incremental sync
     let report3 = sync_from_legacy_userdata(&db, Some(legacy_dir.path())).expect("pass 3 delta");
@@ -504,7 +502,7 @@ fn incremental_legacy_sync_is_readonly_lossless_and_watermark_driven() {
     .unwrap();
 
     // Verify legacy DB remained strictly un-modified by Rust pass 3
-    assert_eq!(sha256_file(&lib_file), lib_hash_mutated);
+    assert_eq!(file_bytes(&lib_file), lib_hash_mutated);
 
     // Pass 4A regression (#2): bump ONLY `personal_preference_playlists.revision` WITHOUT touching
     // `personal_preferences_state.revision` or `personal_preference_values`.
@@ -643,4 +641,156 @@ fn incremental_legacy_sync_is_readonly_lossless_and_watermark_driven() {
         Ok(())
     })
     .unwrap();
+}
+
+#[test]
+fn tag_migration_preserves_all_four_entity_kinds_and_repairs_old_keys_without_undoing_edits() {
+    let legacy = TempDir::new().unwrap();
+    create_synthetic_legacy_userdata(legacy.path());
+    let source = rusqlite::Connection::open(legacy.path().join("music-library.sqlite")).unwrap();
+    for kind in ["release", "artist", "work"] {
+        source
+            .execute(
+                "INSERT INTO catalog_entities VALUES(?1,?2,'fixture','','source')",
+                rusqlite::params![format!("entity-{kind}"), kind],
+            )
+            .unwrap();
+        source
+            .execute(
+                "INSERT INTO personal_tag_members VALUES('default','tag:chill',?1)",
+                [format!("entity-{kind}")],
+            )
+            .unwrap();
+    }
+    drop(source);
+    let profile = TempDir::new().unwrap();
+    let path = profile.path().join("gpui.sqlite");
+    let db = TwilightDb::open(&path).unwrap();
+    sync_from_legacy_userdata(&db, Some(legacy.path())).unwrap();
+    let keys = |db: &TwilightDb| {
+        db.read(|c|{let mut stmt=c.prepare("SELECT target_key FROM personal_tag_assignments WHERE tag_id='tag:chill' ORDER BY target_key")?;Ok(stmt.query_map([],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?)}).unwrap()
+    };
+    let mut expected = vec![build_target_key("entity", "recording", "rec:1")];
+    for kind in ["release", "artist", "work"] {
+        expected.push(build_target_key("entity", kind, &format!("entity-{kind}")));
+    }
+    expected.sort();
+    assert_eq!(keys(&db), expected);
+    // Re-create the untyped importer output at the same source watermark.
+    db.write(|c|{
+        c.execute("UPDATE legacy_sync_watermarks SET watermark_text='' WHERE domain='legacy_tags'",[])?;
+        for kind in ["release","artist","work"]{
+            let id=format!("entity-{kind}");
+            c.execute("UPDATE personal_tag_assignments SET target_key=?2 WHERE tag_id='tag:chill' AND target_key=?1",rusqlite::params![build_target_key("entity",kind,&id),build_target_key("entity","recording",&id)])?;
+        }
+        Ok(())
+    }).unwrap();
+    twilight_db::personal::unassign_tag(
+        &db,
+        "tag:chill",
+        &build_target_key("entity", "recording", "entity-artist"),
+    )
+    .unwrap();
+    db.write(|tx| {tx.execute("UPDATE personal_tags SET display_name='Edited locally', normalized_name='edited locally', updated_at=updated_at+1000 WHERE id='tag:chill'",[])?; Ok(())}).unwrap();
+    drop(db);
+    let db = TwilightDb::open(path).unwrap();
+    sync_from_legacy_userdata(&db, Some(legacy.path())).unwrap();
+    expected.retain(|s| *s != build_target_key("entity", "artist", "entity-artist"));
+    assert_eq!(
+        db.read(|c| Ok(c.query_row(
+            "SELECT display_name FROM personal_tags WHERE id='tag:chill'",
+            [],
+            |r| r.get::<_, String>(0)
+        )?))
+        .unwrap(),
+        "Edited locally"
+    );
+    assert_eq!(keys(&db), expected);
+    assert_eq!(
+        sync_from_legacy_userdata(&db, Some(legacy.path()))
+            .unwrap()
+            .tags_synced,
+        0
+    );
+}
+
+#[test]
+fn tag_import_keeps_native_edits_and_handles_source_deletes_without_resurrection() {
+    use twilight_db::music_tags::{self as tags, Mutation as M, Query};
+    let legacy = TempDir::new().unwrap();
+    create_synthetic_legacy_userdata(legacy.path());
+    let source = rusqlite::Connection::open(legacy.path().join("music-library.sqlite")).unwrap();
+    source
+        .execute(
+            "UPDATE personal_tags SET name_revision=7,members_revision=8 WHERE id='tag:chill'",
+            [],
+        )
+        .unwrap();
+    let db = TwilightDb::open_in_memory().unwrap();
+    let sync = || sync_from_legacy_userdata(&db, Some(legacy.path()));
+    sync().unwrap();
+    let read = || {
+        tags::snapshot(
+            &db,
+            "rec:1",
+            &Query {
+                list: Some(0),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap()
+    };
+    let t = read().assigned.items[0].clone();
+    assert_eq!((t.name_revision, t.members_revision), (7, 8));
+    let local = tags::apply(
+        &db,
+        "rec:1",
+        &M::Rename {
+            id: t.id.clone(),
+            name: "native".into(),
+            name_revision: 7,
+        },
+    )
+    .unwrap()
+    .unwrap();
+    sync().unwrap();
+    assert_eq!(read().assigned.items[0], local);
+    source.execute_batch("DELETE FROM personal_tag_members;UPDATE personal_tags SET members_revision=9;UPDATE personal_tags_state SET revision=revision+1;").unwrap();
+    sync().unwrap();
+    assert_eq!(read().assigned.total, 0);
+    let t = read().list.unwrap().items.remove(0);
+    assert_eq!(t.name, "native");
+    source
+        .execute(
+            "UPDATE personal_tags SET name='source',normalized_name='source',name_revision=8",
+            [],
+        )
+        .unwrap();
+    assert!(sync().is_err());
+    assert_eq!(read().list.unwrap().items[0].name, "native");
+    source
+        .execute(
+            "UPDATE personal_tags SET name='native',normalized_name='native'",
+            [],
+        )
+        .unwrap();
+    sync().unwrap();
+    tags::apply(
+        &db,
+        "rec:1",
+        &M::Delete {
+            id: t.id,
+            name_revision: t.name_revision,
+            members_revision: t.members_revision,
+        },
+    )
+    .unwrap();
+    sync().unwrap();
+    assert_eq!(read().list.unwrap().total, 0);
+    source
+        .execute("DELETE FROM personal_tags WHERE id='tag:chill'", [])
+        .unwrap();
+    sync().unwrap();
+    assert_eq!(read().list.unwrap().total, 0);
 }

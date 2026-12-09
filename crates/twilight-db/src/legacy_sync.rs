@@ -13,8 +13,10 @@ use crate::library::{
     CueSheetInput, PhysicalFileInput, TrackInput, now_epoch_ms, rebuild_all_collections_tx,
     upsert_cue_sheets_tx, upsert_physical_files_tx, upsert_tracks_tx,
 };
-use crate::personal::{PreferenceState, build_target_key, normalize_music_tag_name};
+use crate::personal::{PreferenceState, build_target_key};
 use crate::pool::TwilightDb;
+
+const LEGACY_AUDIO_PROJECTION_VERSION: i64 = 2;
 
 /// Per-domain delta counters returned by [`sync_from_legacy_userdata`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,6 +36,12 @@ pub struct LegacySyncReport {
     pub tracks_removed: usize,
     /// Playlists synced (from SQLite envelope or `playlists.json`).
     pub playlists_synced: usize,
+    /// Source deletions applied only to unchanged imported records.
+    #[serde(default)]
+    pub playlists_removed: usize,
+    /// Retained local changes requiring a migration conflict decision.
+    #[serde(default)]
+    pub playlist_conflicts: usize,
     /// Ratings synced.
     pub ratings_synced: usize,
     /// Preferences synced.
@@ -52,6 +60,9 @@ pub struct LegacySyncReport {
     pub queues_synced: usize,
     /// JSON domains (`settings.json`, etc.) synced into `app_kv_domains`.
     pub json_domains_synced: usize,
+    /// Renderer collection preferences recovered from a private Chromium storage snapshot.
+    #[serde(default)]
+    pub browser_preferences: crate::legacy_local_storage::ImportReport,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -94,13 +105,17 @@ pub fn detect_legacy_userdata_dir() -> Option<PathBuf> {
 /// Performs an incremental, read-only sync from legacy Electron userData (`legacy_root` or
 /// auto-detected `%APPDATA%\TwilightEcho`).
 ///
-/// Legacy SQLite files are always opened with `SQLITE_OPEN_READ_ONLY | SQLITE_OPEN_NO_MUTEX` and
-/// `PRAGMA query_only = ON`, and legacy JS UDFs are never invoked. Repeat runs skip unchanged
+/// SQLite opens private copies of the original database and its committed WAL, using
+/// READ_ONLY and query_only; it never creates sidecars in the original directory. Repeat runs skip unchanged
 /// domains via `legacy_sync_watermarks`.
 pub fn sync_from_legacy_userdata(
     db: &TwilightDb,
     legacy_root: Option<&Path>,
 ) -> DbResult<LegacySyncReport> {
+    if let Some(saved) = crate::legacy_offline::status(db)? {
+        let completed = crate::legacy_offline::complete(db, &saved.source_root)?;
+        return Ok(LegacySyncReport { found: true, root_dir: Some(completed.source_root), ..Default::default() });
+    }
     let resolved = match legacy_root {
         Some(p) => Some(p.to_path_buf()),
         None => detect_legacy_userdata_dir(),
@@ -115,17 +130,32 @@ pub fn sync_from_legacy_userdata(
         ..Default::default()
     };
 
-    let lib_db_path = root.join("music-library.sqlite");
-    if lib_db_path.is_file() {
-        sync_music_library_sqlite(db, &lib_db_path, &mut report)?;
-    }
-
     let core_db_path = root.join("core-state.sqlite");
-    if core_db_path.is_file() {
-        sync_core_state_sqlite(db, &core_db_path, &mut report)?;
+    let core=crate::legacy_sqlite_snapshot::Snapshot::open(&core_db_path)?;
+    let versions=match &core{Some(view)=>load_version_source(view.path(),&core_db_path)?,None=>None};
+    let lib_db_path = root.join("music-library.sqlite");
+    let library=crate::legacy_sqlite_snapshot::Snapshot::open(&lib_db_path)?;
+    if let Some(view)=&library{
+        sync_music_library_sqlite(db, &lib_db_path,view.path(), &mut report, versions.as_ref())?;
+    } else if let Some(src) = &versions {
+        report.json_domains_synced +=
+            usize::from(db.write(|tx| crate::version_store::import_tx(tx, src, now_epoch_ms()))?);
     }
 
+    if let Some(view)=&core{
+        sync_core_state_sqlite(db, &core_db_path,view.path(), &mut report)?;
+    }
+
+    let playlists = crate::playlist_migration::migrate_with_snapshot(db, &root,library.as_ref().map(|s|s.path()))?;
+    report.playlists_synced += playlists.applied;
+    report.playlists_removed = playlists.removed;
+    report.playlist_conflicts = playlists.conflicts;
     sync_legacy_json_files(db, &root, &mut report)?;
+    report.browser_preferences = crate::legacy_local_storage::import(db, &root)?;
+    report.json_domains_synced += report.browser_preferences.imported;
+    if crate::queue_workspace::import_legacy_directory(db, &root)? {
+        report.json_domains_synced += 1;
+    }
 
     tracing::debug!(
         tracks_synced = report.tracks_synced,
@@ -233,23 +263,68 @@ fn read_legacy_meta_i64(conn: &Connection, key: &str) -> DbResult<Option<i64>> {
     Ok(val.and_then(|s| s.trim().parse::<i64>().ok()))
 }
 
+fn load_version_source(path: &Path, original_path:&Path) -> DbResult<Option<crate::version_store::Incoming>> {
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let c = open_legacy_sqlite_readonly(path)?;
+    let tx = c.unchecked_transaction()?;
+    if !table_exists(&tx, "core_domain_revisions")? || !table_exists(&tx, "core_state")? {
+        return Ok(None);
+    }
+    let Some(revision) = tx
+        .query_row(
+            "SELECT revision FROM core_domain_revisions WHERE domain='versions'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    let rows = {
+        let mut st = tx.prepare(
+            "SELECT key,value FROM core_state WHERE domain='versions' ORDER BY key COLLATE BINARY",
+        )?;
+        let mut rows = serde_json::Map::new();
+        for r in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+            let (k, v) = r?;
+            rows.insert(k, serde_json::from_str(&v)?);
+        }
+        rows
+    };
+    tx.commit()?;
+    let origin = fs::canonicalize(original_path)?.to_string_lossy().replace('\\', "/");
+    #[cfg(windows)]
+    let origin = origin.to_lowercase();
+    Ok(Some(crate::version_store::Incoming {
+        origin,
+        revision,
+        rows,
+    }))
+}
 fn sync_music_library_sqlite(
     db: &TwilightDb,
-    path: &Path,
+    path: &Path,view:&Path,
     report: &mut LegacySyncReport,
+    versions: Option<&crate::version_store::Incoming>,
 ) -> DbResult<()> {
-    let legacy = open_legacy_sqlite_readonly(path)?;
+    // One read-only snapshot covers every domain. The dedicated writer may borrow
+    // the source exclusively for streaming; no second snapshot or writable source is opened.
+    let mut snapshot = open_legacy_sqlite_readonly(view)?;
+    snapshot.execute_batch("BEGIN")?;
     let (mtime_ms, size) = file_mtime_size(path);
     let now = now_epoch_ms();
 
-    sync_legacy_library_core(&legacy, db, mtime_ms, size, now, report)?;
-    sync_legacy_history(&legacy, db, now)?;
-    sync_legacy_catalog(&legacy, db, now, report)?;
-    sync_legacy_ratings_and_preferences(&legacy, db, now, report)?;
-    sync_legacy_tags(&legacy, db, now, report)?;
-    sync_legacy_focus(&legacy, db, now, report)?;
-    sync_legacy_genres(&legacy, db, now, report)?;
-    sync_legacy_queues(&legacy, db, now, report)?;
+    sync_legacy_library_core(&snapshot, db, mtime_ms, size, now, report)?;
+    sync_legacy_history(&snapshot, db, now)?;
+    sync_legacy_catalog(&snapshot, path,db, now, report, versions)?;
+    sync_legacy_ratings_and_preferences(&snapshot, db, now, report)?;
+    sync_legacy_tags(&snapshot, path,db, now, report)?;
+    sync_legacy_focus(&snapshot, db, now, report)?;
+    sync_legacy_genres_from(&mut snapshot, path,db, now, report)?;
+    sync_legacy_queues(&snapshot, path,db, now, report)?;
+    snapshot.execute_batch("COMMIT")?;
 
     Ok(())
 }
@@ -287,9 +362,12 @@ fn sync_legacy_library_core(
     } else {
         0
     };
-    let composite_fingerprint = format!("{legacy_lib_rev}:{max_seq}:{track_count}:{version_sum}");
+    let composite_fingerprint = format!(
+        "audio{LEGACY_AUDIO_PROJECTION_VERSION}:{legacy_lib_rev}:{max_seq}:{track_count}:{version_sum}"
+    );
 
     let wm = db.write(|tx| read_watermark(tx, "legacy_library"))?;
+    repair_legacy_audio_projection(db, now)?;
     if wm.watermark_text == composite_fingerprint
         && wm.source_mtime_ms == mtime_ms
         && wm.source_size == size
@@ -300,38 +378,62 @@ fn sync_legacy_library_core(
 
     // Load physical files
     let mut files = Vec::new();
+    let mut file_source_metadata = Vec::new();
     let mut file_paths_by_key: HashMap<String, String> = HashMap::new();
     if has_files {
-        let mut stmt = legacy.prepare("SELECT file_key, file_path, audio_metadata FROM files")?;
+        let has_identity: bool = legacy.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('files') WHERE name='identity')",
+            [],
+            |row| row.get(0),
+        )?;
+        let mut stmt = legacy.prepare(if has_identity {
+            "SELECT file_key, file_path, audio_metadata, identity FROM files"
+        } else {
+            "SELECT file_key, file_path, audio_metadata, NULL AS identity FROM files"
+        })?;
         for row in stmt.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
                 r.get::<_, Option<String>>(2)?,
+                r.get::<_, Option<String>>(3)?,
             ))
         })? {
-            let (file_key, file_path, audio_meta_str) = row?;
+            let (file_key, file_path, audio_meta_str, identity) = row?;
+            file_source_metadata.push((file_key.clone(), identity.clone(), audio_meta_str.clone()));
+            let identity: serde_json::Value = identity
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()?
+                .unwrap_or_default();
             file_paths_by_key.insert(file_key.clone(), file_path.clone());
             let meta_val: Option<serde_json::Value> = audio_meta_str
                 .as_deref()
-                .and_then(|s| serde_json::from_str(s).ok());
-            let fsize = meta_val
-                .as_ref()
-                .and_then(|v| v["size"].as_i64())
+                .map(serde_json::from_str)
+                .transpose()?;
+            let fsize = identity["size"]
+                .as_i64()
+                .or_else(|| meta_val.as_ref().and_then(|v| v["size"].as_i64()))
                 .unwrap_or(0);
-            let fmtime = meta_val
-                .as_ref()
-                .and_then(|v| v["mtimeMs"].as_i64())
+            let fmtime = identity["mtimeMs"]
+                .as_f64()
+                .or_else(|| meta_val.as_ref().and_then(|v| v["mtimeMs"].as_f64()))
+                // Scanner indexes whole milliseconds; the exact source value is retained below.
+                .map(|v| v.floor() as i64)
                 .unwrap_or(0);
             let hash = meta_val
                 .as_ref()
                 .and_then(|v| v["contentHash"].as_str().map(str::to_string));
-            let rg_track = meta_val
-                .as_ref()
-                .and_then(|v| v["replayGainTrackDb"].as_f64());
-            let rg_album = meta_val
-                .as_ref()
-                .and_then(|v| v["replayGainAlbumDb"].as_f64());
+            let rg_track = meta_val.as_ref().and_then(|v| {
+                v["replayGainTrackGainDb"]
+                    .as_f64()
+                    .or_else(|| v["replayGainTrackDb"].as_f64())
+            });
+            let rg_album = meta_val.as_ref().and_then(|v| {
+                v["replayGainAlbumGainDb"]
+                    .as_f64()
+                    .or_else(|| v["replayGainAlbumDb"].as_f64())
+            });
             let lufs = meta_val.as_ref().and_then(|v| v["lufsIntegrated"].as_f64());
             files.push(PhysicalFileInput {
                 file_key,
@@ -352,6 +454,7 @@ fn sync_legacy_library_core(
 
     // Load CUE sheets
     let mut cues = Vec::new();
+    let mut cue_keys_by_path = HashMap::new();
     if has_cues {
         let mut stmt =
             legacy.prepare("SELECT cue_key, audio_key, definition FROM cue_definitions")?;
@@ -363,12 +466,21 @@ fn sync_legacy_library_core(
             ))
         })? {
             let (cue_key, audio_key, def_str) = row?;
-            let def: serde_json::Value = serde_json::from_str(&def_str).unwrap_or_default();
-            let cue_path = def["cuePath"].as_str().unwrap_or(&cue_key).to_string();
-            let track_count = def["tracks"]
+            let def: serde_json::Value = serde_json::from_str(&def_str)?;
+            let cue_path = def["identity"]["filePath"]
+                .as_str()
+                .or_else(|| def["cuePath"].as_str())
+                .unwrap_or(&cue_key)
+                .to_string();
+            let content = def.get("definition").unwrap_or(&def);
+            let track_count = content["tracks"]
                 .as_array()
                 .map(|a| a.len() as i64)
                 .unwrap_or(0);
+            cue_keys_by_path.insert(
+                crate::identity::normalize_portable_library_path(&cue_path),
+                cue_key.clone(),
+            );
             cues.push(CueSheetInput {
                 cue_key,
                 audio_file_key: if audio_key.is_empty() {
@@ -377,9 +489,13 @@ fn sync_legacy_library_core(
                     Some(audio_key)
                 },
                 cue_path,
-                cue_mtime_ms: def["mtimeMs"].as_i64().unwrap_or(0),
+                cue_mtime_ms: def["identity"]["mtimeMs"]
+                    .as_f64()
+                    .or_else(|| def["mtimeMs"].as_f64())
+                    .map(|v| v.floor() as i64)
+                    .unwrap_or(0),
                 cue_hash: def["hash"].as_str().unwrap_or("").to_string(),
-                encoding: def["encoding"].as_str().unwrap_or("utf-8").to_string(),
+                encoding: content["encoding"].as_str().unwrap_or("utf-8").to_string(),
                 raw_meta_json: def_str,
                 track_count,
             });
@@ -421,8 +537,10 @@ fn sync_legacy_library_core(
             if previously_synced.get(&id).copied() == Some(legacy_version) {
                 continue;
             }
-            let payload: serde_json::Value =
-                serde_json::from_str(&payload_str).unwrap_or(serde_json::Value::Null);
+            let payload: serde_json::Value = serde_json::from_str(&payload_str)?;
+            if !payload.is_object() {
+                return Err(crate::DbError::Sync("原版歌曲 payload 不是对象".into()));
+            }
             let file_path = payload["filePath"]
                 .as_str()
                 .map(str::to_string)
@@ -431,6 +549,10 @@ fn sync_legacy_library_core(
             let mut wrapped_payload = payload.clone();
             if let Some(obj) = wrapped_payload.as_object_mut() {
                 obj.insert("__legacySynced".to_string(), serde_json::json!(true));
+                obj.insert(
+                    "__legacyAudioProjection".to_string(),
+                    LEGACY_AUDIO_PROJECTION_VERSION.into(),
+                );
                 obj.insert(
                     "__legacyVersion".to_string(),
                     serde_json::json!(legacy_version),
@@ -442,18 +564,8 @@ fn sync_legacy_library_core(
                     "raw": payload,
                 });
             }
-            let codec = payload["codec"].as_str().unwrap_or("").to_string();
+            let audio = audio_projection(&payload, true);
             let sr = payload["sampleRate"].as_i64();
-            let bps = payload["bitsPerSample"].as_i64();
-            let is_lossless = payload["isLossless"].as_bool().unwrap_or_else(|| {
-                matches!(
-                    codec.to_uppercase().as_str(),
-                    "FLAC" | "ALAC" | "WAV" | "AIFF" | "APE" | "WV" | "DSD" | "DFF" | "DSF"
-                )
-            });
-            let is_hi_res = payload["isHiRes"].as_bool().unwrap_or_else(|| {
-                is_lossless && (sr.unwrap_or(0) > 48_000 || bps.unwrap_or(16) >= 24)
-            });
 
             track_batch.push(TrackInput {
                 id,
@@ -476,16 +588,29 @@ fn sync_legacy_library_core(
                 disc_number: payload["discNumber"].as_i64(),
                 duration: payload["duration"].as_f64().unwrap_or(0.0),
                 sample_rate: sr,
-                bits_per_sample: bps,
+                bits_per_sample: audio.bit_depth,
                 channels: payload["channels"].as_i64(),
                 bitrate: payload["bitrate"].as_i64(),
-                codec,
-                is_lossless,
-                is_hi_res,
-                cue_sheet_key: payload["cueSheetKey"].as_str().map(str::to_string),
-                cue_track_no: payload["cueTrackNo"].as_i64(),
-                cue_start_sec: payload["cueStart"].as_f64(),
-                cue_end_sec: payload["cueEnd"].as_f64(),
+                codec: audio.codec,
+                is_lossless: audio.lossless,
+                is_hi_res: audio.hi_res,
+                cue_sheet_key: payload["cueSheetKey"]
+                    .as_str()
+                    .map(str::to_string)
+                    .or_else(|| {
+                        payload["cueSheetPath"].as_str().and_then(|path| {
+                            cue_keys_by_path
+                                .get(&crate::identity::normalize_portable_library_path(path))
+                                .cloned()
+                        })
+                    }),
+                cue_track_no: payload["cueTrackNo"].as_i64().or_else(|| {
+                    payload
+                        .get("cueRange")
+                        .and_then(|_| payload["trackNumber"].as_i64())
+                }),
+                cue_start_sec: audio.cue_start,
+                cue_end_sec: audio.cue_end,
                 sacd_iso_track: payload["sacdIsoTrack"].as_i64(),
                 file_path,
                 cover_ref: payload["cover"].as_str().map(str::to_string),
@@ -497,7 +622,10 @@ fn sync_legacy_library_core(
                 is_favorite: payload["isFavorite"].as_bool().unwrap_or(false),
                 rating_steps: None,
                 replaygain_json: payload.get("replayGain").map(|v| v.to_string()),
-                cue_meta_json: payload.get("cueMeta").map(|v| v.to_string()),
+                cue_meta_json: payload
+                    .get("cueRange")
+                    .or_else(|| payload.get("cueMeta"))
+                    .map(|v| v.to_string()),
                 external_urls_json: payload.get("externalUrls").map(|v| v.to_string()),
                 extra_tags_json: payload.get("extraTags").map(|v| v.to_string()),
                 source_payload_json: Some(wrapped_payload.to_string()),
@@ -514,6 +642,8 @@ fn sync_legacy_library_core(
     db.write(|tx| {
         if !files.is_empty() {
             upsert_physical_files_tx(tx, &files, now)?;
+            let mut statement=tx.prepare("UPDATE physical_files SET source_identity_json=?2,source_metadata_json=?3 WHERE file_key=?1")?;
+            for (key,identity,metadata) in &file_source_metadata {statement.execute(params![key,identity,metadata])?;}
         }
         if !cues.is_empty() {
             upsert_cue_sheets_tx(tx, &cues, now)?;
@@ -534,9 +664,8 @@ fn sync_legacy_library_core(
                 "UPDATE tracks SET is_favorite = COALESCE(
                     (SELECT CASE WHEN p.state = 'favorite' THEN 1 ELSE 0 END
                      FROM personal_preference_values p
-                     WHERE json_extract(p.target_key, '$[2]') = tracks.id
-                        OR json_extract(p.target_key, '$[2]') = tracks.recording_key
-                        OR json_extract(p.target_key, '$[2]') = tracks.logical_track_key
+                     WHERE json_extract(p.target_key, '$[1]') IN ('recording','track')
+                       AND json_extract(p.target_key, '$[2]') IN (tracks.id,tracks.recording_key,tracks.logical_track_key)
                      ORDER BY p.updated_at DESC LIMIT 1),
                     tracks.is_favorite
                  )",
@@ -545,9 +674,8 @@ fn sync_legacy_library_core(
             tx.execute(
                 "UPDATE tracks SET rating_steps = COALESCE(
                     (SELECT p.steps FROM personal_rating_values p
-                     WHERE json_extract(p.target_key, '$[2]') = tracks.id
-                        OR json_extract(p.target_key, '$[2]') = tracks.recording_key
-                        OR json_extract(p.target_key, '$[2]') = tracks.logical_track_key
+                     WHERE json_extract(p.target_key, '$[1]') IN ('recording','track')
+                       AND json_extract(p.target_key, '$[2]') IN (tracks.id,tracks.recording_key,tracks.logical_track_key)
                      ORDER BY p.updated_at DESC LIMIT 1),
                     rating_steps
                  )",
@@ -575,6 +703,90 @@ fn sync_legacy_library_core(
     report.tracks_synced += track_batch.len();
     report.tracks_removed += removed_ids.len();
     Ok(())
+}
+
+#[derive(Clone, PartialEq)]
+pub(crate) struct LegacyAudioProjection {
+    pub(crate) codec: String,
+    pub(crate) bit_depth: Option<i64>,
+    pub(crate) lossless: bool,
+    pub(crate) hi_res: bool,
+    pub(crate) cue_start: Option<f64>,
+    pub(crate) cue_end: Option<f64>,
+}
+
+pub(crate) fn audio_projection(value: &serde_json::Value, current: bool) -> LegacyAudioProjection {
+    let codec = (current.then(|| value["format"].as_str()).flatten())
+        .or_else(|| value["codec"].as_str())
+        .unwrap_or("")
+        .to_owned();
+    let bit_depth = (current.then(|| value["bitDepth"].as_i64()).flatten())
+        .or_else(|| value["bitsPerSample"].as_i64());
+    let lossless = value["isLossless"].as_bool().unwrap_or_else(|| {
+        matches!(
+            codec.to_uppercase().as_str(),
+            "FLAC" | "ALAC" | "WAV" | "AIFF" | "APE" | "WV" | "DSD" | "DFF" | "DSF"
+        ) || (current && matches!(codec.to_uppercase().as_str(), "WAVE" | "AIF" | "MQA"))
+    });
+    LegacyAudioProjection {
+        codec,
+        bit_depth,
+        lossless,
+        hi_res: value["isHiRes"].as_bool().unwrap_or_else(|| {
+            lossless
+                && (value["sampleRate"].as_i64().unwrap_or(0) > 48_000
+                    || bit_depth.unwrap_or(16) >= 24)
+        }),
+        cue_start: current
+            .then(|| value["cueRange"]["startSeconds"].as_f64())
+            .flatten()
+            .or_else(|| value["cueStart"].as_f64()),
+        cue_end: current
+            .then(|| value["cueRange"]["endSeconds"].as_f64())
+            .flatten()
+            .or_else(|| value["cueEnd"].as_f64()),
+    }
+}
+
+/// Repair only fields still equal to the previous import's projection, before watermark fast-exit.
+/// The retained source payload is the baseline; no source update or unrelated local edit is applied.
+fn repair_legacy_audio_projection(db: &TwilightDb, now: i64) -> DbResult<()> {
+    db.write(|tx| {
+        let rows = {
+            let mut read = tx.prepare("SELECT t.id,e.source_payload_json,t.codec,t.bits_per_sample,t.is_lossless,t.is_hi_res,t.cue_start_sec,t.cue_end_sec FROM tracks t JOIN track_ext e ON e.track_id=t.id WHERE json_extract(e.source_payload_json,'$.__legacySynced')=1 AND COALESCE(json_extract(e.source_payload_json,'$.__legacyAudioProjection'),0)<2")?;
+            read.query_map([], |r| Ok((r.get::<_,String>(0)?, r.get::<_,String>(1)?, LegacyAudioProjection {
+                codec:r.get(2)?, bit_depth:r.get(3)?, lossless:r.get(4)?, hi_res:r.get(5)?, cue_start:r.get(6)?, cue_end:r.get(7)?,
+            })))?.collect::<Result<Vec<_>,_>>()?
+        };
+        let mut changed = false;
+        for (id, raw, original) in rows {
+            let mut payload:serde_json::Value = serde_json::from_str(&raw)?;
+            let old = audio_projection(&payload, false);
+            let next = audio_projection(&payload, true);
+            let mut repaired = original.clone();
+            if original.codec == old.codec { repaired.codec = next.codec; }
+            if original.bit_depth == old.bit_depth { repaired.bit_depth = next.bit_depth; }
+            if original.codec == old.codec && original.bit_depth == old.bit_depth {
+                if original.lossless == old.lossless { repaired.lossless = next.lossless; }
+                if original.hi_res == old.hi_res { repaired.hi_res = next.hi_res; }
+            }
+            if original.cue_start == old.cue_start && original.cue_end == old.cue_end {
+                repaired.cue_start = next.cue_start;
+                repaired.cue_end = next.cue_end;
+            }
+            if repaired != original {
+                tx.execute("UPDATE tracks SET codec=?2,bits_per_sample=?3,is_lossless=?4,is_hi_res=?5,cue_start_sec=?6,cue_end_sec=?7 WHERE id=?1",params![id,repaired.codec,repaired.bit_depth,repaired.lossless,repaired.hi_res,repaired.cue_start,repaired.cue_end])?;
+                changed = true;
+            }
+            payload["__legacyAudioProjection"] = LEGACY_AUDIO_PROJECTION_VERSION.into();
+            tx.execute("UPDATE track_ext SET source_payload_json=?2 WHERE track_id=?1",params![id,payload.to_string()])?;
+        }
+        if changed {
+            crate::library::bump_browse_revision_tx(tx,"metadata",now)?;
+            rebuild_all_collections_tx(tx, now)?;
+        }
+        Ok(())
+    })
 }
 
 fn sync_legacy_history(legacy: &Connection, db: &TwilightDb, now: i64) -> DbResult<()> {
@@ -622,14 +834,44 @@ fn sync_legacy_history(legacy: &Connection, db: &TwilightDb, now: i64) -> DbResu
 }
 
 fn sync_legacy_catalog(
-    legacy: &Connection,
+    legacy: &Connection,source:&Path,
     db: &TwilightDb,
     now: i64,
     report: &mut LegacySyncReport,
+    versions: Option<&crate::version_store::Incoming>,
 ) -> DbResult<()> {
     if !table_exists(legacy, "catalog_state")? || !table_exists(legacy, "catalog_entities")? {
+        if let Some(src) = versions {
+            report.json_domains_synced +=
+                usize::from(db.write(|tx| crate::version_store::import_tx(tx, src, now))?);
+        }
         return Ok(());
     }
+    let origin = fs::canonicalize(source)?
+    .parent()
+    .ok_or_else(|| crate::DbError::Sync("原版目录路径无父目录".into()))?
+    .to_string_lossy()
+    .replace('\\', "/")
+    .to_lowercase();
+    sync_catalog_with_origin(legacy, db, &origin, now, report, versions, None)
+}
+
+pub(crate) fn apply_completed_catalog(db: &TwilightDb, report: &crate::legacy_offline::OfflineCatalogReport) -> DbResult<()> {
+    let mut source = open_legacy_sqlite_readonly(&report.snapshot)?;
+    let tx = source.transaction()?;
+    sync_catalog_with_origin(&tx, db, &report.origin, now_epoch_ms(), &mut LegacySyncReport::default(), None, Some(report))?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn sync_catalog_with_origin(
+    legacy: &Connection, db: &TwilightDb, origin: &str, now: i64,
+    report: &mut LegacySyncReport, versions: Option<&crate::version_store::Incoming>,
+    offline: Option<&crate::legacy_offline::OfflineCatalogReport>,
+) -> DbResult<()> {
+    let (native_changed, versions_read) =
+        crate::catalog_migration::migrate(legacy, db, origin, now, versions, offline)?;
+    report.json_domains_synced += usize::from(versions_read);
     let rev_str: Option<String> = legacy
         .query_row(
             "SELECT value FROM catalog_state WHERE key = 'revision'",
@@ -641,7 +883,11 @@ fn sync_legacy_catalog(
     let wm = db.write(|tx| read_watermark(tx, "legacy_catalog"))?;
     let entity_count: i64 =
         legacy.query_row("SELECT COUNT(*) FROM catalog_entities", [], |r| r.get(0))?;
-    if rev != 0 && rev == wm.watermark_revision && entity_count == wm.watermark_ms {
+    if native_changed == 0
+        && rev != 0
+        && rev == wm.watermark_revision
+        && entity_count == wm.watermark_ms
+    {
         return Ok(());
     }
 
@@ -733,9 +979,11 @@ fn sync_legacy_catalog(
                 "work" => {
                     wrk_ins.execute(params![id, title, meta, now])?;
                 }
-                _ => {
+                "recording" => {
                     rec_ins.execute(params![id, title, artist, meta, now])?;
                 }
+                "album_project" => {}
+                _=>return Err(crate::DbError::Sync(format!("不支持的目录实体类型：{kind}"))),
             }
         }
         drop(rec_ins);
@@ -840,7 +1088,22 @@ fn sync_legacy_ratings_and_preferences(
             ratings.push(row?);
         }
         let wm = db.write(|tx| read_watermark(tx, "legacy_ratings"))?;
-        if rev == 0 || rev != wm.watermark_revision || ratings.len() as i64 != wm.watermark_ms {
+        if wm.watermark_text != "history-v1"
+            || rev == 0
+            || rev != wm.watermark_revision
+            || ratings.len() as i64 != wm.watermark_ms
+        {
+            // v7 imported only the latest value. Read source receipts even when its revision
+            // has not changed since the v7 import; never synthesize a receipt from a value.
+            let unchanged_v7_source = wm.watermark_text.is_empty()
+                && wm.watermark_revision == rev
+                && rev > 0
+                && wm.watermark_ms == ratings.len() as i64;
+            let history = if table_exists(legacy, "personal_rating_history")? {
+                crate::personal_import::Domain::Rating.read_history(legacy)?
+            } else {
+                Vec::new()
+            };
             let applied = db.write(|tx| {
                 let mut count = 0usize;
                 let mut ins = tx.prepare_cached(
@@ -855,7 +1118,11 @@ fn sync_legacy_ratings_and_preferences(
                     "UPDATE tracks SET rating_steps = (SELECT steps FROM personal_rating_values WHERE target_key = ?1)
                      WHERE id = ?2 OR recording_key = ?2 OR logical_track_key = ?2",
                 )?;
-                for (tkey, _kind, steps, rrev, uat) in &ratings {
+                for (tkey, kind, steps, rrev, uat) in &ratings {
+                    if kind == "release" {
+                        count += usize::from(crate::personal_import::Domain::Rating.apply_release(tx, tkey, (*steps).into(), *rrev, *uat, unchanged_v7_source)?);
+                        continue;
+                    }
                     ins.execute(params![tkey, steps, uat, rrev])?;
                     if let Ok(arr) = serde_json::from_str::<Vec<String>>(tkey)
                         && let Some(entity_id) = arr.get(2)
@@ -866,13 +1133,14 @@ fn sync_legacy_ratings_and_preferences(
                 }
                 drop(ins);
                 drop(mirror);
+                crate::personal_import::Domain::Rating.append_history(tx, &history, unchanged_v7_source)?;
                 write_watermark(
                     tx,
                     "legacy_ratings",
                     &WatermarkRecord {
                         watermark_revision: rev,
                         watermark_ms: ratings.len() as i64,
-                        watermark_text: String::new(),
+                        watermark_text: "history-v1".into(),
                         source_mtime_ms: 0,
                         source_size: 0,
                     },
@@ -915,7 +1183,16 @@ fn sync_legacy_ratings_and_preferences(
         }
 
         let wm = db.write(|tx| read_watermark(tx, "legacy_preferences"))?;
-        if rev == 0 || rev != wm.watermark_revision || prefs.len() as i64 != wm.watermark_ms {
+        let same_source_revision =
+            rev > 0 && rev == wm.watermark_revision && prefs.len() as i64 == wm.watermark_ms;
+        if !same_source_revision || wm.watermark_text != "history-v1" {
+            let unchanged_v9_source = same_source_revision && wm.watermark_text.is_empty();
+            let domain = crate::personal_import::Domain::Preference;
+            let history = if table_exists(legacy, "personal_preference_history")? {
+                domain.read_history(legacy)?
+            } else {
+                Vec::new()
+            };
             let p_cnt = db.write(|tx| {
                 let mut count = 0usize;
                 let mut ins = tx.prepare_cached(
@@ -932,10 +1209,15 @@ fn sync_legacy_ratings_and_preferences(
                         0
                      ) WHERE id = ?2 OR recording_key = ?2 OR logical_track_key = ?2",
                 )?;
-                for (tkey, _kind, state_str, prev, uat) in &prefs {
+                for (tkey, kind, state_str, prev, uat) in &prefs {
+                    if kind=="release" {
+                        if !matches!(state_str.as_str(),"favorite"|"ban"|"none"){return Err(crate::DbError::Sync("原始发行偏好状态无效".into()))}
+                        count+=usize::from(domain.apply_release(tx,tkey,state_str.clone().into(),*prev,*uat,unchanged_v9_source)?);
+                        continue;
+                    }
                     let st = PreferenceState::parse(state_str);
                     ins.execute(params![tkey, st.as_str(), uat, prev])?;
-                    if let Ok(arr) = serde_json::from_str::<Vec<String>>(tkey)
+                    if matches!(kind.as_str(),"recording"|"track") && let Ok(arr) = serde_json::from_str::<Vec<String>>(tkey)
                         && let Some(entity_id) = arr.get(2)
                     {
                         mirror.execute(params![tkey, entity_id])?;
@@ -944,6 +1226,7 @@ fn sync_legacy_ratings_and_preferences(
                 }
                 drop(ins);
                 drop(mirror);
+                domain.append_history(tx,&history,unchanged_v9_source)?;
 
                 write_watermark(
                     tx,
@@ -951,7 +1234,7 @@ fn sync_legacy_ratings_and_preferences(
                     &WatermarkRecord {
                         watermark_revision: rev,
                         watermark_ms: prefs.len() as i64,
-                        watermark_text: String::new(),
+                        watermark_text: "history-v1".into(),
                         source_mtime_ms: 0,
                         source_size: 0,
                     },
@@ -963,253 +1246,12 @@ fn sync_legacy_ratings_and_preferences(
         }
     }
 
-    // Check `personal_preference_playlists` independently of `personal_preferences_state.revision`.
-    if table_exists(legacy, "personal_preference_playlists")? {
-        let env: Option<(i64, String, String)> = legacy
-            .query_row(
-                "SELECT revision, payload, default_id FROM personal_preference_playlists WHERE id = 1",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()?;
-        if let Some((pl_rev, payload_str, default_id)) = env {
-            let wm = db.write(|tx| read_watermark(tx, "legacy_preference_playlists"))?;
-            let payload_len = payload_str.len() as i64;
-            if pl_rev == 0 || pl_rev != wm.watermark_revision || payload_len != wm.watermark_ms {
-                let pl_synced = db.write(|tx| {
-                    let count = if let Ok(list) =
-                        serde_json::from_str::<Vec<serde_json::Value>>(&payload_str)
-                    {
-                        upsert_legacy_playlists_slice_tx(tx, &list, Some(&default_id), pl_rev, now)?
-                    } else {
-                        0
-                    };
-                    write_watermark(
-                        tx,
-                        "legacy_preference_playlists",
-                        &WatermarkRecord {
-                            watermark_revision: pl_rev,
-                            watermark_ms: payload_len,
-                            watermark_text: String::new(),
-                            source_mtime_ms: 0,
-                            source_size: 0,
-                        },
-                        now,
-                    )?;
-                    Ok(count)
-                })?;
-                report.playlists_synced += pl_synced;
-            }
-        }
-    }
     Ok(())
 }
 
-fn upsert_legacy_playlists_slice_tx(
-    tx: &Transaction<'_>,
-    list: &[serde_json::Value],
-    default_fav_id: Option<&str>,
-    envelope_rev: i64,
-    now: i64,
-) -> DbResult<usize> {
-    let mut synced = 0usize;
-    for pl in list {
-        let Some(id) = pl["id"].as_str() else {
-            continue;
-        };
-        let name = pl["name"].as_str().unwrap_or("Playlist");
-        let is_fav = default_fav_id == Some(id) || pl["isDefault"].as_bool().unwrap_or(false);
-        let kind = if is_fav {
-            "favorites"
-        } else if pl.get("aggregateRule").is_some_and(|v| !v.is_null()) {
-            "aggregate"
-        } else {
-            "manual"
-        };
-        let desc = pl["description"].as_str().unwrap_or("");
-        let cover = pl["cover"].as_str();
-        let agg = pl
-            .get("aggregateRule")
-            .filter(|v| !v.is_null())
-            .map(|v| v.to_string());
-        let ext = pl["externalSourcePath"].as_str();
-        let updated = pl["updatedAt"].as_i64().unwrap_or(now);
-
-        let existing_rev: Option<i64> = tx
-            .query_row(
-                "SELECT revision FROM playlists WHERE id = ?1",
-                params![id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if existing_rev.is_some_and(|r| r > envelope_rev && envelope_rev > 0) {
-            continue;
-        }
-
-        tx.execute(
-            "INSERT INTO playlists(id, name, kind, description, cover_ref, is_favorites_backing, aggregate_rule_json, external_source_path, revision, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)
-             ON CONFLICT(id) DO UPDATE SET
-                name = excluded.name,
-                kind = excluded.kind,
-                description = excluded.description,
-                cover_ref = COALESCE(excluded.cover_ref, playlists.cover_ref),
-                is_favorites_backing = excluded.is_favorites_backing,
-                aggregate_rule_json = excluded.aggregate_rule_json,
-                external_source_path = excluded.external_source_path,
-                revision = MAX(playlists.revision, excluded.revision),
-                updated_at = excluded.updated_at",
-            params![
-                id,
-                name,
-                kind,
-                desc,
-                cover,
-                i64::from(is_fav),
-                agg,
-                ext,
-                envelope_rev.max(1),
-                updated,
-            ],
-        )?;
-        tx.execute(
-            "DELETE FROM playlist_items WHERE playlist_id = ?1",
-            params![id],
-        )?;
-
-        if let Some(tracks_arr) = pl["tracks"].as_array() {
-            let mut ins = tx.prepare_cached(
-                "INSERT INTO playlist_items(playlist_id, position, entry_id, track_id, source, portable_path, portable_path_rev, snapshot_json, added_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            )?;
-            for (pos, tr) in tracks_arr.iter().enumerate() {
-                let tid = tr["id"]
-                    .as_str()
-                    .or_else(|| tr.as_str())
-                    .unwrap_or_default();
-                if tid.is_empty() {
-                    continue;
-                }
-                let src = tr["source"].as_str().unwrap_or("local");
-                let fp = tr["filePath"].as_str().unwrap_or("");
-                let portable = crate::identity::normalize_portable_library_path(fp);
-                let rev_path = crate::identity::reverse_playlist_path(&portable);
-                let eid = tr["entryId"]
-                    .as_str()
-                    .map(str::to_string)
-                    .unwrap_or_else(|| format!("{id}:{pos}:{tid}"));
-                let snap = if tr.is_object() {
-                    Some(tr.to_string())
-                } else {
-                    None
-                };
-                ins.execute(params![
-                    id, pos as i64, eid, tid, src, portable, rev_path, snap, updated,
-                ])?;
-            }
-        }
-        synced += 1;
-    }
-    Ok(synced)
-}
-
-fn sync_legacy_tags(
-    legacy: &Connection,
-    db: &TwilightDb,
-    now: i64,
-    report: &mut LegacySyncReport,
-) -> DbResult<()> {
-    if !table_exists(legacy, "personal_tags")? {
-        return Ok(());
-    }
-    let rev: i64 = if table_exists(legacy, "personal_tags_state")? {
-        legacy
-            .query_row(
-                "SELECT revision + link_revision FROM personal_tags_state WHERE profile_id = 'default'",
-                [],
-                |r| r.get(0),
-            )
-            .optional()?
-            .unwrap_or(0)
-    } else {
-        0
-    };
-    let wm = db.write(|tx| read_watermark(tx, "legacy_tags"))?;
-    let mut tags = Vec::new();
-    let mut tstmt = legacy.prepare(
-        "SELECT id, name, normalized_name, updated_at FROM personal_tags WHERE profile_id = 'default'",
-    )?;
-    for row in tstmt.query_map([], |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, String>(2)?,
-            r.get::<_, i64>(3)?,
-        ))
-    })? {
-        tags.push(row?);
-    }
-    let mut members = Vec::new();
-    if table_exists(legacy, "personal_tag_members")? {
-        let mut mstmt = legacy.prepare(
-            "SELECT tag_id, entity_id FROM personal_tag_members WHERE profile_id = 'default'",
-        )?;
-        for row in mstmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
-            members.push(row?);
-        }
-    }
-    let total = tags.len() + members.len();
-    if rev != 0 && rev == wm.watermark_revision && total as i64 == wm.watermark_ms {
-        return Ok(());
-    }
-
-    db.write(|tx| {
-        let mut ins_tag = tx.prepare_cached(
-            "INSERT INTO personal_tags(id, normalized_name, display_name, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?4)
-             ON CONFLICT(id) DO UPDATE SET
-                normalized_name = excluded.normalized_name,
-                display_name = excluded.display_name,
-                updated_at = MAX(personal_tags.updated_at, excluded.updated_at)",
-        )?;
-        for (id, name, norm, uat) in &tags {
-            let n = if norm.is_empty() {
-                normalize_music_tag_name(name)
-            } else {
-                norm.clone()
-            };
-            ins_tag.execute(params![id, n, name, uat])?;
-        }
-        drop(ins_tag);
-
-        let mut ins_mem = tx.prepare_cached(
-            "INSERT OR IGNORE INTO personal_tag_assignments(tag_id, target_key, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?3)",
-        )?;
-        for (tag_id, entity_id) in &members {
-            let tkey = build_target_key("entity", "recording", entity_id);
-            ins_mem.execute(params![tag_id, tkey, now])?;
-        }
-        drop(ins_mem);
-
-        write_watermark(
-            tx,
-            "legacy_tags",
-            &WatermarkRecord {
-                watermark_revision: rev,
-                watermark_ms: total as i64,
-                watermark_text: String::new(),
-                source_mtime_ms: 0,
-                source_size: 0,
-            },
-            now,
-        )?;
-        Ok(())
-    })?;
-
-    report.tags_synced += total;
-    Ok(())
-}
+#[path = "legacy_tags.rs"]
+mod legacy_tags;
+use legacy_tags::sync_legacy_tags;
 
 fn sync_legacy_focus(
     legacy: &Connection,
@@ -1283,221 +1325,32 @@ fn sync_legacy_focus(
     Ok(())
 }
 
-fn sync_legacy_genres(
-    legacy: &Connection,
-    db: &TwilightDb,
-    now: i64,
-    report: &mut LegacySyncReport,
-) -> DbResult<()> {
-    if !table_exists(legacy, "music_genres")? {
-        return Ok(());
-    }
-    let rev: i64 = if table_exists(legacy, "music_genre_state")? {
-        legacy
-            .query_row(
-                "SELECT value FROM music_genre_state WHERE key = 'revision'",
-                [],
-                |r| r.get::<_, String>(0),
-            )
-            .optional()?
-            .and_then(|s| s.parse::<i64>().ok())
-            .unwrap_or(0)
-    } else {
-        0
-    };
-    let mut nodes = Vec::new();
-    let mut stmt = legacy.prepare("SELECT id, name, name_en, parent_id FROM music_genres")?;
-    for row in stmt.query_map([], |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, String>(2)?,
-            r.get::<_, Option<String>>(3)?,
-        ))
-    })? {
-        nodes.push(row?);
-    }
-    let wm = db.write(|tx| read_watermark(tx, "legacy_genres"))?;
-    if rev != 0 && rev == wm.watermark_revision && nodes.len() as i64 == wm.watermark_ms {
-        return Ok(());
-    }
-
-    db.write(|tx| {
-        let mut ins = tx.prepare_cached(
-            "INSERT INTO music_genres(id, slug, name, is_builtin, description, created_at, updated_at)
-             VALUES (?1, ?2, ?3, 0, ?4, ?5, ?5)
-             ON CONFLICT(id) DO UPDATE SET name = excluded.name, updated_at = excluded.updated_at",
-        )?;
-        for (id, name, name_en, _) in &nodes {
-            let slug = format!("{}:{}", id.to_lowercase(), name_en.to_lowercase());
-            ins.execute(params![id, slug, name, name_en, now])?;
-        }
-        drop(ins);
-
-        let mut edge_ins = tx.prepare_cached(
-            "INSERT OR IGNORE INTO music_genre_edges(parent_genre_id, child_genre_id) VALUES (?1, ?2)",
-        )?;
-        for (id, _, _, parent_opt) in &nodes {
-            if let Some(pid) = parent_opt.as_deref().filter(|p| !p.is_empty() && *p != id.as_str()) {
-                edge_ins.execute(params![pid, id])?;
-            }
-        }
-        drop(edge_ins);
-
-        write_watermark(
-            tx,
-            "legacy_genres",
-            &WatermarkRecord {
-                watermark_revision: rev,
-                watermark_ms: nodes.len() as i64,
-                watermark_text: String::new(),
-                source_mtime_ms: 0,
-                source_size: 0,
-            },
-            now,
-        )?;
-        Ok(())
-    })?;
-
-    report.genres_synced += nodes.len();
-    Ok(())
-}
+#[path = "legacy_genres.rs"]
+mod legacy_genres;
+use legacy_genres::sync_legacy_genres_from;
 
 fn sync_legacy_queues(
-    legacy: &Connection,
+    legacy: &Connection,source:&Path,
     db: &TwilightDb,
     now: i64,
     report: &mut LegacySyncReport,
 ) -> DbResult<()> {
-    if !table_exists(legacy, "queues")? || !table_exists(legacy, "queue_entries")? {
-        return Ok(());
-    }
-    let mut queues = Vec::new();
-    let mut qstmt = legacy.prepare(
-        "SELECT id, revision, created_at, selected_entry, ordering, total_count, state, play_mode
-         FROM queues WHERE state = 'ready'",
-    )?;
-    for row in qstmt.query_map([], |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, i64>(1)?,
-            r.get::<_, i64>(2)?,
-            r.get::<_, Option<String>>(3)?,
-            r.get::<_, String>(4)?,
-            r.get::<_, i64>(5)?,
-            r.get::<_, String>(6)?,
-            r.get::<_, Option<String>>(7)?,
-        ))
-    })? {
-        queues.push(row?);
-    }
-
-    let wm = db.write(|tx| read_watermark(tx, "legacy_queues"))?;
-    let rev_sum: i64 = queues.iter().map(|q| q.1 + 1).sum();
-    if !queues.is_empty()
-        && rev_sum == wm.watermark_revision
-        && queues.len() as i64 == wm.watermark_ms
-    {
-        return Ok(());
-    }
-
-    let mut estmt = legacy.prepare(
-        "SELECT position, entry_id, track_id, original_position FROM queue_entries WHERE queue_id = ?1 ORDER BY position ASC",
-    )?;
-    let has_snaps = table_exists(legacy, "queue_snapshots")?;
-
-    let mut synced = 0usize;
-    for (qid, qrev, created_at, selected, ordering, total, state, play_mode) in &queues {
-        let mapped_mode = play_mode.as_deref().map(|m| match m {
-            "listLoop" => "loop",
-            "repeat" => "repeat_one",
-            "shuffle" => "shuffle",
-            _ => "sequential",
-        });
-        let entries: Vec<(i64, String, String, i64)> = estmt
-            .query_map(params![qid], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-
-        let mut snaps = Vec::new();
-        if has_snaps {
-            let mut sstmt = legacy.prepare_cached(
-                "SELECT entry_id, payload FROM queue_snapshots WHERE queue_id = ?1",
-            )?;
-            for row in sstmt.query_map(params![qid], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-            })? {
-                snaps.push(row?);
-            }
-        }
-
-        db.write(|tx| {
-            let local_rev: Option<i64> = tx
-                .query_row("SELECT revision FROM queues WHERE id = ?1", params![qid], |r| r.get(0))
-                .optional()?;
-            if local_rev.is_some_and(|r| r >= *qrev && *qrev > 0) {
-                return Ok(());
-            }
-            tx.execute("DELETE FROM queues WHERE id = ?1", params![qid])?;
-            tx.execute(
-                "INSERT INTO queues(id, state, ordering, play_mode, selected_entry, total_count, revision, source_kind, source_meta_json, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'legacy', '{}', ?8, ?9)",
-                params![
-                    qid,
-                    state,
-                    ordering,
-                    mapped_mode,
-                    selected,
-                    total,
-                    (*qrev).max(1),
-                    created_at,
-                    now,
-                ],
-            )?;
-            let mut ins_e = tx.prepare_cached(
-                "INSERT INTO queue_entries(queue_id, position, original_position, entry_id, track_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-            )?;
-            for (pos, eid, tid, orig) in &entries {
-                ins_e.execute(params![qid, pos, orig, eid, tid])?;
-            }
-            drop(ins_e);
-            let mut ins_s = tx.prepare_cached(
-                "INSERT OR IGNORE INTO queue_snapshots(queue_id, entry_id, payload_json) VALUES (?1, ?2, ?3)",
-            )?;
-            for (eid, payload) in &snaps {
-                ins_s.execute(params![qid, eid, payload])?;
-            }
-            Ok(())
-        })?;
-        synced += 1;
-    }
-
-    db.write(|tx| {
-        write_watermark(
-            tx,
-            "legacy_queues",
-            &WatermarkRecord {
-                watermark_revision: rev_sum,
-                watermark_ms: queues.len() as i64,
-                watermark_text: String::new(),
-                source_mtime_ms: 0,
-                source_size: 0,
-            },
-            now,
-        )
-    })?;
-    report.queues_synced += synced;
+    let origin = fs::canonicalize(source)?
+    .parent()
+    .ok_or_else(|| crate::DbError::Sync("原队列路径无父目录".into()))?
+    .to_string_lossy()
+    .replace('\\', "/")
+    .to_lowercase();
+    report.queues_synced += crate::queue_migration::migrate(legacy, db, &origin, now)?;
     Ok(())
 }
 
 fn sync_core_state_sqlite(
     db: &TwilightDb,
-    path: &Path,
+    path: &Path,view:&Path,
     report: &mut LegacySyncReport,
 ) -> DbResult<()> {
-    let core = open_legacy_sqlite_readonly(path)?;
+    let core = open_legacy_sqlite_readonly(view)?;
     if !table_exists(&core, "core_domain_revisions")? || !table_exists(&core, "core_state")? {
         return Ok(());
     }
@@ -1657,8 +1510,8 @@ fn sync_core_state_sqlite(
         }
     }
 
-    // Remaining core-state domains (`versions`, `inbox`, `podcast-preferences`, `eq-preferences`)
-    for domain in ["versions", "inbox", "podcast-preferences", "eq-preferences"] {
+    // Version rows are reconciled atomically with catalog bindings above.
+    for domain in ["inbox", "podcast-preferences", "eq-preferences"] {
         let Some(&rev) = domain_revs.get(domain) else {
             continue;
         };
@@ -1760,42 +1613,7 @@ fn sync_legacy_json_files(
 
             // Domain-specific normalization for playlists / bookmarks / lyrics overrides
             match *domain {
-                "legacy_playlists_json" => {
-                    let arr = parsed
-                        .get("data")
-                        .and_then(|d| d.as_array())
-                        .or_else(|| parsed.as_array());
-                    if let Some(list) = arr {
-                        let count = upsert_legacy_playlists_slice_tx(tx, list, None, 1, now)?;
-                        report.playlists_synced += count;
-                    }
-                }
-                "playback_bookmarks" => {
-                    if let Some(arr) = parsed.as_array().or_else(|| parsed["bookmarks"].as_array())
-                    {
-                        let mut ins = tx.prepare_cached(
-                            "INSERT INTO bookmarks(id, track_id, title, position_sec, note, created_at, updated_at)
-                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
-                             ON CONFLICT(id) DO UPDATE SET
-                                title = excluded.title,
-                                position_sec = excluded.position_sec,
-                                note = excluded.note,
-                                updated_at = MAX(bookmarks.updated_at, excluded.updated_at)",
-                        )?;
-                        for b in arr {
-                            let Some(id) = b["id"].as_str() else { continue };
-                            let Some(tid) = b["trackId"].as_str() else { continue };
-                            ins.execute(params![
-                                id,
-                                tid,
-                                b["title"].as_str().unwrap_or(""),
-                                b["position"].as_f64().or_else(|| b["positionSec"].as_f64()).unwrap_or(0.0),
-                                b["note"].as_str().unwrap_or(""),
-                                b["updatedAt"].as_i64().unwrap_or(now),
-                            ])?;
-                        }
-                    }
-                }
+                "playback_bookmarks" => crate::bookmark_document::merge_pending(tx)?,
                 "lyrics_management" => {
                     let obj = parsed
                         .get("overrides")

@@ -206,11 +206,49 @@ fn compute_hashes_bounded(paths: &[String], concurrency: usize) -> HashMap<Strin
 }
 
 fn sort_candidates(items: &mut [DuplicateCandidate]) {
-    items.sort_by(|left, right| {
-        left.file_path
-            .cmp(&right.file_path)
-            .then_with(|| left.id.cmp(&right.id))
+    // A rescan can return a drive letter or separator spelled differently from
+    // an imported row. Sort the physical path, so refreshing tags cannot move
+    // a file to another page in the duplicate inspector.
+    items.sort_by_cached_key(|item| {
+        (
+            canonical_physical_path_key(&item.file_path),
+            item.id.clone(),
+        )
     });
+}
+
+fn canonical_physical_path_key(file_path: &str) -> String {
+    let trimmed = file_path.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    normalize_portable_library_path(trimmed).to_lowercase()
+}
+
+fn filter_same_file_distinct_subtracks(items: Vec<DuplicateCandidate>) -> Vec<DuplicateCandidate> {
+    let mut segments_by_file: HashMap<String, HashSet<String>> = HashMap::new();
+    for item in &items {
+        let file_key = canonical_physical_path_key(&item.file_path);
+        if file_key.is_empty() {
+            continue;
+        }
+        let seg = cue_segment_key(item.sub_track.as_deref(), item.cue_range);
+        segments_by_file.entry(file_key).or_default().insert(seg);
+    }
+    let multi_subtrack_files: HashSet<String> = segments_by_file
+        .into_iter()
+        .filter_map(|(file_key, segs)| (segs.len() > 1).then_some(file_key))
+        .collect();
+    if multi_subtrack_files.is_empty() {
+        return items;
+    }
+    items
+        .into_iter()
+        .filter(|item| {
+            let file_key = canonical_physical_path_key(&item.file_path);
+            file_key.is_empty() || !multi_subtrack_files.contains(&file_key)
+        })
+        .collect()
 }
 
 fn flush_groups(
@@ -220,7 +258,8 @@ fn flush_groups(
     assigned: &mut HashSet<String>,
     groups: &mut Vec<DuplicateGroup>,
 ) {
-    for (key, mut items) in buckets {
+    for (key, items) in buckets {
+        let mut items = filter_same_file_distinct_subtracks(items);
         if items.len() < 2 {
             continue;
         }
@@ -429,13 +468,15 @@ pub fn detect_duplicates(
         if fmt.is_empty() && c.sample_rate.is_none() && c.bitrate.is_none() {
             continue;
         }
+        let seg = cue_segment_key(c.sub_track.as_deref(), c.cue_range);
         let key = format!(
-            "meta-tech:{}:{}:{}:{}:{}",
+            "meta-tech:{}:{}:{}:{}:{}{}",
             half_sec,
             c.size,
             c.sample_rate.unwrap_or(0),
             c.bitrate.unwrap_or(0),
-            fmt
+            fmt,
+            seg
         );
         pass4_tech.entry(key).or_default().push(c.clone());
     }
@@ -497,5 +538,28 @@ pub fn detect_duplicates(
         groups,
         suggestions,
         content_hash_unavailable_ids,
+    }
+}
+
+#[cfg(test)]
+mod member_order_tests {
+    use super::*;
+    #[test]
+    fn refreshed_windows_path_stays_in_its_filename_position() {
+        let candidate = |id: &str, path: &str| {
+            serde_json::from_value::<DuplicateCandidate>(serde_json::json!({
+            "id":id,"filePath":path,"title":id,"artist":"A","album":"B","duration":1.0,"size":16044
+        })).unwrap()
+        };
+        let mut rows = vec![
+            candidate("2", r"D:\Music\Review-002.wav"),
+            candidate("0", r"d:/Music\Review-000.wav"),
+            candidate("1", r"D:\Music\Review-001.wav"),
+        ];
+        sort_candidates(&mut rows);
+        assert_eq!(
+            rows.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            ["0", "1", "2"]
+        );
     }
 }

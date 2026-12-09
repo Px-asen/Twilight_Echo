@@ -113,6 +113,12 @@ pub struct LibraryQueueSnapshot {
     pub total: usize,
     /// Optimistic CAS revision counter.
     pub revision: i64,
+    /// Whether a structural history entry matches this exact revision.
+    #[serde(default)]
+    pub can_undo: bool,
+    /// Original operation label for the available undo step.
+    #[serde(default)]
+    pub undo_label: Option<String>,
     /// Queue origin tag (`library`, `playlist`, `manual`, `legacy`).
     pub source_kind: String,
 }
@@ -219,6 +225,8 @@ pub struct LibraryQueueEditResult {
     pub reached_end: bool,
 }
 
+#[path="queue_file_open.rs"]mod file_open;pub use file_open::commit_file_open;
+
 /// Creates a new queue populated with `items` (preserving or shuffling initial order).
 pub fn create_library_queue(
     db: &TwilightDb,
@@ -230,106 +238,150 @@ pub fn create_library_queue(
     source_kind: &str,
     source_meta_json: Option<&str>,
 ) -> DbResult<LibraryQueueSnapshot> {
-    let qid = queue_id
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| Uuid::new_v4().to_string());
-    let now = now_epoch_ms();
-    let meta = source_meta_json.unwrap_or("{}");
+    create_library_queue_fenced(
+        db,
+        queue_id,
+        items,
+        order,
+        play_mode,
+        selected_index,
+        source_kind,
+        source_meta_json,
+        &[],
+    )
+}
 
+/// Create a queue only if the captured library identities still match in this transaction.
+pub fn create_library_queue_fenced(
+    db: &TwilightDb,
+    queue_id: Option<&str>,
+    items: &[QueueInsertItem],
+    order: QueueOrder,
+    play_mode: Option<QueuePlayMode>,
+    selected_index: Option<usize>,
+    source_kind: &str,
+    source_meta_json: Option<&str>,
+    tracks: &[TrackRecord],
+) -> DbResult<LibraryQueueSnapshot> {
     db.write(|tx| {
-        tx.execute("DELETE FROM queues WHERE id = ?1", params![qid])?;
-        let entries = prepare_initial_entries(items, order, selected_index);
-        let selected_entry_id = selected_index
-            .and_then(|idx| {
-                entries
-                    .iter()
-                    .find(|e| e.original_position == idx)
-                    .map(|e| e.entry_id.clone())
-            })
-            .or_else(|| entries.first().map(|e| e.entry_id.clone()));
-
-        tx.execute(
-            "INSERT INTO queues(id, state, ordering, play_mode, selected_entry, total_count, revision, source_kind, source_meta_json, created_at, updated_at)
-             VALUES (?1, 'ready', ?2, ?3, ?4, ?5, 1, ?6, ?7, ?8, ?8)",
-            params![
-                qid,
-                order.as_str(),
-                play_mode.map(QueuePlayMode::as_str),
-                selected_entry_id,
-                entries.len() as i64,
-                source_kind,
-                meta,
-                now,
-            ],
-        )?;
-
-        let mut ins_entry = tx.prepare_cached(
-            "INSERT INTO queue_entries(queue_id, position, original_position, entry_id, track_id)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-        )?;
-        let mut ins_snap = tx.prepare_cached(
-            "INSERT INTO queue_snapshots(queue_id, entry_id, payload_json) VALUES (?1, ?2, ?3)",
-        )?;
-
-        for entry in &entries {
-            ins_entry.execute(params![
-                qid,
-                entry.position as i64,
-                entry.original_position as i64,
-                entry.entry_id,
-                entry.track_id,
-            ])?;
-            if let Some(ref snap) = entry.snapshot_json {
-                ins_snap.execute(params![qid, entry.entry_id, snap])?;
-            }
-        }
-        drop(ins_entry);
-        drop(ins_snap);
-
-        get_queue_snapshot_conn(tx, &qid)
+        crate::library::validate_track_fences(tx, tracks)?;
+        create_queue_tx(
+            tx,
+            queue_id,
+            items,
+            order,
+            play_mode,
+            selected_index,
+            source_kind,
+            source_meta_json,
+        )
     })
+}
+
+/// Membership/revision validation and queue creation share one write transaction.
+pub fn create_playlist_queue(
+    db: &TwilightDb,
+    view: &crate::playlist_view::PlaylistSnapshot,
+    order: QueueOrder,
+    play_mode: QueuePlayMode,
+    selected_index: usize,
+) -> DbResult<LibraryQueueSnapshot> {
+    if selected_index >= view.entry_ids.len() {
+        return Err(DbError::invalid_arg("当前歌单没有可播放歌曲"));
+    }
+    db.write(|tx| {
+        let items = crate::playlist_view::queue_items_conn(tx, view)?;
+        let meta =
+            serde_json::json!({"playlistId": view.playlist.id, "revision": view.playlist.revision})
+                .to_string();
+        create_queue_tx(
+            tx,
+            None,
+            &items,
+            order,
+            Some(play_mode),
+            Some(selected_index),
+            "playlist",
+            Some(&meta),
+        )
+    })
+}
+
+pub(crate) fn create_queue_tx(
+    tx: &Transaction<'_>,
+    queue_id: Option<&str>,
+    items: &[QueueInsertItem],
+    order: QueueOrder,
+    play_mode: Option<QueuePlayMode>,
+    selected_index: Option<usize>,
+    source_kind: &str,
+    source_meta_json: Option<&str>,
+) -> DbResult<LibraryQueueSnapshot> {
+    create_queue_from_rows(tx,queue_id,items.len(),order,play_mode,selected_index,source_kind,source_meta_json,None,|i|Ok(items[i].clone()))
+}
+
+/// Restore portable occurrence identities without substituting track IDs for repeated entries.
+pub(crate) fn restore_queue_tx(tx:&Transaction<'_>,items:&[QueueInsertItem],ids:&[String],mode:QueuePlayMode,selected:usize)->DbResult<LibraryQueueSnapshot>{
+    let mut seen=std::collections::BTreeSet::new();
+    if ids.len()!=items.len()||ids.iter().any(|id|id.is_empty()||id.encode_utf16().count()>256||id.contains('\0')||!seen.insert(id)){return Err(DbError::invalid_arg("备份播放队列出现无效或重复的条目标识"))}
+    create_queue_from_rows(tx,None,items.len(),QueueOrder::Original,Some(mode),Some(selected),"personal-restore",None,Some(ids),|i|Ok(items[i].clone()))
+}
+
+/// Import a prepared provider list atomically without copying every track snapshot into RAM.
+/// Rows arrive in original order even for a shuffled queue; only the position map is resident.
+pub fn create_prepared_playlist_queue(db:&TwilightDb,view:&crate::playlist_view::PlaylistSnapshot,total:usize,selected:usize,order:QueueOrder,mode:QueuePlayMode,read:impl FnMut(usize)->DbResult<QueueInsertItem>+Send)->DbResult<LibraryQueueSnapshot>{
+    if selected>=total{return Err(DbError::invalid_arg("当前歌单没有可播放歌曲"))}
+    db.write(|tx|{crate::playlist_view::validate_snapshot(tx,view)?;
+        let meta=serde_json::json!({"playlistId":view.playlist.id,"revision":view.playlist.revision}).to_string();
+        create_queue_from_rows(tx,None,total,order,Some(mode),Some(selected),"playlist",Some(&meta),None,read)})
+}
+pub fn create_browse_queue(db:&TwilightDb,total:usize,selected:usize,order:QueueOrder,meta:&str,read:impl FnMut(usize)->DbResult<QueueInsertItem>+Send)->DbResult<LibraryQueueSnapshot>{
+    if selected>=total{return Err(crate::DbError::invalid_arg("所选曲目已不在浏览列表中"))}
+    let mode=if order==QueueOrder::Shuffle{QueuePlayMode::Shuffle}else{QueuePlayMode::Sequential};
+    db.write(|tx|create_queue_from_rows(tx,None,total,order,Some(mode),Some(selected),"streaming",Some(meta),None,read))
+}
+/// A local recent list is a library query. Validate its source identities and order at the point
+/// where a candidate queue is committed, including when staging took several pages.
+pub fn create_recent_query_queue(db:&TwilightDb,total:usize,selected:usize,order:QueueOrder,mode:QueuePlayMode,revision:[i64;2],meta:&str,read:impl FnMut(usize)->DbResult<QueueInsertItem>+Send)->DbResult<LibraryQueueSnapshot>{
+    if selected>=total{return Err(DbError::invalid_arg("所选曲目已不在最近播放中"))}
+    db.write(|tx|{
+        for (scope,expected) in [("albumHistory",revision[0]),("library",revision[1])] {
+            let actual=crate::library::get_browse_revision_conn(tx,scope)?;
+            if actual!=expected{return Err(DbError::StaleRevision{expected,actual})}
+        }
+        create_queue_from_rows(tx,None,total,order,Some(mode),Some(selected),"library",Some(meta),None,read)
+    })
+}
+fn create_queue_from_rows(tx:&Transaction<'_>,queue_id:Option<&str>,len:usize,order:QueueOrder,play_mode:Option<QueuePlayMode>,selected:Option<usize>,source_kind:&str,meta:Option<&str>,entry_ids:Option<&[String]>,mut read:impl FnMut(usize)->DbResult<QueueInsertItem>)->DbResult<LibraryQueueSnapshot>{
+    let qid=queue_id.map(str::trim).filter(|s|!s.is_empty()).map(str::to_owned).unwrap_or_else(||Uuid::new_v4().to_string());
+    let now=now_epoch_ms();tx.execute("DELETE FROM queues WHERE id=?1",[&qid])?;
+    let selected=selected.filter(|i|*i<len);
+    let positions=if order==QueueOrder::Shuffle && len>1{
+        let mut original=(0..len).collect::<Vec<_>>();let mut rng=rand::rng();
+        if let Some(i)=selected{original.swap(0,i);original[1..].shuffle(&mut rng)}else{original.shuffle(&mut rng)}
+        let mut positions=vec![0;len];for(p,i)in original.into_iter().enumerate(){positions[i]=p} Some(positions)
+    }else{None};
+    tx.execute("INSERT INTO queues(id,state,ordering,play_mode,total_count,revision,source_kind,source_meta_json,created_at,updated_at) VALUES(?1,'ready',?2,?3,?4,1,?5,?6,?7,?7)",params![qid,order.as_str(),play_mode.map(QueuePlayMode::as_str),len as i64,source_kind,meta.unwrap_or("{}"),now])?;
+    let mut row=tx.prepare_cached("INSERT INTO queue_entries(queue_id,position,original_position,entry_id,track_id) VALUES(?1,?2,?3,?4,?5)")?;
+    let mut snap=tx.prepare_cached("INSERT INTO queue_snapshots(queue_id,entry_id,payload_json) VALUES(?1,?2,?3)")?;
+    let mut current=None;
+    for i in 0..len{
+        let item=read(i)?;let pos=positions.as_ref().map_or(i,|p|p[i]);let id=entry_ids.map_or_else(||Uuid::new_v4().to_string(),|v|v[i].clone());
+        row.execute(params![qid,pos as i64,i as i64,id,item.track_id])?;
+        if let Some(s)=item.snapshot_json{snap.execute(params![qid,id,s])?;}
+        if selected.map_or(pos==0,|v|i==v){current=Some(id);}
+    }
+    drop(row);drop(snap);
+    if let Some(current)=current{tx.execute("UPDATE queues SET selected_entry=?1 WHERE id=?2",params![current,qid])?;}
+    get_queue_snapshot_conn(tx,&qid)
 }
 
 struct PreparedEntry {
     entry_id: String,
     track_id: String,
-    position: usize,
-    original_position: usize,
     snapshot_json: Option<String>,
 }
 
-fn prepare_initial_entries(
-    items: &[QueueInsertItem],
-    order: QueueOrder,
-    selected_index: Option<usize>,
-) -> Vec<PreparedEntry> {
-    let mut prepared: Vec<PreparedEntry> = items
-        .iter()
-        .enumerate()
-        .map(|(i, item)| PreparedEntry {
-            entry_id: Uuid::new_v4().to_string(),
-            track_id: item.track_id.clone(),
-            position: i,
-            original_position: i,
-            snapshot_json: item.snapshot_json.clone(),
-        })
-        .collect();
-    if order == QueueOrder::Shuffle && prepared.len() > 1 {
-        let mut rng = rand::rng();
-        if let Some(sel) = selected_index.filter(|&s| s < prepared.len()) {
-            prepared.swap(0, sel);
-            prepared[1..].shuffle(&mut rng);
-        } else {
-            prepared.shuffle(&mut rng);
-        }
-        for (pos, item) in prepared.iter_mut().enumerate() {
-            item.position = pos;
-        }
-    }
-    prepared
-}
 
 /// Clones an existing queue (its entries and snapshots) into a new independent queue ID.
 pub fn clone_library_queue(
@@ -373,7 +425,10 @@ pub fn get_queue_snapshot(db: &TwilightDb, queue_id: &str) -> DbResult<LibraryQu
     db.read(|conn| get_queue_snapshot_conn(conn, queue_id))
 }
 
-fn get_queue_snapshot_conn(conn: &Connection, queue_id: &str) -> DbResult<LibraryQueueSnapshot> {
+pub(crate) fn get_queue_snapshot_conn(
+    conn: &Connection,
+    queue_id: &str,
+) -> DbResult<LibraryQueueSnapshot> {
     let row: Option<(String, String, String, Option<String>, Option<String>, i64, i64, String)> =
         conn.query_row(
             "SELECT id, state, ordering, play_mode, selected_entry, total_count, revision, source_kind
@@ -411,6 +466,21 @@ fn get_queue_snapshot_conn(conn: &Connection, queue_id: &str) -> DbResult<Librar
         None => -1,
     };
 
+    let undo_kind: Option<String> = conn.query_row(
+        "SELECT kind FROM queue_history WHERE queue_id=?1 AND revision=?2 ORDER BY id DESC LIMIT 1",
+        params![id, revision], |row| row.get(0),
+    ).optional()?;
+    let undo_label = undo_kind
+        .as_deref()
+        .and_then(|kind| match kind {
+            "insert" => Some("添加歌曲"),
+            "remove" => Some("移除歌曲"),
+            "clear" => Some("清空队列"),
+            "move" => Some("移动歌曲"),
+            "order" => Some("更改顺序"),
+            _ => None,
+        })
+        .map(str::to_string);
     Ok(LibraryQueueSnapshot {
         id,
         state,
@@ -420,6 +490,8 @@ fn get_queue_snapshot_conn(conn: &Connection, queue_id: &str) -> DbResult<Librar
         index,
         total: total_count.max(0) as usize,
         revision,
+        can_undo: undo_kind.is_some(),
+        undo_label,
         source_kind,
     })
 }
@@ -492,7 +564,7 @@ pub fn get_queue_playback_window(db: &TwilightDb, queue_id: &str) -> DbResult<Qu
     })
 }
 
-fn load_queue_entries_range(
+pub(crate) fn load_queue_entries_range(
     conn: &Connection,
     queue_id: &str,
     offset: usize,
@@ -502,7 +574,7 @@ fn load_queue_entries_range(
         "SELECT q.entry_id, q.position, q.original_position, q.track_id, s.payload_json, t.rowid_seq
          FROM queue_entries q
          LEFT JOIN queue_snapshots s ON s.queue_id = q.queue_id AND s.entry_id = q.entry_id
-         LEFT JOIN tracks t ON t.id = q.track_id
+         LEFT JOIN tracks t ON t.id = q.track_id AND COALESCE(json_extract(s.payload_json,'$.playlistSourceSnapshot'),0) != 1
          WHERE q.queue_id = ?1 AND q.position >= ?2
          ORDER BY q.position ASC
          LIMIT ?3",
@@ -558,8 +630,32 @@ pub fn edit_library_queue(
     expected_revision: i64,
     edit: LibraryQueueEdit,
 ) -> DbResult<LibraryQueueEditResult> {
+    edit_library_queue_fenced(db, queue_id, expected_revision, edit, &[])
+}
+
+/// Apply queue revision and library identity guards atomically with the queue edit.
+pub fn edit_library_queue_fenced(
+    db: &TwilightDb,
+    queue_id: &str,
+    expected_revision: i64,
+    edit: LibraryQueueEdit,
+    tracks: &[TrackRecord],
+) -> DbResult<LibraryQueueEditResult> {
+    edit_library_queue_guarded(db, queue_id, expected_revision, edit, tracks, |_| Ok(()))
+}
+
+pub(crate) fn edit_library_queue_guarded(
+    db: &TwilightDb,
+    queue_id: &str,
+    expected_revision: i64,
+    edit: LibraryQueueEdit,
+    tracks: &[TrackRecord],
+    guard: impl FnOnce(&Transaction<'_>) -> DbResult<()> + Send,
+) -> DbResult<LibraryQueueEditResult> {
     let now = now_epoch_ms();
     db.write(|tx| {
+        guard(tx)?;
+        crate::library::validate_track_fences(tx,tracks)?;
         if matches!(edit, LibraryQueueEdit::Undo) {
             return apply_undo_tx(tx, queue_id, expected_revision, now);
         }
@@ -649,12 +745,10 @@ pub fn edit_library_queue(
                 if !items.is_empty() {
                     let mut prepared: Vec<PreparedEntry> = items
                         .into_iter()
-                        .enumerate()
-                        .map(|(idx, it)| PreparedEntry {
+                        
+                        .map(|it| PreparedEntry {
                             entry_id: Uuid::new_v4().to_string(),
                             track_id: it.track_id,
-                            position: idx,
-                            original_position: idx,
                             snapshot_json: it.snapshot_json,
                         })
                         .collect();
@@ -1430,6 +1524,64 @@ pub fn set_queue_references(db: &TwilightDb, owner: &str, queue_ids: &[String]) 
     })
 }
 
+/// Browse the entire queue under a single SQLite snapshot. IDs in the wire rows are queue
+/// occurrences; absolute positions remain valid even when a search returns a sparse page.
+pub fn read_remote_queue_page(db:&TwilightDb,id:&str,offset:usize,limit:usize,search:Option<&str>)->DbResult<serde_json::Value>{
+    db.read(|conn|{
+        let tx=conn.unchecked_transaction()?;
+        let queue=get_queue_snapshot_conn(&tx,id)?;
+        let limit=limit.clamp(1,100);
+        let needle=search.unwrap_or("").trim().to_lowercase();
+        let mut matched=0usize;let mut out=Vec::new();
+        let mut cursor=if needle.is_empty(){offset.min(queue.total)}else{0};
+        while cursor<queue.total{
+            let batch=if needle.is_empty(){limit}else{LIBRARY_MAX_PAGE_SIZE};
+            let rows=load_queue_entries_range(&tx,id,cursor,batch)?;
+            if rows.is_empty(){break;}cursor+=rows.len();
+            for row in rows{
+                let meta=row.snapshot_json.as_deref().and_then(|s|serde_json::from_str::<serde_json::Value>(s).ok()).unwrap_or_default();
+                let (title,artist,album,duration)=if let Some(t)=&row.track{(t.title.as_str(),t.artist.as_str(),t.album.as_str(),t.duration)}else{
+                    (meta["title"].as_str().unwrap_or(&row.track_id),meta["artist"].as_str().unwrap_or(""),meta["album"].as_str().unwrap_or(""),meta["duration"].as_f64().unwrap_or(0.))};
+                if !needle.is_empty()&&![title,artist,album].iter().any(|s|s.to_lowercase().contains(&needle)){continue;}
+                if (needle.is_empty()||matched>=offset)&&out.len()<limit{out.push(serde_json::json!({"id":row.entry_id,"recordingId":row.track_id,"index":row.position,"title":title,"artist":artist,"album":album,"duration":duration}));}
+                matched+=1;
+            }
+            if needle.is_empty(){break;}
+        }
+        let total=if needle.is_empty(){queue.total}else{matched};
+        let result=serde_json::json!({"items":out,"offset":offset.min(total),"limit":limit,"total":total,"revision":queue.revision,"index":queue.index}); tx.commit()?;Ok(result)
+    })
+}
+
+/// Stage the original remote library's ordered query, checking the library revision before
+/// reading any row ID. Keep only the compact ID snapshot in memory, not every track's metadata.
+pub fn create_remote_library_view_queue(db:&TwilightDb,view:&crate::library::QueryWindowSnapshot,index:usize,order:QueueOrder,mode:QueuePlayMode)->DbResult<LibraryQueueSnapshot>{
+    if index>=view.total{return Err(DbError::invalid_arg("remote selection is outside the library view"));}
+    create_library_view_queue(db,view,index,order,mode,"remote-library")
+}
+
+/// Stage a captured library query, retaining its entire order and selected ordinal.
+pub fn create_library_view_queue(db:&TwilightDb,view:&crate::library::QueryWindowSnapshot,index:usize,order:QueueOrder,mode:QueuePlayMode,source:&str)->DbResult<LibraryQueueSnapshot>{
+    create_fenced_view_queue(db,view,&crate::library::QueryFence::library(view.library_revision),Some(index),order,mode,source,&std::sync::atomic::AtomicBool::new(false))
+}
+
+/// None leaves the entire order eligible for a shuffle start; Some(0) deliberately starts
+/// with the first displayed song even when continuing in shuffle mode.
+pub fn create_fenced_view_queue(db:&TwilightDb,view:&crate::library::QueryWindowSnapshot,fence:&crate::library::QueryFence,selected:Option<usize>,order:QueueOrder,mode:QueuePlayMode,source:&str,cancel:&std::sync::atomic::AtomicBool)->DbResult<LibraryQueueSnapshot>{
+    if view.total==0 || selected.is_some_and(|i|i>=view.total){return Err(DbError::invalid_arg("当前列表没有所选歌曲"));}
+    db.write(|tx|{
+        let check=||if cancel.load(std::sync::atomic::Ordering::Acquire){Err(DbError::invalid_arg("播放请求已取消"))}else{Ok(())};
+        check()?;fence.check(tx)?;
+        let mut ids=tx.prepare_cached("SELECT id FROM tracks WHERE rowid_seq=?1")?;
+        let queue=create_queue_from_rows(tx,None,view.total,order,Some(mode),selected,source,None,None,|i|{
+            check()?;
+            let track_id=ids.query_row([view.rowids[i]],|row|row.get(0))?;
+            Ok(QueueInsertItem{track_id,snapshot_json:None})
+        })?;
+        check()?;Ok(queue)
+    })
+}
+
 /// Retires unreferenced `ready` queues older than `older_than_ms` (`1h` default) to `abandoned`
 /// and deletes expired `abandoned` rows.
 pub fn collect_queue_garbage(db: &TwilightDb, older_than_ms: i64) -> DbResult<usize> {
@@ -1505,4 +1657,21 @@ impl LibraryNativeQueueMaintainer {
         let win = self.rebind_window(db)?.clone();
         Ok((win, res.reached_end))
     }
+}
+
+/// Original home: the local song queue follows import sequence; playing a gallery tile uses
+/// the complete album in disc/track/natural-filename order, never the visible six/five slots.
+pub fn create_home_shelf_queue(db:&TwilightDb,revision:i64,album:Option<&str>,selected:Option<&str>,mode:QueuePlayMode)->DbResult<LibraryQueueSnapshot>{
+ db.write(|tx|{
+ let actual=crate::library::get_browse_revision_conn(tx,"library")?;
+ if actual!=revision{return Err(DbError::StaleRevision{expected:revision,actual});}
+ let ids=if let Some(album)=album{
+ let mut st=tx.prepare_cached("SELECT id,coalesce(disc_number,0),coalesce(track_number,0),file_name,sort_title_blob,rowid_seq FROM tracks WHERE album_key=?1")?;
+ let mut rows=st.query_map([album],|r|Ok((r.get::<_,i64>(1)?,r.get::<_,i64>(2)?,crate::pinyin::build_zh_sort_key(&r.get::<_,String>(3)?),r.get::<_,Vec<u8>>(4)?,r.get::<_,i64>(5)?,r.get::<_,String>(0)?)))?.collect::<Result<Vec<_>,_>>()?;
+ rows.sort();rows.into_iter().map(|r|r.5).collect::<Vec<_>>()
+ }else{let mut st=tx.prepare_cached("SELECT id FROM tracks ORDER BY rowid_seq")?;st.query_map([],|r|r.get(0))?.collect::<Result<Vec<String>,_>>()?};
+ let index=match selected{Some(k)=>ids.iter().position(|id|id==k).ok_or_else(||DbError::invalid_arg("当前曲库不包含选择的录音"))?,None if !ids.is_empty()=>0,None=>return Err(DbError::invalid_arg("当前专辑没有可播放的录音"))};
+ let metadata=serde_json::json!({"sort":if album.is_some(){"trackNumber"}else{"playlist"},"albumId":album,"contentRevision":revision}).to_string();
+ create_queue_from_rows(tx,None,ids.len(),if mode==QueuePlayMode::Shuffle{QueueOrder::Shuffle}else{QueueOrder::Original},Some(mode),Some(index),"library",Some(&metadata),None,|i|Ok(QueueInsertItem{track_id:ids[i].clone(),snapshot_json:None}))
+ })
 }

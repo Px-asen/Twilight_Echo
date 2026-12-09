@@ -1,0 +1,347 @@
+{
+  "evidence": [
+    [
+      "a",
+      "first",
+      "local",
+      [
+        "Dream Pop",
+        "Dream Pop",
+        "摇滚乐"
+      ]
+    ],
+    [
+      "a",
+      "second",
+      "local",
+      [
+        "dream pop"
+      ]
+    ],
+    [
+      "b",
+      "first",
+      "local",
+      [
+        "Dream Pop"
+      ]
+    ],
+    [
+      "b",
+      "remote",
+      "qq",
+      [
+        "Dream Pop",
+        "Blue Velvet"
+      ]
+    ]
+  ],
+  "initial": {
+    "tree": {
+      "revision": 5,
+      "dictionaryVersion": 1,
+      "offset": 2,
+      "total": 10,
+      "items": [
+        {
+          "id": "genre:country",
+          "name": "乡村",
+          "nameEn": "Country",
+          "parentId": null,
+          "dictionaryVersion": 1,
+          "userModified": false,
+          "ancestorIds": [],
+          "childCount": 0
+        },
+        {
+          "id": "genre:electronic",
+          "name": "电子",
+          "nameEn": "Electronic",
+          "parentId": null,
+          "dictionaryVersion": 1,
+          "userModified": false,
+          "ancestorIds": [],
+          "childCount": 2
+        },
+        {
+          "id": "genre:folk",
+          "name": "民谣",
+          "nameEn": "Folk",
+          "parentId": null,
+          "dictionaryVersion": 1,
+          "userModified": false,
+          "ancestorIds": [],
+          "childCount": 0
+        },
+        {
+          "id": "genre:hip-hop",
+          "name": "嘻哈",
+          "nameEn": "Hip-Hop",
+          "parentId": null,
+          "dictionaryVersion": 1,
+          "userModified": false,
+          "ancestorIds": [],
+          "childCount": 0
+        }
+      ]
+    },
+    "unmapped": {
+      "revision": 5,
+      "offset": 0,
+      "total": 3,
+      "items": [
+        {
+          "provider": "local",
+          "value": "Dream Pop",
+          "normalized": "dream pop",
+          "ignored": false,
+          "targetCount": 2
+        },
+        {
+          "provider": "qq",
+          "value": "Blue Velvet",
+          "normalized": "blue velvet",
+          "ignored": false,
+          "targetCount": 1
+        },
+        {
+          "provider": "qq",
+          "value": "Dream Pop",
+          "normalized": "dream pop",
+          "ignored": false,
+          "targetCount": 1
+        }
+      ]
+    }
+  },
+  "children": {
+    "tree": {
+      "revision": 5,
+      "dictionaryVersion": 1,
+      "offset": 0,
+      "total": 2,
+      "items": [
+        {
+          "id": "genre:metal",
+          "name": "金属",
+          "nameEn": "Metal",
+          "parentId": "genre:rock",
+          "dictionaryVersion": 1,
+          "userModified": false,
+          "ancestorIds": [
+            "genre:rock"
+          ],
+          "childCount": 0
+        },
+        {
+          "id": "genre:punk",
+          "name": "朋克",
+          "nameEn": "Punk",
+          "parentId": "genre:rock",
+          "dictionaryVersion": 1,
+          "userModified": false,
+          "ancestorIds": [
+            "genre:rock"
+          ],
+          "childCount": 0
+        }
+      ]
+    },
+    "unmapped": {
+      "revision": 5,
+      "offset": 0,
+      "total": 1,
+      "items": [
+        {
+          "provider": "qq",
+          "value": "Dream Pop",
+          "normalized": "dream pop",
+          "ignored": false,
+          "targetCount": 1
+        }
+      ]
+    }
+  },
+  "ignored": {
+    "tree": {
+      "revision": 6,
+      "dictionaryVersion": 1,
+      "offset": 0,
+      "total": 1,
+      "items": [
+        {
+          "id": "genre:jazz",
+          "name": "爵士",
+          "nameEn": "Jazz",
+          "parentId": null,
+          "dictionaryVersion": 1,
+          "userModified": false,
+          "ancestorIds": [],
+          "childCount": 1
+        }
+      ]
+    },
+    "unmapped": {
+      "revision": 6,
+      "offset": 0,
+      "total": 3,
+      "items": [
+        {
+          "provider": "local",
+          "value": "Dream Pop",
+          "normalized": "dream pop",
+          "ignored": false,
+          "targetCount": 2
+        },
+        {
+          "provider": "qq",
+          "value": "Blue Velvet",
+          "normalized": "blue velvet",
+          "ignored": false,
+          "targetCount": 1
+        },
+        {
+          "provider": "qq",
+          "value": "Dream Pop",
+          "normalized": "dream pop",
+          "ignored": true,
+          "targetCount": 1
+        }
+      ]
+    }
+  },
+  "created": {
+    "tree": {
+      "revision": 7,
+      "dictionaryVersion": 1,
+      "offset": 0,
+      "total": 1,
+      "items": [
+        {
+          "id": "<new-genre>",
+          "name": "梦幻流行",
+          "nameEn": "Dream Pop",
+          "parentId": "genre:pop",
+          "dictionaryVersion": 0,
+          "userModified": true,
+          "ancestorIds": [
+            "genre:pop"
+          ],
+          "childCount": 0
+        }
+      ]
+    },
+    "unmapped": {
+      "revision": 7,
+      "offset": 0,
+      "total": 2,
+      "items": [
+        {
+          "provider": "qq",
+          "value": "Blue Velvet",
+          "normalized": "blue velvet",
+          "ignored": false,
+          "targetCount": 1
+        },
+        {
+          "provider": "qq",
+          "value": "Dream Pop",
+          "normalized": "dream pop",
+          "ignored": true,
+          "targetCount": 1
+        }
+      ]
+    }
+  },
+  "moved": {
+    "tree": {
+      "revision": 8,
+      "dictionaryVersion": 1,
+      "offset": 0,
+      "total": 1,
+      "items": [
+        {
+          "id": "<new-genre>",
+          "name": "梦流行",
+          "nameEn": "Dream Pop",
+          "parentId": "genre:rock",
+          "dictionaryVersion": 0,
+          "userModified": true,
+          "ancestorIds": [
+            "genre:rock"
+          ],
+          "childCount": 0
+        }
+      ]
+    },
+    "unmapped": {
+      "revision": 8,
+      "offset": 0,
+      "total": 1,
+      "items": [
+        {
+          "provider": "qq",
+          "value": "Blue Velvet",
+          "normalized": "blue velvet",
+          "ignored": false,
+          "targetCount": 1
+        }
+      ]
+    }
+  },
+  "deleted": {
+    "tree": {
+      "revision": 9,
+      "dictionaryVersion": 1,
+      "offset": 0,
+      "total": 2,
+      "items": [
+        {
+          "id": "genre:metal",
+          "name": "金属",
+          "nameEn": "Metal",
+          "parentId": "genre:rock",
+          "dictionaryVersion": 1,
+          "userModified": false,
+          "ancestorIds": [
+            "genre:rock"
+          ],
+          "childCount": 0
+        },
+        {
+          "id": "genre:punk",
+          "name": "朋克",
+          "nameEn": "Punk",
+          "parentId": "genre:rock",
+          "dictionaryVersion": 1,
+          "userModified": false,
+          "ancestorIds": [
+            "genre:rock"
+          ],
+          "childCount": 0
+        }
+      ]
+    },
+    "unmapped": {
+      "revision": 9,
+      "offset": 0,
+      "total": 2,
+      "items": [
+        {
+          "provider": "qq",
+          "value": "Blue Velvet",
+          "normalized": "blue velvet",
+          "ignored": false,
+          "targetCount": 1
+        },
+        {
+          "provider": "qq",
+          "value": "Dream Pop",
+          "normalized": "dream pop",
+          "ignored": true,
+          "targetCount": 1
+        }
+      ]
+    }
+  }
+}

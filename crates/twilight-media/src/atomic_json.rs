@@ -240,6 +240,35 @@ where
     T: Serialize + DeserializeOwned,
     F: Fn(&T) -> bool,
 {
+    write_json_value_with_recovery(file_path,value,options,validate,false)
+}
+
+/// Revocations cannot be undone by ordinary corruption recovery. Both recoverable
+/// copies receive the validated new state; normal writes keep their previous-generation backup.
+pub fn write_json_value_after_revocation<T, F>(
+    file_path: &Path,
+    value: &T,
+    options: JsonFileOptions<'_>,
+    validate: F,
+) -> Result<()>
+where
+    T: Serialize + DeserializeOwned,
+    F: Fn(&T) -> bool,
+{
+    write_json_value_with_recovery(file_path,value,options,validate,true)
+}
+
+fn write_json_value_with_recovery<T, F>(
+    file_path: &Path,
+    value: &T,
+    options: JsonFileOptions<'_>,
+    validate: F,
+    mirror: bool,
+) -> Result<()>
+where
+    T: Serialize + DeserializeOwned,
+    F: Fn(&T) -> bool,
+{
     if !validate(value) {
         return Err(MediaError::InvalidInput(format!(
             "{} has an invalid structure",
@@ -260,7 +289,7 @@ where
         )));
     }
 
-    write_validated_json_file_atomic(file_path, &json, options, &validate)
+    write_validated_json_file_atomic(file_path, &json, options, &validate,mirror)
 }
 
 fn write_validated_json_file_atomic<T, F>(
@@ -268,6 +297,7 @@ fn write_validated_json_file_atomic<T, F>(
     json: &str,
     options: JsonFileOptions<'_>,
     validate: &F,
+    mirror: bool,
 ) -> Result<()>
 where
     T: DeserializeOwned,
@@ -291,7 +321,16 @@ where
             tmp_file.sync_all()?;
         }
 
-        if matches!(current, JsonCandidate::Loaded(_)) {
+        if mirror {
+            let staged_backup=temporary_path_for(&backup_path);
+            let publish_backup=(||->std::io::Result<()>{
+                fs::copy(&tmp_path,&staged_backup)?;
+                fs::OpenOptions::new().write(true).open(&staged_backup)?.sync_all()?;
+                fs::rename(&staged_backup,&backup_path)
+            })();
+            if let Err(error)=publish_backup { let _=fs::remove_file(&staged_backup); return Err(error.into()); }
+            backup_is_known_valid=true;
+        } else if matches!(current, JsonCandidate::Loaded(_)) {
             fs::copy(file_path, &backup_path)?;
             backup_is_known_valid = true;
         } else if matches!(current, JsonCandidate::Invalid(_)) {
@@ -327,13 +366,30 @@ where
     result
 }
 
+fn artifacts(path: &Path) -> [PathBuf; 4] {
+    [
+        path.to_path_buf(),
+        backup_path_for(path),
+        temporary_path_for(path),
+        corrupt_path_for(path),
+    ]
+}
+
 pub fn clear_json_file_artifacts(file_path: &Path) {
-    for target in [
-        file_path.to_path_buf(),
-        backup_path_for(file_path),
-        temporary_path_for(file_path),
-        corrupt_path_for(file_path),
-    ] {
+    for target in artifacts(file_path) {
         let _ = fs::remove_file(target);
     }
+}
+
+/// User-confirmed cache maintenance must report a locked backup too: leaving
+/// it behind would make an erased result recoverable on the next read.
+pub fn try_clear_json_file_artifacts(path: &Path) -> Result<()> {
+    for target in artifacts(path) {
+        match fs::remove_file(target) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
 }

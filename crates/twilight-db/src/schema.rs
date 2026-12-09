@@ -8,7 +8,7 @@ use crate::error::DbResult;
 pub const TWILIGHT_APP_ID: i32 = 0x5457_5233;
 
 /// Current SQLite user schema version for `twilight.sqlite`.
-pub const SCHEMA_VERSION: i32 = 1;
+pub const SCHEMA_VERSION: i32 = 22;
 
 /// Applies WAL, mmap, cache, and integrity pragmas to a read-write connection.
 pub fn configure_writer_connection(conn: &Connection) -> DbResult<()> {
@@ -24,7 +24,7 @@ pub fn configure_writer_connection(conn: &Connection) -> DbResult<()> {
         PRAGMA wal_autocheckpoint = 2000;
         ",
     )?;
-    Ok(())
+    register_library_functions(conn)
 }
 
 /// Applies read-only, mmap, and cache pragmas to a pooled reader connection.
@@ -39,6 +39,42 @@ pub fn configure_reader_connection(conn: &Connection) -> DbResult<()> {
         PRAGMA busy_timeout = 5000;
         ",
     )?;
+    register_library_functions(conn)
+}
+
+fn register_library_functions(conn: &Connection) -> DbResult<()> {
+    crate::folder_browse::register(conn)?;
+    crate::plugin_playlist_import::register(conn)?;
+    conn.create_scalar_function(
+        "metadata_context_matches",
+        3,
+        rusqlite::functions::FunctionFlags::SQLITE_UTF8
+            | rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC,
+        |v| {
+            Ok(crate::album_browse::metadata::context_matches(
+                &v.get::<String>(0)?,
+                v.get::<Option<String>>(1)?.as_deref(),
+                v.get::<Option<String>>(2)?.as_deref(),
+            ))
+        },
+    )?;
+    conn.create_scalar_function(
+        "library_has_genre",
+        3,
+        rusqlite::functions::FunctionFlags::SQLITE_UTF8
+            | rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| {
+            let source = ctx.get::<String>(0)?;
+            let wanted = ctx.get::<String>(1)?;
+            let separators = ctx.get::<String>(2)?;
+            let values = crate::identity::split_genre_values_with_separators(&source, &separators);
+            Ok(if values.is_empty() {
+                wanted == "未知流派"
+            } else {
+                values.contains(&wanted)
+            })
+        },
+    )?;
     Ok(())
 }
 
@@ -51,13 +87,368 @@ pub fn apply_schema(conn: &Connection) -> DbResult<()> {
     }
 
     let current_version: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if current_version < SCHEMA_VERSION {
+    if current_version > SCHEMA_VERSION {
+        return Err(crate::DbError::invalid_arg(
+            "数据库版本高于当前程序支持的版本",
+        ));
+    }
+    if current_version < 1 {
         conn.execute_batch(DDL_V1)?;
-        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        conn.pragma_update(None, "user_version", 1)?;
+    }
+    if current_version < 2 {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(DDL_V2)?;
+        tx.pragma_update(None, "user_version", 2)?;
+        tx.commit()?;
+    }
+    if current_version < 3 {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch("ALTER TABLE physical_files ADD COLUMN source_identity_json TEXT; ALTER TABLE physical_files ADD COLUMN source_metadata_json TEXT;")?;
+        tx.pragma_update(None, "user_version", 3)?;
+        tx.commit()?;
+    }
+    if current_version < 4 {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(include_str!("catalog_schema.sql"))?;
+        tx.execute_batch(include_str!("identity_schema.sql"))?;
+        tx.pragma_update(None, "user_version", 4)?;
+        tx.commit()?;
+    }
+    if current_version < 5 {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(include_str!("queue_migration_schema.sql"))?;
+        tx.pragma_update(None, "user_version", 5)?;
+        tx.commit()?;
+    }
+    if current_version < 6 {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch("CREATE TABLE queue_workspace_imports(origin TEXT PRIMARY KEY,document_json TEXT NOT NULL,applied_revision INTEGER NOT NULL) STRICT;")?;
+        tx.pragma_update(None, "user_version", 6)?;
+        tx.commit()?;
     }
     conn.execute_batch(DDL_V1_SEED_ONLY)?;
+    if current_version < 7 {
+        let tx = conn.unchecked_transaction()?;
+        // Source tagging accepts works as well as the four public catalog browse kinds.
+        // catalog_entities has one index and no incoming FK in the native schema.
+        tx.execute_batch("CREATE TABLE catalog_entities_v7(
+            id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('recording','release','artist','album_project','work')),
+            title TEXT NOT NULL,artist TEXT NOT NULL,identity TEXT NOT NULL CHECK(identity IN ('source','manual'))) STRICT;
+            INSERT INTO catalog_entities_v7 SELECT id,kind,title,artist,identity FROM catalog_entities;
+            DROP TABLE catalog_entities;
+            ALTER TABLE catalog_entities_v7 RENAME TO catalog_entities;
+            CREATE INDEX catalog_entities_kind ON catalog_entities(kind,title COLLATE NOCASE,id);")?;
+        tx.execute_batch(include_str!("album_history_revision.sql"))?;
+        tx.pragma_update(None, "user_version", 7)?;
+        tx.commit()?;
+    }
+    if current_version < 8 {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(include_str!("ratings_schema.sql"))?;
+        tx.pragma_update(None, "user_version", 8)?;
+        tx.commit()?;
+    }
+    if current_version < 9 {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch("CREATE TABLE native_catalog_progress(id INTEGER PRIMARY KEY CHECK(id=1),row_cursor INTEGER NOT NULL) STRICT;
+                          INSERT INTO native_catalog_progress VALUES(1,0);
+                          CREATE INDEX native_catalog_scan_file ON physical_files(portable_path COLLATE NOCASE);
+                          CREATE INDEX native_catalog_scan_cue ON cue_sheets(replace(cue_path,char(92),'/') COLLATE NOCASE);
+                          INSERT OR IGNORE INTO browse_revisions(scope,revision,updated_at) VALUES('catalog',1,0);")?;
+        tx.pragma_update(None, "user_version", 9)?;
+        tx.commit()?;
+    }
+    if current_version < 10 {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(include_str!("preferences_schema.sql"))?;
+        tx.pragma_update(None, "user_version", 10)?;
+        tx.commit()?;
+    }
+    if current_version < 11 {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(include_str!("tags_schema.sql"))?;
+        tx.pragma_update(None, "user_version", 11)?;
+        verify_tag_schema(&tx)?;
+        tx.commit()?;
+    } else {
+        verify_tag_schema(conn)?;
+    }
+    if current_version < 12 {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(include_str!("version_schema.sql"))?;
+        tx.pragma_update(None, "user_version", 12)?;
+        tx.commit()?;
+    }
+    if current_version < 13 {
+        let tx = conn.unchecked_transaction()?;
+        if current_version > 0 {
+            crate::music_identity::reconcile_schema12(&tx)?;
+        }
+        tx.execute_batch(include_str!("identity_input_schema.sql"))?;
+        tx.pragma_update(None, "user_version", 13)?;
+        tx.commit()?;
+    }
+    if current_version < 14 {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(include_str!("metadata_worker_schema.sql"))?;
+        tx.pragma_update(None, "user_version", 14)?;
+        tx.commit()?;
+    }
+    if current_version < 15 {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(include_str!("metadata_automation_schema.sql"))?;
+        tx.pragma_update(None, "user_version", 15)?;
+        tx.commit()?;
+    }
+    if current_version < 16 {
+        let tx = conn.unchecked_transaction()?;
+        apply_v16_migration(&tx)?;
+        tx.pragma_update(None, "user_version", 16)?;
+        tx.commit()?;
+    }
+    if current_version < 17 {
+        let tx = conn.unchecked_transaction()?;
+        crate::genre_dictionary::install(&tx)?;
+        tx.pragma_update(None, "user_version", 17)?;
+        tx.commit()?;
+    }
+    if current_version < 18 {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(include_str!("listening_revision.sql"))?;
+        tx.pragma_update(None, "user_version", 18)?;
+        tx.commit()?;
+    }
+    if current_version < 19 {
+        let tx = conn.unchecked_transaction()?;
+        if !table_has_column(&tx, "library_exclusions", "title")? {
+            tx.execute_batch("ALTER TABLE library_exclusions ADD COLUMN title TEXT NOT NULL DEFAULT ''")?;
+        }
+        if !table_has_column(&tx, "library_exclusions", "artist")? {
+            tx.execute_batch("ALTER TABLE library_exclusions ADD COLUMN artist TEXT NOT NULL DEFAULT ''")?;
+        }
+        tx.execute_batch(include_str!("library_removal.sql"))?;
+        tx.pragma_update(None, "user_version", 19)?;
+        tx.commit()?;
+    }
+    if current_version < 20 {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(include_str!("playlist_order.sql"))?;
+        tx.pragma_update(None, "user_version", 20)?;
+        tx.commit()?;
+    }
+    if current_version < 21 {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(include_str!("rhine_metadata_schema.sql"))?;
+        tx.pragma_update(None, "user_version", 21)?;
+        tx.commit()?;
+    }
+    if current_version < 22 {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(crate::plugin_playlist_import::INDEX_SQL)?;
+        tx.pragma_update(None, "user_version", 22)?;
+        tx.commit()?;
+    }
+    conn.prepare("SELECT origin,revision,payload_json FROM version_import_baselines LIMIT 0")?;
+    conn.prepare(
+        "SELECT playlist_id,track_id,position,retained_json FROM version_playlist_sources LIMIT 0",
+    )?;
     Ok(())
 }
+
+fn verify_tag_schema(c: &rusqlite::Connection) -> DbResult<()> {
+    let count:i64=c.query_row("SELECT count(*) FROM sqlite_schema WHERE
+       (type='table' AND name IN ('tag_import_baselines','music_exploration_sets','music_exploration_relations')) OR
+       (type='trigger' AND name IN ('tags_created','tags_deleted','tags_renamed','tag_member_added','tag_member_removed','tags_link_insert','tags_link_update','tags_link_delete'))
+       OR (type='index' AND name='personal_tag_entity_tags')",[],|r|r.get(0))?;
+    let revisions: i64 = c.query_row(
+        "SELECT count(*) FROM browse_revisions WHERE scope IN ('tags','tagLinks')",
+        [],
+        |r| r.get(0),
+    )?;
+    if count != 12 || revisions != 2 {
+        return Err(crate::DbError::invalid_arg(
+            "标签数据库结构不完整，请从备份恢复曲库",
+        ));
+    }
+    c.prepare("SELECT name_revision,members_revision FROM personal_tags LIMIT 0")?;
+    Ok(())
+}
+
+fn table_has_column(conn: &Connection, table: &str, column: &str) -> DbResult<bool> {
+    let sql = format!("PRAGMA table_info({table})");
+    let mut stmt = conn.prepare(&sql)?;
+    let names = stmt.query_map([], |r| r.get::<_, String>(1))?;
+    for name in names {
+        if name? == column {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn apply_v16_migration(tx: &Connection) -> DbResult<()> {
+    tx.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS library_inbox_decisions (
+            issue_key TEXT PRIMARY KEY,
+            fingerprint TEXT NOT NULL,
+            status TEXT NOT NULL CHECK(status IN ('ignored', 'done')),
+            order_seq INTEGER NOT NULL DEFAULT 0,
+            updated_at INTEGER NOT NULL
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS library_inbox_order_idx ON library_inbox_decisions(order_seq, issue_key);
+
+        CREATE TABLE IF NOT EXISTS personal_focus_presets (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            ast_json TEXT NOT NULL,
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            is_pinned INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        ) STRICT;
+
+        CREATE TABLE IF NOT EXISTS music_genres (
+            id TEXT PRIMARY KEY,
+            slug TEXT NOT NULL UNIQUE,
+            name TEXT NOT NULL,
+            is_builtin INTEGER NOT NULL DEFAULT 0,
+            description TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        ) STRICT;
+
+        CREATE TABLE IF NOT EXISTS music_genre_scoped_aliases (
+            provider TEXT NOT NULL,
+            normalized TEXT NOT NULL,
+            raw_value TEXT NOT NULL,
+            genre_id TEXT REFERENCES music_genres(id) ON DELETE SET NULL,
+            ignored INTEGER NOT NULL DEFAULT 0 CHECK(ignored IN (0, 1)),
+            normalization_version INTEGER NOT NULL DEFAULT 1,
+            user_modified INTEGER NOT NULL DEFAULT 0 CHECK(user_modified IN (0, 1)),
+            PRIMARY KEY(provider, normalized)
+        ) STRICT;
+
+        CREATE TABLE IF NOT EXISTS music_genre_evidence (
+            target_kind TEXT NOT NULL CHECK(target_kind IN ('source', 'collection')),
+            target_id TEXT NOT NULL,
+            evidence_key TEXT NOT NULL,
+            provider TEXT NOT NULL,
+            origin TEXT NOT NULL CHECK(origin IN ('source', 'external')),
+            provenance TEXT NOT NULL,
+            raw_json TEXT NOT NULL,
+            values_json TEXT NOT NULL,
+            PRIMARY KEY(target_kind, target_id, evidence_key)
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS music_genre_evidence_provider_idx
+            ON music_genre_evidence(provider, target_kind, target_id);
+
+        CREATE TABLE IF NOT EXISTS music_genre_overrides (
+            target_kind TEXT NOT NULL CHECK(target_kind IN ('source', 'collection')),
+            target_id TEXT NOT NULL,
+            genre_ids_json TEXT NOT NULL,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY(target_kind, target_id)
+        ) STRICT;
+
+        INSERT OR IGNORE INTO browse_revisions(scope, revision, updated_at) VALUES ('inbox', 0, 0);
+        INSERT OR IGNORE INTO browse_revisions(scope, revision, updated_at) VALUES ('focus', 0, 0);
+        INSERT OR IGNORE INTO browse_revisions(scope, revision, updated_at) VALUES ('genres', 0, 0);
+        ",
+    )?;
+
+    if !table_has_column(tx, "personal_focus_presets", "normalized_name")? {
+        tx.execute_batch(
+            "ALTER TABLE personal_focus_presets ADD COLUMN normalized_name TEXT NOT NULL DEFAULT '';",
+        )?;
+    }
+    if !table_has_column(tx, "personal_focus_presets", "name_revision")? {
+        tx.execute_batch(
+            "ALTER TABLE personal_focus_presets ADD COLUMN name_revision INTEGER NOT NULL DEFAULT 1;",
+        )?;
+    }
+    if !table_has_column(tx, "personal_focus_presets", "query_revision")? {
+        tx.execute_batch(
+            "ALTER TABLE personal_focus_presets ADD COLUMN query_revision INTEGER NOT NULL DEFAULT 1;",
+        )?;
+    }
+
+    if !table_has_column(tx, "music_genres", "name_en")? {
+        tx.execute_batch("ALTER TABLE music_genres ADD COLUMN name_en TEXT NOT NULL DEFAULT '';")?;
+    }
+    if !table_has_column(tx, "music_genres", "dictionary_version")? {
+        tx.execute_batch(
+            "ALTER TABLE music_genres ADD COLUMN dictionary_version INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
+    if !table_has_column(tx, "music_genres", "user_modified")? {
+        tx.execute_batch(
+            "ALTER TABLE music_genres ADD COLUMN user_modified INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
+
+    // Backfill normalized_name for existing focus presets.
+    use unicode_normalization::UnicodeNormalization;
+    let existing: Vec<(String, String)> = {
+        let mut stmt = tx.prepare(
+            "SELECT id, name FROM personal_focus_presets WHERE normalized_name = '' AND name <> ''",
+        )?;
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    if !existing.is_empty() {
+        let mut upd =
+            tx.prepare("UPDATE personal_focus_presets SET normalized_name = ?2 WHERE id = ?1")?;
+        for (id, name) in existing {
+            let norm: String = name
+                .nfkc()
+                .collect::<String>()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase();
+            upd.execute(rusqlite::params![id, norm])?;
+        }
+    }
+
+    Ok(())
+}
+
+const DDL_V2: &str = r#"
+ALTER TABLE playlists ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE playlist_items ADD COLUMN external_entry_json TEXT;
+CREATE TABLE legacy_playlist_sources (
+    source_root TEXT PRIMARY KEY,
+    source_kind TEXT NOT NULL,
+    source_revision INTEGER NOT NULL,
+    document_json TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+) STRICT;
+-- No FK: retained rows are also local-deletion receipts and must survive playlist deletion.
+CREATE TABLE legacy_playlist_imports (
+    source_root TEXT NOT NULL,
+    playlist_id TEXT NOT NULL,
+    source_revision INTEGER NOT NULL,
+    source_document_json TEXT,
+    applied_revision INTEGER,
+    keep_local INTEGER NOT NULL DEFAULT 0,
+    conflict TEXT,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY(source_root, playlist_id)
+) STRICT;
+CREATE TABLE legacy_playlist_recovery (
+    id INTEGER PRIMARY KEY,
+    source_root TEXT NOT NULL,
+    playlist_id TEXT NOT NULL,
+    header_json TEXT,
+    items_json TEXT NOT NULL,
+    replaced_revision INTEGER,
+    restored INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+) STRICT;
+"#;
 
 const DDL_V1: &str = r#"
 BEGIN IMMEDIATE;

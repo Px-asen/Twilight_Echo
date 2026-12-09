@@ -7,7 +7,6 @@ use crate::lyrics::lrc_yrc::{
     parse_netease_json_lyric_line, parse_plain_lyric_lines, parse_timed_lrc, parse_yrc,
 };
 use crate::lyrics::qrc::parse_qrc_lyrics;
-use crate::lyrics::ttml::parse_amll_ttml;
 use crate::lyrics::{
     LyricLine, LyricVoiceLayer, LyricVoiceMetadata, LyricVoiceRole, TimedLyricEntry,
 };
@@ -190,6 +189,7 @@ fn voice_key(meta: &LyricVoiceMetadata, index: usize, time: Option<f64>) -> Stri
     let role = match meta.role {
         LyricVoiceRole::Lead => "lead",
         LyricVoiceRole::Background => "bg",
+        LyricVoiceRole::Harmony => "harmony",
     };
     let speaker = meta.speaker.as_deref().unwrap_or("");
     format!("voice:{index}:{time_part}:{role}:{speaker}")
@@ -203,10 +203,8 @@ pub fn build_lyric_lines(
     if let Some(raw_orig) = lyrics
         && raw_orig.trim_start().starts_with('<')
         && (raw_orig.contains("<tt") || raw_orig.contains("<TT"))
-        && let Ok(ttml) = parse_amll_ttml(raw_orig)
-        && !ttml.lines.is_empty()
     {
-        let mut lines = ttml.lines;
+        let mut lines = crate::lyrics::parse_amll_playback_rows(raw_orig).unwrap_or_default();
         if let Some(tr_raw) = translated_lyrics {
             let tr_entries = parse_any_timed_format(tr_raw);
             if !tr_entries.is_empty() {
@@ -272,6 +270,7 @@ pub fn build_lyric_lines(
                 let romanization = entry.romanization.or_else(|| matched_roman[idx].clone());
                 let voices = entry.voice.as_ref().map(|meta| {
                     vec![LyricVoiceLayer {
+                    translation_words:vec![],romanization_words:vec![],
                         voice_key: voice_key(meta, idx, Some(entry.time)),
                         role: meta.role,
                         lane: meta.lane,
@@ -352,6 +351,7 @@ pub fn build_lyric_lines(
             let romanization = plain_roman.get(idx).map(|l| l.text.clone());
             let voices = voice_meta.map(|meta| {
                 vec![LyricVoiceLayer {
+                    translation_words:vec![],romanization_words:vec![],
                     voice_key: voice_key(meta, idx, None),
                     role: meta.role,
                     lane: meta.lane,

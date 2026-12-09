@@ -11,19 +11,22 @@ description = "SQLite persistence, schema migrations, FTS5 search, and backup en
 workspace = true
 
 [dependencies]
+rquickjs = { version = "0.14", features=["full-async","parallel"] }
+base64 = "0.22"
+image = { version = "0.25.1", default-features = false, features = ["png", "jpeg", "webp"] }
 crossbeam-channel = "0.5.17"
 icu_collator = "2.4.0"
 icu_locale_core = "2.4.0"
 parking_lot = "0.12.5"
 rand = "0.9.5"
+rusty-leveldb = "4.0.2"
 rusqlite = { workspace = true, features = ["bundled", "functions", "backup", "blob"] }
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 sha2 = "0.10.9"
 thiserror.workspace = true
 tracing.workspace = true
 unicode-normalization = "0.1.26"
 uuid = { version = "1.29.3", features = ["v4"] }
 
-[dev-dependencies]
 tempfile = "3.27.0"

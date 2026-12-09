@@ -1306,3 +1306,18 @@ fn backup_v1_rejects_music_and_invalid_artwork_urls() {
     });
     assert!(!validate_personal_backup(&v1_with_music));
 }
+
+#[test]
+fn sidecar_limits_apply_to_original_and_companions_without_masking_empty_fallback() {
+    use twilight_media::lyrics::encoding::MAX_LYRICS_BYTES;
+    use twilight_media::lyrics::resolver::{load_local_lyrics,load_local_companion_lyrics};
+    let dir=tempfile::tempdir().unwrap();
+    let song=dir.path().join("song.wav");
+    for suffix in ["","_trans","_roma"]{
+        let path=dir.path().join(format!("song{suffix}.lrc"));
+        std::fs::write(&path, vec![b'x';MAX_LYRICS_BYTES+1]).unwrap();
+        let read=||if suffix.is_empty(){load_local_lyrics(&song)}else{load_local_companion_lyrics(&song,suffix)};
+        assert!(read().is_none());
+        std::fs::write(path,"[00:00]content").unwrap();assert_eq!(read().as_deref(),Some("[00:00]content"));
+    }
+}

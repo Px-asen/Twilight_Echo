@@ -77,6 +77,10 @@ pub struct LyricTrackOverride {
     pub updated_at: String,
 }
 
+impl Default for LyricTrackOverride{
+    fn default()->Self{Self{source:LyricSourcePreference::Auto,offset_ms:0,original_selection:None,translation_selection:None,romanization_selection:None,original:None,translation:None,romanization:None,updated_at:String::new()}}
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LyricsManagementDocument {
@@ -109,7 +113,7 @@ pub fn effective_lyric_offset_seconds(global_offset_ms: i32, track_offset_ms: i3
     f64::from(clamp_lyric_offset(global_offset_ms) + clamp_lyric_offset(track_offset_ms)) / 1000.0
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ManagedLyricsProjection {
     pub original: Option<String>,
@@ -196,9 +200,11 @@ pub fn project_lyric_display(line: &LyricLine, doc: &LyricsManagementDocument) -
                 }
                 if !doc.show_translation {
                     cloned.translation = None;
+                    cloned.translation_words.clear();
                 }
                 if !doc.show_romanization {
                     cloned.romanization = None;
+                    cloned.romanization_words.clear();
                 }
                 cloned
             })
@@ -348,25 +354,26 @@ pub fn write_lyrics_atomically(file_path: &Path, contents: &str) -> Result<Saved
 }
 
 pub fn load_local_lyrics(audio_path: &Path) -> Option<String> {
-    let lrc_path = audio_path.with_extension("lrc");
-    if let Ok(bytes) = fs::read(&lrc_path)
-        && let Ok(decoded) = decode_lyrics(&bytes)
-        && !decoded.text.trim().is_empty()
-    {
-        return Some(decoded.text);
-    }
-    read_audio_metadata(audio_path, false)
-        .ok()
-        .and_then(|meta| meta.embedded_lyrics)
+    read_sidecar(&audio_path.with_extension("lrc"))
+        .or_else(|| read_audio_metadata(audio_path, false).ok()?.embedded_lyrics)
+}
+
+fn read_sidecar(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    File::open(path)
+        .ok()?
+        .take(MAX_LYRICS_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let text = decode_lyrics(&bytes).ok()?.text;
+    (!text.trim().is_empty()).then_some(text)
 }
 
 pub fn load_local_companion_lyrics(audio_path: &Path, suffix: &str) -> Option<String> {
     let dir = audio_path.parent()?;
     let stem = audio_path.file_stem()?.to_str()?;
-    let sidecar = dir.join(format!("{stem}{suffix}.lrc"));
-    let bytes = fs::read(sidecar).ok()?;
-    let decoded = decode_lyrics(&bytes).ok()?;
-    (!decoded.text.trim().is_empty()).then_some(decoded.text)
+    read_sidecar(&dir.join(format!("{stem}{suffix}.lrc")))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

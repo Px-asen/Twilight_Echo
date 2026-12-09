@@ -247,7 +247,9 @@ fn genre_dag_prevents_cycles_and_resolves_descendants() {
         descendants,
         vec![
             "genre:rock".to_string(),
+            "genre:metal".to_string(),
             "genre:post-rock".to_string(),
+            "genre:punk".to_string(),
             "genre:math-rock".to_string()
         ]
     );

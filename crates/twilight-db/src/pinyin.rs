@@ -179,3 +179,9 @@ pub fn build_zh_sort_key(text: &str) -> Vec<u8> {
 pub fn compare_zh_numeric(left: &str, right: &str) -> Ordering {
     SORT_COLLATOR.compare(left.trim(), right.trim())
 }
+
+/// The Electron database uses non-numeric pinyin ordering to break equal
+/// counts and dates. Explicit label sorts use the numeric collator above.
+pub fn compare_zh_lexical(left: &str, right: &str) -> Ordering {
+    PINYIN_COLLATOR.compare(left.trim(), right.trim()).then_with(|| left.cmp(right))
+}

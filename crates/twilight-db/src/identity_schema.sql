@@ -1,0 +1,33 @@
+-- These targets are external identities. Existing metadata_entities is a different legacy
+-- projection and retains its original contract.
+CREATE TABLE identity_targets(id TEXT PRIMARY KEY,provider TEXT NOT NULL,kind TEXT NOT NULL,external_id TEXT NOT NULL,name TEXT NOT NULL,UNIQUE(provider,kind,external_id)) STRICT;
+CREATE TABLE metadata_subjects(id TEXT PRIMARY KEY,revision INTEGER NOT NULL DEFAULT 0,target_id TEXT,mbid TEXT NOT NULL DEFAULT '',state TEXT) STRICT;
+CREATE TABLE metadata_link_history(seq INTEGER PRIMARY KEY AUTOINCREMENT,entity_id TEXT NOT NULL,target_id TEXT,mbid TEXT NOT NULL,state TEXT NOT NULL,evidence TEXT NOT NULL,changed_at INTEGER NOT NULL) STRICT;
+CREATE TABLE metadata_facts(target_id TEXT NOT NULL,provider TEXT NOT NULL,field TEXT NOT NULL,language TEXT NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(target_id,provider,field,language)) STRICT;
+CREATE TABLE metadata_overrides(entity_id TEXT PRIMARY KEY,payload TEXT NOT NULL) STRICT;
+CREATE TABLE metadata_jobs(id TEXT PRIMARY KEY,task_key TEXT NOT NULL UNIQUE,entity_id TEXT NOT NULL,state TEXT NOT NULL,next_attempt INTEGER NOT NULL,input TEXT NOT NULL,payload TEXT NOT NULL) STRICT;
+CREATE INDEX metadata_jobs_due ON metadata_jobs(state,next_attempt,id);
+CREATE INDEX metadata_jobs_entity ON metadata_jobs(entity_id,id);
+CREATE TABLE metadata_demands(job_id TEXT NOT NULL,batch_id TEXT NOT NULL,PRIMARY KEY(job_id,batch_id)) STRICT;
+CREATE TABLE metadata_identification_inputs(entity_id TEXT PRIMARY KEY,revision INTEGER NOT NULL) STRICT;
+CREATE TABLE metadata_identity_refs(provider TEXT NOT NULL,kind TEXT NOT NULL,id_type TEXT NOT NULL,value TEXT NOT NULL,target_id TEXT NOT NULL,PRIMARY KEY(provider,kind,id_type,value)) STRICT;
+CREATE INDEX metadata_identity_refs_target ON metadata_identity_refs(target_id);
+CREATE TABLE metadata_identity_links(id TEXT PRIMARY KEY,entity_id TEXT NOT NULL,kind TEXT NOT NULL,revision INTEGER NOT NULL,target_id TEXT,state TEXT NOT NULL CHECK(state IN ('unresolved','confirmed','detached')),UNIQUE(entity_id,kind)) STRICT;
+CREATE TABLE metadata_identity_candidates(id TEXT PRIMARY KEY,entity_id TEXT NOT NULL,kind TEXT NOT NULL,candidate_key TEXT NOT NULL,state TEXT NOT NULL,revision INTEGER NOT NULL,payload TEXT NOT NULL,UNIQUE(entity_id,kind,candidate_key)) STRICT;
+CREATE INDEX metadata_identity_candidates_entity ON metadata_identity_candidates(entity_id,state,id);
+CREATE TABLE metadata_identity_suppressions(entity_id TEXT NOT NULL,kind TEXT NOT NULL,provider TEXT NOT NULL,id_type TEXT NOT NULL,value TEXT NOT NULL,reason TEXT NOT NULL,changed_at INTEGER NOT NULL,PRIMARY KEY(entity_id,kind,provider,id_type,value)) STRICT;
+CREATE TABLE metadata_identity_history(seq INTEGER PRIMARY KEY AUTOINCREMENT,link_id TEXT NOT NULL,candidate_id TEXT,state TEXT NOT NULL,target_id TEXT,evidence TEXT NOT NULL,changed_at INTEGER NOT NULL) STRICT;
+CREATE INDEX metadata_identity_history_link ON metadata_identity_history(link_id,seq);
+CREATE TABLE metadata_identification_schedule(id INTEGER PRIMARY KEY AUTOINCREMENT,entity_id TEXT NOT NULL UNIQUE,origin TEXT NOT NULL,demand_id TEXT NOT NULL UNIQUE DEFAULT ('auto:'||lower(hex(randomblob(16)))),dirty INTEGER NOT NULL DEFAULT 1,stamp TEXT NOT NULL DEFAULT '',configuration TEXT NOT NULL DEFAULT '') STRICT;
+CREATE TABLE metadata_identification_schedule_state(key TEXT PRIMARY KEY,value TEXT NOT NULL) STRICT;
+CREATE TABLE metadata_credit_sets(target_id TEXT NOT NULL,provider TEXT NOT NULL,revision INTEGER NOT NULL,truncated INTEGER NOT NULL,PRIMARY KEY(target_id,provider)) STRICT;
+CREATE TABLE metadata_credits(target_id TEXT NOT NULL,provider TEXT NOT NULL,position INTEGER NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(target_id,provider,position)) STRICT;
+CREATE TABLE metadata_source_preferences(entity_id TEXT PRIMARY KEY,provider TEXT,updated_at INTEGER NOT NULL) STRICT;
+CREATE TABLE metadata_artwork_overrides(entity_id TEXT PRIMARY KEY,payload TEXT NOT NULL) STRICT;
+CREATE TABLE metadata_legacy_documents(plugin_id TEXT PRIMARY KEY,state TEXT NOT NULL,source_revision INTEGER NOT NULL,revision INTEGER NOT NULL,expected INTEGER NOT NULL,content_revision INTEGER NOT NULL,base TEXT NOT NULL,input_revision INTEGER NOT NULL DEFAULT 0) STRICT;
+CREATE TABLE metadata_legacy_albums(plugin_id TEXT NOT NULL,legacy_id TEXT NOT NULL,payload TEXT NOT NULL,disposition TEXT NOT NULL,PRIMARY KEY(plugin_id,legacy_id)) STRICT;
+CREATE TABLE metadata_legacy_bindings(plugin_id TEXT NOT NULL,legacy_id TEXT NOT NULL,entity_id TEXT NOT NULL,evidence TEXT NOT NULL,PRIMARY KEY(plugin_id,legacy_id,entity_id)) STRICT;
+CREATE TABLE metadata_legacy_history(plugin_id TEXT NOT NULL,revision INTEGER NOT NULL,payload TEXT NOT NULL,bindings TEXT NOT NULL,PRIMARY KEY(plugin_id,revision)) STRICT;
+CREATE TABLE metadata_legacy_inputs(plugin_id TEXT NOT NULL,legacy_id TEXT NOT NULL,revision INTEGER NOT NULL,PRIMARY KEY(plugin_id,legacy_id)) STRICT;
+CREATE TABLE metadata_legacy_batches(id TEXT PRIMARY KEY,plugin_id TEXT NOT NULL,operation TEXT NOT NULL,state TEXT NOT NULL,expected INTEGER NOT NULL,document_revision INTEGER NOT NULL,created_at INTEGER NOT NULL) STRICT;
+CREATE TABLE metadata_legacy_provenance(plugin_id TEXT NOT NULL,legacy_id TEXT NOT NULL,snapshot_revision INTEGER NOT NULL,field TEXT NOT NULL,value TEXT NOT NULL,disposition TEXT NOT NULL,origin TEXT NOT NULL,PRIMARY KEY(plugin_id,legacy_id,snapshot_revision,field)) STRICT;

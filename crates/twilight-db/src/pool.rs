@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
+use std::{cell::RefCell, rc::Rc};
 
 use crossbeam_channel::{Receiver, Sender, bounded};
 use parking_lot::Mutex;
@@ -17,7 +18,8 @@ use crate::schema::{apply_schema, configure_reader_connection};
 /// Default number of pre-warmed / pooled read-only WAL connections.
 pub const DEFAULT_READER_POOL_SIZE: usize = 4;
 
-type WriteTask = Box<dyn FnOnce(&mut Connection) + Send>;
+type Writer = Rc<RefCell<Connection>>;
+type WriteTask = Box<dyn FnOnce(&Writer) + Send>;
 
 /// SQLite WAL checkpoint mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +38,7 @@ pub enum CheckpointMode {
 #[derive(Clone)]
 pub struct TwilightDb {
     inner: Arc<TwilightDbInner>,
+    pub(crate) version_session: Arc<Mutex<Option<crate::version_store::Snapshot>>>,
 }
 
 struct TwilightDbInner {
@@ -44,6 +47,7 @@ struct TwilightDbInner {
     writer_handle: Mutex<Option<JoinHandle<()>>>,
     readers: Mutex<Vec<Connection>>,
     max_readers: usize,
+    archive: Mutex<Option<crate::metadata_work::ArchiveReader>>,
 }
 
 impl TwilightDb {
@@ -80,10 +84,12 @@ impl TwilightDb {
         let handle = spawn_writer_thread(writer_conn, rx)?;
 
         Ok(Self {
+            version_session: Default::default(),
             inner: Arc::new(TwilightDbInner {
                 db_path: Some(path),
                 writer_tx: Mutex::new(Some(tx)),
                 writer_handle: Mutex::new(Some(handle)),
+                archive: Mutex::default(),
                 readers: Mutex::new(readers),
                 max_readers: pool_cap,
             }),
@@ -100,10 +106,12 @@ impl TwilightDb {
         let handle = spawn_writer_thread(writer_conn, rx)?;
 
         Ok(Self {
+            version_session: Default::default(),
             inner: Arc::new(TwilightDbInner {
                 db_path: None,
                 writer_tx: Mutex::new(Some(tx)),
                 writer_handle: Mutex::new(Some(handle)),
+                archive: Mutex::default(),
                 readers: Mutex::new(Vec::new()),
                 max_readers: 0,
             }),
@@ -113,6 +121,23 @@ impl TwilightDb {
     /// Returns the filesystem path of a file-backed database, or `None` for in-memory instances.
     pub fn path(&self) -> Option<&Path> {
         self.inner.db_path.as_deref()
+    }
+
+    pub(crate) fn read_archive(&self, path: &Path, input: String) -> DbResult<serde_json::Value> {
+        let sender = {
+            let mut worker = self.inner.archive.lock();
+            if worker.is_none() {
+                *worker = Some(crate::metadata_work::ArchiveReader::start(
+                    open_readonly_conn(path)?,
+                )?);
+            }
+            worker.as_ref().unwrap().sender().clone()
+        };
+        let (done, result) = bounded(1);
+        sender
+            .send((input, done))
+            .map_err(|_| DbError::ChannelClosed)?;
+        result.recv().map_err(|_| DbError::ChannelClosed)?
     }
 
     /// Executes a read-only closure on a pooled `SQLITE_OPEN_READ_ONLY` WAL connection
@@ -163,6 +188,17 @@ impl TwilightDb {
         F: FnOnce(&mut Connection) -> DbResult<R> + Send,
         R: Send,
     {
+        self.on_writer(|owner| f(&mut owner.borrow_mut()))
+    }
+
+    /// Runs on the existing writer thread. A fixed first-party metadata program can perform
+    /// synchronous parameterized statements on this connection inside one native transaction.
+    /// The handle is non-Send and never leaves its owner thread.
+    pub(crate) fn on_writer<F, R>(&self, f: F) -> DbResult<R>
+    where
+        F: FnOnce(&Writer) -> DbResult<R> + Send,
+        R: Send,
+    {
         let tx_sender = {
             let guard = self.inner.writer_tx.lock();
             guard.clone().ok_or(DbError::ChannelClosed)?
@@ -173,13 +209,13 @@ impl TwilightDb {
         // outlive the writer thread's execution of `job`. Using a scoped wrapper avoids
         // forcing `'static` bounds on callers that borrow stack state for a synchronous DB call.
         let wrapper: WriteTask = unsafe {
-            let boxed: Box<dyn FnOnce(&mut Connection) + Send> = Box::new(move |conn| {
+            let boxed: Box<dyn FnOnce(&Writer) + Send> = Box::new(move |conn| {
                 let res = f(conn);
                 let _ = done_tx.send(res);
             });
             std::mem::transmute::<
-                Box<dyn FnOnce(&mut Connection) + Send>,
-                Box<dyn FnOnce(&mut Connection) + Send + 'static>,
+                Box<dyn FnOnce(&Writer) + Send>,
+                Box<dyn FnOnce(&Writer) + Send + 'static>,
             >(boxed)
         };
 
@@ -264,12 +300,13 @@ fn open_readonly_conn(path: &Path) -> DbResult<Connection> {
     Ok(conn)
 }
 
-fn spawn_writer_thread(mut conn: Connection, rx: Receiver<WriteTask>) -> DbResult<JoinHandle<()>> {
+fn spawn_writer_thread(conn: Connection, rx: Receiver<WriteTask>) -> DbResult<JoinHandle<()>> {
     thread::Builder::new()
         .name("twilight-db-writer".to_string())
         .spawn(move || {
+            let owner = Rc::new(RefCell::new(conn));
             while let Ok(task) = rx.recv() {
-                task(&mut conn);
+                task(&owner);
             }
         })
         .map_err(DbError::Io)
