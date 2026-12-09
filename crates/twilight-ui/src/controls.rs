@@ -10,11 +10,10 @@ use crate::theme_cx::{ActiveThemeState, hsla_from_rgb_u8};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Anchor, App, Background, Bounds, ClickEvent, DispatchPhase, ElementId, FocusHandle, Hsla,
-    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Pixels, RenderOnce, ScrollHandle,
-    SharedString, Stateful, StatefulInteractiveElement as _, StyleRefinement, Styled,
-    StyledImage as _, Window, anchored, canvas, deferred, div, img, linear_color_stop,
-    linear_gradient, point, px,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ObjectFit, ParentElement, Pixels, RenderOnce, ScrollHandle, SharedString,
+    Stateful, StatefulInteractiveElement as _, StyleRefinement, Styled, StyledImage as _, Window,
+    anchored, canvas, deferred, div, img, linear_color_stop, linear_gradient, point, px,
 };
 use parking_lot::Mutex;
 use std::rc::Rc;
@@ -283,7 +282,7 @@ impl Styled for BohrButton {
 
 impl RenderOnce for BohrButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = ActiveThemeState::try_global(cx);
+        let theme = ActiveThemeState::for_window(window, cx);
         let md_radius = theme
             .map(|t| t.palette.control_radius_md)
             .unwrap_or_else(|| px(10.0));
@@ -298,7 +297,20 @@ impl RenderOnce for BohrButton {
             .as_ref()
             .is_some_and(|fh| fh.is_focused(window));
 
-        let mut btn = div().id(self.id);
+        let mut semantic = twilight_theme::native_style::Element::new("button", if self.variant == BohrButtonVariant::Primary { &["primary-button"] } else { &[] });
+        semantic.state.disabled = self.disabled;
+        semantic.state.focus = is_focused;
+        let css = crate::native_style_scope::ControlStyle::new(semantic, window, cx);
+        let css_focus = css.clone();
+        let css_hover = css.clone();
+        let css_active = css.clone();
+
+        let audit_id = self.id.to_string();
+        let mut btn = div()
+            .on_children_prepainted(move |bounds, _, cx| {
+                crate::audit::record(audit_id.clone(), bounds, cx);
+            })
+            .id(self.id);
         *btn.style() = self.style;
         btn = btn
             .flex()
@@ -327,8 +339,16 @@ impl RenderOnce for BohrButton {
         if self.full_width {
             btn = btn.w_full();
         }
+        btn = btn.role(gpui::Role::Button);
+        if !self.disabled && self.on_click.is_some() {
+            btn = btn
+                .focusable()
+                .tab_stop(true)
+                .focus_visible(move |s| css_focus.focus_visible(s.border_color(focus_ring)));
+        }
         if let Some(ref fh) = self.focus_handle {
-            btn = btn.track_focus(fh);
+            // GPUI reads Tab eligibility from explicit handles, not the div flag.
+            btn = btn.track_focus(&fh.clone().tab_stop(!self.disabled));
         }
 
         if self.disabled {
@@ -336,8 +356,8 @@ impl RenderOnce for BohrButton {
         } else {
             btn = btn
                 .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
-                .active(move |s| s.bg(active_bg));
+                .hover(move |s| css_hover.hover(s.bg(hover_bg)))
+                .active(move |s| css_active.active(s.bg(active_bg)));
             if let Some(cb) = self.on_click {
                 btn = btn.on_click(move |ev, win, app| cb(ev, win, app));
             }
@@ -357,7 +377,7 @@ impl RenderOnce for BohrButton {
         if let Some(slot) = self.trailing_icon {
             btn = btn.child(ThemeIcon::new(slot).size(icon_px).color(fg));
         }
-        btn
+        css.apply(btn)
     }
 }
 
@@ -433,14 +453,17 @@ impl BohrIconButton {
 }
 
 impl RenderOnce for BohrIconButton {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = ActiveThemeState::try_global(cx);
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = ActiveThemeState::for_window(window, cx);
         let md_radius = theme
             .map(|t| t.palette.control_radius_md)
             .unwrap_or_else(|| px(10.0));
         let (bg, hover_bg, active_bg, default_fg, border_col) =
             resolve_button_colors(theme, self.variant, self.active);
         let fg = self.color_override.unwrap_or(default_fg);
+        let focus_ring = theme
+            .map(|t| t.palette.primary)
+            .unwrap_or_else(|| hsla_from_rgb_u8(37, 99, 235, 1.0));
 
         let radius = if self.rounded_pill {
             px(999.0)
@@ -448,8 +471,13 @@ impl RenderOnce for BohrIconButton {
             md_radius
         };
 
+        let audit_id = self.id.to_string();
         let mut btn = div()
+            .on_children_prepainted(move |bounds, _, cx| {
+                crate::audit::record(audit_id.clone(), bounds, cx);
+            })
             .id(self.id)
+            .role(gpui::Role::Button)
             .size(self.button_size)
             .flex_shrink_0()
             .rounded(radius)
@@ -468,7 +496,11 @@ impl RenderOnce for BohrIconButton {
                 .hover(move |s| s.bg(hover_bg))
                 .active(move |s| s.bg(active_bg));
             if let Some(cb) = self.on_click {
-                btn = btn.on_click(move |ev, win, app| cb(ev, win, app));
+                btn = btn
+                    .focusable()
+                    .tab_stop(true)
+                    .focus_visible(move |s| s.border_color(focus_ring))
+                    .on_click(move |ev, win, app| cb(ev, win, app));
             }
         }
 
@@ -604,9 +636,11 @@ impl BohrSwitchSize {
 pub struct BohrSwitch {
     id: ElementId,
     checked: bool,
+    accessible_name: Option<SharedString>,
     size: BohrSwitchSize,
     disabled: bool,
     subtle_off: bool,
+    settings_style: bool,
     transition_progress: Option<f32>,
     on_toggle: Option<Rc<dyn Fn(bool, &mut Window, &mut App)>>,
 }
@@ -616,12 +650,19 @@ impl BohrSwitch {
         Self {
             id: id.into(),
             checked,
+            accessible_name: None,
             size: BohrSwitchSize::Md,
             disabled: false,
             subtle_off: false,
+            settings_style: false,
             transition_progress: None,
             on_toggle: None,
         }
+    }
+
+    pub fn accessible_name(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessible_name = Some(label.into());
+        self
     }
 
     pub fn size(mut self, size: BohrSwitchSize) -> Self {
@@ -640,6 +681,12 @@ impl BohrSwitch {
         self
     }
 
+    /// Settings use a bright thumb on an inset dark track, including the OFF state.
+    pub fn settings_style(mut self) -> Self {
+        self.settings_style = true;
+        self
+    }
+
     /// Supplies smoothed transition progress (`0.0` off .. `1.0` on) for animated thumb motion.
     pub fn progress(mut self, t: f32) -> Self {
         self.transition_progress = Some(t.clamp(0.0, 1.0));
@@ -653,8 +700,10 @@ impl BohrSwitch {
 }
 
 impl RenderOnce for BohrSwitch {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = ActiveThemeState::try_global(cx);
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = ActiveThemeState::for_window(window, cx);
+        let dark_settings =
+            self.settings_style && theme.is_none_or(|t| t.tone == twilight_theme::ThemeTone::Dark);
         let track_inactive = theme
             .map(|t| t.palette.switch_track)
             .unwrap_or_else(|| hsla_from_rgb_u8(75, 85, 99, 1.0));
@@ -682,25 +731,70 @@ impl RenderOnce for BohrSwitch {
         let is_on = self.checked || t >= 0.5;
         let track_bg = if is_on {
             track_active
+        } else if dark_settings {
+            theme
+                .map(|t| t.palette.subtle_bg)
+                .unwrap_or_else(|| hsla_from_rgb_u8(18, 18, 18, 1.0))
         } else if self.subtle_off {
             hsla_from_rgb_u8(255, 255, 255, 0.05)
         } else {
             track_inactive
         };
-        let resolved_thumb_bg = if !is_on && self.subtle_off {
+        let resolved_thumb_bg = if dark_settings {
+            theme
+                .map(|t| t.tokens.color("settings.text"))
+                .unwrap_or_else(|| hsla_from_rgb_u8(247, 247, 242, 1.0))
+        } else if !is_on && self.subtle_off {
             hsla_from_rgb_u8(148, 163, 184, 0.36)
         } else {
             thumb_bg
         };
 
+        if self.settings_style && self.transition_progress.is_none() {
+            let value_ms = |var:&str, fallback:f32| theme.and_then(|t|t.runtime.css_variables.get(var))
+                .and_then(|v|v.trim().strip_suffix("ms").and_then(|s|s.parse::<f32>().ok())
+                    .or_else(|| v.trim().strip_suffix('s')?.parse::<f32>().ok().map(|n|n*1000.))).unwrap_or(fallback);
+            let token_color = |var:&str, fallback:Hsla| theme.and_then(|t|t.tokens.color_opt(var)).unwrap_or(fallback);
+            let paint=crate::settings_switch_motion::Paint{
+                off: if dark_settings {theme.map_or(hsla_from_rgb_u8(18,18,18,1.),|t|t.palette.subtle_bg)}else{track_inactive},
+                on:track_active,thumb:resolved_thumb_bg, shadow:if dark_settings {gpui::BoxShadow{color:gpui::black().opacity(0.34),..thumb_shadow}}else{thumb_shadow},
+                off_border:if dark_settings{Some(theme.map_or(Hsla::white().opacity(0.1),|t|t.palette.card_border))}else{None},
+                focus:token_color("--te-control-focus-color",track_active),focus_width:2.,focus_offset:2.,
+                panel_ms:value_ms("--te-motion-panel",280.),hover_ms:value_ms("--te-motion-hover",160.),
+                ease:theme.and_then(|t|t.runtime.css_variables.get("--te-ease-soft"))
+                    .filter(|v|v.trim().starts_with("cubic-bezier")).map(|v|crate::parse_css_easing(v))
+                    .unwrap_or(crate::CubicBezier{x1:0.22,y1:1.,x2:0.36,y2:1.}),
+            };
+            return crate::settings_switch_motion::render(self.id,self.accessible_name,self.checked,self.disabled,(w,h,inset,thumb,travel),paint,self.on_toggle,window,cx);
+        }
+
+        let audit_id = self.id.to_string();
         let mut root = div()
+            .on_children_prepainted(move |bounds, _, cx| {
+                crate::audit::record(audit_id.clone(), bounds, cx);
+            })
             .id(self.id)
+            .role(gpui::Role::Switch)
+            .aria_disabled(self.disabled)
+            .when_some(self.accessible_name, |button, name| button.aria_label(name))
+            .aria_toggled(if self.checked {
+                gpui::Toggled::True
+            } else {
+                gpui::Toggled::False
+            })
             .relative()
             .w(px(w))
             .h(px(h))
             .flex_shrink_0()
             .rounded(px(999.0))
             .bg(track_bg)
+            .when(!is_on && dark_settings, |this| {
+                this.border_1().border_color(
+                    theme
+                        .map(|t| t.palette.card_border)
+                        .unwrap_or_else(|| Hsla::white().opacity(0.1)),
+                )
+            })
             .when(!is_on && self.subtle_off, |this| {
                 this.border_1()
                     .border_color(hsla_from_rgb_u8(255, 255, 255, 0.14))
@@ -712,7 +806,11 @@ impl RenderOnce for BohrSwitch {
             root = root.cursor_pointer();
             if let Some(cb) = self.on_toggle {
                 let next = !self.checked;
-                root = root.on_click(move |_, window, cx| cb(next, window, cx));
+                root = root
+                    .focusable()
+                    .tab_stop(true)
+                    .focus_visible(move |s| s.border_1().border_color(track_active))
+                    .on_click(move |_, window, cx| cb(next, window, cx));
             }
         }
 
@@ -725,7 +823,7 @@ impl RenderOnce for BohrSwitch {
                 .rounded(px(999.0))
                 .bg(resolved_thumb_bg)
                 .shadow(vec![thumb_shadow]),
-        )
+        ).into_any_element()
     }
 }
 
@@ -845,7 +943,7 @@ impl ProgressScrubBar {
 
 impl RenderOnce for ProgressScrubBar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = ActiveThemeState::try_global(cx);
+        let theme = ActiveThemeState::for_window(window, cx);
         let track_bg = theme
             .map(|t| t.palette.player_progress_track)
             .unwrap_or_else(|| hsla_from_rgb_u8(37, 99, 235, 0.16));
@@ -968,6 +1066,8 @@ pub struct BohrSlider {
     max: f64,
     step: f64,
     disabled: bool,
+    colors: Option<(Hsla, Hsla, Hsla)>,
+    form_range: bool,
     on_change: Option<Rc<dyn Fn(f64, bool, &mut Window, &mut App)>>,
 }
 
@@ -980,10 +1080,20 @@ impl BohrSlider {
             max,
             step: 1.0,
             disabled: false,
+            colors: None,
+            form_range: false,
             on_change: None,
         }
     }
 
+    /// Match the HTML range input used in plugin settings without changing playback sliders.
+    pub fn form_range(mut self) -> Self { self.form_range = true; self }
+
+    /// Override the accent, track and thumb for a surface with its own palette.
+    pub fn colors(mut self, accent: Hsla, track: Hsla, thumb: Hsla) -> Self {
+        self.colors = Some((accent, track, thumb));
+        self
+    }
     pub fn step(mut self, step: f64) -> Self {
         self.step = step;
         self
@@ -1005,7 +1115,7 @@ impl BohrSlider {
 
 impl RenderOnce for BohrSlider {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = ActiveThemeState::try_global(cx);
+        let theme = ActiveThemeState::for_window(window, cx);
         let accent = theme
             .map(|t| t.palette.primary)
             .unwrap_or_else(|| hsla_from_rgb_u8(37, 99, 235, 1.0));
@@ -1025,11 +1135,24 @@ impl RenderOnce for BohrSlider {
                 inset: false,
             });
 
+        let (accent, track_bg, thumb_bg) = self.colors.unwrap_or((accent, track_bg, thumb_bg));
         let ratio = range_value_to_ratio(self.value, self.min, self.max) as f32;
         let (bounds_slot, dragging_slot) = use_persistent_drag_state(&self.id, window, cx);
         let bounds_cap = bounds_slot.clone();
 
-        let track = div()
+        let form_range = self.form_range;
+        let track = if form_range {
+            // Chromium reserves half a thumb at either end of the track. The input
+            // fills in that same coordinate system for pointer and keyboard changes.
+            let thumb = 16.;
+            div().relative().w_full().h(px(8.)).rounded(px(4.)).bg(gpui::rgb(0xefefef))
+                .border_1().border_color(gpui::rgb(0xb2b2b2))
+                .child(div().absolute().inset_0().left(px(thumb/2.-1.)).right(px(thumb/2.-1.))
+                    .child(div().absolute().left(px(-thumb/2.)).right(gpui::relative(1.-ratio))
+                        .top(px(-1.)).bottom(px(-1.)).rounded(px(4.)).bg(accent))
+                    .child(div().absolute().top(px(-5.)).left(gpui::relative(ratio))
+                        .ml(px(-thumb/2.)).size(px(thumb)).rounded_full().bg(accent)))
+        } else { div()
             .relative()
             .w_full()
             .h(px(4.0))
@@ -1054,13 +1177,13 @@ impl RenderOnce for BohrSlider {
                     .border_2()
                     .border_color(accent)
                     .shadow(vec![shadow]),
-            );
-
+            )
+        };
         let mut root = div()
             .id(self.id)
             .relative()
             .w_full()
-            .h(px(22.0))
+            .h(px(if form_range {16.} else {22.}))
             .flex()
             .items_center()
             .child(track);
@@ -1078,7 +1201,9 @@ impl RenderOnce for BohrSlider {
                 dragging_slot,
                 Rc::new(move |rect, pos, committed, window, cx| {
                     if let Some(ref cb) = on_change {
-                        let pct = pointer_percent(rect, pos.x) * 0.01;
+                        let pct = if form_range && rect.size.width>px(16.) {
+                            f64::from(((pos.x-rect.left()-px(8.))/(rect.size.width-px(16.))).clamp(0.,1.))
+                        } else { pointer_percent(rect, pos.x) * 0.01 };
                         cb(
                             ratio_to_range_value(pct, min, max, step),
                             committed,
@@ -1163,85 +1288,103 @@ impl EditableRangeValue {
 
 impl RenderOnce for EditableRangeValue {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = ActiveThemeState::try_global(cx);
-        let bg = theme
-            .map(|t| t.palette.subtle_bg)
-            .unwrap_or_else(|| Hsla::white().opacity(0.06));
-        let border = theme
-            .map(|t| t.palette.card_border)
-            .unwrap_or_else(|| Hsla::white().opacity(0.12));
+        let theme = ActiveThemeState::for_window(window, cx);
         let fg = theme.map(|t| t.palette.fg).unwrap_or_else(Hsla::white);
-        let focus_col = theme
+        let accent = theme
             .map(|t| t.palette.primary)
-            .unwrap_or_else(|| hsla_from_rgb_u8(37, 99, 235, 1.0));
-        let focus_key = ElementId::Name(SharedString::from(format!("{}-focus", self.id)));
-        let fh = match self.focus_handle {
-            Some(ref fh) => fh.clone(),
-            None => window
-                .use_keyed_state(focus_key, cx, |_, cx| cx.focus_handle())
-                .read(cx)
-                .clone(),
-        };
-        let is_focused = fh.is_focused(window);
-
-        let label = SharedString::from(self.format_display());
-        let mut pill = div()
+            .unwrap_or_else(|| hsla_from_rgb_u8(37, 99, 235, 1.));
+        let value = normalize_range_value(self.value, self.min, self.max, self.step);
+        let precision = step_precision(self.step).min(8);
+        let text = format!("{value:.precision$}");
+        let editor = window.use_keyed_state(
+            ElementId::Name(format!("{}-range-editor", self.id).into()),
+            cx,
+            |window, cx| {
+                crate::settings_text_input::SettingsTextInput::new_with_focus(
+                    self.id.to_string(),
+                    text.clone(),
+                    self.focus_handle.clone(),
+                    window,
+                    cx,
+                )
+            },
+        );
+        let callback = self.on_change.clone();
+        editor.update(cx, |e, _| {
+            e.configure_range(
+                &text,
+                (self.min, self.max, self.step),
+                self.disabled,
+                callback.map(|cb| {
+                    Rc::new(move |text: String, w: &mut Window, a: &mut App| {
+                        if let Ok(value) = text.parse::<f64>() {
+                            cb(value, w, a)
+                        }
+                    }) as Rc<dyn Fn(String, &mut Window, &mut App)>
+                }),
+            )
+        });
+        let focused = editor.read(cx).focus_handle().is_focused(window);
+        div()
             .id(self.id)
+            .h(px(28.))
+            .min_w(px(52.))
+            .px(px(6.))
+            .rounded(px(6.))
             .flex()
             .items_center()
-            .justify_center()
-            .h(px(26.0))
-            .px(px(8.0))
-            .rounded(px(6.0))
-            .bg(bg)
-            .border_1()
-            .border_color(if is_focused { focus_col } else { border })
-            .text_size(px(12.0))
-            .font_weight(gpui::FontWeight::MEDIUM)
+            .gap(px(2.))
+            .text_size(px(12.))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
             .text_color(fg)
-            .child(label);
-
-        pill = pill.track_focus(&fh);
-        if !self.disabled {
-            let fh_click = fh;
-            pill = pill.on_mouse_down(MouseButton::Left, move |_, win, app| {
-                win.focus(&fh_click, app);
-            });
-        }
-
-        if self.disabled {
-            pill = pill.opacity(0.5);
-        } else if let Some(cb) = self.on_change {
-            let (cur, min, max, step) = (self.value, self.min, self.max, self.step);
-            pill = pill
-                .cursor_pointer()
-                .on_key_down(move |ev: &KeyDownEvent, win, app| {
-                    let delta = match ev.keystroke.key.as_str() {
-                        "up" | "arrowup" | "right" | "arrowright" => step,
-                        "down" | "arrowdown" | "left" | "arrowleft" => -step,
-                        "pageup" => step * 10.0,
-                        "pagedown" => -step * 10.0,
-                        _ => return,
-                    };
-                    let next = normalize_range_value(cur + delta, min, max, step);
-                    if (next - cur).abs() > 1e-12 {
-                        cb(next, win, app);
-                    }
-                    app.stop_propagation();
-                });
-        }
-
-        pill
+            .border_1()
+            .border_color(if focused {
+                accent
+            } else {
+                Hsla::transparent_black()
+            })
+            .when(self.disabled, |d| d.opacity(0.55))
+            .child(div().w(px(42.)).h_full().child(editor))
+            .when(!self.suffix.is_empty(), |d| d.child(self.suffix))
     }
 }
 
 /// Bohr text input box (`36px` field height, `10px` radius, focus ring, optional prefix/clear).
+/// A single explicit locate action. Re-rendering or reopening the field must
+/// not steal focus or reapply the old selection.
+#[derive(Clone, Debug)]
+pub struct TextSelectionRequest {
+    range: std::ops::Range<usize>,
+    pending: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+impl TextSelectionRequest {
+    pub fn new(range:std::ops::Range<usize>)->Self {Self{range,pending:std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true))}}
+}
+impl PartialEq for TextSelectionRequest{fn eq(&self,other:&Self)->bool{std::sync::Arc::ptr_eq(&self.pending,&other.pending)}}
 #[derive(IntoElement)]
 pub struct BohrInput {
+    animated_name: bool,
+    css_semantic: Option<twilight_theme::native_style::Element>,
+    css_full_style: bool,
+    css_focus_style: bool,
+    rows: usize,
+    row_metrics: Option<(f32, f32)>,
+    commit_on_blur: bool,
+    palette_style: bool,
+    font_size: f32,
+    on_cancel: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    on_composition: Option<crate::settings_text_input::CompositionCallback>,
+    max_length: Option<usize>,
+    select_on_mount: bool,
+    read_only:bool,
+    locate:Option<TextSelectionRequest>,
+    navigation: Option<Rc<dyn Fn(String, &mut Window, &mut App)>>,
+    settings_search: bool,
     id: ElementId,
     value: SharedString,
     placeholder: SharedString,
     prefix_icon: Option<ThemeIconSlot>,
+    prefix_prime_icon: Option<(&'static str, f32)>,
     clearable: bool,
     masked: bool,
     disabled: bool,
@@ -1253,12 +1396,31 @@ pub struct BohrInput {
 }
 
 impl BohrInput {
+    /// Opt-in feedback for a newly named playlist. Search and ordinary edits stay plain.
+    pub fn playlist_name_motion(mut self, enabled: bool) -> Self { self.animated_name=enabled; self }
     pub fn new(id: impl Into<ElementId>, value: impl Into<SharedString>) -> Self {
         Self {
+            css_semantic: None,
+            css_full_style: false,
+            css_focus_style: false,
+            animated_name: false,
+            rows: 1,
+            row_metrics: None,
+            palette_style: false,
+            commit_on_blur: false,
+            font_size: 14.,
+            on_cancel: None,
+            on_composition: None,
+            max_length: None,
+            select_on_mount: false,
+            read_only:false,locate:None,
+            navigation: None,
+            settings_search: false,
             id: id.into(),
             value: value.into(),
             placeholder: SharedString::default(),
             prefix_icon: None,
+            prefix_prime_icon: None,
             clearable: false,
             masked: false,
             disabled: false,
@@ -1275,8 +1437,69 @@ impl BohrInput {
         self
     }
 
+    /// Describe this actual input in its owning component's selector tree.
+    pub fn css_semantic(mut self, semantic: twilight_theme::native_style::Element) -> Self {
+        self.css_semantic = Some(semantic);
+        self
+    }
+
+    /// Use the component's complete CSS baseline as well as authored overrides.
+    pub fn css_full_style(mut self) -> Self {
+        self.css_full_style = true;
+        self
+    }
+
+    /// Use the owning CSS outline rather than the filled native focus shadow.
+    pub fn css_focus_style(mut self) -> Self {
+        self.css_focus_style = true;
+        self
+    }
+
+    /// A soft-wrapping native text area. Enter inserts a newline; Tab leaves the field.
+    pub fn multiline(mut self, rows: usize) -> Self {
+        self.rows = rows.max(2);
+        self
+    }
+    /// A text area's line advance and vertical inset, including selection and IME geometry.
+    pub fn row_metrics(mut self, line_height: f32, inset: f32) -> Self {
+        self.row_metrics = Some((line_height, inset));
+        self
+    }
+    pub fn max_length(mut self, limit: usize) -> Self {
+        self.max_length = Some(limit);
+        self
+    }
+    pub fn font_size(mut self, size: f32) -> Self {
+        self.font_size = size;
+        self
+    }
+    pub fn read_only(mut self,value:bool)->Self{self.read_only=value;self}
+    pub fn locate(mut self,request:Option<TextSelectionRequest>)->Self{self.locate=request;self}
+
+    pub fn select_on_mount(mut self, select: bool) -> Self {
+        self.select_on_mount = select;
+        self
+    }
+    pub fn on_cancel(mut self, callback: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_cancel = Some(Rc::new(callback));
+        self
+    }
+
+    pub fn on_composition(
+        mut self,
+        callback: impl Fn(crate::settings_text_input::CompositionEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_composition = Some(Rc::new(callback));
+        self
+    }
+
     pub fn prefix_icon(mut self, slot: ThemeIconSlot) -> Self {
         self.prefix_icon = Some(slot);
+        self
+    }
+
+    pub fn prefix_prime_icon(mut self, name: &'static str, size: f32) -> Self {
+        self.prefix_prime_icon = Some((name, size));
         self
     }
 
@@ -1311,6 +1534,11 @@ impl BohrInput {
         self
     }
 
+    /// Commit a field once on Enter or focus loss rather than on each keystroke.
+    pub fn commit_on_blur(mut self) -> Self {
+        self.commit_on_blur = true;
+        self
+    }
     pub fn on_change(mut self, handler: impl Fn(String, &mut Window, &mut App) + 'static) -> Self {
         self.on_change = Some(Rc::new(handler));
         self
@@ -1335,7 +1563,10 @@ impl Styled for BohrInput {
 
 impl RenderOnce for BohrInput {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = ActiveThemeState::try_global(cx);
+        let theme = ActiveThemeState::for_window(window, cx);
+        let foreground = theme
+            .map(|t| t.palette.fg)
+            .unwrap_or_else(gpui::Hsla::white);
         let bg = theme
             .map(|t| t.palette.card_bg)
             .unwrap_or_else(|| hsla_from_rgb_u8(24, 24, 28, 1.0));
@@ -1345,7 +1576,6 @@ impl RenderOnce for BohrInput {
         let focus_col = theme
             .map(|t| t.palette.primary)
             .unwrap_or_else(|| hsla_from_rgb_u8(37, 99, 235, 1.0));
-        let fg = theme.map(|t| t.palette.fg).unwrap_or_else(Hsla::white);
         let muted = theme
             .map(|t| t.palette.fg_muted)
             .unwrap_or_else(|| Hsla::white().opacity(0.55));
@@ -1356,41 +1586,122 @@ impl RenderOnce for BohrInput {
             .map(|t| t.palette.search_radius)
             .unwrap_or_else(|| px(10.0));
 
-        let focus_key = ElementId::Name(SharedString::from(format!("{}-focus", self.id)));
-        let fh = match self.focus_handle {
-            Some(ref fh) => fh.clone(),
-            None => window
-                .use_keyed_state(focus_key, cx, |_, cx| cx.focus_handle())
-                .read(cx)
-                .clone(),
-        };
+            let search_dark = theme.is_some_and(|t| t.palette.is_dark);
+            let search_surface = theme.and_then(|t| t.tokens.color_opt("--te-settings-search-bg"))
+                .unwrap_or_else(|| if search_dark { Hsla::white().opacity(0.08) } else { gpui::rgb(0xeef0f3).into() });
+        let editor_key = ElementId::Name(SharedString::from(format!("{}-native-editor", self.id)));
+        let editor = window.use_keyed_state(editor_key, cx, |window, cx| {
+            crate::settings_text_input::SettingsTextInput::new_with_focus(
+                self.id.to_string(),
+                self.value.to_string(),
+                self.focus_handle.clone(),
+                window,
+                cx,
+            )
+        });
+        let on_submit = self.on_submit.clone();
+        editor.update(cx, |editor, _| {
+            editor.configure_inline(
+                &self.value,
+                crate::settings_text_input::InlineInputOptions {
+                    placeholder: self.placeholder.to_string(),
+                    masked: self.masked,
+                    disabled: self.disabled,
+                    font_size: self.font_size,
+                },
+                self.on_change.clone(),
+                on_submit.map(|callback| {
+                    Rc::new(move |value: String, window: &mut Window, cx: &mut App| {
+                        callback(&value, window, cx)
+                    }) as Rc<dyn Fn(String, &mut Window, &mut App)>
+                }),
+            )
+        });
+        editor.update(cx, |editor, _| {
+            editor.set_name_motion(self.animated_name);
+            editor.set_commit_on_blur(self.commit_on_blur);
+            editor.set_navigation(self.navigation.clone());
+            editor.set_max_length(self.max_length);
+            editor.set_read_only(self.read_only);
+            editor.multiline(self.rows > 1);
+            editor.set_row_metrics(self.row_metrics);
+            editor.set_cancel(self.on_cancel.clone());
+            editor.set_composition_callback(self.on_composition.clone());
+        });
+        if cx.try_global::<crate::audit::NativeUiAudit>().is_some() {
+            cx.global_mut::<crate::audit::NativeUiAudit>()
+                .text_inputs.insert(self.id.to_string(), editor.downgrade());
+        }
+        if let Some(request)=self.locate.as_ref().filter(|r|r.pending.swap(false,std::sync::atomic::Ordering::Relaxed)){
+            editor.update(cx,|e,cx|e.focus_native_range(request.range.clone(),window,cx));
+        }
+        if self.select_on_mount {
+            let mounted =
+                window.use_keyed_state((self.id.clone(), "selected-on-mount"), cx, |_, _| false);
+            if !*mounted.read(cx) {
+                mounted.update(cx, |mounted, _| *mounted = true);
+                editor.update(cx, |editor, cx| editor.focus_and_select(window, cx));
+            }
+        }
+        let fh = editor.read(cx).focus_handle();
         let is_focused = fh.is_focused(window);
+        let css_focus = self.css_focus_style && crate::native_style_scope::current(window, cx).is_some();
+        if cx.try_global::<crate::audit::NativeUiAudit>().is_some() {
+            cx.global_mut::<crate::audit::NativeUiAudit>().values.insert(
+                format!("native-input-focus:{}", self.id),
+                serde_json::json!({"focused": is_focused, "focusVisible": is_focused && window.last_input_was_keyboard()}).to_string(),
+            );
+        }
         let show_placeholder = self.value.is_empty();
-        let display_text =
-            Self::format_display_text(self.value.as_ref(), self.placeholder.as_ref(), self.masked);
+        let settings_search = self.settings_search;
+        let palette_style = self.palette_style;
 
+        let mut semantic = self.css_semantic.unwrap_or_else(|| twilight_theme::native_style::Element::new(if self.rows > 1 { "textarea" } else { "input" }, &[]));
+        semantic.state.disabled = self.disabled;
+        semantic.state.focus = is_focused;
+        semantic.state.focus_visible = is_focused && window.last_input_was_keyboard();
+        if self.masked { semantic.attributes.insert("type".into(), "password".into()); }
+        let css = if settings_search {
+            let mut wrapper = twilight_theme::native_style::Element::new("div", &["settings-search-box", "settings-nav-search"]);
+            wrapper.state.focus_within = is_focused;
+            crate::native_style_scope::ControlStyle::new(wrapper, window, cx)
+        } else {
+            crate::native_style_scope::ControlStyle::new(semantic.clone(), window, cx)
+        }.full_style(self.css_full_style);
+        let text_control = if settings_search {
+            semantic.id = "settings-search-input".into();
+            semantic.classes.push("settings-search-input".into());
+            semantic.attributes.insert("type".into(), "text".into());
+            css.descendant(semantic)
+        } else { css.clone() };
         let mut field = div().id(self.id.clone());
-        *field.style() = self.style;
         field = field
             .flex()
             .items_center()
             .gap(px(8.0))
-            .h(px(CONTROL_HEIGHT_FIELD_PX))
+            .h(if self.rows > 1 {
+                editor.read(cx).rows_height(self.rows)
+            } else {
+                px(CONTROL_HEIGHT_FIELD_PX)
+            })
+            .when(self.rows > 1, |f| f.relative().py(px(10.)))
             .px(px(12.0))
             .rounded(radius)
             .bg(bg)
             .border_1()
-            .border_color(if is_focused { focus_col } else { border })
+            .border_color(if is_focused && !css_focus { focus_col } else { border })
             .text_size(px(14.0))
             .track_focus(&fh);
 
         if !self.disabled {
             let fh_click = fh;
+            let focus_editor = editor.clone();
             field = field.on_mouse_down(MouseButton::Left, move |_, win, app| {
-                win.focus(&fh_click, app);
+                if focus_editor.read(app).accepts_pointer() { win.focus(&fh_click, app); }
+                else { win.prevent_default(); }
             });
         }
-        if is_focused {
+        if is_focused && !css_focus {
             field = field.shadow(vec![gpui::BoxShadow {
                 color: focus_col.opacity(0.16),
                 offset: point(px(0.0), px(0.0)),
@@ -1400,19 +1711,60 @@ impl RenderOnce for BohrInput {
             }]);
         }
 
-        if let Some(slot) = self.prefix_icon {
-            field = field.child(ThemeIcon::new(slot).size(px(15.0)).color(muted));
+        if let Some((name, size)) = self.prefix_prime_icon {
+            field = field.child(crate::icons::prime_icon(name, px(size), muted));
+        } else if let Some(slot) = self.prefix_icon {
+            field = field.child(if self.settings_search {
+                crate::icons::prime_icon("search", px(14.0), muted)
+            } else {
+                ThemeIcon::new(slot)
+                    .size(px(15.0))
+                    .color(muted)
+                    .into_any_element()
+            });
         }
-
         field = field.child(
             div()
                 .flex_1()
                 .min_w_0()
-                .text_ellipsis()
-                .text_color(if show_placeholder { muted } else { fg })
-                .child(display_text),
+                .h_full()
+                .when(settings_search, |s| s.px(px(2.)).py(px(1.)))
+                .when(palette_style, |s| s.px(px(2.)).py(px(1.)))
+                .child(editor.clone()),
         );
 
+        if self.rows > 1 && !self.disabled {
+            let rows = self.rows;
+            let handle = editor.clone();
+            let id = format!("{}-resize", self.id);
+            let obs = id.clone();
+            field = field.child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .right_0()
+                    .on_children_prepainted(move |b, _, cx| {
+                        crate::audit::record(obs.clone(), b, cx)
+                    })
+                    .child(
+                        div()
+                            .id(id)
+                            .size(px(12.))
+                            .cursor(gpui::CursorStyle::ResizeUpDown)
+                            .text_size(px(10.))
+                            .text_color(muted)
+                            .child("◢")
+                            .on_mouse_down(MouseButton::Left, move |ev, w, cx| {
+                                handle.update(cx, |this, cx| {
+                                    this.begin_resize(ev.position.y, rows);
+                                    cx.notify();
+                                });
+                                w.refresh();
+                                cx.stop_propagation();
+                            }),
+                    ),
+            );
+        }
         if self.clearable && !show_placeholder && !self.disabled {
             let clear_id = ElementId::Name(SharedString::from(format!("{}-clear", self.id)));
             let on_clr = self.on_clear.clone();
@@ -1420,7 +1772,7 @@ impl RenderOnce for BohrInput {
             field = field.child(
                 div()
                     .id(clear_id)
-                    .size(px(22.0))
+                    .size(px(if settings_search { 26. } else { 22. }))
                     .rounded(px(999.0))
                     .flex()
                     .items_center()
@@ -1434,55 +1786,75 @@ impl RenderOnce for BohrInput {
                             c(String::new(), win, app);
                         }
                     })
-                    .child(
+                    .child(if settings_search {
+                        crate::icons::prime_icon("times", px(14.), muted)
+                    } else {
                         ThemeIcon::new(ThemeIconSlot::LibraryClear)
                             .size(px(12.0))
-                            .color(muted),
-                    ),
+                            .color(muted)
+                            .into_any_element()
+                    }),
             );
         }
 
         if self.disabled {
             field = field.opacity(0.5);
-        } else {
-            let current = self.value.to_string();
-            let on_chg = self.on_change;
-            let on_sub = self.on_submit;
-            field = field.on_key_down(move |ev: &KeyDownEvent, win, app| {
-                match ev.keystroke.key.as_str() {
-                    "enter" => {
-                        if let Some(ref sub) = on_sub {
-                            sub(&current, win, app);
-                        }
-                    }
-                    "backspace" => {
-                        if let Some(ref chg) = on_chg {
-                            let mut next = current.clone();
-                            next.pop();
-                            chg(next, win, app);
-                        }
-                    }
-                    "escape" => {
-                        if let Some(ref chg) = on_chg {
-                            chg(String::new(), win, app);
-                        }
-                    }
-                    _ => {
-                        if let Some(ref key_char) = ev.keystroke.key_char {
-                            if !ev.keystroke.modifiers.control && !ev.keystroke.modifiers.alt {
-                                if let Some(ref chg) = on_chg {
-                                    let mut next = current.clone();
-                                    next.push_str(key_char);
-                                    chg(next, win, app);
-                                }
-                            }
-                        }
-                    }
-                }
-            });
         }
 
-        field
+        if settings_search {
+            field = field.h(px(40.)).rounded_full().text_color(muted).font_weight(gpui::FontWeight::MEDIUM)
+                .bg(search_surface).border_color(if is_focused {focus_col.opacity(0.55)} else if search_dark {Hsla::white().opacity(0.12)} else {Hsla::from(gpui::rgb(0x0f172a)).opacity(0.06)});
+        }
+        use gpui::Refineable;
+        if palette_style {
+            let border_width = window.scale_factor().floor() / window.scale_factor();
+            field = field
+                .h(px(46.75 + 2. * border_width))
+                .gap(px(12.))
+                .rounded(px(9.))
+                .bg(gpui::transparent_black())
+                .border(px(border_width))
+                .text_color(foreground)
+                .font_weight(gpui::FontWeight::NORMAL)
+                .shadow(vec![])
+                .when(is_focused, |field| {
+                    // Absolute children start at the parent's inner border edge.
+                    // Include that border so the source's 1px outer ring does
+                    // not collapse onto the field border at fractional DPI.
+                    field.relative().child(
+                        div().absolute().inset(px(-1. - border_width)).rounded(px(10.))
+                            .border_1().border_color(focus_col),
+                    )
+                });
+        }
+        field.style().refine(&self.style);
+        let text_css = text_control.input_text_style(foreground, muted, focus_col.opacity(0.3));
+        let input_patch=text_control.patch().unwrap_or_default();
+        editor.update(cx, |editor,_|editor.set_css_interaction(input_patch.pointer_events,input_patch.display.as_deref()!=Some("none"),input_patch.visibility));
+        editor.update(cx, |editor, _| { editor.set_inline_font_size(text_control.font_size(self.font_size)); editor.set_text_css(text_css); });
+        if self.rows > 1 && self.css_full_style {
+            let metrics = css.textarea_metrics(self.row_metrics.unwrap_or((24.5, 10.)));
+            editor.update(cx, |editor, _| editor.set_row_metrics(Some(metrics)));
+            field = field.h(editor.read(cx).rows_height(self.rows));
+        }
+        let css_hover = css.clone();
+        let css_active = css.clone();
+        let css_visible = css.clone();
+        let field = css.apply(field);
+        // Input-only typography belongs to the editor, not its sibling icons.
+        let input_text_style=settings_search.then(||text_control.apply(StyleRefinement::default()).text);
+        editor.update(cx,|editor,_|editor.set_css_text_style(input_text_style));
+        let outline = if css_focus && is_focused { css.solid_outline() } else { None };
+        field.when_some(outline, |field, (width, offset, color, radius)| {
+            let edge = -(width + offset);
+            field.relative().child(
+                div().absolute().top(edge).bottom(edge).left(edge).right(edge)
+                    .border(width).border_color(color).rounded((radius - edge).max(px(0.))),
+            )
+        })
+            .hover(move |s| css_hover.hover(s))
+            .active(move |s| css_active.active(s))
+            .focus_visible(move |s| css_visible.focus_visible(s))
     }
 }
 
@@ -1490,20 +1862,59 @@ impl RenderOnce for BohrInput {
 #[derive(IntoElement)]
 pub struct SearchField {
     inner: BohrInput,
+    custom_placeholder: bool,
 }
 
 impl SearchField {
+    pub fn palette_style(mut self) -> Self {
+        self.inner.palette_style = true;
+        self.inner.font_size = 15.;
+        self.inner.prefix_prime_icon = Some(("search", 14.));
+        self.inner.clearable = false;
+        self
+    }
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.inner = self.inner.disabled(disabled);
+        self
+    }
+    pub fn on_cancel(mut self, callback: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.inner = self.inner.on_cancel(callback);
+        self
+    }
+
+    pub fn on_composition(
+        mut self,
+        callback: impl Fn(crate::settings_text_input::CompositionEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.inner = self.inner.on_composition(callback);
+        self
+    }
     pub fn new(id: impl Into<ElementId>, query: impl Into<SharedString>) -> Self {
         Self {
             inner: BohrInput::new(id, query)
                 .prefix_icon(ThemeIconSlot::LibrarySearch)
                 .placeholder("搜索曲目、歌手或专辑...")
                 .clearable(true),
+            custom_placeholder: false,
         }
+    }
+
+    pub fn settings_style(mut self) -> Self {
+        self.inner.settings_search = true;
+        self
+    }
+
+    pub fn on_navigation_key(
+        mut self,
+        handler: impl Fn(&str, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.inner.navigation = Some(Rc::new(move |key, window, cx| handler(&key, window, cx)));
+        self
     }
 
     pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
         self.inner = self.inner.placeholder(placeholder);
+        self.custom_placeholder = true;
         self
     }
 
@@ -1535,7 +1946,16 @@ impl Styled for SearchField {
 }
 
 impl RenderOnce for SearchField {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if !self.custom_placeholder {
+            let locale = crate::ActiveLocaleState::current(cx);
+            self.inner.placeholder = crate::l(
+                locale,
+                "搜索曲目、歌手或专辑...",
+                "Search tracks, artists, or albums...",
+            )
+            .into();
+        }
         self.inner
     }
 }
@@ -1559,11 +1979,21 @@ impl SelectOption {
 /// Dropdown select trigger + anchored [`PopoverSurface`] option list.
 #[derive(IntoElement)]
 pub struct BohrSelect {
+    css_semantic: Option<twilight_theme::native_style::Element>,
+    css_full_style: bool,
     id: ElementId,
     selected_id: SharedString,
     options: Vec<SelectOption>,
+    disabled_options: Vec<SharedString>,
     open: bool,
     disabled: bool,
+    settings_style: bool,
+    compact_surface: Option<(Hsla, Hsla, Hsla)>,
+    menu_background: Option<Hsla>,
+    inline_metrics: Option<(f32, f32)>,
+    accessible_label: Option<SharedString>,
+    css_classes: Vec<String>,
+    on_menu_outside: Option<Rc<dyn Fn(&gpui::MouseDownEvent, &mut Window, &mut App)>>,
     on_toggle: Option<Rc<dyn Fn(bool, &mut Window, &mut App)>>,
     on_select: Option<Rc<dyn Fn(&SharedString, &mut Window, &mut App)>>,
     style: StyleRefinement,
@@ -1576,15 +2006,72 @@ impl BohrSelect {
         options: Vec<SelectOption>,
     ) -> Self {
         Self {
+            css_semantic: None,
+            css_full_style: false,
             id: id.into(),
             selected_id: selected_id.into(),
             options,
+            disabled_options: Vec::new(),
             open: false,
             disabled: false,
+            settings_style: false,
+            compact_surface: None,
+            menu_background: None,
+            inline_metrics: None,
+            accessible_label: None,
+            css_classes: Vec::new(),
+            on_menu_outside: None,
             on_toggle: None,
             on_select: None,
             style: StyleRefinement::default(),
         }
+    }
+
+    /// Keep unavailable choices visible without accepting input.
+    pub fn disabled_options(mut self, choices: Vec<SharedString>) -> Self {
+        self.disabled_options = choices;
+        self
+    }
+
+    pub fn inline_metrics(mut self, height: f32, font_size: f32) -> Self {
+        self.inline_metrics = Some((height, font_size));
+        self
+    }
+
+    /// Solid menu surface for form selects whose text follows the page palette.
+    pub fn menu_background(mut self, background: Hsla) -> Self {
+        self.menu_background = Some(background);
+        self
+    }
+
+    pub fn accessible_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessible_label = Some(label.into());
+        self
+    }
+
+    pub fn css_classes(mut self, classes: &[&str]) -> Self {
+        self.css_classes = classes.iter().map(|value| (*value).to_owned()).collect();
+        self
+    }
+
+    /// Describe the select trigger itself, retaining its native input handling.
+    pub fn css_semantic(mut self, semantic: twilight_theme::native_style::Element) -> Self {
+        self.css_semantic = Some(semantic);
+        self
+    }
+
+    pub fn css_full_style(mut self) -> Self {
+        self.css_full_style = true;
+        self
+    }
+
+    /// A parent popover can dismiss both levels when the click is outside both.
+    pub fn on_menu_outside(
+        mut self,
+        handler: impl Fn(&gpui::MouseDownEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_menu_outside = Some(Rc::new(handler));
+        self
     }
 
     pub fn open(mut self, open: bool) -> Self {
@@ -1592,6 +2079,16 @@ impl BohrSelect {
         self
     }
 
+    pub fn settings_style(mut self) -> Self {
+        self.settings_style = true;
+        self
+    }
+
+    /// A 30px inline field embedded in a tinted console, not a settings card.
+    pub fn compact_surface(mut self, bg: Hsla, ink: Hsla, border: Hsla) -> Self {
+        self.compact_surface = Some((bg, ink, border));
+        self
+    }
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
@@ -1618,8 +2115,13 @@ impl Styled for BohrSelect {
 }
 
 impl RenderOnce for BohrSelect {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = ActiveThemeState::try_global(cx);
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let mut semantic = self.css_semantic.unwrap_or_else(|| twilight_theme::native_style::Element::new("select", &self.css_classes.iter().map(String::as_str).collect::<Vec<_>>()));
+        semantic.state.disabled = self.disabled;
+        let css = crate::native_style_scope::ControlStyle::new(semantic, window, cx).full_style(self.css_full_style);
+        let css_focus = css.clone();
+        let css_hover = css.clone();
+        let theme = ActiveThemeState::for_window(window, cx);
         let bg = theme
             .map(|t| t.palette.card_bg)
             .unwrap_or_else(|| hsla_from_rgb_u8(28, 30, 36, 1.0));
@@ -1650,14 +2152,22 @@ impl RenderOnce for BohrSelect {
             .map(|opt| opt.label.clone())
             .unwrap_or_else(|| self.selected_id.clone());
 
+        let audit_id = format!("{}-trigger", self.id);
+        let inline = self.inline_metrics.is_some();
         let mut trigger = div()
+            .on_children_prepainted(move |bounds, _, cx| {
+                crate::audit::record(audit_id.clone(), bounds, cx)
+            })
             .id(ElementId::Name(SharedString::from(format!(
                 "{}-trigger",
                 self.id
             ))))
+            .relative()
             .flex()
             .items_center()
             .justify_between()
+            .min_w_0()
+            .overflow_hidden()
             .gap(px(8.0))
             .h(px(CONTROL_HEIGHT_FIELD_PX))
             .px(px(12.0))
@@ -1667,26 +2177,138 @@ impl RenderOnce for BohrSelect {
             .border_color(if self.open { primary } else { border })
             .text_size(px(13.0))
             .text_color(fg)
-            .child(div().text_ellipsis().child(selected_label))
             .child(
-                ThemeIcon::new(ThemeIconSlot::NavigationCollapse)
-                    .size(px(12.0))
-                    .color(muted),
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .when(!inline, |d| d.text_ellipsis())
+                    .child(selected_label),
+            )
+            .child(
+                div().flex_shrink_0()
+                    .when(inline, |d| d.absolute().right(px(2.)).top(gpui::relative(0.5)).mt(px(-6.)))
+                    .child(
+                    ThemeIcon::new(ThemeIconSlot::NavigationCollapse)
+                        .size(px(12.0))
+                        .color(muted),
+                ),
             );
 
+        if self.settings_style {
+            let dark = theme.is_none_or(|theme| theme.palette.is_dark);
+            trigger = trigger
+                .h(px(36.))
+                .rounded(px(8.))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .bg(if dark {
+                    gpui::rgb(0x181818)
+                } else {
+                    gpui::rgb(0xffffff)
+                })
+                .text_color(if dark {
+                    gpui::rgb(0xf7f7f2)
+                } else {
+                    gpui::rgb(0x1a1a1a)
+                })
+                .border(px(window.scale_factor().floor() / window.scale_factor()))
+                .shadow(crate::theme_cx::settings_shadow(theme, dark, false));
+        }
+
+        if let Some((bg, ink, line)) = self.compact_surface {
+            trigger = trigger
+                .h(px(30.))
+                .rounded(px(8.))
+                .px(px(7.))
+                .gap(px(4.))
+                .text_size(px(11.))
+                .line_height(px(18.))
+                .text_color(ink)
+                .bg(bg)
+                .border_color(if self.open { ink.opacity(0.5) } else { line });
+        }
+        if let Some((height, font_size)) = self.inline_metrics {
+            trigger = trigger.h(px(height)).pl(px(4.)).pr(px(14.)).text_size(px(font_size)).line_height(px(font_size * 1.5));
+        }
+        if let Some(label) = self.accessible_label {
+            trigger = trigger.aria_label(label);
+        }
+        if self.settings_style || self.compact_surface.is_some() || self.inline_metrics.is_some() {
+            trigger = trigger
+                .role(gpui::Role::ComboBox)
+                .focusable()
+                .tab_stop(!self.disabled)
+                .aria_expanded(self.open)
+                .focus_visible(move |s| {
+                    css_focus.focus_visible(s.border_color(primary).shadow(vec![gpui::BoxShadow {
+                        color: primary,
+                        offset: point(px(0.), px(0.)),
+                        blur_radius: px(0.),
+                        spread_radius: px(2.),
+                        inset: false,
+                    }]))
+                });
+            if !self.disabled {
+                let options = self
+                    .options
+                    .iter()
+                    .filter(|o| !self.disabled_options.contains(&o.id))
+                    .map(|o| o.id.clone())
+                    .collect::<Vec<_>>();
+                let index = options
+                    .iter()
+                    .position(|id| *id == self.selected_id)
+                    .unwrap_or(0);
+                let choose = self.on_select.clone();
+                let toggle = self.on_toggle.clone();
+                let open = self.open;
+                trigger = trigger.on_key_down(move |ev, win, cx| {
+                    if options.is_empty() {
+                        return;
+                    }
+                    let next = match ev.keystroke.key.as_str() {
+                        "up" => Some(index.saturating_sub(1)),
+                        "down" => Some((index + 1).min(options.len() - 1)),
+                        "home" => Some(0),
+                        "end" => Some(options.len() - 1),
+                        "space" | "enter" => {
+                            if let Some(t) = &toggle {
+                                t(!open, win, cx)
+                            }
+                            None
+                        }
+                        "escape" if open => {
+                            if let Some(t) = &toggle {
+                                t(false, win, cx)
+                            }
+                            None
+                        }
+                        _ => return,
+                    };
+                    if let Some(i) = next
+                        && let Some(f) = &choose
+                    {
+                        f(&options[i], win, cx)
+                    }
+                    cx.stop_propagation();
+                    win.prevent_default();
+                });
+            }
+        }
         if self.disabled {
             trigger = trigger.opacity(0.5);
         } else {
-            trigger = trigger.cursor_pointer().hover(move |s| s.bg(hover_bg));
+            trigger = trigger.cursor_pointer().hover(move |s| css_hover.hover(s.bg(hover_bg)));
             if let Some(toggle_cb) = self.on_toggle.clone() {
                 let next_open = !self.open;
                 trigger = trigger.on_click(move |_, win, app| toggle_cb(next_open, win, app));
             }
         }
 
-        let mut root = div().relative().flex().flex_col();
+        let mut root = div().relative().flex().flex_col().min_w_0();
         *root.style() = self.style;
-        root = root.child(trigger);
+        root = root.child(css.apply(trigger));
 
         if self.open && !self.options.is_empty() {
             let pop_id = ElementId::Name(SharedString::from(format!("{}-popover", self.id)));
@@ -1695,14 +2317,22 @@ impl RenderOnce for BohrSelect {
                 .padding(px(4.0))
                 .min_w(px(160.0))
                 .gap(px(2.0));
+            if let Some(background) = self.menu_background {
+                pop = pop.use_glass(false).bg(background);
+            }
 
             for (idx, opt) in self.options.into_iter().enumerate() {
+                let enabled = !self.disabled_options.contains(&opt.id);
                 let is_selected = opt.id == self.selected_id;
                 let item_id = ElementId::Name(SharedString::from(format!("{}-opt-{idx}", self.id)));
                 let opt_id = opt.id;
                 let on_sel = self.on_select.clone();
                 let on_tog = self.on_toggle.clone();
+                let audit_id = item_id.to_string();
                 let mut item = div()
+                    .on_children_prepainted(move |bounds, _, cx| {
+                        crate::audit::record(audit_id.clone(), bounds, cx)
+                    })
                     .id(item_id)
                     .flex()
                     .items_center()
@@ -1717,15 +2347,19 @@ impl RenderOnce for BohrSelect {
                     } else {
                         Hsla::transparent_black()
                     })
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover_bg))
-                    .on_click(move |_, win, app| {
-                        if let Some(ref sel) = on_sel {
-                            sel(&opt_id, win, app);
-                        }
-                        if let Some(ref tog) = on_tog {
-                            tog(false, win, app);
-                        }
+                    .role(gpui::Role::ListBoxOption)
+                    .when(!enabled, |e| e.opacity(0.4))
+                    .when(enabled, |e| {
+                        e.cursor_pointer().hover(move |s| s.bg(hover_bg)).on_click(
+                            move |_, win, app| {
+                                if let Some(ref sel) = on_sel {
+                                    sel(&opt_id, win, app);
+                                }
+                                if let Some(ref tog) = on_tog {
+                                    tog(false, win, app);
+                                }
+                            },
+                        )
                     })
                     .child(div().text_ellipsis().child(opt.label));
 
@@ -1745,7 +2379,16 @@ impl RenderOnce for BohrSelect {
                         .snap_to_window()
                         .anchor(Anchor::TopLeft)
                         .offset(point(px(0.0), px(4.0)))
-                        .child(div().occlude().child(pop)),
+                        .child(
+                            div()
+                                .occlude()
+                                .when_some(self.on_menu_outside, |el, cb| {
+                                    el.on_mouse_down_out(move |event, window, cx| {
+                                        cb(event, window, cx)
+                                    })
+                                })
+                                .child(pop),
+                        ),
                 )
                 .with_priority(10),
             );
@@ -1773,8 +2416,8 @@ impl Default for ExplicitBadge {
 }
 
 impl RenderOnce for ExplicitBadge {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = ActiveThemeState::try_global(cx);
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = ActiveThemeState::for_window(window, cx);
         let bg = theme
             .map(|t| t.palette.neutral_500)
             .unwrap_or_else(|| hsla_from_rgb_u8(100, 116, 139, 1.0));
@@ -1833,8 +2476,8 @@ impl CoverImg {
 }
 
 impl RenderOnce for CoverImg {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = ActiveThemeState::try_global(cx);
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = ActiveThemeState::for_window(window, cx);
         let placeholder_bg = theme
             .map(|t| t.palette.subtle_bg)
             .unwrap_or_else(|| hsla_from_rgb_u8(30, 41, 59, 0.7));
@@ -1943,6 +2586,7 @@ pub struct OverlayScrollbar {
     hovered_thumb: bool,
     scroll_handle: Option<ScrollHandle>,
     on_scroll_ratio: Option<Rc<dyn Fn(f32, &mut Window, &mut App)>>,
+    horizontal: bool,
 }
 
 impl OverlayScrollbar {
@@ -1962,6 +2606,7 @@ impl OverlayScrollbar {
             hovered_thumb: false,
             scroll_handle: None,
             on_scroll_ratio: None,
+            horizontal: false,
         }
     }
 
@@ -1972,6 +2617,15 @@ impl OverlayScrollbar {
         let max_off = handle.max_offset().y.max(px(0.0));
         let offset = (-handle.offset().y).clamp(px(0.0), max_off);
         Self::new(id, viewport, viewport + max_off, offset).scroll_handle(handle.clone())
+    }
+
+    pub fn horizontal_from_scroll_handle(id: impl Into<ElementId>, handle: &ScrollHandle) -> Self {
+        let viewport = handle.bounds().size.width.max(px(0.));
+        let max_offset = handle.max_offset().x.max(px(0.));
+        let mut bar = Self::new(id, viewport, viewport + max_offset,
+            (-handle.offset().x).clamp(px(0.), max_offset)).scroll_handle(handle.clone());
+        bar.horizontal = true;
+        bar
     }
 
     pub fn near(mut self, near: bool) -> Self {
@@ -2005,7 +2659,8 @@ impl OverlayScrollbar {
 
 impl RenderOnce for OverlayScrollbar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = ActiveThemeState::try_global(cx);
+        let horizontal = self.horizontal;
+        let theme = ActiveThemeState::for_window(window, cx);
         let thumb_idle = theme
             .map(|t| t.palette.scrollbar_thumb)
             .unwrap_or_else(|| hsla_from_rgb_u8(212, 212, 216, 0.28));
@@ -2020,15 +2675,15 @@ impl RenderOnce for OverlayScrollbar {
             24.0,
         ) else {
             return div()
-                .w(px(SCROLLBAR_TRACK_WIDTH_PX))
-                .h_full()
+                .when(horizontal, |d| d.h(px(SCROLLBAR_TRACK_WIDTH_PX)).w_full())
+                .when(!horizontal, |d| d.w(px(SCROLLBAR_TRACK_WIDTH_PX)).h_full())
                 .into_any_element();
         };
 
         let (bounds_slot, dragging_slot) = use_persistent_drag_state(&self.id, window, cx);
         let is_dragging = *dragging_slot.lock();
         let visible = self.near || self.active || self.hovered_thumb || is_dragging;
-        let thumb_w = if self.hovered_thumb || is_dragging {
+        let thumb_w = if self.hovered_thumb || is_dragging || (horizontal && self.near) {
             SCROLLBAR_THUMB_HOVER_PX
         } else {
             SCROLLBAR_THUMB_IDLE_PX
@@ -2048,16 +2703,16 @@ impl RenderOnce for OverlayScrollbar {
         let track = div()
             .id(self.id)
             .relative()
-            .w(px(SCROLLBAR_TRACK_WIDTH_PX))
-            .h_full()
+            .when(horizontal, |d| d.h(px(SCROLLBAR_TRACK_WIDTH_PX)).w_full())
+            .when(!horizontal, |d| d.w(px(SCROLLBAR_TRACK_WIDTH_PX)).h_full())
             .bg(Hsla::transparent_black())
             .child(
                 div()
                     .absolute()
-                    .top(px(top_px))
-                    .left(px(thumb_left))
-                    .w(px(thumb_w))
-                    .h(px(height_px))
+                    .when(horizontal, |d| d.left(px(top_px)).top(px(thumb_left))
+                        .w(px(height_px)).h(px(thumb_w)))
+                    .when(!horizontal, |d| d.top(px(top_px)).left(px(thumb_left))
+                        .w(px(thumb_w)).h(px(height_px)))
                     .rounded(px(999.0))
                     .bg(thumb_color),
             );
@@ -2069,11 +2724,17 @@ impl RenderOnce for OverlayScrollbar {
             bounds_slot,
             dragging_slot,
             Rc::new(move |rect, pos, _committed, window, app| {
-                let ratio = pointer_vertical_ratio(rect, pos.y);
+                let ratio = if horizontal { pointer_horizontal_ratio(rect, pos.x) }
+                    else { pointer_vertical_ratio(rect, pos.y) };
                 if let Some(ref handle) = handle_opt {
                     let cur = handle.offset();
-                    let max_y = f32::from(handle.max_offset().y).max(0.0);
-                    handle.set_offset(point(cur.x, px(-(ratio * max_y))));
+                    if horizontal {
+                        let max_x = f32::from(handle.max_offset().x).max(0.);
+                        handle.set_offset(point(px(-(ratio * max_x)), cur.y));
+                    } else {
+                        let max_y = f32::from(handle.max_offset().y).max(0.0);
+                        handle.set_offset(point(cur.x, px(-(ratio * max_y))));
+                    }
                     window.refresh();
                 }
                 if let Some(ref cb) = cb_opt {
@@ -2091,4 +2752,9 @@ fn pointer_vertical_ratio(bounds: &Bounds<Pixels>, pointer_y: Pixels) -> f32 {
         return 0.0;
     }
     ((pointer_y - bounds.origin.y) / bounds.size.height).clamp(0.0, 1.0)
+}
+
+fn pointer_horizontal_ratio(bounds: &Bounds<Pixels>, pointer_x: Pixels) -> f32 {
+    if bounds.size.width <= px(0.) { return 0.; }
+    ((pointer_x - bounds.origin.x) / bounds.size.width).clamp(0., 1.)
 }

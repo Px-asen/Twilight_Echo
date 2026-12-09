@@ -3,6 +3,9 @@
 
 #[path = "icons_data.rs"]
 mod icons_data;
+mod icons_home_data {
+    include!("icons_home_data.rs");
+}
 
 use crate::theme_cx::{ActiveThemeState, hsla_from_rgb_u8};
 use base64::Engine as _;
@@ -21,7 +24,6 @@ const SVG_PREV_SOLID: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBo
 const SVG_HIFI_SLIDERS: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1024 1024\" fill=\"currentColor\"><path d=\"M213 96a37 37 0 0 1 37 37v187h-74V133a37 37 0 0 1 37-37zM176 520h74v371a37 37 0 0 1-74 0V520zM109 320h208a24 24 0 0 1 24 24v152a24 24 0 0 1-24 24H109a24 24 0 0 1-24-24V344a24 24 0 0 1 24-24zM157 392v56h112v-56H157zM512 96a37 37 0 0 1 37 37v387h-74V133a37 37 0 0 1 37-37zM475 720h74v171a37 37 0 0 1-74 0V720zM408 520h208a24 24 0 0 1 24 24v152a24 24 0 0 1-24 24H408a24 24 0 0 1-24-24V544a24 24 0 0 1 24-24zM456 592v56h112v-56H456zM811 96a37 37 0 0 1 37 37v107h-74V133a37 37 0 0 1 37-37zM774 440h74v451a37 37 0 0 1-74 0V440zM707 240h208a24 24 0 0 1 24 24v152a24 24 0 0 1-24 24H707a24 24 0 0 1-24-24V264a24 24 0 0 1 24-24zM755 312v56h112v-56H755z\" fill-rule=\"evenodd\"/></svg>";
 const SVG_MINI_PLAYER: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1024 1024\" fill=\"currentColor\"><path d=\"M171 170h682a86 86 0 0 1 86 86v512a86 86 0 0 1-86 86H171a86 86 0 0 1-86-86V256a86 86 0 0 1 86-86zM187 244h650a28 28 0 0 1 28 28v480a28 28 0 0 1-28 28H187a28 28 0 0 1-28-28V272a28 28 0 0 1 28-28zM534 448h234a42 42 0 0 1 42 42v172a42 42 0 0 1-42 42H534a42 42 0 0 1-42-42V490a42 42 0 0 1 42-42zM574 518h154a12 12 0 0 1 12 12v92a12 12 0 0 1-12 12H574a12 12 0 0 1-12-12v-92a12 12 0 0 1 12-12z\" fill-rule=\"evenodd\"/></svg>";
 const SVG_QUEUE_LIST: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1024 1024\" fill=\"currentColor\"><path d=\"M144 212a44 44 0 1 1 0 88a44 44 0 1 1 0-88zM144 468a44 44 0 1 1 0 88a44 44 0 1 1 0-88zM144 724a44 44 0 1 1 0 88a44 44 0 1 1 0-88zM357 219h526a37 37 0 0 1 0 74H357a37 37 0 0 1 0-74zM357 475h526a37 37 0 0 1 0 74H357a37 37 0 0 1 0-74zM357 731h526a37 37 0 0 1 0 74H357a37 37 0 0 1 0-74z\"/></svg>";
-const SVG_PLAYING_BARS: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1024 1024\" fill=\"currentColor\"><path d=\"M240 424h8a76 76 0 0 1 76 76v304a76 76 0 0 1-76 76h-8a76 76 0 0 1-76-76V500a76 76 0 0 1 76-76zM508 144h8a76 76 0 0 1 76 76v584a76 76 0 0 1-76 76h-8a76 76 0 0 1-76-76V220a76 76 0 0 1 76-76zM776 296h8a76 76 0 0 1 76 76v432a76 76 0 0 1-76 76h-8a76 76 0 0 1-76-76V372a76 76 0 0 1 76-76z\"/></svg>";
 
 /// Crisp outline Lucide-compatible vector icons matching Electron's exact iconography across
 /// Settings, Appearance Dock, Locate FAB, Plugins, Streaming, Radio, Zones, and Task Center.
@@ -79,9 +81,39 @@ pub fn ui_svg_icon(bytes: &'static [u8], size: Pixels, color: impl Into<Hsla>) -
         .into_any_element()
 }
 
+/// Uses the packaged PrimeIcons font from Electron for settings and its legacy controls.
+pub fn prime_icon(name: &str, size: Pixels, color: impl Into<Hsla>) -> AnyElement {
+    div()
+        .size(size)
+        .flex_shrink_0()
+        .font_family("primeicons")
+        .font_weight(FontWeight::NORMAL)
+        .text_size(size)
+        .line_height(size)
+        .text_color(color.into())
+        .child(
+            crate::icons_prime_data::codepoint(name)
+                .map(|c| c.to_string())
+                .unwrap_or_default(),
+        )
+        .into_any_element()
+}
+
+/// Native equivalent of the registry's original <i class="pi pi-*"> / "ph ph-*" node.
+pub fn contribution_icon(classes:&str, size:Pixels, color:Hsla)->AnyElement {
+    let words=||classes.split_ascii_whitespace();
+    if words().any(|w| w=="pi") && let Some(key)=words().find_map(|w|w.strip_prefix("pi-")) { return prime_icon(key,size,color); }
+    static REGULAR:std::sync::LazyLock<std::collections::HashMap<&'static str,&'static str>>=std::sync::LazyLock::new(||
+        include_str!("icons_phosphor_classes.tsv").lines().filter_map(|line|line.split_once('\t')).collect());
+    let family=if words().any(|w|w=="ph-fill"){"Phosphor-Fill"}else if words().any(|w|w=="ph-bold"){"Phosphor-Bold"}else{"Phosphor"};
+    let glyph=words().filter(|w|!matches!(*w,"ph-fill"|"ph-bold")).find_map(|w|w.strip_prefix("ph-").and_then(|key|REGULAR.get(key))).copied().unwrap_or("");
+    div().size(size).text_size(size).line_height(size).font_family(family).font_weight(FontWeight::NORMAL).text_color(color).child(glyph).into_any_element()
+}
+
 /// Returns the static UTF-8 `<svg viewBox="0 0 1024 1024" ...>` bytes for `glyph` and `family`.
 pub fn phosphor_glyph_svg(glyph: &str, family: ThemeIconFamily) -> Option<&'static [u8]> {
     icons_data::phosphor_glyph_svg_bytes(glyph, family)
+        .or_else(|| icons_home_data::glyph(glyph, family))
 }
 
 /// Returns the built-in static `<svg>` bytes for any canonical [`ThemeIconSlot`] and [`ThemeIconFamily`].
@@ -94,7 +126,6 @@ pub fn theme_icon_svg(slot: ThemeIconSlot, family: ThemeIconFamily) -> &'static 
         ThemeIconSlot::PlaybackEqualizer => return SVG_HIFI_SLIDERS,
         ThemeIconSlot::PlaybackMiniPlayer => return SVG_MINI_PLAYER,
         ThemeIconSlot::PlaybackQueue => return SVG_QUEUE_LIST,
-        ThemeIconSlot::LibraryPlaying => return SVG_PLAYING_BARS,
         _ => {}
     }
     let resolved_family = match slot {
@@ -185,6 +216,7 @@ pub struct ThemeIcon {
     slot: ThemeIconSlot,
     family: Option<ThemeIconFamily>,
     size: Pixels,
+    glyph_size: Option<Pixels>,
     color: Option<Hsla>,
     custom_url: Option<String>,
     asset_base_url: Option<String>,
@@ -199,6 +231,7 @@ impl ThemeIcon {
             slot,
             family: None,
             size: px(16.0),
+            glyph_size: None,
             color: None,
             custom_url: None,
             asset_base_url: None,
@@ -222,6 +255,12 @@ impl ThemeIcon {
     /// Sets both width and height in logical pixels (defaults to `16px`).
     pub fn size(mut self, size: Pixels) -> Self {
         self.size = size;
+        self
+    }
+
+    /// Keep the image slot's size while using a smaller built-in glyph.
+    pub fn glyph_size(mut self, size: Pixels) -> Self {
+        self.glyph_size = Some(size);
         self
     }
 
@@ -272,8 +311,8 @@ impl ThemeIcon {
 }
 
 impl RenderOnce for ThemeIcon {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = ActiveThemeState::try_global(cx);
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = ActiveThemeState::for_window(window, cx);
         let family = self
             .family
             .or_else(|| theme.map(ActiveThemeState::icon_family))
@@ -283,6 +322,7 @@ impl RenderOnce for ThemeIcon {
             .or_else(|| theme.map(|t| t.palette.fg))
             .unwrap_or_else(Hsla::white)
             .opacity(self.opacity);
+        let glyph_size = self.glyph_size.unwrap_or(self.size);
 
         let custom = if self.default_only {
             None
@@ -315,12 +355,18 @@ impl RenderOnce for ThemeIcon {
                     img(resolve_image_source(&url))
                         .size(size)
                         .object_fit(ObjectFit::Contain)
-                        .with_fallback(move || Self::render_vector(slot, family, size, tint)),
+                        .with_fallback(move || Self::render_vector(slot, family, glyph_size, tint)),
                 )
                 .into_any_element();
         }
 
-        Self::render_vector(self.slot, family, self.size, tint)
+        let glyph = Self::render_vector(self.slot, family, glyph_size, tint);
+        if glyph_size == self.size {
+            glyph
+        } else {
+            div().size(self.size).flex_shrink_0().flex().items_center().justify_center()
+                .child(glyph).into_any_element()
+        }
     }
 }
 
@@ -354,6 +400,7 @@ impl DesktopLyricsBadge {
 
 impl RenderOnce for DesktopLyricsBadge {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let locale = crate::ActiveLocaleState::current(cx);
         let theme = ActiveThemeState::try_global(cx);
         let default_fg = theme.map(|t| t.palette.fg).unwrap_or_else(Hsla::white);
         let accent = theme
@@ -377,56 +424,90 @@ impl RenderOnce for DesktopLyricsBadge {
             } else {
                 Hsla::transparent_black()
             })
-            .text_size(px(11.0))
+            .text_size(px(if locale.is_en() { 10.0 } else { 11.0 }))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(fg)
-            .child("词")
+            .child(crate::l(locale, "词", "Ly"))
     }
 }
 
-/// Three-bar active playing indicator (`ılı`) matching `.playing-bars` in `PlaybackQueueDrawer.css`.
-#[derive(IntoElement)]
+/// Queue transport indicator. The three bars share one clock and never change the row layout.
+#[derive(IntoElement, Clone)]
 pub struct PlayingBarsIndicator {
     paused: bool,
-    color: Option<Hsla>,
+    stops: Option<[Hsla; 2]>,
+    full_motion: bool,
+    system_reduced: bool,
 }
 
 impl PlayingBarsIndicator {
     pub fn new(paused: bool) -> Self {
-        Self {
-            paused,
-            color: None,
-        }
+        Self { paused, stops: None, full_motion: true, system_reduced: false }
     }
-
-    pub fn color(mut self, color: impl Into<Hsla>) -> Self {
-        self.color = Some(color.into());
+    pub fn color(self, color: impl Into<Hsla>) -> Self {
+        let c = color.into();
+        self.gradient(c, c)
+    }
+    pub fn gradient(mut self, top: Hsla, bottom: Hsla) -> Self {
+        self.stops = Some([top,bottom]);
         self
+    }
+    pub fn motion(mut self, full: bool, system_reduced: bool) -> Self {
+        self.full_motion=full;self.system_reduced=system_reduced;self
     }
 }
 
-impl RenderOnce for PlayingBarsIndicator {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let fg = self.color.unwrap_or_else(|| {
-            ActiveThemeState::try_global(cx)
-                .map(|t| t.palette.primary)
-                .unwrap_or_else(|| hsla_from_rgb_u8(59, 130, 246, 1.0))
-        });
-        let heights = if self.paused {
-            [4.5, 4.5, 4.5]
-        } else {
-            [7.5, 13.5, 10.0]
-        };
+fn queue_bar_scales(seconds:f32) -> [f32;3] {
+    let ease=crate::CubicBezier { x1:0.42, y1:0., x2:0.58, y2:1. };
+    [0.62,0.,0.30].map(|lead| {
+        let p=((seconds+lead)/1.05).rem_euclid(1.);
+        0.3+0.7*ease.sample(1.-(2.*p-1.).abs())
+    })
+}
 
-        div()
-            .flex()
-            .items_end()
-            .justify_center()
-            .gap(px(2.5))
-            .h(px(14.0))
-            .child(div().w(px(3.0)).h(px(heights[0])).rounded(px(999.0)).bg(fg))
-            .child(div().w(px(3.0)).h(px(heights[1])).rounded(px(999.0)).bg(fg))
-            .child(div().w(px(3.0)).h(px(heights[2])).rounded(px(999.0)).bg(fg))
+impl RenderOnce for PlayingBarsIndicator {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        use std::{cell::Cell,time::Instant};
+        let stops=self.stops.unwrap_or_else(|| {
+            let c=ActiveThemeState::try_global(cx).map(|t|t.palette.primary)
+                .unwrap_or_else(||hsla_from_rgb_u8(59,130,246,1.)); [c,c]
+        });
+        let fill=gpui::linear_gradient(180., gpui::linear_color_stop(stops[0],0.), gpui::linear_color_stop(stops[1],1.));
+        let epoch = window.use_keyed_state("queue-bars-clock",cx,|_,_|Cell::<Option<Instant>>::new(None));
+        gpui::canvas(|_,_,_| (),move |bounds,_,w,cx| {
+            let clock=epoch.read(cx);
+            let scales=if self.paused || self.system_reduced || !self.full_motion {
+                clock.set(None);
+                [if self.paused {0.32} else if self.system_reduced {0.55} else {1.};3]
+            } else {
+                let now=Instant::now();
+                let start=clock.get().unwrap_or(now); clock.set(Some(start));
+                if w.is_visible() && w.content_mask().bounds.intersects(&bounds) { w.request_animation_frame(); }
+                queue_bar_scales(now.duration_since(start).as_secs_f32())
+            };
+            let rects=scales.into_iter().enumerate().map(|(i,scale)| {
+                let h=px(14.*scale);
+                gpui::Bounds::new(gpui::point(bounds.left()+px(i as f32*5.5),bounds.bottom()-h),gpui::size(px(3.),h))
+            });
+            if cx.try_global::<crate::audit::NativeUiAudit>().is_some() {
+                crate::audit::record("queue-playing-bars".into(),rects.clone().collect(),cx);
+            }
+            for rect in rects {
+                let mut q=gpui::fill(rect,fill); q.corner_radii=px(1.5).into(); w.paint_quad(q);
+            }
+        }).w(px(14.)).h(px(14.))
+    }
+}
+
+#[cfg(test)]
+mod queue_bar_motion_tests {
+    use super::queue_bar_scales;
+    #[test]
+    fn source_phases_share_a_period_but_do_not_pulse_in_unison() {
+        let a=queue_bar_scales(0.);
+        assert!((a[1]-0.3).abs()<1e-6 && (queue_bar_scales(0.525)[1]-1.).abs()<1e-6);
+        assert!(a[0]>a[2] && a[2]>a[1]);
+        for (a,b) in a.into_iter().zip(queue_bar_scales(1.05)) { assert!((a-b).abs()<0.00001); }
     }
 }
 

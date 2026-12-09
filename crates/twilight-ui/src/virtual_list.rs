@@ -438,6 +438,7 @@ pub struct VirtualGrid {
     columns: usize,
     column_gap: Pixels,
     row_gap: Pixels,
+    paint_gutter: Pixels,
     scroll_handle: Option<UniformListScrollHandle>,
     render_item: Rc<dyn Fn(usize, &mut Window, &mut App) -> AnyElement>,
     show_scrollbar: bool,
@@ -465,6 +466,7 @@ impl VirtualGrid {
             columns: cols,
             column_gap: px(20.0),
             row_gap: px(22.0),
+            paint_gutter: px(0.),
             scroll_handle: None,
             render_item: boxed,
             show_scrollbar: true,
@@ -475,6 +477,13 @@ impl VirtualGrid {
     pub fn gaps(mut self, column_gap: Pixels, row_gap: Pixels) -> Self {
         self.column_gap = column_gap;
         self.row_gap = row_gap;
+        self
+    }
+
+    /// Extends the scrolling viewport around cards without moving their layout.
+    /// This preserves outer shadows and translated hit targets at the grid edge.
+    pub fn paint_gutter(mut self, gutter: Pixels) -> Self {
+        self.paint_gutter = gutter.max(px(0.));
         self
     }
 
@@ -527,6 +536,10 @@ impl RenderOnce for VirtualGrid {
         })
         .flex_1()
         .size_full();
+
+        if self.paint_gutter > px(0.) {
+            list = list.w_auto().m(-self.paint_gutter).p(self.paint_gutter);
+        }
 
         let base_scroll = self
             .scroll_handle

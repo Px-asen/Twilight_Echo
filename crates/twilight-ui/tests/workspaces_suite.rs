@@ -65,6 +65,7 @@ fn biquad_math_and_32_band_eq_match_engine_contract() {
 
     // Low-pass filter attenuates 16 kHz strongly while passing 100 Hz cleanly.
     let lpf_band = EqBandModel {
+        channel_mask: Some(u32::MAX),
         frequency: 1000.0,
         gain: 0.0,
         q: std::f64::consts::FRAC_1_SQRT_2,
@@ -78,6 +79,7 @@ fn biquad_math_and_32_band_eq_match_engine_contract() {
 
     // Graphic mode forces all bands to Peak so an enabled Notch with gain=0 becomes flat.
     let notch_zero = EqBandModel {
+        channel_mask: Some(u32::MAX),
         frequency: 1000.0,
         gain: 0.0,
         q: 2.0,
@@ -107,6 +109,7 @@ fn biquad_math_and_32_band_eq_match_engine_contract() {
 fn opra_filter_audition_tolerance_and_output_stage_bounds() {
     let profiles = vec![
         OpraProfileItem {
+            applicable:true,
             id: "sen-hd600".into(),
             vendor: "Sennheiser".into(),
             model: "HD 600".into(),
@@ -116,6 +119,7 @@ fn opra_filter_audition_tolerance_and_output_stage_bounds() {
             notes: String::new(),
         },
         OpraProfileItem {
+            applicable:true,
             id: "moondrop-aria".into(),
             vendor: "Moondrop".into(),
             model: "Aria".into(),
@@ -156,8 +160,8 @@ fn opra_filter_audition_tolerance_and_output_stage_bounds() {
 }
 
 #[test]
-fn appearance_studio_12_parts_camera_bounds_and_workshop_7x8_4x4() {
-    assert_eq!(ALL_APPEARANCE_PARTS.len(), 12);
+fn appearance_studio_11_parts_camera_bounds_and_workshop_7x8_4x4() {
+    assert_eq!(ALL_APPEARANCE_PARTS.len(), 11);
     assert_eq!(ALL_STUDIO_DOMAINS.len(), 10);
     for meta in ALL_APPEARANCE_PARTS {
         assert_eq!(AppearancePartId::from_key(meta.key), Some(meta.id));
@@ -217,6 +221,34 @@ fn appearance_studio_12_parts_camera_bounds_and_workshop_7x8_4x4() {
     assert!(ws.paint_shell_cell(0, 1));
     assert!(!ws.ensure_layout_mut().desktop.is_valid());
     let _ = ThemeShellSlotId::Content;
+}
+
+#[test]
+fn settings_search_preserves_source_ranking_disclosures_and_relocations() {
+    use twilight_ui::workspaces::settings_workspace::DEFAULT_SETTINGS_SEARCH_ITEMS;
+    assert_eq!(DEFAULT_SETTINGS_SEARCH_ITEMS.len(), 182);
+    assert!(search_settings_items("   ").is_empty());
+    let genre = search_settings_items("  流派分隔符  ");
+    assert_eq!(genre[0].id, "genre-separators");
+    assert_eq!(genre[0].section, SettingsSectionKey::Library);
+    assert_eq!(genre[0].disclosure_ids, &["scan-diagnostics"]);
+    let metadata = search_settings_items("资料源");
+    assert_eq!(metadata[0].id, "metadata-sources");
+    assert_eq!(metadata[0].disclosure_ids, &["music-metadata"]);
+    let smtc = search_settings_items("SMTC");
+    assert!(
+        smtc.iter().any(
+            |item| item.id == "system-media" && item.section == SettingsSectionKey::Connections
+        )
+    );
+    let windows = search_settings_items("重启 Windows 音频服务");
+    assert_eq!(windows[0].fallback_id, Some("audio-restart"));
+    assert!(windows[0].fallback_reason.is_some());
+    assert_eq!(
+        search_settings_items("通用")[0].section,
+        SettingsSectionKey::General
+    );
+    assert!(search_settings_items("NoSuchSetting_451").is_empty());
 }
 
 #[test]

@@ -30,6 +30,60 @@ use windows::Win32::Graphics::Direct3D11::{
     ID3D11Device, ID3D11DeviceContext, ID3D11RenderTargetView, ID3D11ShaderResourceView,
 };
 
+/// Blur the scene beneath the parent without changing its colours or intercepting input.
+/// Apply before the scrim and dialog controls. A zero sigma omits the GPU surface.
+#[derive(IntoElement)]
+pub struct BackdropBlur {
+    id: ElementId,
+    sigma: Pixels,
+    radius: Pixels,
+    saturation: f32,
+    clamp_to_bounds: bool,
+}
+impl BackdropBlur {
+    pub fn new(id: impl Into<ElementId>, sigma: Pixels) -> Self {
+        Self {
+            id: id.into(),
+            sigma,
+            radius: px(0.),
+            saturation: 1.,
+            clamp_to_bounds: false,
+        }
+    }
+    pub fn rounded_filter(mut self, radius: Pixels, saturation: f32) -> Self {
+        self.radius = radius;
+        self.saturation = saturation;
+        self
+    }
+    /// Repeat this surface's edge samples instead of reading neighbouring scene
+    /// pixels. Use for a self-contained painted layer, not general CSS isolation.
+    pub fn clamp_to_bounds(mut self) -> Self {
+        self.clamp_to_bounds = true;
+        self
+    }
+}
+impl RenderOnce for BackdropBlur {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        use twilight_gpu_fx::backdrop_blur::{BackdropBlurCache, BackdropBlurSurface};
+        let sigma = f32::from(self.sigma) * window.scale_factor();
+        if !sigma.is_finite() || (sigma <= 0.0 && self.saturation == 1.) {
+            return div().absolute().into_any_element();
+        }
+        let cache = window.use_keyed_state(self.id, cx, |_, _| BackdropBlurCache::default());
+        let fx: Arc<dyn CustomGpuSurface> = Arc::new(
+            BackdropBlurSurface::new(sigma, cache.read(cx).clone()).rounded_filter(
+                f32::from(self.radius) * window.scale_factor(),
+                self.saturation,
+            ).clamp_to_bounds(self.clamp_to_bounds),
+        );
+        surface(fx)
+            .absolute()
+            .inset_0()
+            .size_full()
+            .into_any_element()
+    }
+}
+
 /// Dual-Kawase + optical refraction container powered by [`LiquidGlassSurface`].
 #[derive(IntoElement)]
 pub struct LiquidGlassBox {

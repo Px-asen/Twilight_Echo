@@ -74,10 +74,18 @@ pub(crate) struct WorkspacePalette {
 }
 
 pub(crate) fn workspace_palette(cx: &App) -> WorkspacePalette {
-    if let Some(theme) = ActiveThemeState::try_global(cx) {
+    resolve_workspace_palette(ActiveThemeState::try_global(cx))
+}
+
+pub(crate) fn workspace_palette_for_window(window: &gpui::Window, cx: &App) -> WorkspacePalette {
+    resolve_workspace_palette(ActiveThemeState::for_window(window, cx))
+}
+
+fn resolve_workspace_palette(theme: Option<&ActiveThemeState>) -> WorkspacePalette {
+    if let Some(theme) = theme {
         let p = &theme.palette;
         WorkspacePalette {
-            is_dark: p.app_bg.l < 0.5,
+            is_dark: theme.tone == twilight_theme::ThemeTone::Dark,
             bg: p.app_bg,
             card_bg: p.card_bg,
             card_border: p.card_border,
@@ -109,6 +117,22 @@ pub(crate) fn workspace_palette(cx: &App) -> WorkspacePalette {
             radius_md: px(10.0),
             radius_lg: px(14.0),
         }
+    }
+}
+
+#[cfg(test)]
+mod palette_tests {
+    use super::*;
+
+    #[test]
+    fn authored_canvas_color_does_not_change_the_selected_theme_tone() {
+        let mut theme = ActiveThemeState::default();
+        theme.tone = twilight_theme::ThemeTone::PureWhite;
+        theme.palette.app_bg = hsla_from_rgb_u8(18, 52, 86, 1.);
+        assert!(!resolve_workspace_palette(Some(&theme)).is_dark);
+        theme.tone = twilight_theme::ThemeTone::Dark;
+        theme.palette.app_bg = Hsla::white();
+        assert!(resolve_workspace_palette(Some(&theme)).is_dark);
     }
 }
 
@@ -178,6 +202,12 @@ pub(crate) fn labeled_switch_row(
     on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
     pal: &WorkspacePalette,
 ) -> Div {
+    switch_row_content(title, subtitle, pal, BohrSwitch::new(id, checked)
+        .size(BohrSwitchSize::Md).disabled(disabled).on_toggle(on_toggle))
+}
+
+fn switch_row_content(title: impl Into<SharedString>, subtitle: impl Into<SharedString>,
+    pal: &WorkspacePalette, switch: BohrSwitch) -> Div {
     div()
         .flex()
         .items_center()
@@ -209,12 +239,7 @@ pub(crate) fn labeled_switch_row(
                         .child(subtitle.into()),
                 ),
         )
-        .child(
-            BohrSwitch::new(id, checked)
-                .size(BohrSwitchSize::Md)
-                .disabled(disabled)
-                .on_toggle(on_toggle),
-        )
+        .child(switch)
 }
 
 #[allow(clippy::too_many_arguments)]

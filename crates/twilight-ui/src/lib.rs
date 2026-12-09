@@ -1,12 +1,39 @@
 //! Shared GPUI design-system primitives, typography, icons, GPU shader surfaces,
 //! overlays, virtualization, and themed controls for Twilight Echo.
 
+pub mod audit;
+pub mod surface_motion;
+pub mod name_entry_motion;
+pub mod content_switch;
+pub mod css_motion;
+pub mod appearance_skin;
+pub mod workshop_decoration;
+pub mod control_clock;
 pub mod controls;
+mod settings_switch_motion;
 pub mod cover_art;
+pub mod dialog_motion;
+pub mod presence_motion;
+pub mod cover_sampling;
+pub mod playback_surface_motion;
 pub mod gpu_surfaces;
 pub mod icons;
+pub mod local_record;
+pub mod locale;
+pub mod lyric_text;
+pub mod tracked_glyphs;
+pub mod liquid_environment;
+mod icons_prime_data;
 pub mod overlays;
+pub mod native_style_paint;
+pub mod native_style_scope;
+mod native_style_surface;
+pub use native_style_surface::css_background;
+pub use native_style_surface::linear_gradient_layer;
+pub mod settings_text_input;
 pub mod theme_cx;
+pub mod theme_assets;
+mod window_theme;
 pub mod virtual_list;
 pub mod workspaces;
 
@@ -21,14 +48,15 @@ pub use controls::{
 };
 pub use cover_art::{HeroDeckVariant, hero_deck_image_source};
 pub use gpu_surfaces::{
-    FluidBackdropView, LiquidGlassBox, LyricFxLine, LyricFxLineSurface, LyricFxLineSurfaceState,
-    LyricLineSprings, LyricLineState, LyricWordGpuBitmap, MvVideoView,
+    BackdropBlur, FluidBackdropView, LiquidGlassBox, LyricFxLine, LyricFxLineSurface,
+    LyricFxLineSurfaceState, LyricLineSprings, LyricLineState, LyricWordGpuBitmap, MvVideoView,
     fallback_fluid_cover_for_theme,
 };
 pub use icons::{
     DesktopLyricsBadge, PlayingBarsIndicator, ThemeIcon, decode_data_uri_asset, phosphor_glyph_svg,
     resolve_image_source, theme_icon_svg, ui_svg_icon, ui_svgs,
 };
+pub use locale::{ActiveLocaleState, UiLocale, l, pick};
 pub use overlays::{
     ContextMenuEntry, ContextMenuOverlay, ModalDialogShell, PopoverSurface, SmoothedValue,
     ToastBanner, ToastKind,
@@ -71,3 +99,7 @@ impl Default for ShellMetrics {
 pub fn surface_backdrop_color() -> Hsla {
     twilight_gpu_fx::default_fluid_tint()
 }
+
+/// Resolves an opaque source-owned cover handle as the cell becomes visible.
+pub struct PublicCoverDisplay(pub std::sync::Arc<dyn Fn(&str,f32)->Option<std::sync::Arc<str>>+Send+Sync>);
+impl gpui::Global for PublicCoverDisplay{}

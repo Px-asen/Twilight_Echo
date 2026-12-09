@@ -1,9 +1,9 @@
 //! PlayingMusic AMLL stage, 3-mode MV backdrop + 3.5px karaoke dock, visualizer, and customizer.
 
 use gpui::prelude::*;
+use gpui::BorrowAppContext as _;
 use gpui::{
-    AnyElement, Context, FontWeight, Hsla, MouseButton, Render, SharedString, Window, div, px, rgb,
-    rgba,
+    AnyElement, Context, FontWeight, Hsla, MouseButton, Render, Window, div, px, rgb, rgba,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
@@ -12,7 +12,7 @@ use twilight_core::PlaybackOrderMode;
 use twilight_gpu_fx::lyric_fx::{
     DEFAULT_WORD_FADE_WIDTH, EMPHASIS_FRAME_COUNT, EMPHASIS_MIN_DURATION_MS, KaraokeWordTiming,
     LYRIC_INTERLUDE_DOTS_GAP_PX, LYRIC_INTERLUDE_DOTS_OFFSET_PX, LyricAlignAnchor, LyricDirection,
-    LyricLayoutLine, LyricLayoutOptions, LyricLayoutResult, LyricVoiceRole, blur_px_for_distance,
+    LyricLayoutLine, LyricLayoutOptions, LyricLayoutResult, LyricVoiceRole,
     build_emphasis_keyframes, build_karaoke_mask_plan, compute_emphasis_strength,
     compute_lyric_layout, resolve_cascade_speed_factor, should_emphasize_word,
 };
@@ -22,13 +22,56 @@ use twilight_gpu_fx::lyric_spring::{
 use twilight_gpu_fx::{
     FluidBackdropState, FluidBackdropSurface, MaterialTone, MvDisplayMode, MvVideoSurface,
 };
-use twilight_shell::metrics::BREAKPOINT_STAGE_COMPACT_PX;
+#[path = "playing_cinema.rs"] mod cinema;
+#[path = "playing_movie_layers.rs"] mod movie_layers;
+#[path = "playing_visualizer/mod.rs"]
+mod instrument;
+pub use instrument::Technical as VisualizerTechnical;
+#[path = "singing_words.rs"]
+mod singing_words;
+#[path = "playing_interlude.rs"] mod interlude;
+pub use interlude::InterludeSample;
+#[path = "playing_lyric_viewport.rs"]
+mod lyric_viewport;
+#[path = "playing_lyric_css.rs"]
+mod lyric_css;
+#[path = "playing_lyric_mask.rs"]
+mod lyric_mask;
+#[path="playing_movie_dock.rs"]
+mod movie_dock;
+#[path = "playing_stage.rs"]
+pub mod stage;
+#[path = "playing_css.rs"]
+mod css;
 use twilight_theme::ThemeMode;
 use twilight_ui::{
-    BohrButton, BohrButtonSize, BohrButtonVariant, BohrSwitch, CoverImg, FluidBackdropView,
-    LyricFxLineSurface, LyricLineState, MvVideoView,
+    FluidBackdropView, LyricFxLineSurface,
 };
 
+/// Shared page and editor preview renderer; colors are composed over the actual panel.
+pub fn lyric_styled_label(
+    id: String,
+    text: &str,
+    style: &LyricsTextStyle,
+    ink: Hsla,
+    active: bool,
+) -> AnyElement {
+    if style.color_mode == LyricsColorMode::Theme {
+        let mut preview = style.clone();
+        preview.opacity = 100.;
+        lyric_viewport::styled_label(
+            id,
+            text,
+            &preview,
+            1.,
+            ink.opacity((style.opacity.max(22.) / 100.) as f32),
+            active,
+        )
+        .into_any_element()
+    } else {
+        lyric_viewport::styled_label(id, text, style, 1., ink, active).into_any_element()
+    }
+}
 pub const LYRICS_APPEARANCE_SCHEMA_VERSION: u32 = 6;
 pub const INTERLUDE_MIN_SECONDS: f64 = 4.0;
 pub const INTERLUDE_LEAD_OUT_SECONDS: f64 = 0.25;
@@ -125,6 +168,34 @@ pub enum LyricsHighlightEffect {
     Outline,
 }
 
+mod focus_count_serde {
+    use super::LyricsFocusLineCount as Count;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    pub fn serialize<S: Serializer>(value: &Count, s: S) -> Result<S::Ok, S::Error> {
+        match value {
+            Count::All => "all".serialize(s),
+            Count::One => 1u8.serialize(s),
+            Count::Three => 3u8.serialize(s),
+            Count::Five => 5u8.serialize(s),
+        }
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Count, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Wire {
+            Number(u8),
+            Old(Count),
+        }
+        Ok(match Wire::deserialize(d)? {
+            Wire::Old(c) => c,
+            Wire::Number(1) => Count::One,
+            Wire::Number(3) => Count::Three,
+            Wire::Number(5) => Count::Five,
+            Wire::Number(_) => Count::All,
+        })
+    }
+}
+
 /// Per-layer text style inside `LyricsAppearanceSettings` v6.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -135,6 +206,7 @@ pub struct LyricsTextStyle {
     pub font_weight: u16,
     pub line_height: f64,
     pub letter_spacing: f64,
+    #[serde(rename = "fontStyle", alias = "italic", with = "font_style_serde")]
     pub italic: bool,
     pub align: LyricsAlign,
     pub color_mode: LyricsColorMode,
@@ -146,6 +218,25 @@ pub struct LyricsTextStyle {
     pub highlight_effect: LyricsHighlightEffect,
     pub highlight_color: String,
     pub highlight_intensity: f64,
+}
+
+mod font_style_serde {
+    use serde::{Deserialize, Deserializer, Serializer};
+    pub fn serialize<S: Serializer>(italic: &bool, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(if *italic { "italic" } else { "normal" })
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Style {
+            Name(String),
+            Legacy(bool),
+        }
+        Ok(match Style::deserialize(d)? {
+            Style::Name(s) => s == "italic",
+            Style::Legacy(v) => v,
+        })
+    }
 }
 
 impl Default for LyricsTextStyle {
@@ -222,6 +313,24 @@ impl Default for LyricsLayerStyles {
 }
 
 impl LyricsLayerStyles {
+    /// TTML lays voice lanes out physically; a stored right alignment is displayed
+    /// centered for that format, without changing the profile for other songs.
+    pub fn for_format(&self, ttml: bool) -> std::borrow::Cow<'_, Self> {
+        if !ttml
+            || !ALL_LYRICS_STYLE_TARGETS
+                .iter()
+                .any(|&t| self.get(t).align == LyricsAlign::Right)
+        {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let mut copy = self.clone();
+        for &t in ALL_LYRICS_STYLE_TARGETS {
+            if copy.get(t).align == LyricsAlign::Right {
+                copy.get_mut(t).align = LyricsAlign::Center
+            }
+        }
+        std::borrow::Cow::Owned(copy)
+    }
     pub fn get(&self, target: LyricsStyleTarget) -> &LyricsTextStyle {
         match target {
             LyricsStyleTarget::Normal => &self.normal,
@@ -254,6 +363,7 @@ pub struct LyricsAppearanceSettings {
     pub line_height: f64,
     pub align: LyricsAlign,
     pub inactive_opacity: f64,
+    #[serde(with = "focus_count_serde")]
     pub focus_line_count: LyricsFocusLineCount,
     pub color_mode: LyricsColorMode,
     pub text_color: String,
@@ -307,6 +417,21 @@ impl Default for LyricsAppearanceSettings {
 }
 
 impl LyricsAppearanceSettings {
+    /// Source first-run migration uses the legacy UI's 18/15px auxiliary text.
+    /// Explicit v6 layer sizes (including the compact 14/13 preset) win.
+    pub fn from_stored(raw: Option<&serde_json::Value>) -> Self {
+        let mut value = raw
+            .cloned()
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_else(|| {
+                let mut v = Self::default();
+                v.styles.translation.font_size = 18.;
+                v.styles.romanization.font_size = 15.;
+                v
+            });
+        value.normalize();
+        value
+    }
     /// Clamps every numeric slider to canonical `LYRICS_RANGES` bounds.
     pub fn normalize(&mut self) {
         self.schema_version = LYRICS_APPEARANCE_SCHEMA_VERSION;
@@ -397,6 +522,10 @@ pub struct LyricVoiceLayerModel {
     pub words: Vec<LyricWordItem>,
     pub translation: Option<String>,
     pub romanization: Option<String>,
+    #[serde(default,skip_serializing_if="Vec::is_empty")]
+    pub translation_words:Vec<LyricWordItem>,
+    #[serde(default,skip_serializing_if="Vec::is_empty")]
+    pub romanization_words:Vec<LyricWordItem>,
 }
 
 /// Single parsed lyric row in `PlayingMusic`.
@@ -411,6 +540,11 @@ pub struct LyricLineModel {
     pub romanization: Option<String>,
     pub words: Vec<LyricWordItem>,
     pub voices: Vec<LyricVoiceLayerModel>,
+}
+
+/// In the renderer, ordinary LRC lines can have timestamps without word-by-word motion.
+fn is_non_dynamic_timeline(lines: &[LyricLineModel]) -> bool {
+    lines.iter().all(|line|line.words.len()<=1 && line.voices.iter().all(|voice|voice.words.len()<=1))
 }
 
 /// Computed timeline span matching `buildLyricTimeline` in `lyricTimeline.ts`.
@@ -677,7 +811,7 @@ pub fn resolve_lyric_voices(
     let mut layers: Vec<LyricVoiceLayerModel> = if !line.voices.is_empty() {
         line.voices.clone()
     } else {
-        vec![LyricVoiceLayerModel {
+        vec![LyricVoiceLayerModel {translation_words:vec![],romanization_words:vec![],
             voice_key: format!("{}:lead", line.row_key),
             role: LyricVoiceRole::Lead,
             lane: LyricVoiceLane::Center,
@@ -800,6 +934,15 @@ pub fn compute_log_spectrum_bars(bins: &[f32], sample_rate_hz: u32, bar_count: u
 }
 
 /// Complete decoupled state model for `PlayingMusicView`.
+#[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]
+#[serde(default,rename_all="camelCase")]
+pub struct MovieControls {
+    pub available:bool,pub enabled:bool,pub active_track:bool,pub preferred_source:String,
+    pub provider_id:String,pub preferred_quality:String,pub quality_badge:String,pub offset:f64,
+}
+impl Default for MovieControls{
+    fn default()->Self{Self{available:false,enabled:true,active_track:false,preferred_source:"bili".into(),provider_id:String::new(),preferred_quality:"auto".into(),quality_badge:String::new(),offset:0.}}
+}
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlayingMusicViewModel {
     pub theme_mode: ThemeMode,
@@ -809,6 +952,8 @@ pub struct PlayingMusicViewModel {
     pub cover_url: Option<String>,
     pub quality_badge: String,
     pub source_badge: Option<String>,
+    #[serde(default)]
+    pub lyric_offset_seconds: f64,
     pub position_sec: f64,
     pub duration_sec: f64,
     pub is_playing: bool,
@@ -822,6 +967,8 @@ pub struct PlayingMusicViewModel {
     pub appearance: LyricsAppearanceSettings,
     pub show_translation: bool,
     pub show_romanization: bool,
+    #[serde(default)]
+    pub movie:MovieControls,
     pub mv_enabled: bool,
     pub mv_mode: MvDisplayMode,
     pub mv_chrome_revealed: bool,
@@ -839,6 +986,7 @@ impl Default for PlayingMusicViewModel {
             cover_url: None,
             quality_badge: "FLAC 24-bit".to_string(),
             source_badge: None,
+            lyric_offset_seconds: 0.,
             position_sec: 0.0,
             duration_sec: 0.0,
             is_playing: false,
@@ -852,6 +1000,7 @@ impl Default for PlayingMusicViewModel {
             appearance: LyricsAppearanceSettings::default(),
             show_translation: true,
             show_romanization: false,
+            movie:Default::default(),
             mv_enabled: false,
             mv_mode: MvDisplayMode::Ambient,
             mv_chrome_revealed: true,
@@ -864,6 +1013,9 @@ impl Default for PlayingMusicViewModel {
 #[derive(Debug, Clone, PartialEq)]
 pub enum PlayingMusicAction {
     Close,
+    OpenArtist(String),
+    OpenAlbum,
+    OpenPlayerAppearance,
     TogglePlayPause,
     PreviousTrack,
     NextTrack,
@@ -874,6 +1026,11 @@ pub enum PlayingMusicAction {
     UpdateAppearance(LyricsAppearanceSettings),
     SetMvMode(MvDisplayMode),
     ToggleMvOriginalAudio,
+    ToggleMovieEnabled,
+    CycleMovieSource,
+    CycleMovieQuality,
+    AdjustMovieOffset(f64),
+    ResetMovieOffset,
     SeekToLyricLine(usize),
     ToggleFavorite,
 }
@@ -913,6 +1070,7 @@ pub struct PlayingMusicStageController {
     pub springs_scale: Vec<LyricSpring>,
     pub last_layout: Option<LyricLayoutResult>,
     pub last_interlude: Option<LyricInterlude>,
+    browse_layout_revision: Option<u64>,
 }
 
 impl PlayingMusicStageController {
@@ -924,10 +1082,41 @@ impl PlayingMusicStageController {
         is_seek: bool,
     ) -> &LyricLayoutResult {
         let timeline = build_lyric_timeline(&model.lines);
-        let (next_ph, _) =
-            advance_lyric_playhead(&timeline, &self.playhead, model.position_sec, is_seek);
+        self.tick_at(model, &timeline, dt_seconds, is_seek, is_seek, &Default::default())
+    }
+
+    fn tick_at(
+        &mut self,
+        model: &PlayingMusicViewModel,
+        timeline: &[LyricTimelineEntry],
+        dt_seconds: f64,
+        is_seek: bool,
+        snap_layout: bool,
+        viewport: &lyric_viewport::Viewport,
+    ) -> &LyricLayoutResult {
+        let (next_ph, _) = advance_lyric_playhead(
+            timeline,
+            &self.playhead,
+            model.position_sec + model.lyric_offset_seconds,
+            is_seek,
+        );
         self.playhead = next_ph;
-        self.last_interlude = find_lyric_interlude(&timeline, &self.playhead, model.position_sec);
+        self.last_interlude = find_lyric_interlude(
+            timeline,
+            &self.playhead,
+            model.position_sec + model.lyric_offset_seconds,
+        );
+        // The clock and singing set keep advancing while the reader owns the
+        // viewport. Only a new wheel delta lays out that browsing position.
+        // Existing springs must still finish travelling to their last targets.
+        if viewport.browsing()
+            && self.browse_layout_revision == Some(viewport.browse_revision)
+            && self.last_layout.is_some()
+        {
+            self.advance_springs(dt_seconds);
+            return self.last_layout.as_ref().expect("checked above");
+        }
+        self.browse_layout_revision = viewport.browsing().then_some(viewport.browse_revision);
 
         let line_items: Vec<LyricLayoutLine> = model
             .lines
@@ -935,11 +1124,12 @@ impl PlayingMusicStageController {
             .enumerate()
             .map(|(index, line)| LyricLayoutLine {
                 index,
-                height: if line.translation.is_some() && model.show_translation {
-                    76.0 + model.appearance.translation_spacing
-                } else {
-                    56.0
-                },
+                height: viewport.line_height(
+                    index,
+                    line,
+                    model,
+                    self.playhead.hot.contains(&index),
+                ),
                 is_background: !line.voices.is_empty()
                     && line
                         .voices
@@ -959,32 +1149,44 @@ impl PlayingMusicStageController {
         let mut opts = LyricLayoutOptions::defaults(
             &line_items,
             &buffered,
-            f64::from(model.viewport_height_px),
+            viewport
+                .height
+                .unwrap_or(f64::from(model.viewport_height_px)),
         );
         opts.hot = Some(&hot);
-        opts.scroll_to_index = self.playhead.scroll_to_index;
-        opts.viewport_width = f64::from(model.viewport_width_px);
+        // The original viewport uses row zero when the plain-text source has no
+        // active timestamp; the timeline's seek fallback points at the last row.
+        opts.scroll_to_index = if timeline.iter().any(|line| line.timed) { self.playhead.scroll_to_index } else { 0 };
+        opts.viewport_width = viewport.width.unwrap_or(f64::from(model.viewport_width_px));
+        opts.scroll_offset = viewport.offset;
+        opts.bottom_reserved_px = viewport.bar_height;
+        opts.is_non_dynamic = is_non_dynamic_timeline(&model.lines);
+        opts.inactive_dim = if model.appearance.inactive_opacity == 100.0 {
+            0.66
+        } else {
+            model.appearance.inactive_opacity / 100.0
+        };
         opts.align_position = model.appearance.anchor_position;
         opts.align_anchor = LyricAlignAnchor::Center;
         opts.is_playing = model.is_playing;
-        opts.is_seeking = is_seek;
+        opts.is_seeking = snap_layout || viewport.browsing();
         opts.hide_passed_lines = model.appearance.hide_passed_lines;
         opts.scale_intensity = model.appearance.scale_intensity / 100.0;
         opts.blur_intensity = model.appearance.blur_intensity / 100.0;
         opts.cascade_speed_factor = resolve_cascade_speed_factor(model.appearance.cascade_speed);
-        opts.focus_window = focus_set.as_ref();
+        opts.focus_window = if viewport.browsing() { None } else { focus_set.as_ref() };
         if let Some(interlude) = self.last_interlude {
             opts.interlude_after_index = Some(interlude.after_index);
             opts.interlude_dots_height = INTERLUDE_DOTS_HEIGHT_PX;
         }
 
         let result = compute_lyric_layout(&opts);
-        self.sync_springs(&result, dt_seconds);
+        self.sync_springs(&result, dt_seconds, snap_layout);
         self.last_layout = Some(result);
         self.last_layout.as_ref().expect("just set")
     }
 
-    fn sync_springs(&mut self, layout: &LyricLayoutResult, dt_seconds: f64) {
+    fn sync_springs(&mut self, layout: &LyricLayoutResult, dt_seconds: f64, snap: bool) {
         if self.springs_pos_y.len() != layout.lines.len() {
             self.springs_pos_y = layout
                 .lines
@@ -999,10 +1201,20 @@ impl PlayingMusicStageController {
             return;
         }
         for (i, target) in layout.lines.iter().enumerate() {
+            if snap {
+                self.springs_pos_y[i].set_position(target.top);
+                self.springs_scale[i].set_position(target.scale);
+                continue;
+            }
             self.springs_pos_y[i].set_target_position(target.top, target.delay);
             self.springs_pos_y[i].update(dt_seconds);
-            self.springs_scale[i].set_target_position(target.scale, target.delay);
+            self.springs_scale[i].set_target_position(target.scale, 0.);
             self.springs_scale[i].update(dt_seconds);
+        }
+    }
+    fn advance_springs(&mut self, dt_seconds: f64) {
+        for spring in self.springs_pos_y.iter_mut().chain(&mut self.springs_scale) {
+            if !spring.arrived() { spring.update(dt_seconds); }
         }
     }
 }
@@ -1099,6 +1311,20 @@ pub struct PlayingMusicView {
     pub actions: PlayingMusicActions,
     pub controller: PlayingMusicStageController,
     pub fluid_surface: Option<Arc<FluidBackdropSurface>>,
+    pub stage: stage::PlayingStage,
+    pub movie_animating:bool,
+    movie_pill_hover:bool,
+    movie_exit_hover:bool,
+    context_menu: Option<(gpui::Point<gpui::Pixels>, Option<String>)>,
+    metadata_selection: std::rc::Rc<std::cell::RefCell<crate::home_text::selection::Document>>,
+    viewport: lyric_viewport::Viewport,
+    instrument: instrument::Instrument,
+    cinema:cinema::Cinema,
+    cinema_dock:cinema::Dock,
+    cinema_media:cinema::Media,
+    switch:instrument::handoff::Switch,
+    switch_cache:twilight_gpu_fx::stage_handoff::HandoffCache,
+    timeline: Vec<LyricTimelineEntry>,
     pub mv_surface: Option<Arc<MvVideoSurface>>,
     pub lyric_surfaces: Vec<Arc<LyricFxLineSurface>>,
 }
@@ -1109,19 +1335,68 @@ impl PlayingMusicView {
             model,
             actions,
             controller: PlayingMusicStageController::default(),
+            stage: Default::default(),
+            movie_animating:false,movie_pill_hover:false,movie_exit_hover:false,context_menu: None,
+            metadata_selection: Default::default(),
+            viewport: Default::default(),
+            instrument: Default::default(),
+            cinema:Default::default(),cinema_dock:Default::default(),cinema_media:Default::default(),switch:Default::default(),switch_cache:Default::default(),
+            timeline: Vec::new(),
             fluid_surface: Some(Arc::new(FluidBackdropSurface::new(
                 FluidBackdropState::default(),
             ))),
             mv_surface: None,
             lyric_surfaces: Vec::new(),
         };
-        view.controller.tick(&view.model, 1.0 / 60.0, true);
+        view.lyrics_changed();
         view
     }
 
+    pub fn instrument_occurrence(&self)->Option<&str>{self.instrument.occurrence.as_deref()}
+    pub fn bind_instrument(&mut self,id:Option<&str>,tech:VisualizerTechnical){self.instrument.occurrence=id.map(str::to_owned);self.instrument.technical=tech;self.instrument.stop();}
+    pub fn instrument_metadata(&self) -> &VisualizerTechnical { &self.instrument.technical }
+    pub fn set_instrument_metadata(&mut self,v:VisualizerTechnical){self.instrument.technical=v;}
+    pub fn instrument_visible(&self)->bool{self.model.visualizer_open&&self.switch.displayed}
+    pub fn leave_playing_page(&mut self){self.model.visualizer_open=false;self.switch=Default::default();self.cinema=Default::default();self.cinema_dock=Default::default();self.cinema_media=Default::default();self.instrument.stop();}
+    pub fn instrument_raw_levels(&self)->(Option<f32>,Option<f32>,Option<f32>){self.instrument.raw_levels()}
+    pub fn instrument_readout(&self)->(Option<f64>,&'static str,Option<f32>,Option<f32>){self.instrument.readout()}
+    pub fn instrument_control(&mut self){self.instrument.control()}
+    pub fn pause_instrument(&mut self){self.instrument.pause();}
+    pub fn stop_instrument(&mut self){self.instrument.stop();}
+    pub fn instrument_signal(&mut self,rate:u32,bars:&[f64],wave:&[f64],peak:f64,rms:f64,lufs:Option<f64>){self.instrument.ingest(rate,bars,wave,peak,rms,lufs)}
+    pub fn instrument_active(&self)->bool{self.instrument.has_signal()}
     pub fn update_model(&mut self, model: PlayingMusicViewModel, is_seek: bool) {
+        if self.model.visualizer_open && (is_seek || (self.model.position_sec-model.position_sec).abs()>3.) {self.instrument.control();}
+        let changed = self.model.lines != model.lines;
+        if model.appearance != self.model.appearance {
+            self.viewport.invalidate();
+        }
         self.model = model;
-        self.controller.tick(&self.model, 1.0 / 60.0, is_seek);
+        if changed {
+            self.lyrics_changed()
+        } else {
+            self.viewport.snap |= is_seek;
+        }
+    }
+    pub fn lyrics_changed(&mut self) {
+        self.timeline = build_lyric_timeline(&self.model.lines);
+        self.viewport.invalidate();
+        self.viewport.clock.reset();
+        self.viewport.offset = 0.;
+        self.viewport.browse_until = None;
+        self.controller.playhead = Default::default();
+        self.controller
+            .tick_at(&self.model, &self.timeline, 0., true, true, &self.viewport);
+    }
+    pub fn dismiss_stage_menu(&mut self)->bool{self.context_menu.take().is_some()}
+    pub fn set_bar_reserve(&mut self, height: f32) {
+        self.viewport.bar_height = f64::from(height);
+    }
+    pub fn set_lyric_appearance(&mut self, value: LyricsAppearanceSettings) {
+        if self.model.appearance != value {
+            self.model.appearance = value;
+            self.viewport.invalidate();
+        }
     }
 
     /// Ensures reusable `LYRIC_BG_SCALE_SPRING` parameter constants stay anchored cleanly.
@@ -1130,765 +1405,186 @@ impl PlayingMusicView {
     }
 }
 
-fn render_visualizer_panel(
-    model: &PlayingMusicViewModel,
-    actions: &PlayingMusicActions,
-) -> AnyElement {
-    let snap = &model.visualizer;
-    let accent = rgb(0xa885f7);
-    let card_bg = rgba(0xffffff10);
-    let ink = rgb(0xf8fafc);
-    let muted = rgb(0x94a3b8);
+impl PlayingMusicView {
+    fn stage_hud(&self,w:f32,cx:&Context<Self>)->gpui::Div{
+        let m=&self.model;
+        // The HUD is drawn over the same custom page as the credits, except
+        // when video or the visualizer supplies its own dark instrument surface.
+        let custom=self.stage.page_background_ink.filter(|_|!m.visualizer_open&&!m.mv_enabled);
+        let token=|key:&str,fallback:Hsla|twilight_ui::ActiveThemeState::try_global(cx).map_or(fallback,|theme|theme.tokens.color(key));
+        let label=custom.map_or_else(||token("playback.control.text",Hsla::white().opacity(0.7)),|(text,_)|text);
+        let surface=custom.map_or_else(||token("playback.control.surface",Hsla::white().opacity(0.08)),|(text,_)|text.opacity(0.08));
+        let border=custom.map_or_else(||token("playback.control.border",Hsla::white().opacity(0.1)),|(text,_)|text.opacity(0.1));
+        let hover=custom.map_or_else(||token("playback.control.hoverSurface",Hsla::white().opacity(0.14)),|(text,_)|text.opacity(0.14));
+        let hover_border=custom.map_or_else(||token("playback.control.hoverBorder",Hsla::white().opacity(0.16)),|(text,_)|text.opacity(0.16));
 
-    let mode_tabs = [
-        ("Spectrum", VisualizerViewMode::Spectrum),
-        ("Spectrogram", VisualizerViewMode::Spectrogram),
-        ("Oscilloscope", VisualizerViewMode::Oscilloscope),
-        ("Waveform", VisualizerViewMode::Waveform),
-    ];
+        // Top controls bar matching `ref_screenshots/07_playing_music_lyrics.png`:
+        // top-left 40x40 frosted circular visualizer button, top-right time chip.
+        let act_vis = self.actions.clone();
 
-    let mut tab_row = div().flex().flex_row().gap(px(8.0));
-    for (label, mode) in mode_tabs {
-        let active = snap.mode == mode;
-        let act = actions.clone();
-        tab_row = tab_row.child(
-            BohrButton::new(format!("vis-mode-{label}"), label)
-                .size(BohrButtonSize::Sm)
-                .variant(if active {
-                    BohrButtonVariant::Primary
-                } else {
-                    BohrButtonVariant::Secondary
-                })
-                .on_click(move |_ev, _w, _cx| {
-                    act.dispatch(&PlayingMusicAction::SetVisualizerMode(mode));
-                }),
-        );
-    }
-
-    let bars = compute_log_spectrum_bars(
-        &snap.spectrum_bins,
-        snap.sample_rate_hz,
-        VISUALIZER_BAR_COUNT,
-    );
-    let mut chart = div()
-        .flex()
-        .flex_row()
-        .items_end()
-        .gap(px(2.0))
-        .w_full()
-        .h(px(220.0))
-        .p(px(12.0))
-        .rounded(px(14.0))
-        .bg(rgba(0x00000038));
-
-    match snap.mode {
-        VisualizerViewMode::Spectrum => {
-            for b in bars.iter().take(70) {
-                let h = (b * 190.0).max(3.0);
-                chart = chart.child(
-                    div()
-                        .flex_1()
-                        .h(px(h))
-                        .rounded_full()
-                        .bg(accent.opacity(0.85)),
-                );
-            }
-        }
-        VisualizerViewMode::Spectrogram => {
-            let frames = snap.spectrogram_history.len().min(32);
-            for frame in snap.spectrogram_history.iter().take(frames) {
-                let avg = if frame.is_empty() {
-                    0.0
-                } else {
-                    frame.iter().sum::<f32>() / frame.len() as f32
-                };
-                chart = chart.child(
-                    div()
-                        .flex_1()
-                        .h_full()
-                        .bg(accent.opacity((avg * 1.4).clamp(0.08, 0.92))),
-                );
-            }
-        }
-        VisualizerViewMode::Oscilloscope | VisualizerViewMode::Waveform => {
-            let samples = if snap.mode == VisualizerViewMode::Oscilloscope {
-                &snap.oscilloscope_samples
-            } else {
-                &snap.waveform_samples
-            };
-            for s in samples.iter().take(64) {
-                let h = (s.abs() * 170.0).clamp(2.0, 180.0);
-                chart = chart.child(div().flex_1().h(px(h)).rounded(px(2.0)).bg(rgb(0x38bdf8)));
-            }
-        }
-    }
-
-    let lufs_label = snap
-        .lufs_momentary
-        .map(|l| format!("{l:.1} LUFS"))
-        .unwrap_or_else(|| "-- LUFS".to_string());
-    let bpm_label = snap
-        .bpm
-        .map(|b| format!("{b:.0} BPM"))
-        .unwrap_or_else(|| "-- BPM".to_string());
-
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(14.0))
-        .w_full()
-        .max_w(px(1120.0))
-        .p(px(20.0))
-        .rounded(px(18.0))
-        .bg(card_bg)
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .child(tab_row)
-                .child(div().text_size(px(12.0)).text_color(muted).child(format!(
-                    "{} Hz · Peak {:.1} dB · {lufs_label} · {bpm_label}",
-                    snap.sample_rate_hz, snap.peak_db
-                ))),
-        )
-        .child(chart)
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(ink)
-                        .child(format!("{} — {}", model.track_title, model.track_artist)),
-                )
-                .child(div().text_size(px(12.0)).text_color(muted).child(format!(
-                    "{} bins / {} spectrogram frames / {} osc",
-                    VISUALIZER_ANALYSIS_POINTS,
-                    VISUALIZER_SPECTROGRAM_FRAMES,
-                    VISUALIZER_OSCILLOSCOPE_POINTS
-                ))),
-        )
-        .into_any_element()
-}
-
-fn render_lyrics_customizer_drawer(
-    model: &PlayingMusicViewModel,
-    actions: &PlayingMusicActions,
-) -> AnyElement {
-    let app = &model.appearance;
-    let act_toggle_k = actions.clone();
-    let act_toggle_hide = actions.clone();
-    let act_close = actions.clone();
-    let mut app_next_k = app.clone();
-    app_next_k.karaoke_enabled = !app.karaoke_enabled;
-    let mut app_next_hide = app.clone();
-    app_next_hide.hide_passed_lines = !app.hide_passed_lines;
-
-    let make_stepper = |id_prefix: &'static str,
-                        label: &'static str,
-                        display: String,
-                        mutate_dec: Box<dyn FnOnce(&mut LyricsAppearanceSettings)>,
-                        mutate_inc: Box<dyn FnOnce(&mut LyricsAppearanceSettings)>|
-     -> AnyElement {
-        let mut dec_app = app.clone();
-        mutate_dec(&mut dec_app);
-        dec_app.normalize();
-        let mut inc_app = app.clone();
-        mutate_inc(&mut inc_app);
-        inc_app.normalize();
-        let act_dec = actions.clone();
-        let act_inc = actions.clone();
         div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap(px(8.0))
-            .child(div().text_size(px(12.0)).child(label))
+            .absolute()
+            .inset_0()
+            .size_full()
             .child(
-                div()
+                css::control(div()
+                    .id("pm-vis-btn").absolute().left(px(42.)).top(px(56.))
+                    .child(instrument::marker(if m.visualizer_open {"vis-close"}else{"pm-vis-btn"}))
+                    .w(px(40.0))
+                    .h(px(40.0))
+                    .role(gpui::Role::Button).aria_label(if m.visualizer_open {"返回封面"}else{"音频可视化"})
+                    .rounded_full()
+                    .bg(surface)
+                    .text_color(label).text_size(px(16.))
+                    .border_1()
+                    .border_color(border)
                     .flex()
-                    .flex_row()
                     .items_center()
-                    .gap(px(6.0))
-                    .child(
-                        BohrButton::new(format!("{id_prefix}-dec"), "-")
-                            .size(BohrButtonSize::Sm)
-                            .variant(BohrButtonVariant::Secondary)
-                            .on_click(move |_ev, _w, _cx| {
-                                act_dec.dispatch(&PlayingMusicAction::UpdateAppearance(
-                                    dec_app.clone(),
-                                ));
-                            }),
-                    )
-                    .child(
-                        div()
-                            .w(px(58.0))
-                            .text_size(px(11.0))
-                            .text_color(rgb(0xcbd5e1))
-                            .child(display),
-                    )
-                    .child(
-                        BohrButton::new(format!("{id_prefix}-inc"), "+")
-                            .size(BohrButtonSize::Sm)
-                            .variant(BohrButtonVariant::Secondary)
-                            .on_click(move |_ev, _w, _cx| {
-                                act_inc.dispatch(&PlayingMusicAction::UpdateAppearance(
-                                    inc_app.clone(),
-                                ));
-                            }),
-                    ),
-            )
-            .into_any_element()
-    };
-
-    let mut drawer = div()
-        .id("lyrics-appearance-customizer")
-        .occlude()
-        .flex()
-        .flex_col()
-        .gap(px(10.0))
-        .w(px(340.0))
-        .max_h(px(520.0))
-        .overflow_y_scroll()
-        .p(px(18.0))
-        .rounded(px(18.0))
-        .bg(rgba(0x111522ec))
-        .border_1()
-        .border_color(rgba(0xffffff20))
-        .text_color(rgb(0xf8fafc))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_size(px(15.0))
-                        .font_weight(FontWeight::BOLD)
-                        .child("Lyrics Appearance v6"),
-                )
-                .child(
-                    BohrButton::new("lrc-cust-close", "Done")
-                        .size(BohrButtonSize::Sm)
-                        .variant(BohrButtonVariant::Ghost)
-                        .on_click(move |_ev, _w, _cx| {
-                            act_close.dispatch(&PlayingMusicAction::ToggleCustomizer);
-                        }),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .child(div().text_size(px(12.0)).child("Karaoke Word Sweep"))
-                .child(
-                    BohrSwitch::new("lrc-cust-karaoke", app.karaoke_enabled).on_toggle(
-                        move |_v, _w, _cx| {
-                            act_toggle_k.dispatch(&PlayingMusicAction::UpdateAppearance(
-                                app_next_k.clone(),
-                            ));
-                        },
-                    ),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .child(div().text_size(px(12.0)).child("Hide Passed Lines"))
-                .child(
-                    BohrSwitch::new("lrc-cust-hide-passed", app.hide_passed_lines).on_toggle(
-                        move |_v, _w, _cx| {
-                            act_toggle_hide.dispatch(&PlayingMusicAction::UpdateAppearance(
-                                app_next_hide.clone(),
-                            ));
-                        },
-                    ),
-                ),
-        )
-        .child(make_stepper(
-            "lrc-font",
-            "Active Font",
-            format!("{:.0} px", app.styles.active.font_size),
-            Box::new(|s| s.styles.active.font_size -= 2.0),
-            Box::new(|s| s.styles.active.font_size += 2.0),
-        ))
-        .child(make_stepper(
-            "lrc-blur",
-            "Blur Intensity",
-            format!("{:.0}%", app.blur_intensity),
-            Box::new(|s| s.blur_intensity -= 10.0),
-            Box::new(|s| s.blur_intensity += 10.0),
-        ))
-        .child(make_stepper(
-            "lrc-scale",
-            "Scale Intensity",
-            format!("{:.0}%", app.scale_intensity),
-            Box::new(|s| s.scale_intensity -= 10.0),
-            Box::new(|s| s.scale_intensity += 10.0),
-        ))
-        .child(make_stepper(
-            "lrc-cascade",
-            "Cascade Speed",
-            format!("{:.0}", app.cascade_speed),
-            Box::new(|s| s.cascade_speed -= 10.0),
-            Box::new(|s| s.cascade_speed += 10.0),
-        ))
-        .child(make_stepper(
-            "lrc-width",
-            "Lyrics Max Width",
-            format!("{:.0} px", app.lyrics_max_width),
-            Box::new(|s| s.lyrics_max_width -= 40.0),
-            Box::new(|s| s.lyrics_max_width += 40.0),
-        ));
-
-    if model.mv_enabled {
-        let mv_modes = [
-            ("Ambient", MvDisplayMode::Ambient),
-            ("Lyrics", MvDisplayMode::Lyrics),
-            ("Cinema", MvDisplayMode::Cinema),
-        ];
-        let mut mv_row = div().flex().flex_row().gap(px(6.0));
-        for (label, mode) in mv_modes {
-            let act_mv = actions.clone();
-            mv_row = mv_row.child(
-                BohrButton::new(format!("lrc-mv-{label}"), label)
-                    .size(BohrButtonSize::Sm)
-                    .variant(if model.mv_mode == mode {
-                        BohrButtonVariant::Primary
-                    } else {
-                        BohrButtonVariant::Secondary
-                    })
+                    .justify_center()
+                    .cursor_pointer()
                     .on_click(move |_ev, _w, _cx| {
-                        act_mv.dispatch(&PlayingMusicAction::SetMvMode(mode));
-                    }),
-            );
-        }
-        drawer = drawer
-            .child(div().text_size(px(12.0)).child("MV Display Mode"))
-            .child(mv_row);
+                        act_vis.dispatch(&PlayingMusicAction::ToggleVisualizer);
+                    })
+                    .child(css::InheritedIcon(if m.visualizer_open {"times"}else{"chart-bar"})),
+                    "button",if m.visualizer_open {&["visualizer-toggle-button","visualizer-toggle-button--close"]}else{&["visualizer-toggle-button"]},
+                    move |style| style.bg(hover).border_color(hover_border)),
+            )
+            .when(!m.visualizer_open, |d| {
+                d.child(
+                    css::surface(stage::audit(
+                        "pm-time-chip",
+                        div().child(css::surface(div()
+                            .px(px(12.))
+                            .py(px(8.))
+                            .rounded_full()
+                            .bg(surface)
+                            .border_1()
+                            .border_color(border)
+                            .text_size(px(12.))
+                            .line_height(px(19.8))
+                            .font_weight(gpui::FontWeight::NORMAL)
+                            .font_features(stage::metadata_font_features(true))
+                            .when(m.theme_mode == ThemeMode::Light, |d| d.shadow(vec![gpui::BoxShadow {
+                                color: Hsla::black().opacity(0.18),
+                                offset: gpui::point(px(0.), px(4.)),
+                                blur_radius: px(6.), spread_radius: px(0.), inset: false,
+                            }]))
+                            .text_color(label)
+                            .child(format_time_chip(m.position_sec, m.duration_sec)),"div",&["time-chip"])),
+                    )
+                    .id("pm-time-chip").absolute().right(px(if w<=760.{16.}else{42.})).top(px(56.)),"div",&["playback-time"]),
+                )
+            })
     }
-
-    drawer.into_any_element()
 }
-
 impl Render for PlayingMusicView {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let viewport = window.viewport_size();
+        let w = f32::from(viewport.width);
+        let h = f32::from(viewport.height);
+        let pose=self.switch.frame(self.model.visualizer_open,self.stage.full_motion,self.stage.motion_off,std::time::Instant::now());
+        let fx=pose.map(|p|{
+            window.request_animation_frame();
+            let surface:Arc<dyn gpui::CustomGpuSurface>=Arc::new(twilight_gpu_fx::stage_handoff::HandoffSurface{
+                cache:self.switch_cache.clone(),zoom:p.zoom,offset_px:p.y*window.scale_factor(),
+                opacity:p.opacity,background:self.stage.background_color.unwrap_or(if self.model.theme_mode==ThemeMode::Light{0xeceef3}else{0x0b0f15}),
+            });
+            div().absolute().inset_0().size_full().occlude()
+                .child(gpui::surface(surface).size_full()).into_any_element()
+        });
+        if self.model.mv_enabled&&self.movie_animating&&!self.model.visualizer_open {window.request_animation_frame();}
+        let hud=self.stage_hud(w,cx);
+        if self.switch.displayed {return css::surface(self.instrument_page(window,cx).children(fx).child(hud),"div",&["playing-music", "bg-fluid"]).into_any_element()}
+        let pending = self.pending_label_for(twilight_ui::ActiveLocaleState::current(cx));
+        let g = stage::StageGeometry::resolve(
+            w,
+            h,
+            self.model.lines.is_empty() && pending.is_none(),
+            &self.model.appearance,
+        );
+        let custom_backdrop = self.stage.page_background_ink.is_some();
+        let background = (!custom_backdrop).then(|| self.render_backdrop(window, cx));
+        if !g.single {
+            self.viewport.refresh_style(cx);
+            self.tick_viewport(w, h, g, window);
+        }
         let m = &self.model;
-        let is_stacked = m.viewport_width_px <= BREAKPOINT_STAGE_COMPACT_PX;
         let active_idx = self.controller.playhead.scroll_to_index;
-        let buffered = &self.controller.playhead.buffered;
-        let hot = &self.controller.playhead.hot;
-        let layout_res = self.controller.last_layout.as_ref();
-
         let mut root = div()
             .id("playing-music-page")
             .relative()
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(0x0b0e16))
+            .when(!custom_backdrop, |root|root.bg(rgb(0x0b0e16)))
             .text_color(rgb(0xf8fafc))
-            .overflow_hidden();
+            .overflow_hidden()
+            .children(background);
 
-        // Layer 0: FluidBackdropView + deep royal-cobalt harmonic vignette matching Electron `07_playing_music_lyrics.png`
-        if let Some(fluid) = &self.fluid_surface {
-            root = root.child(
-                div().absolute().inset_0().child(
-                    FluidBackdropView::new()
-                        .surface(fluid.clone())
-                        .animate(m.is_playing)
-                        .size_full(),
-                ),
-            );
+        // mv_enabled is projected only after the decoder supplies its first video PTS.
+        let cinema=m.mv_enabled && m.mv_mode==MvDisplayMode::Cinema;
+        let now=std::time::Instant::now();
+        let moving=self.cinema.frame(cinema,self.stage.full_motion,self.stage.motion_off,now);
+        let alpha=1.-self.cinema.hidden;
+        let y=if self.stage.full_motion||self.stage.motion_off {12.*self.cinema.hidden}else{0.};
+        if !cinema||!m.mv_chrome_revealed{self.movie_exit_hover=false;}
+        let dock_pose=self.cinema_dock.frame(cinema,m.mv_chrome_revealed,self.viewport.bar_height as f32,self.stage.full_motion,self.stage.motion_off,self.movie_exit_hover,now);
+        let media=self.cinema_media.frame(m.mv_enabled,cinema,self.stage.mv_dark_text,self.stage.full_motion,self.stage.motion_off,now);
+        if moving||dock_pose.moving||media.moving { window.request_animation_frame(); }
+        if cx.try_global::<twilight_ui::audit::NativeUiAudit>().is_some(){
+            cx.update_global::<twilight_ui::audit::NativeUiAudit,_>(|audit,_|{audit.values.insert("pm-cinema-stage".into(),serde_json::json!({"hidden":cinema,"alpha":alpha,"y":y,"moving":moving,"clock":self.cinema.clock(now),"dock":dock_pose,"media":media}).to_string());});
         }
-        root = root.child(div().absolute().inset_0().bg(gpui::linear_gradient(
-            135.0,
-            gpui::linear_color_stop(rgba(0x0c1b3fcc), 0.0),
-            gpui::linear_color_stop(rgba(0x0b1634d4), 1.0),
-        )));
-
-        // Layer 1: MV Backdrop (`ambient` / `lyrics` / `cinema`) + 3.5px stroked karaoke bar in Cinema mode
-        if m.mv_enabled {
-            if let Some(mv) = &self.mv_surface {
-                root = root.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .child(MvVideoView::new(mv.clone()).size_full()),
-                );
-            }
-            if m.mv_mode == MvDisplayMode::Cinema {
-                let active_line_text = m
-                    .lines
-                    .get(active_idx)
-                    .map(|l| l.text.clone())
-                    .unwrap_or_default();
-                let active_translation = if m.show_translation {
-                    m.lines.get(active_idx).and_then(|l| l.translation.clone())
-                } else {
-                    None
-                };
-                if !active_line_text.is_empty() {
-                    let mut dock = div()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap(px(4.0))
-                        .px(px(24.0))
-                        .py(px(10.0))
-                        .rounded(px(12.0))
-                        .bg(rgba(0x00000072))
-                        .border_1()
-                        .border_color(rgba(0xffffff28))
-                        .shadow(vec![gpui::BoxShadow {
-                            color: rgba(0x000000d9).into(),
-                            offset: gpui::point(px(0.0), px(1.0)),
-                            blur_radius: px(MV_CINEMA_KARAOKE_STROKE_PX * 2.0),
-                            spread_radius: px(MV_CINEMA_KARAOKE_STROKE_PX * 0.5),
-                            inset: false,
-                        }])
-                        .child(
-                            div()
-                                .text_size(px(24.0))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(rgb(0xffffff))
-                                .child(active_line_text),
-                        );
-                    if let Some(tr) = active_translation {
-                        dock = dock.child(
-                            div()
-                                .text_size(px(15.0))
-                                .text_color(rgb(0xe2e8f0))
-                                .child(tr),
-                        );
-                    }
-                    root = root.child(
-                        div()
-                            .absolute()
-                            .bottom(px(88.0))
-                            .left_0()
-                            .right_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(dock),
-                    );
-                }
-            }
-        }
-
-        let format_sec = |sec: f64| -> String {
-            let s = sec.max(0.0).floor() as u64;
-            format!("{}:{:02}", s / 60, s % 60)
-        };
-
-        // Top controls bar matching `ref_screenshots/07_playing_music_lyrics.png`:
-        // top-left 36x36 frosted circular visualizer button, top-right frosted `0:07 / 3:00` chip.
-        let act_vis = self.actions.clone();
-        let act_cust = self.actions.clone();
-        root = root.child(
-            div()
-                .relative()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .px(px(28.0))
-                .pt(px(54.0))
-                .pb(px(8.0))
-                .child(
-                    div()
-                        .id("pm-vis-btn")
-                        .w(px(36.0))
-                        .h(px(36.0))
-                        .rounded_full()
-                        .bg(if m.visualizer_open {
-                            rgba(0xffffff28)
-                        } else {
-                            rgba(0xffffff12)
-                        })
-                        .border_1()
-                        .border_color(rgba(0xffffff22))
-                        .hover(|s| s.bg(rgba(0xffffff24)))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .on_mouse_down(MouseButton::Left, move |_ev, _w, _cx| {
-                            act_vis.dispatch(&PlayingMusicAction::ToggleVisualizer);
-                        })
-                        .child(
-                            twilight_ui::ThemeIcon::new(
-                                twilight_theme::ThemeIconSlot::LibraryPlaying,
-                            )
-                            .size(px(16.0))
-                            .color(rgb(0xf8fafc)),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("pm-time-chip")
-                        .px(px(14.0))
-                        .py(px(6.0))
-                        .rounded_full()
-                        .bg(rgba(0xffffff12))
-                        .border_1()
-                        .border_color(rgba(0xffffff22))
-                        .hover(|s| s.bg(rgba(0xffffff22)))
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgba(0xf8fafce0))
-                        .cursor_pointer()
-                        .on_mouse_down(MouseButton::Left, move |_ev, _w, _cx| {
-                            act_cust.dispatch(&PlayingMusicAction::ToggleCustomizer);
-                        })
-                        .child(format!(
-                            "{} / {}",
-                            format_sec(m.position_sec),
-                            format_sec(m.duration_sec)
-                        )),
-                ),
-        );
-
-        // Main stage: Visualizer OR 2-column Cover+Lyrics (suppressed cleanly in MV Cinema mode)
-        if m.visualizer_open {
-            root = root.child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .px(px(24.0))
-                    .child(render_visualizer_panel(m, &self.actions)),
-            );
-        } else if !(m.mv_enabled && m.mv_mode == MvDisplayMode::Cinema) {
-            let cover_dim = if is_stacked {
-                180.0
-            } else {
-                348.0 * (m.appearance.cover_size as f32 / 100.0)
-            };
-            let cover_r = px((m.appearance.cover_radius as f32).max(20.0));
-
-            let cover_block = div()
-                .flex()
-                .flex_col()
-                .items_start()
-                .gap(px(18.0))
-                .w(px(cover_dim.max(300.0)))
-                .flex_shrink_0()
-                .child(
-                    div()
-                        .rounded(cover_r)
-                        .shadow(vec![gpui::BoxShadow {
-                            color: rgba(0x00000099).into(),
-                            offset: gpui::point(px(0.0), px(20.0)),
-                            blur_radius: px(48.0),
-                            spread_radius: px(-8.0),
-                            inset: false,
-                        }])
-                        .child(CoverImg::new(m.cover_url.clone(), px(cover_dim), cover_r)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .items_start()
-                        .gap(px(5.0))
-                        .w_full()
-                        .child(
-                            div()
-                                .text_size(px(28.0))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(rgb(0xffffff))
-                                .text_ellipsis()
-                                .child(m.track_title.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(15.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgba(0xf8fafcd8))
-                                .text_ellipsis()
-                                .child(m.track_artist.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(13.5))
-                                .text_color(rgba(0xe2e8f099))
-                                .text_ellipsis()
-                                .child(m.track_album.clone()),
-                        ),
-                );
-
-            let mut lyric_col = div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .flex_1()
-                .gap(px(20.0))
-                .max_w(px(m.appearance.lyrics_max_width.max(660.0) as f32))
-                .overflow_hidden();
-
-            if self.controller.last_interlude.is_some() {
-                lyric_col = lyric_col.child(
-                    div()
-                        .h(px(INTERLUDE_DOTS_HEIGHT_PX as f32))
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(div().w(px(8.0)).h(px(8.0)).rounded_full().bg(rgb(0xf8fafc)))
-                        .child(div().w(px(8.0)).h(px(8.0)).rounded_full().bg(rgb(0xcbd5e1)))
-                        .child(div().w(px(8.0)).h(px(8.0)).rounded_full().bg(rgb(0x94a3b8))),
-                );
-            }
-
-            let start_view = active_idx.saturating_sub(2);
-            let end_view = (active_idx + 5).min(m.lines.len());
-            for idx in start_view..end_view {
-                let line = &m.lines[idx];
-                let next_start = m.lines.get(idx + 1).and_then(|n| n.start_sec);
-                let _voices = resolve_lyric_voices(line, LyricDirection::Ltr, next_start);
-                let is_active = hot.contains(&idx) || idx == active_idx;
-                let state = if is_active {
-                    LyricLineState::Singing
-                } else if buffered.contains(&idx) {
-                    LyricLineState::Presented
-                } else if idx < active_idx {
-                    LyricLineState::Past
-                } else {
-                    LyricLineState::Future
-                };
-                let distance = idx.abs_diff(active_idx);
-                let act_seek = self.actions.clone();
-                let _ = layout_res;
-                let _ = blur_px_for_distance(distance, f64::from(m.viewport_width_px), 1.0);
-                let _ = state;
-
-                let opacity = match distance {
-                    0 => 1.0_f32,
-                    1 => 0.34_f32,
-                    2 => 0.18_f32,
-                    _ => 0.09_f32,
-                };
-                let primary_size = if is_active { 26.0_f32 } else { 18.0_f32 };
-                let trans_size = if is_active { 17.0_f32 } else { 14.5_f32 };
-
-                // Active line sweeps karaoke fill smoothly from left to right.
-                let primary_el: AnyElement = if is_active {
-                    let chars: Vec<char> = line.text.chars().collect();
-                    let line_start = line.start_sec.unwrap_or(0.0);
-                    let line_end = line
-                        .end_sec
-                        .unwrap_or(line_start + 5.0)
-                        .max(line_start + 0.5);
-                    let sweep =
-                        ((m.position_sec - line_start) / (line_end - line_start)).clamp(0.18, 0.85);
-                    let split = ((chars.len() as f64) * sweep).round() as usize;
-                    let sung: String = chars.iter().take(split).collect();
-                    let rest: String = chars.iter().skip(split).collect();
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_center()
-                        .text_size(px(primary_size))
-                        .font_weight(FontWeight::BOLD)
-                        .child(div().text_color(rgb(0xffffff)).child(sung))
-                        .child(div().text_color(rgba(0xffffff88)).child(rest))
-                        .into_any_element()
-                } else {
-                    div()
-                        .text_size(px(primary_size))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(0xe2e8f0))
-                        .child(line.text.clone())
-                        .into_any_element()
-                };
-
-                let mut row_content = div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(if is_active { 10.0 } else { 6.0 }))
-                    .w_full()
-                    .opacity(opacity)
-                    .child(primary_el);
-
-                if m.show_translation {
-                    if let Some(tr) = &line.translation {
-                        row_content = row_content.child(
-                            div()
-                                .text_size(px(trans_size))
-                                .font_weight(if is_active {
-                                    FontWeight::BOLD
-                                } else {
-                                    FontWeight::MEDIUM
-                                })
-                                .text_color(if is_active {
-                                    rgb(0xf8fafc)
-                                } else {
-                                    rgba(0xe2e8f0cc)
-                                })
-                                .child(tr.clone()),
-                        );
-                    }
-                }
-
-                lyric_col = lyric_col.child(
-                    div()
-                        .id(SharedString::from(format!("pm-lrc-row-{idx}")))
-                        .w_full()
-                        .flex()
-                        .justify_center()
-                        .cursor_pointer()
-                        .on_mouse_down(MouseButton::Left, move |_ev, _w, _cx| {
-                            act_seek.dispatch(&PlayingMusicAction::SeekToLyricLine(idx));
-                        })
-                        .child(row_content),
-                );
-            }
-
-            let mut stage = div()
-                .flex_1()
+        let dock=dock_pose.mount.then(||{
+            let d=self.movie_dock(w,active_idx,dock_pose,cx);
+            if dock_pose.opacity==1. && dock_pose.y==0. {d.into_any_element()}else{twilight_ui::css_motion::translated_target(d,gpui::point(px(0.),px(dock_pose.y)),dock_pose.opacity).into_any_element()}
+        });
+        let cover=if alpha>0. {
+            let cover_block = self.render_cover_column(g, w, cx);
+            let lyric_col = self.lyric_column(g, pending, window, cx);
+            let mut layout = div()
+                .w_full()
+                .h_full()
+                .max_w(px(g.max_width))
+                .mx_auto()
                 .flex()
                 .items_center()
                 .justify_center()
-                .gap(px(92.0))
-                .px(px(72.0))
-                .pb(px(96.0));
-            stage = if is_stacked {
-                stage.flex_col()
-            } else {
-                stage.flex_row()
-            };
-            root = root.child(stage.child(cover_block).child(lyric_col));
-        }
-
-        if m.customizer_open {
-            root = root.child(
-                div()
+                .gap(px(if g.single { 0. } else { g.gap }))
+                .when(g.stacked && !g.single, |d| d.flex_col());
+            layout = layout.child(cover_block);
+            if !g.single {
+                layout = layout.child(lyric_col);
+            }
+            let stage = css::surface(div()
                     .absolute()
-                    .top(px(64.0))
-                    .right(px(24.0))
-                    .child(render_lyrics_customizer_drawer(m, &self.actions)),
-            );
+                    .inset_0()
+                    .pt(px(g.top))
+                    .pb(px(g.bottom))
+                    .px(px(g.pad_x))
+                    .child(css::surface(layout,"main",if g.single {&["layout","layout--single"]}else{&["layout"]})),
+                "div",if g.single {&["stage"]}else{&["stage","stage--lyrics"]});
+            let cover=css::surface(div().absolute().inset_0().size_full().child(stage),"div",&["playback-cover-view"]);
+            Some(if moving||alpha<1. {twilight_ui::css_motion::translated_target(cover,gpui::point(px(0.),px(y)),alpha).into_any_element()}else{cover.into_any_element()})
+        }else{None};
+        if media.mount||dock_pose.mount{
+            let mut movie=div().absolute().inset_0().size_full().overflow_hidden().when(cinema,|d|d.bg(gpui::Hsla::black()));
+            if m.mv_enabled && let Some(surface)=&self.mv_surface {
+                movie=movie.child(div().absolute().inset_0().child(gpui::surface(surface.player_plane(m.mv_mode,media.picture)).size_full()));
+            }
+            if !cinema{movie=movie.child(div().absolute().inset_0().bg(gpui::Rgba{r:media.tint,g:media.tint,b:media.tint,a:0.16}));}
+            let movie=movie.children(dock);
+            let movie=if media.group<1.{twilight_ui::css_motion::translated_target(movie,Default::default(),media.group).into_any_element()}else{movie.into_any_element()};
+            root=root.child(div().absolute().inset_0().size_full().child(movie_layers::MovieLayers{movie,cover,cinema}));
+        }else{root=root.children(cover);}
+        root = root.children(fx).when(!m.mv_enabled||m.mv_mode!=MvDisplayMode::Cinema||m.mv_chrome_revealed,|d|d.child(hud)).on_mouse_down(
+            MouseButton::Right,
+            cx.listener(|view, e: &gpui::MouseDownEvent, w, cx| {
+                view.open_stage_menu(e.position, None, w, cx);
+            }),
+        );
+        if let Some((pos, metadata)) = &self.context_menu {
+            root = root.child(self.render_stage_menu(*pos, metadata.clone(), cx));
         }
-
         let _ = (
             LYRIC_INTERLUDE_DOTS_GAP_PX,
             LYRIC_INTERLUDE_DOTS_OFFSET_PX,
@@ -1899,6 +1595,38 @@ impl Render for PlayingMusicView {
             PlayingMusicView::background_scale_spring_stiffness,
         );
 
-        root
+        css::surface(root,"div",&["playing-music",match self.stage.backdrop {
+            twilight_core::NowPlayingBackground::Fluid=>"bg-fluid",
+            twilight_core::NowPlayingBackground::Blur=>"bg-blur",
+            twilight_core::NowPlayingBackground::Solid=>"bg-solid",
+        }]).into_any_element()
+    }
+}
+
+pub fn format_time_sec(sec: f64) -> String {
+    if !sec.is_finite() || sec < 0.0 {
+        return "0:00".to_string();
+    }
+    let s = sec.floor() as u64;
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+pub fn format_time_chip(position_sec: f64, duration_sec: f64) -> String {
+    format!("{} / {}", format_time_sec(position_sec), format_time_sec(duration_sec))
+}
+
+#[cfg(test)]
+mod time_chip_tests {
+    use super::{format_time_chip, format_time_sec};
+
+    #[test]
+    fn format_time_sec_guards_non_finite_and_negative_values() {
+        assert_eq!(format_time_sec(f64::NAN), "0:00");
+        assert_eq!(format_time_sec(f64::INFINITY), "0:00");
+        assert_eq!(format_time_sec(f64::NEG_INFINITY), "0:00");
+        assert_eq!(format_time_sec(-1.5), "0:00");
+        assert_eq!(format_time_sec(0.0), "0:00");
+        assert_eq!(format_time_sec(24.9), "0:24");
+        assert_eq!(format_time_chip(7.2, 24.0), "0:07 / 0:24");
     }
 }

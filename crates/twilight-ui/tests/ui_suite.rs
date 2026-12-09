@@ -159,6 +159,18 @@ fn reactive_cover_accent_updates_palette_and_contrast() {
 }
 
 #[test]
+fn preferred_accent_survives_recomputation_and_follows_the_system_tone() {
+    let mut state=ActiveThemeState::default();
+    state.preference_accents=Some(["emerald".into(),"violet".into()]);
+    state.set_mode(ThemeMode::System,false);
+    assert_eq!(state.runtime.tokens["color.primary.500"],"#10b981");
+    state.set_mode(ThemeMode::System,true);
+    assert_eq!(state.runtime.tokens["color.primary.500"],"#8b5cf6");
+    state.recompute();
+    assert_eq!(state.runtime.tokens["color.primary.500"],"#8b5cf6");
+}
+
+#[test]
 fn appearance_layers_resolve_all_7_scopes_x_2_tones_and_9_slice_insets() {
     assert_eq!(APPEARANCE_LAYER_SCOPES.len(), 7);
     let mut state = ActiveThemeState::default();
@@ -245,12 +257,13 @@ fn all_62_icon_slots_have_valid_vectors_in_all_3_families() {
     ))
     .unwrap();
     assert!(hifi_svg.contains("fill-rule=\"evenodd\""));
-    let playing_svg = std::str::from_utf8(theme_icon_svg(
-        twilight_theme::ThemeIconSlot::LibraryPlaying,
-        ThemeIconFamily::Outline,
-    ))
-    .unwrap();
-    assert!(playing_svg.contains("M508 144"));
+    // SongList uses the registered speaker icon; the selected theme family
+    // must survive instead of being replaced by a fixed equalizer glyph.
+    assert_eq!(twilight_theme::ThemeIconSlot::LibraryPlaying.info().phosphor_glyph,"speaker-high");
+    for family in [ThemeIconFamily::Outline,ThemeIconFamily::Rounded,ThemeIconFamily::Filled] {
+        assert_eq!(theme_icon_svg(twilight_theme::ThemeIconSlot::LibraryPlaying,family),
+            twilight_ui::icons::phosphor_glyph_svg("speaker-high",family).expect("registered speaker vector"));
+    }
 
     // Verify local filesystem & file:/// URI resolution routes to Resource::Path instead of Embedded.
     match resolve_image_source("file:///D:/Music/cover%2001.png") {

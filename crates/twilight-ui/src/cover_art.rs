@@ -20,6 +20,8 @@ pub enum HeroDeckVariant {
         /// Whether the surrounding surface is dark (`true`) or light (`false`) for shadow tuning.
         dark: bool,
     },
+    /// The local dashboard's missing cover: a tone-matched, matte record jacket.
+    LocalFallback { dark:bool },
     /// Empty home / Appearance Adjust & Studio hero: grooved white vinyl IN FRONT of `-6deg` dark sleeve.
     EmptyOnlineSleeve { dark: bool },
     /// Theme Workshop hero (`14_theme_workshop`): `-6deg` charcoal sleeve IN FRONT of white vinyl.
@@ -66,6 +68,11 @@ fn render_deck_png(variant: HeroDeckVariant) -> Vec<u8> {
                 SleeveFill::TrackRings(accent_rgb),
                 dark,
             );
+        }
+        HeroDeckVariant::LocalFallback{dark}=>{
+            draw_vinyl_disc(&mut buf,w,h,232.,138.,102.,!dark,0x2563eb,dark);
+            draw_tilted_sleeve(&mut buf,w,h,134.,138.,104.,8.,-6_f32.to_radians(),
+                if dark{SleeveFill::CharcoalMatte}else{SleeveFill::PaperMatte},dark);
         }
         HeroDeckVariant::EmptyOnlineSleeve { dark } => {
             draw_tilted_sleeve(
@@ -119,6 +126,7 @@ fn render_deck_png(variant: HeroDeckVariant) -> Vec<u8> {
 
 #[derive(Clone, Copy)]
 enum SleeveFill {
+    PaperMatte,
     TrackRings(u32),
     DarkMatte,
     CharcoalMatte,
@@ -369,6 +377,7 @@ fn sample_sleeve_fill(fill: SleeveFill, u: f32, v: f32) -> (f32, f32, f32) {
                 b.clamp(0.0, 255.0),
             )
         }
+        SleeveFill::PaperMatte => {let l=245.-(u*0.6+v*0.4)*10.;(l,l,l)}
         SleeveFill::DarkMatte => {
             let t = (u * 0.5 + v * 0.5).clamp(0.0, 1.0);
             let r = 24.0 - t * 6.0;

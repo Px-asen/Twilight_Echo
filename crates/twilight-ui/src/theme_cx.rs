@@ -8,12 +8,17 @@ use gpui::{
 use indexmap::IndexMap;
 use twilight_gpu_fx::{LiquidGlassPointerState, LiquidGlassSurfaceParams, MaterialTone};
 use twilight_theme::{
-    AppearanceControlLayers, AppearanceEffectMotion, AppearanceLayerScope, AppearanceLayerTone,
-    AppearanceLayersSettings, BuiltInThemePresetId, ComponentMaterialMode, LayerPlacement,
-    LiquidGlassCoverage, LiquidGlassSettings, ResolvedThemeRuntime, SkinFitMode, SkinFrameInsets,
-    THEME_TOKEN_DEFINITIONS, ThemeIconFamily, ThemeIconSlot, ThemeMode, ThemeProfileV2,
-    ThemeSelection, ThemeTokenDefinition, ThemeTokenKind, ThemeTone, default_appearance_layers,
-    parse_theme_rgb, resolve_theme_icon_url, resolve_theme_runtime,
+    AppBackgroundPage, AppBackgroundSettings, AppFontRendering, AppearanceControlLayers,
+    AppearanceEffectMotion, AppearanceLayerScope, AppearanceLayerTone, AppearanceLayersSettings,
+    BuiltInThemePresetId, CardAppearanceSettings, CardAppearanceTheme, ComponentMaterialMode,
+    LayerPlacement, LiquidGlassCoverage, LiquidGlassSettings, ResolvedBackgroundAppearance,
+    ResolvedThemeRuntime, SkinFitMode, SkinFrameInsets, SurfaceMaterial, THEME_TOKEN_DEFINITIONS,
+    ThemeIconFamily, ThemeIconSlot, ThemeMode, ThemeProfileV2, ThemeSelection, ThemeShellLayout,
+    ThemeTokenDefinition, ThemeTokenKind, ThemeTone, ThemeWindowInheritance, WorkshopCompiledTheme,
+    WorkshopLayer, WorkshopSurface, app_font_css_variables, app_font_rendering_css_variables,
+    card_css_variables, default_appearance_layers, normalize_app_font_family, parse_theme_rgb,
+    resolve_app_font_stack, resolve_background_appearance, resolve_theme_icon_url,
+    resolve_theme_modes, resolve_theme_runtime,
 };
 
 /// Default reference viewport width used when resolving viewport-relative CSS lengths (e.g. `18vw`).
@@ -398,7 +403,7 @@ pub struct ResolvedAppearanceLayer {
 }
 
 impl ResolvedAppearanceLayer {
-    /// Converts 9-slice percentage insets (`0..45%`) into concrete pixels for an area of `(w, h)`.
+    /// Converts UV frame percentage insets (`0..45%`) into concrete pixels.
     pub fn skin_frame_pixels(&self, width_px: f32, height_px: f32) -> [f32; 4] {
         let clamp_pct = |v: f64| (v as f32).clamp(0.0, 45.0) / 100.0;
         [
@@ -410,23 +415,126 @@ impl ResolvedAppearanceLayer {
     }
 }
 
+/// UI spacing/row density scale synced with `AppSettings::ui_density`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum UiDensityMode {
+    Compact,
+    #[default]
+    Standard,
+    Comfortable,
+}
+
+impl UiDensityMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Compact => "compact",
+            Self::Standard => "standard",
+            Self::Comfortable => "comfortable",
+        }
+    }
+
+    pub fn from_str_lossy(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "compact" => Self::Compact,
+            "comfortable" => Self::Comfortable,
+            _ => Self::Standard,
+        }
+    }
+
+    pub const fn scale(self) -> f32 {
+        match self {
+            Self::Compact => 0.88,
+            Self::Standard => 1.0,
+            Self::Comfortable => 1.12,
+        }
+    }
+}
+
+/// Active Theme Workshop live trial / installed theme overlay injected into [`ActiveThemeState`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorkshopRuntimeState {
+    pub asset_data: std::sync::Arc<IndexMap<String,String>>,
+    pub native_stylesheet: std::sync::Arc<twilight_theme::native_style::NativeStylesheet>,
+    pub project_id: String,
+    pub is_preview: bool,
+    pub compiled: WorkshopCompiledTheme,
+    pub pure_white_layers: IndexMap<WorkshopSurface, Vec<WorkshopLayer>>,
+    pub dark_layers: IndexMap<WorkshopSurface, Vec<WorkshopLayer>>,
+    pub font_overrides: IndexMap<String, String>,
+}
+
+impl WorkshopRuntimeState {
+    pub fn from_project(project:&twilight_theme::WorkshopProject,is_preview:bool)->Option<Self>{
+        let compiled=twilight_theme::compile_workshop_theme(project).ok()?;
+        let layers=project.layers.clone().unwrap_or_default();
+        let native_stylesheet=twilight_theme::native_style::NativeStylesheet::parse_cached(&compiled.css).ok()?;
+        Some(Self{project_id:project.id.clone(),is_preview,
+            native_stylesheet,compiled,
+            asset_data:std::sync::Arc::new(project.assets.iter().flatten().filter(|a|a.r#type==twilight_theme::ThemeAssetType::Image).map(|a|(a.id.clone(),a.data_url.clone())).collect()),
+            pure_white_layers:layers.pure_white,dark_layers:layers.dark,font_overrides:project.fonts.clone().unwrap_or_default()})
+    }
+}
+
+/// Runtime window transparency & blur configuration projected from `AppSettings`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WindowTransparencyFx {
+    pub enabled: bool,
+    pub surface_opacity: f32,
+    pub surface_blur: f32,
+    pub card_opacity: f32,
+    pub card_blur: f32,
+}
+
+impl Default for WindowTransparencyFx {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            surface_opacity: 55.0,
+            surface_blur: 0.0,
+            card_opacity: 60.0,
+            card_blur: 24.0,
+        }
+    }
+}
+
 /// GPUI global storing the active theme selection, tone, overrides, appearance layers, and parsed 168 tokens.
 #[derive(Debug, Clone)]
 pub struct ActiveThemeState {
+    pub(crate) media_revision: u64,
+    pub native_assets: Option<std::sync::Arc<crate::theme_assets::NativeThemeAssets>>,
     pub selection: ThemeSelection,
     pub user_profile: Option<ThemeProfileV2>,
     pub mode: ThemeMode,
     pub system_is_dark: bool,
+    pub timed_tone_override: Option<ThemeTone>,
     pub tone: ThemeTone,
+    pub surface_material: SurfaceMaterial,
     pub liquid_glass: LiquidGlassSettings,
     pub appearance_layers: AppearanceLayersSettings,
+    pub card_appearance: CardAppearanceSettings,
+    pub app_background: AppBackgroundSettings,
+    pub now_playing_background: String,
+    pub now_playing_fluid_speed: f64,
+    pub now_playing_audio_reactive: bool,
+    pub window_transparency: WindowTransparencyFx,
+    pub font_family: String,
+    pub font_rendering: AppFontRendering,
+    pub ui_density: UiDensityMode,
+    pub theme_window_inheritance: ThemeWindowInheritance,
+    pub workshop_runtime: Option<WorkshopRuntimeState>,
     pub cover_accent_color: Option<String>,
+    pub preference_accents: Option<[String; 2]>,
     pub runtime: ResolvedThemeRuntime,
     pub tokens: ResolvedThemeTokens,
     pub palette: BohrPalette,
 }
 
 impl Global for ActiveThemeState {}
+
+fn next_theme_revision() -> u64 {
+    static REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
 
 impl Default for ActiveThemeState {
     fn default() -> Self {
@@ -462,20 +570,39 @@ impl ActiveThemeState {
             &liquid_glass,
         );
         let tokens = ResolvedThemeTokens::from_runtime_tokens(tone, &runtime.tokens);
-        let palette = build_bohr_palette(&tokens);
-        Self {
+        let font_family = String::from("system");
+        let palette = build_bohr_palette(&tokens, &font_family);
+        let mut state = Self {
+            media_revision: next_theme_revision(),
+            native_assets: None,
             selection,
             user_profile,
             mode,
             system_is_dark,
+            timed_tone_override: None,
             tone,
+            surface_material: SurfaceMaterial::Standard,
             liquid_glass,
             appearance_layers,
+            card_appearance: CardAppearanceSettings::default(),
+            app_background: AppBackgroundSettings::default(),
+            now_playing_background: String::from("fluid"),
+            now_playing_fluid_speed: 1.0,
+            now_playing_audio_reactive: true,
+            window_transparency: WindowTransparencyFx::default(),
+            font_family,
+            font_rendering: AppFontRendering::Auto,
+            ui_density: UiDensityMode::Standard,
+            theme_window_inheritance: ThemeWindowInheritance::default(),
+            workshop_runtime: None,
             cover_accent_color,
+            preference_accents: None,
             runtime,
             tokens,
             palette,
-        }
+        };
+        state.refresh_solid_liquid_environment("local", None);
+        state
     }
 
     /// Constructs an [`ActiveThemeState`] directly from one of the 7 built-in presets.
@@ -558,6 +685,107 @@ impl ActiveThemeState {
     /// Updates the `7 scopes x 2 tones` appearance layers configuration.
     pub fn set_appearance_layers(&mut self, layers: AppearanceLayersSettings) {
         self.appearance_layers = layers;
+        self.media_revision = next_theme_revision();
+    }
+
+    /// Updates surface material mode (`standard | liquidGlass`).
+    pub fn set_surface_material(&mut self, material: SurfaceMaterial) {
+        self.surface_material = material;
+        self.recompute();
+    }
+
+    /// Updates global and per-tone card appearance overrides.
+    pub fn set_card_appearance(&mut self, card: CardAppearanceSettings) {
+        self.card_appearance = card;
+        self.recompute();
+    }
+
+    /// Updates global and per-page custom background settings.
+    pub fn set_app_background(&mut self, background: AppBackgroundSettings) {
+        self.app_background = background;
+        self.recompute();
+    }
+
+    /// Updates global app font family & font rendering preference.
+    pub fn set_font_settings(
+        &mut self,
+        font_family: impl Into<String>,
+        rendering: AppFontRendering,
+    ) {
+        self.font_family = normalize_app_font_family(Some(&font_family.into()));
+        self.font_rendering = rendering;
+        self.recompute();
+    }
+
+    /// Updates UI density scale (`compact | standard | comfortable`).
+    pub fn set_ui_density(&mut self, density: UiDensityMode) {
+        self.ui_density = density;
+        self.media_revision = next_theme_revision();
+    }
+
+    /// Updates companion-window theme inheritance (`mini_player`, `desktop_lyrics`).
+    pub fn set_theme_window_inheritance(&mut self, inheritance: ThemeWindowInheritance) {
+        self.theme_window_inheritance = inheritance;
+        self.media_revision = next_theme_revision();
+    }
+
+    /// Updates active Theme Workshop live preview or installed runtime state.
+    pub fn set_workshop_runtime(&mut self, runtime: Option<WorkshopRuntimeState>) {
+        self.workshop_runtime = runtime;
+        self.recompute();
+    }
+
+    /// Updates preference light/dark accent colors (`[pure_white, dark]`).
+    pub fn set_preference_accents(&mut self, accents: Option<[String; 2]>) {
+        self.preference_accents = accents;
+        self.recompute();
+    }
+
+    /// Resolves the effective card appearance theme for the active tone when enabled.
+    pub fn resolved_card_theme(&self) -> Option<&CardAppearanceTheme> {
+        if !self.card_appearance.enabled {
+            return None;
+        }
+        Some(match self.tone {
+            ThemeTone::PureWhite => &self.card_appearance.light,
+            ThemeTone::Dark => &self.card_appearance.dark,
+        })
+    }
+
+    /// Resolves background appearance (`kind`, `color`, `image`, `effect`, `palette`) for `page`.
+    pub fn resolved_page_background(
+        &self,
+        page: Option<AppBackgroundPage>,
+    ) -> ResolvedBackgroundAppearance {
+        let layer_tone = match self.tone {
+            ThemeTone::PureWhite => AppearanceLayerTone::Light,
+            ThemeTone::Dark => AppearanceLayerTone::Dark,
+        };
+        resolve_background_appearance(&self.app_background, page, layer_tone)
+    }
+
+    /// Returns active Theme Workshop shell layout override if set.
+    pub fn effective_shell_layout(&self) -> Option<&ThemeShellLayout> {
+        self.workshop_runtime
+            .as_ref()
+            .and_then(|ws| ws.compiled.structured.layout())
+    }
+
+    /// Resolves active font stack string honoring `font_family` override if non-system.
+    pub fn resolved_font_stack(&self) -> Option<String> {
+        resolve_app_font_stack(Some(&self.font_family))
+    }
+
+    /// Returns active workshop decoration layers for `surface` and current tone.
+    pub fn workshop_layers_for(&self, surface: WorkshopSurface) -> &[WorkshopLayer] {
+        let Some(ws) = &self.workshop_runtime else {
+            return &[];
+        };
+        let map = match self.tone {
+            ThemeTone::PureWhite => &ws.pure_white_layers,
+            ThemeTone::Dark => &ws.dark_layers,
+        };
+        map.get(&surface).map(Vec::as_slice).unwrap_or(&[])
     }
 
     /// Updates track/album dominant cover color (`#rrggbb`) and re-solves adaptive accent tokens.
@@ -568,7 +796,10 @@ impl ActiveThemeState {
 
     /// Recomputes `tone`, `runtime`, `tokens` (all 168), and `palette` from current fields.
     pub fn recompute(&mut self) {
-        self.tone = self.mode.resolve_tone(self.system_is_dark);
+        self.media_revision = next_theme_revision();
+        self.tone = self
+            .timed_tone_override
+            .unwrap_or_else(|| self.mode.resolve_tone(self.system_is_dark));
         self.runtime = resolve_theme_runtime(
             &self.selection,
             self.user_profile.as_ref(),
@@ -576,8 +807,189 @@ impl ActiveThemeState {
             self.cover_accent_color.as_deref(),
             &self.liquid_glass,
         );
+        if let Some(colors) = &self.preference_accents {
+            let accent = twilight_theme::resolve_app_accent_color(
+                &colors[usize::from(self.tone == ThemeTone::Dark)],
+            );
+            let bg = self
+                .runtime
+                .tokens
+                .get("surface.app")
+                .map(String::as_str)
+                .unwrap_or(self.tone.default_canvas());
+            let overrides =
+                twilight_theme::create_theme_accent_token_overrides(&accent, self.tone, bg, false);
+            // Preserve explicit user Studio/Adjust overrides (both on User profiles and edited Built-in clones).
+            let authored_profile = self.user_profile.as_ref();
+            let builtin_base =
+                authored_profile.and_then(|p| twilight_theme::get_built_in_theme_preset(&p.id));
+            let from_cover = authored_profile.is_some_and(|p| {
+                p.modes.appearance.as_ref().and_then(|m| m.accent_source)
+                    == Some(twilight_theme::ThemeAppearanceAccentSource::Cover)
+            });
+            let has_explicit_primary = authored_profile.is_some_and(|p| {
+                let user_val = p.overrides.for_tone(self.tone).get("color.primary.500");
+                match builtin_base {
+                    None => user_val.is_some(),
+                    Some(base) => {
+                        user_val.is_some()
+                            && user_val
+                                != base.overrides.for_tone(self.tone).get("color.primary.500")
+                    }
+                }
+            });
+            for (k, v) in overrides {
+                let has_explicit_override = authored_profile.is_some_and(|p| {
+                    let user_val = p.overrides.for_tone(self.tone).get(&k);
+                    match builtin_base {
+                        None => user_val.is_some(),
+                        Some(base) => {
+                            user_val.is_some()
+                                && user_val != base.overrides.for_tone(self.tone).get(&k)
+                        }
+                    }
+                });
+                if !from_cover && !has_explicit_primary && !has_explicit_override {
+                    self.runtime.tokens.insert(k, v);
+                }
+            }
+            self.runtime.css_variables =
+                twilight_theme::theme_tokens_to_css_variables(&self.runtime.tokens);
+        }
+        if let Some(ws) = &self.workshop_runtime {
+            if let Some(ws_modes) = ws.compiled.structured.modes() {
+                self.runtime.modes = resolve_theme_modes(Some(ws_modes), Some(&self.runtime.modes));
+            }
+            let computed=ws.native_stylesheet.root_style(self.tone,&self.runtime.css_variables,&self.runtime.data_attributes);
+            self.runtime.tokens.extend(computed.theme_tokens());
+            self.runtime.css_variables=computed.variables;
+        }
+        if self.card_appearance.enabled {
+            let card_theme = match self.tone {
+                ThemeTone::PureWhite => &self.card_appearance.light,
+                ThemeTone::Dark => &self.card_appearance.dark,
+            };
+            for (k, v) in card_css_variables(card_theme) {
+                self.runtime.css_variables.insert(k, v);
+            }
+            if let Some(bg) = self.runtime.css_variables.get("--te-card-bg").cloned() {
+                self.runtime.tokens.insert("surface.card".into(), bg);
+            }
+            if let Some(border) = self.runtime.css_variables.get("--te-card-border").cloned() {
+                self.runtime
+                    .tokens
+                    .insert("surface.cardBorder".into(), border);
+            }
+            if let Some(radius) = self.runtime.css_variables.get("--te-card-radius").cloned() {
+                self.runtime
+                    .tokens
+                    .insert("shape.cardRadius".into(), radius);
+            }
+        }
+        for (k, v) in app_font_css_variables(Some(&self.font_family)) {
+            self.runtime.css_variables.insert(k, v);
+        }
+        if let Some(stack) = resolve_app_font_stack(Some(&self.font_family)) {
+            self.runtime
+                .tokens
+                .insert("typography.sans".into(), stack.clone());
+            self.runtime
+                .tokens
+                .insert("typography.display".into(), stack.clone());
+            self.runtime
+                .tokens
+                .insert("typography.rounded".into(), stack);
+        }
+        for (k, v) in app_font_rendering_css_variables(self.font_rendering) {
+            self.runtime.css_variables.insert(k, v);
+        }
         self.tokens = ResolvedThemeTokens::from_runtime_tokens(self.tone, &self.runtime.tokens);
-        self.palette = build_bohr_palette(&self.tokens);
+        self.palette = build_bohr_palette(&self.tokens, &self.font_family);
+        if self.window_transparency.enabled {
+            let surf_alpha = (self.window_transparency.surface_opacity / 100.0).clamp(0.2, 1.0);
+            let card_alpha = (self.window_transparency.card_opacity / 100.0).clamp(0.0, 1.0);
+            self.palette.app_bg.a *= surf_alpha;
+            if !self.card_appearance.enabled {
+                self.palette.card_bg.a *= card_alpha;
+                self.palette.subtle_bg.a *= card_alpha;
+            }
+        }
+        self.refresh_solid_liquid_environment("local", None);
+    }
+
+    /// Derived runtime values follow the visible page's substrate, independently
+    /// from cover art and from the manual light/dark preference.
+    pub(crate) fn apply_liquid_environment(&mut self,environment:&crate::liquid_environment::Environment,source:&str) {
+        let glass=self.liquid_glass;
+        let material=self.surface_material;
+        let active=material!=SurfaceMaterial::Transparent && (material==SurfaceMaterial::LiquidGlass || glass.navigation_enabled || glass.playbar_enabled || glass.settings_navigation_enabled);
+        if !active {
+            self.runtime.css_variables.retain(|key,_|!key.starts_with("--te-lg-context-"));
+            for key in ["data-te-liquid-glass-context","data-te-liquid-glass-source","data-te-liquid-glass-adaptive-tone","data-te-home-liquid-glass-adaptive-tone"] {self.runtime.data_attributes.shift_remove(key);}
+            return;
+        }
+        self.runtime.css_variables.extend(environment.variables.clone());
+        self.runtime.data_attributes.insert("data-te-liquid-glass-context".into(),environment.context.into());
+        self.runtime.data_attributes.insert("data-te-liquid-glass-source".into(),source.into());
+        let adaptive=if crate::liquid_environment::adaptive_dark(environment.luminance,self.tone==ThemeTone::Dark){"dark"}else{"light"};
+        self.runtime.data_attributes.insert("data-te-liquid-glass-adaptive-tone".into(),adaptive.into());
+        self.runtime.data_attributes.insert("data-te-home-liquid-glass-adaptive-tone".into(),adaptive.into());
+        let tone=twilight_theme::resolve_liquid_glass_tone(if self.tone==ThemeTone::Dark{AppearanceLayerTone::Dark}else{AppearanceLayerTone::Light},glass.over_light,glass.adaptive_tone,Some(adaptive));
+        self.runtime.liquid_glass_tone=tone;
+        self.runtime.css_variables.extend(twilight_theme::liquid_glass_css_variables(if tone==AppearanceLayerTone::Dark{&glass.dark}else{&glass.light}));
+    }
+    pub(crate) fn refresh_solid_liquid_environment(&mut self,page:&str,color:Option<&str>) {
+        let page_id=match page{"streaming"=>AppBackgroundPage::Streaming,"settings"=>AppBackgroundPage::Settings,"player"=>AppBackgroundPage::Player,_=>AppBackgroundPage::Local};
+        let background=self.resolved_page_background(Some(page_id));
+        let color=color.map(str::to_owned).or_else(||background.color_override.then(||if self.tone==ThemeTone::Dark{background.background.dark}else{background.background.light}))
+            .or_else(||self.runtime.css_variables.get(&format!("--te-{page}-bg")).cloned())
+            .or_else(||self.runtime.css_variables.get("--te-app-bg").cloned());
+        let environment=color.as_deref().map(|c|crate::liquid_environment::solid(c,self.tone==ThemeTone::Dark))
+            .unwrap_or_else(||crate::liquid_environment::fallback(self.tone==ThemeTone::Dark));
+        self.apply_liquid_environment(&environment,if color.is_some(){"solid"}else{"fallback"});
+    }
+
+    /// Overlay only root values whose cascade changes for this viewport. Console
+    /// themes also carry a custom tone/palette; resolving the original profile
+    /// again here would erase those host-window choices.
+    pub(crate) fn apply_media_environment(&mut self, environment: twilight_theme::native_style::MediaEnvironment) {
+        let Some(workshop) = &self.workshop_runtime else { return; };
+        let before = workshop.native_stylesheet.root_style(self.tone, &self.runtime.css_variables, &self.runtime.data_attributes);
+        let after = workshop.native_stylesheet.root_style_with_environment(self.tone, &self.runtime.css_variables, &self.runtime.data_attributes, Some(environment));
+        let before_tokens = before.theme_tokens();
+        let changed_tokens: IndexMap<_,_> = after.theme_tokens().into_iter()
+            .filter(|(key,value)| before_tokens.get(key) != Some(value)).collect();
+        for (key,value) in after.variables {
+            if before.variables.get(&key) != Some(&value) { self.runtime.css_variables.insert(key,value); }
+        }
+        if changed_tokens.is_empty() { return; }
+        let old_palette = build_bohr_palette(&self.tokens, &self.font_family);
+        self.runtime.tokens.extend(changed_tokens);
+        self.tokens = ResolvedThemeTokens::from_runtime_tokens(self.tone, &self.runtime.tokens);
+        let new_palette = build_bohr_palette(&self.tokens, &self.font_family);
+        macro_rules! update_changed {
+            ($($field:ident),+ $(,)?) => { $(if old_palette.$field != new_palette.$field { self.palette.$field = new_palette.$field; })+ };
+        }
+        update_changed!(primary, primary_hover, primary_soft, primary_line, on_accent,
+            danger, danger_soft, on_danger, success, warning, info, app_bg, card_bg,
+            card_border, subtle_bg, hover_bg, active_bg, fg, fg_muted, neutral_100,
+            neutral_200, neutral_300, neutral_500, neutral_700, neutral_900, glass_bg,
+            glass_bg_strong, glass_border, glass_shadow, dialog_backdrop, dialog_radius,
+            toast_radius, search_radius, control_radius_sm, control_radius_md,
+            control_radius_lg, switch_track, switch_track_active, switch_thumb_bg,
+            switch_thumb_shadow, player_progress_track, player_progress_fill,
+            player_progress_height, scrollbar_thumb, scrollbar_thumb_hover, font_family,
+            font_size_body);
+        if self.window_transparency.enabled {
+            if old_palette.app_bg != new_palette.app_bg {
+                self.palette.app_bg.a *= (self.window_transparency.surface_opacity/100.).clamp(0.2,1.);
+            }
+            if !self.card_appearance.enabled {
+                let alpha = (self.window_transparency.card_opacity/100.).clamp(0.,1.);
+                if old_palette.card_bg != new_palette.card_bg { self.palette.card_bg.a *= alpha; }
+                if old_palette.subtle_bg != new_palette.subtle_bg { self.palette.subtle_bg.a *= alpha; }
+            }
+        }
     }
 
     /// Returns the active [`ThemeIconFamily`] (`outline | rounded | filled`).
@@ -592,13 +1004,30 @@ impl ActiveThemeState {
 
     /// Resolves any custom icon URL (`theme-asset://` or `data:`) bound to `slot` in the active profile.
     pub fn custom_icon_url(&self, slot: ThemeIconSlot, _asset_base_url: &str) -> Option<String> {
+        if let Some(twilight_theme::StructuredPluginTheme::V3 {
+            icon_assets: Some(assets),
+            ..
+        }) = self
+            .workshop_runtime
+            .as_ref()
+            .map(|runtime| &runtime.compiled.structured)
+            && let Some(source) = assets.get(&slot)
+        {
+            return self.native_asset_url(source);
+        }
         let profile = self.user_profile.as_ref()?;
         let url = resolve_theme_icon_url(Some(profile), slot);
         if url.trim().is_empty() {
             None
         } else {
-            Some(url)
+            self.native_asset_url(&url)
         }
+    }
+
+    pub fn native_asset_url(&self, source: &str) -> Option<String> {
+        self.native_assets
+            .as_ref()
+            .map_or_else(|| Some(source.to_string()), |assets| assets.resolve(source))
     }
 
     /// Returns the active [`MaterialTone`] (`Light` or `Dark`) matching current polarity.
@@ -657,7 +1086,9 @@ impl ActiveThemeState {
             effect_motion: raw.effect.motion,
             effect_placement: raw.effect.placement,
             skin_enabled: raw.skin.enabled && !raw.skin.image.trim().is_empty(),
-            skin_image: SharedString::from(raw.skin.image.clone()),
+            skin_image: SharedString::from(
+                self.native_asset_url(&raw.skin.image).unwrap_or_default(),
+            ),
             skin_opacity: (raw.skin.opacity as f32 / 100.0).clamp(0.0, 1.0),
             skin_scale: (raw.skin.scale as f32 / 100.0).clamp(0.1, 4.0),
             skin_offset_x: raw.skin.x as f32,
@@ -706,14 +1137,14 @@ impl ActiveThemeState {
         LiquidGlassSurfaceParams {
             settings,
             app_tone: self.material_tone(),
-            sampled_luminance,
+            sampled_luminance: sampled_luminance.or_else(||self.runtime.css_variables.get("--te-lg-context-luminance").and_then(|v|v.parse().ok())),
             pointer,
             tint_override: None,
         }
     }
 }
 
-fn build_bohr_palette(tokens: &ResolvedThemeTokens) -> BohrPalette {
+fn build_bohr_palette(tokens: &ResolvedThemeTokens, font_family_pref: &str) -> BohrPalette {
     let is_dark = tokens.tone == ThemeTone::Dark;
     let vp = DEFAULT_REFERENCE_VIEWPORT_WIDTH_PX;
     let primary = tokens.color("color.primary.500");
@@ -738,10 +1169,9 @@ fn build_bohr_palette(tokens: &ResolvedThemeTokens) -> BohrPalette {
         .map(ResolvedGradient::to_gpui_background)
         .unwrap_or_else(|| primary.into());
 
-    let font_family = tokens
-        .fonts("typography.sans")
-        .first()
-        .cloned()
+    let font_family = resolve_app_font_stack(Some(font_family_pref))
+        .and_then(|stack| parse_css_font_stack(&stack).into_iter().next())
+        .or_else(|| tokens.fonts("typography.sans").first().cloned())
         .unwrap_or_else(|| SharedString::from("Inter"));
 
     BohrPalette {
@@ -961,6 +1391,18 @@ pub fn parse_css_font_stack(raw: &str) -> Vec<SharedString> {
         .collect()
 }
 
+/// Settings material from the active skin, with the fixed renderer's base.css values.
+pub(crate) fn settings_shadow(theme: Option<&ActiveThemeState>, dark: bool, panel: bool) -> Vec<BoxShadow> {
+    let token = if panel { "--te-settings-shadow" } else { "--te-settings-shadow-soft" };
+    if let Some(t) = theme && t.tokens.get(token).is_some() { return t.tokens.shadows(token); }
+    let ink = if dark { gpui::Hsla::black() } else { gpui::rgb(0x0f172a).into() };
+    vec![BoxShadow {
+        color: ink.opacity(if dark { if panel { 0.28 } else { 0.22 } } else { 0.04 }),
+        offset: gpui::point(gpui::px(0.), gpui::px(if panel { 2. } else { 1. })),
+        blur_radius: gpui::px(if panel { 16. } else { 4. }), spread_radius: gpui::px(0.), inset: false,
+    }]
+}
+
 /// Parses one or more comma-separated CSS `box-shadow` layers into GPUI [`BoxShadow`] structs.
 pub fn parse_css_shadows(raw: &str) -> Vec<BoxShadow> {
     let trimmed = raw.trim();
@@ -1098,6 +1540,9 @@ fn parse_gradient_direction(dir: &str) -> Option<f32> {
 
 /// Parses CSS `filter` string containing `blur(...)`, `saturate(...)`, and `brightness(...)`.
 pub fn parse_css_filter(raw: &str) -> ResolvedFilter {
+    if let Some([blur_px,saturate,brightness])=twilight_theme::native_style::native_backdrop_channels(raw){
+        return ResolvedFilter{blur_px,saturate,brightness};
+    }
     let mut filter = ResolvedFilter::default();
     if raw.trim().eq_ignore_ascii_case("none") {
         return filter;
@@ -1130,9 +1575,18 @@ pub fn parse_css_filter(raw: &str) -> ResolvedFilter {
     filter
 }
 
-/// Parses `cubic-bezier(x1, y1, x2, y2)` into [`CubicBezier`].
+/// Parses CSS easing keywords and `cubic-bezier(x1, y1, x2, y2)`.
 pub fn parse_css_easing(raw: &str) -> CubicBezier {
     let lower = raw.trim().to_ascii_lowercase();
+    let keyword = match lower.as_str() {
+        "linear" => Some([0., 0., 1., 1.]),
+        "ease" => Some([0.25, 0.1, 0.25, 1.]),
+        "ease-in" => Some([0.42, 0., 1., 1.]),
+        "ease-out" => Some([0., 0., 0.58, 1.]),
+        "ease-in-out" => Some([0.42, 0., 0.58, 1.]),
+        _ => None,
+    };
+    if let Some([x1,y1,x2,y2]) = keyword { return CubicBezier{x1,y1,x2,y2}; }
     if let Some(inner) = lower
         .strip_prefix("cubic-bezier(")
         .and_then(|r| r.strip_suffix(')'))
@@ -1150,6 +1604,23 @@ pub fn parse_css_easing(raw: &str) -> CubicBezier {
         }
     }
     CubicBezier::default()
+}
+
+#[cfg(test)]
+#[test]
+fn css_named_easings_match_their_cubic_curves() {
+    for (keyword, curve) in [
+        ("linear", "cubic-bezier(0,0,1,1)"),
+        ("ease", "cubic-bezier(.25,.1,.25,1)"),
+        ("ease-in", "cubic-bezier(.42,0,1,1)"),
+        ("ease-out", "cubic-bezier(0,0,.58,1)"),
+        ("ease-in-out", "cubic-bezier(.42,0,.58,1)"),
+    ] {
+        for t in [0.1,0.25,0.5,0.8] {
+            assert!((parse_css_easing(keyword).sample(t)-parse_css_easing(curve).sample(t)).abs()<0.00001,"{keyword} at {t}");
+        }
+    }
+    assert!((parse_css_easing("ease").sample(40./260.)-0.1934).abs()<0.001);
 }
 
 fn split_top_level_commas(input: &str) -> Vec<String> {
@@ -1250,5 +1721,219 @@ fn contrast_on_accent(accent: Hsla) -> Hsla {
         hsla_from_rgb_u8(15, 23, 42, 1.0)
     } else {
         Hsla::white()
+    }
+}
+
+#[cfg(test)]
+mod theme_cx_m4_tests {
+    use super::*;
+    use twilight_theme::{compile_workshop_theme, create_workshop_template};
+
+    #[test]
+    fn active_theme_state_honors_app_font_stack_and_card_overrides() {
+        let mut state = ActiveThemeState::default();
+        state.set_font_settings("local:Sarasa Mono SC", AppFontRendering::Crisp);
+        assert_eq!(state.palette.font_family.as_ref(), "Sarasa Mono SC");
+        assert!(
+            state
+                .runtime
+                .css_variables
+                .get("--te-font-sans")
+                .is_some_and(|v| v.contains("Sarasa Mono SC"))
+        );
+
+        state.set_font_settings("lxgw", AppFontRendering::Smooth);
+        assert_eq!(state.palette.font_family.as_ref(), "LXGW WenKai");
+
+        let mut card = CardAppearanceSettings::default();
+        card.enabled = true;
+        card.dark.background_color = "#102030".into();
+        card.dark.background_opacity = 50.0;
+        card.dark.border_radius = 22.0;
+        state.set_card_appearance(card);
+        assert_eq!(
+            state
+                .runtime
+                .tokens
+                .get("shape.cardRadius")
+                .map(String::as_str),
+            Some("22px")
+        );
+        assert!(state.resolved_card_theme().is_some());
+    }
+
+    #[test]
+    fn media_root_overlay_preserves_host_palette_and_is_reversible_from_source() {
+        let mut project=create_workshop_template("ws-media", "glass").unwrap();
+        project.css="html:root{--media-bg:#edf5f5;--te-app-bg:var(--media-bg)!important}@media(max-width:800px){html:root{--media-bg:#ee7187}}".into();
+        let mut source=ActiveThemeState::default();
+        source.set_workshop_runtime(WorkshopRuntimeState::from_project(&project,true));
+        // A console can select a host-local tone and geometry independently.
+        source.tone=ThemeTone::PureWhite;
+        source.palette.tone=ThemeTone::PureWhite;
+        source.palette.control_radius_sm=px(2.);
+        source.palette.primary=gpui::rgb(0xb56834).into();
+        source.runtime.tokens.insert("settings.text.primary".into(),"#232722".into());
+        let mut narrow=source.clone();
+        narrow.apply_media_environment(twilight_theme::native_style::MediaEnvironment::viewport(640.,760.));
+        assert_eq!(narrow.runtime.tokens["surface.app"],"#ee7187");
+        assert_eq!(narrow.palette.app_bg,Hsla::from(gpui::rgb(0xee7187)));
+        assert_eq!(narrow.tone,ThemeTone::PureWhite);
+        assert_eq!(narrow.palette.control_radius_sm,px(2.));
+        assert_eq!(narrow.palette.primary,source.palette.primary);
+        assert_eq!(narrow.runtime.tokens["settings.text.primary"],"#232722");
+        let mut wide=source.clone();
+        wide.apply_media_environment(twilight_theme::native_style::MediaEnvironment::viewport(1600.,760.));
+        assert_eq!(wide.runtime.tokens["surface.app"],"#edf5f5");
+        assert_eq!(source.runtime.tokens["surface.app"],"#edf5f5");
+        assert_eq!(source.media_revision,narrow.media_revision);
+    }
+
+    #[test]
+    fn active_theme_state_applies_workshop_runtime_tokens_and_layers() {
+        let mut project = create_workshop_template("ws-demo", "glass").expect("template");
+        project
+            .tokens
+            .dark
+            .insert("color.primary.500".into(), "#12ab89".into());
+        let compiled = compile_workshop_theme(&project).expect("compile");
+        let mut state = ActiveThemeState::default();
+        state.set_workshop_runtime(Some(WorkshopRuntimeState {
+            project_id: project.id.clone(),
+            asset_data:Default::default(),native_stylesheet:twilight_theme::native_style::NativeStylesheet::parse_cached(&compiled.css).unwrap(),
+            is_preview: true,
+            compiled,
+            pure_white_layers: IndexMap::new(),
+            dark_layers: IndexMap::new(),
+            font_overrides: IndexMap::new(),
+        }));
+        assert_eq!(
+            state
+                .runtime
+                .tokens
+                .get("color.primary.500")
+                .map(String::as_str),
+            Some("#12ab89")
+        );
+        assert_eq!(state.ui_density.scale(), 1.0);
+        state.set_ui_density(UiDensityMode::Compact);
+        assert!(state.ui_density.scale() < 1.0);
+    }
+
+    #[test]
+    fn builtin_studio_primary_override_is_not_clobbered_by_preference_accents() {
+        let mut prof = twilight_theme::get_built_in_theme_preset("builtin:twilight-echo-default")
+            .expect("builtin")
+            .clone();
+        prof.overrides
+            .dark
+            .insert("color.primary.500".into(), "#10b981".into());
+        let mut state = ActiveThemeState::default();
+        state.selection = ThemeSelection::Builtin {
+            id: BuiltInThemePresetId::TwilightEchoDefault,
+        };
+        state.user_profile = Some(prof);
+        state.preference_accents = Some(["blue".into(), "blue".into()]);
+        state.recompute();
+        assert_eq!(
+            state
+                .runtime
+                .tokens
+                .get("color.primary.500")
+                .map(String::as_str),
+            Some("#10b981")
+        );
+
+        state.window_transparency = WindowTransparencyFx {
+            enabled: true,
+            surface_opacity: 50.0,
+            surface_blur: 12.0,
+            card_opacity: 40.0,
+            card_blur: 20.0,
+        };
+        state.recompute();
+        assert!(state.palette.app_bg.a <= 0.51);
+        assert!(state.palette.card_bg.a <= 0.41);
+    }
+
+    #[test]
+    fn timed_tone_override_and_workshop_shell_layout_project_cleanly() {
+        let mut state = ActiveThemeState::default();
+        assert_eq!(state.tone, ThemeTone::Dark);
+        state.timed_tone_override = Some(ThemeTone::PureWhite);
+        state.recompute();
+        assert_eq!(state.tone, ThemeTone::PureWhite);
+        state.timed_tone_override = None;
+        state.recompute();
+        assert_eq!(state.tone, ThemeTone::Dark);
+
+        let mut project = create_workshop_template("ws-layout", "glass").expect("template");
+        let mut layout = twilight_theme::layout::ThemeShellLayout {
+            navigation: Some(twilight_theme::ThemeShellNavigationMode::Hidden),
+            desktop: twilight_theme::layout::ThemeShellGrid {
+                columns: vec![
+                    twilight_theme::ThemeShellTrackId::Standard,
+                    twilight_theme::ThemeShellTrackId::Fill,
+                ],
+                rows: vec![
+                    twilight_theme::ThemeShellTrackId::Standard,
+                    twilight_theme::ThemeShellTrackId::Fill,
+                    twilight_theme::ThemeShellTrackId::Standard,
+                ],
+                areas: vec![
+                    vec![
+                        twilight_theme::ThemeShellGridArea::Slot(
+                            twilight_theme::ThemeShellSlotId::TitleBar,
+                        ),
+                        twilight_theme::ThemeShellGridArea::Slot(
+                            twilight_theme::ThemeShellSlotId::TitleBar,
+                        ),
+                    ],
+                    vec![
+                        twilight_theme::ThemeShellGridArea::Slot(
+                            twilight_theme::ThemeShellSlotId::Navigation,
+                        ),
+                        twilight_theme::ThemeShellGridArea::Slot(
+                            twilight_theme::ThemeShellSlotId::Content,
+                        ),
+                    ],
+                    vec![
+                        twilight_theme::ThemeShellGridArea::Slot(
+                            twilight_theme::ThemeShellSlotId::PlayerBar,
+                        ),
+                        twilight_theme::ThemeShellGridArea::Slot(
+                            twilight_theme::ThemeShellSlotId::PlayerBar,
+                        ),
+                    ],
+                ],
+            },
+            compact: None,
+        };
+        layout.desktop.columns = vec![
+            twilight_theme::ThemeShellTrackId::Fill,
+            twilight_theme::ThemeShellTrackId::Standard,
+        ];
+        layout.desktop.areas[1] = vec![
+            twilight_theme::ThemeShellGridArea::Slot(twilight_theme::ThemeShellSlotId::Content),
+            twilight_theme::ThemeShellGridArea::Slot(twilight_theme::ThemeShellSlotId::Navigation),
+        ];
+        project.layout = Some(Some(layout));
+        let compiled = compile_workshop_theme(&project).expect("compile layout");
+        state.set_workshop_runtime(Some(WorkshopRuntimeState {
+            project_id: project.id,
+            asset_data:Default::default(),native_stylesheet:twilight_theme::native_style::NativeStylesheet::parse_cached(&compiled.css).unwrap(),
+            is_preview: true,
+            compiled,
+            pure_white_layers: IndexMap::new(),
+            dark_layers: IndexMap::new(),
+            font_overrides: IndexMap::new(),
+        }));
+        let resolved_layout = state
+            .effective_shell_layout()
+            .expect("effective shell layout");
+        assert_eq!(
+            resolved_layout.navigation,
+            Some(twilight_theme::ThemeShellNavigationMode::Hidden)
+        );
     }
 }

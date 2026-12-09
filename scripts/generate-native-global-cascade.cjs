@@ -1,0 +1,15 @@
+'use strict'
+// The original global custom properties are shared by every native component.
+const fs = require('node:fs'), path = require('node:path')
+const { createRequire } = require('node:module')
+const [source, output] = process.argv.slice(2, 4).map(p => path.resolve(p))
+const req = createRequire(path.join(source, 'package.json'))
+const postcss = req('postcss')
+const filename = path.join(source, 'src/renderer/src/assets/base.css')
+const root = postcss.parse(fs.readFileSync(filename, 'utf8'), { from: filename })
+root.walkComments(node => node.remove())
+root.walkDecls(node => { if (!node.prop.startsWith('--')) node.remove() })
+root.walkRules(node => { if (!node.nodes.length) node.remove() })
+root.walkAtRules(node => { if (!node.nodes?.length) node.remove() })
+fs.writeFileSync(output, '/* Generated from the original base.css custom properties. */\n' + root.toString() + '\n')
+console.log(output)

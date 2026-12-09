@@ -13,7 +13,12 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 base64 = "0.22"
+chrono = "0.4"
 gpui.workspace = true
+image = {version="0.25.1",default-features=false,features=["png","jpeg","webp"]}
+tracing.workspace = true
+unicode-vo = "0.1.0"
+unicode-segmentation = "1.13.3"
 indexmap.workspace = true
 parking_lot = "0.12.1"
 serde.workspace = true
