@@ -124,7 +124,7 @@ const ops = {
   schedule: (q, now, ready) =>
     ready === false || barrier()
       ? { ...nativeSchedule.status(), processed: 0, more: false }
-      : scheduleOwner().advance(q, now),
+      : scheduleOwner().advance(q, now, true),
   libraryRecover: (now) => library.recover(now),
   libraryClaim: (now, ready) => executor(ready).claim(now),
   libraryDue: (ready) => executor(ready).nextAttempt(),

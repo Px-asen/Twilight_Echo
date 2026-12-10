@@ -30,6 +30,7 @@ import type { MetadataArtworkRecord } from '../../shared/musicArtwork.ts'
 import type { LegacyMusicDetail } from '../../shared/legacyMusicMetadata.ts'
 import { legacyMusicDetail } from './legacyMusicDetail.ts'
 import { LibraryDatabaseLegacyTasks } from './libraryDatabaseLegacyTasks.ts'
+import { ensureMetadataClaimOrder, metadataClaimSql } from './metadataClaimOrder.ts'
 import type { LibraryDatabaseLegacyMusic } from './libraryDatabaseLegacyMusic.ts'
 import type { IdentificationScheduleRequest } from '../../shared/musicIdentificationSchedule.ts'
 import { parsePersonalMusicArtwork } from '../../shared/personalMusicArtwork.ts'
@@ -757,32 +758,20 @@ export class LibraryDatabaseEntityMetadata {
   }
   claim(now: number): EntityMetadataWork | null {
     return this.transaction(() => {
+      ensureMetadataClaimOrder(this.sql)
       // Bounded, indexed cache retirement runs even when there are no jobs.
       // Personal overrides and identity mappings are not expiring cache data.
       this.sql.prepare(`DELETE FROM metadata_facts WHERE rowid IN (SELECT rowid FROM metadata_facts
         WHERE json_extract(payload,'$.usage.expiresAt')<=? LIMIT 100)`).run(now)
       const turn = Number(this.sql.prepare("SELECT value FROM metadata_identification_schedule_state WHERE key='claim_turn'").get()?.value ?? 0)
-      // A requested profile refresh must not sit behind a library-wide identity
-      // backlog. Keep FIFO within updates and the existing fourth-turn fairness.
+      const scope = this.workScope('j'), requestedOnly = this.owner.workScope === 'requested'
+      const normal = this.sql.prepare(metadataClaimSql(scope, requestedOnly, false))
+      // Every fourth claim, overdue automatic work can preempt manual requests. A
+      // catalog barrier still restricts the private worker to explicit consumers.
+      const overdue = turn % 4 === 3 && !requestedOnly
+        ? this.sql.prepare(metadataClaimSql(scope, false, true)) : null
       for (let checked = 0; checked < 100; checked++) {
-        const row = this.sql
-          .prepare(
-            `SELECT * FROM metadata_jobs j WHERE state IN ('queued','retry_wait') AND next_attempt<=?${this.workScope('j')}
-            AND (json_extract(payload,'$.type')<>'legacy' OR EXISTS(SELECT 1 FROM metadata_legacy_batches b
-              WHERE b.id=json_extract(j.payload,'$.legacy.batchId') AND b.state='published'))
-            ORDER BY CASE WHEN ?%4=3 AND next_attempt<=?-60000 AND
-              NOT EXISTS(SELECT 1 FROM metadata_demands d WHERE d.job_id=j.id AND NOT EXISTS(SELECT 1 FROM metadata_identification_schedule a WHERE a.demand_id=d.batch_id)) THEN 0
-              WHEN EXISTS(SELECT 1 FROM metadata_demands d WHERE d.job_id=j.id AND NOT EXISTS(SELECT 1 FROM metadata_identification_schedule a WHERE a.demand_id=d.batch_id)) THEN 1 ELSE 2 END,
-              CASE WHEN json_extract(payload,'$.type')='enrich' AND EXISTS(SELECT 1 FROM metadata_demands d WHERE d.job_id=j.id AND NOT EXISTS(SELECT 1 FROM metadata_identification_schedule a WHERE a.demand_id=d.batch_id)) THEN 0 ELSE 1 END,
-              CASE WHEN EXISTS(SELECT 1 FROM metadata_demands d WHERE d.job_id=j.id AND NOT EXISTS(SELECT 1 FROM metadata_identification_schedule a WHERE a.demand_id=d.batch_id)) THEN 0
-                WHEN EXISTS(SELECT 1 FROM metadata_demands d JOIN metadata_identification_schedule s ON s.demand_id=d.batch_id WHERE d.job_id=j.id AND s.origin='new') THEN 0 ELSE 1 END,
-              CASE WHEN json_extract(payload,'$.type')='enrich' THEN 0
-                WHEN json_extract(payload,'$.provider')='platform.ncm' THEN 1 ELSE 2 END,
-              CASE WHEN json_extract(payload,'$.type')='enrich' OR EXISTS(SELECT 1 FROM metadata_demands d WHERE d.job_id=j.id AND NOT EXISTS(SELECT 1 FROM metadata_identification_schedule a WHERE a.demand_id=d.batch_id)) THEN 0
-                ELSE CASE coalesce(json_extract(payload,'$.entityKind'),(SELECT kind FROM catalog_entities e WHERE e.id=j.entity_id)) WHEN 'album_project' THEN 0 WHEN 'release' THEN 1 ELSE 2 END END,
-              next_attempt,rowid LIMIT 1`
-          )
-          .get(now, turn, now) as Row | undefined
+        const row = (overdue?.get(now - 60_000) ?? normal.get(now)) as Row | undefined
         if (!row) return null
         const previous = decode<EntityMetadataJob>(row)!
         if (previous.type === 'legacy' && !this.legacy.valid(String(row.input))) {

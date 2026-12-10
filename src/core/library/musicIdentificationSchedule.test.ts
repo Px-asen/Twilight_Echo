@@ -325,6 +325,27 @@ test('explicit batch IDs keep their original meaning even when they use the auto
   assert.equal(db.metadataJobs({ jobId: work.job.id }).items[0].state, 'completed')
 })
 
+test('an orphaned outbox row does not roll back the page or consume a shared manual demand', (t) => {
+  const db = new LibraryDatabase(':memory:')
+  t.after(() => db.close())
+  seed(db)
+  drain(db)
+  const artist = db.catalogQuery({ kind: 'artist' }).items[0].id
+  const [manual] = db.identificationEnqueue({ entityId: artist, batchId: 'keep', providers: [provider] }, 1000)
+  // Older/imported stores can have an orphan even though a newly created store
+  // enforces this foreign key. Recreate only that inconsistency in our fixture.
+  db.sql.exec('PRAGMA foreign_keys=OFF')
+  db.sql.prepare("UPDATE metadata_identification_schedule SET entity_id='gone',dirty=1 WHERE entity_id=?").run(artist)
+  db.sql.exec('PRAGMA foreign_keys=ON')
+  assert.equal(db.identificationSchedule(config(), 1001).pending, 0)
+  assert.deepEqual(db.sql.prepare('SELECT batch_id FROM metadata_demands WHERE job_id=?').all(manual.id)
+    .map(row => row.batch_id), ['keep'])
+  const work = db.metadataClaim(1002)!
+  assert.equal(work.job.id, manual.id)
+  assert.equal(db.metadataFinish(work, empty, 1003, config()), true)
+  assert.ok(db.metadataClaim(1004)?.automatic)
+})
+
 test('manual tasks take priority and old history gets one turn out of four without changing ordinary manual FIFO', (t) => {
   const db = new LibraryDatabase(':memory:')
   t.after(() => db.close())

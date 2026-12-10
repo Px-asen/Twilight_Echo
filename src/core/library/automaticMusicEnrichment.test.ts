@@ -128,6 +128,37 @@ function fixture(t: test.TestContext) {
   seed(db)
   return db
 }
+
+test('producer backpressure rechecks after a real claim and goes idle when no claim remains', async (t) => {
+  const db = fixture(t)
+  confirm(db, entity(db))
+  drain(db)
+  let schedules = 0
+  const idle = Promise.withResolvers<void>()
+  const database = new Proxy({} as EntityMetadataDatabaseApi, {
+    get: (_, key: keyof EntityMetadataDatabaseApi) => async (...args: unknown[]) => {
+      if (key === 'identificationSchedule') {
+        schedules++
+        return { ...db.identificationScheduleStatus(), more: false, processed: 0, afterClaim: true }
+      }
+      if (key === 'metadataNextAttempt') idle.resolve()
+      return (db[key] as (...a: unknown[]) => unknown).apply(db, args)
+    }
+  })
+  const service = new CoreEntityMetadataService({
+    database, provider: new MusicBrainzWikiProvider(() => policy), policy: () => policy,
+    automation: () => ({ newImports: true, history: false, sources: ['platform.ncm'] }),
+    now: () => 2000, changed() {}, failed: idle.reject
+  })
+  try {
+    service.activate()
+    await idle.promise
+    assert.equal(schedules, 2, 'the first claim frees capacity; no second claim must not spin')
+    assert.equal(db.metadataJobs({}).items[0].state, 'blocked', 'the offline provider was never called')
+  } finally {
+    await service.shutdown()
+  }
+})
 const fact = (
   value = '介绍',
   language: EntityMetadataLanguage = 'zh-Hans'

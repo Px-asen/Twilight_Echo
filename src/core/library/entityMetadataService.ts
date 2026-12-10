@@ -560,6 +560,7 @@ export class CoreEntityMetadataService {
       this.needsRecovery = false
     }
     while (!this.stopped) {
+      let scheduleAfterClaim = false
       if (this.needsRecovery) { await this.recover(); this.needsRecovery = false }
       if (this.options.refreshConfiguration) await this.options.refreshConfiguration()
       if (this.stopped) return
@@ -567,6 +568,7 @@ export class CoreEntityMetadataService {
         this.schedulePending = false
         const result = await database.identificationSchedule(this.automation()!, now())
         this.schedulePending ||= result.more
+        scheduleAfterClaim = result.afterClaim === true
         if (this.stopped) return
         if (result.processed) this.notifyChanged()
       }
@@ -575,6 +577,7 @@ export class CoreEntityMetadataService {
         if (this.options.automation && this.schedulePending) { await new Promise(resolve => setTimeout(resolve, 0)); continue }
         break
       }
+      if (scheduleAfterClaim) this.schedulePending = true
       this.notifyChanged()
       if (this.stopped) return
       if (work.automatic && this.options.refreshConfiguration) await this.options.refreshConfiguration()

@@ -225,3 +225,96 @@ fn a_late_result_follows_current_consumers_when_a_platform_import_is_staged() {
             .any(|v| v["batchId"] == auto)
     );
 }
+
+fn backlog_fixture(recordings: i64) -> (TwilightDb, Value) {
+    let db = TwilightDb::open_in_memory().unwrap();
+    db.write(move |c| {
+        c.execute("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<?1)
+            INSERT INTO catalog_entities SELECT 'r'||i,'recording','Song '||i,'Group','source' FROM n", [recordings])?;
+        c.execute_batch(r#"
+            INSERT INTO tracks(id,logical_track_key,recording_key,sort_title_blob,sort_artist_blob,sort_album_blob)
+              SELECT id,id,id,x'',x'',x'' FROM catalog_entities;
+            INSERT INTO catalog_sources
+              SELECT 's'||id,json_array('local',id),'local',id,id,NULL,'',
+                json_object('source','local','title',title,'artist',artist,'duration',201),'indexed'
+              FROM catalog_entities;
+            INSERT INTO catalog_memberships SELECT 'local',id FROM catalog_sources;
+        "#)?;
+        Ok(())
+    }).unwrap();
+    let providers: Vec<_> = (0..16).map(|i| json!({
+        "id":format!("test.s{i}"), "matcherVersion":"v1", "kinds":["recording"]
+    })).collect();
+    let cfg = json!({"enabled":true,"newImports":true,"history":false,"providers":providers});
+    (db, cfg)
+}
+
+#[test]
+fn automatic_pages_wait_for_claim_capacity_and_resume_without_losing_work() {
+    let (db, cfg) = backlog_fixture(36);
+    let schedule = || call(&db, C::Schedule, json!([cfg, 1000, true]));
+    let queued = || db.read(|c| Ok(c.query_row(
+        "SELECT count(*) FROM metadata_jobs WHERE state='queued'", [], |r| r.get::<_, i64>(0),
+    )?)).unwrap();
+    let empty = json!({"state":"identified","proposals":[],"reasons":[],"incomplete":false});
+    assert_eq!(schedule()["processed"], 32);
+    assert_eq!(queued(), 512);
+    let pause = schedule();
+    assert_eq!(pause["processed"], 0);
+    assert_eq!(pause["more"], false, "the worker should claim, not spin the producer");
+    assert_eq!(pause["afterClaim"], true);
+    assert_eq!(pause["pending"], 4);
+
+    // Recover an interrupted lease against the same durable receipt before draining.
+    let first = call(&db, C::LibraryClaim, json!([1000, true]));
+    call(&db, C::LibraryRecover, json!([1001]));
+    assert_eq!(call(&db, C::LibraryFinish, json!([first, empty, 1001, cfg, true])), false);
+    for _ in 0..16 {
+        let work = call(&db, C::LibraryClaim, json!([1001, true]));
+        assert_eq!(work["automatic"]["origin"], "new");
+        assert_eq!(call(&db, C::LibraryFinish, json!([work, empty, 1001, cfg, true])), true);
+    }
+    assert_eq!(queued(), 496);
+    assert_eq!(schedule()["processed"], 1);
+    assert_eq!(queued(), 512, "a configuration sweep must not regenerate the whole queue");
+    let mut with_history = cfg;
+    with_history["history"] = json!(true);
+    let paused = call(&db, C::Schedule, json!([with_history, 1001, true]));
+    assert_eq!(paused["processed"], 0);
+    assert_eq!(paused["history"]["horizon"], 36, "freeze the opt-in horizon even while backpressured");
+}
+
+#[test]
+#[ignore = "10,000-job offline native-worker acceptance"]
+fn a_preexisting_ten_thousand_job_backlog_drains_without_resetting_the_library() {
+    let (db, cfg) = backlog_fixture(625);
+    let batches = db.read(|c| {
+        Ok(c.prepare("SELECT entity_id,demand_id FROM metadata_identification_schedule ORDER BY id")?
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
+    }).unwrap();
+    for (entity, demand) in batches {
+        call(&db, C::EnqueueIdentify, json!([{
+            "entityId":entity, "batchId":demand, "providers":cfg["providers"]
+        }, 1000]));
+    }
+    let count = |state: &'static str| db.read(move |c| Ok(c.query_row(
+        "SELECT count(*) FROM metadata_jobs WHERE state=?", [state], |r| r.get::<_, i64>(0),
+    )?)).unwrap();
+    assert_eq!(count("queued"), 10_000);
+    let start = std::time::Instant::now();
+    let deferred = call(&db, C::Schedule, json!([cfg, 1000, true]));
+    assert_eq!(deferred["processed"], 0);
+    let empty = json!({"state":"identified","proposals":[],"reasons":[],"incomplete":false});
+    for i in 1..=10_000 {
+        let work = call(&db, C::LibraryClaim, json!([1000, true]));
+        assert_eq!(work["automatic"]["origin"], "new");
+        assert_eq!(call(&db, C::LibraryFinish, json!([work, empty, 1000, cfg, true])), true);
+        if i % 2500 == 0 {
+            assert_eq!(count("completed"), i);
+            assert_eq!(count("queued"), 10_000 - i);
+            eprintln!("{i}/10000 completed in {:?}", start.elapsed());
+        }
+    }
+    assert_eq!(call(&db, C::LibraryClaim, json!([1000, true])), Value::Null);
+}

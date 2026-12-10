@@ -8,6 +8,7 @@ import type { LibraryDatabaseEntityMetadata } from './libraryDatabaseEntityMetad
 import { validMetadataLanguage, type EntityMetadataJob } from '../../shared/entityMetadata.ts'
 import { isPublicMetadataSource, metadataProviderReference } from '../../shared/metadataProviders.ts'
 import { ncmFileReferences } from '../../shared/ncmFileIdentity.ts'
+import { metadataProducerWindow } from './metadataClaimOrder.ts'
 
 const mark = (entity: string) => `INSERT INTO metadata_identification_schedule(entity_id,origin)
   SELECT ${entity},'new' WHERE true ON CONFLICT(entity_id) DO UPDATE SET dirty=1;`
@@ -77,7 +78,7 @@ export class LibraryDatabaseIdentificationSchedule {
       }
     }
   }
-  advance(request: IdentificationScheduleRequest, now: number): IdentificationScheduleResult {
+  advance(request: IdentificationScheduleRequest, now: number, paceToWorker = false): IdentificationScheduleResult {
     if (
       !request ||
       typeof request.enabled !== 'boolean' ||
@@ -135,26 +136,31 @@ export class LibraryDatabaseIdentificationSchedule {
           )
         )
       }
-      let budget = 200,
+      // The supervised worker interleaves production with claims. An explicit schedule
+      // caller can still advance its original full page without running the worker.
+      const window = paceToWorker && request.enabled && (request.newImports || request.history)
+        ? metadataProducerWindow(this.sql, now, request.providers.length, request.enrichment?.providers.length ?? 0)
+        : { entities: 200, detailsOnly: false }
+      let budget = window.entities,
         processed = 0
       if (request.enabled && request.history && this.state('history_horizon') === null)
         this.set(
           'history_horizon',
           Number(this.sql.prepare(`SELECT coalesce(max(rowid),0) n FROM ${this.historyCatalog}`).get()!.n)
         )
+      if (budget === 0) return { ...this.status(), processed: 0, more: false, afterClaim: true }
       const cursor = Number(this.state('configuration_cursor')),
         horizon = Number(this.state('configuration_horizon'))
-      if (cursor < horizon) {
+      if (cursor < horizon && !window.detailsOnly) {
         const rows = this.sql
           .prepare(
-            'SELECT id FROM metadata_identification_schedule WHERE id>? AND id<=? ORDER BY id LIMIT 200'
+            'SELECT id FROM metadata_identification_schedule WHERE id>? AND id<=? ORDER BY id LIMIT ?'
           )
-          .all(cursor, horizon) as Row[]
-        for (const row of rows)
-          this.sql
-            .prepare('UPDATE metadata_identification_schedule SET dirty=1 WHERE id=?')
-            .run(row.id)
-        this.set('configuration_cursor', rows.length === 200 ? Number(rows.at(-1)!.id) : horizon)
+          .all(cursor, horizon, budget) as Row[]
+        const through = rows.length === budget ? Number(rows.at(-1)!.id) : horizon
+        this.sql.prepare('UPDATE metadata_identification_schedule SET dirty=1 WHERE id>? AND id<=? AND dirty=0')
+          .run(cursor, through)
+        this.set('configuration_cursor', through)
       }
       const process = (row: Row) => {
         const entityId = String(row.entity_id),
@@ -162,7 +168,9 @@ export class LibraryDatabaseIdentificationSchedule {
         const live = !!this.sql
           .prepare(
             `SELECT 1 FROM catalog_entity_sources b JOIN catalog_sources s ON s.id=b.source_id
-          WHERE b.entity_id=? AND s.availability<>'missing' AND EXISTS(SELECT 1 FROM catalog_memberships m WHERE m.source_id=b.source_id) LIMIT 1`
+          JOIN catalog_entities e ON e.id=b.entity_id
+          WHERE b.entity_id=? AND e.kind IN ('artist','recording','release','album_project')
+          AND s.availability<>'missing' AND EXISTS(SELECT 1 FROM catalog_memberships m WHERE m.source_id=b.source_id) LIMIT 1`
           )
           .get(entityId)
         const historical =
@@ -174,10 +182,13 @@ export class LibraryDatabaseIdentificationSchedule {
           live && request.enabled && ((request.newImports && row.origin === 'new') || historical)
         const input = live ? this.metadata.identification.input(entityId) : null
         const stamp = input ? JSON.stringify([input.version, input.linkRevision]) : ''
-        const identity = this.metadata.identification.detail(entityId)
+        // Imported/rebuilt catalogs may retain an outbox row after its entity is
+        // gone. Withdraw that consumer instead of rolling back the whole page and
+        // retrying the same missing identity in front of every queued job.
+        const identity = live ? this.metadata.identification.detail(entityId) : null
         let providers =
           permitted &&
-          !['confirmed', 'detached'].includes(identity.link?.state ?? '')
+          !['confirmed', 'detached'].includes(identity?.link?.state ?? '')
             ? request.providers.filter((p) => p.kinds.includes(input!.kind))
             : []
         // A consistent file-native identity already names the service record.
@@ -186,14 +197,14 @@ export class LibraryDatabaseIdentificationSchedule {
         // the file observations disagree about the person/recording/release.
         if (input && providers.some(p => p.id === 'platform.ncm') && ncmFileReferences(input).size === 1)
           providers = providers.filter(p => p.id === 'platform.ncm')
-        const enrichment = permitted && identity.link?.state === 'confirmed'
+        const enrichment = permitted && identity?.link?.state === 'confirmed'
           ? (request.enrichment?.providers ?? []).filter(p => p.kinds.includes(input!.kind)).flatMap(p => {
               const ref = metadataProviderReference(p.id, input!.kind, identity.references)
               return ref ? [{ ...p, externalId: ref.value }] : []
             }) : []
         const wanted = (job: EntityMetadataJob) => job.type === 'identify'
           ? providers.some(p => p.id === job.provider && p.matcherVersion === job.identification?.matcherVersion)
-          : job.type === 'enrich' && job.entityId === identity.link?.targetId &&
+          : job.type === 'enrich' && job.entityId === identity?.link?.targetId &&
             job.language === request.enrichment?.language && enrichment.some(p =>
               p.id === job.provider && p.context === (job.providerContext ?? '') && p.externalId === job.externalId)
         const jobs = this.sql.prepare(`SELECT j.id,j.payload FROM metadata_jobs j
@@ -245,10 +256,11 @@ export class LibraryDatabaseIdentificationSchedule {
         // each page can otherwise be separated by a slow network lookup.
         .prepare(`SELECT s.* FROM metadata_identification_schedule s
           LEFT JOIN metadata_identity_links l ON l.entity_id=s.entity_id
-          WHERE s.dirty=1 ORDER BY CASE WHEN l.state='confirmed' THEN 0 ELSE 1 END,s.id LIMIT ?`)
+          WHERE s.dirty=1${window.detailsOnly ? " AND l.state='confirmed'" : ''}
+          ORDER BY CASE WHEN l.state='confirmed' THEN 0 ELSE 1 END,s.id LIMIT ?`)
         .all(budget) as Row[])
         process(row)
-      if (request.enabled && request.history && budget > 0) {
+      if (request.enabled && request.history && budget > 0 && !window.detailsOnly) {
         const start = Number(this.state('history_cursor')),
           end = Number(this.state('history_horizon'))
         if (start < end) {
@@ -280,13 +292,14 @@ export class LibraryDatabaseIdentificationSchedule {
       return {
         ...status,
         processed,
-        more:
+        ...(window.detailsOnly ? { afterClaim: true as const } : {}),
+        more: !window.detailsOnly && (
           status.pending > 0 ||
           Number(this.state('configuration_cursor')) <
             Number(this.state('configuration_horizon')) ||
           (request.enabled &&
             request.history &&
-            status.history.cursor < (status.history.horizon ?? 0))
+            status.history.cursor < (status.history.horizon ?? 0)))
       }
     })
   }

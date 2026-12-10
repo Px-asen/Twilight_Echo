@@ -82,6 +82,8 @@ export interface IdentificationScheduleStatus {
 export interface IdentificationScheduleResult extends IdentificationScheduleStatus {
   processed: number
   more: boolean
+  /** Recheck after consuming ready work, not in the empty-queue schedule loop. */
+  afterClaim?: true
 }
 export interface IdentificationScheduleDatabaseApi {
   identificationSchedule(
