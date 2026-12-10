@@ -518,7 +518,7 @@ impl Pages {
                         provider_library::Signal::Error(e) => Signal::Error(e),
                         provider_library::Signal::Movie(id) => Signal::Movie(id),
                         provider_library::Signal::TrackInfo(track) => Signal::TrackInfo(track),
-                        link @ (provider_library::Signal::HistoryArtist(_) | provider_library::Signal::HistoryAlbum { .. } | provider_library::Signal::ProviderCredit { .. } | provider_library::Signal::RecentEdit { .. }) =>
+                        link @ (provider_library::Signal::HistoryArtist { .. } | provider_library::Signal::HistoryAlbum { .. } | provider_library::Signal::ProviderCredit { .. } | provider_library::Signal::RecentEdit { .. }) =>
                             Signal::LocalLibraryLink(link),
                     })
                 }),

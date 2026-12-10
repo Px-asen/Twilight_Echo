@@ -179,6 +179,24 @@ pub(super) fn control_raw(id:String,action:LocalPagesAction,bus:&LocalPagesActio
             }
         })
 }
+/// Delimiters are ordinary text: only the individual name accepts a click or tab stop.
+pub(super) fn local_artist_names(
+    track: &LibraryTrackItem, display: usize, bus: &LocalPagesActions, color: Hsla,
+) -> AnyElement {
+    let mut names = div().flex().items_center().min_w_0().max_w_full().overflow_hidden()
+        .mt(px(2.)).line_height(px(16.8)).text_size(px(12.)).font_weight(FontWeight::MEDIUM)
+        .text_color(color);
+    for (i, (key, name)) in track.local_artist_links.iter().enumerate() {
+        if i != 0 { names = names.child(div().flex_shrink_0().child(" / ")); }
+        let id = if i == 0 { format!("sl-row-{display}-artist") } else { format!("sl-row-{display}-artist-{i}") };
+        let target = control_raw(id, LocalPagesAction::OpenArtist(key.clone()), bus)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .aria_label(name.clone()).min_w_0().truncate().child(name.clone());
+        names = names.child(css::interactive(target, css::semantic("button",&["track-artist","metadata-link"]), None));
+    }
+    names.into_any_element()
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn row(
     t: &LibraryTrackItem,
@@ -481,7 +499,9 @@ fn row_layout(
                                     .into_any_element(),
                             }),"div",&["track-title-row"])
                         })
-                        .child(
+                        .child(if !t.local_artist_links.is_empty() {
+                            local_artist_names(t, display, bus, artist_color.into())
+                        } else {
                             css::interactive(sub("artist", Gesture::Artist)
                                 .max_w_full()
                                 .truncate()
@@ -489,8 +509,8 @@ fn row_layout(
                                 .text_size(px(12.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(artist_color)
-                                .child(t.artist.clone()),css::semantic("button",&["track-artist","metadata-link"]),None),
-                        ),"td",&["col-info"]),
+                                .child(t.artist.clone()),css::semantic("button",&["track-artist","metadata-link"]),None).into_any_element()
+                        }),"td",&["col-info"]),
                 )
                 .when(!is_album,|d|d.child(
                     css::surface(cell(0.65).child(

@@ -1385,6 +1385,7 @@ fn extract_audio(
             is_lossless,
             is_hi_res,
             file_path: abs_str,
+            source_payload_json: Some(serde_json::json!({"nativeFileArtistNames": meta.artists}).to_string()),
             cover_ref: cover_ref.clone(),
             replaygain_json: rg_json,
             ..Default::default()

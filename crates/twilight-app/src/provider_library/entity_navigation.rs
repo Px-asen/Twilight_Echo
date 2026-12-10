@@ -57,8 +57,8 @@ impl EntitySource {
     }
 }
 
-/// TrackArtistRef identities take precedence; only an unstructured display uses
-/// slash separators surrounded by whitespace, matching the original renderer.
+/// Prefer individual credits. Old local snapshots use the file-tag rules;
+/// unstructured provider labels split only on a slash surrounded by whitespace.
 pub(crate) fn track_artists(track: &Value) -> Vec<Value> {
     let has_id = |v:&Value| v.is_number() || v.as_str().is_some_and(|s|!s.trim().is_empty());
     if let Some(artists) = track["artists"].as_array().filter(|v| !v.is_empty()) {
@@ -72,6 +72,10 @@ pub(crate) fn track_artists(track: &Value) -> Vec<Value> {
         return artists.clone();
     }
     let display = track["artist"].as_str().unwrap_or_default();
+    if track["source"] == "local" {
+        return twilight_core::twilight_db::identity::local_file_artist_credits(display)
+            .into_iter().map(|name| json!({"name":name})).collect();
+    }
     let mut start = 0;
     let mut names = Vec::new();
     for (at, ch) in display.char_indices() {

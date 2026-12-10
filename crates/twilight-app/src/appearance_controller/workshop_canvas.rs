@@ -20,6 +20,7 @@ pub(super) fn local_page(
     let albums = ["青色回忆", "星海"];
     let tracks: Vec<_> = (0..if state == WorkshopPreviewState::Empty { 0 } else { 48 })
         .map(|i| LibraryTrackItem {
+            local_artist_links: Vec::new(),
             id: format!("workshop-preview:{i}"),
             title: titles[i % 4].into(),
             artist: artists[i % 2].into(),

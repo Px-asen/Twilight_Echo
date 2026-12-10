@@ -16,7 +16,7 @@ use uuid::Uuid;
 use crate::error::{DbError, DbResult};
 use crate::identity::{
     can_share_logical_track, compute_stable_hex_id, get_album_identity, get_logical_track_key,
-    get_recording_identity_key, library_artist_credits, normalize_portable_library_path,
+    get_recording_identity_key, normalize_portable_library_path,
     recording_version_hint, reverse_playlist_path,
 };
 use crate::pinyin::{build_zh_sort_key, collection_index_letter, get_pinyin_initials};
@@ -284,6 +284,9 @@ pub struct TrackRecord {
     pub title: String,
     /// Track artist display string.
     pub artist: String,
+    /// Primary browse links in credit order. Computed from the same index as the artist page.
+    #[serde(skip)]
+    pub local_artist_links: Vec<(String, String)>,
     /// Album title.
     pub album: String,
     /// Album artist display string.
@@ -1252,6 +1255,25 @@ pub fn commit_scanned_library_replacing(
     })
 }
 
+/// Artist keys are the local directory's stable address, not a provider's numeric identifier.
+fn indexed_artist_links(source: &str, display: &str, raw: Option<&str>) -> DbResult<Vec<(String, String)>> {
+    let payload = if source == "local" {
+        raw.map(serde_json::from_str).transpose()?
+    } else {
+        // The provider's sidecar is optional evidence; its display label was always indexable.
+        raw.and_then(|s| serde_json::from_str(s).ok())
+    };
+    let names = crate::identity::resolved_artist_credits(
+        source, payload.as_ref().unwrap_or(&serde_json::Value::Null), display,
+    ).into_iter().filter_map(|v| v["name"].as_str().map(str::to_owned));
+    let mut unique = HashSet::new();
+    Ok(names.filter_map(|name| {
+        let norm = normalize_search_text(&name);
+        let key = format!("artist:{}", if norm.is_empty() { name.to_lowercase() } else { norm });
+        unique.insert(key.clone()).then_some((key, name))
+    }).collect())
+}
+
 /// Internal high-throughput batch upsert used by both `upsert_tracks` and `legacy_sync`.
 pub(crate) fn upsert_tracks_tx(
     tx: &Transaction<'_>,
@@ -1340,8 +1362,10 @@ pub(crate) fn upsert_tracks_tx(
             source_payload_json = CASE WHEN ?7 THEN json_set(COALESCE(track_ext.source_payload_json,'{}'),'$.filePath',?8) ELSE COALESCE(excluded.source_payload_json, track_ext.source_payload_json) END",
     )?;
 
+    let mut prior_album = tx.prepare_cached("SELECT album_key FROM tracks WHERE id=?1 AND album_key<>?2")?;
+    let mut stored_payload = tx.prepare_cached("SELECT source_payload_json FROM track_ext WHERE track_id=?1")?;
     let mut del_credit_stmt =
-        tx.prepare_cached("DELETE FROM track_artist_credits WHERE track_id = ?1")?;
+        tx.prepare_cached("DELETE FROM track_artist_credits WHERE track_id = ?1 RETURNING artist_key")?;
     let mut ins_credit_stmt = tx.prepare_cached(
         "INSERT INTO track_artist_credits(track_id, ord, artist_key, artist_name, role)
          VALUES (?1, ?2, ?3, ?4, 'primary')",
@@ -1366,7 +1390,11 @@ pub(crate) fn upsert_tracks_tx(
             &t.album,
             &t.artist,
             t.album_id.as_deref(),
-            Some(t.album_artist.as_str()).filter(|s| !s.is_empty()),
+            // Existing external records use their directory as fallback when artist and
+            // album artist coincide. Never silently re-key a provider-owned source.
+            Some(t.album_artist.trim()).filter(|owner| !owner.is_empty() && (
+                source == "local" || dir_path.is_empty() || !owner.eq_ignore_ascii_case(t.artist.trim())
+            )),
             Some(dir_path.as_str()).filter(|s| !s.is_empty()),
         );
         let sort_title = build_zh_sort_key(&t.title);
@@ -1394,6 +1422,10 @@ pub(crate) fn upsert_tracks_tx(
         let index_letter = collection_index_letter(letter_base).to_string();
         let added_at = if t.added_at > 0 { t.added_at } else { now_ms };
 
+        if rebuild_collections
+            && let Some(old) = prior_album.query_row(params![t.id,album_key], |r| r.get::<_,String>(0)).optional()? {
+            touched_albums.insert(old);
+        }
         track_stmt.execute(params![
             t.id,
             t.file_key,
@@ -1476,16 +1508,15 @@ pub(crate) fn upsert_tracks_tx(
             ])?;
         }
 
-        del_credit_stmt.execute(params![t.id])?;
-        let credits = library_artist_credits(&t.artist);
-        for (ord, credit_name) in credits.iter().enumerate() {
-            let akey = format!("artist:{}", normalize_search_text(credit_name));
-            let akey = if akey == "artist:" {
-                format!("artist:{}", credit_name.to_lowercase())
-            } else {
-                akey
-            };
-            ins_credit_stmt.execute(params![t.id, ord as i64, akey, credit_name])?;
+        for old in del_credit_stmt.query_map([&t.id], |r| r.get::<_, String>(0))? {
+            touched_artists.insert(old?);
+        }
+        let retained: Option<String> = if t.source_payload_json.is_none() {
+            stored_payload.query_row([&t.id], |r| r.get(0)).optional()?.flatten()
+        } else { None };
+        let credits = indexed_artist_links(source, &t.artist, t.source_payload_json.as_deref().or(retained.as_deref()))?;
+        for (ord, (akey, name)) in credits.into_iter().enumerate() {
+            ins_credit_stmt.execute(params![t.id, ord as i64, akey, name])?;
             touched_artists.insert(akey);
         }
         touched_albums.insert(album_key);
@@ -1502,6 +1533,62 @@ pub(crate) fn upsert_tracks_tx(
     }
 
     bump_browse_revision_tx(tx, "library", now_ms)
+}
+
+/// Upgrade the derived local browse indexes once. Only rows whose projections differ are rewritten.
+pub(crate) fn upgrade_local_credit_index(conn: &rusqlite::Connection) -> DbResult<()> {
+    const MARKER: &str = "native.localArtistIndex.v2";
+    if conn.query_row("SELECT EXISTS(SELECT 1 FROM browse_revisions WHERE scope=?1)", [MARKER], |r|r.get::<_,bool>(0))? {
+        return Ok(());
+    }
+    let tx = conn.unchecked_transaction()?;
+    let now = now_epoch_ms();
+    let mut albums = HashSet::new();
+    let mut artists = HashSet::new();
+    let mut reproject = Vec::new();
+    {
+        let mut tracks = tx.prepare("SELECT t.id,t.artist,t.album,t.album_artist,t.dir_path,t.album_key,e.source_payload_json
+            FROM tracks t LEFT JOIN track_ext e ON e.track_id=t.id WHERE t.source='local' ORDER BY t.rowid_seq")?;
+        let mut rows = tracks.query([])?;
+        let mut credits = tx.prepare("SELECT artist_key,artist_name FROM track_artist_credits WHERE track_id=?1 AND role='primary' ORDER BY ord")?;
+        let mut active = tx.prepare("SELECT EXISTS(SELECT 1 FROM catalog_sources s JOIN catalog_memberships m ON m.source_id=s.id
+            WHERE s.provider='local' AND s.track_id=?1 AND s.availability='indexed' AND m.owner='local')")?;
+        while let Some(row) = rows.next()? {
+            let id: String = row.get(0)?;
+            let artist: String = row.get(1)?;
+            let album: String = row.get(2)?;
+            let owner: String = row.get(3)?;
+            let dir: String = row.get(4)?;
+            let old_album: String = row.get(5)?;
+            let raw: Option<String> = row.get(6)?;
+            let key = get_album_identity(&album, &artist, old_album.strip_prefix("id:"), Some(&owner), Some(&dir));
+            let old = credits.query_map([&id], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?
+                .collect::<Result<Vec<_>,_>>()?;
+            let new = indexed_artist_links("local", &artist, raw.as_deref())?;
+            if old == new && old_album == key { continue; }
+            albums.extend([old_album.clone(),key.clone()]);
+            artists.extend(old.iter().chain(&new).map(|(k,_)|k.clone()));
+            if old_album != key {
+                tx.prepare_cached("UPDATE tracks SET album_key=?2 WHERE id=?1")?.execute(params![id,key])?;
+            }
+            if old != new {
+                tx.prepare_cached("DELETE FROM track_artist_credits WHERE track_id=?1 AND role='primary'")?.execute([&id])?;
+                let mut insert = tx.prepare_cached("INSERT INTO track_artist_credits(track_id,ord,artist_key,artist_name,role)
+                    VALUES(?1,?2,?3,?4,'primary')")?;
+                for (i,(k,n)) in new.iter().enumerate() { insert.execute(params![id,i as i64,k,n])?; }
+            }
+            if active.query_row([&id], |r|r.get::<_,bool>(0))? { reproject.push(id); }
+        }
+    }
+    if !albums.is_empty() || !artists.is_empty() {
+        rebuild_album_summaries_tx(&tx, &albums, now)?;
+        rebuild_artist_summaries_tx(&tx, &artists, now)?;
+        crate::local_catalog::index_committed(&tx, reproject.iter(), now)?;
+        bump_browse_revision_tx(&tx, "library", now)?;
+    }
+    bump_browse_revision_tx(&tx, MARKER, now)?;
+    tx.commit()?;
+    Ok(())
 }
 
 /// Rebuilds `albums` and `artists` aggregation tables across the full `tracks` table.
@@ -2391,7 +2478,9 @@ SELECT
     t.portable_path, t.dir_path, t.file_name,
     t.cover_ref, t.cover_source, t.lyrics_path, t.index_letter,
     t.added_at, t.updated_at, t.play_count, t.last_played_at,
-    t.is_favorite, t.rating_steps
+    t.is_favorite, t.rating_steps,
+    CASE WHEN t.source='local' THEN (SELECT json_group_array(json_array(artist_key,artist_name) ORDER BY ord)
+        FROM track_artist_credits WHERE track_id=t.id AND role='primary') ELSE '[]' END AS local_artist_links
 ";
 
 pub(crate) fn row_to_track_record(r: &rusqlite::Row<'_>) -> rusqlite::Result<TrackRecord> {
@@ -2408,6 +2497,8 @@ pub(crate) fn row_to_track_record(r: &rusqlite::Row<'_>) -> rusqlite::Result<Tra
         album_key: r.get(9)?,
         title: r.get(10)?,
         artist: r.get(11)?,
+        local_artist_links: serde_json::from_str(&r.get::<_, String>("local_artist_links")?)
+            .map_err(|e| rusqlite::Error::FromSqlConversionFailure(46, rusqlite::types::Type::Text, Box::new(e)))?,
         album: r.get(12)?,
         album_artist: r.get(13)?,
         genre: r.get(14)?,

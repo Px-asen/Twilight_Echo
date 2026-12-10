@@ -249,6 +249,7 @@ pub fn apply_schema(conn: &Connection) -> DbResult<()> {
         tx.pragma_update(None, "user_version", 22)?;
         tx.commit()?;
     }
+    crate::library::upgrade_local_credit_index(conn)?;
     conn.prepare("SELECT origin,revision,payload_json FROM version_import_baselines LIMIT 0")?;
     conn.prepare(
         "SELECT playlist_id,track_id,position,retained_json FROM version_playlist_sources LIMIT 0",

@@ -94,6 +94,7 @@ impl CoverResolver {
 
     pub fn track(&self, track: &TrackRecord) -> LibraryTrackItem {
         LibraryTrackItem {
+            local_artist_links: track.local_artist_links.clone(),
             id: track.id.clone(),
             title: track.title.clone(),
             artist: track.artist.clone(),
@@ -234,6 +235,7 @@ pub fn playlist_row_source(
                         };
                         let title = text("title");
                         LibraryTrackItem {
+                            local_artist_links: Vec::new(),
                             id: row.item.track_id.clone(),
                             title: if title.is_empty() {
                                 row.item.track_id.clone()

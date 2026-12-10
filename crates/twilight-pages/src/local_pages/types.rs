@@ -109,6 +109,9 @@ pub enum LibraryDetailSection {
 /// Lightweight track row DTO supporting 100k+ virtualized tables.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct LibraryTrackItem {
+    /// Only populated for physical local tracks. The key opens the same profile as the artist grid.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub local_artist_links: Vec<(String, String)>,
     pub id: String,
     pub title: String,
     pub artist: String,

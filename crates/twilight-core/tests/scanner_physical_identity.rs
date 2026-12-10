@@ -282,11 +282,14 @@ fn sacd_stereo_and_multichannel_track_one_retain_separate_migrated_ids() {
 
 /// Only STREAMINFO and the Vorbis comment block are needed for a metadata scan.
 fn flac_with_cue(path: &Path, cue: &str) {
+    flac_with_comments(path, &[format!("CUESHEET={cue}"), "ARTIST=Ensemble".to_string()]);
+}
+
+fn flac_with_comments(path: &Path, comments: &[String]) {
     let mut bytes = b"fLaC\0\0\0\x22".to_vec();
     bytes.extend([0x10, 0, 0x10, 0, 0, 0, 0, 0, 0, 0]);
     bytes.extend(((8000_u64 << 44) | (15_u64 << 36) | 48000).to_be_bytes());
     bytes.extend([0; 16]);
-    let comments = [format!("CUESHEET={cue}"), "ARTIST=Ensemble".to_string()];
     let mut block = 0u32.to_le_bytes().to_vec();
     block.extend((comments.len() as u32).to_le_bytes());
     for comment in comments {
@@ -447,4 +450,60 @@ fn cue_cannot_partition_audio_in_a_different_directory() {
         Ok(())
     })
     .unwrap();
+}
+
+
+/// Exercise real repeated Vorbis comments, not a flattened display fixture.
+#[test]
+fn scan_indexes_each_artist_and_keeps_duets_in_the_album_artists_collection() {
+    use twilight_db::collection_search::{Kind, CollectionIndexCache};
+    let temp = tempdir().unwrap();
+    let root = temp.path().join("music");
+    fs::create_dir(&root).unwrap();
+    let raw = [
+        ("solo","独唱",vec!["陶喆"]),
+        ("duet","今天你要嫁给我",vec!["蔡依林，陶喆"]),
+        ("bands","演出",vec!["AC/DC; Earth, Wind & Fire＆Guest"]),
+        // A genuinely structured list outranks our text heuristic.
+        ("structured","嘉宾",vec!["Tom & Jerry","Earth, Wind & Fire"]),
+    ].map(|(id, title, artists)| {
+        let mut tags=vec![format!("TITLE={title}"),"ALBUM=太美丽".into(),"ALBUMARTIST=陶喆".into()];
+        tags.extend(artists.into_iter().map(|a|format!("ARTIST={a}")));
+        let path=root.join(format!("{id}.flac")); flac_with_comments(&path,&tags);
+        (path.clone(), fs::read(&path).unwrap())
+    });
+    let db=TwilightDb::open(temp.path().join("db")).unwrap();
+    let scan=LibraryScanner::new(db.clone()).scan(&options(&root)).unwrap();
+    assert!(scan.errors.is_empty(),"{:?}",scan.errors);
+    assert_eq!(scan.tracks_upserted,4);
+    let lookup=CollectionIndexCache::new(db.clone());
+    let albums=lookup.catalog_page(Kind::Albums,0,20).unwrap();
+    assert_eq!(albums.total,1);
+    assert_eq!(albums.items[0].summary["artist"],"陶喆");
+    assert_eq!(albums.items[0].members.len(),4);
+    let artists=lookup.catalog_page(Kind::Artists,0,20).unwrap();
+    let by_name=|name:&str| artists.items.iter().find(|a|a.summary["name"]==name)
+        .unwrap_or_else(||panic!("No {name} in {:?}", artists.items)).members.clone();
+    let duet=by_name("蔡依林").pop().unwrap();
+    assert!(by_name("陶喆").contains(&duet));
+    assert_eq!(by_name("陶喆").len(),2);
+    assert_eq!(by_name("AC/DC").len(),1);
+    assert_eq!(by_name("Tom & Jerry").len(),1);
+    assert_eq!(by_name("Earth, Wind & Fire").len(),2);
+    assert_eq!(artists.total,6);
+    let track=twilight_db::library::get_track_by_id(&db,&duet).unwrap().unwrap();
+    assert_eq!(track.artist,"蔡依林，陶喆");
+    assert_eq!(track.local_artist_links.iter().map(|(_,n)|n.as_str()).collect::<Vec<_>>(),["蔡依林","陶喆"]);
+    db.read(|c| {
+        assert_eq!(c.query_row("SELECT count(DISTINCT release_id) FROM catalog_sources WHERE provider='local'",[],|r|r.get::<_,i64>(0))?,1);
+        for (key,name) in &track.local_artist_links {
+            let (artist,count):(String,i64)=c.query_row("SELECT name,track_count FROM artists WHERE artist_key=?1",[key],|r|Ok((r.get(0)?,r.get(1)?)))?;
+            assert_eq!((&artist,count),(name,if name=="陶喆"{2}else{1}));
+            // Same indexed member predicate as the artist profile song tab.
+            let member:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM track_artist_credits WHERE track_id=?1 AND artist_key=?2)",[&duet,key],|r|r.get(0))?;
+            assert!(member);
+        }
+        Ok(())
+    }).unwrap();
+    for (path,bytes) in raw { assert_eq!(fs::read(path).unwrap(),bytes); }
 }

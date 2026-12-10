@@ -89,79 +89,6 @@ pub(super) fn project(
     }
     Ok(())
 }
-fn credits(track: &Value) -> Vec<Value> {
-    // Structured provider IDs must stay attached to their names; unmatched positions are not identities.
-    let structured: Vec<_> = track["artists"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|a| a["name"].as_str().is_some_and(|n| !n.trim().is_empty()))
-        .collect();
-    let tags = &track["identityTags"];
-    let mut file = Vec::new();
-    if tags["version"] == 1 && tags["scope"] == "audio_file" {
-        if let Some(a) = tags["ncm"]["artists"].as_array() {
-            file.extend(
-                a.iter()
-                    .filter_map(|v| v["name"].as_str())
-                    .map(str::trim)
-                    .filter(|n| !n.is_empty())
-                    .map(|n| json!({"name":n})),
-            );
-        } else if tags["artists"]["origin"] == "audio_tag" {
-            file.extend(
-                tags["artists"]["value"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .filter(|s| !s.trim().is_empty())
-                    .map(|name| json!({"name":name.trim()})),
-            );
-        }
-    }
-    let mut seen = std::collections::HashSet::new();
-    file.retain(|c| seen.insert(c["name"].as_str().unwrap_or("").to_owned()));
-    let names = if !structured.is_empty()
-        && (structured.len() > 1
-            || structured[0].get("id").is_some()
-            || !(file.len() == 1
-                && file[0]["name"].as_str().map(str::trim)
-                    == structured[0]["name"].as_str().map(str::trim)))
-    {
-        structured.into_iter().cloned().collect()
-    } else if file.len() > 1
-        || tags["ncm"]["artists"]
-            .as_array()
-            .is_some_and(|v| !v.is_empty())
-    {
-        file
-    } else {
-        let display = file
-            .first()
-            .and_then(|a| a["name"].as_str())
-            .unwrap_or_else(|| track["artist"].as_str().unwrap_or(""));
-        crate::identity::library_artist_credits(display)
-            .into_iter()
-            .map(|name| json!({"name":name}))
-            .collect()
-    };
-    names
-        .iter()
-        .take(128)
-        .filter_map(|a| {
-            let name = a["name"].as_str()?.trim();
-            if name.is_empty() {
-                return None;
-            }
-            let mut credit = json!({"name":name});
-            if a["id"].is_string() || a["id"].is_number() {
-                credit["id"] = a["id"].clone()
-            }
-            Some(credit)
-        })
-        .collect()
-}
 fn snapshot(track: &Value, artists: &[Value]) -> Value {
     let mut value = json!({"id":track["id"],"title":track["title"],"artist":track["artist"],"album":track["album"],"source":"local",
         "duration":track["duration"],"size":track["size"],"filePath":"","fileName":"","cover":null,"lyrics":null});
@@ -211,8 +138,27 @@ pub(super) fn publish(tx: &Transaction<'_>, track: &Value, key: &str, now: i64) 
     let title = text("title");
     let artist = text("artist");
     let album = text("album");
-    let album_key = json!(["album", "local", album_key(track)]).to_string();
-    let artists = credits(track);
+    let canonical = album_key(track);
+    let legacy = crate::collection_search::previous_album_key(track);
+    let mut album_key = json!(["album", "local", canonical]).to_string();
+    let mut alias_added = false;
+    if canonical != legacy {
+        // The browse card can unite local tracks without detaching a user's rating, version
+        // preference or metadata from an existing physical release. New tracks use the
+        // canonical release; already-bound sources retain their historical release and key.
+        let prior_key = json!(["album", "local", legacy]).to_string();
+        if let Some(release) = tx.query_row(
+            "SELECT release_id FROM catalog_sources WHERE source_key=?1 AND album_key=?2 AND release_id IS NOT NULL",
+            params![key, prior_key], |r| r.get::<_,String>(0),
+        ).optional()? {
+            alias_added = tx.execute(
+                "INSERT OR IGNORE INTO catalog_aliases(namespace,key,entity_id) VALUES('source.release',?1,?2)",
+                params![album_key, release],
+            )? > 0;
+            album_key = prior_key;
+        }
+    }
+    let artists = crate::identity::resolved_artist_credits("local", track, artist);
     let mut view = snapshot(track, &artists);
     let old_payload: Option<String> = tx
         .query_row(
@@ -232,7 +178,7 @@ pub(super) fn publish(tx: &Transaction<'_>, track: &Value, key: &str, now: i64) 
             WHERE s.source_key=?1 AND s.track_id=?2 AND s.availability='indexed' AND
             ((?3 AND s.release_id IS NULL) OR (s.album_key=?4 AND EXISTS(SELECT 1 FROM catalog_release_projects p WHERE p.release_id=s.release_id)))
             AND NOT EXISTS(SELECT 1 FROM catalog_pending WHERE track_id=s.track_id))",params![key,id,album.trim().is_empty(),album_key],|r|r.get::<_,bool>(0))?{
-            return Ok(false)
+            return Ok(alias_added)
         }
     }
     let mut previous: Option<(String, String, Option<String>)> = tx

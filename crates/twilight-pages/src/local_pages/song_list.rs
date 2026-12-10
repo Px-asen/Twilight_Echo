@@ -1844,13 +1844,15 @@ impl LocalPagesView {
                                                             d.child(ExplicitBadge)
                                                         }),
                                                 )
-                                                .child(
+                                                .child(if !track.local_artist_links.is_empty() {
+                                                    super::catalog_table::local_artist_names(track, *idx, &actions_row, muted.into())
+                                                } else {
                                                     div()
                                                         .text_size(px(11.5))
                                                         .text_color(muted)
                                                         .text_ellipsis()
-                                                        .child(track.artist.clone()),
-                                                ),
+                                                        .child(track.artist.clone()).into_any_element()
+                                                }),
                                         )
                                         .child(
                                             div()

@@ -27,7 +27,7 @@ pub enum Signal {
     Chrome,
     Movie(String),
     TrackInfo(Value),
-    HistoryArtist(String),
+    HistoryArtist { key: Option<String>, name: String },
     HistoryAlbum { source: String, track_id: String },
     /// A provider recording selected in a mixed-source table. None selects its album.
     ProviderCredit { track: Value, artist: Option<Value> },

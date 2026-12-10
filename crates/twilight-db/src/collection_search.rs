@@ -114,7 +114,18 @@ fn directory(path: &str) -> String {
         .into()
 }
 pub(crate) fn album_key(track: &Value) -> String {
-    let id = text(track, "albumId");
+    let prefer_owner = track["source"].as_str().is_none_or(|source| source.is_empty() || source == "local");
+    album_key_impl(track, prefer_owner)
+}
+
+pub(crate) fn previous_album_key(track: &Value) -> String { album_key_impl(track, false) }
+
+fn album_key_impl(track: &Value, prefer_owner: bool) -> String {
+    let id = match &track["albumId"] {
+        Value::Number(id) => id.to_string(),
+        Value::String(id) => id.clone(),
+        _ => String::new(),
+    };
     if !id.trim().is_empty() {
         return format!("id:{}", id.trim());
     }
@@ -126,7 +137,7 @@ pub(crate) fn album_key(track: &Value) -> String {
     });
     let artist = text(track, "artist");
     let owner = text(track, "albumArtist");
-    if !owner.trim().is_empty() && owner.trim().to_lowercase() != artist.trim().to_lowercase() {
+    if !owner.trim().is_empty() && (prefer_owner || owner.trim().to_lowercase() != artist.trim().to_lowercase()) {
         return format!("name:{}\u{1f}{album}", owner.trim().to_lowercase());
     }
     let mut dir = text(track, "dir").trim().to_owned();
@@ -161,64 +172,11 @@ fn cover_identity(track: &Value) -> String {
     }
 }
 fn artist_names(track: &Value) -> Vec<String> {
-    let structured = track["artists"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter(|v| v["name"].as_str().is_some_and(|s| !s.trim().is_empty()))
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    let tags = &track["identityTags"];
-    let mut file = Vec::new();
-    let ncm = tags["ncm"]["artists"].as_array();
-    if tags["version"] == 1 && tags["scope"] == "audio_file" {
-        if let Some(artists) = ncm {
-            file = artists
-                .iter()
-                .filter_map(|a| a["name"].as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect();
-        } else if tags["artists"]["origin"] == "audio_tag" {
-            file = tags["artists"]["value"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .take(64)
-                .filter_map(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect();
-        }
-    }
-    let mut unique = HashSet::new();
-    file.retain(|name| unique.insert(name.clone()));
-    let explicit =
-        structured.len() > 1 || structured.first().is_some_and(|v| v.get("id").is_some());
-    let copied = structured.len() == 1
-        && file.len() == 1
-        && structured[0]["name"].as_str().unwrap().trim() == file[0];
-    let names = if !structured.is_empty() && (explicit || !copied) {
-        structured
-            .iter()
-            .map(|v| v["name"].as_str().unwrap().trim().to_owned())
-            .collect()
-    } else if file.len() > 1 || ncm.is_some_and(|v| !v.is_empty()) {
-        file
-    } else {
-        crate::identity::library_artist_credits(
-            file.first()
-                .map_or(track["artist"].as_str().unwrap_or(""), String::as_str),
-        )
-    };
     let mut seen = HashSet::new();
-    let mut names: Vec<String> = names
-        .into_iter()
-        .filter(|n| !n.is_empty() && seen.insert(n.clone()))
-        .collect();
+    let mut names: Vec<_> = crate::identity::resolved_artist_credits(
+        track["source"].as_str().unwrap_or("local"), track, track["artist"].as_str().unwrap_or(""),
+    ).into_iter().filter_map(|a| a["name"].as_str().map(str::to_owned))
+        .filter(|name| seen.insert(name.to_lowercase())).collect();
     if names.is_empty() {
         names.push("未知艺术家".into());
     }
@@ -275,14 +233,14 @@ pub(crate) fn groups(
         let mut stmt=conn.prepare("SELECT p.id,p.name,count(i.entry_id) FROM playlists p LEFT JOIN playlist_items i ON i.playlist_id=p.id WHERE p.kind != 'aggregate' GROUP BY p.id ORDER BY p.rowid")?;
         return Ok(stmt.query_map([],|r|Ok(Item{summary:json!({"id":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?,"cover":null,"trackCount":r.get::<_,i64>(2)?}),members:Vec::new()}))?.collect::<Result<Vec<_>,_>>()?);
     }
-    let mut read=conn.prepare("SELECT t.rowid_seq,t.id,t.title,t.artist,t.album,t.album_artist,coalesce(json_extract(e.source_payload_json,'$.albumId'),CASE WHEN t.album_key LIKE 'id:%' THEN substr(t.album_key,4) END),t.portable_path,t.file_name,t.cover_ref,t.disc_number,t.track_number,json_extract(e.source_payload_json,'$.dir'),json_extract(e.source_payload_json,'$.coverSource'),json_extract(e.source_payload_json,'$.artists'),json_extract(e.source_payload_json,'$.identityTags') FROM tracks t LEFT JOIN track_ext e ON e.track_id=t.id ORDER BY t.rowid_seq")?;
+    let mut read=conn.prepare("SELECT t.rowid_seq,t.id,t.title,t.artist,t.album,t.album_artist,coalesce(CAST(json_extract(e.source_payload_json,'$.albumId') AS TEXT),CASE WHEN t.album_key LIKE 'id:%' THEN substr(t.album_key,4) END),t.portable_path,t.file_name,t.cover_ref,t.disc_number,t.track_number,json_extract(e.source_payload_json,'$.dir'),json_extract(e.source_payload_json,'$.coverSource'),json_extract(e.source_payload_json,'$.artists'),json_extract(e.source_payload_json,'$.identityTags'),json_extract(e.source_payload_json,'$.nativeFileArtistNames'),t.source FROM tracks t LEFT JOIN track_ext e ON e.track_id=t.id ORDER BY t.rowid_seq")?;
     let mut rows = read.query([])?;
     let mut records = Vec::new();
     let mut aliases = HashMap::new();
     let mut evidence = HashMap::new();
     while let Some(r) = rows.next()? {
         cancelled(cancel)?;
-        let t = json!({"id":r.get::<_,String>(1)?,"title":r.get::<_,String>(2)?,"artist":r.get::<_,String>(3)?,"album":r.get::<_,String>(4)?,"albumArtist":r.get::<_,String>(5)?,"albumId":r.get::<_,Option<String>>(6)?,"filePath":r.get::<_,String>(7)?,"fileName":r.get::<_,String>(8)?,"cover":r.get::<_,Option<String>>(9)?,"discNumber":r.get::<_,Option<i64>>(10)?,"trackNumber":r.get::<_,Option<i64>>(11)?,"dir":r.get::<_,Option<String>>(12)?,"coverSource":r.get::<_,Option<String>>(13)?,"artists":r.get::<_,Option<String>>(14)?.map(|s|serde_json::from_str::<Value>(&s)).transpose()?,"identityTags":r.get::<_,Option<String>>(15)?.map(|s|serde_json::from_str::<Value>(&s)).transpose()?});
+        let t = json!({"id":r.get::<_,String>(1)?,"title":r.get::<_,String>(2)?,"artist":r.get::<_,String>(3)?,"album":r.get::<_,String>(4)?,"albumArtist":r.get::<_,String>(5)?,"albumId":r.get::<_,Option<String>>(6)?,"filePath":r.get::<_,String>(7)?,"fileName":r.get::<_,String>(8)?,"cover":r.get::<_,Option<String>>(9)?,"discNumber":r.get::<_,Option<i64>>(10)?,"trackNumber":r.get::<_,Option<i64>>(11)?,"dir":r.get::<_,Option<String>>(12)?,"coverSource":r.get::<_,Option<String>>(13)?,"artists":r.get::<_,Option<String>>(14)?.map(|s|serde_json::from_str::<Value>(&s)).transpose()?,"identityTags":r.get::<_,Option<String>>(15)?.map(|s|serde_json::from_str::<Value>(&s)).transpose()?,"nativeFileArtistNames":r.get::<_,Option<String>>(16)?.map(|s|serde_json::from_str::<Value>(&s)).transpose()?,"source":r.get::<_,String>(17)?});
         records.push((r.get::<_, i64>(0)?, t));
     }
     if kind == Kind::Albums {

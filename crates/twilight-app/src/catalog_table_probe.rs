@@ -91,12 +91,19 @@ fn snap(h: H, out: &Path, name: &str, cx: &mut AsyncApp) -> anyhow::Result<Value
     })?
 }
 pub fn run(out: PathBuf) -> anyhow::Result<()> {
-    run_impl(out, false)
+    run_impl(out, Probe::Table)
 }
 pub fn run_removal(out: PathBuf) -> anyhow::Result<()> {
-    run_impl(out, true)
+    run_impl(out, Probe::Removal)
 }
-fn run_impl(out: PathBuf, removal_only: bool) -> anyhow::Result<()> {
+pub fn run_artist_credits(out: PathBuf) -> anyhow::Result<()> {
+    run_impl(out, Probe::ArtistCredits)
+}
+#[derive(Clone, Copy, PartialEq)]
+enum Probe { Table, Removal, ArtistCredits }
+
+fn run_impl(out: PathBuf, probe: Probe) -> anyhow::Result<()> {
+    let removal_only = probe == Probe::Removal;
     fs::create_dir_all(&out)?;
     let profile = tempfile::tempdir_in(&out)?;
     unsafe {
@@ -126,7 +133,23 @@ fn run_impl(out: PathBuf, removal_only: bool) -> anyhow::Result<()> {
         s.theme = ThemeMode::Light;
         s.track_activation_mode = twilight_core::TrackActivationMode::DoubleClick;
     })?;
-    seed(&rt, profile.path())?;
+    if probe == Probe::ArtistCredits {
+        let music = profile.path().join("Music");
+        fs::create_dir(&music)?;
+        for (name, bytes) in [
+            ("01-duet.flac", include_bytes!("../../../scripts/fixtures/artist-credits/01-duet.flac").as_slice()),
+            ("02-solo.flac", include_bytes!("../../../scripts/fixtures/artist-credits/02-solo.flac").as_slice()),
+        ] {
+            fs::write(music.join(name), bytes)?;
+        }
+        let scan = twilight_core::LibraryScanner::new(rt.app().db().clone()).scan(&twilight_core::ScanOptions {
+            roots: vec![music], mode: twilight_core::ScanMode::Full, ..Default::default()
+        })?;
+        anyhow::ensure!(scan.errors.is_empty() && scan.tracks_upserted == 2, "scan: {:?}", scan.errors);
+    } else {
+        seed(&rt, profile.path())?;
+    }
+    if probe != Probe::ArtistCredits {
     let eng = Arc::new(twilight_core::tae::Engine::new()?);
     rt.app().attach_native_engine(eng.clone())?;
     let cfg = twilight_core::tae::OutputConfig {
@@ -138,6 +161,7 @@ fn run_impl(out: PathBuf, removal_only: bool) -> anyhow::Result<()> {
     eng.set_output_device(&cfg.device_id)?;
     eng.set_output_config(&cfg)?;
     rt.app().playback().apply_output_config(cfg)?;
+    }
     let safe = |rt: &TwilightRuntime| -> anyhow::Result<()> {
         let n = rt.app().playback().native().unwrap();
         anyhow::ensure!(
@@ -146,13 +170,17 @@ fn run_impl(out: PathBuf, removal_only: bool) -> anyhow::Result<()> {
         );
         Ok(())
     };
-    safe(&rt)?;
+    if probe != Probe::ArtistCredits { safe(&rt)?; }
     let ret = Arc::new(Mutex::new(None));
     let done = ret.clone();
     gpui_platform::application().run(move|cx|{
         gpui_tokio::init(cx);crate::fonts::register_bundled_fonts(cx).unwrap();cx.set_quit_mode(gpui::QuitMode::Explicit);cx.set_global(twilight_ui::audit::NativeUiAudit::default());SessionContext::new(Some(rt.clone()),None,Default::default()).publish(cx);
         cx.spawn(async move|cx|{let job=async{
             let h=cx.update(|cx|{let mut o=main_window_options(cx);o.show=false;o.focus=false;o.window_bounds=Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(gpui::point(px(0.),px(0.)),gpui::size(px(1280.),px(900.)))));cx.open_window(o,|w,cx|cx.new(|cx|{let mut v=TwilightDesktopApp::new(None,w,cx);ActiveThemeState::update_global(cx,|t|t.set_mode(ThemeMode::Light,false));v.navigate_to_page("allSongs",cx);v}))})?;
+            if probe == Probe::ArtistCredits {
+                inspect_artist_credits(h, &out, cx).await?;
+                h.update(cx,|_,w,_|w.remove_window())?;return Ok(())
+            }
             if removal_only {
                 frame(h,cx).await?; file_actions(h,&out,&rt,cx).await?;
                 h.update(cx,|_,w,_|w.remove_window())?;return Ok(())
@@ -193,6 +221,37 @@ fn run_impl(out: PathBuf, removal_only: bool) -> anyhow::Result<()> {
         .unwrap()
         .take()
         .ok_or_else(|| anyhow::anyhow!("catalog probe incomplete"))?
+}
+
+/// Two independent pointer targets in the same real local row must open different artist pages.
+async fn inspect_artist_credits(h: H, out: &Path, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    let mut results = Vec::new();
+    for (index, name, count) in [(0, "蔡依林", 1), (1, "陶喆", 2)] {
+        h.update(cx, |v, _, cx| v.navigate_to_page("allSongs", cx))?;
+        frame(h, cx).await?;
+        let (row, key) = h.update(cx, |v, _, cx| -> anyhow::Result<_> {
+            let rows = v.local_pages.read(cx).library_rows.as_ref().ok_or_else(|| anyhow::anyhow!("no library rows"))?;
+            let (row, track) = (rows.read)(0..rows.total).map_err(|e|anyhow::anyhow!("{e:?}"))?.into_iter()
+                .find(|(_, t)|t.title=="今天你要嫁给我").ok_or_else(||anyhow::anyhow!("duet missing"))?;
+            anyhow::ensure!(track.local_artist_links.len()==2 && track.local_artist_links[index].1==name);
+            Ok((row,track.local_artist_links[index].0.clone()))
+        })??;
+        let id = if index==0 {format!("sl-row-{row}-artist")} else {format!("sl-row-{row}-artist-{index}")};
+        if index==0 { snap(h,out,"artist-links",cx)?; }
+        click(h,&id,cx)?;
+        frame(h,cx).await?;
+        let receipt = h.update(cx,|v,w,cx| -> anyhow::Result<Value> {
+            let pages=v.local_pages.read(cx);
+            let a=pages.model.selected_artist.as_ref().ok_or_else(||anyhow::anyhow!("no artist profile after click {id}"))?;
+            anyhow::ensure!(v.shell.read(cx).model.active_page_id=="artists" && a.id==key && a.name==name && a.track_count==count,
+                "incorrect profile: {:?}", a);
+            w.render_to_image()?.save(out.join(format!("gpui-artist-{index}.png")))?;
+            Ok(json!({"target":id, "artistKey":a.id, "name":a.name,"trackCount":a.track_count,"page":"artists"}))
+        })??;
+        results.push(receipt);
+    }
+    fs::write(out.join("artist-credits-receipt.json"),serde_json::to_vec_pretty(&results)?)?;
+    Ok(())
 }
 
 async fn file_actions(

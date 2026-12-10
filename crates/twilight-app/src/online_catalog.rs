@@ -125,6 +125,7 @@ fn projection(
             labels.insert(id.clone(), v.source_name.clone());
         }
         rows.push(LibraryTrackItem {
+            local_artist_links: page.local_records.get(&text(t, "id")).filter(|_| v.local).map(|r| r.local_artist_links.clone()).unwrap_or_default(),
             id,
             title: text(t, "title"),
             artist: text(t, "artist"),

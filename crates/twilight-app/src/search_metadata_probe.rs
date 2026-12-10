@@ -93,12 +93,20 @@ pub(super) async fn run(h:H,c:&mut AsyncApp,out:&Path)->anyhow::Result<()> {
 
 pub(super) fn seed_recent(rt:&Arc<TwilightRuntime>)->anyhow::Result<()> {
     use twilight_core::analytics::{ListeningEventInput,ListeningStatsService};
+    use twilight_core::twilight_db::library::{upsert_tracks, TrackInput};
     use twilight_core::twilight_db::personal::{upsert_playlist, PlaylistItemInput};
     let stats=ListeningStatsService::new(rt.app().db().clone());
+    upsert_tracks(rt.app().db(), &[TrackInput {
+        id: "local-duet".into(), source: "local".into(), title: "Local duet".into(),
+        artist: "Guest & A&B".into(), album: "Local credits".into(),
+        source_payload_json: Some(json!({"artists":[{"name":"Guest"},{"name":"A&B"}]}).to_string()),
+        ..Default::default()
+    }])?;
     for (slot,track) in [
         json!({"source":"credit-room","id":"credit-room:one","title":"Twin Credit","artist":"Alex / Alex","artists":[{"name":"Alex","id":"wrong"},{"name":"Alex","id":"right"}],"album":"First Light","albumId":"release-right","duration":22}),
         json!({"source":"credit-room","id":"credit-room:legacy","title":"Legacy release","artist":"Guest","album":"First Light","duration":22}),
         json!({"source":"credit-room","id":"credit-room:gone","title":"Missing album","artist":"Guest","album":"First Light","duration":22}),
+        json!({"source":"local","id":"local-duet","title":"Local duet","artist":"Old credit"}),
     ].into_iter().enumerate(){
         let id=track["id"].as_str().unwrap();
         stats.record_playback_event(&ListeningEventInput{
@@ -159,6 +167,20 @@ pub(super) async fn run_recent(h:H,c:&mut AsyncApp,out:&Path)->anyhow::Result<()
     pointer(h,"stream-row-artist-2-0",true,c)?;
     for _ in 0..120 {draw(h,c)?;if recent(c)?["actions"]["recentStatus"].as_str().is_some_and(|s|s.contains("未能确认歌手")){break}settle(c,40).await;}
     anyhow::ensure!(scoped(&recent(c)?) && recent(c)?["actions"]["recentStatus"].as_str().is_some_and(|s|s.contains("未能确认歌手")),"a partial artist search was trusted: {}",recent(c)?);
+    pointer(h,"ncm-recent-source",true,c)?;settle(c,180).await;draw(h,c)?;
+    pointer(h,"ncm-recent-local",true,c)?;
+    for _ in 0..120 {
+        draw(h,c)?;
+        let s=recent(c)?;
+        if s["busy"]==false && s["filtered"]==1 && rect(h,"stream-row-artist-0-1",c).is_ok(){break}
+        settle(c,40).await;
+    }
+    pointer(h,"stream-row-artist-0-1",true,c)?;
+    ready(h,c,"second indexed local credit",|s|s["page"]=="artists" && s["detailTitle"]=="A&B" && s["motion"]["moving"]==false).await?;
+    let local_artist=h.update(c,|a,_,cx|a.local_pages.read(cx).model.selected_artist.as_ref()
+        .map(|a|json!({"key":a.id,"name":a.name,"tracks":a.track_count})))?;
+    anyhow::ensure!(local_artist.as_ref().is_some_and(|a|a["tracks"]==1));
+    screenshot(h,c,out,"recent-local-band")?;
     h.update(c,|a,_,cx|{
         a.navigate_to_page("allSongs",cx);
         if !a.local_pages.read(cx).model.online_search_enabled {
@@ -180,6 +202,6 @@ pub(super) async fn run_recent(h:H,c:&mut AsyncApp,out:&Path)->anyhow::Result<()
     ready(h,c,"return to online playlist",|s|s["page"]=="playlists" && s["detailSection"]=="PlaylistDetail" && s["rows"]==1).await?;
     let after=h.update(c,|a,_,_|a.runtime.as_ref().unwrap().app().playback().snapshot().window.map(|w|w.queue))?;
     anyhow::ensure!(after==queue,"metadata navigation changed the queue");
-    fs::write(out.join("result.json"),serde_json::to_vec_pretty(&json!({"recordedSource":"credit-room","secondCredit":"right","storedRelease":"release-right","recoveredCredit":"restored-guest","recoveredRelease":73,"unrelatedRecordingRejected":true,"partialArtistSearchRejected":true,"sourceFilterRestored":true,"catalogAlbumOpened":true,"playlistArtistOpened":true,"queueUnchanged":true}))?)?;
+    fs::write(out.join("result.json"),serde_json::to_vec_pretty(&json!({"recordedSource":"credit-room","secondCredit":"right","storedRelease":"release-right","recoveredCredit":"restored-guest","recoveredRelease":73,"unrelatedRecordingRejected":true,"partialArtistSearchRejected":true,"sourceFilterRestored":true,"catalogAlbumOpened":true,"playlistArtistOpened":true,"localSecondCredit":local_artist,"queueUnchanged":true}))?)?;
     Ok(())
 }

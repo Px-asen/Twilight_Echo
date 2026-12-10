@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
 
@@ -194,7 +195,7 @@ pub fn version_source_key(
     }
 }
 
-/// Computes canonical `album_key` matching `getAlbumIdentity` in legacy TypeScript.
+/// Prefer explicit album identity, then its tagged owner, then the containing directory.
 pub fn get_album_identity(
     album: &str,
     artist: &str,
@@ -213,7 +214,7 @@ pub fn get_album_identity(
     };
     let clean_album_artist = album_artist.map(str::trim).unwrap_or("");
     let clean_artist = artist.trim();
-    if !clean_album_artist.is_empty() && !clean_album_artist.eq_ignore_ascii_case(clean_artist) {
+    if !clean_album_artist.is_empty() {
         return format!(
             "name:{}\x1f{album_name}",
             normalize_logical_track_text(Some(clean_album_artist))
@@ -225,9 +226,7 @@ pub fn get_album_identity(
             return format!("dir:{norm_dir}\x1f{album_name}");
         }
     }
-    let owner = if !clean_album_artist.is_empty() {
-        normalize_logical_track_text(Some(clean_album_artist))
-    } else if !clean_artist.is_empty() {
+    let owner = if !clean_artist.is_empty() {
         normalize_logical_track_text(Some(clean_artist))
     } else {
         "未知艺术家".to_string()
@@ -319,6 +318,117 @@ fn unprotect_acdc(input: &str) -> String {
     input.replace(ACDC_SENTINEL, "AC/DC")
 }
 
+/// Split a single unstructured local audio tag. Provider labels use `library_artist_credits`
+/// instead: their historically significant punctuation may be part of a band's name.
+pub fn local_file_artist_credits(raw: &str) -> Vec<String> {
+    fn separator(c: char) -> bool {
+        matches!(c, ',' | '，' | ';' | '；' | '、' | '&' | '＆' | '/' | '／' | '\0')
+    }
+    fn protected_prefix(s: &str, name: &str) -> Option<usize> {
+        let mut chars = s.char_indices().peekable();
+        for wanted in name.chars() {
+            if wanted == ' ' {
+                while chars.next_if(|(_, c)| c.is_whitespace()).is_some() {}
+            } else {
+                let (_, actual) = chars.next()?;
+                let folded = match actual { '／' => '/', '，' => ',', '＆' => '&', c => c };
+                if !folded.eq_ignore_ascii_case(&wanted) { return None; }
+            }
+        }
+        let end = chars.peek().map_or(s.len(), |(i, _)| *i);
+        let rest = s[end..].trim_start();
+        (rest.is_empty() || rest.starts_with(separator)).then_some(end)
+    }
+    let mut rest = raw;
+    let mut credits = Vec::new();
+    let mut seen = BTreeSet::new();
+    loop {
+        rest = rest.trim_start_matches(|c: char| c.is_whitespace() || separator(c));
+        if rest.is_empty() { break; }
+        let end = ["AC/DC", "Earth, Wind & Fire"].iter()
+            .find_map(|known| protected_prefix(rest, known))
+            .unwrap_or_else(|| rest.find(separator).unwrap_or(rest.len()));
+        let name = rest[..end].trim();
+        if !name.is_empty() && seen.insert(name.to_lowercase()) {
+            credits.push(name.to_owned());
+        }
+        rest = &rest[end..];
+    }
+    credits
+}
+
+pub(crate) fn resolved_artist_credits(source: &str, track: &Value, fallback: &str) -> Vec<Value> {
+    let local = source.is_empty() || source == "local";
+    // Structured provider IDs must stay attached to their names; unmatched positions are not identities.
+    let structured: Vec<_> = track["artists"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|a| a["name"].as_str().is_some_and(|n| !n.trim().is_empty()))
+        .collect();
+    let tags = &track["identityTags"];
+    let mut file = Vec::new();
+    if local && tags["version"] == 1 && tags["scope"] == "audio_file" {
+        if let Some(a) = tags["ncm"]["artists"].as_array() {
+            file.extend(
+                a.iter()
+                    .filter_map(|v| v["name"].as_str())
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty())
+                    .map(|n| json!({"name":n})),
+            );
+        }
+    }
+    let embedded_ncm = !file.is_empty();
+    if local && !embedded_ncm {
+        let observed = track["nativeFileArtistNames"].as_array().or_else(|| {
+            (tags["version"] == 1 && tags["scope"] == "audio_file" && tags["artists"]["origin"] == "audio_tag")
+                .then(|| tags["artists"]["value"].as_array()).flatten()
+        });
+        file.extend(observed.into_iter().flatten().filter_map(Value::as_str)
+            .map(str::trim).filter(|s| !s.is_empty()).map(|name| json!({"name":name})));
+    }
+    let mut seen = BTreeSet::new();
+    file.retain(|c| seen.insert(c["name"].as_str().unwrap_or("").to_owned()));
+    let explicit = structured.len() > 1 || structured.first().is_some_and(|v| {
+        v["id"].is_number() || v["id"].as_str().is_some_and(|id| !id.trim().is_empty())
+    });
+    let single = structured.first().and_then(|v| v["name"].as_str()).map(str::trim);
+    let copied_label = single == Some(fallback.trim()) ||
+        (file.len() == 1 && single == file[0]["name"].as_str().map(str::trim));
+    let names = if !structured.is_empty() && (!local || explicit || !copied_label)
+    {
+        structured.into_iter().cloned().collect()
+    } else if file.len() > 1 || embedded_ncm {
+        file
+    } else {
+        let display = file
+            .first()
+            .and_then(|a| a["name"].as_str())
+            .unwrap_or_else(|| fallback);
+        let names = if local { local_file_artist_credits(display) } else { library_artist_credits(display) };
+        names
+            .into_iter()
+            .map(|name| json!({"name":name}))
+            .collect()
+    };
+    let mut seen = BTreeSet::new();
+    names
+        .iter()
+        .take(128)
+        .filter_map(|a| {
+            let name = a["name"].as_str()?.trim();
+            if name.is_empty() || !seen.insert((name.to_lowercase(), a.get("id").map(Value::to_string))) {
+                return None;
+            }
+            let mut credit = json!({"name":name});
+            if a["id"].is_string() || a["id"].is_number() {
+                credit["id"] = a["id"].clone()
+            }
+            Some(credit)
+        })
+        .collect()
+}
 pub const DEFAULT_GENRE_SEPARATORS: &str = ",，;；、/";
 
 /// Matches the original settings contract: unique scalar values, no CR/LF/tab,

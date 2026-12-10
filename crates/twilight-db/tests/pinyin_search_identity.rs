@@ -1,5 +1,5 @@
 use twilight_db::identity::{
-    can_share_logical_track, get_album_identity, get_logical_track_key, library_artist_credits,
+    can_share_logical_track, get_album_identity, get_logical_track_key, library_artist_credits, local_file_artist_credits,
     normalize_portable_library_path, recording_version_hint, split_genre_values,
     stable_cue_track_id, version_source_key,
 };
@@ -109,6 +109,22 @@ fn identity_credits_cue_and_paths_match_legacy_contracts() {
         get_album_identity("范特西", "周杰伦", None, None, Some(r"D:\Music\Jay")),
         "dir:d:/Music/Jay\x1f范特西"
     );
+}
+
+#[test]
+fn individual_local_credits_preserve_band_names_and_album_owner_identity() {
+    assert_eq!(local_file_artist_credits("蔡依林，陶喆"), ["蔡依林","陶喆"]);
+    assert_eq!(local_file_artist_credits("A&B；C，D、E; F／G / H＆I,J"),
+               ["A","B","C","D","E","F","G","H","I","J"]);
+    assert_eq!(local_file_artist_credits("AC/DC; Earth, Wind & Fire & Guest/AC/DC"),
+               ["AC/DC", "Earth, Wind & Fire", "Guest"]);
+    assert_eq!(local_file_artist_credits("Ａ ＆ ac／dc/earth, wind & fire"), ["Ａ","ac／dc","earth, wind & fire"]);
+    assert_eq!(local_file_artist_credits("Metallica,metallica ＆ "), ["Metallica"]);
+    let solo=get_album_identity("太美丽","陶喆",None,Some("陶喆"),Some("d:/record"));
+    let duet=get_album_identity("太美丽","蔡依林，陶喆",None,Some("陶喆"),Some("d:/record"));
+    assert_eq!(solo,duet);
+    assert_ne!(solo,get_album_identity("太美丽","陶喆",None,Some("另一位歌手"),Some("d:/record")));
+    assert_eq!(get_album_identity("太美丽","陶喆",Some("007"),Some("陶喆"),Some("d:/record")), "id:007");
 }
 
 #[test]

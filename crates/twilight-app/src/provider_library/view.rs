@@ -1082,12 +1082,14 @@ impl Library {
                                 ).truncate()))
                             })
                             .when(!part,|r|r.child({
-                                let local = matches!(field(t,"source","local"), "local" | "network");
-                                let artists = if local { vec![json!({"name":field(t,"artist","")})] } else { super::track_artists(t) };
+                                let source = field(t, "source", "local");
+                                let artists = if source == "network" { vec![json!({"name":field(t,"artist","")})] } else { super::track_artists(t) };
                                 let mut credits = row().overflow_hidden();
                                 for (at, artist) in artists.into_iter().enumerate() {
                                     let Some(name) = artist["name"].as_str().filter(|s|!s.trim().is_empty()) else {continue;};
-                                    let link = if local { Signal::HistoryArtist(name.trim().to_owned()) }
+                                    let link = if matches!(source, "local" | "network") { Signal::HistoryArtist {
+                                        key: artist["localArtistKey"].as_str().map(str::to_owned), name: name.trim().to_owned()
+                                    } }
                                         else { Signal::ProviderCredit {track:t.clone(), artist:Some(artist.clone())} };
                                     if at>0 {credits=credits.child(ink(" / ",12.,p.fg_muted,false));}
                                     let key = format!("stream-row-artist-{i}-{at}");

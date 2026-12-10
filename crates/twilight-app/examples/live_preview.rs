@@ -1451,6 +1451,7 @@ mod tests {
 
     fn sample_track(codec: &str, file_name: &str, sr: Option<i64>, bd: Option<i64>) -> TrackRecord {
         TrackRecord {
+            local_artist_links: Vec::new(),
             rowid_seq: 1,
             id: "t-1".to_owned(),
             file_key: "fk-1".to_owned(),

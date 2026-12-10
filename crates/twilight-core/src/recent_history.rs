@@ -28,7 +28,11 @@ fn read_members_limited(c:&Connection, limit:i64)->twilight_db::DbResult<Vec<Val
                 'bitDepth',t.bits_per_sample,'filePath',t.portable_path,'fileName',t.file_name,
                 'isLossless',json(iif(t.is_lossless,'true','false')),'addedAt',t.added_at,
                 'trackNumber',t.track_number,'cover',t.cover_ref,'coverSource',t.cover_source)
-             END
+             END,
+             CASE WHEN t.source='local' THEN (
+                SELECT json_group_array(json_object('name', artist_name, 'localArtistKey', artist_key) ORDER BY ord)
+                FROM track_artist_credits WHERE track_id=t.id AND role='primary'
+             ) END
       FROM members m LEFT JOIN tracks t ON t.id=m.tid AND (m.track_snapshot_json IS NULL OR m.origin='local')
       ORDER BY m.last_played_at DESC,m.seq LIMIT ?1
     "#)?;
@@ -49,6 +53,9 @@ fn read_members_limited(c:&Connection, limit:i64)->twilight_db::DbResult<Vec<Val
             .map_err(|e| twilight_db::DbError::invalid_arg(e.to_string()))?;
         if !row.is_object() {
             continue;
+        }
+        if let Some(local_credits) = r.get::<_, Option<String>>(7)? {
+            row["artists"] = serde_json::from_str(&local_credits)?;
         }
         row["id"] = id.into();
         if !row["source"].is_string() {

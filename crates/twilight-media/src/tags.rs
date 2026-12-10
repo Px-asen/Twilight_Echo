@@ -496,6 +496,20 @@ fn split_multi_value_string(raw: &str) -> Vec<String> {
     out
 }
 
+// Keep the boundaries the container actually supplied. Delimiters in an explicit name
+// (e.g. one of several Vorbis ARTIST fields) are data, not additional artists.
+fn collect_artist_fields(tags: &[&Tag], key: ItemKey) -> Vec<String> {
+    let mut seen = HashSet::new();
+    tags.iter()
+        .flat_map(|tag| tag.get_strings(key))
+        .flat_map(|s| s.split('\0'))
+        .map(repair_mojibake_text)
+        .map(|s| s.trim().chars().take(1024).collect::<String>())
+        .filter(|s| !s.is_empty() && seen.insert(s.to_lowercase()))
+        .take(IDENTITY_TAG_MAX_LIST_ITEMS)
+        .collect()
+}
+
 fn collect_text_values(tags: &[&Tag], key: ItemKey) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -906,9 +920,9 @@ fn build_metadata_from_tags(
     )
     .unwrap_or(fallback_title);
 
-    let mut artists = collect_text_values(tags_vec, ItemKey::TrackArtists);
+    let mut artists = collect_artist_fields(tags_vec, ItemKey::TrackArtists);
     if artists.is_empty() {
-        artists = collect_text_values(tags_vec, ItemKey::TrackArtist);
+        artists = collect_artist_fields(tags_vec, ItemKey::TrackArtist);
     }
     let primary_artist = if !artists.is_empty() {
         Some(artists.join("; "))
@@ -916,9 +930,9 @@ fn build_metadata_from_tags(
         first_clean_text(tags_vec, &[ItemKey::AlbumArtist], 1024)
     };
 
-    let mut album_artists = collect_text_values(tags_vec, ItemKey::AlbumArtists);
+    let mut album_artists = collect_artist_fields(tags_vec, ItemKey::AlbumArtists);
     if album_artists.is_empty() {
-        album_artists = collect_text_values(tags_vec, ItemKey::AlbumArtist);
+        album_artists = collect_artist_fields(tags_vec, ItemKey::AlbumArtist);
     }
     let album_artist = (!album_artists.is_empty()).then(|| album_artists.join("; "));
 
@@ -930,7 +944,7 @@ fn build_metadata_from_tags(
     if artists.is_empty()
         && let Some(wa) = wave_meta.and_then(|w| w.artist.as_ref())
     {
-        artists = split_multi_value_string(wa);
+        artists = vec![wa.trim().to_owned()].into_iter().filter(|s| !s.is_empty()).collect();
     }
 
     let primary_album = first_clean_text(tags_vec, &[ItemKey::AlbumTitle], 1024);
