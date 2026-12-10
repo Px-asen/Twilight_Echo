@@ -35,7 +35,6 @@ The queue-virtualization test entry also runs `usePlaybackQueueDrawerActions.tes
 - Queue/composable/revision behavior tests: `src/renderer/src/utils/playbackQueueVirtualization.test.ts` and `src/renderer/src/utils/nativeQueueRevision.test.ts`
 - Package-protected test entry point: `pnpm run test:queue-virtualization`
 - Package benchmark entry point: `pnpm run benchmark:queue-virtualization`
-- Formal machine-readable evidence: `output/benchmarks/te-3.4-queue-virtualization-2026-07-17.json`
 
 There is no `scripts/playback-queue-virtualization-benchmark.cjs` runner or CJS test. The TypeScript paths above are the only supported paths.
 

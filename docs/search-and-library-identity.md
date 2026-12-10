@@ -12,7 +12,7 @@ streaming destination retains its own source, filters, detail stack and scroll p
 app session. Local list queries and existing view preferences are scoped by page/detail identity.
 
 Search orchestration and matching belong to
-[CoreMusicSearchService](D:/Project/Twilight_Echo/src/core/search/service.ts).
+[CoreMusicSearchService](../src/core/search/service.ts).
 The renderer sends `search.songs` / `search.collections` queries and receives public pages;
 it does not rebuild the production library or own provider calls. Local songs use SQLite
 `queryTracks`; local artists/albums use `queryCollections`, while application playlists use the
@@ -58,8 +58,8 @@ Core checks the library, manual-version and, where applicable, network revisions
 returning results; collection search also checks its library/playlist revision. Public pages
 carry the relevant revisions and projected tracks, not private paths, credentials or playback
 URLs. A newer renderer request ID cannot make an old Core revision current. The local-search
-bridge is [useLibraryUnifiedSearch](D:/Project/Twilight_Echo/src/renderer/src/app/useLibraryUnifiedSearch.ts);
-the unified bridge is [useUnifiedMusicSearch](D:/Project/Twilight_Echo/src/renderer/src/app/useUnifiedMusicSearch.ts).
+bridge is [useLibraryUnifiedSearch](../src/renderer/src/app/useLibraryUnifiedSearch.ts);
+the unified bridge is [useUnifiedMusicSearch](../src/renderer/src/app/useUnifiedMusicSearch.ts).
 
 Typing clears old selectable results immediately; newer queries and closing abort provider
 requests and invalidate late network-library reads. IME composition does not search, execute,
@@ -98,14 +98,14 @@ Existing song/artist/album pages read `LibraryPage.catalog` references or an exp
 Ambiguous references require the user to choose the object to read; this choice itself does
 not confirm an external identity. Introduction overrides, explicit clears, images, credits and
 fact attribution use the shared entity panels. See
-[metadata reading and review](D:/Project/Twilight_Echo/docs/unified-music-library-m2.5.md).
+metadata reading and review.
 
 Album browsing preserves the hierarchy **album project → specific release or unidentified
 local album → actual library sources**. Physical release IDs and confirmed metadata links own
 that hierarchy. Two pressings remain different releases even if a user places their sources
 in one manual playback version. Browsing reads current library releases, does not enumerate
 unavailable external discographies, add members or start network enrichment. See
-[release/source browsing](D:/Project/Twilight_Echo/docs/unified-music-library-m3.3.md).
+release/source browsing.
 
 ## Manual Recording And Release Versions
 
@@ -113,7 +113,7 @@ The library tools menu, track information dialog and album detail toolbar expose
 album playback-version management. A version contains explicitly associated interchangeable
 playback sources; a version family links distinct versions without merging metadata identities.
 Labels, source grouping, explicit splits, families and separate preferred-version/preferred-source
-choices belong to [CoreRecordingVersions](D:/Project/Twilight_Echo/src/core/playlists/recordingVersions.ts).
+choices belong to [CoreRecordingVersions](../src/core/playlists/recordingVersions.ts).
 The authority is CoreState SQLite's `core_state(domain='versions')`, with a domain revision.
 `twilight.music-versions.v1` localStorage is retained only as a read-only one-shot migration
 source. Existing libraries keep their Track IDs and do not need a file rewrite.
@@ -133,7 +133,7 @@ The library catalog projects the authoritative version graph for navigation; it 
 a second version writer.
 
 Edits show a preview before saving; withdrawing a relationship restores automatic interpretation.
-The renderer's [version store](D:/Project/Twilight_Echo/src/renderer/src/stores/library/coreMusicVersions.ts)
+The renderer's [version store](../src/renderer/src/stores/library/coreMusicVersions.ts)
 holds a frozen display projection and uncommitted previews. It loads `versions.page` in batches
 of 128, tied to the Core epoch and version revision, and sends `versions.edit` with the preview's
 expected revision. Core serializes edits and atomically replaces/validates the complete graph
@@ -163,7 +163,7 @@ file authorization, URL expiry and source leases. Preparation failure may try th
 in the same selected version; permission denial, cancellation or stale scope stops preparation.
 Only a fully prepared result replaces the queue once. Native submission failure does not retry
 another source, and playback never switches sources mid-track. The old queue stays active if
-preparation fails. See [M3.3](D:/Project/Twilight_Echo/docs/unified-music-library-m3.3.md).
+preparation fails. See M3.3.
 Version management never writes tags or merges files.
 
 ## Library Membership And Personal Classification
@@ -180,7 +180,7 @@ popularity and match confidence are not converted into stars. Artist automatic b
 main-artist relationships, not every person listed in credits. Explicit playback remains explicit;
 the automatic recommendation boundary applies bans without stopping the current track or
 reordering an existing queue. See
-[preferences and automatic bans](D:/Project/Twilight_Echo/docs/unified-music-library-m4.2.md).
+preferences and automatic bans.
 
 The default favorites view and ordinary playlists now read the existing SQLite playlist authority;
 the old JSON is recovery material, not a parallel writer. Ordinary playlists and preserved default
@@ -190,7 +190,7 @@ their values and exact source references but do not authorize playback from impo
 or a coincidentally equal Track ID. Exact source return can reconnect them. The `versions` backup
 domain remains the owner of playback-version relationships, while the `music` domain carries
 ratings, preferences, tags, saved Focus queries and other personal metadata. See
-[personal music backup](D:/Project/Twilight_Echo/docs/unified-music-library-m5.2.md).
+personal music backup.
 
 Focus combines genres/hierarchy, sources/specifications, ratings, tags, years, preferences, history
 and classification dimensions as a parameterized SQLite query. Results, facets and saved queries
@@ -199,7 +199,7 @@ and full revision token; changed dependencies require an explicit refresh. Colle
 streams batches of at most 100 into the existing hidden queue builder rather than loading all
 Tracks or prefetching all streaming URLs. Page bounds cap payload size; SQLite can still evaluate
 the complete scope to compute counts and facets. See
-[Focus query and playback](D:/Project/Twilight_Echo/docs/unified-music-library-m4.4.md).
+Focus query and playback.
 
 ## Folder Identity
 

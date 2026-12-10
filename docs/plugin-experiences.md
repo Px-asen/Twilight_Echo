@@ -92,7 +92,7 @@ and nextAttemptAt. A partial result may count as updated while awaiting retry.
 The existing network permission is still required for queries. Explicit source
 prohibitions apply, but the new automatic-identification opt-in is not a new
 prerequisite for these manual operations. Implementation and acceptance gaps are recorded in
-[M2.4](D:/Project/Twilight_Echo/docs/unified-music-library-m2.4.md).
+M2.4.
 
 ## Talking to the plugin's own background code (`plugin.request`)
 
@@ -112,7 +112,6 @@ The experience sandbox has no network access. A plugin that also ships a
 
 API keys, proxy-aware fetch and screenshot/cover bytes all belong in the
 plugin process behind this relay; they never need to enter the renderer.
-
 
 The host owns the playback engine and queue. Opening, closing or replacing a
 view must not implicitly stop playback. The sample Rhine experience fetches
@@ -174,4 +173,3 @@ Startup waits for the registry and ignores stale experience pages in navigation 
 Explicit navigation during startup and onboarding take priority. Missing or disabled
 experiences fall back to the default interface without deleting the saved preference.
 The host return button is a temporary exit; use the selector to change future launches.
-

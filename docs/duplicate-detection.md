@@ -55,8 +55,7 @@ modes, and concurrent trusted requests share one read-only inspection.
 
 Classification still retains the full lightweight candidate set and its results. The existing
 UI pages result rows; this projection does not establish bounded whole-application memory or
-real-media performance. SQLite release and UI acceptance remain tracked in
-[the database implementation status](./library-database-status.md).
+real-media performance.
 
 Run `pnpm run benchmark:duplicate-detection` to execute the TypeScript benchmark and write the
 current 10,000-row unique and high-collision results to

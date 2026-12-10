@@ -46,19 +46,3 @@ Core 只执行一次策略选择，再将同一来源／occurrence／CUE 范围�
 短音源 EOF 后会向 DSP 继续输入零，排出卷积延迟／尾音和 limiter 固定延迟；这些零输入不推进音源位置。incoming EOF 落在 AutoMix 延迟排空内时也能完成一次推进，不滞留在混音状态。确认的普通 gapless 直接接续下一音源，不在两曲之间插入这段排空。图状态 `totalTailFrames` 与节点 `tailFrames` 包含固定延迟；VST 的无限尾音声明保留在状态中，终曲仅排出已知有限延迟，不把无限值当作数十小时的有限音频渲染。
 
 共同分析、逐成员材料与短 EOF 路径已通过 Core／原生开发回归。两个独立音频服务通过生产 TLS 自动完成两次循环切换，复用同一内容分析且不重新 arm；48／44.1 kHz 的两个原生进程验证独立导出、票据、增强准备、共同推进和目录回收，分离 worker 的输出受控。未安装或执行额外 Demucs 模型包；可选增强沿用已有模型环境和能力探测。
-
-## 开发证据与交付
-
-- 原生样本回归：准确 PCM 边界、重复 occurrence、Seek 代际、卷积历史、ReplayGain／卷积顺序与起播 DSP 确认。见 `.sync-gapless-native-timeline-final.log`。
-- Core／SQL／TLS 回归：共同窗口、循环、CUE 游标、热 CAS、停音、隐私和起播媒体门控。见 `.sync-gapless-core-regression-final.log`、`.sync-gapless-manager-lease.log`。
-- 生产路径：两个独立原生解码进程、生产 TLS 和真实 SQLite 的重复 occurrence 切曲，不增加 arm 次数或改变流代际；逐成员 −6／0 dB DSP 输出比为 0.5012。DAC 时钟与接收边界受控，见 `.sync-gapless-production-tls-final.log`。
-- 自动 AutoMix：共同协调器／材料错误回归见 `.group-automix-coordinator-regression-final.log`；异采样率原生材料联调见 `.group-automix-coordinator-native-final.log`；真实 Core／SQLite／TLS 的自动循环见 `.group-automix-coordinator-repeat-tls.log`。
-- 组设置：`.group-automix-settings-core-final.log` 覆盖权限、负载、revision、暂停恢复、保存失败、部分原生失败、慢保存期间的即时停音与本地／组准备余量；`.group-automix-settings-packaged-groups.log` 使用归档原生服务和真实 Registry 设置，验证双原生服务／TLS 自动过渡及延迟的第二次准备。桌面深浅色与键盘操作、Android 组详情的选中／禁用／失败核对均有界面检查。
-
-交付包：[Windows x64 桌面／Bridge ZIP](D:/Project/Twilight_Echo/dist/TwilightEcho-2.0.0-win32-x64-network-bridge-20261105-r2.zip)、[Windows x64 Server ZIP](D:/Project/Twilight_Echo/dist/TwilightEchoServer-2.0.0-win32-x64-network-formats-automix-20261105-r4.zip)、[Android Debug APK](D:/Project/Twilight_Echo_Android/app/build/outputs/apk/debug/app-debug.apk)。包含网络原生 DSD／DoP／多声道、普通无缝切曲、组 AutoMix、短 EOF 排空及迁移模式保留修复；旧 network-formats r3 Server 包保留回退。
-
-桌面 ZIP 解压到新目录后，先正常退出旧桌面应用，再运行其中的 `TwilightEcho.exe`。它沿用现有桌面用户数据，不是独立便携 Profile；旧安装程序不会自动更新。最终 ZIP 实际解压后的 `.network-desktop-packaged-native.log` 有 17 项通过，包含包内 Electron／原生模块、`app.asar` 内音频服务、真实 SQLite／TLS 的两次自动循环和异采样率材料准备。接收 DAC 与时钟为受控测试边界。
-
-原生引擎仍独立暂存于 `D:/Project/Twilight_Echo/.artifacts/group-automix-resources-20261105-r2/audio-engine`，不覆盖正在使用的 DLL。桌面与 Server 新包均包含这一引擎；开发桌面入口须先正常退出旧播放器，再使用既有暂存脚本更新运行时。
-
-双机、DAC、车机、Windows 服务账号和 Linux／NAS 部署验收仍统一后置；大曲库优化继续暂停。

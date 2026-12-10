@@ -213,7 +213,7 @@ VST3 音频桥按绝对帧位置回填预分配的环形缓冲，宿主按提交
 
 开发与打包应用默认使用 `music-library.sqlite`，无需设置环境变量。首次启动由 `openLibraryDatabase` 流式迁移旧 `music-library.json`，保留原 JSON 与 `.bak`；已有 SQLite 时以数据库为准。迁移失败保留原资料并停止启动。普通备份与恢复继续走个人备份 API。
 
-`LibraryDatabaseRuntime` 是唯一数据库 owner，独立 `libraryDatabaseService` worker 执行查询与写入。renderer 启动读取 metadata，歌曲、分类、搜索和本地队列按页读取；数据库版本事件使受影响窗口失效，不要求重新导出全库。扫描文件检查点、暂停/继续和队列 occurrence 持久化在 SQLite。完整实现与验收记录见 [大曲库改造状态](./library-database-status.md)。
+`LibraryDatabaseRuntime` 是唯一数据库 owner，独立 `libraryDatabaseService` worker 执行查询与写入。renderer 启动读取 metadata，歌曲、分类、搜索和本地队列按页读取；数据库版本事件使受影响窗口失效，不要求重新导出全库。扫描文件检查点、暂停/继续和队列 occurrence 持久化在 SQLite。完整实现与验收记录见 大曲库改造状态。
 
 仅为旧路径回归，可在**尚未迁移的独立开发资料目录**设置 `TWILIGHT_SQLITE_LIBRARY=0` 使用 JSON；已有 SQLite 的目录会拒绝此模式，打包应用始终使用 SQLite。旧 JSON 路径先把已保存曲目放入 renderer，再用快速索引做启动核对，后台提交后重读曲库文档。主进程加载路径不得遍历解析全库 metadata、转换 base64 封面或逐项修复封面；这些工作只允许在显式后台重扫中执行。
 

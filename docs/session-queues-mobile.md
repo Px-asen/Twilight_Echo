@@ -26,32 +26,3 @@
 ## 对结果不确定时先核对
 
 写入中的面板暂不能关闭或换目标。命令不自动重试；旧版本、断连或回读失败后，先点「重新读取」／「刷新」核对。旧窗口不能把一次点击改发到新电脑。清空队列与删除标签／歌单都有确认，不删除音乐文件。
-
-## 软件证据
-
-- Core／Node 类型检查和变更文件 ESLint 通过。Core 应用、Zone／同步组、Focus／标签与远程网关的相关回归 **101 项通过**，包含 SQL 重复 occurrence、会话隔离、编组冻结、替换确认、准备中 Stop、TLS、路径投影与旧版本拒绝。[日志](../.session-workspace-regression.log)。
-- 真实独立 Node Server、配对 TLS、Core／SQLite 与模拟 DAC 的 **2 项生产联调通过**；覆盖 Catalog／标签／Focus／Server 歌单加载、重复 occurrence、移除与旧版本拒绝。旧资料与大图管理链路继续通过。[日志](../.session-queue-production.log)。
-- Android Core client **168 项**、Player **202 项**软件测试通过，使用[真实 Server 样例](D:/Project/Twilight_Echo_Android/core-client/src/test/resources/desktop-session-wire.json)核对新增 DTO；覆盖跨电脑／epoch、原目标确认、结果不确定不重发、105 项分页和保存查询树。最新构建见[日志](D:/Project/Twilight_Echo_Android/build/session-workspace-delivery-build.log)。
-- 独立 API 36 模拟器上 **4 项界面交互检查通过**：选择目标声区／音源并确认暂停载入、重复 occurrence 队列移动、Focus 组合条件、标签成员与 Server 歌单入口。页面使用模拟 Core 状态，不连接真实设备或 DAC。[日志](D:/Project/Twilight_Echo_Android/build/session-workspace-ui.log)与[截图](D:/Project/Twilight_Echo_Android/build/session-workspace-qa/workspace-shots)。
-
-复现：
-
-```powershell
-cd D:\Project\Twilight_Echo
-node --run test:remote-library
-node --run test:audio-sync-groups
-
-cd D:\Project\Twilight_Echo_Android
-.\gradlew.bat :core-client:test :feature:player:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest --offline
-```
-
-## 交付与继续事项
-
-两端需一起更新：新增会话队列接口在旧 Server ZIP 中不存在。当前 Android Debug APK 位于 `D:/Project/Twilight_Echo_Android/app/build/outputs/apk/debug/app-debug.apk`。
-
-- [Server Windows x64 工作区版 ZIP](D:/Project/Twilight_Echo/dist/TwilightEchoServer-1.4.0-win32-x64-workspace-20261104.zip)，**111,956,880 字节、5,640 个文件**，版本仍为 1.4.0；含 Node 24.21.0、283 个实际安装依赖位置、图片运行时及新接口。旧包保留。
-- [传输校验文件](D:/Project/Twilight_Echo/dist/TwilightEchoServer-1.4.0-win32-x64-workspace-20261104.zip.sha256)沿用现有发布格式。
-- 从最终 ZIP 解压后，包内 Node／原生宿主／依赖在源码目录外完成 **3 项交付验证**：自包含入口、迁入卷积的 TLS／模拟 DAC PCM、显式声区的四类选歌／队列编辑及重复 occurrence 播放。没有全局 Node 或 Electron 运行依赖。[日志](../.session-workspace-package-integration.log)。
-- 现有 Electron 桌面入口也已重建至 `D:/Project/Twilight_Echo/out`，采用同一 Core 接口；[构建日志](../.session-workspace-desktop-build.log)。这不是新的桌面安装包。
-
-后续同日已增加逐声区 DSP 资料、场景与 VST3 日常管理，见[管理入口与新包](./server-dsp-library.md)。NAS／容器、WAN／离线／移动网络策略／Android Auto 继续按原路线推进。真实手机、双机／DAC 和 SCM／服务账号验收保留原后置安排。

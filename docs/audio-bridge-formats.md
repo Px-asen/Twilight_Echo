@@ -32,35 +32,6 @@ ASIO／ALSA 的逐通道输出可能不报告扬声器位图。此时保留选�
 
 DSD／DoP 和多声道用于**独立声区**。现有同步组仍要求双声道 PCM 和自适应时钟；不对 DSD 进行 PCM 重采样或速率修正。
 
-## 更新与验证
+## 更新两端
 
-Core 与 Bridge 都需要本轮运行时。双声道 PCM 的原入口和旧协议继续可用；缺少新能力的旧端不能接入 DSD／DoP／多声道，不静默改成 PCM。桌面与 Android 信号链显示真实传输格式、声道数和按正确帧单位计算的缓冲。
-
-交付包：
-
-- [Windows x64 桌面／Bridge ZIP](D:/Project/Twilight_Echo/dist/TwilightEcho-2.0.0-win32-x64-network-bridge-20261105-r2.zip)：包含新的原生引擎、x64／x86 ASIO 辅助程序和桌面控制界面。
-- [Windows x64 Server ZIP](D:/Project/Twilight_Echo/dist/TwilightEchoServer-2.0.0-win32-x64-network-formats-automix-20261105-r4.zip)：用于 Core／Server。
-- [Android Debug APK](D:/Project/Twilight_Echo_Android/app/build/outputs/apk/debug/app-debug.apk)：用于手机控制及原有手机本地播放。
-
-接收电脑将桌面 ZIP 解压到新目录，正常退出旧桌面应用后运行其中的 `TwilightEcho.exe`，再按本页选择 DAC 和开启输出桥。ZIP 沿用桌面应用现有用户数据位置，不是独立便携 Profile，也不更新已安装的旧版本。Windows ZIP 均附传输校验文件，桌面包未签名；系统可能显示 SmartScreen 提示。
-
-这批交付包含普通组 gapless、组 AutoMix、两端模式设置、暂停恢复、短 EOF 的 DSP 排空及迁移模式保留修复。组 AutoMix 使用方法见[同步组切曲](sync-group-transitions.md)。版本沿用工作区的 2.0.0；旧 network-formats r3 Server 包保留回退。
-
-开发入口的原生文件仍独立暂存在 `.artifacts/group-automix-resources-20261105-r2/audio-engine`，未覆盖被占用的活动 DLL。正常退出占用该 DLL 的播放器后，可沿用原暂存命令更新：
-
-```powershell
-node scripts/stage-audio-engine.cjs --build-dir D:\TwilightEchoDependencies\builds\audio-engine-mingw
-```
-
-Server 打包器也接受 `--audio-runtime <完整原生运行时目录>`，可从独立暂存目录交付，不覆盖活动 DLL。桌面打包沿用 `packaged-audio-staging.cjs` 的独立暂存路径，交付 ZIP 已包含新引擎。
-
-桌面最终 ZIP 已实际解压：`.network-desktop-final-verification.log` 验证 282 个运行依赖、7 个必需原生文件、双架构 ASIO 自检、模型／许可清单及能力声明。`.network-desktop-packaged-native.log` 使用解压包内 Electron／原生模块／归档音频服务，17 项格式与同步组回归通过；接收 DAC／时钟受控。Server r4 的真实包检查见 `.group-settings-migration-package-validation.log`，六会话迁移见 `.group-settings-migration-package.log`；此前格式回归见 `.group-automix-settings-packaged-formats.log`。Android 模式设置及构建见 Android 仓库 `.group-automix-settings-ui.log`、`.group-automix-settings-android-final-build.log`。
-
-软件证据：
-
-- C++ 接收器用受控驱动验证 1／2／6／8 声道、原始 DSD 字节、DoP 容器／标记、欠载空闲数据、拔出停音和布局拒绝；原双声道、定时及自适应接收回归通过。日志 `.bridge-formats-native-final.log`。
-- 真实原生解码器／Capture 后端通过生产 TLS 发送旧双声道 PCM、5.1／7.1 PCM、LSB／MSB／NER8 DSD、六声道 DSD，以及 DSD64／DSD512 的 Native 与 DoP；核对数据、Seek 重建、Pause 清空、旧端拒绝及 PCM 误入 DSD 拒绝。接收 DAC 为受控边界。归档模块的最终日志 `.bridge-formats-packaged-tls.log`。
-- 旧 TLS／时钟／同步控制回归及格式／信号链检查通过；桌面真实 Vue 页面已检查格式选择、速率联动和开启后的锁定。类型检查及 Android 构建记录以 `.bridge-formats-*` 日志为准。
-- r3 的纯 PCM 44.1↔48 kHz 首次读取检查覆盖双声道及 5.1，不插入 DSD roll 静音；DoP→PCM 的首次保护保留，后续纯 PCM 起播不继承旧诊断。后续组 AutoMix 已补齐共同协调器、持久化和两端设置；组仍使用双声道 adaptive PCM，不将 DSD／DoP 或多声道隐式转换后编组。
-
-真实 ASIO／ALSA／DoP DAC 的声音、驱动兼容性及物理通道顺序继续列入统一实机验收。
+桌面或 Server 以及接收端都需要支持目标音频格式。使用同一版本的发行包，并在播放时打开信号链确认 Bridge 的实际输出格式。

@@ -52,7 +52,6 @@
 - [CUE 支持](./cue-support.md)
 - [标签与重复歌曲检测](./duplicate-detection.md)
 - [睡眠定时器与静音](./sleep-timer-and-mute.md)
-- [持久化基准](./persistence-benchmark.md)
 - [桌面内存基准](./memory-benchmark.md)
 - [多协议网络音乐源架构与接口](./network-music-sources.md)
 - [网络音乐源真机验证清单](./network-music-sources-verification.md)

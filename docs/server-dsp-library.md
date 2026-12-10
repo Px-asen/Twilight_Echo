@@ -58,18 +58,3 @@
 `dsp-profile-import` 默认只预览，`--apply` 才新增未启用的场景；预览存在问题时仍不导入。导出路径必须是尚不存在的绝对 `.tedsp` 路径，失败会清理本次不完整输出。`dsp-parameters` 支持 `--offset 100`；通过 `dsp-edit` 提交 `{"kind":"parameter","sceneId":"场景 ID","nodeId":"节点 ID","parameterId":100,"value":0.5}`，`value:null` 移除覆盖。
 
 本机 CLI 与手机走相同 Core 操作。上传、预览和下载句柄绑定认证客户端与声区，有十分钟失效边界和同时两份的限制；重启清理未完成暂存。确认导入检查音频 revision，失败回滚本次新增资料。正式资料继续使用原内容寻址库和引用保护。
-
-## 本轮验证与交付
-
-- Android Core client **172 项**、Player **207 项**测试通过；覆盖配置包、参数分页、旧电脑／epoch、未知结果和真实 Server DTO。[构建记录](D:/Project/Twilight_Echo_Android/build/dsp-profile-build-final.log)。
-- Core DSP、声区／同步组、TLS 网关、HTTP、资料库和扫描器 **97 项回归通过**，含预览隔离、追加导入、失败回滚、插件跨目录匹配及参数覆盖。[记录](../.dsp-profile-regression.log)。Core／Node 类型检查、变更文件 ESLint 与桌面构建通过。
-- API 36 独立模拟器的 **2 项交互检查通过**，验证配置包预览确认、未知预设值的显式覆盖，以及既有资料绑定／场景应用。已检查截图：Android `build/dsp-profile-qa/10-profile-preview.png`、`11-vst3-parameters.png`。[交互记录](D:/Project/Twilight_Echo_Android/build/dsp-profile-ui.log)。
-- 标准 ZIP 解压后的 **4 项 Server 检查通过**：自包含启动、迁移卷积、会话队列、真实配对 TLS／CLI 配置包往返及 ADelay 插件参数输出。ADelay 使用本机 SDK 构建的测试模块，接收端为模拟 DAC。最终 ZIP 的同入口验收见[交付日志](../.dsp-profile-package-integration.log)。
-- 修复音频服务退出后 VST3 宿主残留的问题；宿主现在归属引擎持有的 Windows Job。原生回归验证 2,048 个参数的传输、音频处理，以及不运行析构函数时宿主随所有者退出。[记录](../.dsp-profile-bridge-native.log)。
-- 已把工作区现有 Afterglow 测试登记到原测试脚本，**19 项测试归属／打包依赖检查和 2 项 Afterglow 测试通过**。[门禁记录](../.dsp-profile-gates.log)。
-
-两端需要一起更新。Android APK：`D:/Project/Twilight_Echo_Android/app/build/outputs/apk/debug/app-debug.apk`。Server 本轮包：`D:/Project/Twilight_Echo/dist/TwilightEchoServer-1.4.0-win32-x64-profiles-20261104.zip`。版本仍为 1.4.0，包含 Node 24.21.0 和 283 个依赖位置；旧包保留。桌面入口同步重建至 `out`，没有另建桌面安装包。
-
-源码目录的 VST3 直接联调曾被本机权限条件阻断：工作区宿主是低完整性文件，外部 Node 进程是高完整性，Windows 拒绝共享内存访问。未修改 ACL／完整性标签；插件运行证据来自正式归档的标准解压环境。首次运行还发现宿主退出清理缺陷，上述 Windows Job 修复后重新通过整包验证。
-
-2026-11-05 后续进展：`.tep` 管理已接通，见 [Server 扩展](./server-extensions.md)；Android 离线下载、计费网络控制、外网地址与车载浏览已实现，见 Android 仓库 `MOBILE_LIBRARY.md`。Linux x86_64 的容器与 CI 入口已提供，实际镜像验收因缺少环境待办，见 [Linux 部署](./server-linux.md)。真实手机／DAC、WAN／车机、第三方插件实机兼容以及 SCM／服务账号验收继续后置，大曲库性能工作仍暂停。

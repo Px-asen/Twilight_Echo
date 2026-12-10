@@ -13,9 +13,9 @@ There are two distinct paths:
   then stores introductions, classification facts, credits and artwork separately from Track
   tags. These are durable Core tasks, shared only through confirmed typed identities.
 
-The production wiring is in [Core entry](D:/Project/Twilight_Echo/src/main/coreProcess/entry.ts),
-[CoreMetadataService](D:/Project/Twilight_Echo/src/core/library/metadataService.ts) and the
-[SQLite worker](D:/Project/Twilight_Echo/src/main/library/libraryDatabaseService.ts).
+The production wiring is in [Core entry](../src/main/coreProcess/entry.ts),
+[CoreMetadataService](../src/core/library/metadataService.ts) and the
+[SQLite worker](../src/main/library/libraryDatabaseService.ts).
 
 ## Enable Everything After The First Import
 
@@ -165,12 +165,12 @@ If Core exits between identification and submitting detail jobs, reopen **音乐
 executor. Recent completed lookups respect the existing one-day cache; no-content fields can be
 attempted again after it expires. Saved artwork records can be checked without downloading images.
 
-Implementation: [health service](D:/Project/Twilight_Echo/src/core/library/libraryHealthService.ts),
-[health contract](D:/Project/Twilight_Echo/src/shared/libraryHealth.ts), and
-[health panel](D:/Project/Twilight_Echo/src/renderer/src/components/library-inbox/LibraryHealthPanel.vue).
+Implementation: [health service](../src/core/library/libraryHealthService.ts),
+[health contract](../src/shared/libraryHealth.ts), and
+[health panel](../src/renderer/src/components/library-inbox/LibraryHealthPanel.vue).
 
 The isolated Electron gate in
-[LibraryInboxDialog.behavior.test.ts](D:/Project/Twilight_Echo/src/renderer/src/components/library-inbox/LibraryInboxDialog.behavior.test.ts)
+[LibraryInboxDialog.behavior.test.ts](../src/renderer/src/components/library-inbox/LibraryInboxDialog.behavior.test.ts)
 exercises completion, candidate expansion, failed-query retry, optional file filters, cross-page
 selection and chunked decisions. Set `TWILIGHT_INBOX_EVIDENCE` to a writable directory to retain
 light/dark and narrow-window screenshots using fixture data, without a user's library or online services.
@@ -192,7 +192,7 @@ permissions, even when automatic import/history enrichment is off. Recently comp
 jobs use the existing generation-fenced requery command for the selected source.
 
 The hero, biography and editors share one state owner in
-[ArtistDetailPage](D:/Project/Twilight_Echo/src/renderer/src/components/song-list/ArtistDetailPage.vue).
+[ArtistDetailPage](../src/renderer/src/components/song-list/ArtistDetailPage.vue).
 `catalog.query.artistName` is an optional exact, trimmed artist-title filter, applied before
 counting and pagination. Without it, existing collection-reference semantics are unchanged.
 It excludes collaborators without splitting literal artist names such as `AC/DC`.
@@ -430,9 +430,9 @@ reads with no valid date clear an obsolete date and complete once; failed reads 
 old date and retry eligibility. Ordinary new/changed-file batches still publish immediately,
 and cancellation retains those committed batches. A full scan retains its explicit reparse
 behavior. See
-[scan batch publication](D:/Project/Twilight_Echo/src/main/library/libraryDatabase.ts),
-[database scanner](D:/Project/Twilight_Echo/src/main/library/libraryDatabaseScanner.ts) and
-[legacy date-only merge](D:/Project/Twilight_Echo/src/main/library/libraryIndexCoordinator.ts).
+[scan batch publication](../src/main/library/libraryDatabase.ts),
+[database scanner](../src/main/library/libraryDatabaseScanner.ts) and
+[legacy date-only merge](../src/main/library/libraryIndexCoordinator.ts).
 Pause, cancel and progress use the existing Core scan controls, not a page-owned scan.
 The automatic regression covers narrow publication, cancellation, recovery and migration;
 the 100k query benchmark does not measure a 100k-file legacy-date finalization transaction.
@@ -449,7 +449,7 @@ Enrichment review means an existing medium-confidence provider match; absence of
 alone is not an error. CUE entries retain distinct identities.
 
 Users can filter, select, ignore, mark reviewed and reopen issues. Decisions belong to
-[CoreInboxService](D:/Project/Twilight_Echo/src/core/library/inboxService.ts), persisted in
+[CoreInboxService](../src/core/library/inboxService.ts), persisted in
 CoreState SQLite's `inbox` domain through `coreInboxWrite`, with the latest 20,000 decisions
 retained. `library.inbox.mark` checks the view ID, decision revision and current library revision;
 the renderer is only a page/selection projection. The old `twilight.library-inbox.v1`
@@ -474,7 +474,7 @@ per page, with candidate counts and source examples. Deleted, missing and pendin
 are excluded. Opening, paging or rereading saved candidates is local-only; **联网重新识别** is
 the explicit network action. Confirm, replace, reject, detach and historical restore use the
 existing preview/revision-checked identity commands. File issue decisions are not identity
-confirmations. See [M2.5](D:/Project/Twilight_Echo/docs/unified-music-library-m2.5.md).
+confirmations. See M2.5.
 
 Tag editing requires a per-file before/after preview and separate confirmation. Empty/whitespace
 text fields leave existing tags intact, including fields that were typed then cleared. CUE/container
@@ -489,8 +489,8 @@ available to refresh authoritative file values. Failed, rolled-back or unattempt
 previewed and retried separately. These fences do not lock out external editors.
 
 The production owner is
-[CoreLibraryMaintenance](D:/Project/Twilight_Echo/src/core/library/maintenanceService.ts), consumed
-by [LocalLibraryTagManager](D:/Project/Twilight_Echo/src/renderer/src/components/LocalLibraryTagManager.vue).
+[CoreLibraryMaintenance](../src/core/library/maintenanceService.ts), consumed
+by [LocalLibraryTagManager](../src/renderer/src/components/LocalLibraryTagManager.vue).
 
 ## Core Track Enrichment Queue
 
@@ -640,7 +640,7 @@ online enrichment. Sources can legitimately supply an image without prose, or
 no biography at all. A successful HTTP response alone does not establish full
 library metadata coverage.
 
-[CoreEntityMetadataService](D:/Project/Twilight_Echo/src/core/library/entityMetadataService.ts)
+[CoreEntityMetadataService](../src/core/library/entityMetadataService.ts)
 claims existing SQLite jobs, calls adapters outside database transactions and publishes through
 `metadataFinish`. Identity confirmation and external-reference changes schedule follow-up work
 through the transactional outbox; each scheduling pass handles at most 200 entities. Jobs and
@@ -670,7 +670,7 @@ and album-project facts remain distinct; recording credits are not copied from a
 Reference, credit, candidate and task lists are paged and revision-fenced. TaskCenter shows persistent
 tasks 10 per page and demands 6 per page; cancelling withdraws only the selected demand, and
 terminal requery uses explicitly selected current consumers. See
-[M2.5](D:/Project/Twilight_Echo/docs/unified-music-library-m2.5.md).
+M2.5.
 
 ### Collaborations appear under each credited artist
 
@@ -703,7 +703,7 @@ in SQLite, independent of playback source preferences. A preference selects exis
 text, not a new network source. Personal music backup preserves these values and known-provenance
 imported text; automatic/restricted caches and jobs are excluded. Unknown old Rhine prose needs
 per-version rights review before export. See
-[M5.2](D:/Project/Twilight_Echo/docs/unified-music-library-m5.2.md).
+M5.2.
 
 ## Cancellation Fences Remain Necessary Across Processes
 
