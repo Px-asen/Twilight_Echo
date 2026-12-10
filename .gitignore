@@ -46,6 +46,7 @@ audio-engine/automix-native/**/*.h5
 audio-engine/automix-native/**/*.f32
 audio-engine/automix-native/**/*.f64
 audio-engine/automix-native/research/
+audio-engine/automix-native/EVALUATION-*.md
 audio-engine/automix-native/**/__pycache__/
 
 # Test and coverage output
@@ -178,7 +179,11 @@ compile_commands.json
 !/crates/twilight-plugins/src/runtime/kugou_device_public.pem
 !/crates/twilight-plugins/src/runtime/qqmusic_device_public.pem
 
-# Local assistant sessions and development handoffs
+# Local development files
+/.local-work/
+/handoffs/
+/history-session/
+.codex-*
 .agent/
 .agents/
 .cloud/

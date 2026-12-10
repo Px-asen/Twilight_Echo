@@ -1,4 +1,4 @@
-// Auto-generated from d:\\Project\\Twilight_Echo\\src\\shared\\themeTokens.ts — do not edit by hand.
+// Generated from src/shared/themeTokens.ts in the Electron version.
 
 use super::{ThemeTokenAdaptive, ThemeTokenDefinition, ThemeTokenGroup, ThemeTokenKind};
 
