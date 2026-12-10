@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Twilight Echo
+Comment=Play and organize your music
+Comment[zh_CN]=播放并管理你的音乐
+Exec=twilight-echo-gpui
+TryExec=twilight-echo-gpui
+Icon=com.TwilightEcho.gpui
+Terminal=false
+Categories=AudioVideo;Audio;Player;
