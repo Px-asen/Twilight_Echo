@@ -100,6 +100,75 @@ fn options(root: &Path) -> ScanOptions {
         ..Default::default()
     }
 }
+// A Vorbis metadata fixture with a 44.1 kHz identification header and a final
+// granule at 88,200 samples. The scanner reads the container without decoding it.
+fn vorbis_metadata_fixture() -> Vec<u8> {
+    fn page(flags: u8, granule: u64, seq: u32, packets: &[&[u8]]) -> Vec<u8> {
+        let mut data = b"OggS\0".to_vec();
+        data.push(flags);
+        data.extend(granule.to_le_bytes());
+        data.extend(1u32.to_le_bytes());
+        data.extend(seq.to_le_bytes());
+        data.extend([0; 4]); // Ogg CRC field
+        data.push(packets.len() as u8);
+        data.extend(packets.iter().map(|packet| packet.len() as u8));
+        packets.iter().for_each(|packet| data.extend_from_slice(packet));
+        let mut crc = 0u32;
+        for &b in &data {
+            crc ^= u32::from(b) << 24;
+            for _ in 0..8 {
+                let polynomial = if crc & (1 << 31) != 0 { 0x04c11db7 } else { 0 };
+                crc = (crc << 1) ^ polynomial;
+            }
+        }
+        data[22..26].copy_from_slice(&crc.to_le_bytes());
+        data
+    }
+
+    let mut header = b"\x01vorbis".to_vec();
+    header.extend(0u32.to_le_bytes());
+    header.push(1);
+    header.extend(44_100u32.to_le_bytes());
+    header.extend([0; 12]);
+    header.extend([0xb8, 1]);
+    let mut fixture = page(2, 0, 0, &[&header]);
+    fixture.extend(page(0, 0, 1, &[b"\x03vorbis\0\0\0\0\0\0\0\0\x01", b"\x05vorbis"]));
+    fixture.extend(page(4, 88_200, 2, &[b"\0"]));
+    fixture
+}
+
+#[test]
+fn incremental_scan_repairs_an_unchanged_ogg_row_with_zero_duration() {
+    let temp = tempdir().unwrap();
+    let root = temp.path().join("Music");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("Recording.OGG"), vorbis_metadata_fixture()).unwrap();
+
+    let db = TwilightDb::open(temp.path().join("db")).unwrap();
+    let scanner = LibraryScanner::new(db.clone());
+    let options = options(&root);
+    let initial = scanner.scan(&options).unwrap();
+    assert!(initial.errors.is_empty(), "{:?}", initial.errors);
+    let id = ids(&db).pop().unwrap();
+    db.write(|conn| {
+        conn.execute("UPDATE tracks SET duration=0,is_favorite=1 WHERE id=?1", [&id])?;
+        Ok(())
+    }).unwrap();
+
+    let repaired = scanner.scan(&options).unwrap();
+    assert!(repaired.errors.is_empty(), "{:?}", repaired.errors);
+    assert_eq!(repaired.skipped_unchanged, 0);
+    let saved: (f64, i64, bool) = db.read(|conn| {
+        Ok(conn.query_row(
+            "SELECT duration,sample_rate,is_favorite FROM tracks WHERE id=?1",
+            [&id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?)
+    }).unwrap();
+    assert_eq!(saved, (2.0, 44_100, true));
+    assert_eq!(scanner.scan(&options).unwrap().skipped_unchanged, 1);
+}
+
 #[test]
 fn whole_file_keeps_the_migrated_row_and_does_not_adopt_another_provider() {
     let d = tempdir().unwrap();
