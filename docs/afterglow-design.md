@@ -521,7 +521,7 @@ afterglowAutoEntry?: AfterglowAutoEntry
 | 文件                                       | 改动                                                                                              |
 | ------------------------------------------ | ------------------------------------------------------------------------------------------------- |
 | `package.json`                             | 新增 `test:afterglow`；把关键用例并入 `test:app`                                                  |
-| `scripts/ipc-channel-report.cjs` 基线      | 运行 `pnpm report:ipc-channels:baseline` 重新生成 `docs/audit-evidence/ipc-channel-baseline.json` |
+| `scripts/ipc-channel-report.cjs` 基线      | 运行 `pnpm report:ipc-channels:baseline` 重新生成 `scripts/fixtures/ipc-channel-baseline.json` |
 | `docs/afterglow-mode.md`（新增，用户文档） | 行为说明、限制、恢复方式                                                                          |
 | `README.md`                                | 功能列表提一句（可选）                                                                            |
 
@@ -693,7 +693,7 @@ Twilight Echo **已经具备**实现 Afterglow 的两个最硬前提：原生引
 - `pnpm test:afterglow`
 - 受影响套件：`usePlayerStore.test.ts`、`usePlaybackSessionPersistence.test.ts`、`nativeQueueLoader.test.ts`、`window.test.ts`、`closePersistence.test.ts`、`sandboxBoundary.test.ts`
 - `typecheck:node` / `typecheck:web`、`eslint`、`electron-vite build`
-- IPC 基线已重新生成（`docs/audit-evidence/ipc-channel-baseline.json`）
+- IPC 基线已重新生成（`scripts/fixtures/ipc-channel-baseline.json`）
 - 真机验收仍需按 §7.2 在 Windows 上跑一遍三条进入路径 × 三类队列。
 
 ### 9.4 已知风险（实现层面复核过）

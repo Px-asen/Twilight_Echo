@@ -10,7 +10,7 @@ This is not a durable-commit equivalence claim. JSON mirrors the production atom
 
 ```powershell
 node --test scripts/persistence-benchmark.test.cjs
-node --expose-gc scripts/persistence-benchmark.cjs --work-dir E:\twilight-audit-20260716\tmp-te33-benchmark-fix\full-run --output docs/audit-evidence/te-3.3-persistence-benchmark-2026-07-17.json
+node --expose-gc scripts/persistence-benchmark.cjs --work-dir E:\twilight-audit-20260716\tmp-te33-benchmark-fix\full-run --output output/benchmarks/te-3.3-persistence-benchmark-2026-07-17.json
 ```
 
 The machine-readable result is [`te-3.3-persistence-benchmark-2026-07-17.json`](audit-evidence/te-3.3-persistence-benchmark-2026-07-17.json). Its `provenance` records the exact command and runner SHA-256. The 50,000-track result, in milliseconds, is:

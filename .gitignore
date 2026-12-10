@@ -105,7 +105,7 @@ Desktop.ini
 ehthumbs.db
 $RECYCLE.BIN/
 
-# AI editor rules (personal development configs)
+# Local editor preferences
 .clinerules
 .cursorrules
 CLAUDE.md
@@ -116,29 +116,16 @@ CLAUDE.md
 !/.github/ISSUE_TEMPLATE/
 !/.github/ISSUE_TEMPLATE/**
 
-# AI agent session state / local tool state
+# Local development files
 .birdview/
 .workbuddy/
 .omo/
 .superpowers/
 /docs/superpowers/
-/docs/audit-evidence/*
-!/docs/audit-evidence/ipc-channel-baseline.json
-!/docs/audit-evidence/te-3.3-persistence-benchmark-2026-07-17.json
-!/docs/audit-evidence/te-3.4-queue-virtualization-2026-07-17.json
-!/docs/audit-evidence/te-4.4-duplicate-detection-2026-09-30.json
-!/docs/audit-evidence/te-4.4-duplicate-detection-2026-09-30.manifest.json
-!/docs/audit-evidence/m5.3-unified-library-100k.json
-!/docs/audit-evidence/m5.3-unified-library-100k-checkpoint.json
-!/docs/audit-evidence/m5.3-unified-library-100k-worker-checkpoint.json
-!/docs/audit-evidence/m5.3-unified-library-100k-selective.json
-!/docs/audit-evidence/m5.3-unified-library-100k-focus-page.json
-!/docs/audit-evidence/m5.3-unified-library-100k-startup.json
-!/docs/audit-evidence/m5.3-database-open-diagnostic.json
-!/docs/audit-evidence/m5.3-metadata-tasks-diagnostic.json
-!/docs/audit-evidence/m5.3-unified-library-100k-focus-matched.json
-!/docs/audit-evidence/m5.3-unified-library-100k-catalog-facets.json
-!/docs/audit-evidence/m5.3-ingestion-aborted.json
+/docs/audit-evidence/
+/docs/evidence/
+/.local-work/
+.codex-*
 **/docs/history-session/
 **/docs/performance-audit-evidence/
 **/docs/plans/

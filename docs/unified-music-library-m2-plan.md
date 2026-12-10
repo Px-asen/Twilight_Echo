@@ -225,7 +225,7 @@ Discogs、TheAudioDB、Last.fm、AcoustID 暂不增加首轮必需依赖；已�
 
 ## 8. 依赖和下一步
 
-- **2026-10-25 正在推进 M5.3 性能修复**：只读对账、真实 worker 后台读取探针与收藏 occurrence 修复已接入；十万条完整实测暴露的查询退化仍在优化，正式同库复测后再判断完成，见 [M5.3 记录](D:/Project/Twilight_Echo/docs/unified-music-library-m5.3.md)。随后由音乐库域负责人修复 SQLite date-only 回填覆盖非日期字段与取消后发布的合同缺口，保留普通扫描已提交批次语义；人工内容和实际桌面验收继续后置。
+- **2026-10-25 正在推进 M5.3 性能修复**：只读对账、真实 worker 后台读取探针与收藏 occurrence 修复已接入；十万条完整实测暴露的查询退化仍在优化，正式同库复测后再判断完成，见 M5.3 记录。随后由音乐库域负责人修复 SQLite date-only 回填覆盖非日期字段与取消后发布的合同缺口，保留普通扫描已提交批次语义；人工内容和实际桌面验收继续后置。
 - **M2.1 生产验收待恢复环境**：桌面执行环境需允许创建 sandbox alternate window station，再由音乐库域负责人完成原 headless 集成；已有结果及未通过项见 [M2.1 实施记录](D:/Project/Twilight_Echo/docs/unified-music-library-m2.1.md)。
 - **当前继续点为 M5.3 全库对账与十万条混合记录性能**：M2.5 已接通资料页、编辑／自动设置、图片／credits、身份复核、历史关联恢复、原收件箱和 TaskCenter 的持久投影／需求取消与重新查询。用户于 2026-10-24 要求先开发、验收后置，M3.1—M3.3 已接分类、迁移、发行浏览和统一选源；M4.1—M4.3 已接评分、唯一收藏权威、独立偏好冲突处理、自动禁播、精确标签与冻结集合队列。M4.4 在 schema 26 接入原歌曲页的 Focus 条件树、保存查询、分面、精确来源物化及请求 ID 对账，见 [M4.4 记录](D:/Project/Twilight_Echo/docs/unified-music-library-m4.4.md)。M5.1 在 schema 27 接入人物角色参与、作品／录音关系和人工有序演绎，原歌曲资料与统一搜索可进入，人物／作品复用原标签及偏好冲突预览，见 [M5.1 记录](D:/Project/Twilight_Echo/docs/unified-music-library-m5.1.md)。M5.2 已接 v2 envelope／music 的现有个人数据、引用冲突、选择性恢复及中断 redo，手工图片资源、独立资料首选、旧正文出处复核与跨字典恢复也已接线，见 [M5.2 记录](D:/Project/Twilight_Echo/docs/unified-music-library-m5.2.md)。普通歌单顺序和重复 occurrence 不变；v2 系统收藏只由 music 恢复，v1 继续读原合同。自动推荐为检查最新禁播使用单曲 native window，普通队列预播／gapless 不变。M2.6 内容、M3 与本阶段真实桌面／键盘／主题及打包验收保留，未标记通过；本批自动检查见 M5.3 记录。
 - 实施负责人处理来源能力、匹配、迁移与界面；真实覆盖率在 M2.6 形成证据后决定是否增加可选供应商，不先承诺中文覆盖百分比。

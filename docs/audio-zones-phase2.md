@@ -61,7 +61,6 @@
 
 原有 WASAPI 启动预填充仍保留取出媒体再静音的行为。新的定时路径独立执行纯静音预填充，不调用媒体回调；普通播放入口不因定时功能而改变。
 
-![时钟观测界面，模拟 Core 数据](D:/Project/Twilight_Echo/docs/evidence/bridge-clock-observation-ui.jpg)
 
 ## 定时起播底层入口已接通
 
@@ -107,7 +106,6 @@
 
 原 `consumedFrames` 继续统计接收 PCM 环形缓冲出队帧数；在新模式中，它属于重采样后的输出域。桌面和 Android 改用「PCM 出队」标签，并单列「Bridge 时钟 SRC」、请求／已生成 PCM 比例和媒体呈现坐标。信号链明确时钟适配会重采样，不宣称位完美；它不重复应用 Core 的用户 DSP。
 
-![可选时钟 SRC 信号链，模拟 Core 数据](D:/Project/Twilight_Echo/docs/evidence/bridge-adaptive-src-ui.png)
 
 ### 自动跟随一条 Core PCM 时间线
 
@@ -157,7 +155,6 @@
 - Node 与 Web 类型检查通过，桌面 `electron-vite build` 通过。对应日志为 [`.zones-typecheck.log`](D:/Project/Twilight_Echo/.zones-typecheck.log)、[`.zones-web-typecheck.log`](D:/Project/Twilight_Echo/.zones-web-typecheck.log) 和 [`.zones-desktop-build.log`](D:/Project/Twilight_Echo/.zones-desktop-build.log)。
 - 桌面真实 Vue 组件使用隔离模拟 Core 检查布局、EQ 状态、完整信号链、慢 Play 可停止、覆盖确认和接力后暂停反馈。该检查不驱动真实音频；Android 的设备渲染与触控仍待后置验收。
 
-![桌面多 Zone 面板，模拟 Core 数据](D:/Project/Twilight_Echo/docs/evidence/audio-zones-phase2-ui.jpg)
 
 构建产物：桌面 [out](D:/Project/Twilight_Echo/out)；Android [app-debug.apk](D:/Project/Twilight_Echo_Android/app/build/outputs/apk/debug/app-debug.apk)。未生成桌面安装包或发布。
 
@@ -254,7 +251,7 @@ cd D:\Project\Twilight_Echo_Android
 - 新拓扑专项 **10 项通过**，真实 SQLite 与持久会话覆盖组独占、原会话事件冻结、过期 occurrence 不停其他输出、创建中 Pause、清单失败、重启暂停和缺失音频 runtime 的明确重建。清单失败且关闭未确认时，重连只完成停音并要求解除，不复活已释放的共同 SQL 会话。[日志](D:/Project/Twilight_Echo/.group-topology-tests.log)。与旧会话／Zone／应用／远程回归合计的一轮 **222 项通过**；后续变更的共同引擎／拓扑／Bridge／远程／适配 **49 项通过**，新增应用权限分发测试通过。[回归](D:/Project/Twilight_Echo/.group-topology-regression.log)、[最终专项](D:/Project/Twilight_Echo/.group-topology-final-tests.log)、[应用](D:/Project/Twilight_Echo/.group-topology-application-test.log)。当时的 ASIO 陈旧断言已按下节既有合同修正。
 - **真实组 owner + SQLite + 两个独立生产解码／DSP 服务 + 实际 TLS + 模拟 DAC／SRC** 联调通过共同 Play／Seek、成员失败全组停止、明确重连保持暂停及解除恢复原队列；−6／0 dB 的实际 PCM RMS 比为 **0.5012**。这些证明生产链路与生命周期，不是物理或长期组间误差测量。[入口](D:/Project/Twilight_Echo/scripts/audio-sync-groups-native.test.cjs)、[日志](D:/Project/Twilight_Echo/.group-topology-production-native.log)。`test:audio-sync-groups` 与 `test:audio-sync-groups:native` 已加入无设备检查入口，后者安排在桌面构建之后。
 - 无窗口 Electron Core 验证离线编组、唯一组队列、成员占用、强制 Core 重启后组关系／队列暂停恢复、解除后两份原队列保持暂停。[日志](D:/Project/Twilight_Echo/.group-topology-electron-test.log)。
-- 桌面实际 Vue 预览已操作创建、准备中暂停、共同播放状态及解除确认；修复旧 Play 的迟到错误覆盖后来 Pause 的反馈。截图来自模拟 Core：[界面证据](D:/Project/Twilight_Echo/docs/evidence/audio-sync-groups-ui.png)。
+- 桌面实际 Vue 预览已操作创建、准备中暂停、共同播放状态及解除确认；修复旧 Play 的迟到错误覆盖后来 Pause 的反馈。截图来自模拟 Core：界面证据。
 - Android `:core-client:test :app:assembleDebug` 通过；新增 3 项客户端测试验证组／物理成员分工、共同版本与 occurrence 栅栏、暂停无需预读、目标代次隔离和解除不自动播放。APK 未安装，Android 实际渲染验收后置。[构建](D:/Project/Twilight_Echo_Android/.group-topology-android-build.log)、[组客户端测试](D:/Project/Twilight_Echo_Android/.group-topology-android-client-tests.log)。
 
 ## 30 分钟组间误差与重缓冲验证
@@ -278,7 +275,7 @@ cd D:\Project\Twilight_Echo_Android
 | 稳态：排除每次 arm 后 60 秒及强制漂移反转后 120 秒 | 14999 | 0.2689 ms | 0.6047 ms | **0.6426 ms** |
 | 全部有效呈现采样，包括强制反转瞬态 | 17982 | 0.2646 ms | 0.9802 ms | **1.8087 ms** |
 
-这是 **30 分钟模拟时间**的数字链路与已配置延迟模型结果；没有实测模拟输出，瞬态也没有保持在 1 ms 内。测试同时要求有效采样覆盖率与足够的稳定区间，不能通过持续静音／重缓冲来隐藏误差。完整事件与数值：[摘要 JSON](D:/Project/Twilight_Echo/docs/evidence/audio-sync-group-soak-summary.json)、[运行日志](D:/Project/Twilight_Echo/.group-long-clock-model.log)。
+这是 **30 分钟模拟时间**的数字链路与已配置延迟模型结果；没有实测模拟输出，瞬态也没有保持在 1 ms 内。测试同时要求有效采样覆盖率与足够的稳定区间，不能通过持续静音／重缓冲来隐藏误差。完整事件与数值：摘要 JSON、[运行日志](D:/Project/Twilight_Echo/.group-long-clock-model.log)。
 
 ### 变更后的原入口与故障路径
 

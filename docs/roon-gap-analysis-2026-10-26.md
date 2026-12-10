@@ -16,7 +16,7 @@
 > **当前里程碑状态标记**：
 > - **独立 Core 架构切换**：`[x] 已完成 ✅`（[`independent-core-progress.md`](file:///D:/Project/Twilight_Echo/docs/independent-core-progress.md)）
 > - **统一音乐库 M1–M5.2（实体/资料/流派树/版本/评分/收藏禁播/标签/Focus/人物作品探索/v2 备份）**：`[x] 已完成接线 ✅`（[`unified-music-library-delivery-design.md`](file:///D:/Project/Twilight_Echo/docs/unified-music-library-delivery-design.md)）
-> - **统一音乐库 M5.3（全库只读对账、后台 Worker 探针、日期补读合同、十万级混合曲库查询与分面）**：`[ ] 性能验收未通过`。对账、探针与 schema 29 日期补读已接入；Catalog／Genre／Focus 仍有秒级热点，人工内容和实际桌面／包内验收仍待完成（[`unified-music-library-m5.3.md`](file:///D:/Project/Twilight_Echo/docs/unified-music-library-m5.3.md)）。
+> - **统一音乐库 M5.3（全库只读对账、后台 Worker 探针、日期补读合同、十万级混合曲库查询与分面）**：`[ ] 性能验收未通过`。对账、探针与 schema 29 日期补读已接入；Catalog／Genre／Focus 仍有秒级热点，人工内容和实际桌面／包内验收仍待完成（`unified-music-library-m5.3.md`）。
 > - **工作区最新音频与检索补齐（2000 点静态波形 + 首尾静音裁剪、64-bit 双精度 DSP + 7 阶 CLANS DSD512、SymSpell 纠错 + BM25 排序、曲库健康面板）**：`[x] 已在工作区落地 ✅`
 
 **总体判断**：

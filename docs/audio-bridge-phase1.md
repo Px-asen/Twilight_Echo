@@ -70,7 +70,7 @@ Pause、Seek、Stop 和显式切曲发送 flush，接收端关闭旧驱动会话
 - Core 输出／DSP、远程加密授权、协议及 Bridge 测试通过；凭据不进诊断、驱动／TLS 生命周期使用慢操作截止时间另有回归测试。
 - 2026-11-03 修复输出意图文件损坏时错误回到本机的问题：校验版本与布尔值，读取失败时保守隔离，保留原记录直至明确选择。相关持久化、TLS 与隔离回归 **14 通过、0 失败**；Node 类型检查通过。
 - **本机原入口的真实 Electron utility Core／数据库私有 MessagePort 联调通过**，包括新增的 `zones.state`、`audio.signalPath` 和停止状态下本机输出选择，以及原有崩溃恢复与服务退出检查。修复后直接运行 `node --test scripts/core-headless.test.cjs`，**1 通过、0 失败，约 9.52 秒**，没有临时运行时路径覆盖、关闭沙箱、创建窗口或打开音频设备。测试夹具分别检查正常试听关闭和 Core 崩溃后各一次的停音通知，不再把两次不同会话的关闭累计误算为一次。
-- **原开发入口已恢复。** 经用户授权，仅将 `node_modules/electron/dist/electron.exe` 的完整性标签从 Low 设为 Medium；进程实测为 `S-1-16-8192`，原先失败的窗口站 API 成功，`--version` 正常输出 `v43.8.1`。文件所有者、组、DACL 和父目录标签读回未变；原标签及独立恢复脚本已备份。原因与恢复路径见 [诊断记录](D:/Project/Twilight_Echo/docs/evidence/electron-startup-2026-11-03.md)。
+- **原开发入口已恢复。** 经用户授权，仅将 `node_modules/electron/dist/electron.exe` 的完整性标签从 Low 设为 Medium；进程实测为 `S-1-16-8192`，原先失败的窗口站 API 成功，`--version` 正常输出 `v43.8.1`。文件所有者、组、DACL 和父目录标签读回未变；原标签及独立恢复脚本已备份。原因与恢复路径见 诊断记录。
 - `tsconfig.node.json` 与 `tsconfig.web.json` 在 `--composite false` 下通过；portable `tsconfig.core.json` 通过；`electron-vite build` 成功。普通 composite 检查存在原有跨项目测试导入 TS6307，未改写这些测试来迁就构建。
 - Android `:core-client:test :app:assembleDebug` 成功，包含共享原生库编译。客户端测试覆盖目标与 revision、目标切换隔离、未知结果不重试、不回退到手机 Core。
 - 已在浏览器检查真实 Vue 组件的深／浅色和窄／宽布局，以及断线、重连、本地选择、启用／撤销接收、邀请输入和信号链展开。使用的是隔离模拟 Core，不等于实际双机验证。
