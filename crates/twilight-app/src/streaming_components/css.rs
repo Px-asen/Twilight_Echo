@@ -22,6 +22,7 @@ pub(crate) fn surface<E: Element + Styled>(
     node(element, semantic(component, tag, classes))
 }
 pub(crate) fn node<E: Element + Styled>(element: E, semantic: Semantic) -> NativeStyleScope<E> {
+    let detail = semantic.attributes.contains_key(DETAIL);
     let key = format!(
         "streaming-box-{}",
         semantic
@@ -32,7 +33,21 @@ pub(crate) fn node<E: Element + Styled>(element: E, semantic: Semantic) -> Nativ
     );
     scope(element, semantic)
         .generated_paint()
-        .resolve_style(|e, s, w, _| extra(e, s, w))
+        .resolve_style(move |e, style, w, _| {
+            let mut e = extra(e, style, w);
+            // The detail stage uses real grid children. Keep the winning
+            // responsive track list together with its generated grid display.
+            if detail && e.style().display == Some(Display::Grid)
+                && let Some(s) = style
+                && let Some(columns) = s.properties.get("grid-template-columns")
+            {
+                let css = e.style().css_layout.get_or_insert_with(Default::default);
+                css.properties.insert("grid-template-columns".into(), columns.clone());
+                css.font_px = s.font_px;
+                css.viewport = [w.viewport_size().width.as_f32(), w.viewport_size().height.as_f32()];
+            }
+            e
+        })
         .observe_bounds(move |b, w, cx| {
             twilight_ui::audit::record(
                 format!("window:{:?}:{key}", w.window_handle().window_id()),

@@ -53,6 +53,7 @@ for (const viewport of [1180, 920, 760, 640, 560, '1180-dark']) {
   const geometry = [
     ['.stage-hero', 'streaming-box-stage-hero'],
     ['.stage-cover', 'streaming-box-stage-cover'],
+    ['.stage-copy', 'streaming-box-stage-copy'],
     ['.track-tools', 'streaming-box-track-tools'],
     ['.stage-list-head', 'streaming-box-stage-list-head'],
     ['.stage-row', 'stream-row-0']
@@ -64,6 +65,15 @@ for (const viewport of [1180, 920, 760, 640, 560, '1180-dark']) {
     return { selector, electron: a, gpui: b, delta, pass: delta.every(value => Math.abs(value) <= 2) }
   })
   const row = geometry.at(-1)
+  // A virtual row can keep the correct height even when its cells stack and clip.
+  const title = marks['stream-row-title-0']?.[0]
+  const play = marks['stream-recording-button-0']?.[0]
+  assert(title && play, name + ': missing first track controls')
+  assert(title[0] >= play[0] + play[2], name + ': title must follow the index column')
+  for (const cell of [play, title]) {
+    assert(cell[1] >= row.gpui[1] && cell[1] + cell[3] <= row.gpui[1] + row.gpui[3] + 1,
+      name + ': first track control falls outside its row')
+  }
   const reference = png(path.join(electron, name + '.png'))
   const candidate = png(path.join(gpui, name + '.png'))
   const expected = pixel(reference, row.electron)

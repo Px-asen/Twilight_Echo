@@ -16,7 +16,9 @@ pub struct CssLayout {
 impl CssLayout {
     pub(crate) fn apply(&self, s: &mut taffy::Style, rem: f32, scale: f32) {
         for (property, raw) in &self.properties {
-            let value = lengths(raw, self.font_px, rem, self.viewport, scale);
+            let track_list = matches!(property.as_str(),
+                "grid-template-columns" | "grid-template-rows" | "grid-auto-columns" | "grid-auto-rows");
+            let value = lengths(raw, self.font_px, rem, self.viewport, scale, track_list);
             macro_rules! assign {
                 ($field:expr) => {
                     if let Ok(v) = value.parse() {
@@ -144,7 +146,7 @@ impl CssLayout {
 }
 
 /// Preserve quoted area names and named grid lines while resolving dimension tokens.
-fn lengths(input: &str, font: f32, rem: f32, viewport: [f32; 2], scale: f32) -> String {
+fn lengths(input: &str, font: f32, rem: f32, viewport: [f32; 2], scale: f32, track_list: bool) -> String {
     let mut out = String::with_capacity(input.len());
     let mut i = 0;
     let bytes = input.as_bytes();
@@ -188,6 +190,9 @@ fn lengths(input: &str, font: f32, rem: f32, viewport: [f32; 2], scale: f32) -> 
                     end += 1;
                 }
                 let factor = match &input[unit_start..end] {
+                    // CSS permits a unitless zero length in grid tracks. Taffy
+                    // requires a dimension token or it rejects the whole list.
+                    "" if track_list && number == 0. && bytes.get(end) != Some(&b'%') => Some(1.),
                     "px" => Some(1.),
                     "em" => Some(font),
                     "rem" => Some(rem),
@@ -297,9 +302,21 @@ mod tests {
         assert_eq!(s.grid_column.end, taffy::GridPlacement::Span(2));
         assert_eq!(s.size.width, taffy::Dimension::min_content());
         assert_eq!(
-            lengths("2em 1fr \"12px\" [a2px]", 14., 16., [100., 100.], 2.),
+            lengths("2em 1fr \"12px\" [a2px]", 14., 16., [100., 100.], 2., true),
             "56px 1fr \"12px\" [a2px]"
         );
         assert!(areas("\"a a\" \"a b\"").is_none());
+    }
+
+    #[test]
+    fn zero_minimum_preserves_fixed_and_fractional_grid_tracks() {
+        let mut style = taffy::Style::default();
+        let css = CssLayout {
+            properties: [("grid-template-columns".into(),
+                "56px minmax(0, 1.6fr) minmax(0%, 1fr) 72px".into())].into(),
+            ..Default::default()
+        };
+        css.apply(&mut style, 16., 1.5);
+        assert_eq!(style.grid_template_columns.len(), 4);
     }
 }

@@ -378,7 +378,7 @@
   gap: 8px;
   align-items: center;
   min-height: 40px;
-  padding: 0 16px;
+  padding: 0 22px;
   border-bottom: 1px solid var(--stage-line);
   color: var(--stage-ink-faint);
   font-size: calc(var(--te-font-size-body, 14px) * 0.78571);
@@ -848,6 +848,11 @@ html[data-theme='dark'] .detail-stage .sk {
     grid-template-columns: 44px minmax(0, 1fr) 36px 56px;
     padding-left: 10px;
     padding-right: 10px;
+  }
+
+  .stage-list-head {
+    padding-left: 16px;
+    padding-right: 16px;
   }
 }
 
