@@ -104,22 +104,10 @@ fn provider_id(t: &Value) -> Option<String> {
         .map(|p| p.0.trim().to_lowercase())
         .filter(|p| !p.is_empty())
 }
-fn positive(v: &Value) -> Option<u64> {
-    v.as_u64()
-        .or_else(|| v.as_str()?.parse().ok())
-        .filter(|v| (1..=9_007_199_254_740_991).contains(v))
-}
 fn amll_id(t: &Value) -> Option<u64> {
     match provider_id(t).as_deref().unwrap_or("local") {
-        "ncm" => positive(&t["ncmSongId"])
-            .or_else(|| positive(&t["sourceTrackId"]))
-            .or_else(|| positive(&Value::from(string(t, "id").strip_prefix("ncm:")?))),
-        "local"
-            if t["metadataMatch"]["providerId"] == "ncm"
-                && t["metadataMatch"]["confidence"] == "high" =>
-        {
-            positive(&t["metadataMatch"]["trackId"])
-        }
+        "ncm" => super::ncm_track_id::streamed(t, None, string(t, "id")),
+        "local" => super::ncm_track_id::matched(&t["metadataMatch"]),
         _ => None,
     }
 }
@@ -863,6 +851,10 @@ mod tests {
                 &json!({"source":"local","metadataMatch":{"providerId":"ncm","trackId":"23","confidence":"high"}})
             ),
             Some(23)
+        );
+        assert_eq!(
+            amll_id(&json!({"source":"local","metadataMatch":{"providerId":"ncm","trackId":"ncm:2079607271","confidence":"high"}})),
+            Some(2079607271)
         );
     }
     #[test]

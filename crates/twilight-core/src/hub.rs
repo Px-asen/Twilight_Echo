@@ -8,6 +8,8 @@
 //!   `ChromecastClient`, `RemoteHttpServer`)
 
 #[path="playing_sources.rs"] mod playing_sources;
+#[path="ncm_track_id.rs"] mod ncm_track_id;
+#[path="ncm_listening.rs"] mod ncm_listening;
 pub use playing_sources::OnlineLyricCandidate;
 #[path="current_favorite.rs"] mod current_favorite;
 #[path = "podcast_progress.rs"] pub(crate) mod podcast_progress;
@@ -2546,137 +2548,15 @@ impl TwilightRuntime {
         }
         let weak = self.weak.clone();
         *slot = Some(tokio::spawn(async move {
-            struct ActiveScrobble {
-                session_key: String,
-                track_id: String,
-                title: String,
-                artist: String,
-                duration_secs: u64,
-                last_pos: f64,
-                accrued_secs: f64,
-                reported: bool,
-            }
-            let mut active: Option<ActiveScrobble> = None;
+            let mut observer = ncm_listening::Observer::default();
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(2)).await;
                 let Some(rt) = weak.upgrade() else { break };
                 if rt.metadata_stopped.load(Ordering::Acquire) {
                     break;
                 }
-                let enabled = rt.app.settings().snapshot().ncm_listening_sync_enabled;
-                if !enabled {
-                    active = None;
-                    continue;
-                }
-                let Some(state) = rt.app.playback().try_snapshot() else {
-                    continue;
-                };
-                let cur_ncm = state
-                    .window
-                    .as_ref()
-                    .and_then(|w| w.current.as_ref())
-                    .and_then(|entry| {
-                        let snap = entry
-                            .snapshot_json
-                            .as_deref()
-                            .and_then(|s| serde_json::from_str::<Value>(s).ok());
-                        let ncm_id = snap
-                            .as_ref()
-                            .and_then(|v| {
-                                v.get("ncmSongId")
-                                    .and_then(|id| id.as_i64().or_else(|| id.as_str()?.parse().ok()))
-                            })
-                            .or_else(|| {
-                                entry
-                                    .track
-                                    .as_ref()
-                                    .and_then(|t| t.source_track_id.as_deref()?.parse::<i64>().ok())
-                            })?;
-                        if ncm_id <= 0 {
-                            return None;
-                        }
-                        let title = snap
-                            .as_ref()
-                            .and_then(|v| v["title"].as_str().map(ToOwned::to_owned))
-                            .or_else(|| entry.track.as_ref().map(|t| t.title.clone()))
-                            .unwrap_or_default();
-                        let artist = snap
-                            .as_ref()
-                            .and_then(|v| v["artist"].as_str().map(ToOwned::to_owned))
-                            .or_else(|| entry.track.as_ref().map(|t| t.artist.clone()))
-                            .unwrap_or_default();
-                        let dur = snap
-                            .as_ref()
-                            .and_then(|v| v["duration"].as_f64())
-                            .or_else(|| entry.track.as_ref().map(|t| t.duration))
-                            .unwrap_or(state.clock.duration)
-                            .max(0.0) as u64;
-                        Some((
-                            format!("{}:{}", entry.entry_id, ncm_id),
-                            ncm_id.to_string(),
-                            title,
-                            artist,
-                            dur,
-                        ))
-                    });
-
-                let cur_pos = state.clock.position.max(0.0);
-                let playing = state.clock.state == PlaybackTransportState::Playing;
-                let ended = state.clock.state == PlaybackTransportState::Ended;
-
-                let should_flush = match (&active, &cur_ncm) {
-                    (Some(a), Some((skey, _, _, _, _))) => &a.session_key != skey || ended,
-                    (Some(_), None) => true,
-                    _ => false,
-                };
-                if should_flush && let Some(prev) = active.take() {
-                    if !prev.reported && prev.accrued_secs >= 10.0 {
-                        Self::dispatch_scrobble_report(
-                            &rt,
-                            prev.session_key,
-                            prev.track_id,
-                            prev.title,
-                            prev.artist,
-                            prev.accrued_secs.floor() as u64,
-                            prev.duration_secs,
-                        )
-                        .await;
-                    }
-                }
-                if let Some((skey, ncm_id, title, artist, dur)) = cur_ncm {
-                    let a = active.get_or_insert_with(|| ActiveScrobble {
-                        session_key: skey,
-                        track_id: ncm_id,
-                        title,
-                        artist,
-                        duration_secs: dur,
-                        last_pos: cur_pos,
-                        accrued_secs: 0.0,
-                        reported: false,
-                    });
-                    if playing {
-                        let delta = cur_pos - a.last_pos;
-                        if delta > 0.0 && delta <= 5.0 {
-                            a.accrued_secs += delta;
-                        }
-                    }
-                    a.last_pos = cur_pos;
-                    if !a.reported
-                        && a.duration_secs > 0
-                        && a.accrued_secs >= (a.duration_secs as f64 * 0.5).max(10.0).min(240.0)
-                    {
-                        a.reported = true;
-                        Self::dispatch_scrobble_report(
-                            &rt,
-                            a.session_key.clone(),
-                            a.track_id.clone(),
-                            a.title.clone(),
-                            a.artist.clone(),
-                            a.accrued_secs.floor() as u64,
-                            a.duration_secs,
-                        )
-                        .await;
-                    }
+                if let Err(error) = observer.poll(&rt, || rt.app.playback().try_snapshot()).await {
+                    rt.scrobble_status.write().last_error = Some(error.to_string());
                 }
             }
         }));
@@ -2684,16 +2564,17 @@ impl TwilightRuntime {
 
     async fn dispatch_scrobble_report(
         rt: &Arc<Self>,
-        session_key: String,
-        track_id: String,
-        title: String,
-        artist: String,
+        account_generation: u64,
+        occurrence: &str,
+        track_id: u64,
+        title: &str,
+        artist: &str,
         played_seconds: u64,
         duration_seconds: u64,
     ) {
         let Ok(auth) = rt
             .plugin_manager
-            .invoke_provider(INTERNAL_NCM_PLUGIN_ID, "ncm", "checkLogin", &[], None)
+            .invoke_account_provider(INTERNAL_NCM_PLUGIN_ID, "ncm", account_generation, "checkLogin", &[])
             .await
         else {
             return;
@@ -2714,8 +2595,8 @@ impl TwilightRuntime {
             return;
         }
         let input = NcmListeningReportInput {
-            session_key,
-            track_id,
+            session_key: format!("{account_id}:{occurrence}:{track_id}"),
+            track_id: track_id.to_string(),
             source_id: "0".into(),
             source_type: "song".into(),
             played_seconds,
@@ -2724,12 +2605,12 @@ impl TwilightRuntime {
             bitrate: None,
         };
         match rt
-            .report_ncm_listening(input, account_id, &title, &artist, None)
+            .report_ncm_listening(input, account_id, title, artist, None)
             .await
         {
             Ok(outcome) if outcome.accepted => {
                 let mut g = rt.scrobble_status.write();
-                g.last_submitted_title = Some(title);
+                g.last_submitted_title = Some(title.to_owned());
                 g.last_submitted_seconds = Some(played_seconds);
                 g.last_error = None;
             }
@@ -3084,12 +2965,8 @@ impl TwilightRuntime {
             });
         }
 
-        let numeric_song_id = input
-            .track_id
-            .trim()
-            .trim_start_matches("ncm:")
-            .parse::<i64>()
-            .map_err(|_| {
+        let numeric_song_id = ncm_track_id::parse(&input.track_id)
+            .ok_or_else(|| {
                 CoreError::InvalidArgument(format!(
                     "track_id `{}` is not a valid numeric NCM song id",
                     input.track_id

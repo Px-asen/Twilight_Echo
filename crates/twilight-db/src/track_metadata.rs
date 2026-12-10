@@ -2,6 +2,7 @@
 //! file metadata stay on the existing writer; the extension payload is merged atomically.
 use super::{TrackPatch, get_track_by_id_conn, now_epoch_ms, patch_track_tx};
 use crate::{DbError, DbResult, TwilightDb, music_search::track_data};
+use rusqlite::OptionalExtension;
 use serde_json::{Map, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -35,6 +36,19 @@ fn current(conn: &rusqlite::Connection, id: &str, version: i64) -> DbResult<supe
 
 pub fn read(db: &TwilightDb, id: &str, version: i64) -> DbResult<Value> {
     db.read(|conn| track_data(conn, &current(conn, id, version)?))
+}
+
+/// The live catalog match for a local queue occurrence. Only project the match:
+/// the rest of the payload can contain embedded artwork or lyrics.
+pub fn stored_match(db: &TwilightDb, id: &str) -> DbResult<Option<Value>> {
+    db.read(|conn| {
+        let raw: Option<String> = conn
+            .prepare_cached("SELECT source_payload_json -> '$.metadataMatch' FROM track_ext WHERE track_id=?1")?
+            .query_row([id], |r| r.get(0))
+            .optional()?
+            .flatten();
+        Ok(raw.as_deref().map(serde_json::from_str).transpose()?.filter(Value::is_object))
+    })
 }
 
 pub fn apply(
