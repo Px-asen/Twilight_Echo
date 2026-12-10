@@ -42,6 +42,7 @@ function list(n, tag = '全部', order = 'hot') {
   }
 }
 let edition = 0
+let discoveryLoads = 0
 export async function activate(ctx) {
   await ctx.twilight.providers.register({
     id: 'meridian',
@@ -110,10 +111,12 @@ export async function activate(ctx) {
     },
     async fetchDiscoveryPlaylists(tag, order, limit, offset) {
       const total = tag === '静海' ? 0 : 64
+      const discoveryLoad = ++discoveryLoads
       return {
-        items: Array.from({ length: Math.max(0, Math.min(limit, total - offset)) }, (_, i) =>
-          list(i + offset, tag, order)
-        ),
+        items: Array.from({ length: Math.max(0, Math.min(limit, total - offset)) }, (_, i) => ({
+          ...list(i + offset, tag, order),
+          discoveryLoad
+        })),
         offset,
         total,
         hasMore: offset + limit < total

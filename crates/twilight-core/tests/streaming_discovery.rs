@@ -145,6 +145,15 @@ async fn recommendation_snapshots_and_discovery_pages_match_the_installed_provid
         .discovery_context(DiscoveryKind::Discover, None, f.clone())
         .await
         .unwrap();
+    let landing = rt.discovery_landing(&public, false, &f).await.unwrap();
+    let reopened = rt.discovery_landing(&public, false, &f).await.unwrap();
+    assert_eq!(reopened.items, landing.items, "returning to Discover refetched its page");
+    let refreshed = rt.discovery_landing(&public, true, &f).await.unwrap();
+    assert_ne!(refreshed.items[0]["discoveryLoad"], landing.items[0]["discoveryLoad"]);
+    assert_eq!(
+        rt.discovery_landing(&public, false, &f).await.unwrap().items,
+        refreshed.items
+    );
     let cat = rt.discovery_catalogue(&public, &f).await.unwrap();
     assert_eq!(cat["hotTags"], json!(["海岸", "夜航"]));
     let p = rt
@@ -238,10 +247,12 @@ async fn recommendation_snapshots_and_discovery_pages_match_the_installed_provid
             .await
             .is_err()
     );
+    assert!(rt.discovery_landing(&public, false, &f).await.is_err());
     f.store(false, Ordering::Release);
     rt.set_plugin_enabled("com.example.meridian", false)
         .await
         .unwrap();
+    assert!(rt.discovery_landing(&public, false, &f).await.is_err());
     assert!(
         rt.open_discovery_card(&public, &p.items[0], false, &f)
             .await
