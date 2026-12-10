@@ -160,3 +160,7 @@ resources/font/_originals/
 !resources/sponsor/
 !resources/sponsor/alipay.jpg
 !resources/sponsor/wechat.png
+
+# Local development files
+/.local-work/
+.codex-*
