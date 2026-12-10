@@ -1,0 +1,6 @@
+[
+ {"id":"pl_favorites","name":"我收藏的音乐","kind":"manual","isDefault":true,"createdAt":"2025-01-01T08:00:00.000Z","updatedAt":"2026-11-21T08:00:00.000Z","trackIds":[]},
+ {"id":"shelf-manual","name":"夜车录音","kind":"manual","createdAt":"2026-02-01T08:00:00.000Z","updatedAt":"2026-11-19T08:00:00.000Z","trackIds":["a1","shelf-missing"]},
+ {"id":"shelf-mix","name":"冬夜采样","kind":"aggregate","createdAt":"2026-04-01T08:00:00.000Z","updatedAt":"2026-11-17T08:00:00.000Z","pinnedAt":"2026-11-22T08:00:00.000Z","trackIds":["a1"]},
+ {"id":"shelf-external","name":"电台拾音","kind":"imported","createdAt":"2026-03-01T08:00:00.000Z","updatedAt":"2026-11-20T08:00:00.000Z","sourceLabel":"M3U 归档","trackIds":["a2","a3"]}
+]

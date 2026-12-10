@@ -1,4 +1,5 @@
 #include "../diagnostics/CrashCaptureRegistration.h"
+#include "Vst3EditorSession.h"
 #include "Vst3ModuleProbe.h"
 #include "Vst3Runtime.h"
 #include "Vst3SharedProtocol.h"
@@ -38,6 +39,18 @@ struct RenderTestArguments {
   std::wstring stateFormat;
   uint32_t sampleRate = 48000;
   uint32_t channels = 2;
+};
+
+struct EditorArguments {
+  std::wstring modulePath;
+  std::wstring classId;
+  std::wstring nodeId;
+  std::wstring statePath;
+  std::wstring stateFormat;
+  std::wstring parametersJson;
+  uint32_t sampleRate = 48000;
+  uint32_t channels = 2;
+  intptr_t parentHwnd = 0;
 };
 
 std::string utf8(const wchar_t* value) {
@@ -166,6 +179,68 @@ bool parseRenderTestArguments(int argc, wchar_t* argv[], RenderTestArguments* re
   if (result->modulePath.empty() || result->classId.empty() || result->sampleRate == 0 ||
       !supportedChannelCount(result->channels)) {
     if (error) *error = "VST3 render-test requires a module, class ID, sample rate, and supported channel layout";
+    return false;
+  }
+  if (result->statePath.empty() != result->stateFormat.empty() ||
+      (!result->stateFormat.empty() && result->stateFormat != L"preset" && result->stateFormat != L"componentState")) {
+    if (error) *error = "VST3 state options require a preset or componentState format";
+    return false;
+  }
+  return true;
+}
+
+bool parseSignedPtr(const std::wstring& value, intptr_t* result) {
+  if (!result || value.empty()) return false;
+  wchar_t* end = nullptr;
+  const long long parsed = std::wcstoll(value.c_str(), &end, 10);
+  if (end != value.c_str() + value.size()) return false;
+  *result = static_cast<intptr_t>(parsed);
+  return true;
+}
+
+bool parseEditorArguments(int argc, wchar_t* argv[], EditorArguments* result, std::string* error) {
+  if (!result) return false;
+  for (int index = 2; index < argc; index += 2) {
+    if (index + 1 >= argc) {
+      if (error) *error = "VST3 editor option is missing a value";
+      return false;
+    }
+    const std::wstring_view key(argv[index]);
+    const std::wstring value(argv[index + 1]);
+    if (key == L"--module") {
+      result->modulePath = value;
+    } else if (key == L"--class-id") {
+      result->classId = value;
+    } else if (key == L"--node-id") {
+      result->nodeId = value;
+    } else if (key == L"--state") {
+      result->statePath = value;
+    } else if (key == L"--state-format") {
+      result->stateFormat = value;
+    } else if (key == L"--parameters") {
+      result->parametersJson = value;
+    } else if (key == L"--sample-rate") {
+      if (!parseUnsigned(value, &result->sampleRate) || result->sampleRate == 0) {
+        if (error) *error = "VST3 editor sample rate is invalid";
+        return false;
+      }
+    } else if (key == L"--channels") {
+      if (!parseUnsigned(value, &result->channels) || !supportedChannelCount(result->channels)) {
+        if (error) *error = "VST3 editor channel count is invalid";
+        return false;
+      }
+    } else if (key == L"--parent-hwnd") {
+      if (!parseSignedPtr(value, &result->parentHwnd)) {
+        if (error) *error = "VST3 editor parent HWND is invalid";
+        return false;
+      }
+    } else {
+      if (error) *error = "Unsupported VST3 editor option";
+      return false;
+    }
+  }
+  if (result->modulePath.empty() || result->classId.empty()) {
+    if (error) *error = "VST3 editor requires --module and --class-id";
     return false;
   }
   if (result->statePath.empty() != result->stateFormat.empty() ||
@@ -367,9 +442,31 @@ int wmain(int argc, wchar_t* argv[]) {
     }
     return renderTest(arguments);
   }
+  if (argc >= 2 && std::wstring_view(argv[1]) == L"--editor") {
+    EditorArguments arguments;
+    std::string error;
+    if (!parseEditorArguments(argc, argv, &arguments, &error)) {
+      std::cerr << error;
+      return 64;
+    }
+    twilight::vst3::EditorSessionConfig config;
+    config.modulePath = utf8(arguments.modulePath);
+    config.classId = utf8(arguments.classId);
+    config.nodeId = utf8(arguments.nodeId);
+    config.sampleRate = arguments.sampleRate;
+    config.channels = arguments.channels;
+    config.parametersJson = utf8(arguments.parametersJson);
+    config.statePath = utf8(arguments.statePath);
+    config.stateFormat = utf8(arguments.stateFormat);
+    config.parentHwnd = arguments.parentHwnd;
+    return twilight::vst3::runEditorSession(config);
+  }
   std::cerr << "Usage: twilight-vst3-host --self-test | --inspect <module-path> | --render-test "
                "--module <path> --class-id <id> [--sample-rate <hz>] [--channels <count>] "
-               "[--state <path> --state-format <preset|componentState>] | --serve "
+               "[--state <path> --state-format <preset|componentState>] | --editor "
+               "--module <path> --class-id <id> [--node-id <id>] [--sample-rate <hz>] "
+               "[--channels <count>] [--state <path> --state-format <preset|componentState>] "
+               "[--parameters <json>] [--parent-hwnd <isize>] | --serve "
                "--shared-memory <name> --input-event <name> --module <path> --class-id <id> "
                "[--state <path> --state-format <preset|componentState>]";
   return 64;

@@ -1,0 +1,164 @@
+use super::*;
+use crate::proxy::{ProxyConfig, ProxyMode};
+use serde_json::json;
+use std::sync::{Arc, Mutex};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+type Reply = Arc<dyn Fn(&str) -> Vec<u8> + Send + Sync>;
+async fn fixture(
+    reply: Reply,
+) -> (
+    ProxyAwareHttpClient,
+    Arc<Mutex<Vec<String>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let config = ProxyConfig {
+        mode: ProxyMode::Custom,
+        custom_url: Some(format!("http://{}", listener.local_addr().unwrap())),
+        no_proxy: Some("localhost".into()),
+        ..Default::default()
+    };
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let log = requests.clone();
+    let task = tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let reply = reply.clone();
+            let log = log.clone();
+            tokio::spawn(async move {
+                let mut raw = Vec::new();
+                let mut block = [0; 2048];
+                while !raw.windows(4).any(|v| v == b"\r\n\r\n") {
+                    let n = socket.read(&mut block).await.unwrap_or(0);
+                    if n == 0 || raw.len() > 32768 {
+                        return;
+                    }
+                    raw.extend_from_slice(&block[..n]);
+                }
+                let header = String::from_utf8(raw).unwrap().to_ascii_lowercase();
+                log.lock().unwrap().push(header.clone());
+                let _ = socket.write_all(&reply(&header)).await;
+            });
+        }
+    });
+    (ProxyAwareHttpClient::new(config).unwrap(), requests, task)
+}
+fn response(status: &str, headers: &str, data: &[u8]) -> Vec<u8> {
+    let mut r = format!("HTTP/1.1 {status}\r\nConnection: close\r\n{headers}\r\n").into_bytes();
+    r.extend_from_slice(data);
+    r
+}
+#[test]
+fn result_is_a_typed_capability_not_a_provider_address() {
+    let http = ProxyAwareHttpClient::new(Default::default()).unwrap();
+    for bad in [
+        "file:///D:/movie.mp4",
+        "data:video/mp4,ABC",
+        "https://user:pass@cdn.example/path",
+        "http://127.0.0.1/",
+        "http://[::ffff:192.168.1.1]/",
+    ] {
+        assert!(protect(&json!({"url":bad}), "fixture", &http).is_none());
+    }
+    let movie=protect(&json!({"url":"//cdn.example/movie.mp4?sig=must-not-appear","audioUrl":"file:///not-a-grant","referer":"https://source.example/private?q=hidden","width":640,"height":20500,"durationSeconds":8.03456,"mvId":12,"title":"  Night\0 film  "}),"FiXtUrE",&http).unwrap();
+    assert_eq!(movie.provider_id, "fixture");
+    assert_eq!(movie.width, Some(640));
+    assert_eq!(movie.height, None);
+    assert_eq!(movie.duration_seconds, Some(8.035));
+    assert_eq!(movie.title.as_deref(), Some("Night film"));
+    assert!(movie.audio.is_none());
+    assert!(!format!("{movie:?}").contains("cdn.example"));
+    assert_eq!(
+        movie.video.referer.as_deref(),
+        Some("https://source.example/")
+    );
+}
+#[tokio::test]
+async fn reads_exact_ranges_and_refreshes_cdns_referer_on_redirect() {
+    let total = 650_000usize;
+    let (http,log,server)=fixture(Arc::new(move|h|{
+        if h.starts_with("get http://movie.example/start "){return response("302 Found","Location: http://film.bilivideo.com/asset\r\nContent-Length: 0\r\n",&[])}
+        let v=h.lines().find_map(|s|s.strip_prefix("range: bytes=")).unwrap();
+        let (a,b)=v.split_once('-').unwrap();let a=a.parse::<usize>().unwrap();let b=b.parse::<usize>().unwrap().min(total-1);
+        let bytes=(a..=b).map(|v|(v%251)as u8).collect::<Vec<_>>();
+        response("206 Partial Content",&format!("Content-Type: video/mp4\r\nContent-Range: bytes {a}-{b}/{total}\r\nContent-Length: {}\r\nETag: \"one\"\r\n",bytes.len()),&bytes)
+    })).await;
+    let g=protect(&json!({"url":"http://movie.example/start","referer":"https://origin.example/private?q=hidden"}),"test",&http).unwrap();
+    let r = g.video.open().await.unwrap();
+    assert_eq!(r.byte_len(), total as u64);
+    let mut bytes = [0; 11];
+    for pos in [32, 524300, 12, 524320] {
+        assert_eq!(r.read_at(pos, &mut bytes).await.unwrap(), bytes.len());
+        for (i, x) in bytes.iter().enumerate() {
+            assert_eq!(*x, ((pos as usize + i) % 251) as u8)
+        }
+    }
+    let used = log.lock().unwrap();
+    assert_eq!(
+        used.len(),
+        4,
+        "two range reads (two redirects), cached repeats reused"
+    );
+    assert!(used[0].contains("referer: https://origin.example/"));
+    assert!(used[1].contains("referer: https://www.bilibili.com/"));
+    assert!(used[2].contains("if-range: \"one\""));
+    assert!(
+        used.iter()
+            .all(|s| !s.contains("cookie:") && !s.contains("hidden"))
+    );
+    server.abort();
+}
+#[tokio::test]
+async fn unknown_length_sequential_media_spools_once_and_can_seek_back() {
+    let (http, log, server) = fixture(Arc::new(|_| {
+        response("200 OK", "Content-Type: video/mp4\r\n", b"ABCDEFGHIJKL")
+    }))
+    .await;
+    let r = protect(&json!({"url":"http://movie.example/film"}), "test", &http)
+        .unwrap()
+        .video
+        .open()
+        .await
+        .unwrap();
+    let mut buf = [0; 4];
+    assert_eq!(r.byte_len(), 12);
+    r.read_at(7, &mut buf).await.unwrap();
+    assert_eq!(&buf, b"HIJK");
+    r.read_at(1, &mut buf).await.unwrap();
+    assert_eq!(&buf, b"BCDE");
+    assert_eq!(r.read_at(12, &mut buf).await.unwrap(), 0);
+    assert_eq!(log.lock().unwrap().len(), 1);
+    server.abort();
+}
+#[tokio::test]
+async fn rejects_nonmedia_response_bad_ranges_and_private_redirect_before_reading() {
+    for data in [
+        response(
+            "200 OK",
+            "Content-Type: text/html\r\nContent-Length: 5\r\n",
+            b"error",
+        ),
+        response(
+            "206 Partial Content",
+            "Content-Type: video/mp4\r\nContent-Range: bytes 8-12/50\r\nContent-Length: 5\r\n",
+            b"12345",
+        ),
+        response(
+            "302 Found",
+            "Location: http://127.0.0.1/private\r\nContent-Length: 0\r\n",
+            b"",
+        ),
+    ] {
+        let (http, log, server) = fixture(Arc::new(move |_| data.clone())).await;
+        assert!(
+            protect(&json!({"url":"http://movie.example/film"}), "test", &http)
+                .unwrap()
+                .video
+                .open()
+                .await
+                .is_err()
+        );
+        assert_eq!(log.lock().unwrap().len(), 1);
+        server.abort();
+    }
+}

@@ -103,8 +103,7 @@ function listCapabilityNativeBinaries(nativeDir) {
     `Expected exactly one macOS/Linux native audio engine in ${nativeDir}`
   )
   const addon = path.join(nativeDir, 'twilight_audio_node.node')
-  assert.ok(fs.existsSync(addon), `Missing required native binary: ${addon}`)
-  return [path.join(nativeDir, engines[0]), addon]
+  return [path.join(nativeDir, engines[0]), ...(fs.existsSync(addon) ? [addon] : [])]
 }
 
 function observationCapability(observation, name, key) {

@@ -1,0 +1,9 @@
+{
+  "file": "Rhine-Light.ttf",
+  "family": "Twilight Rhine Light",
+  "weight": 300,
+  "source": "resources/font/rhine/MiSans-Light.woff2",
+  "consumer": "com.twilightecho.experience.rhine-lab/0.2.9",
+  "characters": 29571,
+  "artistAdvanceAt12px": 326.808
+}

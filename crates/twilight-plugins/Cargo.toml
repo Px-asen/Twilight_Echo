@@ -1,0 +1,69 @@
+[package]
+name = "twilight-plugins"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Sandboxed plugin host, provider extensions, and full-interface plugin runtime"
+
+[[bin]]
+name = "twilight-plugin-host"
+path = "src/bin/twilight_plugin_host.rs"
+
+[lints]
+workspace = true
+
+[features]
+provider-fixtures = []
+
+[dependencies]
+encoding_rs = "0.8.44"
+indexmap.workspace = true
+tempfile = "3.27"
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+
+aes = "0.8"
+aes-gcm = "0.10"
+base64 = "0.22"
+bytes = "1"
+cbc = "0.1"
+chacha20 = "0.9"
+chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = "0.10"
+ed25519-dalek = { version = "2.2", features = ["pkcs8", "pem"] }
+flate2 = "1.1"
+futures = "0.3"
+hmac = "0.12"
+http = "1.1"
+md-5 = "0.10"
+num-bigint = "0.4"
+pkcs8 = "0.10"
+png = "0.18"
+qrcode = { version = "0.14", default-features = false }
+rand = "0.8"
+reqwest = { version = "0.13", features = ["json", "stream"] }
+rquickjs = { version = "0.14", features = ["full-async", "parallel"] }
+rsa = { version = "0.9", features = ["sha2"] }
+scrypt = { version = "0.11", default-features = false }
+semver = "1"
+sha1 = "0.10"
+sha2 = "0.10"
+spki = "0.7"
+tokio-rustls = "0.26"
+tokio-tungstenite = { version = "0.30", features = ["connect", "rustls-tls-webpki-roots"] }
+uuid = { version = "1", features = ["v4"] }
+x25519-dalek = { version = "2.0", features = ["static_secrets"] }
+zip = { version = "2.6", default-features = false, features = ["deflate"] }
+zstd = "0.13"
+
+[target.'cfg(windows)'.dependencies]
+windows-registry = "0.6"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security_Cryptography","Win32_Storage_FileSystem","Win32_System_WindowsProgramming"] }
+
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation","Win32_Devices_DeviceAndDriverInstallation","Win32_Devices_Properties","Win32_System_Power"] }

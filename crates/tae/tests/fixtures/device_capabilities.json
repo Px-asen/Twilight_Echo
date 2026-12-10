@@ -1,0 +1,165 @@
+[
+  {
+    "device": {
+      "id": "auto"
+    },
+    "dop": "runtime-probed",
+    "native": "unsupported"
+  },
+  {
+    "device": {
+      "id": "bridge-pcm"
+    },
+    "dop": "unknown",
+    "native": "unknown"
+  },
+  {
+    "device": {
+      "id": "ASIO:usb"
+    },
+    "dop": "unknown",
+    "native": "unknown"
+  },
+  {
+    "device": {
+      "id": "wasapi:dac"
+    },
+    "dop": "runtime-probed",
+    "native": "unsupported"
+  },
+  {
+    "device": {
+      "id": "coreaudio:line"
+    },
+    "dop": "runtime-probed",
+    "native": "unsupported"
+  },
+  {
+    "device": {
+      "id": "alsa:hw:0"
+    },
+    "dop": "unknown",
+    "native": "runtime-probed"
+  },
+  {
+    "device": {
+      "id": "plughw:0"
+    },
+    "dop": "unknown",
+    "native": "unknown"
+  },
+  {
+    "device": {
+      "id": "asio:default",
+      "isDefault": true
+    },
+    "dop": "runtime-probed",
+    "native": "unknown"
+  },
+  {
+    "device": {
+      "id": "custom",
+      "pathKind": "endpoint"
+    },
+    "dop": "runtime-probed",
+    "native": "unsupported"
+  },
+  {
+    "device": {
+      "id": "wasapi:dac",
+      "supportsDop": false
+    },
+    "dop": "unsupported",
+    "native": "unsupported"
+  },
+  {
+    "device": {
+      "id": "asio:dac",
+      "supportsDop": true,
+      "supportsNativeDsd": true
+    },
+    "dop": "verified",
+    "native": "verified"
+  },
+  {
+    "device": {
+      "id": "asio:dac",
+      "supportsNativeDsd": false,
+      "nativeDsdSampleFormats": [
+        "DSDInt8LSB1"
+      ]
+    },
+    "dop": "unknown",
+    "native": "verified"
+  },
+  {
+    "device": {
+      "id": "wasapi:dac",
+      "supportsDop": false,
+      "dopCarrierSampleRates": [
+        176400
+      ]
+    },
+    "dop": "verified",
+    "native": "unsupported"
+  },
+  {
+    "device": {
+      "id": "d",
+      "supportedDsdRates": [
+        64
+      ]
+    },
+    "dop": "unknown",
+    "native": "verified"
+  },
+  {
+    "device": {
+      "id": "d",
+      "nativeDsdSampleRates": [
+        2822400
+      ]
+    },
+    "dop": "unknown",
+    "native": "verified"
+  },
+  {
+    "device": {
+      "id": "d",
+      "dopCarrierFormats": [
+        "int24"
+      ]
+    },
+    "dop": "verified",
+    "native": "unknown"
+  },
+  {
+    "device": {
+      "id": "asio:d",
+      "supportsNativeDsd": true,
+      "nativeDsdSupportState": "unknown",
+      "dopSupportState": "runtime-probed"
+    },
+    "dop": "runtime-probed",
+    "native": "unknown"
+  },
+  {
+    "device": {
+      "id": "usb",
+      "supportsNativeDsd": true,
+      "nativeDsdSupportState": "bad"
+    },
+    "dop": "unknown",
+    "native": "verified"
+  },
+  {
+    "device": {
+      "id": "auto",
+      "supportsDop": false,
+      "dopSupportState": "verified",
+      "nativeDsdSupportState": "unsupported"
+    },
+    "dop": "verified",
+    "native": "unsupported"
+  }
+]

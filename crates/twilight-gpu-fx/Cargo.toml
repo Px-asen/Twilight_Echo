@@ -1,0 +1,46 @@
+[package]
+name = "twilight-gpu-fx"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Custom GPU shaders and visual materials for Twilight Echo GPUI"
+build = "build.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+bytemuck.workspace = true
+gpui.workspace = true
+glam = "=0.30.9"
+gltf = { version = "=1.4.1", default-features = false, features = ["utils", "names", "extensions", "KHR_materials_ior", "KHR_materials_transmission", "KHR_materials_volume"] }
+image = { version = "0.25.1", default-features = false, features = ["png", "jpeg", "webp"] }
+parking_lot = "0.12.1"
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+windows-core = "0.62"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Media_MediaFoundation",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+] }
+
+[build-dependencies]
+windows-registry = "0.6.0"
+
+[dev-dependencies]
+# Reuse the exact parser revision already locked by the GPUI WGPU backend.
+naga = { git = "https://github.com/gfx-rs/wgpu", rev = "cddb2f5d80dc0009b2ef6767635140cacf90a007", features = ["wgsl-in"] }

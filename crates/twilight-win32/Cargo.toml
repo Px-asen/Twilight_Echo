@@ -1,0 +1,57 @@
+[package]
+name = "twilight-win32"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Windows native integrations: SMTC, Taskbar, Tray, Global Hotkeys, PowerGuard, DWM"
+
+[lints]
+workspace = true
+
+[features]
+visual-tests = []
+
+[dependencies]
+webview2-com = "=0.39.1"
+tempfile = "3.27"
+base64 = "0.22.1"
+crossbeam-channel = "0.5"
+hex = "0.4.3"
+parking_lot = "0.12.1"
+reqwest = "0.13"
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+windows-core = "0.62"
+windows-registry = "0.6.0"
+
+[dev-dependencies]
+windows = { workspace = true, features = ["Graphics_Imaging", "Media_Control"] }
+
+[dependencies.windows]
+workspace = true
+features = [
+    "Data_Xml_Dom",
+    "Foundation",
+    "Media",
+    "Storage_Streams",
+    "UI_Notifications",
+    "UI_ViewManagement",
+    "Wdk_System_SystemServices",
+    "Win32_Graphics_Dwm",
+    "Win32_Globalization",
+    "Win32_Storage_EnhancedStorage",
+    "Win32_System_Pipes",
+    "Win32_System_Power",
+    "Win32_System_SystemInformation",
+    "Win32_System_WinRT",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+]

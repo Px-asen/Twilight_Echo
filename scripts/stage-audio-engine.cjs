@@ -32,6 +32,22 @@ const asioX86BuildDirOption = optionValue('--asio-x86-build-dir')
 const outputDir = outputDirOption.provided
   ? outputDirOption.value
   : join(root, 'resources', 'audio-engine')
+// Update just the engine in an already staged Windows payload.
+const gpuiEngineOnly = process.argv.includes('--gpui-engine-only')
+const identityPath = join(outputDir, 'native-build-identities.json')
+if (
+  gpuiEngineOnly &&
+  (process.platform !== 'win32' ||
+    !buildDirOption.provided ||
+    !outputDirOption.provided ||
+    !existsSync(identityPath) ||
+    !existsSync(join(outputDir, 'twilight-asio-helper.exe')))
+) {
+  throw new Error(
+    '--gpui-engine-only requires --build-dir and --output-dir pointing to a complete, copied Windows runtime'
+  )
+}
+const keptIdentities = gpuiEngineOnly ? JSON.parse(readFileSync(identityPath, 'utf8')) : []
 const selectedBuildDir = buildDirOption.value
 if (
   (buildDirOption.provided && !selectedBuildDir) ||
@@ -64,8 +80,7 @@ const nativeLibrary =
       : 'libtwilight-audio-engine.so'
 const runtimeFiles = [
   nativeLibrary,
-  'twilight_audio_node.node',
-  ...(process.platform === 'win32' ? ['twilight-asio-helper.exe'] : [])
+  ...(process.platform === 'win32' && !gpuiEngineOnly ? ['twilight-asio-helper.exe'] : [])
 ]
 
 function findBuildDir() {
@@ -87,7 +102,11 @@ if (!buildDir) {
   process.exit(1)
 }
 
-if (existsSync(join(buildDir, 'twilight_image_node.node'))) runtimeFiles.push('twilight_image_node.node')
+if (!gpuiEngineOnly) {
+  for (const addon of ['twilight_audio_node.node', 'twilight_image_node.node']) {
+    if (existsSync(join(buildDir, addon))) runtimeFiles.push(addon)
+  }
+}
 
 mkdirSync(outputDir, { recursive: true })
 
@@ -140,7 +159,10 @@ function stageFile(source, file) {
   let symbols
   if (/^(?:lib)?twilight[-_].*\.(?:dll|node|exe|so|dylib)$/i.test(file)) {
     const tool = findWindowsStripTool()
-    symbols = archiveNativeSymbols(source, { originalName: file, toolDirectory: tool ? require('node:path').dirname(tool) : undefined })
+    symbols = archiveNativeSymbols(source, {
+      originalName: file,
+      toolDirectory: tool ? require('node:path').dirname(tool) : undefined
+    })
   }
   stripStagedWindowsBinary(target, file)
   if (symbols) stagedSymbolIdentities.push(bindShippedSymbols(target, symbols))
@@ -154,7 +176,10 @@ for (const file of runtimeFiles) {
 }
 
 if (process.platform === 'win32' && asioX86BuildDirOption.provided) {
-  stageFile(join(asioX86BuildDirOption.value, 'twilight-asio-helper-x86.exe'), 'twilight-asio-helper-x86.exe')
+  stageFile(
+    join(asioX86BuildDirOption.value, 'twilight-asio-helper-x86.exe'),
+    'twilight-asio-helper-x86.exe'
+  )
 }
 
 if (process.platform === 'darwin') {
@@ -243,13 +268,20 @@ if (process.platform === 'win32') {
 if (process.platform === 'linux' && existsSync(join(buildDir, 'libtwilight-soxr.so'))) {
   stageFile(join(buildDir, 'libtwilight-soxr.so'), 'libtwilight-soxr.so')
 }
-const soxrLibrary = process.platform === 'win32' ? 'libtwilight-soxr.dll'
-  : process.platform === 'darwin' ? 'libtwilight-soxr.dylib' : 'libtwilight-soxr.so'
+const soxrLibrary =
+  process.platform === 'win32'
+    ? 'libtwilight-soxr.dll'
+    : process.platform === 'darwin'
+      ? 'libtwilight-soxr.dylib'
+      : 'libtwilight-soxr.so'
 if (existsSync(join(outputDir, soxrLibrary))) {
   // Include the complete small, modified library source and local build wrapper
   // with the LGPL and embedded PFFFT/FFT4G notices, not just a repository link.
-  cpSync(join(root, 'audio-engine', 'third_party', 'soxr'),
-    join(outputDir, 'licenses', 'soxr-0.1.3'), { recursive: true })
+  cpSync(
+    join(root, 'audio-engine', 'third_party', 'soxr'),
+    join(outputDir, 'licenses', 'soxr-0.1.3'),
+    { recursive: true }
+  )
 }
 
 const capabilityManifestPath = join(outputDir, 'audio-capabilities.json')
@@ -275,4 +307,12 @@ require('node:fs').writeFileSync(
 )
 console.log(`已暂存发布能力状态：${releaseCapabilityStatusPath}`)
 
-writeFileSync(join(outputDir, 'native-build-identities.json'), JSON.stringify(stagedSymbolIdentities, null, 2))
+const replaced = new Set(stagedSymbolIdentities.map((entry) => entry.binary))
+writeFileSync(
+  identityPath,
+  JSON.stringify(
+    [...keptIdentities.filter((entry) => !replaced.has(entry.binary)), ...stagedSymbolIdentities],
+    null,
+    2
+  )
+)

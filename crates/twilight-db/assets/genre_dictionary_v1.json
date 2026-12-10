@@ -1,0 +1,193 @@
+[
+  {
+    "id": "genre:pop",
+    "name": "流行",
+    "english": "Pop",
+    "parent": null,
+    "version": 1,
+    "aliases": [
+      "流行",
+      "Pop",
+      "流行音乐"
+    ]
+  },
+  {
+    "id": "genre:rock",
+    "name": "摇滚",
+    "english": "Rock",
+    "parent": null,
+    "version": 1,
+    "aliases": [
+      "摇滚",
+      "Rock",
+      "摇滚乐"
+    ]
+  },
+  {
+    "id": "genre:jazz",
+    "name": "爵士",
+    "english": "Jazz",
+    "parent": null,
+    "version": 1,
+    "aliases": [
+      "爵士",
+      "Jazz",
+      "爵士乐"
+    ]
+  },
+  {
+    "id": "genre:classical",
+    "name": "古典",
+    "english": "Classical",
+    "parent": null,
+    "version": 1,
+    "aliases": [
+      "古典",
+      "Classical",
+      "古典音乐"
+    ]
+  },
+  {
+    "id": "genre:electronic",
+    "name": "电子",
+    "english": "Electronic",
+    "parent": null,
+    "version": 1,
+    "aliases": [
+      "电子",
+      "Electronic",
+      "电子音乐"
+    ]
+  },
+  {
+    "id": "genre:folk",
+    "name": "民谣",
+    "english": "Folk",
+    "parent": null,
+    "version": 1,
+    "aliases": [
+      "民谣",
+      "Folk"
+    ]
+  },
+  {
+    "id": "genre:blues",
+    "name": "布鲁斯",
+    "english": "Blues",
+    "parent": null,
+    "version": 1,
+    "aliases": [
+      "布鲁斯",
+      "Blues",
+      "蓝调"
+    ]
+  },
+  {
+    "id": "genre:hip-hop",
+    "name": "嘻哈",
+    "english": "Hip-Hop",
+    "parent": null,
+    "version": 1,
+    "aliases": [
+      "嘻哈",
+      "Hip-Hop",
+      "hip hop",
+      "hiphop"
+    ]
+  },
+  {
+    "id": "genre:rnb",
+    "name": "节奏布鲁斯",
+    "english": "R&B",
+    "parent": null,
+    "version": 1,
+    "aliases": [
+      "节奏布鲁斯",
+      "R&B",
+      "rhythm and blues",
+      "rnb"
+    ]
+  },
+  {
+    "id": "genre:country",
+    "name": "乡村",
+    "english": "Country",
+    "parent": null,
+    "version": 1,
+    "aliases": [
+      "乡村",
+      "Country",
+      "乡村音乐"
+    ]
+  },
+  {
+    "id": "genre:metal",
+    "name": "金属",
+    "english": "Metal",
+    "parent": "genre:rock",
+    "version": 1,
+    "aliases": [
+      "金属",
+      "Metal",
+      "重金属",
+      "heavy metal"
+    ]
+  },
+  {
+    "id": "genre:soul",
+    "name": "灵魂",
+    "english": "Soul",
+    "parent": "genre:rnb",
+    "version": 1,
+    "aliases": [
+      "灵魂",
+      "Soul",
+      "灵魂乐"
+    ]
+  },
+  {
+    "id": "genre:punk",
+    "name": "朋克",
+    "english": "Punk",
+    "parent": "genre:rock",
+    "version": 1,
+    "aliases": [
+      "朋克",
+      "Punk",
+      "punk rock"
+    ]
+  },
+  {
+    "id": "genre:ambient",
+    "name": "氛围",
+    "english": "Ambient",
+    "parent": "genre:electronic",
+    "version": 1,
+    "aliases": [
+      "氛围",
+      "Ambient"
+    ]
+  },
+  {
+    "id": "genre:house",
+    "name": "浩室",
+    "english": "House",
+    "parent": "genre:electronic",
+    "version": 1,
+    "aliases": [
+      "浩室",
+      "House"
+    ]
+  },
+  {
+    "id": "genre:bebop",
+    "name": "比波普",
+    "english": "Bebop",
+    "parent": "genre:jazz",
+    "version": 1,
+    "aliases": [
+      "比波普",
+      "Bebop"
+    ]
+  }
+]

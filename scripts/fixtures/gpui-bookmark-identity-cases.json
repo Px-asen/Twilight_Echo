@@ -1,0 +1,78 @@
+[
+  { "case": "whole", "id": "disc", "source": "local", "filePath": "D:\\Music\\乐章.flac" },
+  {
+    "case": "cue-zero",
+    "id": "disc:01",
+    "source": "local",
+    "filePath": "D:\\Music\\乐章.flac",
+    "cueRange": { "startSeconds": 0, "endSeconds": 12.25 }
+  },
+  {
+    "case": "cue-next",
+    "id": "disc:02",
+    "source": "local",
+    "filePath": "D:\\Music\\乐章.flac",
+    "cueRange": { "startSeconds": 12.25, "endSeconds": 360 }
+  },
+  {
+    "case": "cue-tiny",
+    "id": "disc:micro",
+    "source": "local",
+    "filePath": "D:\\Music\\乐章.flac",
+    "cueRange": { "startSeconds": 1e-7, "endSeconds": 12 }
+  },
+  {
+    "case": "sacd-front",
+    "id": "stereo:2",
+    "source": "local",
+    "filePath": "D:\\Music\\disc.iso",
+    "subTrack": "sacd://disc?area=2ch&track=2",
+    "cueRange": { "startSeconds": 0 }
+  },
+  {
+    "case": "sacd-surround",
+    "id": "mch:2",
+    "source": "local",
+    "filePath": "D:\\Music\\disc.iso",
+    "subTrack": "sacd://disc?area=mch&track=2"
+  },
+  { "case": "provider-a", "id": "42", "source": "qq", "filePath": "https://shared.invalid/stream" },
+  {
+    "case": "provider-b",
+    "id": "42",
+    "source": "ncm",
+    "filePath": "https://shared.invalid/stream"
+  },
+  { "case": "no-path", "id": "no-path", "filePath": "" },
+  {
+    "case": "saf-default",
+    "id": "local:saf:0123456789abcdef01234567",
+    "source": "local",
+    "filePath": "content://com.android.externalstorage.documents/tree/primary%3AMusic/document/primary%3AMusic%2Fs.flac"
+  },
+  {
+    "case": "saf-provider",
+    "id": "local:saf:0123456789abcdef01234567",
+    "source": "local",
+    "filePath": "content://example.provider/document/a%2Fb"
+  },
+  {
+    "case": "saf-existing",
+    "id": "local:sacd:0123456789abcdef01234567:stereo:2@older.provider",
+    "source": "local",
+    "filePath": "content://new.provider/document/folder%2Fdisc.iso"
+  },
+  {
+    "case": "saf-invalid",
+    "id": "ordinary",
+    "source": "local",
+    "filePath": "content://example.provider/document/plain%2Fx"
+  },
+  {
+    "case": "saf-cue",
+    "id": "local:cue:0123456789abcdef01234567",
+    "source": "local",
+    "filePath": "content://example.provider/tree/music/document/a%2Fb",
+    "cueRange": { "startSeconds": 12.25 }
+  }
+]

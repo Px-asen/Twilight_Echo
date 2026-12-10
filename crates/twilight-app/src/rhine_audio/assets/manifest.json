@@ -1,0 +1,39 @@
+{
+  "source": "Twilight-Echo-plugins@08f3719/plugins/rhine-lab/src/audio.ts",
+  "sampleRate": 48000,
+  "channels": 1,
+  "format": "f32le",
+  "offline": true,
+  "cues": {
+    "tick": {
+      "frames": 12240,
+      "duration": 0.255,
+      "peak": 0.09170791773073349
+    },
+    "column": {
+      "frames": 16081,
+      "duration": 0.3350208333333333,
+      "peak": 0.10659489058449381
+    },
+    "open": {
+      "frames": 28560,
+      "duration": 0.595,
+      "peak": 0.10712636234421619
+    },
+    "back": {
+      "frames": 11280,
+      "duration": 0.235,
+      "peak": 0.09950484236086994
+    },
+    "ui-tick": {
+      "frames": 3216,
+      "duration": 0.067,
+      "peak": 0.033135789078992124
+    },
+    "page-open": {
+      "frames": 9360,
+      "duration": 0.195,
+      "peak": 0.039823540365223446
+    }
+  }
+}

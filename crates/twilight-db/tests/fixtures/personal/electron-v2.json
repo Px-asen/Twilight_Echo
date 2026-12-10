@@ -1,0 +1,759 @@
+{
+  "format": "twilight-personal-data",
+  "version": 2,
+  "createdAt": "2026-11-25T00:00:00Z",
+  "data": {
+    "library": {
+      "version": 2,
+      "revision": 1,
+      "tracks": [
+        {
+          "id": "fixture-song",
+          "filePath": "D:/Fixture/Rain.flac",
+          "source": "local",
+          "title": "Rain",
+          "artist": "Echo",
+          "album": "Windows",
+          "duration": 153
+        }
+      ],
+      "folders": [
+        "D:/Fixture"
+      ],
+      "exclusions": []
+    },
+    "music": {
+      "version": 1,
+      "origin": "source-fixture",
+      "dictionaryVersion": 1,
+      "records": {
+        "entities": [
+          {
+            "id": "music_bb9473f3-f920-4c9e-a816-57c52fa47924",
+            "kind": "recording",
+            "title": "Rain",
+            "artist": "Echo",
+            "identity": "source"
+          },
+          {
+            "id": "music_7518349f-126d-4222-97a6-85d63677c258",
+            "kind": "release",
+            "title": "Windows",
+            "artist": "Echo",
+            "identity": "source"
+          },
+          {
+            "id": "music_67c6b63e-3bc4-4b5b-911a-e134e2ff4289",
+            "kind": "album_project",
+            "title": "Windows",
+            "artist": "Echo",
+            "identity": "source"
+          },
+          {
+            "id": "music_eb48db01-6baf-447e-bd41-ec770df2c057",
+            "kind": "artist",
+            "title": "Echo",
+            "artist": "",
+            "identity": "source"
+          }
+        ],
+        "sourceAliases": [
+          {
+            "namespace": "source.recording",
+            "key": "[\"local\",\"d:/fixture/rain.flac\",null,null]",
+            "entity_id": "music_bb9473f3-f920-4c9e-a816-57c52fa47924"
+          },
+          {
+            "namespace": "source.release",
+            "key": "[\"album\",\"local\",\"dir:d:\\\\fixture\\u001fwindows\"]",
+            "entity_id": "music_7518349f-126d-4222-97a6-85d63677c258"
+          },
+          {
+            "namespace": "source.artist",
+            "key": "[\"local\",\"music_bb9473f3-f920-4c9e-a816-57c52fa47924\",\"name\",\"Echo\"]",
+            "entity_id": "music_eb48db01-6baf-447e-bd41-ec770df2c057"
+          }
+        ],
+        "sources": [
+          {
+            "id": "source_e7954c43-59b2-472b-8b22-ae5a2c3c6818",
+            "source_key": "[\"local\",\"d:/fixture/rain.flac\",null,null]",
+            "provider": "local",
+            "track_id": "fixture-song",
+            "recording_id": "music_bb9473f3-f920-4c9e-a816-57c52fa47924",
+            "release_id": "music_7518349f-126d-4222-97a6-85d63677c258",
+            "album_key": "[\"album\",\"local\",\"dir:d:\\\\fixture\\u001fwindows\"]"
+          }
+        ],
+        "identities": [],
+        "identityRefs": [],
+        "explorationRefs": [],
+        "subjects": [],
+        "links": [],
+        "suppressions": [],
+        "identityHistory": [],
+        "linkHistory": [],
+        "overrides": [],
+        "sourcePreferences": [],
+        "artworkOverrides": [],
+        "ratings": [
+          {
+            "profile_id": "default",
+            "target_key": "[\"entity\",\"recording\",\"music_bb9473f3-f920-4c9e-a816-57c52fa47924\"]",
+            "kind": "recording",
+            "steps": 7,
+            "revision": 1,
+            "updated_at": 100
+          }
+        ],
+        "ratingHistory": [
+          {
+            "seq": 1,
+            "profile_id": "default",
+            "target_key": "[\"entity\",\"recording\",\"music_bb9473f3-f920-4c9e-a816-57c52fa47924\"]",
+            "kind": "recording",
+            "steps": 7,
+            "revision": 1,
+            "updated_at": 100,
+            "reason": "set",
+            "event_id": "[\"source-fixture\",\"ratingHistory\",1]"
+          }
+        ],
+        "preferences": [
+          {
+            "profile_id": "default",
+            "target_key": "[\"entity\",\"recording\",\"music_bb9473f3-f920-4c9e-a816-57c52fa47924\"]",
+            "kind": "recording",
+            "state": "ban",
+            "revision": 1,
+            "updated_at": 102
+          }
+        ],
+        "preferenceHistory": [
+          {
+            "seq": 1,
+            "profile_id": "default",
+            "target_key": "[\"entity\",\"recording\",\"music_bb9473f3-f920-4c9e-a816-57c52fa47924\"]",
+            "kind": "recording",
+            "state": "ban",
+            "revision": 1,
+            "updated_at": 102,
+            "reason": "set",
+            "event_id": "[\"source-fixture\",\"preferenceHistory\",1]"
+          }
+        ],
+        "favorites": [],
+        "preferenceRestores": [],
+        "tags": [
+          {
+            "profile_id": "default",
+            "id": "tag-test",
+            "name": "After dark",
+            "normalized_name": "after dark",
+            "name_revision": 1,
+            "members_revision": 1,
+            "updated_at": 102
+          }
+        ],
+        "tagMembers": [
+          {
+            "profile_id": "default",
+            "tag_id": "tag-test",
+            "entity_id": "music_bb9473f3-f920-4c9e-a816-57c52fa47924"
+          }
+        ],
+        "focus": [],
+        "genres": [
+          {
+            "id": "genre:pop",
+            "name": "流行",
+            "name_en": "Pop",
+            "parent_id": null,
+            "dictionary_version": 1,
+            "user_modified": 0
+          },
+          {
+            "id": "genre:rock",
+            "name": "摇滚",
+            "name_en": "Rock",
+            "parent_id": null,
+            "dictionary_version": 1,
+            "user_modified": 0
+          },
+          {
+            "id": "genre:jazz",
+            "name": "爵士",
+            "name_en": "Jazz",
+            "parent_id": null,
+            "dictionary_version": 1,
+            "user_modified": 0
+          },
+          {
+            "id": "genre:classical",
+            "name": "古典",
+            "name_en": "Classical",
+            "parent_id": null,
+            "dictionary_version": 1,
+            "user_modified": 0
+          },
+          {
+            "id": "genre:electronic",
+            "name": "电子",
+            "name_en": "Electronic",
+            "parent_id": null,
+            "dictionary_version": 1,
+            "user_modified": 0
+          },
+          {
+            "id": "genre:folk",
+            "name": "民谣",
+            "name_en": "Folk",
+            "parent_id": null,
+            "dictionary_version": 1,
+            "user_modified": 0
+          },
+          {
+            "id": "genre:blues",
+            "name": "布鲁斯",
+            "name_en": "Blues",
+            "parent_id": null,
+            "dictionary_version": 1,
+            "user_modified": 0
+          },
+          {
+            "id": "genre:hip-hop",
+            "name": "嘻哈",
+            "name_en": "Hip-Hop",
+            "parent_id": null,
+            "dictionary_version": 1,
+            "user_modified": 0
+          },
+          {
+            "id": "genre:rnb",
+            "name": "节奏布鲁斯",
+            "name_en": "R&B",
+            "parent_id": null,
+            "dictionary_version": 1,
+            "user_modified": 0
+          },
+          {
+            "id": "genre:country",
+            "name": "乡村",
+            "name_en": "Country",
+            "parent_id": null,
+            "dictionary_version": 1,
+            "user_modified": 0
+          },
+          {
+            "id": "genre:metal",
+            "name": "金属",
+            "name_en": "Metal",
+            "parent_id": "genre:rock",
+            "dictionary_version": 1,
+            "user_modified": 0
+          },
+          {
+            "id": "genre:soul",
+            "name": "灵魂",
+            "name_en": "Soul",
+            "parent_id": "genre:rnb",
+            "dictionary_version": 1,
+            "user_modified": 0
+          },
+          {
+            "id": "genre:punk",
+            "name": "朋克",
+            "name_en": "Punk",
+            "parent_id": "genre:rock",
+            "dictionary_version": 1,
+            "user_modified": 0
+          },
+          {
+            "id": "genre:ambient",
+            "name": "氛围",
+            "name_en": "Ambient",
+            "parent_id": "genre:electronic",
+            "dictionary_version": 1,
+            "user_modified": 0
+          },
+          {
+            "id": "genre:house",
+            "name": "浩室",
+            "name_en": "House",
+            "parent_id": "genre:electronic",
+            "dictionary_version": 1,
+            "user_modified": 0
+          },
+          {
+            "id": "genre:bebop",
+            "name": "比波普",
+            "name_en": "Bebop",
+            "parent_id": "genre:jazz",
+            "dictionary_version": 1,
+            "user_modified": 0
+          }
+        ],
+        "genreAliases": [
+          {
+            "provider": "*",
+            "normalized": "流行",
+            "value": "流行",
+            "genre_id": "genre:pop",
+            "ignored": 0,
+            "normalization_version": 1,
+            "user_modified": 0
+          },
+          {
+            "provider": "*",
+            "normalized": "pop",
+            "value": "Pop",
+            "genre_id": "genre:pop",
+            "ignored": 0,
+            "normalization_version": 1,
+            "user_modified": 0
+          },
+          {
+            "provider": "*",
+            "normalized": "流行音乐",
+            "value": "流行音乐",
+            "genre_id": "genre:pop",
+            "ignored": 0,
+            "normalization_version": 1,
+            "user_modified": 0
+          },
+          {
+            "provider": "*",
+            "normalized": "摇滚",
+            "value": "摇滚",
+            "genre_id": "genre:rock",
+            "ignored": 0,
+            "normalization_version": 1,
+            "user_modified": 0
+          },
+          {
+            "provider": "*",
+            "normalized": "rock",
+            "value": "Rock",
+            "genre_id": "genre:rock",
+            "ignored": 0,
+            "normalization_version": 1,
+            "user_modified": 0
+          },
+          {
+            "provider": "*",
+            "normalized": "摇滚乐",
+            "value": "摇滚乐",
+            "genre_id": "genre:rock",
+            "ignored": 0,
+            "normalization_version": 1,
+            "user_modified": 0
+          },
+          {
+            "provider": "*",
+            "normalized": "爵士",
+            "value": "爵士",
+            "genre_id": "genre:jazz",
+            "ignored": 0,
+            "normalization_version": 1,
+            "user_modified": 0
+          },
+          {
+            "provider": "*",
+            "normalized": "jazz",
+            "value": "Jazz",
+            "genre_id": "genre:jazz",
+            "ignored": 0,
+            "normalization_version": 1,
+            "user_modified": 0
+          },
+          {
+            "provider": "*",
+            "normalized": "爵士乐",
+            "value": "爵士乐",
+            "genre_id": "genre:jazz",
+            "ignored": 0,
+            "normalization_version": 1,
+            "user_modified": 0
+          },
+          {
+            "provider": "*",
+            "normalized": "古典",
+            "value": "古典",
+            "genre_id": "genre:classical",
+            "ignored": 0,
+            "normalization_version": 1,
+            "user_modified": 0
+          },
+          {
+            "provider": "*",
+            "normalized": "classical",
+            "value": "Classical",
+            "genre_id": "genre:classical",
+            "ignored": 0,
+            "normalization_version": 1,
+            "user_modified": 0
+          },
+          {
+            "provider": "*",
+            "normalized": "古典音乐",
+            "value": "古典音乐",
+            "genre_id": "genre:classical",
+            "ignored": 0,
+            "normalization_version": 1,
+            "user_modified": 0
+          },
+          {
+            "provider": "*",
+            "normalized": "电子",
+            "value": "电子",
+            "genre_id": "genre:electronic",
+            "ignored": 0,
+            "normalization_version": 1,
+            "user_modified": 0
+          },
+          {
+            "provider": "*",
+            "normalized": "electronic",
+            "value": "Electronic",
+            "genre_id": "genre:electronic",
+            "ignored": 0,
+            "normalization_version": 1,
+            "user_modified": 0
+          },
+          {
+            "provider": "*",
+            "normalized": "电子音乐",
+            "value": "电子音乐",
+            "genre_id": "genre:electronic",
+            "ignored": 0,
+            "normalization_version": 1,
+            "user_modified": 0
+          },
+          {
+            "provider": "*",
+            "normalized": "民谣",
+            "value": "民谣",
+            "genre_id": "genre:folk",
+            "ignored": 0,
+            "normalization_version": 1,
+            "user_modified": 0
+          },
+          {
+            "provider": "*",
+            "normalized": "folk",
+            "value": "Folk",
+            "genre_id": "genre:folk",
+            "ignored": 0,
+            "normalization_version": 1,
+            "user_modified": 0
+          },
+          {
+            "provider": "*",
+            "normalized": "布鲁斯",
+            "value": "布鲁斯",
+            "genre_id": "genre:blues",
+            "ignored": 0,
+            "normalization_version": 1,
+            "user_modified": 0
+          },
+          {
+            "provider": "*",
+            "normalized": "blues",
+            "value": "Blues",
+            "genre_id": "genre:blues",
+            "ignored": 0,
+            "normalization_version": 1,
+            "user_modified": 0
+          },
+          {
+            "provider": "*",
+            "normalized": "蓝调",
+            "value": "蓝调",
+            "genre_id": "genre:blues",
+            "ignored": 0,
+            "normalization_version": 1,
+            "user_modified": 0
+          },
+          {
+            "provider": "*",
+            "normalized": "嘻哈",
+            "value": "嘻哈",
+            "genre_id": "genre:hip-hop",
+            "ignored": 0,
+            "normalization_version": 1,
+            "user_modified": 0
+          },
+          {
+            "provider": "*",
+            "normalized": "hip-hop",
+            "value": "Hip-Hop",
+            "genre_id": "genre:hip-hop",
+            "ignored": 0,
+            "normalization_version": 1,
+            "user_modified": 0
+          },
+          {
+            "provider": "*",
+            "normalized": "hip hop",
+            "value": "hip hop",
+            "genre_id": "genre:hip-hop",
+            "ignored": 0,
+            "normalization_version": 1,
+            "user_modified": 0
+          },
+          {
+            "provider": "*",
+            "normalized": "hiphop",
+            "value": "hiphop",
+            "genre_id": "genre:hip-hop",
+            "ignored": 0,
+            "normalization_version": 1,
+            "user_modified": 0
+          },
+          {
+            "provider": "*",
+            "normalized": "节奏布鲁斯",
+            "value": "节奏布鲁斯",
+            "genre_id": "genre:rnb",
+            "ignored": 0,
+            "normalization_version": 1,
+            "user_modified": 0
+          },
+          {
+            "provider": "*",
+            "normalized": "r&b",
+            "value": "R&B",
+            "genre_id": "genre:rnb",
+            "ignored": 0,
+            "normalization_version": 1,
+            "user_modified": 0
+          },
+          {
+            "provider": "*",
+            "normalized": "rhythm and blues",
+            "value": "rhythm and blues",
+            "genre_id": "genre:rnb",
+            "ignored": 0,
+            "normalization_version": 1,
+            "user_modified": 0
+          },
+          {
+            "provider": "*",
+            "normalized": "rnb",
+            "value": "rnb",
+            "genre_id": "genre:rnb",
+            "ignored": 0,
+            "normalization_version": 1,
+            "user_modified": 0
+          },
+          {
+            "provider": "*",
+            "normalized": "乡村",
+            "value": "乡村",
+            "genre_id": "genre:country",
+            "ignored": 0,
+            "normalization_version": 1,
+            "user_modified": 0
+          },
+          {
+            "provider": "*",
+            "normalized": "country",
+            "value": "Country",
+            "genre_id": "genre:country",
+            "ignored": 0,
+            "normalization_version": 1,
+            "user_modified": 0
+          },
+          {
+            "provider": "*",
+            "normalized": "乡村音乐",
+            "value": "乡村音乐",
+            "genre_id": "genre:country",
+            "ignored": 0,
+            "normalization_version": 1,
+            "user_modified": 0
+          },
+          {
+            "provider": "*",
+            "normalized": "金属",
+            "value": "金属",
+            "genre_id": "genre:metal",
+            "ignored": 0,
+            "normalization_version": 1,
+            "user_modified": 0
+          },
+          {
+            "provider": "*",
+            "normalized": "metal",
+            "value": "Metal",
+            "genre_id": "genre:metal",
+            "ignored": 0,
+            "normalization_version": 1,
+            "user_modified": 0
+          },
+          {
+            "provider": "*",
+            "normalized": "重金属",
+            "value": "重金属",
+            "genre_id": "genre:metal",
+            "ignored": 0,
+            "normalization_version": 1,
+            "user_modified": 0
+          },
+          {
+            "provider": "*",
+            "normalized": "heavy metal",
+            "value": "heavy metal",
+            "genre_id": "genre:metal",
+            "ignored": 0,
+            "normalization_version": 1,
+            "user_modified": 0
+          },
+          {
+            "provider": "*",
+            "normalized": "灵魂",
+            "value": "灵魂",
+            "genre_id": "genre:soul",
+            "ignored": 0,
+            "normalization_version": 1,
+            "user_modified": 0
+          },
+          {
+            "provider": "*",
+            "normalized": "soul",
+            "value": "Soul",
+            "genre_id": "genre:soul",
+            "ignored": 0,
+            "normalization_version": 1,
+            "user_modified": 0
+          },
+          {
+            "provider": "*",
+            "normalized": "灵魂乐",
+            "value": "灵魂乐",
+            "genre_id": "genre:soul",
+            "ignored": 0,
+            "normalization_version": 1,
+            "user_modified": 0
+          },
+          {
+            "provider": "*",
+            "normalized": "朋克",
+            "value": "朋克",
+            "genre_id": "genre:punk",
+            "ignored": 0,
+            "normalization_version": 1,
+            "user_modified": 0
+          },
+          {
+            "provider": "*",
+            "normalized": "punk",
+            "value": "Punk",
+            "genre_id": "genre:punk",
+            "ignored": 0,
+            "normalization_version": 1,
+            "user_modified": 0
+          },
+          {
+            "provider": "*",
+            "normalized": "punk rock",
+            "value": "punk rock",
+            "genre_id": "genre:punk",
+            "ignored": 0,
+            "normalization_version": 1,
+            "user_modified": 0
+          },
+          {
+            "provider": "*",
+            "normalized": "氛围",
+            "value": "氛围",
+            "genre_id": "genre:ambient",
+            "ignored": 0,
+            "normalization_version": 1,
+            "user_modified": 0
+          },
+          {
+            "provider": "*",
+            "normalized": "ambient",
+            "value": "Ambient",
+            "genre_id": "genre:ambient",
+            "ignored": 0,
+            "normalization_version": 1,
+            "user_modified": 0
+          },
+          {
+            "provider": "*",
+            "normalized": "浩室",
+            "value": "浩室",
+            "genre_id": "genre:house",
+            "ignored": 0,
+            "normalization_version": 1,
+            "user_modified": 0
+          },
+          {
+            "provider": "*",
+            "normalized": "house",
+            "value": "House",
+            "genre_id": "genre:house",
+            "ignored": 0,
+            "normalization_version": 1,
+            "user_modified": 0
+          },
+          {
+            "provider": "*",
+            "normalized": "比波普",
+            "value": "比波普",
+            "genre_id": "genre:bebop",
+            "ignored": 0,
+            "normalization_version": 1,
+            "user_modified": 0
+          },
+          {
+            "provider": "*",
+            "normalized": "bebop",
+            "value": "Bebop",
+            "genre_id": "genre:bebop",
+            "ignored": 0,
+            "normalization_version": 1,
+            "user_modified": 0
+          }
+        ],
+        "genreOverrides": [],
+        "genreImportOverrides": [],
+        "genreImportNodes": [],
+        "genreAliasBridges": [],
+        "performances": [],
+        "performanceRelations": [],
+        "legacyBindings": [],
+        "legacyDocuments": [],
+        "legacyAlbums": [],
+        "legacyInputs": [],
+        "legacyHistory": [],
+        "membershipAdded": [
+          {
+            "source_key": "[\"local\",\"d:/fixture/rain.flac\",null,null]",
+            "added_at": "1795576999346"
+          }
+        ],
+        "historyWatermarks": [
+          {
+            "kind": "ratingHistory",
+            "seq": 1
+          },
+          {
+            "kind": "preferenceHistory",
+            "seq": 1
+          },
+          {
+            "kind": "identityHistory",
+            "seq": 0
+          },
+          {
+            "kind": "linkHistory",
+            "seq": 0
+          }
+        ]
+      }
+    }
+  }
+}

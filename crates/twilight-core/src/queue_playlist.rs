@@ -1,0 +1,293 @@
+//! A playlist picker is bound to the clicked occurrence, never to the moving playhead.
+use crate::{CoreError, CoreResult, TwilightRuntime};
+use serde_json::{Value, json};
+use twilight_db::QueueEntryView;
+
+#[derive(Clone, Debug)]
+pub struct Target {
+    pub queue_id: String,
+    pub revision: i64,
+    pub entry: QueueEntryView,
+    pub snapshot: Value,
+}
+impl Target {
+    pub fn capture(
+        rt: &TwilightRuntime,
+        queue: &str,
+        revision: i64,
+        entry: &str,
+    ) -> CoreResult<Self> {
+        let entry = rt
+            .app()
+            .playback()
+            .queue_entry_fenced(queue, revision, entry)?;
+        let snapshot = rt
+            .app()
+            .db()
+            .read(|conn| twilight_db::queue_playlist::snapshot(conn, &entry))?;
+        Ok(Self {
+            queue_id: queue.into(),
+            revision,
+            entry,
+            snapshot,
+        })
+    }
+    pub fn label(&self) -> String {
+        let title = self.snapshot["title"]
+            .as_str()
+            .unwrap_or(&self.entry.track_id);
+        match self.snapshot["artist"].as_str().filter(|s| !s.is_empty()) {
+            Some(artist) => format!("{title} · {artist}"),
+            None => title.into(),
+        }
+    }
+    pub fn append_local(
+        &self,
+        rt: &TwilightRuntime,
+        id: Option<&str>,
+        name: &str,
+    ) -> CoreResult<(String, usize)> {
+        Ok(twilight_db::queue_playlist::append(
+            rt.app().db(),
+            &self.queue_id,
+            self.revision,
+            &self.entry.entry_id,
+            id,
+            name,
+        )?)
+    }
+    pub fn source(&self) -> Option<String> {
+        let raw = self.snapshot["source"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                let id = &self.entry.track_id;
+                if id.starts_with(['/', '\\'])
+                    || (id.as_bytes().get(1) == Some(&b':')
+                        && matches!(id.as_bytes().get(2), Some(b'/' | b'\\')))
+                {
+                    return None;
+                }
+                id.split_once(':').map(|s| s.0)
+            })?;
+        let id = raw.trim().to_lowercase();
+        (id != "local" && !id.is_empty()).then_some(id)
+    }
+    pub fn remote_id(&self, provider: &str) -> CoreResult<Value> {
+        self.remote_id_for(provider, crate::i18n::AppLocale::ZhCn)
+    }
+    pub fn remote_id_for(
+        &self,
+        provider: &str,
+        locale: crate::i18n::AppLocale,
+    ) -> CoreResult<Value> {
+        if provider == "ncm" {
+            if let Some(id) = self.snapshot["ncmSongId"]
+                .as_u64()
+                .or_else(|| self.snapshot["ncmSongId"].as_str()?.parse().ok())
+                .or_else(|| self.entry.track_id.strip_prefix("ncm:")?.parse().ok())
+                .filter(|n| *n > 0 && *n <= 9_007_199_254_740_991)
+            {
+                return Ok(id.into());
+            }
+        } else if let Some(id) = self
+            .entry
+            .track_id
+            .strip_prefix(&format!("{provider}:"))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Ok(id.into());
+        }
+        Err(CoreError::invalid_arg(crate::i18n::pick(
+            locale,
+            "该曲目缺少可写入云端歌单的歌曲 ID",
+            "This track is missing a song ID writable to a cloud playlist",
+        )))
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Provider {
+    pub id: String,
+    pub plugin: String,
+    pub name: String,
+    pub writable: bool,
+    pub can_create: bool,
+    pub playlists: Vec<Value>,
+    pub error: Option<String>,
+    generation: u64,
+}
+impl Provider {
+    pub fn same_account(&self, other: &Self) -> bool {
+        self.id == other.id && self.plugin == other.plugin && self.generation == other.generation
+    }
+    async fn live(&self, rt: &TwilightRuntime) -> CoreResult<()> {
+        if rt
+            .plugin_manager()
+            .account_generation(&self.plugin, &self.id)
+            .await
+            != Some(self.generation)
+        {
+            return Err(CoreError::Conflict(
+                crate::i18n::pick(
+                    rt.app().resolved_locale(),
+                    "音源或账号已变化，请重新打开歌单",
+                    "Audio source or account changed; please reopen the playlist",
+                )
+                .into(),
+            ));
+        }
+        Ok(())
+    }
+    pub async fn load(rt: &TwilightRuntime, target: &Target) -> CoreResult<Option<Self>> {
+        let locale = rt.app().resolved_locale();
+        let Some(source) = target.source() else {
+            return Ok(None);
+        };
+        let Some(reg) = rt
+            .plugin_manager()
+            .list_registered_providers()
+            .await
+            .into_iter()
+            .find(|p| p.id == source)
+        else {
+            return Ok(None);
+        };
+        let has = |method: &str| reg.supported_methods.iter().any(|m| m == method);
+        let writable = has("fetchUserLibrary") && has("addTracksToPlaylist");
+        let can_create = writable && has("createPlaylist");
+        let generation = rt
+            .plugin_manager()
+            .account_generation(&reg.plugin_id, &reg.id)
+            .await
+            .ok_or_else(|| {
+                CoreError::Conflict(
+                    crate::i18n::pick(locale, "音源已停用", "Audio source is disabled").into(),
+                )
+            })?;
+        let mut p = Self {
+            id: reg.id,
+            plugin: reg.plugin_id,
+            name: reg.name,
+            writable,
+            can_create,
+            playlists: Vec::new(),
+            error: None,
+            generation,
+        };
+        if writable {
+            let result: CoreResult<Vec<Value>> = async {
+                let v = rt
+                    .plugin_manager()
+                    .invoke_account_provider(
+                        &p.plugin,
+                        &p.id,
+                        p.generation,
+                        "fetchUserLibrary",
+                        &[json!(false)],
+                    )
+                    .await?;
+                p.live(rt).await?;
+                Ok(v["playlists"]
+                    .as_array()
+                    .ok_or_else(|| {
+                        CoreError::Conflict(
+                            crate::i18n::pick(
+                                locale,
+                                "音源歌单响应不完整",
+                                "Provider playlist response is incomplete",
+                            )
+                            .into(),
+                        )
+                    })?
+                    .iter()
+                    .filter(|v| v["owned"] == true)
+                    .cloned()
+                    .collect())
+            }
+            .await;
+            match result {
+                Ok(rows) => p.playlists = rows,
+                Err(e) => p.error = Some(e.to_string()),
+            }
+        }
+        Ok(Some(p))
+    }
+    pub async fn add(
+        &self,
+        rt: &TwilightRuntime,
+        target: &Target,
+        playlist: Value,
+    ) -> CoreResult<()> {
+        let locale = rt.app().resolved_locale();
+        self.live(rt).await?;
+        if !self.writable {
+            return Err(CoreError::invalid_arg(crate::i18n::pick(
+                locale,
+                "音源不支持写入歌单",
+                "Provider does not support writing to playlists",
+            )));
+        }
+        let track = target.remote_id_for(&self.id, locale)?;
+        let reply = rt
+            .plugin_manager()
+            .invoke_account_provider(
+                &self.plugin,
+                &self.id,
+                self.generation,
+                "addTracksToPlaylist",
+                &[playlist, json!([track])],
+            )
+            .await?;
+        if reply == false {
+            return Err(CoreError::Conflict(
+                crate::i18n::pick(
+                    locale,
+                    "音源未确认添加歌单操作",
+                    "Provider did not confirm adding to playlist",
+                )
+                .into(),
+            ));
+        }
+        Ok(())
+    }
+    pub async fn create(
+        &self,
+        rt: &TwilightRuntime,
+        target: &Target,
+        name: &str,
+    ) -> CoreResult<Value> {
+        let locale = rt.app().resolved_locale();
+        self.live(rt).await?;
+        target.remote_id_for(&self.id, locale)?;
+        if !self.can_create {
+            return Err(CoreError::invalid_arg(crate::i18n::pick(
+                locale,
+                "音源不支持创建歌单",
+                "Provider does not support creating playlists",
+            )));
+        }
+        let created = rt
+            .plugin_manager()
+            .invoke_account_provider(
+                &self.plugin,
+                &self.id,
+                self.generation,
+                "createPlaylist",
+                &[json!(name)],
+            )
+            .await?;
+        if !created["id"].is_string() && !created["id"].is_number() {
+            return Err(CoreError::Conflict(
+                crate::i18n::pick(
+                    locale,
+                    "创建歌单响应缺少标识",
+                    "Create playlist response is missing ID",
+                )
+                .into(),
+            ));
+        }
+        Ok(created)
+    }
+}

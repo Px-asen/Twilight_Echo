@@ -1,0 +1,5 @@
+The unmodified Bilibili plugin entry and manifest in this directory are from
+com.twilightecho.provider.bilibili 0.1.18, distributed in the project's
+official plugin index. Source: https://github.com/Px-asen/Twilight-Echo-plugins
+Author (manifest): Px-asen. License: Apache-2.0 (see LICENSE).
+The host tests use invented account/API/media data, not a live account.

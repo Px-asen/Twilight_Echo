@@ -1,0 +1,40 @@
+[package]
+name = "twilight-bridge"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "LAN Audio Bridge, mDNS discovery, clock-synced multi-room playback, and remote control"
+
+[lints]
+workspace = true
+
+[dependencies]
+tae.workspace = true
+tae-sys.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+
+base64 = "0.22"
+bytes = "1"
+getrandom = "0.4"
+httparse = "1.10"
+parking_lot = "0.12"
+quick-xml = "0.41"
+reqwest = { version = "0.13", features = ["json", "stream"] }
+ring = "0.17"
+rustls = "0.23"
+rustls-pki-types = "1"
+sha2 = "0.10"
+socket2 = "0.6"
+subtle = "2.6"
+tokio-rustls = "0.26"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3.27"

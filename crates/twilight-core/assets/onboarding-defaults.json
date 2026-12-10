@@ -1,0 +1,169 @@
+{
+  "playerBar": {
+    "mode": "standard",
+    "modeSource": "theme",
+    "playingPageMode": "inherit",
+    "visibility": "visible",
+    "playingPageVisibility": "inherit",
+    "compactVisualizerEnabled": true,
+    "layout": {
+      "standard": {
+        "left": [
+          "cover",
+          "trackInfo"
+        ],
+        "center": [
+          "transport"
+        ],
+        "right": [
+          "favorite",
+          "playMode",
+          "volume",
+          "queue",
+          "miniPlayer",
+          "desktopLyrics",
+          "hifi"
+        ]
+      },
+      "mini": {
+        "left": [
+          "playPause"
+        ],
+        "center": [],
+        "right": [
+          "playMode",
+          "volume",
+          "queue",
+          "hifi",
+          "exitPlayingPage"
+        ]
+      },
+      "compact": {
+        "left": [
+          "cover",
+          "trackInfo",
+          "favorite",
+          "miniPlayer"
+        ],
+        "center": [
+          "playMode",
+          "transport",
+          "equalizer"
+        ],
+        "right": [
+          "time",
+          "hifi",
+          "volume",
+          "desktopLyrics",
+          "queue",
+          "exitPlayingPage"
+        ]
+      }
+    },
+    "revealThresholdPx": 120,
+    "hideDelayMs": 900
+  },
+  "miniPlayer": {
+    "windowX": -1,
+    "windowY": -1,
+    "windowWidth": 440,
+    "windowHeight": 184,
+    "alwaysOnTop": false,
+    "showInTaskbar": true,
+    "positionLocked": false,
+    "showRemaining": false,
+    "activeStyleId": "aurora-glass",
+    "profiles": {
+      "aurora-glass": {
+        "background": {
+          "kind": "cover",
+          "solidColor": "#0a0c10",
+          "fallbackColor": "#0a0c10",
+          "gradientStart": "#1b252b",
+          "gradientEnd": "#080b0f",
+          "gradientAngle": 138,
+          "imageUrl": "",
+          "imageFit": "cover",
+          "blur": 40,
+          "brightness": 84,
+          "saturation": 150,
+          "opacity": 72,
+          "overlayColor": "#05070b",
+          "overlayOpacity": 34
+        },
+        "appearance": {
+          "accentMode": "track",
+          "accentColor": "#8fa8b5",
+          "textMode": "auto",
+          "primaryTextColor": "#ffffff",
+          "mutedTextColor": "#b8b7c2",
+          "fontFamily": "'Inter', 'MiSans', 'Microsoft YaHei UI', system-ui, sans-serif",
+          "surfaceOpacity": 62,
+          "glassBlur": 24,
+          "cornerRadius": 22,
+          "borderWidth": 1,
+          "borderColor": "rgba(255, 255, 255, 0.10)",
+          "shadowStrength": 80,
+          "shadowColor": "#000000"
+        },
+        "layout": {
+          "preference": "auto"
+        },
+        "visibility": {
+          "artwork": true,
+          "album": true,
+          "equalizer": true,
+          "time": true,
+          "volume": true,
+          "playMode": true,
+          "queuePosition": true
+        }
+      },
+      "porcelain": {
+        "background": {
+          "kind": "cover",
+          "solidColor": "#f4f5fb",
+          "fallbackColor": "#f4f5fb",
+          "gradientStart": "#ffffff",
+          "gradientEnd": "#f1f3fc",
+          "gradientAngle": 145,
+          "imageUrl": "",
+          "imageFit": "cover",
+          "blur": 40,
+          "brightness": 118,
+          "saturation": 120,
+          "opacity": 34,
+          "overlayColor": "#f5f7ff",
+          "overlayOpacity": 52
+        },
+        "appearance": {
+          "accentMode": "custom",
+          "accentColor": "#5966d9",
+          "textMode": "auto",
+          "primaryTextColor": "#1b2034",
+          "mutedTextColor": "#656a7b",
+          "fontFamily": "'Inter', 'MiSans', 'Microsoft YaHei UI', system-ui, sans-serif",
+          "surfaceOpacity": 78,
+          "glassBlur": 20,
+          "cornerRadius": 22,
+          "borderWidth": 1,
+          "borderColor": "#d7d9e5",
+          "shadowStrength": 35,
+          "shadowColor": "#1b2034"
+        },
+        "layout": {
+          "preference": "auto"
+        },
+        "visibility": {
+          "artwork": true,
+          "album": true,
+          "equalizer": true,
+          "time": true,
+          "volume": true,
+          "playMode": true,
+          "queuePosition": true
+        }
+      }
+    }
+  }
+}

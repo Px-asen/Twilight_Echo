@@ -1,0 +1,43 @@
+# Twilight Echo · Windows GPUI 便携预览版
+
+将整个 ZIP 解压到一个新文件夹，双击 `TwilightEcho-GPUI\twilight-echo-gpui.exe`。不用安装 Node、Rust 或 Electron；不要把 EXE 从旁边的 DLL、音频子进程和资源目录中单独移走。此包用于 Windows x64。网页登录和通用 HTML 插件界面按需使用系统的 Microsoft Edge WebView2 Runtime。
+
+首次打开使用独立资料目录 `%LOCALAPPDATA%\TwilightEchoGPUI\portable-preview`。此模式不自动导入 Electron 曲库、不替换开始菜单的 Electron 快捷方式，也不下载或运行 Electron 安装程序。需要改用其他预览资料目录时，在启动前设置 `TWILIGHT_GPUI_PROFILE`。保留包内的 `gpui-preview.txt`：它同时是独立预览模式的标识。
+
+**导入设置：** 在「设置 → 备份与重置」选择 Electron v2 设置文件，先核对预览，再确认覆盖。打开文件后取消，不会写入设置。「个人音乐数据备份」是另一个入口。
+
+**如果仍在使用旧包：** 早期数据库版本 17 的便携预览包和安装版会在选文件后直接写入，也会在重置播放与音效时改到输出设置。请勿在这两个旧版本上执行这两项操作；先退出并备份整个 GPUI 资料目录，再升级。
+
+**替换或退回预览版：** 完全退出播放器，先备份整个预览资料目录；把新版本解压到另一处。若要退回旧版，请同时恢复旧程序目录及其匹配的资料目录备份，不要让旧版直接读取已升级的数据库。原版客户端和原版资料目录不需要改动。
+
+**检查安装内容：** 在 PowerShell 运行以下命令，报告目录须尚未存在：
+
+```powershell
+$p = Start-Process -FilePath .\twilight-echo-gpui.exe -ArgumentList '--check-installation', 'installation-check' -WindowStyle Hidden -Wait -PassThru
+$p.ExitCode
+```
+
+成功返回 0，生成 `installation-check\installation-check.json`。程序使用临时资料、不可见的 GPUI 窗口和内存音频输出；会实际启动音频子进程，并在包内的独立插件子进程中加载内置网易云插件、读取本地插件索引。报告中的 `audioHostPid`、`pluginHostPid` 和 `pluginIsolation: "subprocess"` 可用于核对。Windows 构建会保存 `window.png`：它来自应用自身的 GPU 画面，不会截取桌面。这项检查不播放音乐，也不验证声卡、真实账号或硬件直通。
+
+## 从仓库制作一份包
+
+在已配置 Windows x64 工具链、已安装 Node.js 并准备好 `resources/audio-engine` 的移植目录下：
+
+```powershell
+cargo build --release --locked -j 2 -p twilight-app --bin twilight-echo-gpui -p tae --bin twilight-audio-host -p twilight-plugins --bin twilight-plugin-host -p twilight-server --bin twilight-server
+node scripts/package-gpui-windows.cjs release dist/gpui-candidate
+```
+
+制作每用户安装程序时，安装 NSIS 和完整的 7-Zip，再运行 `node scripts/package-gpui-managed-windows.cjs release dist/gpui-installer`。可通过 `MAKENSIS_EXE` 和 `SEVENZIP_EXE` 指定工具路径。
+
+将验收留给人工时，在打包命令末尾增加 `--manual-acceptance`。该模式生成并解包成品，报告标记为 `pending-manual`，不会启动播放器或服务端；下文启动与服务端运行回执仅由默认检查模式生成。
+
+制作调试包时，构建相同的四个程序，去掉 `--release`，再将打包参数改为 `debug`。脚本使用原项目锁定版本的 AutoMix ZIP 解码器，首次构建需有对应构建缓存或网络；用户运行时不会下载解码器。分轨增强模型包仍按原版方式另行安装。
+
+输出包括 ZIP、解压可运行的目录，以及从 ZIP 在仓库外解压后生成的验证报告。目标目录必须不存在。此交付不安装系统服务、不注册文件关联，不替代正式安装程序与升级通道。
+
+`verification/server-check.json` 另外记录同包服务端在系统 PATH、独立资料和 Bridge PCM 下的启动、健康检查、正常停止及备份恢复。它不使用播放器资料，也不注册服务。
+
+## 便携包与安装版从哪里更新
+
+便携版从发布页取得完整 GPUI ZIP，解压到新目录。普通 GPUI 桌面构建在共享发布列表中只接受同架构的 `TwilightEcho-GPUI-<版本>-<架构>-setup.exe` 安装程序；不会选 Electron 安装程序、音频助手或便携压缩包。更新器使用 GPUI 专用缓存，从旧缓存只继承自动检查开关、频道和间隔。正式安装程序尚未发布时，更新服务会说明没有匹配的软件包。

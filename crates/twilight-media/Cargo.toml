@@ -1,0 +1,36 @@
+[package]
+name = "twilight-media"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Audio tag parsing/writing, CUE sheets, AMLL TTML/LRC lyrics, and artwork pipeline"
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+url.workspace = true
+percent-encoding = "2.3.2"
+
+lofty = "0.25.5"
+encoding_rs = "0.8.44"
+roxmltree = "0.21.2"
+quick-xml = "0.41.0"
+flate2 = "1.1.11"
+aes = "0.9.4"
+des = "0.9.0"
+ecb = { version = "0.2.1", features = ["alloc", "block-padding"] }
+cipher = "0.5"
+sha2 = "0.10.9"
+base64 = "0.22.1"
+regex = "1.13.2"
+unicode-normalization = "0.1.26"
+chrono = { version = "0.4.45", features = ["serde"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"

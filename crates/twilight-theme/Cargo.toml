@@ -1,0 +1,23 @@
+[package]
+name = "twilight-theme"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Theme token system, appearance layers, Theme Studio / Workshop compiler, and .tep / theme archive support"
+
+[lints]
+workspace = true
+
+[dependencies]
+base64 = "0.22"
+indexmap.workspace = true
+lightningcss = { version = "1.0.0-alpha.68", default-features = false, features = ["visitor"] }
+parcel_selectors = "0.28.3"
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+thiserror.workspace = true
+url.workspace = true
+zip = { version = "2.4", default-features = false, features = ["deflate"] }

@@ -1,0 +1,6 @@
+[
+  {"id":"auto","label":"系统默认","isDefault":true,"dopSupportState":"runtime-probed","nativeDsdSupportState":"unsupported"},
+  {"id":"usb:dac","backend":"asio","label":"Studio USB DAC","channels":2,"bitDepths":[16,24,32],"sampleRates":[44100,192000],"dopCarrierSampleRates":[176400],"nativeDsdSampleFormats":["DSDInt8LSB1"],"capabilityReason":"Driver reported carrier and native formats."},
+  {"id":"asio:untested","label":"ASIO 未探测设备","backend":"asio","channels":2,"capabilityReason":"No probe returned."},
+  {"id":"wasapi:speaker","label":"桌面扬声器","backend":"wasapi","channels":2,"sampleRates":[44100,48000],"bitDepths":[16,24],"supportsDop":false,"supportsNativeDsd":false}
+]

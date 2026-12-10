@@ -372,7 +372,7 @@ function validateMingwNativeDependencyConfiguration({
   const expected = {
     VCPKG_INSTALLED_DIR: installRoot,
     VCPKG_TARGET_TRIPLET: 'x64-mingw-static',
-    TAE_BUILD_NAPI: 'ON',
+    TAE_BUILD_NAPI: 'OFF',
     FFMPEG_FOUND: 'TRUE'
   }
   const issues = []

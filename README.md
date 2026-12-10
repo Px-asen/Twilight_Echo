@@ -154,18 +154,7 @@
 
 ## 下载与安装
 
-**[前往 GitHub Releases 下载最新版本 →](https://github.com/Px-asen/Twilight_Echo/releases/latest)**
-
-| 平台 | 推荐安装包 | 安装说明 |
-| :--- | :--- | :--- |
-| **Windows 10 / 11** | `*-setup.exe` | 下载后直接运行安装向导，选择安装目录即可完成安装与桌面快捷方式创建。 |
-| **macOS** | `*-mac-arm64.dmg` (Apple 芯片)<br />`*-mac-x64.dmg` (Intel 芯片) | 拖入 Applications 即可。首次打开如遇系统提示，可右键应用选择「打开」，或在终端运行 `xattr -dr com.apple.quarantine /Applications/TwilightEcho.app`。 |
-| **Linux (x64)** | `*.AppImage` / `*.deb` / `*.rpm` / `*.tar.gz` | `.AppImage` 赋予执行权限后可直接运行；Debian/Ubuntu 推荐使用 `.deb`，Fedora/RHEL 推荐使用 `.rpm`。 |
-
-> macOS（CoreAudio）与 Linux（ALSA）已有实现和安装包，但尚未经过与 Windows 同等级别的发布和真实设备验证。
-
-> [!TIP]
-> 每个发布版本均附带同名的 `.sha256` 校验文件。首次启动 Twilight Echo 时，跟随引导向导即可在 1 分钟内完成音乐目录导入、外观风格与输出设备配置。
+此分支维护基于 GPUI 0.3.0 的 Windows x64 客户端和 Rust 服务端。按[便携版指南](./docs/GPUI_PORTABLE.md)构建 ZIP 或安装程序。便携版使用独立资料目录，可从旧版导入用户数据。
 
 ---
 

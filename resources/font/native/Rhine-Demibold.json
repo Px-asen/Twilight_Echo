@@ -1,0 +1,9 @@
+{
+  "file": "Rhine-Demibold.ttf",
+  "family": "Twilight Rhine Demibold",
+  "weight": 600,
+  "source": "resources/font/rhine/MiSans-Demibold.woff2",
+  "consumer": "com.twilightecho.experience.rhine-lab/0.2.9",
+  "characters": 29571,
+  "artistAdvanceAt12px": 349.224
+}

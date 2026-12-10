@@ -1,0 +1,110 @@
+{
+  "replayGain": {
+    "mode": "track",
+    "preampDb": 0,
+    "fallbackDb": 0,
+    "clip": true
+  },
+  "equalizer": {
+    "mode": "parametric",
+    "preampDb": 0,
+    "bands": []
+  },
+  "dynamicEqualizer": {
+    "bands": []
+  },
+  "convolver": {
+    "impulseResponsePath": "",
+    "wet": 1,
+    "dry": 0
+  },
+  "crossfeed": {
+    "algorithm": "custom",
+    "strength": 0.35,
+    "delayMs": 0.35,
+    "cutoffHz": 700
+  },
+  "channelMatrix": {
+    "layout": "stereo",
+    "matrix": [
+      1,
+      0,
+      0,
+      1
+    ]
+  },
+  "channelStrip": {
+    "channels": [
+      {
+        "gainDb": 0,
+        "delayMs": 0,
+        "polarityInverted": false,
+        "muted": false
+      },
+      {
+        "gainDb": 0,
+        "delayMs": 0,
+        "polarityInverted": false,
+        "muted": false
+      }
+    ]
+  },
+  "bassManagement": {
+    "crossoverHz": 80,
+    "lfeGainDb": 0
+  },
+  "gate": {
+    "thresholdDb": -60,
+    "attackMs": 2,
+    "releaseMs": 120
+  },
+  "compressor": {
+    "thresholdDb": -18,
+    "ratio": 2,
+    "attackMs": 15,
+    "releaseMs": 180,
+    "makeupDb": 0
+  },
+  "multibandCompressor": {
+    "crossoversHz": [
+      240
+    ],
+    "bands": [
+      {
+        "thresholdDb": -18,
+        "ratio": 2,
+        "attackMs": 15,
+        "releaseMs": 180,
+        "makeupDb": 0,
+        "enabled": true
+      },
+      {
+        "thresholdDb": -18,
+        "ratio": 2,
+        "attackMs": 15,
+        "releaseMs": 180,
+        "makeupDb": 0,
+        "enabled": true
+      }
+    ]
+  },
+  "stereoField": {
+    "width": 1,
+    "balance": 0,
+    "midGainDb": 0,
+    "sideGainDb": 0
+  },
+  "loudnessContour": {
+    "amount": 0,
+    "referenceVolume": 0.75
+  },
+  "truePeakLimiter": {
+    "ceilingDb": -0.1,
+    "attackMs": 0.2,
+    "releaseMs": 80,
+    "lookaheadMs": 1
+  },
+  "meter": {},
+  "nativePlugin": {},
+  "vst3Plugin": {}
+}

@@ -1,0 +1,6 @@
+Echo Assistant (回声助手), by Pxasen, from Twilight-Echo-plugins
+https://github.com/Px-asen/Twilight-Echo-plugins/tree/main/plugins/echo-assistant
+
+GPUI compatibility adaptation of version 0.2.0. Original license: Apache-2.0;
+see LICENSE. This independently identified plugin uses the host's private
+storage and the GPUI chat panel rather than the Node filesystem and HTML bundle.

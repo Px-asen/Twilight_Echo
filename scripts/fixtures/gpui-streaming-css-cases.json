@@ -1,0 +1,20 @@
+[
+  {"name":"home-baseline","surface":"streaming","state":"normal","width":1180,"css":""},
+  {"name":"home-normal-loses","surface":"streaming","state":"normal","width":1180,"css":".music-hero{border-radius:3px}.music-track-meta strong{font-size:20px;color:#bf397a}"},
+  {"name":"home-authored","surface":"streaming","state":"normal","width":1180,"css":".music-home{--provider-accent:#86568c!important;--music-muted:#856447;--music-hero-text:#f4eadf;--music-hero-surface:#274c55;--music-hero-surface-deep:#345964}.music-hero{border-radius:10px!important}.music-hero h2{font-size:47px!important;color:#f5dcba!important}.music-primary{background:#d6bb95!important;color:#314c52!important;border-radius:9px!important}.music-track{background:#e3ece8!important}.music-track-meta strong{color:#386d65!important}.music-track-meta>span{color:#83604a!important}.music-playlists .music-feature-empty{background:#edf0e1!important;border-radius:13px!important}"},
+  {"name":"home-dark","surface":"streaming","state":"normal","width":1180,"tone":"dark","css":".music-home{--provider-accent:#ca9ac8!important}.music-track-meta strong{color:#d6e8dd!important}.music-primary{border-radius:12px!important}"},
+  {"name":"home-760","surface":"streaming","state":"normal","width":760,"css":""},
+  {"name":"home-640","surface":"streaming","state":"normal","width":640,"css":""},
+  {"name":"home-empty","surface":"streaming","state":"empty","width":1180,"css":""},
+  {"name":"home-loading","surface":"streaming","state":"loading","width":1180,"css":""},
+  {"name":"home-replaced","surface":"streaming","state":"normal","width":1180,"css":".music-home{--music-hero-surface:#784b3d;--music-hero-surface-deep:#63453e;--provider-accent:#d6a24f!important}.music-primary{background:#edd3ab!important;border-radius:22px!important}"},
+  {"name":"home-restored","surface":"streaming","state":"normal","width":1180,"css":""},
+  {"name":"detail-baseline","surface":"streaming-list","state":"normal","width":1180,"css":""},
+  {"name":"detail-authored","surface":"streaming-list","state":"selected","width":1180,"css":".detail-stage{--stage-ink:#315951;--stage-ink-soft:#795d66;--stage-ink-faint:#687d8b;--stage-paper:#edf4ee;--stage-paper-raised:#f7f1e7;--stage-accent:#95633c;--stage-accent-soft:#e9dac0}.stage-cover{border-radius:6px!important}.stage-title{font-size:35px!important;color:#704d70!important}.stage-btn-primary{background:#315951!important;color:#fff8ee!important;border-radius:11px!important}.track-tools{background:#e3ece7!important;border-color:#8ba397!important}.stage-row.selected{background:#d8c7df!important}.stage-row .row-title{color:#315951!important}.stage-row .row-cover{border-radius:3px!important}"},
+  {"name":"detail-dark","surface":"streaming-list","state":"selected","width":1180,"tone":"dark","css":".detail-stage .stage-title{color:#e6d3ba!important}.detail-stage .stage-row.selected{background:#554363!important}"},
+  {"name":"detail-760","surface":"streaming-list","state":"normal","width":760,"css":""},
+  {"name":"detail-640","surface":"streaming-list","state":"normal","width":640,"css":""},
+  {"name":"detail-empty","surface":"streaming-list","state":"empty","width":1180,"css":""},
+  {"name":"detail-loading","surface":"streaming-list","state":"loading","width":1180,"css":""},
+  {"name":"detail-restored","surface":"streaming-list","state":"normal","width":1180,"css":""}
+]

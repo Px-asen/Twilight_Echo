@@ -1,0 +1,38 @@
+[package]
+name = "twilight-windows"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Secondary windows: Desktop Lyrics, Mini Player, Tray Player, and Dynamic Island"
+
+[lints]
+workspace = true
+
+[features]
+visual-tests = []
+
+[dependencies]
+gpui.workspace = true
+image = {version="0.25.1",default-features=false,features=["png","jpeg","webp"]}
+parking_lot = "0.12.5"
+raw-window-handle = "0.6.2"
+serde.workspace = true
+serde_json.workspace = true
+unicode-segmentation = "1.13.3"
+unicode-vo = "0.1.0"
+tracing.workspace = true
+twilight-core.workspace = true
+twilight-gpu-fx.workspace = true
+twilight-theme.workspace = true
+twilight-ui.workspace = true
+twilight-win32.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_WindowsAndMessaging",
+] }

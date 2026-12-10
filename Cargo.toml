@@ -1,0 +1,135 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/gpui-tokio",
+    "crates/tae-sys",
+    "crates/tae",
+    "crates/twilight-gpu-fx",
+    "crates/twilight-theme",
+    "crates/twilight-ui",
+    "crates/twilight-db",
+    "crates/twilight-media",
+    "crates/twilight-network",
+    "crates/twilight-plugins",
+    "crates/twilight-bridge",
+    "crates/twilight-win32",
+    "crates/twilight-core",
+    "crates/twilight-shell",
+    "crates/twilight-pages",
+    "crates/twilight-windows",
+    "crates/twilight-app",
+    "crates/twilight-server",
+]
+exclude = ["patches/gpui-0.3.0/gpui", "patches/gpui-0.3.0/gpui_platform", "patches/gpui-0.3.0/gpui_platform_windows", "patches/gpui-0.3.0/gpui_renderer_d3d11", "patches/gpui-0.3.0/gpui_renderer_wgpu"]
+default-members = ["crates/twilight-app", "crates/twilight-server"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "LicenseRef-TwilightEcho"
+authors = ["Twilight Echo Team"]
+
+[workspace.dependencies]
+# Twilight Echo workspace crates
+tae-sys = { path = "crates/tae-sys" }
+tae = { path = "crates/tae" }
+twilight-gpu-fx = { path = "crates/twilight-gpu-fx" }
+twilight-theme = { path = "crates/twilight-theme" }
+twilight-ui = { path = "crates/twilight-ui" }
+twilight-db = { path = "crates/twilight-db" }
+twilight-media = { path = "crates/twilight-media" }
+twilight-network = { path = "crates/twilight-network" }
+twilight-plugins = { path = "crates/twilight-plugins" }
+twilight-bridge = { path = "crates/twilight-bridge" }
+twilight-win32 = { path = "crates/twilight-win32" }
+twilight-core = { path = "crates/twilight-core" }
+twilight-shell = { path = "crates/twilight-shell" }
+twilight-pages = { path = "crates/twilight-pages" }
+twilight-windows = { path = "crates/twilight-windows" }
+
+# GPUI release baseline. Local platform patches are shared across the dependency graph.
+gpui = { version = "=0.3.0", default-features = false }
+gpui_platform = { version = "=0.3.0", default-features = false }
+gpui_tokio = { path = "crates/gpui-tokio" }
+
+# External workspace dependencies
+anyhow = "1.0.86"
+bytemuck = { version = "1", features = ["derive"] }
+clap = { version = "4.5", features = ["derive"] }
+indexmap = { version = "2.7.0", features = ["serde"] }
+rusqlite = { version = "0.32", features = ["bundled", "functions", "backup", "blob"] }
+serde = { version = "1.0", features = ["rc", "derive"] }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+thiserror = "2.0.12"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util", "net", "process", "signal"] }
+tracing = "0.1.40"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+url = { version = "2.2", features = ["serde"] }
+
+[workspace.dependencies.windows]
+version = "0.62"
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_IO",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+[patch.crates-io]
+gpui = { path = "patches/gpui-0.3.0/gpui" }
+gpui_platform = { path = "patches/gpui-0.3.0/gpui_platform" }
+gpui_platform_windows = { path = "patches/gpui-0.3.0/gpui_platform_windows" }
+gpui_renderer_d3d11 = { path = "patches/gpui-0.3.0/gpui_renderer_d3d11" }
+gpui_renderer_wgpu = { path = "patches/gpui-0.3.0/gpui_renderer_wgpu" }
+
+[profile.dev]
+split-debuginfo = "unpacked"
+incremental = true
+codegen-units = 16
+debug = "limited"
+
+[profile.dev.build-override]
+codegen-units = 16
+split-debuginfo = "unpacked"
+debug = "limited"
+
+[profile.dev.package]
+gpui-macros = { opt-level = 3 }
+gpui_derive_refineable = { opt-level = 3 }
+quote = { opt-level = 3 }
+syn = { opt-level = 3 }
+proc-macro2 = { opt-level = 3 }
+taffy = { opt-level = 3 }
+resvg = { opt-level = 3 }
+serde_json = { opt-level = 3 }
+
+[profile.release]
+debug = "limited"
+lto = "thin"
+codegen-units = 1
+
+[workspace.lints.rust]
+unexpected_cfgs = { level = "allow" }
+linker_messages = { level = "allow" }
+
+[workspace.lints.clippy]
+style = { level = "allow", priority = -1 }
+type_complexity = "allow"
+let_underscore_future = "allow"
+single_range_in_vec_init = "allow"
+too_many_arguments = "allow"
+large_enum_variant = "allow"
+nonminimal_bool = "allow"
+disallowed_methods = "allow"

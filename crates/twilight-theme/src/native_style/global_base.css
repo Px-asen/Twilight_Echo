@@ -1,0 +1,555 @@
+/* Generated from the original base.css custom properties. */
+:is(
+  .appearance-page,
+  .appearance-editor,
+  .appearance-inspector,
+  .appearance-floating-properties,
+  .appearance-floating-host,
+  .appearance-popover,
+  .studio-context-popup,
+  .theme-studio-page,
+  .workshop-page
+) {
+  --te-type-page-title: calc(var(--te-font-size-body, 14px) * 28 / 14);
+  --te-type-section-title: calc(var(--te-font-size-body, 14px) * 20 / 14);
+  --te-type-headline: calc(var(--te-font-size-body, 14px) * 17 / 14);
+  --te-type-body: calc(var(--te-font-size-body, 14px) * 15 / 14);
+  --te-type-caption: calc(var(--te-font-size-body, 14px) * 13 / 14);
+  --te-type-toolbar: var(--te-type-caption);
+  --te-type-icon: calc(var(--te-font-size-body, 14px) * 16 / 14);
+  --te-type-weight-regular: 400;
+  --te-type-weight-medium: 500;
+  --te-type-weight-strong: 600;
+  --te-type-line-title: 1.25;
+  --te-type-line-body: 1.5;
+  --te-type-line-caption: 1.45;
+  --te-space-related: 8px;
+  --te-space-group: 24px;
+  --te-space-section: 32px;
+  --te-page-content-max: 1280px;
+  --te-page-gutter: clamp(24px, 4vw, 48px);
+  --te-page-inset: max(
+    var(--te-page-gutter),
+    calc((100% - var(--te-page-content-max)) / 2 + var(--te-page-gutter))
+  );
+  --te-page-top: 32px;
+  --te-page-bottom: max(32px, calc(var(--te-playbar-bottom-clearance, 0px) + 24px));
+  --te-content-shadow-color: #121820;
+}
+
+:root {
+  --te-chrome-frosted-solid: rgb(250 251 253);
+  --te-chrome-frosted-surface: rgb(250 251 253 / 80%);
+  --te-chrome-shadow-color: #121820;
+  --te-volume-popover-surface: #202328;
+  --te-volume-popover-text: #f5f5f7;
+  --te-titlebar-height: 40px;
+  --te-titlebar-inset: 40px;
+  --te-transport-play-text: var(--te-shell-control-text);
+  --te-transport-play-surface: color-mix(in srgb, var(--te-transport-play-text) 8%, transparent);
+  --te-transport-play-hover-surface: color-mix(
+    in srgb,
+    var(--te-transport-play-text) 13%,
+    transparent
+  );
+  --te-on-accent: #ffffff;
+  --te-appearance-mask: #000000;
+  --te-appearance-preview-cover: linear-gradient(135deg, #39526a, #906376);
+  --te-dialog-backdrop: rgba(0, 0, 0, 0.35);
+  --te-primary-500: #7c4dff;
+  --te-primary-400: #a885f7;
+  --te-primary-300: #c084fc;
+  --te-primary-rgb: 124, 77, 255;
+  --te-favorite-500: #e84393;
+  --te-success-500: #20c65e;
+  --te-warning-500: #f59e0b;
+  --te-info-500: #3b82f6;
+  --te-accent-cyan: #22d3ee;
+  --te-neutral-50: #fafafa;
+  --te-neutral-100: #f5f5f7;
+  --te-neutral-200: #e5e7eb;
+  --te-neutral-300: #d1d5db;
+  --te-neutral-500: #6b7280;
+  --te-neutral-700: #374151;
+  --te-neutral-900: #111827;
+  --te-glass-bg: rgba(255, 255, 255, 0.9);
+  --te-glass-bg-strong: rgba(255, 255, 255, 0.96);
+  --te-glass-border: rgba(255, 255, 255, 0.55);
+  --te-glass-shadow: 0 20px 70px rgba(86, 70, 160, 0.16);
+  --te-glow-main: rgba(124, 77, 255, 0.26);
+  --te-glow-soft: rgba(255, 126, 182, 0.18);
+  --te-glow-cyan: rgba(34, 211, 238, 0.18);
+  --color-text: var(--te-neutral-900);
+  --te-ease-enter: cubic-bezier(0.4, 0, 0.2, 1);
+  --te-ease-soft: var(--te-ease-out-quint);
+  --te-ease-spring: cubic-bezier(0.22, 1.14, 0.36, 1);
+  --te-ease-out-quint: cubic-bezier(0.22, 1, 0.36, 1);
+  --te-ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --te-ease-out-strong: cubic-bezier(0.23, 1, 0.32, 1);
+  --te-motion-press: 90ms;
+  --te-motion-hover: 160ms;
+  --te-motion-panel: 280ms;
+  --te-motion-surface-enter: 200ms;
+  --te-motion-surface-exit: 140ms;
+  --te-motion-disclosure-exit: 100ms;
+  --te-motion-page: 400ms;
+  --te-motion-page-enter: 240ms;
+  --te-motion-page-exit: 140ms;
+  --te-motion-exit: 180ms;
+  --te-motion-artwork: 360ms;
+  --te-motion-settle: 500ms;
+  --te-motion-return: 220ms;
+  --te-motion-press-scale: 0.97;
+  --te-motion-hover-translate: -1px;
+  --te-ui-scale: 0.94;
+  --te-menu-width: clamp(208px, 16vw, 236px);
+  --te-radius-global: 10px;
+  --te-surface-opacity: 100%;
+  --te-font-display:
+    'Inter', 'Plus Jakarta Sans', 'MiSans', 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC',
+    'Hiragino Sans GB', system-ui, sans-serif;
+  --te-font-rounded:
+    'Inter', 'Plus Jakarta Sans', 'MiSans', 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC',
+    'Hiragino Sans GB', system-ui, sans-serif;
+  --te-font-sans:
+    'Inter', 'Plus Jakarta Sans', 'MiSans', 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC',
+    'Hiragino Sans GB', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --te-text-title: 500;
+  --te-text-body: 400;
+  --te-text-meta: 400;
+  --te-text-strong: 500;
+  --te-font-size-body: 14px;
+  --te-chrome-text: #475569;
+  --te-app-bg: #f4f4f7;
+  --te-app-bg-image: none;
+  --te-theme-background-image: none;
+  --te-background-gradient-start: #eff6ff;
+  --te-background-gradient-end: #f5f3ff;
+  --te-background-gradient-angle: 135deg;
+  --te-background-cover-blur: 28px;
+  --te-background-overlay-opacity: 12%;
+  --te-dialog-radius: 8px;
+  --te-search-radius: 10px;
+  --te-toast-radius: 8px;
+  --te-track-title-radius: 6px;
+  --te-track-title-opacity: 0%;
+  --te-control-radius-sm: 8px;
+  --te-control-radius-md: var(--te-radius-global);
+  --te-control-radius-lg: 12px;
+  --te-control-radius-pill: 999px;
+  --te-control-height-sm: 28px;
+  --te-control-height-md: 34px;
+  --te-control-height-lg: 40px;
+  --te-control-height-field: 36px;
+  --te-control-pad-x-sm: 10px;
+  --te-control-pad-x-md: 14px;
+  --te-control-pad-x-lg: 18px;
+  --te-control-gap: 8px;
+  --te-control-font-size: var(--te-font-size-body);
+  --te-control-font-size-sm: calc(var(--te-font-size-body, 14px) * 12 / 14);
+  --te-control-font-weight: 500;
+  --te-control-font-weight-strong: 600;
+  --te-control-font-weight-bold: 700;
+  --te-control-border-width: 1px;
+  --te-control-focus-width: 2px;
+  --te-control-focus-offset: 2px;
+  --te-control-focus-color: var(--te-navigation-indicator, var(--te-primary-500));
+  --te-control-bg: var(--te-card-bg);
+  --te-control-bg-hover: var(--te-hover-bg);
+  --te-control-bg-active: var(--te-active-bg);
+  --te-control-fg: var(--te-shell-control-text);
+  --te-control-fg-muted: var(--te-settings-text-muted);
+  --te-control-border: var(--te-card-border);
+  --te-control-accent: var(--te-primary-500);
+  --te-control-accent-text: var(--te-settings-text);
+  --te-control-accent-soft: rgba(var(--te-primary-rgb), 0.1);
+  --te-control-accent-line: rgba(var(--te-primary-rgb), 0.22);
+  --te-control-on-accent: var(--te-on-accent);
+  --te-control-danger: #dc2626;
+  --te-control-on-danger: var(--te-on-accent);
+  --te-control-danger-soft: rgba(220, 38, 38, 0.1);
+  --te-switch-width: 40px;
+  --te-switch-height: 22px;
+  --te-switch-inset: 3px;
+  --te-switch-thumb: 16px;
+  --te-switch-travel: 18px;
+  --te-switch-width-lg: 48px;
+  --te-switch-height-lg: 28px;
+  --te-switch-inset-lg: 4px;
+  --te-switch-thumb-lg: 20px;
+  --te-switch-travel-lg: 20px;
+  --te-switch-track: var(--te-neutral-300);
+  --te-switch-track-active: var(--te-primary-500);
+  --te-switch-thumb-bg: var(--te-on-accent);
+  --te-switch-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+  --te-badge-radius: var(--te-control-radius-pill);
+  --te-badge-pad-x: 8px;
+  --te-badge-pad-y: 2px;
+  --te-badge-font-size: var(--te-control-font-size-sm);
+  --te-badge-font-weight: 600;
+  --te-local-bg: var(--te-app-bg);
+  --te-local-bg-image: var(--te-app-bg-image);
+  --te-settings-bg: #f5f6f8;
+  --te-settings-backplate: #f5f6f8;
+  --te-settings-bg-image: none;
+  --te-streaming-bg: var(--te-app-bg);
+  --te-streaming-bg-image: var(--te-app-bg-image);
+  --te-player-bg: var(--te-app-bg);
+  --te-player-bg-image: var(--te-app-bg-image);
+  --te-shell-control-text: var(--te-neutral-900);
+  --te-shell-control-hover: rgba(37, 99, 235, 0.08);
+  --te-settings-text: #1a1a1a;
+  --te-settings-text-muted: #626b78;
+  --te-settings-control-bg: #ffffff;
+  --te-settings-control-border: rgba(15, 23, 42, 0.06);
+  --te-settings-panel-border: transparent;
+  --te-settings-nav-text: #5c6370;
+  --te-settings-nav-hover: rgba(15, 23, 42, 0.04);
+  --te-settings-nav-active: #ffffff;
+  --te-settings-row-bg: #ffffff;
+  --te-settings-search-bg: #eef0f3;
+  --te-settings-shadow: 0 2px 16px rgba(15, 23, 42, 0.04);
+  --te-settings-shadow-soft: 0 1px 4px rgba(15, 23, 42, 0.04);
+  --te-navigation-bg: rgba(255, 255, 255, 0.94);
+  --te-navigation-border: rgba(0, 0, 0, 0.05);
+  --te-navigation-shadow: 4px 0 24px rgba(15, 23, 42, 0.03);
+  --te-navigation-text: #475569;
+  --te-navigation-icon: #64748b;
+  --te-navigation-hover: rgba(15, 23, 42, 0.04);
+  --te-navigation-hover-text: #0f172a;
+  --te-navigation-active: rgba(37, 99, 235, 0.08);
+  --te-navigation-active-text: #2563eb;
+  --te-navigation-indicator: #2563eb;
+  --te-navigation-opacity: 94%;
+  --te-navigation-radius: 0px;
+  --te-library-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.96), rgba(255, 255, 255, 0.9));
+  --te-library-table-bg: rgba(255, 255, 255, 0.16);
+  --te-library-table-border: rgba(255, 255, 255, 0.52);
+  --te-library-table-shadow: 0 26px 78px rgba(86, 70, 160, 0.1);
+  --te-library-row-text: #334155;
+  --te-library-row-hover: rgba(255, 255, 255, 0.22);
+  --te-library-selection-bg: rgba(15, 23, 42, 0.045);
+  --te-library-selection-hover: rgba(15, 23, 42, 0.07);
+  --te-library-selection-indicator: rgba(15, 23, 42, 0.55);
+  --te-library-icon: #64748b;
+  --te-library-icon-size: 18px;
+  --te-library-selection-radius: 10px;
+  --te-library-selection-inline-inset: 0px;
+  --te-library-cover-radius: 8px;
+  --te-library-title-overlay-opacity: 72%;
+  --te-library-action-bg: rgba(37, 99, 235, 0.08);
+  --te-library-action-radius: 12px;
+  --te-playback-cover-size: 100%;
+  --te-artwork-list-radius: 6px;
+  --te-player-control-size: 32px;
+  --te-player-play-size: 44px;
+  --te-player-control-gap: 12px;
+  --te-player-control-radius: 999px;
+  --te-player-control-border-width: 0px;
+  --te-player-progress-track: rgba(37, 99, 235, 0.16);
+  --te-player-progress-fill: linear-gradient(90deg, #2563eb, #0d9488);
+  --te-player-progress-height: 6px;
+  --te-player-progress-radius: 999px;
+  --te-player-progress-thumb-size: 12px;
+  --te-player-time-surface: rgba(37, 99, 235, 0.08);
+  --te-player-time-radius: 8px;
+  --te-player-time-opacity: 0%;
+  --te-equalizer-panel-bg: #ffffff;
+  --te-equalizer-panel-border: rgba(15, 23, 42, 0.08);
+  --te-equalizer-panel-radius: 20px;
+  --te-equalizer-slider-track: rgba(15, 23, 42, 0.06);
+  --te-equalizer-slider-fill: linear-gradient(to top, #2563eb, #14b8a6);
+  --te-equalizer-slider-thumb: #ffffff;
+  --te-equalizer-slider-thumb-size: 20px;
+  --te-equalizer-grid: rgba(15, 23, 42, 0.07);
+  --te-equalizer-guide: rgba(37, 99, 235, 0.45);
+  --te-equalizer-spectrum: #2563eb;
+  --te-equalizer-button-bg: rgba(37, 99, 235, 0.08);
+  --te-equalizer-button-radius: 10px;
+  --te-equalizer-knob-size: 18px;
+  --te-streaming-surface: #fafbfe;
+  --te-card-bg: #ffffff;
+  --te-card-border: rgba(15, 23, 42, 0.08);
+  --te-subtle-bg: #f8fafc;
+  --te-hover-bg: #f3f4f6;
+  --te-active-bg: #e8e8e8;
+  --te-shell-control-text: #0f172a;
+  --te-shell-control-hover: rgba(37, 99, 235, 0.08);
+  --te-settings-bg: #f5f6f8;
+  --te-settings-bg-image: none;
+  --te-settings-text: #1a1a1a;
+  --te-settings-text-muted: #626b78;
+  --te-settings-control-bg: #ffffff;
+  --te-settings-control-border: rgba(15, 23, 42, 0.06);
+  --te-settings-panel-border: transparent;
+  --te-settings-nav-text: #5c6370;
+  --te-settings-nav-hover: rgba(15, 23, 42, 0.04);
+  --te-settings-nav-active: #ffffff;
+  --te-settings-row-bg: #ffffff;
+  --te-settings-search-bg: #eef0f3;
+  --te-settings-shadow: 0 2px 16px rgba(15, 23, 42, 0.04);
+  --te-settings-shadow-soft: 0 1px 4px rgba(15, 23, 42, 0.04);
+  --te-navigation-bg: rgba(255, 255, 255, 0.94);
+  --te-navigation-border: rgba(0, 0, 0, 0.05);
+  --te-navigation-shadow: 4px 0 24px rgba(15, 23, 42, 0.03);
+  --te-navigation-text: #475569;
+  --te-navigation-icon: #64748b;
+  --te-navigation-hover: rgba(15, 23, 42, 0.04);
+  --te-navigation-hover-text: #0f172a;
+  --te-navigation-active: rgba(37, 99, 235, 0.08);
+  --te-navigation-active-text: #2563eb;
+  --te-navigation-indicator: #2563eb;
+  --te-library-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.96), rgba(255, 255, 255, 0.9));
+  --te-library-table-bg: rgba(255, 255, 255, 0.16);
+  --te-library-table-border: rgba(255, 255, 255, 0.52);
+  --te-library-table-shadow: 0 26px 78px rgba(86, 70, 160, 0.1);
+  --te-library-row-text: #334155;
+  --te-library-row-hover: rgba(255, 255, 255, 0.22);
+  --te-library-selection-bg: rgba(15, 23, 42, 0.045);
+  --te-library-selection-hover: rgba(15, 23, 42, 0.07);
+  --te-library-selection-indicator: rgba(15, 23, 42, 0.55);
+  --te-success-soft-bg: #f0fdf4;
+  --te-success-soft-fg: #16a34a;
+  --te-info-soft-bg: #eff6ff;
+  --te-info-soft-fg: #3b82f6;
+  --te-warning-soft-bg: #fff7ed;
+  --te-warning-soft-fg: #d97706;
+  --te-danger-soft-bg: #fef2f2;
+  --te-danger-soft-fg: #b91c1c;
+  --te-scrollbar-thumb: rgba(71, 85, 105, 0.28);
+  --te-scrollbar-thumb-hover: rgba(51, 65, 85, 0.48);
+  --te-back-button-bg: rgba(255, 255, 255, 0.9);
+  --te-back-button-bg-hover: #ffffff;
+  --te-back-button-border: rgba(15, 23, 42, 0.12);
+  --te-back-button-color: #2563eb;
+  --te-back-button-shadow: 0 4px 12px rgba(15, 23, 42, 0.08);
+  --te-scroll-top-bg: rgba(255, 255, 255, 0.92);
+  --te-scroll-top-bg-hover: #ffffff;
+  --te-scroll-top-border: rgba(15, 23, 42, 0.1);
+  --te-scroll-top-color: #2563eb;
+  --te-scroll-top-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
+}
+html[data-te-motion='reduced'] {
+  --te-motion-press: 0ms;
+  --te-motion-hover: 100ms;
+  --te-motion-panel: 120ms;
+  --te-motion-page: 120ms;
+  --te-motion-press-scale: 1;
+  --te-motion-hover-translate: 0px;
+}
+
+:root,
+:root[data-theme='pureWhite'] {
+  --te-primary-500: #2563eb;
+  --te-primary-400: #3b82f6;
+  --te-primary-300: #93c5fd;
+  --te-primary-rgb: 37, 99, 235;
+  --te-favorite-500: #db2777;
+  --te-success-500: #16a34a;
+  --te-warning-500: #d97706;
+  --te-info-500: #2563eb;
+  --te-accent-cyan: #0891b2;
+  --te-neutral-50: #ffffff;
+  --te-neutral-100: #f8fafc;
+  --te-neutral-200: #e5e7eb;
+  --te-neutral-300: #d1d5db;
+  --te-neutral-500: #64748b;
+  --te-neutral-700: #334155;
+  --te-neutral-900: #0f172a;
+  --te-glass-bg: rgba(255, 255, 255, 0.94);
+  --te-glass-bg-strong: rgba(255, 255, 255, 0.98);
+  --te-glass-border: rgba(15, 23, 42, 0.1);
+  --te-glass-shadow: 0 16px 42px rgba(15, 23, 42, 0.08);
+  --te-glow-main: rgba(37, 99, 235, 0.12);
+  --te-glow-soft: rgba(59, 130, 246, 0.08);
+  --te-glow-cyan: rgba(8, 145, 178, 0.08);
+  --color-text: var(--te-neutral-900);
+  --te-card-bg: #ffffff;
+  --te-card-border: rgba(15, 23, 42, 0.08);
+  --te-subtle-bg: #f8fafc;
+  --te-hover-bg: #f3f4f6;
+  --te-active-bg: #e8e8e8;
+  --te-success-soft-bg: #f0fdf4;
+  --te-success-soft-fg: #16a34a;
+  --te-info-soft-bg: #eff6ff;
+  --te-info-soft-fg: #3b82f6;
+  --te-warning-soft-bg: #fff7ed;
+  --te-warning-soft-fg: #d97706;
+  --te-danger-soft-bg: #fef2f2;
+  --te-danger-soft-fg: #b91c1c;
+}
+
+:root[data-theme='dark'] {
+  --te-chrome-frosted-solid: rgb(16 17 19);
+  --te-chrome-frosted-surface: rgb(16 17 19 / 72%);
+  --te-chrome-shadow-color: #000000;
+  --te-primary-500: #f59e0b;
+  --te-primary-400: #fbbf24;
+  --te-primary-300: #fde68a;
+  --te-primary-rgb: 245, 158, 11;
+  --te-favorite-500: #d94f7d;
+  --te-success-500: #14b881;
+  --te-warning-500: #f59e0b;
+  --te-info-500: #38bdf8;
+  --te-accent-cyan: #2dd4bf;
+  --te-neutral-50: #050505;
+  --te-neutral-100: #111111;
+  --te-neutral-200: #1f1f1f;
+  --te-neutral-300: #343434;
+  --te-neutral-500: #9b9b9b;
+  --te-neutral-700: #d8d8d8;
+  --te-neutral-900: #f7f7f2;
+  --te-chrome-text: #d8d8d8;
+  --te-glass-bg: rgba(24, 24, 24, 0.92);
+  --te-glass-bg-strong: rgba(29, 29, 29, 0.97);
+  --te-glass-border: rgba(255, 255, 255, 0.09);
+  --te-glass-shadow: 0 18px 54px rgba(0, 0, 0, 0.34);
+  --te-glow-main: rgba(245, 158, 11, 0.18);
+  --te-glow-soft: rgba(217, 79, 125, 0.12);
+  --te-glow-cyan: rgba(45, 212, 191, 0.1);
+  --color-text: var(--te-neutral-900);
+  --te-app-bg: #17181a;
+  --te-local-bg: var(--te-app-bg);
+  --te-settings-bg: var(--te-app-bg);
+  --te-settings-backplate: #17181a;
+  --te-streaming-bg: var(--te-app-bg);
+  --te-player-bg: var(--te-app-bg);
+  --te-streaming-surface: var(--te-streaming-bg);
+  --te-card-bg: #181818;
+  --te-card-border: rgba(255, 255, 255, 0.1);
+  --te-subtle-bg: #121212;
+  --te-hover-bg: rgba(255, 255, 255, 0.065);
+  --te-active-bg: rgba(245, 158, 11, 0.16);
+  --te-shell-control-text: #f7f7f2;
+  --te-scrollbar-thumb: rgba(212, 212, 216, 0.28);
+  --te-scrollbar-thumb-hover: rgba(244, 244, 245, 0.5);
+  --te-back-button-bg: rgba(24, 24, 27, 0.88);
+  --te-back-button-bg-hover: rgba(39, 39, 42, 0.96);
+  --te-back-button-border: rgba(255, 255, 255, 0.14);
+  --te-back-button-color: #60a5fa;
+  --te-back-button-shadow: 0 4px 14px rgba(0, 0, 0, 0.24);
+  --te-scroll-top-bg: rgba(28, 28, 31, 0.9);
+  --te-scroll-top-bg-hover: rgba(46, 46, 51, 0.96);
+  --te-scroll-top-border: rgba(255, 255, 255, 0.14);
+  --te-scroll-top-color: #60a5fa;
+  --te-scroll-top-shadow: 0 10px 28px rgba(0, 0, 0, 0.44);
+  --te-shell-control-hover: rgba(245, 158, 11, 0.12);
+  --te-settings-text: #f7f7f2;
+  --te-settings-text-muted: #9b9b9b;
+  --te-settings-control-bg: #181818;
+  --te-settings-control-border: rgba(255, 255, 255, 0.1);
+  --te-settings-panel-border: transparent;
+  --te-settings-nav-text: #d8d8d8;
+  --te-settings-nav-hover: rgba(255, 255, 255, 0.065);
+  --te-settings-nav-active: rgba(255, 255, 255, 0.1);
+  --te-settings-row-bg: rgba(255, 255, 255, 0.04);
+  --te-settings-search-bg: rgba(255, 255, 255, 0.08);
+  --te-settings-shadow: 0 2px 16px rgba(0, 0, 0, 0.28);
+  --te-settings-shadow-soft: 0 1px 4px rgba(0, 0, 0, 0.22);
+  --te-navigation-bg: #17181a;
+  --te-navigation-border: transparent;
+  --te-navigation-shadow: none;
+  --te-navigation-text: #d8d8d8;
+  --te-navigation-icon: #9b9b9b;
+  --te-navigation-hover: rgba(255, 255, 255, 0.065);
+  --te-navigation-hover-text: #f7f7f2;
+  --te-navigation-active: rgba(245, 158, 11, 0.16);
+  --te-navigation-active-text: #f59e0b;
+  --te-navigation-indicator: #f59e0b;
+  --te-library-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.96), rgba(255, 255, 255, 0.9));
+  --te-library-table-bg: rgba(255, 255, 255, 0.16);
+  --te-library-table-border: rgba(255, 255, 255, 0.52);
+  --te-library-table-shadow: 0 26px 78px rgba(86, 70, 160, 0.1);
+  --te-library-row-text: #d8d8d8;
+  --te-library-row-hover: rgba(255, 255, 255, 0.065);
+  --te-library-selection-bg: rgba(255, 255, 255, 0.06);
+  --te-library-selection-hover: rgba(255, 255, 255, 0.09);
+  --te-library-selection-indicator: rgba(255, 255, 255, 0.72);
+  --te-success-soft-bg: rgba(20, 184, 129, 0.15);
+  --te-success-soft-fg: #5ee3b4;
+  --te-info-soft-bg: rgba(56, 189, 248, 0.14);
+  --te-info-soft-fg: #7dd3fc;
+  --te-warning-soft-bg: rgba(245, 158, 11, 0.16);
+  --te-warning-soft-fg: #fbbf24;
+  --te-danger-soft-bg: rgba(217, 79, 125, 0.16);
+  --te-danger-soft-fg: #f9a8c2;
+}
+html[data-theme='pureWhite'][data-te-surface-material='liquidGlass'] body.te-local-surface {
+  --te-glass-backdrop-image: var(--te-local-bg-image, none);
+}
+
+html[data-theme='pureWhite'][data-te-surface-material='liquidGlass'] body.te-streaming-surface {
+  --te-glass-backdrop-image: var(--te-streaming-bg-image, none);
+}
+
+html[data-theme='dark'] .hifi-panel:not(.hifi-panel-glass) {
+  --hifi-ink: #f1f5f9;
+  --hifi-muted: #94a3b8;
+  --hifi-line: rgba(226, 232, 240, 0.1);
+  --hifi-soft: rgba(255, 255, 255, 0.045);
+  --hifi-card: rgba(255, 255, 255, 0.05);
+  --hifi-accent: #38bdf8;
+  --hifi-accent-soft: rgba(56, 189, 248, 0.14);
+  --hifi-accent-strong: #7dd3fc;
+  --hifi-violet: #a5b4fc;
+  --hifi-blue: #60a5fa;
+  --hifi-amber: #fbbf24;
+  --hifi-success: #34d399;
+  --hifi-glow: rgba(56, 189, 248, 0.18);
+}
+html[data-theme='dark'] .dashboard-wrapper {
+  --card-bg: var(--te-card-bg);
+  --card-border: var(--te-card-border);
+  --text-main: rgba(248, 250, 252, 0.95);
+  --text-muted: rgba(148, 163, 184, 0.78);
+  --accent: var(--te-primary-500);
+  --accent-light: var(--te-primary-400);
+  --accent-glow: var(--te-glow-main);
+  --success: #4ade80;
+}
+html[data-theme='dark'] .artist-cover-placeholder,
+html[data-theme='dark'] .album-cover-placeholder,
+html[data-theme='dark'] .playlist-cover-placeholder,
+html[data-theme='dark'] .cover-placeholder,
+html[data-theme='dark'] .player-cover-placeholder,
+html[data-theme='dark'] .playlist-grid-cover-placeholder {
+  background: rgba(30, 41, 59, 0.6);
+}
+html[data-window-transparent='on'] {
+  --te-tp-surface-rgb: 255, 255, 255;
+  --te-tp-card-rgb: 255, 255, 255;
+  --te-tp-surface-alpha: 0.72;
+  --te-tp-card-alpha: 0.72;
+  --te-tp-surface-blur: 0px;
+  --te-tp-card-blur: 20px;
+  --te-tp-base-alpha: 0.78;
+  --te-tp-surface: rgba(var(--te-tp-surface-rgb), var(--te-tp-surface-alpha));
+  --te-tp-chrome: rgba(var(--te-tp-card-rgb), var(--te-tp-card-alpha));
+  --te-tp-card: rgba(var(--te-tp-card-rgb), var(--te-tp-card-alpha));
+}
+
+html[data-window-transparent='on'][data-theme='pureWhite'] {
+  --te-tp-chrome: rgba(var(--te-tp-card-rgb), var(--te-tp-card-alpha));
+}
+
+html[data-window-transparent='on'][data-theme='dark'] {
+  --te-tp-surface-rgb: 18, 18, 20;
+  --te-tp-card-rgb: 18, 18, 20;
+  --te-tp-chrome: rgba(var(--te-tp-card-rgb), var(--te-tp-card-alpha));
+}
+
+html[data-te-effects-mode='reduced'] {
+  --te-background-cover-blur: 0px;
+  --te-background-overlay-opacity: 0%;
+  --te-card-blur: 0px;
+  --te-card-saturate: 100%;
+  --te-glass-shadow: none;
+  --te-card-shadow: none;
+  --te-library-table-shadow: none;
+  --te-player-artwork-shadow: none;
+}
+
+:root {
+  --te-page-gutter: clamp(16px, 3vw, 32px);
+}
+

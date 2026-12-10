@@ -1,0 +1,54 @@
+use serde_json::json;
+use std::{fs, sync::{Arc, atomic::AtomicBool}};
+use twilight_core::{TwilightRuntime, TwilightRuntimeConfig};
+
+#[tokio::test]
+async fn aliased_account_ids_keep_playlist_orders_separate_across_sign_ins() {
+    let temp = tempfile::tempdir().unwrap();
+    let plugins = temp.path().join("plugins");
+    let plugin = "com.example.profile-aliases";
+    let dir = plugins.join(plugin);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("plugin.json"), json!({"id":plugin,"version":"1.0.0","name":"Profile aliases","description":"Offline profile fixture","author":"Twilight QA","license":"MIT","main":"index.mjs","type":["provider"],"permissions":["network","library:read"],"engines":{"twilightEcho":">=0.20.0"},"apiVersion":4}).to_string()).unwrap();
+    fs::write(dir.join("index.mjs"), r#"let who=null; export async function activate(ctx) {
+      await ctx.twilight.providers.register({id:'profile-aliases',name:'Profile aliases',capabilities:['login','library','playlist'],
+        async checkLogin(){return {loggedIn:who!==null,profile:who===null?null:{id:who,nickname:who,avatar:'https://example.test/'+who+'.png'}}},
+        async loginWithServer(_url,name){who=name;return {loggedIn:true}},async logout(){who=null},
+        async fetchUserLibrary(){return {playlists:[{id:'one',name:'First'},{id:'two',name:'Second'},{id:'three',name:'Third'}]}},
+        async fetchPlaylistTracks(){return []}
+      });
+    }"#).unwrap();
+    let mut cfg = TwilightRuntimeConfig::isolated(temp.path().join("profile"), None);
+    cfg.plugins_dir = Some(plugins);
+    cfg.bundled_plugins_dir = Some(temp.path().join("absent"));
+    cfg.auto_activate_bundled_providers = false;
+    let rt = TwilightRuntime::new(cfg).unwrap();
+    rt.initialize_async().await.unwrap();
+    rt.set_plugin_enabled(plugin, true).await.unwrap();
+    let manager = rt.plugin_manager();
+    let source = "profile-aliases";
+    for (account, from, expected) in [
+        ("North", Some("two"), vec!["two","one","three"]),
+        ("South", Some("three"), vec!["three","one","two"]),
+        ("North", None, vec!["two","one","three"]),
+        ("South", None, vec!["three","one","two"]),
+    ] {
+        manager.invoke_provider(plugin, source, "loginWithServer", &[json!("https://example.test"),json!(account)], None).await.unwrap();
+        let mut library = rt.provider_library(Some(source.into()), false, Arc::new(AtomicBool::new(false))).await.unwrap();
+        assert_eq!(twilight_core::provider_profile::account_id(&library.profile).as_deref(), Some(account));
+        assert_eq!(twilight_core::provider_profile::avatar_url(&library.profile), Some(format!("https://example.test/{account}.png").as_str()));
+        if let Some(from) = from {
+            assert_eq!(library.playlists[0]["id"], "one", "a new account must not inherit another account's order");
+            library.move_playlist(&rt, from, "one");
+            assert!(library.order_error.is_none());
+            library = rt.provider_library(Some(source.into()), false, Arc::new(AtomicBool::new(false))).await.unwrap();
+        }
+        assert_eq!(library.playlists.iter().map(|p|p["id"].as_str().unwrap()).collect::<Vec<_>>(), expected);
+        manager.invoke_provider(plugin, source, "logout", &[], None).await.unwrap();
+    }
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(rt.app().paths().data_dir.join("streaming-playlist-order.json")).unwrap()).unwrap();
+    assert_eq!(saved["profile-aliases:North"], json!(["two","one","three"]));
+    assert_eq!(saved["profile-aliases:South"], json!(["three","one","two"]));
+    assert!(saved.get("profile-aliases:guest").is_none());
+    rt.shutdown_async().await.unwrap();
+}

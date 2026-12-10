@@ -1,0 +1,8 @@
+{
+  "schemaVersion":1,
+  "controls":[
+    {"id":"sample-target","label":"分页面距离","group":"补充参数","type":"number","variable":"--sample-target","targets":{"local":".local-view","streaming":".streaming-view"},"defaults":{"pureWhite":"10px","dark":"20px"},"min":0,"max":50,"step":0.5},
+    {"id":"sample-image","label":"示例图片","group":"补充参数","type":"image","variable":"--sample-image","defaults":{"pureWhite":"none","dark":"none"}},
+    {"id":"sample-other","label":"其他文字","group":"补充参数","type":"text","variable":"--sample-other","defaults":{"pureWhite":"unchanged","dark":"dark unchanged"}}
+  ]
+}

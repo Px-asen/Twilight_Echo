@@ -308,7 +308,7 @@ node ../Twilight_Echo/packages/create-twilight-plugin/bin/create-twilight-plugin
 
 `pack` 会在 `dist/` 生成 `<插件 ID>-<版本>.tep`，可直接装进应用测试。CLI 的本地调用方式见 [`create-twilight-plugin` README](../packages/create-twilight-plugin/README.md)。
 
-如果要使用 `init` 生成的 TypeScript 模板，先在主仓库运行 `pnpm install --frozen-lockfile`、`pnpm run verify:install-policy`、`pnpm run verify:ncm-patch` 和 `pnpm run build:plugin-api`。假设模板目录与克隆的 `Twilight_Echo` 并列，再运行：
+如果要使用 `init` 生成的 TypeScript 模板，先在主仓库运行 `pnpm install --frozen-lockfile` 和 `pnpm run build:plugin-api`。假设模板目录与克隆的 `Twilight_Echo` 并列，再运行：
 
 ```bash
 node packages/create-twilight-plugin/bin/create-twilight-plugin.cjs init ../my-tool --type tool --id com.example.my-tool
@@ -495,4 +495,4 @@ Android 使用与桌面相同的 `plugins.json`、`.tep`、Provider 方法名和
 
 第一版面向独立 JavaScript Provider。入口是预打包的 ES2015 IIFE，无 Node／Electron、动态模块或下载后原生代码。桌面不读取这个入口，也不会因此改变既有 `main` 加载方式。
 
-共享兼容性与包校验位于 `src/core/plugins/mobileRepository.ts`；移动端包构建入口为 `node scripts/build-android-plugins.mjs`。
+本分支维护桌面插件接口和 Android 音频 SDK。旧版移动插件打包器已退役。

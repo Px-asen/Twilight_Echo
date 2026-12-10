@@ -154,18 +154,7 @@ Dynamic cover-art ambient lighting blends seamlessly with bilingual synchronized
 
 ## Download & Installation
 
-**[Download the Latest Release from GitHub Releases →](https://github.com/Px-asen/Twilight_Echo/releases/latest)**
-
-| Platform | Recommended Package | Installation Notes |
-| :--- | :--- | :--- |
-| **Windows 10 / 11** | `*-setup.exe` | Run the installer and follow the setup wizard to choose your installation directory. |
-| **macOS** | `*-mac-arm64.dmg` (Apple Silicon)<br />`*-mac-x64.dmg` (Intel) | Drag into Applications. On first launch, right-click the app and select **Open**, or run:<br />`xattr -dr com.apple.quarantine /Applications/TwilightEcho.app` |
-| **Linux (x64)** | `*.AppImage` / `*.deb` / `*.rpm` / `*.tar.gz` | Make `.AppImage` executable (`chmod +x`) to run directly, or install `.deb` / `.rpm` via your package manager. |
-
-> macOS (CoreAudio) and Linux (ALSA) backends and packages are available, but have not received the same release and real-device validation as Windows.
-
-> [!TIP]
-> Every release asset includes a matching `.sha256` checksum file. When you launch Twilight Echo for the first time, the onboarding wizard will guide you through importing your music folders, choosing a theme, and configuring your audio output in under a minute.
+This branch maintains the GPUI 0.3.0 Windows x64 client and Rust server. Follow the [Windows build and packaging guide](./docs/GPUI_PORTABLE.md) to create a ZIP or installer. The portable client uses a separate profile and supports importing legacy data.
 
 ---
 

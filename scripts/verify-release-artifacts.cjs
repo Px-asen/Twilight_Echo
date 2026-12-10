@@ -21,14 +21,12 @@ const DEFAULT_SHIPPED_BINARY_BUDGET = 64 * MIB
 // stricter REQUIRED_RELEASE_NATIVE_BINARIES list below.
 const REQUIRED_NATIVE_BINARIES = Object.freeze([
   'twilight-audio-engine.dll',
-  'twilight_audio_node.node',
   'twilight-asio-helper.exe'
 ])
 const REQUIRED_RELEASE_NATIVE_BINARIES = Object.freeze([
   ...REQUIRED_NATIVE_BINARIES,
   'twilight-vst3-host.exe',
   'twilight-vst3-scanner.exe',
-  'twilight_smtc_node.node',
   'twilight-asio-helper-x86.exe'
 ])
 const PE_MACHINE_AMD64 = 0x8664
@@ -140,6 +138,7 @@ function assertBudget(filePath, maxBytes, label = path.basename(filePath)) {
 
 function listNativeBinaries(nativeDir) {
   const optional = [
+    'twilight_audio_node.node',
     'twilight-vst3-host.exe',
     'twilight-vst3-scanner.exe',
     'twilight_smtc_node.node'

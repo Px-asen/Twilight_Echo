@@ -64,35 +64,13 @@ switch ($Action) {
     if (Get-Service -Name $Name -ErrorAction SilentlyContinue) { throw '同名服务已存在；不覆盖其配置。' }
     $savedAcl = $null
     if ($GrantProfileAccess) {
-      $item = Get-Item -LiteralPath $Data
-      if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-          $Data.Equals($Application, [StringComparison]::OrdinalIgnoreCase) -or
-          $Application.StartsWith($Data + '\', [StringComparison]::OrdinalIgnoreCase)) {
-        throw '只能修改独立、非链接的数据目录权限，不能修改应用目录或其父目录。'
-      }
-      if (Test-Path -LiteralPath (Join-Path $Data 'server.lock')) { throw '请先停止 Server，再设置数据目录权限。' }
-      $contents = @(Get-ChildItem -LiteralPath $Data -Force)
-      if ($contents.Count -ne 1 -or $contents[0].Name -ne 'server.json' -or
-          @((Get-Acl -LiteralPath $profile).Access | Where-Object { -not $_.IsInherited }).Count) {
-        throw '自动授权只接受刚 init 且 server.json 仍继承目录权限的独立目录；已有数据需由管理员明确配置权限。'
-      }
-      $savedAcl = Get-Acl -LiteralPath $Data
-      $savedAcl.Sddl | Set-Content -LiteralPath (Join-Path $Data 'server-service-acl.sddl') -NoClobber
-      $acl = Get-Acl -LiteralPath $Data
-      $acl.SetAccessRuleProtection($true, $false)
-      foreach ($rule in @($acl.Access)) { [void]$acl.RemoveAccessRuleSpecific($rule) }
-      foreach ($sid in @('S-1-5-18', 'S-1-5-32-544', $identity.User.Value, 'S-1-5-19') | Select-Object -Unique) {
-        $rights = if ($sid -eq 'S-1-5-19') { 'Modify' } else { 'FullControl' }
-        $rule = [Security.AccessControl.FileSystemAccessRule]::new(
-          [Security.Principal.SecurityIdentifier]::new($sid), $rights, 'ContainerInherit,ObjectInherit', 'None', 'Allow')
-        $acl.AddAccessRule($rule)
-      }
-      Set-Acl -LiteralPath $Data -AclObject $acl
+      . (Join-Path $PSScriptRoot 'server-profile-acl.ps1')
+      $savedAcl = Grant-ServerProfileAccess $Data $Application
     }
     try {
       Invoke-Sc -Arguments @('create', $Name, 'binPath=', $binPath, 'start=', 'demand', 'obj=', 'NT AUTHORITY\LocalService', 'DisplayName=', 'Twilight Echo Server')
     } catch {
-      if ($savedAcl) { Set-Acl -LiteralPath $Data -AclObject $savedAcl }
+      if ($savedAcl) { Restore-ServerProfileAccess $Data $savedAcl }
       throw
     }
     Write-Output '服务已注册，尚未启动。使用 -Action Start -Apply 启动；使用 Status 检查 Core 就绪状态。'

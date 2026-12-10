@@ -1,0 +1,32 @@
+[package]
+name = "twilight-pages"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Feature pages and dialogs: Library, PlayingMusic, DSP Rack, Settings, Theme Studio"
+
+[lints]
+workspace = true
+
+[dependencies]
+rquickjs = {version="0.14",features=["full-async","parallel"]}
+unicode-segmentation = "1"
+unicode-normalization = "0.1"
+unicode-script = "0.5.9"
+url.workspace = true
+icu_segmenter = { version = "2.3.0", default-features = false, features = ["compiled_data"] }
+gpui.workspace = true
+gpui_tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono = "0.4.45"
+twilight-core.workspace = true
+twilight-gpu-fx.workspace = true
+twilight-shell.workspace = true
+twilight-theme.workspace = true
+twilight-ui.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true

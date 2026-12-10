@@ -1,0 +1,175 @@
+[
+  {
+    "op": "label",
+    "keys": [
+      "[\"album\",\"local\",\"id:action-album-0\"]"
+    ],
+    "label": "夜航首版",
+    "after": [
+      {
+        "id": "first",
+        "label": "夜航首版",
+        "sources": [
+          "[\"album\",\"local\",\"id:action-album-0\"]"
+        ],
+        "preferredSource": null
+      }
+    ]
+  },
+  {
+    "op": "family",
+    "keys": [
+      "[\"album\",\"local\",\"id:action-album-0\"]",
+      "[\"album\",\"local\",\"id:action-album-2\"]"
+    ],
+    "label": "再版",
+    "after": [
+      {
+        "id": "family",
+        "versions": [
+          "first",
+          "reissue"
+        ],
+        "preferredVersion": null
+      },
+      {
+        "id": "reissue",
+        "label": "再版",
+        "sources": [
+          "[\"album\",\"local\",\"id:action-album-2\"]"
+        ],
+        "preferredSource": null
+      },
+      {
+        "id": "first",
+        "label": "夜航首版",
+        "sources": [
+          "[\"album\",\"local\",\"id:action-album-0\"]"
+        ],
+        "preferredSource": null
+      }
+    ]
+  },
+  {
+    "op": "prefer-version",
+    "keys": [
+      "[\"album\",\"local\",\"id:action-album-2\"]"
+    ],
+    "label": "再版",
+    "after": [
+      {
+        "id": "family",
+        "versions": [
+          "first",
+          "reissue"
+        ],
+        "preferredVersion": "reissue"
+      },
+      {
+        "id": "reissue",
+        "label": "再版",
+        "sources": [
+          "[\"album\",\"local\",\"id:action-album-2\"]"
+        ],
+        "preferredSource": null
+      },
+      {
+        "id": "first",
+        "label": "夜航首版",
+        "sources": [
+          "[\"album\",\"local\",\"id:action-album-0\"]"
+        ],
+        "preferredSource": null
+      }
+    ]
+  },
+  {
+    "op": "sources",
+    "keys": [
+      "[\"album\",\"local\",\"id:action-album-0\"]",
+      "[\"album\",\"local\",\"id:action-album-2\"]"
+    ],
+    "label": "再版",
+    "after": [
+      {
+        "id": "first",
+        "label": "再版",
+        "sources": [
+          "[\"album\",\"local\",\"id:action-album-0\"]",
+          "[\"album\",\"local\",\"id:action-album-2\"]"
+        ],
+        "preferredSource": null
+      }
+    ]
+  },
+  {
+    "op": "prefer-source",
+    "keys": [
+      "[\"album\",\"local\",\"id:action-album-2\"]"
+    ],
+    "label": "再版",
+    "after": [
+      {
+        "id": "first",
+        "label": "再版",
+        "sources": [
+          "[\"album\",\"local\",\"id:action-album-0\"]",
+          "[\"album\",\"local\",\"id:action-album-2\"]"
+        ],
+        "preferredSource": "[\"album\",\"local\",\"id:action-album-2\"]"
+      }
+    ]
+  },
+  {
+    "op": "clear-preference",
+    "keys": [
+      "[\"album\",\"local\",\"id:action-album-2\"]"
+    ],
+    "label": "再版",
+    "after": [
+      {
+        "id": "first",
+        "label": "再版",
+        "sources": [
+          "[\"album\",\"local\",\"id:action-album-0\"]",
+          "[\"album\",\"local\",\"id:action-album-2\"]"
+        ],
+        "preferredSource": null
+      }
+    ]
+  },
+  {
+    "op": "split",
+    "keys": [
+      "[\"album\",\"local\",\"id:action-album-2\"]"
+    ],
+    "label": "再版",
+    "after": [
+      {
+        "id": "first",
+        "label": "再版",
+        "sources": [
+          "[\"album\",\"local\",\"id:action-album-0\"]"
+        ],
+        "preferredSource": null
+      },
+      {
+        "id": "split",
+        "label": "再版",
+        "sources": [
+          "[\"album\",\"local\",\"id:action-album-2\"]"
+        ],
+        "preferredSource": null
+      }
+    ]
+  },
+  {
+    "op": "reset",
+    "keys": [
+      "[\"album\",\"local\",\"id:action-album-0\"]",
+      "[\"album\",\"local\",\"id:action-album-2\"]"
+    ],
+    "label": "再版",
+    "after": []
+  }
+]

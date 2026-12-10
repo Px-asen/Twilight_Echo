@@ -15,5 +15,8 @@
   ],
   "scripts": {
     "test": "node --test test/*.test.cjs"
+  },
+  "devDependencies": {
+    "extract-zip": "2.0.1"
   }
 }

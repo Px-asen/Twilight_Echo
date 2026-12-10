@@ -1,0 +1,3 @@
+Unmodified entry and manifest of com.twilightecho.provider.qqmusic 0.3.2 by Px-asen.
+Source: https://github.com/Px-asen/Twilight-Echo-plugins
+See LICENSE and THIRD_PARTY_NOTICES.md. Tests use invented account/API/media data.

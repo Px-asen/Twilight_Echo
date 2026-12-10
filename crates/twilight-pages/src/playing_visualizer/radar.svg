@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="800" viewBox="0 0 800 800" fill="none">
+  <!-- The radar itself is the middle 500 units. Its album orbit extends 30%
+       past each edge. The runner, time ticks and album controls move separately. -->
+  <g stroke="#15161a" opacity=".20">
+    <circle cx="400" cy="400" r="352"/>
+    <circle cx="400" cy="400" r="233.6"/>
+    <circle cx="400" cy="400" r="115.2"/>
+  </g>
+  <g stroke="#15161a" opacity=".12" stroke-dasharray="4 4">
+    <circle cx="400" cy="400" r="292.8"/>
+    <circle cx="400" cy="400" r="174.4"/>
+  </g>
+  <g stroke="#181a1e" opacity=".13">
+    <path d="M190 400h420M400 190v420"/>
+    <path d="M250 250l300 300m-300 0 300-300" stroke-dasharray="2 8"/>
+  </g>
+  <defs>
+    <linearGradient id="scan"><stop stop-color="#111" stop-opacity="0"/><stop offset=".5" stop-color="#111" stop-opacity=".13"/><stop offset="1" stop-color="#111" stop-opacity="0"/></linearGradient>
+  </defs>
+  <path d="M-40 400H840" transform="rotate(-11 400 400)" stroke="url(#scan)"/>
+</svg>

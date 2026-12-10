@@ -1,0 +1,15 @@
+{
+  "id": "com.twilightecho.compat.powerpulse",
+  "name": "PowerPulse 设备电量 · GPUI",
+  "version": "0.2.0-gpui.1",
+  "description": "PowerPulse 原生兼容版。经允许后，只读本机和 Windows 已上报的蓝牙电量；不运行外部采集器。",
+  "author": "Twilight Echo GPUI · 基于 sh1rotr1 的 PowerPulse",
+  "license": "MIT",
+  "type": ["tool","ui"],
+  "main": "index.mjs",
+  "runtimeFiles": ["lib", "ui", "LICENSE"],
+  "engines": {"twilightEcho": ">=1.3.0"},
+  "apiVersion": 4,
+  "permissions": ["ui:inject","settings","device:battery:read"],
+  "contributes": {"experiences":[{"id":"powerpulse-panel","name":"设备电量","entry":"ui/panel.html","bridgeVersion":2,"launch":"panel"}]}
+}

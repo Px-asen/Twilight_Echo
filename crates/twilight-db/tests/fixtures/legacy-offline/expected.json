@@ -1,0 +1,16 @@
+{
+  "original": {
+    "recording_id": "music_cd528ccc-d927-4a2d-ac8b-a89eaa959797",
+    "release_id": "music_8cff5367-3d5a-4c9a-893b-f79fef98038d"
+  },
+  "horizon": 4,
+  "pending": {
+    "revision": 4,
+    "localCursor": 0,
+    "localHorizon": 0,
+    "localPending": true,
+    "dirtySources": 404,
+    "playlistsRevision": 1,
+    "versionsRevision": null
+  }
+}

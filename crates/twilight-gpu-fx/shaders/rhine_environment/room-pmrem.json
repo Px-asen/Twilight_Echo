@@ -1,0 +1,6 @@
+{
+  "width": 768,
+  "height": 1024,
+  "hardware": "ANGLE (NVIDIA, NVIDIA GeForce GTX 1050 Ti (0x00002D18) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+  "source": "Three 0.183.2 RoomEnvironment/PMREMGenerator fromScene sigma0.04; fixed Rhine0.2.9 archive-lighting.ts"
+}

@@ -415,8 +415,11 @@ class Vst3Runtime::Impl {
     component_.reset();
     provider_.reset();
     Steinberg::Vst::PluginContextFactory::instance().setPluginContext(nullptr);
-    hostApplication_.reset();
+    if (module_) {
+      module_->getFactory().setHostContext(nullptr);
+    }
     module_.reset();
+    hostApplication_.reset();
     parameters_.clear();
     for (auto& plane : inputPlanes_) plane.clear();
     for (auto& plane : outputPlanes_) plane.clear();
@@ -487,8 +490,8 @@ class Vst3Runtime::Impl {
 
   RuntimeConfig config_;
   Steinberg::Vst::SpeakerArrangement arrangement_ = Steinberg::Vst::SpeakerArr::kEmpty;
-  VST3::Hosting::Module::Ptr module_;
   std::unique_ptr<Steinberg::Vst::HostApplication> hostApplication_;
+  VST3::Hosting::Module::Ptr module_;
   std::unique_ptr<Steinberg::Vst::PlugProvider> provider_;
   Steinberg::IPtr<Steinberg::Vst::IComponent> component_;
   Steinberg::IPtr<Steinberg::Vst::IEditController> controller_;

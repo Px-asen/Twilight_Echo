@@ -4463,6 +4463,7 @@ bool AudioPipeline::applyDspState(
 
   std::shared_ptr<DecodeStream> disabledPreload;
   const DspConfig nextConfig = DspChain::parseConfigJson(processingJson);
+  bool pausedCapture = false;
   std::string committedGraphJson = stateJson;
   {
     std::lock_guard lock(mutex_);
@@ -4560,8 +4561,18 @@ bool AudioPipeline::applyDspState(
         std::move(activeRenderCandidate),
         std::move(preloadRenderCandidate),
         std::move(graphStatusJson));
+    pausedCapture = backendId_ == "bridge-pcm" && state_ == PipelineState::Paused;
     updatePerfectLocked();
     publishStatusLocked();
+  }
+  if (pausedCapture) {
+    // Bridge has no device callback and a paused pull consumes no PCM. Drain in
+    // render order under the same transport lock as pullBridgeAudio; never run
+    // a second render consumer if the user has since changed outputs.
+    std::lock_guard<std::recursive_mutex> transportLock(transportMutex_);
+    std::lock_guard lock(mutex_);
+    if (backendId_ == "bridge-pcm" && state_ == PipelineState::Paused)
+      applyPendingControlCommands();
   }
   if (disabledPreload) {
     std::lock_guard lock(mutex_);
@@ -4948,6 +4959,10 @@ void AudioPipeline::refreshQueueReplayGainTags(const QueueItem& item) {
   if (item.source.empty()) return;
   std::lock_guard lock(mutex_);
   synchronizeRenderPromotionLocked();
+  refreshQueueReplayGainTagsLocked(item);
+}
+
+void AudioPipeline::refreshQueueReplayGainTagsLocked(const QueueItem& item) {
   bool changed = false;
 
   auto overlayItemFields = [](QueueItem& target, const QueueItem& source) {
@@ -5050,6 +5065,13 @@ bool AudioPipeline::rebindQueue(const QueueItem& expected,
   if (selected && activeStream_) {
     currentItem_.queueEntryId = activeStream_->item.queueEntryId = selected->queueEntryId;
     currentItem_.logicalQueueEnd = activeStream_->item.logicalQueueEnd = selected->logicalQueueEnd;
+    // Apply offline measurements only after the occurrence/stream CAS. Do not
+    // reload transport or rebuild the render graph on ordinary lookahead changes.
+    if (selected->measuredIntegratedLufs &&
+        (selected->measuredIntegratedLufs != currentItem_.measuredIntegratedLufs ||
+         selected->measuredTruePeakDb != currentItem_.measuredTruePeakDb)) {
+      refreshQueueReplayGainTagsLocked(*selected);
+    }
   }
   if (preloadStream_ && (!upcoming || preloadStream_->item.id != upcoming->id ||
       !sameQueueSegment(preloadStream_->item, *upcoming))) {

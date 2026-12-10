@@ -1,0 +1,234 @@
+{
+  "keys": [
+    {
+      "case": "whole",
+      "key": "local:D:\\Music\\乐章.flac"
+    },
+    {
+      "case": "cue-zero",
+      "key": "local:D:\\Music\\乐章.flac#cue:0"
+    },
+    {
+      "case": "cue-next",
+      "key": "local:D:\\Music\\乐章.flac#cue:12.25"
+    },
+    {
+      "case": "cue-tiny",
+      "key": "local:D:\\Music\\乐章.flac#cue:1e-7"
+    },
+    {
+      "case": "sacd-front",
+      "key": "local:D:\\Music\\disc.iso#sacd://disc?area=2ch&track=2"
+    },
+    {
+      "case": "sacd-surround",
+      "key": "local:D:\\Music\\disc.iso#sacd://disc?area=mch&track=2"
+    },
+    {
+      "case": "provider-a",
+      "key": "qq:42"
+    },
+    {
+      "case": "provider-b",
+      "key": "ncm:42"
+    },
+    {
+      "case": "no-path",
+      "key": "local:no-path"
+    },
+    {
+      "case": "saf-default",
+      "key": "saf:local:saf:0123456789abcdef01234567"
+    },
+    {
+      "case": "saf-provider",
+      "key": "saf:local:saf:0123456789abcdef01234567@example.provider"
+    },
+    {
+      "case": "saf-existing",
+      "key": "saf:local:sacd:0123456789abcdef01234567:stereo:2@older.provider"
+    },
+    {
+      "case": "saf-invalid",
+      "key": "local:content://example.provider/document/plain%2Fx"
+    },
+    {
+      "case": "saf-cue",
+      "key": "saf:local:cue:0123456789abcdef01234567@example.provider"
+    }
+  ],
+  "document": {
+    "schemaVersion": 1,
+    "longTrackResumeSeconds": 1200,
+    "bookmarks": [
+      {
+        "id": "ref-14",
+        "trackKey": "saf:local:cue:0123456789abcdef01234567@example.provider",
+        "trackId": "local:cue:0123456789abcdef01234567",
+        "title": "saf-cue",
+        "artist": "QA",
+        "positionSeconds": 23,
+        "label": "saf-cue",
+        "createdAt": "2026-11-25T00:00:00.013Z",
+        "updatedAt": "2026-11-25T00:00:00.013Z",
+        "kind": "manual"
+      },
+      {
+        "id": "ref-13",
+        "trackKey": "local:content://example.provider/document/plain%2Fx",
+        "trackId": "ordinary",
+        "title": "saf-invalid",
+        "artist": "QA",
+        "positionSeconds": 22,
+        "label": "saf-invalid",
+        "createdAt": "2026-11-25T00:00:00.012Z",
+        "updatedAt": "2026-11-25T00:00:00.012Z",
+        "kind": "manual"
+      },
+      {
+        "id": "ref-12",
+        "trackKey": "saf:local:sacd:0123456789abcdef01234567:stereo:2@older.provider",
+        "trackId": "local:sacd:0123456789abcdef01234567:stereo:2@older.provider",
+        "title": "saf-existing",
+        "artist": "QA",
+        "positionSeconds": 21,
+        "label": "saf-existing",
+        "createdAt": "2026-11-25T00:00:00.011Z",
+        "updatedAt": "2026-11-25T00:00:00.011Z",
+        "kind": "manual"
+      },
+      {
+        "id": "ref-11",
+        "trackKey": "saf:local:saf:0123456789abcdef01234567@example.provider",
+        "trackId": "local:saf:0123456789abcdef01234567",
+        "title": "saf-provider",
+        "artist": "QA",
+        "positionSeconds": 20,
+        "label": "saf-provider",
+        "createdAt": "2026-11-25T00:00:00.010Z",
+        "updatedAt": "2026-11-25T00:00:00.010Z",
+        "kind": "manual"
+      },
+      {
+        "id": "ref-10",
+        "trackKey": "saf:local:saf:0123456789abcdef01234567",
+        "trackId": "local:saf:0123456789abcdef01234567",
+        "title": "saf-default",
+        "artist": "QA",
+        "positionSeconds": 19,
+        "label": "saf-default",
+        "createdAt": "2026-11-25T00:00:00.009Z",
+        "updatedAt": "2026-11-25T00:00:00.009Z",
+        "kind": "manual"
+      },
+      {
+        "id": "ref-9",
+        "trackKey": "local:no-path",
+        "trackId": "no-path",
+        "title": "no-path",
+        "artist": "QA",
+        "positionSeconds": 18,
+        "label": "no-path",
+        "createdAt": "2026-11-25T00:00:00.008Z",
+        "updatedAt": "2026-11-25T00:00:00.008Z",
+        "kind": "manual"
+      },
+      {
+        "id": "ref-8",
+        "trackKey": "ncm:42",
+        "trackId": "42",
+        "title": "provider-b",
+        "artist": "QA",
+        "positionSeconds": 17,
+        "label": "provider-b",
+        "createdAt": "2026-11-25T00:00:00.007Z",
+        "updatedAt": "2026-11-25T00:00:00.007Z",
+        "kind": "manual"
+      },
+      {
+        "id": "ref-7",
+        "trackKey": "qq:42",
+        "trackId": "42",
+        "title": "provider-a",
+        "artist": "QA",
+        "positionSeconds": 16,
+        "label": "provider-a",
+        "createdAt": "2026-11-25T00:00:00.006Z",
+        "updatedAt": "2026-11-25T00:00:00.006Z",
+        "kind": "manual"
+      },
+      {
+        "id": "ref-6",
+        "trackKey": "local:D:\\Music\\disc.iso#sacd://disc?area=mch&track=2",
+        "trackId": "mch:2",
+        "title": "sacd-surround",
+        "artist": "QA",
+        "positionSeconds": 15,
+        "label": "sacd-surround",
+        "createdAt": "2026-11-25T00:00:00.005Z",
+        "updatedAt": "2026-11-25T00:00:00.005Z",
+        "kind": "manual"
+      },
+      {
+        "id": "ref-5",
+        "trackKey": "local:D:\\Music\\disc.iso#sacd://disc?area=2ch&track=2",
+        "trackId": "stereo:2",
+        "title": "sacd-front",
+        "artist": "QA",
+        "positionSeconds": 14,
+        "label": "sacd-front",
+        "createdAt": "2026-11-25T00:00:00.004Z",
+        "updatedAt": "2026-11-25T00:00:00.004Z",
+        "kind": "manual"
+      },
+      {
+        "id": "ref-4",
+        "trackKey": "local:D:\\Music\\乐章.flac#cue:1e-7",
+        "trackId": "disc:micro",
+        "title": "cue-tiny",
+        "artist": "QA",
+        "positionSeconds": 13,
+        "label": "cue-tiny",
+        "createdAt": "2026-11-25T00:00:00.003Z",
+        "updatedAt": "2026-11-25T00:00:00.003Z",
+        "kind": "manual"
+      },
+      {
+        "id": "ref-3",
+        "trackKey": "local:D:\\Music\\乐章.flac#cue:12.25",
+        "trackId": "disc:02",
+        "title": "cue-next",
+        "artist": "QA",
+        "positionSeconds": 12,
+        "label": "cue-next",
+        "createdAt": "2026-11-25T00:00:00.002Z",
+        "updatedAt": "2026-11-25T00:00:00.002Z",
+        "kind": "manual"
+      },
+      {
+        "id": "ref-2",
+        "trackKey": "local:D:\\Music\\乐章.flac#cue:0",
+        "trackId": "disc:01",
+        "title": "cue-zero",
+        "artist": "QA",
+        "positionSeconds": 11,
+        "label": "cue-zero",
+        "createdAt": "2026-11-25T00:00:00.001Z",
+        "updatedAt": "2026-11-25T00:00:00.001Z",
+        "kind": "manual"
+      },
+      {
+        "id": "ref-1",
+        "trackKey": "local:D:\\Music\\乐章.flac",
+        "trackId": "disc",
+        "title": "whole",
+        "artist": "QA",
+        "positionSeconds": 10,
+        "label": "whole",
+        "createdAt": "2026-11-25T00:00:00.000Z",
+        "updatedAt": "2026-11-25T00:00:00.000Z",
+        "kind": "manual"
+      }
+    ]
+  }
+}

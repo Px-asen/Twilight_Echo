@@ -1,0 +1,9 @@
+{
+  "file": "Rhine-Regular.ttf",
+  "family": "Twilight Rhine Regular",
+  "weight": 400,
+  "source": "resources/font/rhine/MiSans-Regular.woff2",
+  "consumer": "com.twilightecho.experience.rhine-lab/0.2.9",
+  "characters": 29571,
+  "artistAdvanceAt12px": 336.024
+}

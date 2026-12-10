@@ -1,0 +1,15 @@
+{
+  "id": "com.example.meridian",
+  "version": "1.0.0",
+  "name": "Meridian Radio",
+  "description": "Disposable recommendation and discovery catalog for desktop parity",
+  "author": "Twilight QA",
+  "license": "MIT",
+  "main": "index.mjs",
+  "type": ["provider"],
+  "permissions": ["network", "library:read"],
+  "engines": {
+    "twilightEcho": ">=0.20.0"
+  },
+  "apiVersion": 4
+}

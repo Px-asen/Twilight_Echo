@@ -1,0 +1,698 @@
+{
+  "entities": [
+    {
+      "id": "night",
+      "kind": "recording",
+      "title": "Night Drive",
+      "artist": "Mira",
+      "identity": "manual"
+    },
+    {
+      "id": "namesake",
+      "kind": "recording",
+      "title": "Night Drive",
+      "artist": "Orchid",
+      "identity": "source"
+    },
+    {
+      "id": "cassette",
+      "kind": "release",
+      "title": "Cassette Atlas",
+      "artist": "Mira",
+      "identity": "source"
+    },
+    {
+      "id": "side-00",
+      "kind": "recording",
+      "title": "Aubade",
+      "artist": "Mira Quartet",
+      "identity": "source"
+    },
+    {
+      "id": "side-01",
+      "kind": "recording",
+      "title": "Blue Hour",
+      "artist": "Mira Quartet",
+      "identity": "source"
+    },
+    {
+      "id": "side-02",
+      "kind": "recording",
+      "title": "Cairn",
+      "artist": "Mira Quartet",
+      "identity": "source"
+    },
+    {
+      "id": "side-03",
+      "kind": "recording",
+      "title": "Dusk at Sea",
+      "artist": "Mira Quartet",
+      "identity": "source"
+    },
+    {
+      "id": "side-04",
+      "kind": "recording",
+      "title": "Ember Lane",
+      "artist": "Mira Quartet",
+      "identity": "source"
+    },
+    {
+      "id": "side-05",
+      "kind": "recording",
+      "title": "Ferry Lights",
+      "artist": "Mira Quartet",
+      "identity": "source"
+    },
+    {
+      "id": "side-06",
+      "kind": "recording",
+      "title": "Glass City",
+      "artist": "Mira Quartet",
+      "identity": "source"
+    },
+    {
+      "id": "side-07",
+      "kind": "recording",
+      "title": "Harbour",
+      "artist": "Mira Quartet",
+      "identity": "source"
+    },
+    {
+      "id": "side-08",
+      "kind": "recording",
+      "title": "Iris",
+      "artist": "Mira Quartet",
+      "identity": "source"
+    },
+    {
+      "id": "side-09",
+      "kind": "recording",
+      "title": "Juniper",
+      "artist": "Mira Quartet",
+      "identity": "source"
+    },
+    {
+      "id": "side-10",
+      "kind": "recording",
+      "title": "Kite Hill",
+      "artist": "Mira Quartet",
+      "identity": "source"
+    },
+    {
+      "id": "side-11",
+      "kind": "recording",
+      "title": "Lanterns",
+      "artist": "Mira Quartet",
+      "identity": "source"
+    },
+    {
+      "id": "side-12",
+      "kind": "recording",
+      "title": "Morning Bell",
+      "artist": "Mira Quartet",
+      "identity": "source"
+    },
+    {
+      "id": "side-13",
+      "kind": "recording",
+      "title": "North Wind",
+      "artist": "Mira Quartet",
+      "identity": "source"
+    },
+    {
+      "id": "side-14",
+      "kind": "recording",
+      "title": "Ocean Drive",
+      "artist": "Mira Quartet",
+      "identity": "source"
+    },
+    {
+      "id": "side-15",
+      "kind": "recording",
+      "title": "Pink Sky",
+      "artist": "Mira Quartet",
+      "identity": "source"
+    },
+    {
+      "id": "side-16",
+      "kind": "recording",
+      "title": "Quay",
+      "artist": "Mira Quartet",
+      "identity": "source"
+    },
+    {
+      "id": "side-17",
+      "kind": "recording",
+      "title": "River Road",
+      "artist": "Mira Quartet",
+      "identity": "source"
+    },
+    {
+      "id": "side-18",
+      "kind": "recording",
+      "title": "Silver Blue",
+      "artist": "Mira Quartet",
+      "identity": "source"
+    },
+    {
+      "id": "side-19",
+      "kind": "recording",
+      "title": "Tidal Map",
+      "artist": "Mira Quartet",
+      "identity": "source"
+    },
+    {
+      "id": "side-20",
+      "kind": "recording",
+      "title": "Under Stars",
+      "artist": "Mira Quartet",
+      "identity": "source"
+    },
+    {
+      "id": "side-21",
+      "kind": "recording",
+      "title": "Violet",
+      "artist": "Mira Quartet",
+      "identity": "source"
+    }
+  ],
+  "sources": [
+    {
+      "id": "source-good",
+      "provider": "local",
+      "track": "local-a",
+      "entity": "night",
+      "format": "WAV",
+      "depth": 24,
+      "year": 2019,
+      "genre": "Jazz",
+      "availability": "indexed"
+    },
+    {
+      "id": "source-old",
+      "provider": "local",
+      "track": "local-z",
+      "entity": "night",
+      "format": "WAV",
+      "depth": 16,
+      "year": 1998,
+      "genre": "Jazz",
+      "availability": "unknown"
+    },
+    {
+      "id": "source-qq",
+      "provider": "qq",
+      "track": "42",
+      "entity": "night",
+      "format": "AAC",
+      "depth": 16,
+      "year": 2022,
+      "genre": "Jazz",
+      "availability": "indexed"
+    },
+    {
+      "id": "source-ncm",
+      "provider": "ncm",
+      "track": "42",
+      "entity": "night",
+      "format": "FLAC",
+      "depth": 24,
+      "year": 2023,
+      "genre": "Jazz",
+      "availability": "indexed"
+    },
+    {
+      "id": "source-other",
+      "provider": "qq",
+      "track": "43",
+      "entity": "namesake",
+      "format": "FLAC",
+      "depth": 16,
+      "year": 2016,
+      "genre": "Electronic",
+      "availability": "indexed"
+    },
+    {
+      "id": "s-side-00",
+      "provider": "qq",
+      "track": "x0",
+      "entity": "side-00",
+      "format": "FLAC",
+      "depth": 24,
+      "year": 1980,
+      "genre": "Jazz",
+      "availability": "indexed"
+    },
+    {
+      "id": "s-side-01",
+      "provider": "qq",
+      "track": "x1",
+      "entity": "side-01",
+      "format": "FLAC",
+      "depth": 24,
+      "year": 1981,
+      "genre": "Jazz",
+      "availability": "indexed"
+    },
+    {
+      "id": "s-side-02",
+      "provider": "qq",
+      "track": "x2",
+      "entity": "side-02",
+      "format": "FLAC",
+      "depth": 24,
+      "year": 1982,
+      "genre": "Jazz",
+      "availability": "indexed"
+    },
+    {
+      "id": "s-side-03",
+      "provider": "qq",
+      "track": "x3",
+      "entity": "side-03",
+      "format": "FLAC",
+      "depth": 24,
+      "year": 1983,
+      "genre": "Jazz",
+      "availability": "indexed"
+    },
+    {
+      "id": "s-side-04",
+      "provider": "qq",
+      "track": "x4",
+      "entity": "side-04",
+      "format": "FLAC",
+      "depth": 24,
+      "year": 1984,
+      "genre": "Jazz",
+      "availability": "indexed"
+    },
+    {
+      "id": "s-side-05",
+      "provider": "qq",
+      "track": "x5",
+      "entity": "side-05",
+      "format": "FLAC",
+      "depth": 24,
+      "year": 1985,
+      "genre": "Jazz",
+      "availability": "indexed"
+    },
+    {
+      "id": "s-side-06",
+      "provider": "qq",
+      "track": "x6",
+      "entity": "side-06",
+      "format": "FLAC",
+      "depth": 24,
+      "year": 1986,
+      "genre": "Jazz",
+      "availability": "indexed"
+    },
+    {
+      "id": "s-side-07",
+      "provider": "qq",
+      "track": "x7",
+      "entity": "side-07",
+      "format": "FLAC",
+      "depth": 24,
+      "year": 1987,
+      "genre": "Jazz",
+      "availability": "indexed"
+    },
+    {
+      "id": "s-side-08",
+      "provider": "qq",
+      "track": "x8",
+      "entity": "side-08",
+      "format": "FLAC",
+      "depth": 24,
+      "year": 1988,
+      "genre": "Jazz",
+      "availability": "indexed"
+    },
+    {
+      "id": "s-side-09",
+      "provider": "qq",
+      "track": "x9",
+      "entity": "side-09",
+      "format": "FLAC",
+      "depth": 24,
+      "year": 1989,
+      "genre": "Jazz",
+      "availability": "indexed"
+    },
+    {
+      "id": "s-side-10",
+      "provider": "qq",
+      "track": "x10",
+      "entity": "side-10",
+      "format": "FLAC",
+      "depth": 24,
+      "year": 1990,
+      "genre": "Jazz",
+      "availability": "indexed"
+    },
+    {
+      "id": "s-side-11",
+      "provider": "qq",
+      "track": "x11",
+      "entity": "side-11",
+      "format": "FLAC",
+      "depth": 24,
+      "year": 1991,
+      "genre": "Jazz",
+      "availability": "indexed"
+    },
+    {
+      "id": "s-side-12",
+      "provider": "qq",
+      "track": "x12",
+      "entity": "side-12",
+      "format": "FLAC",
+      "depth": 24,
+      "year": 1992,
+      "genre": "Jazz",
+      "availability": "indexed"
+    },
+    {
+      "id": "s-side-13",
+      "provider": "qq",
+      "track": "x13",
+      "entity": "side-13",
+      "format": "FLAC",
+      "depth": 24,
+      "year": 1993,
+      "genre": "Jazz",
+      "availability": "indexed"
+    },
+    {
+      "id": "s-side-14",
+      "provider": "qq",
+      "track": "x14",
+      "entity": "side-14",
+      "format": "FLAC",
+      "depth": 24,
+      "year": 1994,
+      "genre": "Jazz",
+      "availability": "indexed"
+    },
+    {
+      "id": "s-side-15",
+      "provider": "qq",
+      "track": "x15",
+      "entity": "side-15",
+      "format": "FLAC",
+      "depth": 24,
+      "year": 1995,
+      "genre": "Jazz",
+      "availability": "indexed"
+    },
+    {
+      "id": "s-side-16",
+      "provider": "qq",
+      "track": "x16",
+      "entity": "side-16",
+      "format": "FLAC",
+      "depth": 24,
+      "year": 1996,
+      "genre": "Jazz",
+      "availability": "indexed"
+    },
+    {
+      "id": "s-side-17",
+      "provider": "qq",
+      "track": "x17",
+      "entity": "side-17",
+      "format": "FLAC",
+      "depth": 24,
+      "year": 1997,
+      "genre": "Jazz",
+      "availability": "indexed"
+    },
+    {
+      "id": "s-side-18",
+      "provider": "qq",
+      "track": "x18",
+      "entity": "side-18",
+      "format": "FLAC",
+      "depth": 24,
+      "year": 1998,
+      "genre": "Jazz",
+      "availability": "indexed"
+    },
+    {
+      "id": "s-side-19",
+      "provider": "qq",
+      "track": "x19",
+      "entity": "side-19",
+      "format": "FLAC",
+      "depth": 24,
+      "year": 1999,
+      "genre": "Jazz",
+      "availability": "indexed"
+    },
+    {
+      "id": "s-side-20",
+      "provider": "qq",
+      "track": "x20",
+      "entity": "side-20",
+      "format": "FLAC",
+      "depth": 24,
+      "year": 2000,
+      "genre": "Jazz",
+      "availability": "indexed"
+    },
+    {
+      "id": "s-side-21",
+      "provider": "qq",
+      "track": "x21",
+      "entity": "side-21",
+      "format": "FLAC",
+      "depth": 24,
+      "year": 2001,
+      "genre": "Jazz",
+      "availability": "indexed"
+    },
+    {
+      "id": "s-night-take-00",
+      "provider": "archived",
+      "track": "n-00",
+      "entity": "night",
+      "format": "FLAC",
+      "depth": 16,
+      "year": 1980,
+      "genre": "Jazz",
+      "availability": "missing"
+    },
+    {
+      "id": "s-night-take-01",
+      "provider": "archived",
+      "track": "n-01",
+      "entity": "night",
+      "format": "FLAC",
+      "depth": 16,
+      "year": 1981,
+      "genre": "Jazz",
+      "availability": "missing"
+    },
+    {
+      "id": "s-night-take-02",
+      "provider": "archived",
+      "track": "n-02",
+      "entity": "night",
+      "format": "FLAC",
+      "depth": 16,
+      "year": 1982,
+      "genre": "Jazz",
+      "availability": "missing"
+    },
+    {
+      "id": "s-night-take-03",
+      "provider": "archived",
+      "track": "n-03",
+      "entity": "night",
+      "format": "FLAC",
+      "depth": 16,
+      "year": 1983,
+      "genre": "Jazz",
+      "availability": "missing"
+    },
+    {
+      "id": "s-night-take-04",
+      "provider": "archived",
+      "track": "n-04",
+      "entity": "night",
+      "format": "FLAC",
+      "depth": 16,
+      "year": 1984,
+      "genre": "Jazz",
+      "availability": "missing"
+    },
+    {
+      "id": "s-night-take-05",
+      "provider": "archived",
+      "track": "n-05",
+      "entity": "night",
+      "format": "FLAC",
+      "depth": 16,
+      "year": 1985,
+      "genre": "Jazz",
+      "availability": "missing"
+    },
+    {
+      "id": "s-night-take-06",
+      "provider": "archived",
+      "track": "n-06",
+      "entity": "night",
+      "format": "FLAC",
+      "depth": 16,
+      "year": 1986,
+      "genre": "Jazz",
+      "availability": "missing"
+    },
+    {
+      "id": "s-night-take-07",
+      "provider": "archived",
+      "track": "n-07",
+      "entity": "night",
+      "format": "FLAC",
+      "depth": 16,
+      "year": 1987,
+      "genre": "Jazz",
+      "availability": "missing"
+    },
+    {
+      "id": "s-night-take-08",
+      "provider": "archived",
+      "track": "n-08",
+      "entity": "night",
+      "format": "FLAC",
+      "depth": 16,
+      "year": 1988,
+      "genre": "Jazz",
+      "availability": "missing"
+    },
+    {
+      "id": "s-night-take-09",
+      "provider": "archived",
+      "track": "n-09",
+      "entity": "night",
+      "format": "FLAC",
+      "depth": 16,
+      "year": 1989,
+      "genre": "Jazz",
+      "availability": "missing"
+    },
+    {
+      "id": "s-night-take-10",
+      "provider": "archived",
+      "track": "n-10",
+      "entity": "night",
+      "format": "FLAC",
+      "depth": 16,
+      "year": 1990,
+      "genre": "Jazz",
+      "availability": "missing"
+    },
+    {
+      "id": "s-night-take-11",
+      "provider": "archived",
+      "track": "n-11",
+      "entity": "night",
+      "format": "FLAC",
+      "depth": 16,
+      "year": 1991,
+      "genre": "Jazz",
+      "availability": "missing"
+    },
+    {
+      "id": "s-night-take-12",
+      "provider": "archived",
+      "track": "n-12",
+      "entity": "night",
+      "format": "FLAC",
+      "depth": 16,
+      "year": 1992,
+      "genre": "Jazz",
+      "availability": "missing"
+    },
+    {
+      "id": "s-night-take-13",
+      "provider": "archived",
+      "track": "n-13",
+      "entity": "night",
+      "format": "FLAC",
+      "depth": 16,
+      "year": 1993,
+      "genre": "Jazz",
+      "availability": "missing"
+    },
+    {
+      "id": "s-night-take-14",
+      "provider": "archived",
+      "track": "n-14",
+      "entity": "night",
+      "format": "FLAC",
+      "depth": 16,
+      "year": 1994,
+      "genre": "Jazz",
+      "availability": "missing"
+    },
+    {
+      "id": "s-night-take-15",
+      "provider": "archived",
+      "track": "n-15",
+      "entity": "night",
+      "format": "FLAC",
+      "depth": 16,
+      "year": 1995,
+      "genre": "Jazz",
+      "availability": "missing"
+    },
+    {
+      "id": "s-night-take-16",
+      "provider": "archived",
+      "track": "n-16",
+      "entity": "night",
+      "format": "FLAC",
+      "depth": 16,
+      "year": 1996,
+      "genre": "Jazz",
+      "availability": "missing"
+    },
+    {
+      "id": "s-night-take-17",
+      "provider": "archived",
+      "track": "n-17",
+      "entity": "night",
+      "format": "FLAC",
+      "depth": 16,
+      "year": 1997,
+      "genre": "Jazz",
+      "availability": "missing"
+    },
+    {
+      "id": "s-night-take-18",
+      "provider": "archived",
+      "track": "n-18",
+      "entity": "night",
+      "format": "FLAC",
+      "depth": 16,
+      "year": 1998,
+      "genre": "Jazz",
+      "availability": "missing"
+    },
+    {
+      "id": "s-night-take-19",
+      "provider": "archived",
+      "track": "n-19",
+      "entity": "night",
+      "format": "FLAC",
+      "depth": 16,
+      "year": 1999,
+      "genre": "Jazz",
+      "availability": "missing"
+    }
+  ]
+}
