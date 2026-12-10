@@ -31,6 +31,9 @@ url.workspace = true
 windows-core = "0.62"
 windows-registry = "0.6.0"
 
+[dev-dependencies]
+windows = { workspace = true, features = ["Graphics_Imaging", "Media_Control"] }
+
 [dependencies.windows]
 workspace = true
 features = [

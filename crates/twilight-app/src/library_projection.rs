@@ -66,17 +66,39 @@ impl CoverResolver {
     pub fn display(&self,reference:&str,size:twilight_core::ArtworkSize)->Option<String>{
         if reference.starts_with("https://")||reference.starts_with("http://")||reference.starts_with("//")||reference.starts_with("twilight-media://image/native-"){self.artwork.as_ref()?.observe(reference,size).map(|s|s.to_string())}else{Some(reference.into())}
     }
-    pub fn playback_cover(&self,track:Option<&TrackRecord>,dto:Option<&serde_json::Value>,size:twilight_core::ArtworkSize)->Option<String>{
-        if let Some(v)=track.and_then(|t|t.cover_ref.as_deref()){
-            if v.starts_with("http://")||v.starts_with("https://")||v.starts_with("//"){return self.display(v,size)}
-            if let Some(url)=self.resolve(Some(v)){return Some(url)}
+    pub fn playback_cover(&self, track: Option<&TrackRecord>, dto: Option<&serde_json::Value>, size: twilight_core::ArtworkSize) -> Option<String> {
+        if let Some(t) = track {
+            for (raw, local_path) in [(t.cover_ref.as_deref(), t.source == "local"), (t.cover_source.as_deref(), false)] {
+                let Some(v) = raw.map(str::trim).filter(|s| !s.is_empty()) else { continue };
+                let uri = if v.starts_with("http://") || v.starts_with("https://") || v.starts_with("//")
+                    || v.starts_with("twilight-media://image/native-") || v.starts_with("data:image/") {
+                    self.display(v, size)
+                } else if local_path {
+                    self.resolve(Some(v)).or_else(|| self.search_cover(v))
+                } else if v.starts_with("cover://") {
+                    self.search_cover(v)
+                } else {
+                    // Imported online rows can name an image in a managed cache, but cannot
+                    // authorize reading a different file for the system media session.
+                    let path = std::path::Path::new(v);
+                    let name = if path.is_absolute() {
+                        self.roots.iter().find_map(|root| path.strip_prefix(root).ok()).and_then(|p| p.to_str())
+                    } else { Some(v) };
+                    name.and_then(|n| self.cached_image_name(n))
+                };
+                if uri.is_some() { return uri; }
+            }
         }
-        let reference=self.provider_reference(dto?,&["coverSource","cover","coverUrl","picUrl"])?;
-        self.display(&reference,size)
+        let reference = self.provider_reference(dto?, &["coverSource","cover","coverUrl","picUrl"])?;
+        self.display(&reference, size)
     }
 
     pub fn search_cover(&self, handle: &str) -> Option<String> {
         let name = handle.strip_prefix("cover://")?.split(['?', '#']).next()?;
+        self.cached_image_name(name)
+    }
+
+    fn cached_image_name(&self, name: &str) -> Option<String> {
         if name.contains(['/', '\\', ':'])
             || !matches!(
                 std::path::Path::new(name)
@@ -1142,6 +1164,53 @@ mod search_cover_tests {
                 .is_none()
         );
         assert!(resolver.search_cover("cover://legacy/album.jpg").is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn playback_publishes_a_granted_cover_from_an_online_library_row_without_a_queue_snapshot() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use twilight_core::{ArtworkSize, TwilightRuntimeConfig, twilight_plugins::proxy::{ProxyConfig, ProxyMode}};
+        use twilight_core::twilight_db::library::{self, TrackInput};
+        // Serve only the fixture image. No provider account or external HTTP connection.
+        let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = proxy.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = proxy.accept().await.unwrap();
+            let mut request = BufReader::new(&mut stream);
+            let mut line = String::new();
+            while request.read_line(&mut line).await.unwrap() > 0 && line != "\r\n" {
+                line.clear();
+            }
+            let png = include_bytes!("../../../resources/icon.png");
+            let headers = format!("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", png.len());
+            stream.write_all(headers.as_bytes()).await.unwrap();
+            stream.write_all(png).await.unwrap();
+            stream.shutdown().await.unwrap();
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = TwilightRuntimeConfig::isolated(dir.path(), None);
+        cfg.proxy = Some(ProxyConfig {mode: ProxyMode::Custom, custom_url: Some(format!("http://{address}")), no_proxy: Some("localhost".into()), ..Default::default()});
+        cfg.auto_activate_bundled_providers = false;
+        let rt = TwilightRuntime::new(cfg).unwrap();
+        let cover = rt.artwork().grant("http://artwork.example/front.png").unwrap();
+        let db = rt.app().db();
+        library::upsert_tracks(db, &[TrackInput { id:"test:one".into(), source:"test".into(), cover_ref:Some(cover.clone()), ..Default::default() }]).unwrap();
+        let mut row = library::get_track_by_id(db, "test:one").unwrap().unwrap();
+        let resolver = CoverResolver::new(&rt);
+        let resolved = |row: &TrackRecord| resolver.playback_cover(Some(row), None, ArtworkSize::Grid);
+        assert!(resolved(&row).is_none()); // Title can be published before artwork is ready.
+        let uri = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                if let Some(uri) = resolved(&row) { break uri; }
+                tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+            }
+        }).await.unwrap();
+        server.await.unwrap();
+        assert!(uri.starts_with("data:image/"));
+        row.cover_ref = None;
+        row.cover_source = Some(cover);
+        assert_eq!(resolved(&row).as_deref(), Some(uri.as_str()));
+        rt.shutdown_async().await.unwrap();
     }
 
     #[test]

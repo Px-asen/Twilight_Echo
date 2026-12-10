@@ -9,6 +9,7 @@
 //! - Supports live `rebind_hwnd` for Afterglow transitions without process restart
 
 use std::ffi::c_void;
+use std::io::Read;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
@@ -25,25 +26,14 @@ use windows::Media::{
     SystemMediaTransportControlsButton, SystemMediaTransportControlsButtonPressedEventArgs,
     SystemMediaTransportControlsDisplayUpdater, SystemMediaTransportControlsTimelineProperties,
 };
-use windows::Storage::Streams::{IRandomAccessStream,RandomAccessStreamReference};
-fn thumbnail_reference(value:&str)->Option<RandomAccessStreamReference>{
-    if value.starts_with("data:image/"){
-        use base64::Engine as _;
-        use windows::Win32::{UI::Shell::SHCreateMemStream,System::WinRT::{BSOS_DEFAULT,CreateRandomAccessStreamOverStream}};
-        let (mime,encoded)=value.split_once(',')?;
-        if !mime.ends_with(";base64")||encoded.len()>35*1024*1024{return None}
-        let bytes=base64::engine::general_purpose::STANDARD.decode(encoded).ok()?;
-        // SHCreateMemStream copies the bytes. Keep non-persistent artwork off disk.
-        let input=unsafe{SHCreateMemStream(Some(&bytes))}?;
-        let stream:IRandomAccessStream=unsafe{CreateRandomAccessStreamOverStream(&input,BSOS_DEFAULT)}.ok()?;
-        RandomAccessStreamReference::CreateFromStream(&stream).ok()
-    }else{let uri=Uri::CreateUri(&HSTRING::from(value)).ok()?;RandomAccessStreamReference::CreateFromUri(&uri).ok()}
-}
+use windows::Storage::Streams::{IRandomAccessStream, RandomAccessStreamReference};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::WinRT::{
-    ISystemMediaTransportControlsInterop, RO_INIT_SINGLETHREADED, RoInitialize, RoUninitialize,
+    BSOS_DEFAULT, CreateRandomAccessStreamOverStream, ISystemMediaTransportControlsInterop,
+    RO_INIT_SINGLETHREADED, RoInitialize, RoUninitialize,
 };
+use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::{
     CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
     IsWindow, MSG, PostMessageW, PostQuitMessage, RegisterClassW, TranslateMessage,
@@ -59,6 +49,53 @@ const SMTC_WINDOW_TITLE: &str = "Twilight Echo SMTC";
 const WM_SMTC_UPDATE: u32 = WM_APP + 1;
 const WM_SMTC_SHUTDOWN: u32 = WM_APP + 2;
 pub const SMTC_TIMELINE_EPSILON_SECONDS: f64 = 0.25;
+
+fn thumbnail_reference(value: &str) -> Option<RandomAccessStreamReference> {
+    const MAX_BASE64_LEN: usize = 35 * 1024 * 1024;
+    const MAX_IMAGE_LEN: usize = MAX_BASE64_LEN / 4 * 3;
+
+    let bytes = if value.starts_with("data:image/") {
+        use base64::Engine as _;
+
+        let (header, encoded) = value.split_once(',')?;
+        if !header.ends_with(";base64") || encoded.len() > MAX_BASE64_LEN {
+            return None;
+        }
+        base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .ok()?
+    } else {
+        let url = url::Url::parse(value).ok()?;
+        match url.scheme() {
+            // CreateFromUri cannot open file: URLs. Snapshot the broker's temporary image on
+            // this worker: Windows may not open the thumbnail until after the cache evicts it.
+            "file" => {
+                let file = std::fs::File::open(url.to_file_path().ok()?).ok()?;
+                let mut bytes = Vec::new();
+                file.take(MAX_IMAGE_LEN as u64 + 1)
+                    .read_to_end(&mut bytes)
+                    .ok()?;
+                if bytes.len() > MAX_IMAGE_LEN {
+                    return None;
+                }
+                bytes
+            }
+            "http" | "https" | "ms-appx" | "ms-appdata" => {
+                let uri = Uri::CreateUri(&HSTRING::from(value)).ok()?;
+                return RandomAccessStreamReference::CreateFromUri(&uri).ok();
+            }
+            _ => return None,
+        }
+    };
+    if bytes.is_empty() {
+        return None;
+    }
+    // SHCreateMemStream owns a copy; no file handle or private image URL crosses into SMTC.
+    let input = unsafe { SHCreateMemStream(Some(&bytes)) }?;
+    let stream: IRandomAccessStream =
+        unsafe { CreateRandomAccessStreamOverStream(&input, BSOS_DEFAULT) }.ok()?;
+    RandomAccessStreamReference::CreateFromStream(&stream).ok()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[repr(i32)]
@@ -448,14 +485,8 @@ impl WorkerComState {
                 let _ = props.SetTrackNumber(update.track_number);
             }
         }
-        if !update.cover_uri.is_empty() {
-            if let Some(stream_ref)=thumbnail_reference(&update.cover_uri)
-            {
-                let _ = self.display.SetThumbnail(&stream_ref);
-            }
-        } else {
-            let _ = self.display.SetThumbnail(None);
-        }
+        let thumbnail = thumbnail_reference(&update.cover_uri);
+        let _ = self.display.SetThumbnail(thumbnail.as_ref());
         let _ = self.display.Update();
     }
 
@@ -851,6 +882,50 @@ fn run_smtc_sta_thread(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_and_inline_artwork_open_as_image_streams() {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        use windows::Storage::Streams::DataReader;
+
+        let png = include_bytes!("../../../resources/icon.png");
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("封面 #1% cover.png");
+        std::fs::write(&path, png).unwrap();
+        let file = url::Url::from_file_path(&path).unwrap().to_string();
+        let inline = format!("data:image/png;base64,{}", STANDARD.encode(png));
+        for source in [&file, &inline] {
+            let reference = thumbnail_reference(source).expect("SMTC artwork reference");
+            if source == &file {
+                // The artwork broker owns a TempPath and may evict it after publication.
+                std::fs::remove_file(&path).expect("the media session must not pin the cache file");
+            }
+            let stream = reference
+                .OpenReadAsync()
+                .unwrap()
+                .join()
+                .expect("readable SMTC cover");
+            assert_eq!(stream.Size().unwrap(), png.len() as u64);
+            let reader =
+                DataReader::CreateDataReader(&stream.GetInputStreamAt(0).unwrap()).unwrap();
+            let mut bytes = vec![0; png.len()];
+            assert_eq!(
+                reader
+                    .LoadAsync(bytes.len() as u32)
+                    .unwrap()
+                    .join()
+                    .unwrap() as usize,
+                bytes.len()
+            );
+            reader.ReadBytes(&mut bytes).unwrap();
+            assert!(
+                bytes == png.as_slice(),
+                "SMTC should publish the complete source image"
+            );
+        }
+        assert!(thumbnail_reference("https://example.invalid/cover.jpg").is_some());
+        assert!(thumbnail_reference("twilight-media://image/native-private").is_none());
+    }
 
     #[test]
     fn timespan_and_signature_follow_exact_math() {
