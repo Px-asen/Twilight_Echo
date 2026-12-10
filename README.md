@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/Px-asen/Twilight_Echo/releases/latest"><img alt="最新正式版" src="https://img.shields.io/github/v/release/Px-asen/Twilight_Echo?display_name=tag&style=flat-square&color=8b5cf6" /></a>
-  <img alt="支持平台" src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-2563eb?style=flat-square" />
+  <img alt="GPUI 桌面端：Windows x64" src="https://img.shields.io/badge/GPUI%20Desktop-Windows%20x64-2563eb?style=flat-square" />
   <a href="#交流与反馈"><img alt="官方 QQ 群 1093775290" src="https://img.shields.io/badge/官方%20QQ%20群-1093775290-0ea5e9?style=flat-square&logo=tencentqq&logoColor=white" /></a>
   <a href="./LICENSE"><img alt="Apache 2.0 开源许可证" src="https://img.shields.io/badge/license-Apache--2.0-64748b?style=flat-square" /></a>
 </p>
@@ -21,7 +21,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Px-asen/Twilight_Echo/releases/latest"><strong>立即下载</strong></a>
+  <a href="#下载与安装"><strong>下载与安装</strong></a>
   · <a href="#界面预览">界面预览</a>
   · <a href="#核心特性">核心特性</a>
   · <a href="#快速上手">快速上手</a>
@@ -155,6 +155,8 @@
 ## 下载与安装
 
 此分支维护基于 GPUI 0.3.0 的 Windows x64 客户端和 Rust 服务端。按[便携版指南](./docs/GPUI_PORTABLE.md)构建 ZIP 或安装程序。便携版使用独立资料目录，可从旧版导入用户数据。
+
+**旧版 Electron** 的安装包见 [v2.0.2 发布页](https://github.com/Px-asen/Twilight_Echo/releases/tag/v2.0.2)。Arch Linux 用户也可用 `paru -S twilight-echo-bin` 或 `yay -S twilight-echo-bin` 安装 [AUR 社区包](https://aur.archlinux.org/packages/twilight-echo-bin)。该包重新打包了 Electron 版的 Linux `.deb`，打包问题请在 AUR 页面反馈。
 
 ---
 
