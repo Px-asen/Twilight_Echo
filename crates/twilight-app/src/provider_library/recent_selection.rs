@@ -14,6 +14,10 @@ enum Action { All, Append, Favorite, Local(RecentLocalAction), Cancel }
 enum Outcome { Appended(usize), Favorite(bool,usize), Local(RecentLocalAction,i64,Vec<twilight_core::twilight_db::library::TrackRecord>) }
 
 impl Library {
+    pub(crate) fn set_recent_link_notice(&mut self, message:String, cx:&mut Context<Self>) {
+        self.commands.recent_status=message;
+        cx.notify();
+    }
     fn recent_ticket(&self)->Option<RecentTicket>{
         let d=self.detail.as_ref()?;
         if d.selection.len()==0||!matches!(self.sections.songs,Some(twilight_core::NcmSongs::Recent(_))){return None;}

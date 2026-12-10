@@ -60,6 +60,7 @@ fn main() -> anyhow::Result<()> {
         "recent-selection" => app::recent_main_probe::run_selection(out),
         "queue-entries" => app::queue_entries_probe::run(out),
         "search-detail" => app::search_controls_probe::run_detail(out),
+        "recent-credits" => {unsafe{std::env::set_var("TWILIGHT_GPUI_RECENT_CREDIT_PROBE","1");} app::search_controls_probe::run_detail(out)},
         "search-controls" | "command-palette-controls" => app::search_controls_probe::run(out,case=="command-palette-controls"),
         "workspace" => app::navigation_motion_probe::run_workspaces(out),
         "playlist-name" => {

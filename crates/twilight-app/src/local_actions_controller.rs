@@ -1377,14 +1377,34 @@ impl TwilightDesktopApp {
                     Gesture::Album | Gesture::Artist => {
                         let id=if let Some(v)=self.online_catalog.page.as_ref().and_then(|p|p.row(&id)) {
                             if !v.local {
-                                let name=v.track[if gesture==Gesture::Album{"album"}else{"artist"}].as_str().unwrap_or("").to_owned(); if name.trim().is_empty(){return}
-                                let action=if gesture==Gesture::Album{StreamingAction::OpenTrackAlbum{track_id:id.clone(),album_name:name,album_id:None}}else{StreamingAction::OpenTrackArtist{track_id:id.clone(),artist_name:name,artist_id:None}};
-                                self.navigate_to_page("search",cx);self.handle_search_action(&action,cx);return;
+                                let mut track = v.track.clone();
+                                track["source"] = v.source.clone().into();
+                                self.open_table_attribute(track, gesture==Gesture::Album, cx);
+                                return;
                             }
                             v.track["id"].as_str().unwrap_or("").to_owned()
                         }else{id};
                         let Some(rt) = &self.runtime else { return; };
                         let db=rt.app().db();
+                        if in_playlist && let Some(view) = self.playlist_view.as_ref().filter(|v|v.has_provider_rows || v.aggregate.is_some()) {
+                            use twilight_core::twilight_db::playlist_view::{read_playlist_rows,snapshot_metadata};
+                            match read_playlist_rows(db,view,index..index+1) {
+                                Ok(rows) => if let Some((_,row)) = rows.first()
+                                    && row.track.is_none() && row.item.track_id==id
+                                    && !matches!(row.item.source.as_str(),""|"local"|"network"|"playlist-import") {
+                                    match snapshot_metadata(row) {
+                                        Ok(mut track) if track.is_object() => {
+                                            track["source"]=row.item.source.clone().into();
+                                            track["id"]=row.item.track_id.clone().into();
+                                            self.open_table_attribute(track,gesture==Gesture::Album,cx);
+                                        }
+                                        Ok(_)=>{}, Err(e)=>self.report_error(e.to_string(),cx)
+                                    }
+                                    return;
+                                },
+                                Err(e)=>{self.report_error(e.to_string(),cx);return}
+                            }
+                        }
                         let result=db.read(|conn| {
                             let sql=if gesture==Gesture::Album {
                                 "SELECT album_key FROM tracks WHERE id=?1 AND trim(album)<>''"

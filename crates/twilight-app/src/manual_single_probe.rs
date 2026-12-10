@@ -140,25 +140,22 @@ pub(super) async fn exercise(
     shot(h, out, "single-online-info", cx)?;
     key(h, "escape", cx)?;
     ready(h, cx).await?;
-    press(h, "sl-row-0-album", false, cx).await?;
-    ready(h, cx).await?;
-    anyhow::ensure!(h.update(cx, |v, _, cx| {
-        v.local_pages
-            .read(cx)
-            .model
-            .maintenance
-            .playlist_action_notice
-            .as_deref()
-            == Some("此歌曲已不在曲库中，请刷新后重试")
-    })?);
-    shot(h, out, "single-online-album", cx)?;
-    press(h, "sl-row-0-artist", false, cx).await?;
-    ready(h, cx).await?;
-    anyhow::ensure!(
-        h.update(cx, |v, _, cx| v.shell.read(cx).model.active_page_id
-            == "artists")?
-    );
-    shot(h, out, "single-online-artist", cx)?;
+    for (link, expected, capture) in [
+        ("sl-row-0-album", "Fixture source 不支持打开专辑详情", "single-online-album"),
+        ("sl-row-0-artist", "当前音源暂不支持歌手详情", "single-online-artist"),
+    ] {
+        press(h, link, false, cx).await?;
+        let notified = |cx: &mut AsyncApp| h.update(cx, |v, _, cx| {
+            v.shell.read(cx).model.active_page_id == "playlists"
+                && v.local_pages.read(cx).model.maintenance.playlist_action_notice.as_deref() == Some(expected)
+        });
+        for _ in 0..100 {
+            if notified(cx)? { break; }
+            frame(h, cx).await?;
+        }
+        anyhow::ensure!(notified(cx)?, "{link}: unsupported credit should stay in the playlist with a notice");
+        shot(h, out, capture, cx)?;
+    }
     h.update(cx, |v, _, cx| {
         v.navigate_page_root("playlists", false, cx);
         v.open_saved_playlist("source".into(), true, cx)
@@ -267,7 +264,7 @@ pub(super) async fn exercise(
     fs::write(
         out.join("result.json"),
         serde_json::to_vec_pretty(
-            &json!({"hidden":true,"sourceRematched":true,"allReferencesChanged":true,"onlineTitleInfo":true,"onlineEmptyCreditsRefreshed":true,"onlineAlbumError":true,"onlineArtistRoute":true,"localSelectionTools":true,"metadataBefore":before,"metadataAfterClear":after,"staleVersionRejected":true,"staleNotice":"曲目已变化，请重新打开元数据匹配","appearanceDomain":"library"}),
+            &json!({"hidden":true,"sourceRematched":true,"allReferencesChanged":true,"onlineTitleInfo":true,"onlineEmptyCreditsRefreshed":true,"onlineAlbumError":true,"onlineArtistUnavailable":true,"localSelectionTools":true,"metadataBefore":before,"metadataAfterClear":after,"staleVersionRejected":true,"staleNotice":"曲目已变化，请重新打开元数据匹配","appearanceDomain":"library"}),
         )?,
     )?;
     Ok(())

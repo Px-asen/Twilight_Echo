@@ -1082,20 +1082,22 @@ impl Library {
                                 ).truncate()))
                             })
                             .when(!part,|r|r.child({
-                                let artist_track = t.clone();
-                                let can_artist = !field(t,"artist","").trim().is_empty();
-                                audit(&format!("stream-row-artist-{i}"),div()
-                                    .id(("stream-row-artist", i))
-                                    .when(can_artist, |d| {
-                                        d.role(gpui::Role::Button).focusable().tab_stop(true).cursor_pointer()
-                                            .hover(|s| s.opacity(0.75))
-                                            .focus_visible(|s|s.underline())
-                                            .on_click(cx.listener(move |s, _, _, cx| {
-                                                cx.stop_propagation();
-                                                (s.signal)(Signal::HistoryArtist(field(&artist_track,"artist","").trim().to_owned()));
-                                            }))
-                                    })
-                                    .child(ink(field(t, "artist", ""), 12., p.fg_muted, false).truncate()))
+                                let local = matches!(field(t,"source","local"), "local" | "network");
+                                let artists = if local { vec![json!({"name":field(t,"artist","")})] } else { super::track_artists(t) };
+                                let mut credits = row().overflow_hidden();
+                                for (at, artist) in artists.into_iter().enumerate() {
+                                    let Some(name) = artist["name"].as_str().filter(|s|!s.trim().is_empty()) else {continue;};
+                                    let link = if local { Signal::HistoryArtist(name.trim().to_owned()) }
+                                        else { Signal::ProviderCredit {track:t.clone(), artist:Some(artist.clone())} };
+                                    if at>0 {credits=credits.child(ink(" / ",12.,p.fg_muted,false));}
+                                    let key = format!("stream-row-artist-{i}-{at}");
+                                    credits=credits.child(audit(&key,div().id(SharedString::from(key.clone())).min_w_0()
+                                        .role(gpui::Role::Button).focusable().tab_stop(true).cursor_pointer()
+                                        .hover(|s|s.opacity(0.75)).focus_visible(|s|s.underline())
+                                        .on_click(cx.listener(move |s,_,_,cx|{cx.stop_propagation();(s.signal)(link.clone());}))
+                                        .child(ink(name,12.,p.fg_muted,false).truncate())));
+                                }
+                                audit(&format!("stream-row-artist-{i}"),credits)
                             })),
                     ),
             )
@@ -1116,9 +1118,11 @@ impl Library {
                                 .focus_visible(|s|s.underline())
                                 .on_click(cx.listener(move |s, _, _, cx| {
                                     cx.stop_propagation();
-                                    (s.signal)(Signal::HistoryAlbum {
-                                        source: field(&album_track, "source", "local").to_owned(),
-                                        track_id: field(&album_track, "id", "").to_owned(),
+                                    let source = field(&album_track, "source", "local");
+                                    (s.signal)(if matches!(source,"local"|"network") {
+                                        Signal::HistoryAlbum { source:source.into(), track_id:field(&album_track,"id","").into() }
+                                    } else {
+                                        Signal::ProviderCredit {track:album_track.clone(), artist:None}
                                     });
                                 }))
                         })

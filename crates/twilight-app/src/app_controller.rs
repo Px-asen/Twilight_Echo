@@ -2457,6 +2457,7 @@ impl TwilightDesktopApp {
                 crate::provider_library::Signal::Movie(id)=>self.show_provider_movie(&id,cx),
                 crate::provider_library::Signal::TrackInfo(track)=>self.open_provider_track_info(track,cx),
                 crate::provider_library::Signal::HistoryArtist(name)=>self.handle_local_action(LocalPagesAction::OpenArtistByName(name),cx),
+                crate::provider_library::Signal::ProviderCredit {track, artist}=>self.open_table_credit(track,artist,cx),
                 crate::provider_library::Signal::RecentEdit{action,ticket,rows,revision}=>{
                     if !self.provider_library.read(cx).has_recent_selection(&ticket){return;}
                     use crate::provider_library::RecentLocalAction as Action;

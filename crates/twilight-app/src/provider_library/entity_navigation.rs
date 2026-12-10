@@ -59,8 +59,16 @@ impl EntitySource {
 
 /// TrackArtistRef identities take precedence; only an unstructured display uses
 /// slash separators surrounded by whitespace, matching the original renderer.
-pub(in crate::provider_library) fn track_artists(track: &Value) -> Vec<Value> {
+pub(crate) fn track_artists(track: &Value) -> Vec<Value> {
+    let has_id = |v:&Value| v.is_number() || v.as_str().is_some_and(|s|!s.trim().is_empty());
     if let Some(artists) = track["artists"].as_array().filter(|v| !v.is_empty()) {
+        if let [artist] = artists.as_slice()
+            && artist.is_object() && !has_id(&artist["id"]) && has_id(&track["artistId"])
+        {
+            let mut credit = artist.clone();
+            credit["id"] = track["artistId"].clone();
+            return vec![credit];
+        }
         return artists.clone();
     }
     let display = track["artist"].as_str().unwrap_or_default();
@@ -87,6 +95,9 @@ pub(in crate::provider_library) fn track_artists(track: &Value) -> Vec<Value> {
     let name = display[start..].trim();
     if !name.is_empty() {
         names.push(json!({"name":name}));
+    }
+    if names.len() == 1 && has_id(&track["artistId"]) {
+        names[0]["id"] = track["artistId"].clone();
     }
     names
 }
@@ -260,5 +271,8 @@ mod tests {
             track_artists(&json!({"artist":"ignored","artists":[{"name":"Same","id":2}]}))[0]["id"],
             2
         );
+        assert_eq!(track_artists(&json!({"artist":"Solo","artistId":12}))[0]["id"], 12);
+        assert_eq!(track_artists(&json!({"artist":"Solo","artistId":"x","artists":[{"name":"Solo"}]}))[0]["id"], "x");
+        assert!(track_artists(&json!({"artist":"A / B","artistId":12})).iter().all(|a|a["id"].is_null()));
     }
 }

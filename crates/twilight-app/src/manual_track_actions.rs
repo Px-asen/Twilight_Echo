@@ -239,6 +239,10 @@ impl TwilightDesktopApp {
         local: Option<&library::TrackRecord>,
         cx: &mut Context<Self>,
     ) {
+        if local.is_none() && track["source"].as_str().is_some_and(|s|!matches!(s,""|"local"|"network"|"playlist-import")) {
+            self.open_table_attribute(track.clone(),kind=="album",cx);
+            return;
+        }
         let Some(rt) = self.runtime.as_ref() else {
             return;
         };
@@ -268,8 +272,7 @@ impl TwilightDesktopApp {
         match result {
             Ok(Some(id)) => self.handle_local_action(LocalPagesAction::OpenArtist(id), cx),
             Ok(None) => {
-                // The original artist:<name> route is still meaningful when this playlist's
-                // provider snapshot has no local member: show its empty library profile.
+                // A local artist without a surviving member can still have a library profile.
                 let previous = self.current_history_entry(cx);
                 let name = name.to_owned();
                 self.navigate_page_root("artists", false, cx);

@@ -223,7 +223,12 @@ pub fn run(out: PathBuf) -> anyhow::Result<()> {
     )?;
     if picker_mode {io.block_on(playlist_picker::seed(&rt,&profile))?;}
     let metadata_mode = std::env::var_os("TWILIGHT_GPUI_SEARCH_METADATA_PROBE").is_some();
-    if metadata_mode { io.block_on(metadata_probe::seed(&rt,&profile))?; }
+    let recent_credits = std::env::var_os("TWILIGHT_GPUI_RECENT_CREDIT_PROBE").is_some();
+    if metadata_mode || recent_credits { io.block_on(metadata_probe::seed(&rt,&profile))?; }
+    if recent_credits {
+        io.block_on(rt.plugin_manager().ensure_plugin_active("com.example.search-credit"))?;
+        metadata_probe::seed_recent(&rt)?;
+    }
     let removal_mode=std::env::var_os("TWILIGHT_GPUI_SEARCH_REMOVAL_PROBE").is_some();
     if removal_mode { io.block_on(removal_probe::seed(&rt,&profile))?; }
     let selection_mode = std::env::var_os("TWILIGHT_GPUI_SEARCH_SELECTION_PROBE").is_some();
@@ -246,6 +251,7 @@ pub fn run(out: PathBuf) -> anyhow::Result<()> {
             pointer(h,"nav-item-search",true,c)?;ready(h,c,"search route",|s|s["page"]=="search").await?;settle(c,350).await;
             if h.update(c,|a,_,cx|a.shell.read(cx).model.menu_open)? {pointer(h,"tb-menu",true,c)?;settle(c,300).await;}
             if removal_mode { return removal_probe::run(h,c,&out).await; }
+            if recent_credits { return metadata_probe::run_recent(h,c,&out).await; }
             if metadata_mode { return metadata_probe::run(h,c,&out).await; }
             if std::env::var_os("TWILIGHT_GPUI_CATALOG_POINTER_PROBE").is_some() {return metadata_probe::catalog_pointer(h,c,&out).await;}
             pointer(h,"search-source-trigger",true,c)?;settle(c,120).await;pointer(h,"search-source-opt-1",true,c)?;

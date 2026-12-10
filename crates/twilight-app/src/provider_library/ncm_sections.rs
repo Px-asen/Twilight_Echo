@@ -9,7 +9,8 @@ mod recent_page;
 #[path = "ncm_section_view.rs"]
 mod view;
 use entity_navigation::EntityOrigin;
-pub(super) use entity_navigation::{track_artists,lookup_discovery_credit};
+pub(crate) use entity_navigation::track_artists;
+pub(super) use entity_navigation::lookup_discovery_credit;
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Stage {
     Follows,

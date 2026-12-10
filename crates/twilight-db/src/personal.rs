@@ -14,6 +14,8 @@ use crate::identity::{
 };
 use crate::library::{bump_browse_revision_tx, now_epoch_ms};
 use crate::pool::TwilightDb;
+#[path = "listening_snapshot.rs"]
+mod listening_snapshot;
 
 /// Builds the canonical target key JSON (`["entity"|"identity", kind, id]`) matching legacy
 /// `personal_rating_values`, `personal_preference_values`, and `personal_tag_assignments`.
@@ -1010,14 +1012,14 @@ pub fn update_listening_track_metadata(
     let now = now_epoch_ms();
     db.write(|tx| {
         if !track_id.trim().is_empty() {
-            let existing_raw: Option<String> = tx
+            let existing: Option<(String, Option<String>)> = tx
                 .query_row(
-                    "SELECT source_ids_json FROM listening_track_stats WHERE stat_key = ?1",
-                    params![stat_key],
-                    |r| r.get(0),
+                    "SELECT source_ids_json, CASE WHEN ?2 THEN track_snapshot_json END FROM listening_track_stats WHERE stat_key = ?1",
+                    params![stat_key, snapshot_json.is_some() && !matches!(source, ""|"local"|"network"|"radio"|"podcast")],
+                    |r| Ok((r.get(0)?,r.get(1)?)),
                 )
                 .optional()?;
-            if let Some(raw) = existing_raw {
+            if let Some((raw, previous)) = existing {
                 let mut entries: Vec<serde_json::Value> =
                     serde_json::from_str(&raw).unwrap_or_default();
                 let src = if source.trim().is_empty() {
@@ -1034,6 +1036,9 @@ pub fn update_listening_track_metadata(
                     "trackId": track_id,
                 }));
                 let merged_json = serde_json::to_string(&entries)?;
+                let with_credits = previous.as_deref().zip(snapshot_json)
+                    .and_then(|(old,new)|listening_snapshot::retain_credits(old,new,src,track_id));
+                let snapshot_json = with_credits.as_deref().or(snapshot_json);
                 tx.execute(
                     "UPDATE listening_track_stats
                      SET source_ids_json = ?2,

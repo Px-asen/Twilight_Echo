@@ -9,6 +9,7 @@ mod recent_selection;
 mod recent_motion;
 pub use recent_selection::{RecentLocalAction, RecentTicket};
 mod ncm_sections;
+pub(crate) use ncm_sections::track_artists;
 mod scroll_controls;
 mod view;
 use gpui::{Context, ListAlignment, ListState, prelude::*, px};
@@ -28,6 +29,8 @@ pub enum Signal {
     TrackInfo(Value),
     HistoryArtist(String),
     HistoryAlbum { source: String, track_id: String },
+    /// A provider recording selected in a mixed-source table. None selects its album.
+    ProviderCredit { track: Value, artist: Option<Value> },
     RecentEdit { action: RecentLocalAction, ticket: RecentTicket, rows: Vec<twilight_core::twilight_db::library::TrackRecord>, revision: i64 },
     Error(String),
     Login,
@@ -179,6 +182,11 @@ pub struct Library {
     error: String,
     busy: bool,
 }
+pub(crate) struct RecentLocation {
+    source: String,
+    options: twilight_core::RecentViewOptions,
+    scroll: gpui::ListOffset,
+}
 impl Drop for Library {
     fn drop(&mut self) {
         self.sections.reset();self.ncm.reset();
@@ -321,6 +329,23 @@ impl Library {
 
             self.section_songs(twilight_core::NcmSongs::Recent("all".into()), json!({"id":"recent","name":"最近播放"}),cx);
         }
+    }
+    pub(crate) fn recent_location(&self) -> Option<RecentLocation> {
+        if !self.main_recent { return None; }
+        let twilight_core::NcmSongs::Recent(source) = self.sections.songs.as_ref()? else {return None};
+        Some(RecentLocation {
+            source: source.clone(),
+            options: self.sections.recent.clone(),
+            scroll: self.detail.as_ref()?.list.logical_scroll_top(),
+        })
+    }
+    pub(crate) fn restore_recent_location(&mut self, place:RecentLocation,cx:&mut Context<Self>) {
+        self.leave();
+        self.active=true;
+        self.main_recent=true;
+        self.sections.songs=Some(twilight_core::NcmSongs::Recent(place.source));
+        self.sections.recent=place.options;
+        self.open_with_scroll(json!({"id":"recent","name":"最近播放"}),false,Some(place.scroll),cx);
     }
     pub fn enter(&mut self, cx: &mut Context<Self>) {
         if self.main_recent { self.leave(); }
@@ -465,6 +490,9 @@ impl Library {
         self.open_with(card, false, cx)
     }
     fn open_with(&mut self, card: Value, force: bool, cx: &mut Context<Self>) {
+        self.open_with_scroll(card,force,None,cx)
+    }
+    fn open_with_scroll(&mut self, card: Value, force: bool, scroll: Option<gpui::ListOffset>, cx: &mut Context<Self>) {
         // Associate autoplay with this navigation request; a failed or canceled open
         // must not start the next, unrelated playlist.
         let play_first=std::mem::take(&mut self.sections.play_first);
@@ -528,7 +556,7 @@ impl Library {
                         s.recent_revision=revision;
                         if let Some(d) = s.detail.as_mut() {
                             let complete = w.complete;
-                            let prior_scroll=if background {Some(d.list.logical_scroll_top())}else{None};
+                            let prior_scroll=if background {Some(d.list.logical_scroll_top())}else{scroll};
                             if background {*d=Detail::new(d.card.clone());}
                             d.parts.enabled=lease.scope.provider=="bili"&&!matches!(s.sections.songs,Some(twilight_core::NcmSongs::Artist));
                             d.scope = Some(Arc::new(lease));
