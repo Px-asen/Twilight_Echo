@@ -272,9 +272,9 @@ fn all_62_icon_slots_have_valid_vectors_in_all_3_families() {
         }
         _ => panic!("expected Resource::Path for file:///"),
     }
-    match resolve_image_source(r"C:\Users\XOS\cover.png") {
+    match resolve_image_source(r"C:\Users\test-user\cover.png") {
         gpui::ImageSource::Resource(gpui::Resource::Path(p)) => {
-            assert_eq!(p.to_string_lossy(), r"C:\Users\XOS\cover.png");
+            assert_eq!(p.to_string_lossy(), r"C:\Users\test-user\cover.png");
         }
         _ => panic!("expected Resource::Path for disk path"),
     }

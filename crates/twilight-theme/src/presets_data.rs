@@ -1,4 +1,4 @@
-// Auto-generated from d:\\Project\\Twilight_Echo\\src\\shared\\themePresets.ts — do not edit by hand.
+// Generated from src/shared/themePresets.ts in the Electron version.
 
 use super::{
     BuiltInThemePresetId, StaticDesktopLyricsDefaults, StaticMiniPlayerDefaults, StaticPresetSpec,
