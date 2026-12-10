@@ -1044,7 +1044,7 @@ export function deactivate() {}\n`
     id: 'T3-23',
     feature: ['F19', 'F07', 'F04'],
     tier: 3,
-    targets: ['both', 'server'],
+    targets: ['gpui', 'server'],
     gate: 'RUNNABLE_NOW (GPUI Core)',
     tags: ['tier3', 'remote', 'core-rpc', 'queue-revision', 'playback', 'zones'],
     title: 'T3-23 (F19×F07×F04): Paired LAN remote executes playback.play, queue.page, removeQueue CAS & desktop Zones SyncGroup AutoMix',

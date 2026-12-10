@@ -1,4 +1,0 @@
-dialog[data-motion-surface='dialog'],
-[data-motion-surface='dialog'] [data-dialog-panel] {
-  transform-origin: center;
-}

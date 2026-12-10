@@ -377,7 +377,7 @@ pub fn run(root: PathBuf, kind: String, base: String) -> anyhow::Result<()> {
         let mut o = main_window_options(cx);
         o.focus = false;
         o.show = false;
-        let w = cx.open_window(o, |w, cx| cx.new(|cx| TwilightDesktopApp::new(None, w, cx)));
+        let w = cx.open_window_sync(o, |w, cx| cx.new(|cx| TwilightDesktopApp::new(None, w, cx)));
         match w {
             Ok(h) => {
                 cx.spawn(async move |cx| {

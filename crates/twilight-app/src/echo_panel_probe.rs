@@ -143,7 +143,7 @@ pub fn run(out: PathBuf) -> anyhow::Result<()> {
   gpui_tokio::init(cx);cx.set_quit_mode(QuitMode::Explicit);crate::fonts::register_bundled_fonts(cx).unwrap();cx.set_global(twilight_ui::audit::NativeUiAudit::default()); SessionContext::new(Some(rt.clone()),None,Default::default()).publish_initialized_registry(cx);
   cx.spawn(async move|c|{let done=async{
      fs::write(out.join("step.txt"),"GPUI event loop ready")?;
-     let h=c.update(|cx|{let mut opt=main_window_options(cx);opt.show=false;opt.focus=false;cx.open_window(opt,|w,cx|cx.new(|cx|TwilightDesktopApp::new(None,w,cx)))})?;
+     let h=c.update(|cx|{let mut opt=main_window_options(cx);opt.show=false;opt.focus=false;cx.open_window_sync(opt,|w,cx|cx.new(|cx|TwilightDesktopApp::new(None,w,cx)))})?;
      fs::write(out.join("step.txt"),"window created")?;
      h.update(c,|a,w,cx|{crate::capture::present_motion_fixture(w,1100.,720.)?;a.handle_plugins_domain_event(super::plugins_controller::Event::HydratePlugins,cx);Ok::<_,anyhow::Error>(())})??;fs::write(out.join("step.txt"),"opened")?;super::navigation_motion_probe::resize(h,1100.,720.,c).await?;
      let title_id="tb-plug-com.twilightecho.compat.echo-echo-assistant-titlebar";

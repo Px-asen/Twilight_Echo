@@ -154,7 +154,7 @@ pub(super) async fn run(
             size(px(1180.), px(120.)),
         )));
         options.window_min_size = Some(size(px(320.), px(80.)));
-        cx.open_window(options, |_, cx| {
+        cx.open_window_sync(options, |_, cx| {
             cx.new(|_| Connections {
                 model: ShellViewModel {
                     theme_mode: ThemeMode::Light,

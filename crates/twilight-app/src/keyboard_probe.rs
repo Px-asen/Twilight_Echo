@@ -74,7 +74,7 @@ impl Render for IconHarness {
 }
 async fn icons(out: &Path, cx: &mut AsyncApp) -> anyhow::Result<Value> {
     let h = cx.update(|cx| {
-        cx.open_window(
+        cx.open_window_sync(
             gpui::WindowOptions {
                 show: false,
                 focus: false,
@@ -237,7 +237,7 @@ pub fn run(out: PathBuf) -> anyhow::Result<()> {
                 let h=cx.update(|cx| {
                     let mut o=main_window_options(cx);o.show=false;o.focus=false;
                     o.window_bounds=Some(WindowBounds::Windowed(Bounds::new(gpui::point(px(0.),px(0.)),size(px(1264.),px(727.)))));
-                    cx.open_window(o,|w,cx|cx.new(|cx|TwilightDesktopApp::new(None,w,cx)))
+                    cx.open_window_sync(o,|w,cx|cx.new(|cx|TwilightDesktopApp::new(None,w,cx)))
                 })?;
                 frame(h,cx).await?;focus_root(h,cx)?;frame(h,cx).await?;
                 let mut cases=Vec::new();

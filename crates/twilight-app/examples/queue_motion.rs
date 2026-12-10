@@ -38,7 +38,7 @@ fn main() -> Result<()> {
                 let h=cx.update(|cx|{
                     let mut o=twilight_app::app_controller::main_window_options(cx);
                     o.show=false;o.focus=false;o.window_bounds=Some(WindowBounds::Windowed(Bounds::new(point(px(0.),px(0.)),size(px(1040.),px(720.)))));
-                    cx.open_window(o, |_,cx|cx.new(|cx|{
+                    cx.open_window_sync(o, |_,cx|cx.new(|cx|{
                     let mut view=AppShellView::new(&Default::default());
                     let m=&mut view.model;
                     m.menu_open=false;m.queue.open=true;m.queue.total=1;m.queue.current_index=Some(0);

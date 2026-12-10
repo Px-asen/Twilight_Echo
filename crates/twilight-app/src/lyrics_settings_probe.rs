@@ -137,7 +137,7 @@ pub fn run(out: PathBuf) -> anyhow::Result<()> {
                 let h=cx.update(|cx|{
                     let mut options=main_window_options(cx);options.show=false;options.focus=false;
                     options.window_bounds=Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(gpui::point(px(0.),px(0.)),gpui::size(px(1280.),px(900.)))));
-                    cx.open_window(options,|w,cx|cx.new(|cx|{
+                    cx.open_window_sync(options,|w,cx|cx.new(|cx|{
                         let mut v=TwilightDesktopApp::new(None,w,cx);v.runtime=Some(rt.clone());v.refresh_settings_projection();
                         v.set_active_tool(Some(TitleBarTool::Settings),cx);
                         v.shared.lock().unwrap().settings_workspace.active_section=SettingsSectionKey::Lyrics;

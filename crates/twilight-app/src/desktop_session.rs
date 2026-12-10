@@ -921,7 +921,7 @@ impl DesktopSession {
         let checkpoint = self.checkpoint.clone();
         let context = self.context.clone();
         let companions = self.companions.clone();
-        let main = cx.open_window(options, move |window, cx| {
+        let main = cx.open_window_sync(options, move |window, cx| {
             window.on_window_should_close(cx, move |_, _| {
                 context.send(SessionCommand::CloseMain);
                 false
@@ -2072,7 +2072,7 @@ impl DesktopSession {
             on_hide: Some(Arc::new(move || hide.send(SessionCommand::HideTray))),
             on_destroy_idle: Some(Arc::new(move || destroy.send(SessionCommand::DestroyTray))),
         };
-        self.tray_player = Some(cx.open_window(
+        self.tray_player = Some(cx.open_window_sync(
             TrayPlayerWindow::window_options(rect, work),
             move |window, cx| {
                 window.set_window_title("Twilight Echo Tray Player");

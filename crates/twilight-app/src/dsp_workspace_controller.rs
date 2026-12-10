@@ -1530,7 +1530,7 @@ impl TwilightDesktopApp {
         let hwnd_slot = Arc::new(std::sync::atomic::AtomicIsize::new(0));
         let hwnd_slot_open = hwnd_slot.clone();
 
-        match cx.open_window(opts, move |window, cx| {
+        match cx.open_window_sync(opts, move |window, cx| {
             window.set_window_title(twilight_windows::auxiliary::DSP_EDITOR_TITLE);
             if let Some(raw) = twilight_windows::auxiliary::dsp_editor::extract_hwnd_raw(window) {
                 hwnd_slot_open.store(raw, std::sync::atomic::Ordering::Release);
@@ -2000,7 +2000,7 @@ impl TwilightDesktopApp {
         let pname_info = plugin_name.clone();
         let title_for_win = window_title.clone();
 
-        let opened = cx.open_window(opts, move |window, cx| {
+        let opened = cx.open_window_sync(opts, move |window, cx| {
             window.set_window_title(&title_for_win);
             if let Some(raw) = twilight_windows::auxiliary::dsp_editor::extract_hwnd_raw(window) {
                 hwnd_slot_open.store(raw, std::sync::atomic::Ordering::Release);
@@ -3504,7 +3504,7 @@ mod tests {
                 let mut opts = crate::app_controller::main_window_options(cx);
                 opts.show = false;
                 opts.focus = false;
-                let h = cx.open_window(opts, |w, cx| {
+                let h = cx.open_window_sync(opts, |w, cx| {
                     cx.new(|cx| {
                         let mut v = crate::app_controller::TwilightDesktopApp::new(None, w, cx);
                         v.runtime = Some(rt.clone());
@@ -3919,7 +3919,7 @@ mod tests {
                 let mut opts = crate::app_controller::main_window_options(cx);
                 opts.show = false;
                 opts.focus = false;
-                let h = cx.open_window(opts, |w, cx| {
+                let h = cx.open_window_sync(opts, |w, cx| {
                     cx.new(|cx| {
                         let mut v = crate::app_controller::TwilightDesktopApp::new(None, w, cx);
                         v.runtime = Some(rt.clone());
@@ -4205,7 +4205,7 @@ mod tests {
                 let mut opts = crate::app_controller::main_window_options(cx);
                 opts.show = false;
                 opts.focus = false;
-                let h = cx.open_window(opts, |w, cx| {
+                let h = cx.open_window_sync(opts, |w, cx| {
                     cx.new(|cx| {
                         let mut v = crate::app_controller::TwilightDesktopApp::new(None, w, cx);
                         v.runtime = Some(rt.clone());

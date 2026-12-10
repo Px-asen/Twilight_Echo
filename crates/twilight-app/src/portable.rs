@@ -50,11 +50,6 @@ fn require_package_path(resolved: Option<PathBuf>, expected: &Path) -> anyhow::R
 /// Opens a fresh, invisible GPUI window with the production root and a disposable SQLite
 /// library. Runs without a single-instance pipe, tray, global hotkeys, or sound device.
 pub fn check(out: PathBuf) -> anyhow::Result<()> {
-    #[cfg(windows)]
-    ensure!(
-        !gpui_platform::uses_runtime_shaders(),
-        "This build enables development shader reloads. Rebuild without runtime_shaders before distributing."
-    );
     let exe = env::current_exe()?;
     let root = exe.parent().context("executable has no parent")?;
     let res = root.join("resources");
@@ -140,7 +135,7 @@ pub fn check(out: PathBuf) -> anyhow::Result<()> {
                 focus: false,
                 ..crate::app_controller::main_window_options(cx)
             };
-            let h = cx.open_window(options, |w, cx| {
+            let h = cx.open_window_sync(options, |w, cx| {
                 cx.new(|cx| crate::app_controller::TwilightDesktopApp::new(None, w, cx))
             })?;
             cx.update_window(h.into(), |_, w, cx| { let _ = w.draw(cx); })?;

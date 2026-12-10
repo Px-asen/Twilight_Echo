@@ -24,11 +24,11 @@ fn shape(text: &str, size: f32, tracking: f32, window: &Window) -> LineLayout {
         ranks[cluster] = rank;
     }
     let mut runs = line.runs.clone();
-    for glyph in runs.iter_mut().flat_map(|run| &mut run.glyphs) {
+    for (index, position) in runs.iter_mut().flat_map(|run| run.glyphs.indexed_positions_mut()) {
         let cluster = clusters
-            .partition_point(|&start| start <= glyph.index)
+            .partition_point(|&start| start <= index)
             .saturating_sub(1);
-        glyph.position.x += px(tracking * ranks[cluster] as f32);
+        position.x += px(tracking * ranks[cluster] as f32);
     }
     LineLayout {
         font_size: line.font_size,

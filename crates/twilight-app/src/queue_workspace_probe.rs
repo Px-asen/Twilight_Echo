@@ -317,7 +317,7 @@ pub fn run_workspace(out: PathBuf) -> anyhow::Result<()> {
         gpui_tokio::init(cx);cx.set_quit_mode(QuitMode::Explicit);crate::fonts::register_bundled_fonts(cx).unwrap();cx.set_global(twilight_ui::audit::NativeUiAudit::default());
         SessionContext::new(Some(rt.clone()),None,Default::default()).publish(cx);
         cx.spawn(async move|c|{let job=async{
-            let h=c.update(|cx|{let mut opts=main_window_options(cx);opts.show=false;opts.focus=false;cx.open_window(opts,|w,cx|cx.new(|cx|TwilightDesktopApp::new(None,w,cx)))})?;
+            let h=c.update(|cx|{let mut opts=main_window_options(cx);opts.show=false;opts.focus=false;cx.open_window_sync(opts,|w,cx|cx.new(|cx|TwilightDesktopApp::new(None,w,cx)))})?;
             h.update(c,|_,w,_|crate::capture::present_motion_fixture(w,1100.,800.))??;super::super::navigation_motion_probe::resize(h,1100.,800.,c).await?;
             paint(h,c).await?;tap(h,"pb-queue",c).await?;tap(h,"q-sessions-btn",c).await?;paint(h,c).await?;
             let first=shot_state(h,&out,"01-sessions",c)?;anyhow::ensure!(first["sessions"]==18&&first["focus"]=="workspace-name","opening state: {first}");

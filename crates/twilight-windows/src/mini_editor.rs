@@ -105,13 +105,13 @@ pub(super) fn art_fallback(dark:bool)->Arc<gpui::Image> {
         Arc::new(gpui::Image::from_bytes(
             gpui::ImageFormat::Webp,
             include_bytes!(
-                "../../../src/renderer/src/assets/images/default-track-cover-light.webp"
+                "../../../resources/gpui/default-track-cover-light.webp"
             )
             .to_vec(),
         ))
     });
     static DARK:std::sync::LazyLock<Arc<gpui::Image>>=std::sync::LazyLock::new(||Arc::new(gpui::Image::from_bytes(
-        gpui::ImageFormat::Webp,include_bytes!("../../../src/renderer/src/assets/images/default-track-cover-dark.webp").to_vec())));
+        gpui::ImageFormat::Webp,include_bytes!("../../../resources/gpui/default-track-cover-dark.webp").to_vec())));
     if dark { DARK.clone() } else { DEFAULT.clone() }
 }
 pub(super) fn art_frame(edge:f32,radius:f32,profile:&MiniPlayerThemeProfile)->Div {

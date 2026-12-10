@@ -166,7 +166,7 @@ fn fallback(dark: bool) -> ImageSource {
         Arc::new(Image::from_bytes(
             ImageFormat::Webp,
             include_bytes!(
-                "../../../../src/renderer/src/assets/images/default-track-cover-light.webp"
+                "../../../../resources/gpui/default-track-cover-light.webp"
             )
             .to_vec(),
         ))
@@ -175,7 +175,7 @@ fn fallback(dark: bool) -> ImageSource {
         Arc::new(Image::from_bytes(
             ImageFormat::Webp,
             include_bytes!(
-                "../../../../src/renderer/src/assets/images/default-track-cover-dark.webp"
+                "../../../../resources/gpui/default-track-cover-dark.webp"
             )
             .to_vec(),
         ))

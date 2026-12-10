@@ -88,7 +88,7 @@ pub fn run(out: PathBuf) -> anyhow::Result<()> {
     let ret = done.clone();
     gpui_platform::application().run(move|cx|{gpui_tokio::init(cx);cx.set_quit_mode(gpui::QuitMode::Explicit);crate::fonts::register_bundled_fonts(cx).unwrap();cx.set_global(twilight_ui::audit::NativeUiAudit::default());SessionContext::new(Some(rt.clone()),None,Default::default()).publish_initialized_registry(cx);
     cx.spawn(async move|cx|{let job=async{
-        let h=cx.update(|cx|{let mut o=main_window_options(cx);o.show=false;o.focus=false;o.window_bounds=Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(gpui::point(px(0.),px(0.)),gpui::size(px(1264.),px(727.)))));cx.open_window(o,|w,cx|cx.new(|cx|TwilightDesktopApp::new(None,w,cx)))})?;
+        let h=cx.update(|cx|{let mut o=main_window_options(cx);o.show=false;o.focus=false;o.window_bounds=Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(gpui::point(px(0.),px(0.)),gpui::size(px(1264.),px(727.)))));cx.open_window_sync(o,|w,cx|cx.new(|cx|TwilightDesktopApp::new(None,w,cx)))})?;
         capture(h,&rt,&out,"light-fluid",ThemeMode::Light,Backdrop::Fluid,None,cx).await?;
         capture(h,&rt,&out,"dark-fluid",ThemeMode::Dark,Backdrop::Fluid,None,cx).await?;
         let paths=rt.app().paths();fs::create_dir_all(&paths.cover_cache_dir)?;fs::write(paths.cover_cache_dir.join("journal-credits.png"),include_bytes!("../../../resources/icon.png"))?;

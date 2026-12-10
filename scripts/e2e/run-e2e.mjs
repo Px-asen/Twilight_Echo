@@ -25,7 +25,7 @@ function printHelp() {
 Options:
   --tier <1|2|3|4|all>              Filter by tier (comma-separated or repeatable; default: all)
   --feature <F01..F21>              Filter by feature ID (comma-separated or repeatable; default: all)
-  --target <target>                 Filter by target: gpui|electron|both|server|installer|harness-selftest
+  --target <target>                 Filter by target: gpui|server|installer|harness-selftest
   --runnable-only                   Run only tests whose gate starts with RUNNABLE_NOW
   --gate <prefix-or-exact>          Filter by gate (repeatable or comma-separated, e.g. GATED_M1)
   --foreground                      Enable foreground window focus, CopyFromScreen & SendInput hotkeys
@@ -200,9 +200,7 @@ export function matchesBaseFilters(test, opts) {
   if (opts.tiers.size > 0 && !opts.tiers.has(test.tier)) return false
   if (opts.features.size > 0 && !test.features.some((f) => opts.features.has(f))) return false
   if (opts.targetExplicit) {
-    if (opts.target === 'both') {
-      if (!test.targets.includes('gpui') || !test.targets.includes('electron')) return false
-    } else if (!test.targets.includes(opts.target)) {
+    if (!test.targets.includes(opts.target)) {
       return false
     }
   }

@@ -13,13 +13,13 @@ pub fn tracked_layout(
     let mut clusters = HashMap::new();
     let mut runs = native.runs.clone();
     for run in &mut runs {
-        for glyph in &mut run.glyphs {
+        for (index, position) in run.glyphs.indexed_positions_mut() {
             let start = starts[starts
-                .partition_point(|i| *i <= glyph.index)
+                .partition_point(|i| *i <= index)
                 .saturating_sub(1)];
             let next = clusters.len();
             let ordinal = *clusters.entry(start).or_insert(next);
-            glyph.position.x += tracking * ordinal as f32;
+            position.x += tracking * ordinal as f32;
         }
     }
     let mut boundaries: Vec<_> = clusters.keys().copied().collect();

@@ -156,7 +156,7 @@ fn open(rt: Arc<TwilightRuntime>, cx: &mut gpui::App) -> anyhow::Result<H> {
         ))),
         ..Default::default()
     };
-    Ok(cx.open_window(options, |_, cx| {
+    Ok(cx.open_window_sync(options, |_, cx| {
         cx.new(|cx| {
             let panel = cx.new(|_| {
                 let mut view = OutputExtras::presets(Some(rt), Arc::new(|| {}));

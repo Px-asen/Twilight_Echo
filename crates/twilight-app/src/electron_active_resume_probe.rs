@@ -65,7 +65,7 @@ pub(in super::super) fn run_electron(out: PathBuf) -> anyhow::Result<()> {
     gpui_platform::application().run(move|c|{
         gpui_tokio::init(c);c.set_quit_mode(gpui::QuitMode::Explicit);crate::fonts::register_bundled_fonts(c).unwrap();c.set_global(twilight_ui::audit::NativeUiAudit::default());SessionContext::new(Some(rt.clone()),None,Default::default()).publish_initialized_registry(c);
         c.spawn(async move|cx|{let run=async{
-            let h=cx.update(|c|{let mut o=main_window_options(c);o.show=false;o.focus=false;c.open_window(o,|w,c|c.new(|c|TwilightDesktopApp::new(None,w,c)))})?;
+            let h=cx.update(|c|{let mut o=main_window_options(c);o.show=false;o.focus=false;c.open_window_sync(o,|w,c|c.new(|c|TwilightDesktopApp::new(None,w,c)))})?;
             frame(h,cx).await?;let queue=capture_rows(&rt)?;let clk=rt.app().playback().snapshot().clock;
             let old=&expected["expected"];anyhow::ensure!(queue["rows"]==old["rows"]&&queue["index"]==old["index"]&&queue["current"]=="b-selected"&& (old["id"].is_null()||queue["queue"]==old["id"]),"Electron active selection not adopted: {queue}");
             anyhow::ensure!(clk.state==State::Paused && (clk.position-if stage=="used"{0.625}else{0.25}).abs()<0.01,"wrong cold position {}",clk.position);

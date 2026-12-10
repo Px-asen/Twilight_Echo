@@ -41,7 +41,7 @@ fn main() -> anyhow::Result<()> {
                 let h=cx.update(|cx|{
                     let mut o=twilight_app::app_controller::main_window_options(cx);
                     o.focus=false;o.show=false;
-                    cx.open_window(o,|w,cx|{
+                    cx.open_window_sync(o,|w,cx|{
                         let mut theme=cx.global::<ActiveThemeState>().clone();
                         theme.set_mode(twilight_theme::ThemeMode::Dark,true);
                         ActiveThemeState::set_window_theme(w.window_handle().window_id(),theme,cx);

@@ -12,9 +12,9 @@ mod background;
 
 pub fn default_cover_bytes(light: bool) -> &'static [u8] {
     if light {
-        include_bytes!("../../../src/renderer/src/assets/images/default-track-cover-light.webp")
+        include_bytes!("../../../resources/gpui/default-track-cover-light.webp")
     } else {
-        include_bytes!("../../../src/renderer/src/assets/images/default-track-cover-dark.webp")
+        include_bytes!("../../../resources/gpui/default-track-cover-dark.webp")
     }
 }
 

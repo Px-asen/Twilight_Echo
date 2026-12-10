@@ -128,7 +128,7 @@ fn main() -> anyhow::Result<()> {
             let mut model=ShellViewModel::default();model.hifi.open=true;model.hifi.active_tab=HifiPanelTab::Lyrics;
             model.player_extension_buttons=vec![PlayerExtensionButton{plugin_id:c.plugin_id,contribution_id:c.id,title:c.title,description:c.description.unwrap_or_default()}];
             let opts=WindowOptions{show:false,focus:false,window_bounds:Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(gpui::point(px(0.),px(0.)),gpui::size(px(600.),px(800.))))),..Default::default()};
-            let deck=cx.update(|cx|cx.open_window(opts,|_,cx|cx.new(|_|Deck{model,actions:ShellActions::with_handler(move |a|*sink.lock().unwrap()=Some(a.clone()))})))?;
+            let deck=cx.update(|cx|cx.open_window_sync(opts,|_,cx|cx.new(|_|Deck{model,actions:ShellActions::with_handler(move |a|*sink.lock().unwrap()=Some(a.clone()))})))?;
             draw(deck,cx,&out.join("gpui-hifi-extension.png"),(600,650)).await?;
             let b=cx.update(|cx|cx.global::<twilight_ui::audit::NativeUiAudit>().elements["player-extension-com.bad0rang3.dynamic-island-dynamic-island-toggle"][0]);
             let mut slot=None;

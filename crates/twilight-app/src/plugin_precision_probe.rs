@@ -357,10 +357,10 @@ pub fn run(out: PathBuf) -> anyhow::Result<()> {
     let plugin_executor = plugin_runtime.handle().clone();
     gpui_platform::application().run(move|cx|{gpui_tokio::init(cx);cx.set_quit_mode(gpui::QuitMode::Explicit);crate::fonts::register_bundled_fonts(cx).unwrap();cx.set_global(twilight_ui::audit::NativeUiAudit::default());SessionContext::new(Some(rt.clone()),None,Default::default()).publish_initialized_registry(cx);
  cx.spawn(async move|cx|{let job=async{
- let h=cx.update(|cx|{let mut o=main_window_options(cx);o.show=false;o.focus=false;cx.open_window(o,|w,cx|cx.new(|cx|TwilightDesktopApp::new(None,w,cx)))})?;
+ let h=cx.update(|cx|{let mut o=main_window_options(cx);o.show=false;o.focus=false;cx.open_window_sync(o,|w,cx|cx.new(|cx|TwilightDesktopApp::new(None,w,cx)))})?;
  let app=h.update(cx,|a,w,cx|{crate::capture::present_motion_fixture(w,1040.,720.)?;a.set_active_tool(Some(TitleBarTool::Settings),cx);a.dispatch_settings_event(AppEvent::SettingsTarget(SettingsSectionKey::System,Some("plugin-settings".into())),w,cx);a.handle_settings_domain_event(super::settings_controller::Event::System(twilight_ui::workspaces::settings_workspace::SystemSettingsCommand::TogglePluginSettings(true)),w,cx);Ok::<_,anyhow::Error>(cx.entity())})??;
  let f=wait(h,pid,cx,"installed settings",|f|!f.busy&&!val(f,COLOR).is_empty()).await?;
- let v=cx.update(|cx|{let mut o=main_window_options(cx);o.show=false;o.focus=false;o.titlebar=None;cx.open_window(o,|_,cx|cx.new(|cx|{let sub=cx.observe(&app,|_,_,cx|cx.notify());Sheet{pid:pid.into(),app,scroll:ScrollHandle::new(),_sub:sub}}))})?;
+ let v=cx.update(|cx|{let mut o=main_window_options(cx);o.show=false;o.focus=false;o.titlebar=None;cx.open_window_sync(o,|_,cx|cx.new(|cx|{let sub=cx.observe(&app,|_,_,cx|cx.notify());Sheet{pid:pid.into(),app,scroll:ScrollHandle::new(),_sub:sub}}))})?;
  let owner=v.update(cx,|_,w,_|{crate::capture::present_motion_fixture(w,1000.,720.)?;Ok::<_,anyhow::Error>(crate::capture::extract_window_hwnd(w).unwrap().0 as isize)})??;
  super::navigation_motion_probe::resize(v,1000.,720.,cx).await?;
  let ownerkey=f.owner();let color=format!("settings-precision-{ownerkey}-{COLOR}-color");let num=format!("settings-precision-{ownerkey}-{RANGE}-number");let track=format!("settings-precision-{ownerkey}-{RANGE}-track");

@@ -186,7 +186,7 @@ pub mod probe {
                         let mut opts=super::super::main_window_options(cx);apply(cx,&mut opts,&saved);
                         let Some(WindowBounds::Windowed(wanted))=opts.window_bounds else{anyhow::bail!("missing window bounds")};
                         opts.focus=false;opts.show=true;
-                        let h=cx.open_window(opts,|_,cx|cx.new(|_|View))?;
+                        let h=cx.open_window_sync(opts,|_,cx|cx.new(|_|View))?;
                         Ok::<_,anyhow::Error>((h,wanted))
                     })?;
                     cx.background_executor().timer(std::time::Duration::from_millis(180)).await;

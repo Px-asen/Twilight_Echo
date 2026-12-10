@@ -310,7 +310,7 @@ fn main() -> anyhow::Result<()> {
                     config.behavior.expand_trigger=DynamicIslandExpandTrigger::Click;
                     let display=LogicalRect::new(0,0,1280,800);
                     let mut options=DynamicIslandWindow::window_options(&config,display);options.show=false;options.focus=false;
-                    cx.open_window(options,|_,cx| cx.new(|_| {
+                    cx.open_window_sync(options,|_,cx| cx.new(|_| {
                         let mut v=DynamicIslandWindow::new(config,display,DynamicIslandCallbacks {
                             on_command:Some(Arc::new(move|c|sink.lock().unwrap().push(c))),..Default::default()
                         });

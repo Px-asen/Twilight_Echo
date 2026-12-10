@@ -399,7 +399,7 @@ pub fn run(out: PathBuf, base: String) -> anyhow::Result<()> {
         let mut opts = main_window_options(cx);
         opts.show = false;
         opts.focus = false;
-        let w = cx.open_window(opts, |w, cx| {
+        let w = cx.open_window_sync(opts, |w, cx| {
             cx.new(|cx| TwilightDesktopApp::new(None, w, cx))
         });
         match w {

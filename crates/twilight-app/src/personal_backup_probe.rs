@@ -82,7 +82,7 @@ pub fn run(out: PathBuf) -> anyhow::Result<()> {
  let config=||twilight_core::TwilightRuntimeConfig::isolated(profile.clone(),None);let rt=TwilightRuntime::new(config())?;
  rt.app().update_settings(|s|{s.onboarding_completed=true;s.watch_library=false;s.online_lyrics_fallback=false;s.smtc_enabled=false;})?;
  let h=cx.update(|cx|{let mut o=main_window_options(cx);o.show=false;o.focus=false;o.window_bounds=Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(gpui::point(px(0.),px(0.)),gpui::size(px(1280.),px(900.)))));
- cx.open_window(o,|w,cx|cx.new(|cx|{let mut v=TwilightDesktopApp::new(None,w,cx);v.runtime=Some(rt.clone());v.refresh_settings_projection();v.set_active_tool(Some(TitleBarTool::Settings),cx);v.shared.lock().unwrap().settings_workspace.active_section=SettingsSectionKey::System;v}))})?;
+ cx.open_window_sync(o,|w,cx|cx.new(|cx|{let mut v=TwilightDesktopApp::new(None,w,cx);v.runtime=Some(rt.clone());v.refresh_settings_projection();v.set_active_tool(Some(TitleBarTool::Settings),cx);v.shared.lock().unwrap().settings_workspace.active_section=SettingsSectionKey::System;v}))})?;
  frame(h,cx).await?;anchor(h,"personal-backup",cx).await?;snap(h,cx,&out,"panel")?;
  click(h,"backup-provenance",cx)?;frame(h,cx).await?;click(h,"backup-provenance-load",cx)?;idle(h,cx).await?;snap(h,cx,&out,"legacy")?;click(h,"backup-provenance",cx)?;frame(h,cx).await?;
  click(h,"backup-export-options",cx)?;frame(h,cx).await?;snap(h,cx,&out,"options")?;

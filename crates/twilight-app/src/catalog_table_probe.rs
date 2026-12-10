@@ -176,7 +176,7 @@ fn run_impl(out: PathBuf, probe: Probe) -> anyhow::Result<()> {
     gpui_platform::application().run(move|cx|{
         gpui_tokio::init(cx);crate::fonts::register_bundled_fonts(cx).unwrap();cx.set_quit_mode(gpui::QuitMode::Explicit);cx.set_global(twilight_ui::audit::NativeUiAudit::default());SessionContext::new(Some(rt.clone()),None,Default::default()).publish(cx);
         cx.spawn(async move|cx|{let job=async{
-            let h=cx.update(|cx|{let mut o=main_window_options(cx);o.show=false;o.focus=false;o.window_bounds=Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(gpui::point(px(0.),px(0.)),gpui::size(px(1280.),px(900.)))));cx.open_window(o,|w,cx|cx.new(|cx|{let mut v=TwilightDesktopApp::new(None,w,cx);ActiveThemeState::update_global(cx,|t|t.set_mode(ThemeMode::Light,false));v.navigate_to_page("allSongs",cx);v}))})?;
+            let h=cx.update(|cx|{let mut o=main_window_options(cx);o.show=false;o.focus=false;o.window_bounds=Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(gpui::point(px(0.),px(0.)),gpui::size(px(1280.),px(900.)))));cx.open_window_sync(o,|w,cx|cx.new(|cx|{let mut v=TwilightDesktopApp::new(None,w,cx);ActiveThemeState::update_global(cx,|t|t.set_mode(ThemeMode::Light,false));v.navigate_to_page("allSongs",cx);v}))})?;
             if probe == Probe::ArtistCredits {
                 inspect_artist_credits(h, &out, cx).await?;
                 h.update(cx,|_,w,_|w.remove_window())?;return Ok(())

@@ -297,7 +297,7 @@ fn main() -> Result<()> {
                 let events = Arc::new(Mutex::new(Vec::<String>::new()));
                 let audit = events.clone();
                 let h = cx.update(|cx| {
-                    cx.open_window(
+                    cx.open_window_sync(
                         WindowOptions {
                             show: false,
                             focus: false,

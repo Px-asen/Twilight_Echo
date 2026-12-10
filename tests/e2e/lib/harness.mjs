@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { launchElectron, CdpClient } from './electron-driver.mjs'
 import * as fixtures from './fixtures.mjs'
 import {
   captureWindowCopyFromScreen,
@@ -40,7 +39,7 @@ export const ALL_FEATURES = Array.from(
   (_, i) => `F${String(i + 1).padStart(2, '0')}`
 )
 export const VALID_TIERS = [1, 2, 3, 4]
-export const VALID_TARGETS = ['gpui', 'electron', 'both', 'server', 'installer', 'harness-selftest']
+export const VALID_TARGETS = ['gpui', 'server', 'installer', 'harness-selftest']
 export const VALID_GATES = [
   'RUNNABLE_NOW (Reference/SelfCheck)',
   'RUNNABLE_NOW (GPUI Core)',
@@ -120,9 +119,7 @@ export function normalizeTestDescriptor(raw, sourceFile = '<unknown>') {
   const targets = []
   for (const t of rawTargets) {
     const val = String(t).toLowerCase()
-    if (val === 'both') {
-      targets.push('gpui', 'electron')
-    } else if (VALID_TARGETS.includes(val)) {
+    if (VALID_TARGETS.includes(val)) {
       targets.push(val)
     } else {
       throw new Error(`Test "${id}" in ${sourceFile} has invalid target "${t}"`)
@@ -197,24 +194,27 @@ export function validateCoverageThresholds(tests = []) {
     if (b.total === 0) {
       errors.push(`Feature ${f} has 0 test cases`)
     }
-    if (b.tier1 < 5) {
-      errors.push(`Feature ${f} has ${b.tier1} Tier 1 test(s) (minimum 5 required)`)
+    // F21's native responsive-layout check replaces the dual-client matrix.
+    const minimumTier1 = f === 'F21' ? 0 : 5
+    const minimumTier2 = f === 'F21' ? 1 : 5
+    if (b.tier1 < minimumTier1) {
+      errors.push(`Feature ${f} has ${b.tier1} Tier 1 test(s) (minimum ${minimumTier1} required)`)
     }
-    if (b.tier2 < 5) {
-      errors.push(`Feature ${f} has ${b.tier2} Tier 2 test(s) (minimum 5 required)`)
+    if (b.tier2 < minimumTier2) {
+      errors.push(`Feature ${f} has ${b.tier2} Tier 2 test(s) (minimum ${minimumTier2} required)`)
     }
   }
-  if (tier1 < 5 * FEATURE_COUNT) {
-    errors.push(`Total Tier 1 tests ${tier1} < ${5 * FEATURE_COUNT}`)
+  if (tier1 < 5 * (FEATURE_COUNT - 1)) {
+    errors.push(`Total Tier 1 tests ${tier1} < ${5 * (FEATURE_COUNT - 1)}`)
   }
-  if (tier2 < 5 * FEATURE_COUNT) {
-    errors.push(`Total Tier 2 tests ${tier2} < ${5 * FEATURE_COUNT}`)
+  if (tier2 < 5 * (FEATURE_COUNT - 1) + 1) {
+    errors.push(`Total Tier 2 tests ${tier2} < ${5 * (FEATURE_COUNT - 1) + 1}`)
   }
   if (tier3 < FEATURE_COUNT) {
     errors.push(`Total Tier 3 tests ${tier3} < ${FEATURE_COUNT}`)
   }
-  if (tier4 < Math.max(5, Math.ceil(FEATURE_COUNT / 2))) {
-    errors.push(`Total Tier 4 tests ${tier4} < ${Math.max(5, Math.ceil(FEATURE_COUNT / 2))}`)
+  if (tier4 < 10) {
+    errors.push(`Total Tier 4 tests ${tier4} < 10`)
   }
 
   return {
@@ -356,7 +356,7 @@ export function createTestContext({
   runDir,
   outDir,
   visualDir,
-  target = 'both',
+  target = 'all',
   foreground = false,
   buildProfile = null,
   signal = null
@@ -482,29 +482,6 @@ export function createTestContext({
     }
   }
 
-  const electron = {
-    CdpClient,
-    async launch(opts = {}) {
-      const userDataDir = opts.userDataDir || allocateDir('electron-profile')
-      let registered = false
-      const session = await launchElectron({
-        buildProfile: ctxBuildProfile,
-        foreground: ctxForeground,
-        ...opts,
-        userDataDir,
-        logDir: opts.logDir || join(absRunDir, 'logs'),
-        signal: linkSignal(opts.signal),
-        onSpawn: (cleanupFn) => {
-          registered = true
-          trackCleanup(cleanupFn)
-          if (typeof opts.onSpawn === 'function') opts.onSpawn(cleanupFn)
-        }
-      })
-      if (!registered) trackCleanup(() => session.close())
-      return session
-    }
-  }
-
   const visual = {
     VISUAL_PRESETS,
     DESKTOP_1800X1200_144DPI_PRESET,
@@ -570,7 +547,6 @@ export function createTestContext({
     assert: createAssert(),
     fixtures,
     gpui,
-    electron,
     visual
   }
 }

@@ -23,7 +23,7 @@ pub(super) async fn exercise(out: &Path, cx: &mut AsyncApp) -> anyhow::Result<()
         let mut opt = MiniPlayerWindow::window_options(&settings, area);
         opt.show = false;
         opt.focus = false;
-        cx.open_window(opt, |_, cx| {
+        cx.open_window_sync(opt, |_, cx| {
             cx.new(|_| {
                 let mut player=MiniPlayerWindow::new(
                     settings,

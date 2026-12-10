@@ -148,9 +148,9 @@ impl Asset for Raster {
                 Some(image) => image,
                 None => {
                     let bytes = if key.dark {
-                        include_bytes!("../../../../src/renderer/src/assets/images/default-track-cover-dark.webp").as_slice()
+                        include_bytes!("../../../../resources/gpui/default-track-cover-dark.webp").as_slice()
                     } else {
-                        include_bytes!("../../../../src/renderer/src/assets/images/default-track-cover-light.webp").as_slice()
+                        include_bytes!("../../../../resources/gpui/default-track-cover-light.webp").as_slice()
                     };
                     Image::from_bytes(ImageFormat::Webp, bytes.to_vec())
                         .to_image_data(renderer)

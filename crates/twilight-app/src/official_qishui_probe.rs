@@ -98,7 +98,7 @@ fn run_scope(package: PathBuf, out: PathBuf, qr_only: bool) -> anyhow::Result<()
   gpui_tokio::init(cx);cx.set_quit_mode(gpui::QuitMode::Explicit);crate::fonts::register_bundled_fonts(cx).unwrap();cx.set_global(twilight_ui::audit::NativeUiAudit::default());
   SessionContext::new(Some(rt.clone()),None,Default::default()).publish_initialized_registry(cx);
   cx.spawn(async move|cx|{let value=async{
-    let h=cx.update(|cx|{let mut o=main_window_options(cx);o.show=false;o.focus=false;o.window_bounds=Some(WindowBounds::Windowed(Bounds::new(gpui::point(px(0.),px(0.)),size(px(1120.),px(680.)))));cx.open_window(o,|w,cx|cx.new(|cx|TwilightDesktopApp::new(None,w,cx)))})?;
+    let h=cx.update(|cx|{let mut o=main_window_options(cx);o.show=false;o.focus=false;o.window_bounds=Some(WindowBounds::Windowed(Bounds::new(gpui::point(px(0.),px(0.)),size(px(1120.),px(680.)))));cx.open_window_sync(o,|w,cx|cx.new(|cx|TwilightDesktopApp::new(None,w,cx)))})?;
     let hwnd=cx.update_window(h.into(),|_,w,_|{hidden(w)?;Ok::<_,anyhow::Error>(crate::capture::extract_window_hwnd(w).unwrap().0 as usize)})??;
     cx.background_executor().spawn(async move{super::settings_navigation_probe::size_hidden(hwnd,1120,680)}).await?;
     if qr_only {

@@ -80,7 +80,7 @@ pub fn run(out: PathBuf, reference: PathBuf) -> anyhow::Result<()> {
     let ret = done.clone();
     gpui_platform::application().run(move|cx|{gpui_tokio::init(cx);cx.set_quit_mode(gpui::QuitMode::Explicit);cx.set_global(HiddenLyricsCompanion);crate::fonts::register_bundled_fonts(cx).unwrap();cx.set_global(twilight_ui::audit::NativeUiAudit::default());SessionContext::new(Some(rt.clone()),None,Default::default()).publish(cx);
       cx.spawn(async move|cx|{let job=async{
-        let h=cx.update(|cx|{let mut o=main_window_options(cx);o.show=false;o.focus=false;o.window_bounds=Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(gpui::point(px(0.),px(0.)),gpui::size(px(1264.),px(727.)))));cx.open_window(o,|w,cx|cx.new(|cx|{let mut v=TwilightDesktopApp::new(None,w,cx);v.apply_theme_selection(preset,None,ThemeMode::Dark,false,cx);v}))})?;
+        let h=cx.update(|cx|{let mut o=main_window_options(cx);o.show=false;o.focus=false;o.window_bounds=Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(gpui::point(px(0.),px(0.)),gpui::size(px(1264.),px(727.)))));cx.open_window_sync(o,|w,cx|cx.new(|cx|{let mut v=TwilightDesktopApp::new(None,w,cx);v.apply_theme_selection(preset,None,ThemeMode::Dark,false,cx);v}))})?;
         frame(h,cx).await?;let a=capture(h,&out,"available",cx)?;anyhow::ensure!(a["favorite"]["available"]==true&&a["bar"]["track_id"]=="a1"&&a["backend"]=="bridge-pcm","fixture mismatch");
         tap(h,"pb-fav",cx).await?;let liked=capture(h,&out,"liked",cx)?;anyhow::ensure!(liked["favorite"]["liked"]==true);
         tap(h,"pb-play-pause",cx).await?;let playing=capture(h,&out,"playing",cx)?;anyhow::ensure!(playing["bar"]["is_playing"]==true,"real Bridge did not play");

@@ -141,7 +141,7 @@ pub fn run(out: PathBuf) -> anyhow::Result<()> {
                         gpui::point(px(0.), px(0.)),
                         size(px(1280.), px(850.)),
                     )));
-                    cx.open_window(o, |w, cx| {
+                    cx.open_window_sync(o, |w, cx| {
                         cx.new(|cx| {
                             let v = TwilightDesktopApp::new(None, w, cx);
                             v.shell.update(cx, |s, cx| {

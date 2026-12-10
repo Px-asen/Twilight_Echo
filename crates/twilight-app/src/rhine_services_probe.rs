@@ -303,7 +303,7 @@ pub fn run(package: PathBuf, out: PathBuf) -> anyhow::Result<()> {
     gpui_platform::application().run(move|cx|{
         gpui_tokio::init(cx);cx.set_quit_mode(gpui::QuitMode::Explicit);crate::fonts::register_bundled_fonts(cx).unwrap();cx.set_global(twilight_ui::audit::NativeUiAudit::default());SessionContext::new(Some(rt.clone()),None,Default::default()).publish_initialized_registry(cx);
         cx.spawn(async move|cx|{let outcome=async{
-            let h=cx.update(|cx|{let mut o=main_window_options(cx);o.show=false;o.focus=false;o.window_bounds=Some(WindowBounds::Windowed(Bounds::new(gpui::point(px(0.),px(0.)),size(px(1440.),px(960.)))));cx.open_window(o,|w,cx|cx.new(|cx|TwilightDesktopApp::new(None,w,cx)))})?;
+            let h=cx.update(|cx|{let mut o=main_window_options(cx);o.show=false;o.focus=false;o.window_bounds=Some(WindowBounds::Windowed(Bounds::new(gpui::point(px(0.),px(0.)),size(px(1440.),px(960.)))));cx.open_window_sync(o,|w,cx|cx.new(|cx|TwilightDesktopApp::new(None,w,cx)))})?;
             let hwnd=cx.update_window(h.into(),|_,w,_|crate::capture::extract_window_hwnd(w).unwrap().0 as usize)?;resize(hwnd)?;cx.update_window(h.into(),|_,w,cx|w.bounds_changed(cx))?;
             wait(h,cx,|a,cx|a.rhine.view.as_ref().is_some_and(|v|v.read(cx).ready)).await?;
             let host_events=out.join("host-requests.jsonl");

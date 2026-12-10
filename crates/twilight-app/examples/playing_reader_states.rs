@@ -23,7 +23,7 @@ fn main() -> anyhow::Result<()> {
     gpui_platform::application().run(move |cx: &mut App| {
         twilight_app::fonts::register_bundled_fonts(cx).expect("bundled fonts");
         let options = twilight_app::app_controller::main_window_options(cx);
-        cx.open_window(options, move |window, cx| {
+        cx.open_window_sync(options, move |window, cx| {
             cx.new(|cx: &mut gpui::Context<PlayingMusicView>| {
                 let mut page = PlayingMusicView::new(
                     PlayingMusicViewModel {

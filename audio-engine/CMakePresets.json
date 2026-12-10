@@ -67,7 +67,7 @@
         "VCPKG_HOST_TRIPLET": "x64-mingw-static",
         "VCPKG_BUILD_TYPE": "release",
         "VCPKG_APPLOCAL_DEPS": "OFF",
-        "TAE_BUILD_NAPI": "ON",
+        "TAE_BUILD_NAPI": "OFF",
         "TAE_ENABLE_WASAPI": "ON",
         "TAE_ENABLE_ASIO": "ON",
         "TAE_ENABLE_MINIAUDIO": "ON",

@@ -17,20 +17,22 @@ $p = Start-Process -FilePath .\twilight-echo-gpui.exe -ArgumentList '--check-ins
 $p.ExitCode
 ```
 
-成功返回 0，生成 `installation-check\installation-check.json`。程序使用临时资料、不可见的 GPUI 窗口和内存音频输出；会实际启动音频子进程，并在包内的独立插件子进程中加载内置网易云插件、读取本地插件索引。报告中的 `audioHostPid`、`pluginHostPid` 和 `pluginIsolation: "subprocess"` 可用于核对。Windows Release 与带 `visual-tests` 的构建也会保存 `window.png`：它来自应用自身的 GPU 画面，不会截取桌面。这项检查不播放音乐，也不验证声卡、真实账号或硬件直通。
+成功返回 0，生成 `installation-check\installation-check.json`。程序使用临时资料、不可见的 GPUI 窗口和内存音频输出；会实际启动音频子进程，并在包内的独立插件子进程中加载内置网易云插件、读取本地插件索引。报告中的 `audioHostPid`、`pluginHostPid` 和 `pluginIsolation: "subprocess"` 可用于核对。Windows 构建会保存 `window.png`：它来自应用自身的 GPU 画面，不会截取桌面。这项检查不播放音乐，也不验证声卡、真实账号或硬件直通。
 
 ## 从仓库制作一份包
 
-在已配置 Windows x64 工具链、已安装仓库依赖并准备好 `resources/audio-engine` 的移植目录下：
+在已配置 Windows x64 工具链、已安装 Node.js 并准备好 `resources/audio-engine` 的移植目录下：
 
 ```powershell
 cargo build --release --locked -j 2 -p twilight-app --bin twilight-echo-gpui -p tae --bin twilight-audio-host -p twilight-plugins --bin twilight-plugin-host -p twilight-server --bin twilight-server
 node scripts/package-gpui-windows.cjs release dist/gpui-candidate
 ```
 
+制作每用户安装程序时，安装 NSIS 和完整的 7-Zip，再运行 `node scripts/package-gpui-managed-windows.cjs release dist/gpui-installer`。可通过 `MAKENSIS_EXE` 和 `SEVENZIP_EXE` 指定工具路径。
+
 将验收留给人工时，在打包命令末尾增加 `--manual-acceptance`。该模式生成并解包成品，报告标记为 `pending-manual`，不会启动播放器或服务端；下文启动与服务端运行回执仅由默认检查模式生成。
 
-制作调试包时，构建相同的四个程序，去掉 `--release` 并为桌面程序启用 `visual-tests`，再将打包参数改为 `debug`。脚本使用原项目锁定版本的 AutoMix ZIP 解码器，首次构建需有对应构建缓存或网络；用户运行时不会下载解码器。分轨增强模型包仍按原版方式另行安装。
+制作调试包时，构建相同的四个程序，去掉 `--release`，再将打包参数改为 `debug`。脚本使用原项目锁定版本的 AutoMix ZIP 解码器，首次构建需有对应构建缓存或网络；用户运行时不会下载解码器。分轨增强模型包仍按原版方式另行安装。
 
 输出包括 ZIP、解压可运行的目录，以及从 ZIP 在仓库外解压后生成的验证报告。目标目录必须不存在。此交付不安装系统服务、不注册文件关联，不替代正式安装程序与升级通道。
 

@@ -5,14 +5,12 @@ const crypto = require('node:crypto')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
-const { build, Platform, Arch } = require('electron-builder')
 const { stage, checkExtractedApplication, run, executable } = require('./package-gpui-windows.cjs')
 
 const { writeOwnedInventory, exerciseRetentionPolicy } = require('./gpui-managed-files.cjs')
 
 const root = path.resolve(__dirname, '..')
 const appId = 'com.TwilightEcho.gpui'
-const displayName = 'Twilight Echo GPUI'
 const appName = path.basename(executable, '.exe')
 const hook = path.join(__dirname, 'gpui-managed-installer.nsh')
 const icon = path.join(root, 'build/icon.ico')
@@ -21,7 +19,7 @@ function versionFromCargo() {
   const manifest = fs.readFileSync(path.join(root, 'Cargo.toml'), 'utf8')
   const workspace = /^\[workspace\.package\]\s*\n([^[]+)/m.exec(manifest)?.[1]
   const version = /^version\s*=\s*"([^"]+)"/m.exec(workspace || '')?.[1]
-  if (!version || require('semver').valid(version) !== version)
+  if (!version || !/^\d+\.\d+\.\d+(?:[-+][\w.-]+)*$/.test(version))
     throw new Error('Expected a SemVer workspace.package.version in Cargo.toml.')
   return version
 }
@@ -44,92 +42,38 @@ function full7zip() {
   )
 }
 
-// The entire native inventory comes from the portable stage, not from packaging globs.
-// Keep builder away from the Electron application manifest, custom installer and signing.
-async function makeInstaller(profile, scratch, delivery) {
-  const projectDir = path.join(scratch, 'builder')
+async function makeInstaller(profile, scratch, delivery, compiler) {
+  const projectDir = path.join(scratch, 'nsis-build')
   const prepackaged = path.join(scratch, 'payload')
   const version = versionFromCargo()
   const filename = `TwilightEcho-GPUI-${version}-x64-setup.exe`
   fs.mkdirSync(projectDir)
-  fs.writeFileSync(
-    path.join(projectDir, 'package.json'),
-    JSON.stringify({
-      name: appName,
-      version,
-      description: 'Twilight Echo GPUI music player',
-      author: 'Twilight Echo Team'
-    })
-  )
   await stage(path.join(root, 'target', profile), prepackaged, { portable: false })
   fs.writeFileSync(path.join(prepackaged, 'gpui-install.id'), appId, { flag: 'wx' })
-  assert(!fs.existsSync(path.join(prepackaged, 'gpui-preview.txt')))
   writeOwnedInventory(
     path.join(projectDir, 'gpui-owned-files.nsh'),
     filesUnder(prepackaged),
     'Uninstall ' + appName + '.exe'
   )
-  let compiled
-  await build({
-    projectDir,
-    prepackaged,
-    publish: 'never',
-    targets: Platform.WINDOWS.createTarget(['nsis'], Arch.x64),
-    config: {
-      appId,
-      productName: appName,
-      electronVersion: require('electron/package.json').version,
-      directories: { output: delivery, buildResources: path.join(projectDir, 'no-electron-hooks') },
-      compression: profile === 'release' ? 'normal' : 'store',
-      artifactName: filename,
-      publish: null,
-      win: { icon, signAndEditExecutable: false, signExts: ['!.exe'] },
-      nsis: {
-        include: hook,
-        oneClick: true,
-        perMachine: false,
-        allowElevation: false,
-        packElevateHelper: false,
-        differentialPackage: false,
-        runAfterFinish: true,
-        shortcutName: displayName,
-        uninstallDisplayName: displayName,
-        createDesktopShortcut: false,
-        createStartMenuShortcut: true,
-        menuCategory: false,
-        deleteAppDataOnUninstall: false
-      }
-    },
-    effectiveOptionComputed: async ([d]) => {
-      assert.equal(d.APP_ID, appId)
-      assert.equal(d.APP_FILENAME, appName)
-      assert.equal(d.PRODUCT_FILENAME + '.exe', executable)
-      assert.equal(d.SHORTCUT_NAME, displayName)
-      assert.equal(d.UNINSTALL_DISPLAY_NAME, displayName)
-      assert(d.APP_64 && !d.APP_32 && !d.APP_ARM64 && 'ONE_CLICK' in d && 'RUN_AFTER_FINISH' in d)
-      for (const key of [
-        'INSTALL_MODE_PER_ALL_USERS',
-        'INSTALL_MODE_PER_ALL_USERS_REQUIRED',
-        'DELETE_APP_DATA_ON_UNINSTALL',
-        'MENU_FILENAME'
-      ])
-        assert(!(key in d), key)
-      compiled = Object.fromEntries(
-        [
-          'APP_ID',
-          'APP_GUID',
-          'APP_FILENAME',
-          'PRODUCT_FILENAME',
-          'UNINSTALL_APP_KEY',
-          'UNINSTALL_DISPLAY_NAME',
-          'SHORTCUT_NAME',
-          'VERSION'
-        ].map((k) => [k, d[k]])
-      )
-      return false
-    }
-  })
-  assert(compiled)
+  const compiled = {
+    APP_ID: appId,
+    APP_FILENAME: appName,
+    APP_EXECUTABLE_FILENAME: executable,
+    VERSION: version
+  }
+  const definitions = {
+    ...compiled,
+    PROJECT_DIR: projectDir,
+    PAYLOAD: prepackaged,
+    APP_ICON: icon,
+    SETUP_EXE: path.join(delivery, filename)
+  }
+  run(compiler, [
+    '-V2',
+    ...(profile === 'debug' ? ['-DSTORE_PAYLOAD'] : []),
+    ...Object.entries(definitions).map(([key, value]) => `-D${key}=${value}`),
+    path.join(__dirname, 'gpui-managed-setup.nsi')
+  ])
   return { version, filename, prepackaged, compiled, projectDir }
 }
 
@@ -158,10 +102,7 @@ async function main(profile, delivery, mode) {
   delivery = path.resolve(delivery)
   const seven = full7zip()
   assert(!fs.existsSync(delivery), `Choose a new output directory: ${delivery}`)
-  // NSIS target is explicitly unsigned. Never let machine credentials or .env signing hooks participate.
-  for (const k of Object.keys(process.env))
-    if (/^(?:(?:WIN_)?CSC_|AZURE_|GH_TOKEN$|GITHUB_TOKEN$)/i.test(k)) delete process.env[k]
-  process.env.CSC_IDENTITY_AUTO_DISCOVERY = 'false'
+  const compiler = process.env.MAKENSIS_EXE || 'makensis.exe'
   const parent = path.dirname(delivery)
   fs.mkdirSync(parent, { recursive: true })
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'Twilight GPUI managed '))
@@ -170,42 +111,35 @@ async function main(profile, delivery, mode) {
     const { version, filename, prepackaged, compiled, projectDir } = await makeInstaller(
       profile,
       scratch,
-      out
+      out,
+      compiler
     )
     const setup = path.join(out, filename)
     const container = path.join(scratch, 'nsis')
     const installed = path.join(scratch, 'per-user Programs', appName)
     run(seven, ['x', '-y', '-bsp0', `-o${container}`, setup])
-    const entries = filesUnder(container)
-    const inner = entries.filter((f) => /^app-64\.(7z|zip)$/i.test(path.basename(f)))
-    assert.equal(inner.length, 1, 'Missing embedded Windows x64 payload')
-    const uninstallName = 'Uninstall ' + appName + '.exe'
-    const uninstaller = entries.find((f) => path.basename(f) === uninstallName)
-    assert(uninstaller, 'Missing managed uninstaller')
-    run(seven, ['x', '-y', '-bsp0', `-o${installed}`, path.join(container, inner[0])])
     const expected = filesUnder(prepackaged)
-    assert.deepEqual(
-      filesUnder(installed),
-      expected,
-      'Installed contents differ from staged native payload'
+    const payload = fs.existsSync(path.join(container, '$_OUTDIR'))
+      ? path.join(container, '$_OUTDIR')
+      : container
+    fs.mkdirSync(installed, { recursive: true })
+    const members = filesUnder(payload).filter(
+      (name) => !name.startsWith('$PLUGINSDIR' + path.sep) && !/^uninstall(?:er)?\.exe$/i.test(name)
     )
-    for (const f of expected) {
-      assert(
-        fs.readFileSync(path.join(installed, f)).equals(fs.readFileSync(path.join(prepackaged, f))),
-        f
-      )
+    assert.deepEqual(members, expected, 'Setup contents differ from staged native payload')
+    for (const file of members) {
+      const source = path.join(payload, file)
+      const destination = path.join(installed, file)
+      fs.mkdirSync(path.dirname(destination), { recursive: true })
+      fs.copyFileSync(source, destination, fs.constants.COPYFILE_EXCL)
     }
+    for (const f of expected)
+      assert(fs.readFileSync(path.join(installed, f)).equals(fs.readFileSync(path.join(prepackaged, f))), f)
     const reportDir = path.join(out, 'verification')
     if (manualAcceptance) fs.mkdirSync(reportDir)
     const { helpers, receipt } = manualAcceptance
       ? { helpers: null, receipt: null }
       : await checkExtractedApplication(installed, scratch, reportDir)
-    fs.copyFileSync(path.join(container, uninstaller), path.join(installed, uninstallName))
-    const compiler = path.join(
-      await require('app-builder-lib/out/targets/nsis/nsisUtil').NSIS_PATH(),
-      'Bin',
-      'makensis.exe'
-    )
     const preservation = manualAcceptance
       ? null
       : exerciseRetentionPolicy({
@@ -215,11 +149,8 @@ async function main(profile, delivery, mode) {
           hook,
           appId,
           appName,
-          owned: [...expected, uninstallName],
-          referenceFile: (name) =>
-            name === uninstallName
-              ? path.join(container, uninstaller)
-              : path.join(prepackaged, name),
+          owned: expected,
+          referenceFile: (name) => path.join(prepackaged, name),
           compiler
         })
     if (receipt) {
@@ -243,7 +174,6 @@ async function main(profile, delivery, mode) {
           filename,
           sizeBytes: fs.statSync(setup).size,
           compiled,
-          payload: inner[0],
           payloadFiles: expected.length,
           payloadMatchesStaging: true,
           helpers,
@@ -260,16 +190,13 @@ async function main(profile, delivery, mode) {
         2
       )
     )
-    const compilerLog = path.join(out, 'builder-debug.yml')
-    if (fs.existsSync(compilerLog))
-      fs.renameSync(compilerLog, path.join(reportDir, 'builder-debug.yml'))
     removeScratch(scratch, os.tmpdir())
     assert(path.dirname(fs.realpathSync(out)) === fs.realpathSync(parent))
     fs.renameSync(out, delivery)
     console.log(path.join(delivery, filename))
   } catch (e) {
     throw new Error(
-      `Managed package failed; retained builder output ${out} and scratch ${scratch}: ${e.message}`,
+      `Managed package failed in ${out} (NSIS files in ${scratch}): ${e.message}`,
       { cause: e }
     )
   }

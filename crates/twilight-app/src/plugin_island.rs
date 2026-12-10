@@ -94,7 +94,7 @@ pub fn reconcile_with_lyrics(
     opts.display_id = Some(display.id());
     opts.show = show_window;
     opts.focus = false;
-    *slot = Some(cx.open_window(opts, |_, cx| {
+    *slot = Some(cx.open_window_sync(opts, |_, cx| {
         cx.new(|_| {
             let mut island = DynamicIslandWindow::new(cfg, area, callbacks);
             island.set_state(snap, chrono::Utc::now().timestamp_millis().max(0) as u64);

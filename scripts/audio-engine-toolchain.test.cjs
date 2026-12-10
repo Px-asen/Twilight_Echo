@@ -520,7 +520,7 @@ test('fails closed when the MinGW cache was configured without vcpkg native depe
     readFileSync: () =>
       [
         'VCPKG_TARGET_TRIPLET:UNINITIALIZED=x64-mingw-static',
-        'TAE_BUILD_NAPI:BOOL=ON',
+        'TAE_BUILD_NAPI:BOOL=OFF',
         'FFMPEG_FOUND:BOOL=FALSE',
         'EBUR128_INCLUDE_DIR:PATH=EBUR128_INCLUDE_DIR-NOTFOUND'
       ].join('\n')
@@ -549,7 +549,7 @@ test('accepts a MinGW cache only when vcpkg FFmpeg and libebur128 resolve from t
       [
         `VCPKG_INSTALLED_DIR:PATH=${installRoot}`,
         'VCPKG_TARGET_TRIPLET:STRING=x64-mingw-static',
-        'TAE_BUILD_NAPI:BOOL=ON',
+        'TAE_BUILD_NAPI:BOOL=OFF',
         'FFMPEG_FOUND:BOOL=TRUE',
         `EBUR128_INCLUDE_DIR:PATH=${tripletRoot}/include`,
         `EBUR128_LIBRARY:FILEPATH=${tripletRoot}/lib/libebur128.a`,
@@ -1201,9 +1201,6 @@ test(
       'licenses/soxr-0.1.3/upstream/LICENCE', 'licenses/soxr-0.1.3/upstream/src/soxr.c']) {
       assert.ok(existsSync(join(stagedDir, file)), `SoX staging omitted ${file}`)
     }
-    const config = readFileSync(join(__dirname, '..', 'electron-builder.yml'), 'utf8')
-    assert.match(config, /- libtwilight-soxr\.dll/)
-    assert.match(config, /licenses\/soxr-0\.1\.3\/\*\*\/\*/)
   }
 )
 
@@ -1321,8 +1318,8 @@ test('every native test target keeps assert() live in Release builds', () => {
   assert.match(cmakeLists, /target_compile_options\(\$\{tae_test_target\} PRIVATE -UNDEBUG\)/)
 })
 
-test('Windows release gate documents MinGW toolchain and no-whitespace build layout requirements', () => {
-  const guide = readFileSync(join(__dirname, '..', 'docs', 'DEVELOPER_README.md'), 'utf8')
+test('the audio build guide documents MinGW toolchain and no-whitespace build layout requirements', () => {
+  const guide = readFileSync(join(__dirname, '..', 'audio-engine', 'README.md'), 'utf8')
 
   for (const requirement of [
     'VCPKG_ROOT',

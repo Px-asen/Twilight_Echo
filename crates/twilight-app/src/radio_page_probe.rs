@@ -230,7 +230,7 @@ async fn exercise(
         o.window_min_size = Some(gpui::size(px(400.), px(500.)));
         o.show = false;
         o.focus = false;
-        cx.open_window(o, |w, cx| cx.new(|cx| TwilightDesktopApp::new(None, w, cx)))
+        cx.open_window_sync(o, |w, cx| cx.new(|cx| TwilightDesktopApp::new(None, w, cx)))
     })?;
     let raw = h.update(cx, |_, w, _| {
         hidden(w)?;

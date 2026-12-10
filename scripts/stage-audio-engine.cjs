@@ -32,7 +32,7 @@ const asioX86BuildDirOption = optionValue('--asio-x86-build-dir')
 const outputDir = outputDirOption.provided
   ? outputDirOption.value
   : join(root, 'resources', 'audio-engine')
-// Update only the C ABI used by GPUI. Keep the existing Node/ASIO/helpers and their symbol records.
+// Update just the engine in an already staged Windows payload.
 const gpuiEngineOnly = process.argv.includes('--gpui-engine-only')
 const identityPath = join(outputDir, 'native-build-identities.json')
 if (
@@ -41,7 +41,6 @@ if (
     !buildDirOption.provided ||
     !outputDirOption.provided ||
     !existsSync(identityPath) ||
-    !existsSync(join(outputDir, 'twilight_audio_node.node')) ||
     !existsSync(join(outputDir, 'twilight-asio-helper.exe')))
 ) {
   throw new Error(
@@ -81,7 +80,6 @@ const nativeLibrary =
       : 'libtwilight-audio-engine.so'
 const runtimeFiles = [
   nativeLibrary,
-  ...(gpuiEngineOnly ? [] : ['twilight_audio_node.node']),
   ...(process.platform === 'win32' && !gpuiEngineOnly ? ['twilight-asio-helper.exe'] : [])
 ]
 
@@ -104,8 +102,11 @@ if (!buildDir) {
   process.exit(1)
 }
 
-if (!gpuiEngineOnly && existsSync(join(buildDir, 'twilight_image_node.node')))
-  runtimeFiles.push('twilight_image_node.node')
+if (!gpuiEngineOnly) {
+  for (const addon of ['twilight_audio_node.node', 'twilight_image_node.node']) {
+    if (existsSync(join(buildDir, addon))) runtimeFiles.push(addon)
+  }
+}
 
 mkdirSync(outputDir, { recursive: true })
 

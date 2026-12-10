@@ -95,7 +95,7 @@ fn main() -> anyhow::Result<()> {
             .detach();
             let opts = main_window_options(cx);
             let tour_dir_clone = tour_out_dir.clone();
-            cx.open_window(opts, move |window, cx| {
+            cx.open_window_sync(opts, move |window, cx| {
                 cx.new(|cx| {
                     TwilightDesktopApp::new_with_tour_mode(tour_dir_clone, extra_tour, window, cx)
                 })
@@ -130,7 +130,7 @@ fn main() {
         twilight_app::fonts::register_bundled_fonts(cx).expect("failed to load packaged UI fonts");
         let bounds = Bounds::centered(None, size(px(1280.0), px(820.0)), cx);
         let shell_info = runtime_info.clone();
-        cx.open_window(
+        cx.open_window_sync(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {

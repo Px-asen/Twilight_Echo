@@ -1,3 +1,5 @@
+!include FileFunc.nsh
+
 ; Only the dedicated per-user GPUI program tree is replaceable. Never follow the
 ; stock /D override, a moved uninstaller, or a junction into a profile or library.
 !macro gpuiValidateRoot expected mode
@@ -93,17 +95,9 @@
   ${EndIf}
 !macroend
 
-!macro customRemoveFiles
-  !include "${PROJECT_DIR}\gpui-owned-files.nsh"
-  !insertmacro gpuiRetireOwnedFiles
-  ${IfNot} ${isUpdated}
-    ; Keep the autostart preference on upgrades. Never remove Electron's entry,
-    ; a portable entry or a value that no longer targets this managed install.
-    ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${APP_ID}"
-    ${If} $0 == '"$INSTDIR\${APP_EXECUTABLE_FILENAME}"'
-      DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${APP_ID}"
-    ${EndIf}
-    Delete "$LOCALAPPDATA\${APP_INSTALLER_STORE_FILE}"
-    RMDir "$LOCALAPPDATA\${APP_PACKAGE_NAME}-updater"
+!macro gpuiRemoveAutoStart
+  ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${APP_ID}"
+  ${If} $0 == '"$INSTDIR\${APP_EXECUTABLE_FILENAME}"'
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${APP_ID}"
   ${EndIf}
 !macroend

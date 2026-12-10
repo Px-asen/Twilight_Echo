@@ -208,7 +208,7 @@ pub fn run(out: PathBuf) -> anyhow::Result<()> {
         SessionContext::new(Some(rt.clone()),None,Default::default()).publish(cx);
         cx.spawn(async move|cx|{
             let job=async {
-                let h=cx.update(|cx|{let mut o=main_window_options(cx);o.show=false;o.focus=false;o.window_bounds=Some(WindowBounds::Windowed(Bounds::new(gpui::point(px(0.),px(0.)),size(px(1264.),px(727.)))));cx.open_window(o,|w,cx|cx.new(|cx|TwilightDesktopApp::new(None,w,cx)))})?;
+                let h=cx.update(|cx|{let mut o=main_window_options(cx);o.show=false;o.focus=false;o.window_bounds=Some(WindowBounds::Windowed(Bounds::new(gpui::point(px(0.),px(0.)),size(px(1264.),px(727.)))));cx.open_window_sync(o,|w,cx|cx.new(|cx|TwilightDesktopApp::new(None,w,cx)))})?;
                 ready(h,cx).await?;press(h,"pb-queue",false,cx).await?;
                 let initial=rows(&rt)?;let chosen=initial[1].entry_id.clone();let current=initial[0].entry_id.clone();
                 if std::env::var_os("TWILIGHT_GPUI_QUEUE_SAVE_PROBE").is_some(){

@@ -133,7 +133,7 @@ pub fn run(phase: &str, root: PathBuf, port: u16) -> anyhow::Result<()> {
     let done = result.clone();
     gpui_platform::application().run(move|cx|{gpui_tokio::init(cx);crate::fonts::register_bundled_fonts(cx).unwrap();cx.set_global(twilight_ui::audit::NativeUiAudit::default());cx.set_quit_mode(gpui::QuitMode::Explicit);SessionContext::new(Some(rt.clone()),None,Default::default()).publish_initialized_registry(cx);
  cx.spawn(async move|cx|{let val=async{
- let h=cx.update(|cx|{let mut o=main_window_options(cx);o.show=false;o.focus=false;o.window_bounds=Some(WindowBounds::Windowed(Bounds::new(gpui::point(px(0.),px(0.)),size(px(1200.),px(810.)))));cx.open_window(o,|w,cx|cx.new(|cx|TwilightDesktopApp::new(None,w,cx)))})?;
+ let h=cx.update(|cx|{let mut o=main_window_options(cx);o.show=false;o.focus=false;o.window_bounds=Some(WindowBounds::Windowed(Bounds::new(gpui::point(px(0.),px(0.)),size(px(1200.),px(810.)))));cx.open_window_sync(o,|w,cx|cx.new(|cx|TwilightDesktopApp::new(None,w,cx)))})?;
  h.update(cx,|v,_,cx|v.navigate_to_page("network",cx))?;act(h,cx,A::RefreshProfiles)?;wait(h,cx,"refresh",|_|true).await?;
  if phase=="settled"{let m=h.update(cx,|v,_,_|v.shared.lock().unwrap().network_sources.clone())?;ensure!(m.profiles.is_empty()&&m.library_entries.is_empty());snap(h,cx,&out,"empty")?;fs::write(out.join("receipt.json"),"{\"profiles\":0,\"index\":0}")?;return Ok(())}
  if phase=="create"{

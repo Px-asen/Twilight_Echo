@@ -333,7 +333,7 @@ fn run_mode(out: PathBuf, search_only: bool) -> anyhow::Result<()> {
                         let mut options = main_window_options(cx);
                         options.show = false;
                         options.focus = false;
-                        cx.open_window(options, |w, cx| {
+                        cx.open_window_sync(options, |w, cx| {
                             cx.new(|cx| {
                                 let mut v = TwilightDesktopApp::new(None, w, cx);
                                 v.runtime = Some(rt.clone());

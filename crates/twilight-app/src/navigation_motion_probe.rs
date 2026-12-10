@@ -188,7 +188,7 @@ fn run_kind(out: PathBuf, which:Exercise) -> anyhow::Result<()> {
                         gpui::point(px(0.), px(0.)),
                         size(px(1040.), px(720.)),
                     )));
-                    cx.open_window(o, |w, cx| cx.new(|cx| TwilightDesktopApp::new(None, w, cx)))
+                    cx.open_window_sync(o, |w, cx| cx.new(|cx| TwilightDesktopApp::new(None, w, cx)))
                 })?;
                 h.update(cx, |v, w, cx| {
                     crate::capture::present_motion_fixture(w,1040.,720.)?;

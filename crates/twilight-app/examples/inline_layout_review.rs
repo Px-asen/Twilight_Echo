@@ -31,7 +31,7 @@ fn run(out: PathBuf) -> anyhow::Result<()> {
         twilight_app::fonts::register_bundled_fonts(cx).unwrap();
         cx.set_quit_mode(gpui::QuitMode::Explicit);
         let observed = fixture::Observed::default();
-        let h = cx.open_window(WindowOptions {
+        let h = cx.open_window_sync(WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(0.), px(0.)), size(px(520.), px(220.))))),
             show: false,
             focus: false,

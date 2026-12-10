@@ -174,7 +174,7 @@ fn run_mode(out:PathBuf,selection:bool)->anyhow::Result<()> {
         cx.spawn(async move|cx|{
             let job=async{
                 let h=cx.update(|cx|{let mut o=main_window_options(cx);o.show=false;o.focus=false;
-                    cx.open_window(o,|w,cx|cx.new(|cx|{let mut a=TwilightDesktopApp::new(None,w,cx);a.navigate_to_page("recent",cx);a}))})?;
+                    cx.open_window_sync(o,|w,cx|cx.new(|cx|{let mut a=TwilightDesktopApp::new(None,w,cx);a.navigate_to_page("recent",cx);a}))})?;
                 ready(h,405,cx).await?;
                 h.update(cx,|_,w,_|crate::capture::present_motion_fixture(w,1264.,850.))??;
                 super::super::navigation_motion_probe::resize(h,1264.,850.,cx).await?;

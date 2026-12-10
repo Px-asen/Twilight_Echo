@@ -5,12 +5,11 @@ use twilight_db::{TwilightDb, sync_from_legacy_userdata, legacy_offline};
 fn frozen_original_finishes_without_rewriting_source_or_replacing_identity() {
     let fixture = tempfile::tempdir().unwrap();
     let root = fixture.path();
-    let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let status = std::process::Command::new("node").args(["--experimental-transform-types", "--import", "./scripts/register-renderer-aliases.mjs", "scripts/fixtures/legacy-offline-original.mjs"]).arg(root).current_dir(repository).status().unwrap();
-    assert!(status.success());
     let source = root.join("music-library.sqlite");
+    std::fs::write(&source, include_bytes!("fixtures/legacy-offline/music-library.sqlite")).unwrap();
     let before = std::fs::read(&source).unwrap();
-    let expected: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join("expected.json")).unwrap()).unwrap();
+    let expected: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/legacy-offline/expected.json")).unwrap();
     let native = tempfile::tempdir().unwrap();
     let profile = native.path().join("before");
     std::fs::create_dir(&profile).unwrap();

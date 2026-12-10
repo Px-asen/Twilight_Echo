@@ -96,7 +96,7 @@ pub fn run(out: PathBuf, stage: &str) -> anyhow::Result<()> {
                         gpui::point(px(0.), px(0.)),
                         gpui::size(px(1264.), px(727.)),
                     )));
-                    cx.open_window(o, |w, cx| cx.new(|cx| TwilightDesktopApp::new(None, w, cx)))
+                    cx.open_window_sync(o, |w, cx| cx.new(|cx| TwilightDesktopApp::new(None, w, cx)))
                 })?;
                 frame(h, cx).await?;
                 if stage.starts_with("record-"){return record_probe::exercise(h,&out,&rt,stage=="record-dark",cx).await;}

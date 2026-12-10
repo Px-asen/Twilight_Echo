@@ -101,6 +101,14 @@ fn main() {
     println!("cargo:rerun-if-changed=../../resources/font/PrimeIcons-LICENSE");
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        #[cfg(windows)]
+        {
+            println!("cargo:rerun-if-changed=../../build/icon.ico");
+            println!("cargo:rerun-if-changed=app-icon.rc");
+            embed_resource::compile_for("app-icon.rc", ["twilight-echo-gpui"], embed_resource::NONE)
+                .manifest_required()
+                .expect("embed the desktop executable icon");
+        }
         // GPUI builds the element tree recursively on the entry thread. The
         // default 1 MiB reserve is exhausted by the release profile's inlined
         // frames before the first window is shown, which kills the process with

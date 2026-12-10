@@ -412,6 +412,8 @@ impl PreviewController {
             is_playing,
             is_buffering,
             is_live: false,
+            is_radio: false,
+            stream_title: None,
             is_favorite: cur_track.is_some_and(|t| t.is_favorite),
             favorite_supported: cur_track.is_some(),
             position_sec: pb_state.clock.position,
@@ -424,6 +426,7 @@ impl PreviewController {
             attached_lyric_line: None,
             spectrum: spectrum_f32,
             waveform: waveform_f32,
+            waveform_peaks: Vec::new(),
         };
 
         if let Some(t) = cur_track {
@@ -1422,7 +1425,7 @@ fn main() {
             size(px(WINDOW_DEFAULT_WIDTH), px(WINDOW_DEFAULT_HEIGHT)),
             cx,
         );
-        cx.open_window(
+        cx.open_window_sync(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {

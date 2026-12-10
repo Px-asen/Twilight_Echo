@@ -195,7 +195,7 @@ async fn primary(h: H, out: &Path, cx: &mut AsyncApp) -> anyhow::Result<()> {
         o.show = false;
         o.focus = false;
         o.titlebar = None;
-        cx.open_window(o, |_, cx| cx.new(|_| FormView(form)))
+        cx.open_window_sync(o, |_, cx| cx.new(|_| FormView(form)))
     })?;
     m.update(cx, |_, w, _| {
         crate::capture::present_motion_fixture(w, 1000., 720.)
@@ -424,7 +424,7 @@ pub fn run(out: PathBuf) -> anyhow::Result<()> {
                     let mut o = main_window_options(cx);
                     o.focus = false;
                     o.show = false;
-                    cx.open_window(o, |w, cx| cx.new(|cx| TwilightDesktopApp::new(None, w, cx)))
+                    cx.open_window_sync(o, |w, cx| cx.new(|cx| TwilightDesktopApp::new(None, w, cx)))
                 })?;
                 h.update(cx, |a, w, cx| {
                     crate::capture::present_motion_fixture(w, 1040., 720.)?;

@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/gpui-tokio",
     "crates/tae-sys",
     "crates/tae",
     "crates/twilight-gpu-fx",
@@ -19,7 +20,7 @@ members = [
     "crates/twilight-app",
     "crates/twilight-server",
 ]
-exclude = ["vendor/zed-gpui"]
+exclude = ["patches/gpui-0.3.0/gpui", "patches/gpui-0.3.0/gpui_platform", "patches/gpui-0.3.0/gpui_platform_windows", "patches/gpui-0.3.0/gpui_renderer_d3d11", "patches/gpui-0.3.0/gpui_renderer_wgpu"]
 default-members = ["crates/twilight-app", "crates/twilight-server"]
 
 [workspace.package]
@@ -47,10 +48,10 @@ twilight-shell = { path = "crates/twilight-shell" }
 twilight-pages = { path = "crates/twilight-pages" }
 twilight-windows = { path = "crates/twilight-windows" }
 
-# Vendored Zed GPUI crates
-gpui = { path = "vendor/zed-gpui/crates/gpui", default-features = false }
-gpui_platform = { path = "vendor/zed-gpui/crates/gpui_platform", default-features = false }
-gpui_tokio = { path = "vendor/zed-gpui/crates/gpui_tokio" }
+# GPUI release baseline. Local platform patches are shared across the dependency graph.
+gpui = { version = "=0.3.0", default-features = false }
+gpui_platform = { version = "=0.3.0", default-features = false }
+gpui_tokio = { path = "crates/gpui-tokio" }
 
 # External workspace dependencies
 anyhow = "1.0.86"
@@ -87,7 +88,11 @@ features = [
 ]
 
 [patch.crates-io]
-async-task = { git = "https://github.com/smol-rs/async-task", rev = "41fd3359c75e221bd8b187a8ee361aa309c1714c" }
+gpui = { path = "patches/gpui-0.3.0/gpui" }
+gpui_platform = { path = "patches/gpui-0.3.0/gpui_platform" }
+gpui_platform_windows = { path = "patches/gpui-0.3.0/gpui_platform_windows" }
+gpui_renderer_d3d11 = { path = "patches/gpui-0.3.0/gpui_renderer_d3d11" }
+gpui_renderer_wgpu = { path = "patches/gpui-0.3.0/gpui_renderer_wgpu" }
 
 [profile.dev]
 split-debuginfo = "unpacked"
@@ -101,8 +106,8 @@ split-debuginfo = "unpacked"
 debug = "limited"
 
 [profile.dev.package]
-gpui_macros = { opt-level = 3 }
-derive_refineable = { opt-level = 3 }
+gpui-macros = { opt-level = 3 }
+gpui_derive_refineable = { opt-level = 3 }
 quote = { opt-level = 3 }
 syn = { opt-level = 3 }
 proc-macro2 = { opt-level = 3 }

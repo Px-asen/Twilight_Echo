@@ -346,7 +346,7 @@ export function registerTests(suite) {
     id: 'F19-T1-02',
     feature: 'F19',
     tier: 1,
-    targets: ['both', 'server'],
+    targets: ['gpui', 'server'],
     gate: 'RUNNABLE_NOW (GPUI Core)',
     tags: ['remote', 'pairing', 'protocolVersion', 'tls', 'approval-v2'],
     title: 'LAN Remote /api/status advertises protocolVersion=1 & zones===true/capabilities and pairs via 6-digit PIN + TLS approval-v2',

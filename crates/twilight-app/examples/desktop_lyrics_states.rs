@@ -175,7 +175,7 @@ fn main() -> anyhow::Result<()> {
                             DesktopLyricsWindow::window_options(&scene.settings, bounds, work);
                         opts.show = false;
                         opts.focus = false;
-                        cx.open_window(opts, move |_, cx| {
+                        cx.open_window_sync(opts, move |_, cx| {
                             cx.new(|_| {
                                 let mut v = DesktopLyricsWindow::new(
                                     scene.settings,
@@ -338,7 +338,7 @@ fn main() -> anyhow::Result<()> {
                         gpui::point(gpui::px(0.), gpui::px(0.)),
                         gpui::size(gpui::px(1280.), gpui::px(900.)),
                     )));
-                    cx.open_window(options, |_, cx| {
+                    cx.open_window_sync(options, |_, cx| {
                         cx.new(|_| {
                             SettingsPreview(twilight_ui::workspaces::SettingsPageModel {
                                 active_section: twilight_ui::workspaces::SettingsSectionKey::Lyrics,
@@ -403,7 +403,7 @@ fn main() -> anyhow::Result<()> {
                     config.behavior.expand_trigger=DynamicIslandExpandTrigger::Click;
                     let mut options=DynamicIslandWindow::window_options(&config,bounds);
                     options.show=false; options.focus=false;
-                    cx.open_window(options,|_,cx|cx.new(|_| {
+                    cx.open_window_sync(options,|_,cx|cx.new(|_| {
                         let mut v=DynamicIslandWindow::new(config,bounds,DynamicIslandCallbacks {
                             on_command:Some(Arc::new(move|c|sent.lock().unwrap().push(c))),
                             ..Default::default()

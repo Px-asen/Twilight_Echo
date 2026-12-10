@@ -13,7 +13,6 @@ const {
   createReleaseCapabilityStatus,
   verifyReleaseCapabilityConsistency
 } = require('./verify-release-capability-consistency.cjs')
-const packageJson = require('../package.json')
 
 function fixtureDirectory() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'twilight-release-capability-'))
@@ -411,26 +410,4 @@ test('experimental capabilities cannot be described as generally available', () 
   } finally {
     fs.rmSync(directory, { recursive: true, force: true })
   }
-})
-
-test('release preflight and packaged release both retain capability consistency verification', () => {
-  assert.match(
-    packageJson.scripts['test:release-artifacts'],
-    /verify-release-capability-consistency\.test\.cjs/
-  )
-  assert.match(
-    packageJson.scripts['test:release-artifacts'],
-    /staged-audio-runtime-observation\.test\.cjs/
-  )
-  assert.match(packageJson.scripts['gate:release:preflight'], /generate:release-capability-status/)
-  assert.match(packageJson.scripts['gate:release:preflight'], /verify:release-capabilities/)
-  assert.ok(
-    packageJson.scripts['gate:release:preflight'].lastIndexOf(
-      'generate:release-capability-status'
-    ) > packageJson.scripts['gate:release:preflight'].indexOf('test:no-real-device')
-  )
-  assert.match(
-    fs.readFileSync(path.join(__dirname, 'build-windows-release.cjs'), 'utf8'),
-    /verifyReleaseCapabilityConsistency\(/
-  )
 })

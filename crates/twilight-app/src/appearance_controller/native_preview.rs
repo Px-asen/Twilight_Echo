@@ -283,7 +283,7 @@ impl NativePreview {
                 ))),
                 ..Default::default()
             };
-            let h = cx.open_window(options, |_, cx| {
+            let h = cx.open_window_sync(options, |_, cx| {
                 cx.new(|_| {
                     AppShellView::with_model(
                         &CoreRuntimeInfo::default(),

@@ -1,4 +1,4 @@
-//! Resolve the animation declarations in the shipped Vue stylesheet once per
+//! Resolve the animation declarations in the account stylesheet once per
 //! theme, and attach a native clock only while the corresponding node is present.
 use gpui::{App, ElementId, Window};
 use std::sync::LazyLock;
@@ -12,18 +12,9 @@ use twilight_ui::ActiveThemeState;
 pub struct CaptureTime(pub f32);
 #[cfg(feature = "visual-tests")]
 impl gpui::Global for CaptureTime {}
-const SOURCE: &str = include_str!("../../../../src/renderer/src/components/LoginPage.vue");
+const SOURCE: &str = include_str!("login.css");
 static STYLE: LazyLock<NativeStylesheet> = LazyLock::new(|| {
-    NativeStylesheet::parse(
-        SOURCE
-            .split_once("<style scoped>")
-            .expect("LoginPage style")
-            .1
-            .split_once("</style>")
-            .unwrap()
-            .0,
-    )
-    .expect("bundled account stylesheet")
+    NativeStylesheet::parse(SOURCE).expect("bundled account stylesheet")
 });
 const CLASSES: [&[&str]; 8] = [
     &["sky-blob", "sky-blob-a"],

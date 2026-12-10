@@ -73,7 +73,7 @@ pub(crate) fn open_window(
         }),
         ..Default::default()
     };
-    cx.open_window(options, move |window, cx| {
+    cx.open_window_sync(options, move |window, cx| {
         if let Some(runtime) = close_runtime {
             window.on_window_should_close(cx, move |_, _| {
                 let result = patch(runtime.app(), json!({"enabled":false}));

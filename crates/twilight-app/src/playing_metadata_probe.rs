@@ -77,7 +77,7 @@ pub(super) async fn run(h:H,c:&mut AsyncApp,out:&Path)->anyhow::Result<()> {
     let p=c.update(|cx| {
         let mut options=main_window_options(cx);options.show=false;options.focus=false;
         options.window_bounds=Some(WindowBounds::Windowed(Bounds::new(point(px(0.),px(0.)),size(px(1264.),px(727.)))));
-        cx.open_window(options,|_,cx|cx.new(|_|PlayingMusicView::new(model,PlayingMusicActions::with_handler(move |a|log.lock().unwrap().push(a.clone())))))
+        cx.open_window_sync(options,|_,cx|cx.new(|_|PlayingMusicView::new(model,PlayingMusicActions::with_handler(move |a|log.lock().unwrap().push(a.clone())))))
     })?;
     let clipboard=c.update(|cx|cx.read_from_clipboard());
     let result=async {

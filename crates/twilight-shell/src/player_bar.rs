@@ -1350,7 +1350,7 @@ fn idle_control(id: &'static str, width: f32) -> gpui::Stateful<gpui::Div> {
 
 const COVER_LIGHT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><defs><radialGradient id="g" cx="35%" cy="30%" r="38%"><stop stop-color="white"/><stop offset="1" stop-color="white" stop-opacity="0"/></radialGradient></defs><rect width="100" height="100" fill="url(#g)"/></svg>"##;
 const SEQUENTIAL_PLAYBACK: &[u8] =
-    include_bytes!("../../../src/renderer/src/assets/icons/sequential-playback.svg");
+    include_bytes!("../../../resources/gpui/sequential-playback.svg");
 
 fn standard_idle_control(
     locale: twilight_core::AppLocale,

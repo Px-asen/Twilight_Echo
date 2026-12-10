@@ -177,7 +177,7 @@ pub fn run(out: PathBuf, mode:&str) -> anyhow::Result<()> {
   gpui_tokio::init(cx);crate::fonts::register_bundled_fonts(cx).unwrap();cx.set_global(twilight_ui::audit::NativeUiAudit::default());cx.set_quit_mode(gpui::QuitMode::Explicit);
   cx.set_global(crate::desktop_session::SessionContext::new(Some(runtime.clone()),None,Default::default()));
   let mut opt=main_window_options(cx);opt.show=false;opt.focus=false;opt.window_bounds=Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(gpui::point(px(0.),px(0.)),gpui::size(px(1280.),px(860.)))));
-  let h=cx.open_window(opt,|w,c|c.new(|c|{let mut v=TwilightDesktopApp::new(None,w,c);v.runtime=Some(runtime.clone());v.set_active_tool(Some(TitleBarTool::Zones),c);v})).unwrap();
+  let h=cx.open_window_sync(opt,|w,c|c.new(|c|{let mut v=TwilightDesktopApp::new(None,w,c);v.runtime=Some(runtime.clone());v.set_active_tool(Some(TitleBarTool::Zones),c);v})).unwrap();
   cx.spawn(async move|cx|{
     let check=async{
      if independent{

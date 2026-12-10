@@ -114,7 +114,7 @@ pub fn run(out: PathBuf) -> anyhow::Result<()> {
                     let mut opts = main_window_options(cx);
                     opts.show = false;
                     opts.focus = false;
-                    cx.open_window(opts, |w, cx| {
+                    cx.open_window_sync(opts, |w, cx| {
                         cx.new(|cx| TwilightDesktopApp::new(None, w, cx))
                     })
                 })?;
@@ -210,7 +210,7 @@ pub fn layout_phase(out:PathBuf,first:bool)->anyhow::Result<()> {
  gpui_tokio::init(cx);cx.set_quit_mode(gpui::QuitMode::Explicit);crate::fonts::register_bundled_fonts(cx).unwrap();cx.set_global(twilight_ui::audit::NativeUiAudit::default());
  SessionContext::new(Some(rt.clone()),None,Default::default()).publish_initialized_registry(cx);
  cx.spawn(async move|cx|{let finish=async{
- let h=cx.update(|cx|{let mut o=main_window_options(cx);o.show=false;o.focus=false;cx.open_window(o,|w,cx|cx.new(|cx|TwilightDesktopApp::new(None,w,cx)))})?;
+ let h=cx.update(|cx|{let mut o=main_window_options(cx);o.show=false;o.focus=false;cx.open_window_sync(o,|w,cx|cx.new(|cx|TwilightDesktopApp::new(None,w,cx)))})?;
  let raw=h.update(cx,|_,w,_|{hidden(w)?;Ok::<_,anyhow::Error>(crate::capture::extract_window_hwnd(w).unwrap().0 as usize)})??;
  cx.background_executor().spawn(async move{super::settings_navigation_probe::size_hidden(raw,1200,690)}).await?;
  let show=|cx:&mut AsyncApp|h.update(cx,|v,w,cx|{v.set_active_tool(Some(TitleBarTool::Settings),cx);v.dispatch_settings_event(AppEvent::SettingsTarget(SettingsSectionKey::Appearance,Some("we-wallpaper".into())),w,cx)});

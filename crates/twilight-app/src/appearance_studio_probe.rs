@@ -281,7 +281,7 @@ pub fn run(out: PathBuf) -> anyhow::Result<()> {
         }
         // Match the production startup: construct the root before polling any large test future.
         eprintln!("appearance probe: opening hidden window");
-        match cx.open_window(options, |w, cx| {
+        match cx.open_window_sync(options, |w, cx| {
             cx.new(|cx| TwilightDesktopApp::new(None, w, cx))
         }) {
             Ok(h) if std::env::var_os("TWILIGHT_GPUI_HTML_EXPERIENCE").is_some()=>super::html_experience_probe::start(h,rt,out,done,cx),

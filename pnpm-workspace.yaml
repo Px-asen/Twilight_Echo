@@ -34,8 +34,6 @@ overrides:
   # CVE-2026-12590 / GHSA-27r3-jxmh-p828.
   body-parser@1: 1.20.9
   body-parser@2: 2.4.0
-  # electron-builder 需要识别 Electron 43 的 ABI（@electron/rebuild → node-abi）
-  node-abi: 4.33.0
 
 # discord-rpc presence uses IPC only (no OS protocol client). Its optional register-scheme
 # fallback is an exotic native dependency for non-Electron runtimes, so omit it.
@@ -47,16 +45,3 @@ patchedDependencies:
   '@neteasecloudmusicapienhanced/api@4.36.1': patches/@neteasecloudmusicapienhanced__api@4.36.1.patch
   '@phosphor-icons/web@2.1.2': patches/@phosphor-icons__web@2.1.2.patch
   extract-zip@2.0.1: patches/extract-zip@2.0.1.patch
-
-# GHSA-jmr9-qjv8-65gv (extract-zip symlink 路径遍历): 上游 2.0.1 是最后一个发布版本，
-# 没有修复版可升级；漏洞已由 patches/extract-zip@2.0.1.patch 在本地修复（拒收符号链接条目）。
-# 上游一旦发布 >=2.0.2 就删除此例外并升级到修复版本。
-auditConfig:
-  ignoreGhsas:
-    - GHSA-jmr9-qjv8-65gv
-    - GHSA-7pqw-9j4j-h8q3
-
-allowBuilds:
-  electron: true
-  electron-winstaller: true
-  esbuild: true

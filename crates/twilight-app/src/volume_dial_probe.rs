@@ -127,7 +127,7 @@ async fn capture(
             gpui::point(px(0.), px(0.)),
             size(px(1264.), px(727.)),
         )));
-        cx.open_window(o, |w, cx| {
+        cx.open_window_sync(o, |w, cx| {
             cx.new(|cx| {
                 let mut v = TwilightDesktopApp::new(None, w, cx);
                 v.runtime = Some(rt.clone());

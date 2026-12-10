@@ -244,7 +244,7 @@ pub fn run(out: PathBuf) -> anyhow::Result<()> {
         gpui_tokio::init(cx);cx.set_quit_mode(QuitMode::Explicit);crate::fonts::register_bundled_fonts(cx).unwrap();cx.set_global(twilight_ui::audit::NativeUiAudit::default());cx.set_global(twilight_ui::native_style_scope::NativeStyleAudit::default());
         SessionContext::new(Some(rt),None,Default::default()).publish_initialized_registry(cx);
         cx.spawn(async move|c|{let job=async{
-            let h=c.update(|cx|{let mut opt=main_window_options(cx);opt.show=false;opt.focus=false;cx.open_window(opt,|w,cx|cx.new(|cx|TwilightDesktopApp::new(None,w,cx)))})?;
+            let h=c.update(|cx|{let mut opt=main_window_options(cx);opt.show=false;opt.focus=false;cx.open_window_sync(opt,|w,cx|cx.new(|cx|TwilightDesktopApp::new(None,w,cx)))})?;
             h.update(c,|_,w,_|crate::capture::present_motion_fixture(w,1100.,720.))??;
             super::super::navigation_motion_probe::resize(h,1100.,720.,c).await?;settle(c,450).await;draw(h,c)?;
             if rect(h,"nav-item-search",c).is_err(){pointer(h,"tb-menu",true,c)?;settle(c,320).await;}

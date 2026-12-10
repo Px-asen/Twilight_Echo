@@ -373,7 +373,7 @@ pub fn run(out: PathBuf, source: String, phase: String) -> Result<()> {
                     let mut o = main_window_options(cx);
                     o.show = false;
                     o.focus = false;
-                    cx.open_window(o, |w, cx| cx.new(|cx| TwilightDesktopApp::new(None, w, cx)))
+                    cx.open_window_sync(o, |w, cx| cx.new(|cx| TwilightDesktopApp::new(None, w, cx)))
                 })?;
                 let raw = h.update(cx, |_, w, _| {
                     hidden(w)?;

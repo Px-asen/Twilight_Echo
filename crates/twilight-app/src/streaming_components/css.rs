@@ -395,8 +395,8 @@ pub(super) fn default_cover(dark: bool) -> std::sync::Arc<Image> {
     use std::sync::{Arc,OnceLock};
     static DARK: OnceLock<Arc<Image>> = OnceLock::new();
     static LIGHT: OnceLock<Arc<Image>> = OnceLock::new();
-    let (cache, webp):(_, &[u8])=if dark {(&DARK,include_bytes!("../../../../src/renderer/src/assets/images/default-track-cover-dark.webp"))}
-        else {(&LIGHT,include_bytes!("../../../../src/renderer/src/assets/images/default-track-cover-light.webp"))};
+    let (cache, webp):(_, &[u8])=if dark {(&DARK,include_bytes!("../../../../resources/gpui/default-track-cover-dark.webp"))}
+        else {(&LIGHT,include_bytes!("../../../../resources/gpui/default-track-cover-light.webp"))};
     cache.get_or_init(||Arc::new(Image::from_bytes(ImageFormat::Webp,webp.to_vec()))).clone()
 }
 #[derive(IntoElement)] pub(crate) struct Thumbnail(Cover,f32,String);

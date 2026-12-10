@@ -142,8 +142,7 @@ function main() {
     flags.help ||
     flags.list ||
     flags.dryRun ||
-    flags.target === 'harness-selftest' ||
-    flags.target === 'electron'
+    flags.target === 'harness-selftest'
 
   if (!skipPreflight) {
     const diag = checkBinaries(flags.buildProfile)

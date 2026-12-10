@@ -190,7 +190,7 @@ fn main() -> anyhow::Result<()> {
                     let h=cx.update(|cx|{
                         let mut options=twilight_app::app_controller::main_window_options(cx);options.show=false;options.focus=false;
                         options.window_bounds=Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(gpui::point(gpui::px(0.),gpui::px(0.)),gpui::size(gpui::px(1264.),gpui::px(727.)))));
-                        cx.open_window(options,|_,cx|cx.new(|_|SettingsHost(twilight_ui::workspaces::SettingsPageModel{
+                        cx.open_window_sync(options,|_,cx|cx.new(|_|SettingsHost(twilight_ui::workspaces::SettingsPageModel{
                             active_section:twilight_ui::workspaces::SettingsSectionKey::Lyrics,
                             active_anchor:Some("desktop-preview".into()),anchor_revision:1,desktop_lyrics:scene.settings,
                             desktop_lyrics_enabled:true,..Default::default()
@@ -207,7 +207,7 @@ fn main() -> anyhow::Result<()> {
                     let h=cx.update(|cx|{
                         let display=LogicalRect::new(0,0,1920,1080);let work=LogicalRect::new(0,0,1920,1032);
                         let mut options=DesktopLyricsWindow::window_options(&scene.settings,display,work);options.show=false;options.focus=false;
-                        cx.open_window(options,|_,cx|cx.new(|_|{let mut view=DesktopLyricsWindow::new(scene.settings,display,work,DesktopLyricsCallbacks::default());view.set_session(scene.session);view.push_clock(scene.clock);view}))
+                        cx.open_window_sync(options,|_,cx|cx.new(|_|{let mut view=DesktopLyricsWindow::new(scene.settings,display,work,DesktopLyricsCallbacks::default());view.set_session(scene.session);view.push_clock(scene.clock);view}))
                     })?;
                     settle(h,cx).await?;
                     let mut record=capture(h,&output.join(format!("gpui-{}.png",name)),false,cx)?;
@@ -224,7 +224,7 @@ fn main() -> anyhow::Result<()> {
                         let b=display.visible_bounds();
                         let work=LogicalRect::new(b.origin.x.as_f32().round() as i32,b.origin.y.as_f32().round() as i32,b.size.width.as_f32().round() as i32,b.size.height.as_f32().round() as i32);
                         let mut options=TrayPlayerWindow::window_options(None,work);options.display_id=Some(display.id());options.show=false;options.focus=false;
-                        cx.open_window(options,|_,cx|cx.new(|_|{
+                        cx.open_window_sync(options,|_,cx|cx.new(|_|{
                             let mut view=TrayPlayerWindow::new(TrayPlayerCallbacks{
                                 on_command:Some(Arc::new(move|c|cb.lock().unwrap().push(serde_json::to_value(c).unwrap()))),
                                 on_navigate:Some(Arc::new(move|target|nav.lock().unwrap().push(json!({"navigate":target})))),

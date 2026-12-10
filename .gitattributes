@@ -2,5 +2,4 @@
 # canonical ending regardless of platform/autocrlf. The explicit entries below
 # keep their own attributes for matching paths.
 * text=auto eol=lf
-src/main/audioEngineManager.test.ts whitespace=cr-at-eol
 audio-engine/third_party/miniaudio/* whitespace=-trailing-space

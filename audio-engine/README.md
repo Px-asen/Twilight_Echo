@@ -1,6 +1,6 @@
 # Twilight Audio Engine
 
-Twilight Echo 的 C++20 原生音频引擎，通过稳定 C ABI 和 Node-API 桥接给 Electron 使用。公共接口见 [C ABI 头文件](./include/twilight_audio_engine.h)，应用开发与构建见 [开发入门](../docs/DEVELOPER_README.md)。
+Twilight Echo 的 C++20 原生音频引擎，通过稳定 C ABI 接入 Rust 的 `tae` 和 `twilight-audio-host`。公共接口见 [C ABI 头文件](./include/twilight_audio_engine.h)，应用开发与构建见 [开发入门](../docs/DEVELOPER_README.md)。
 
 ## 当前状态
 
@@ -21,24 +21,16 @@ Windows MinGW 验证命令：
 - `pnpm run build:audio-engine:mingw`
 - `ctest --test-dir $env:TAE_MINGW_BUILD_DIR -N`
 - `pnpm run test:audio-engine:mingw`
-- `pnpm run typecheck`
-- `pnpm run build`
 
-无真实设备默认门禁：
-
-```bash
-pnpm run test:no-real-device
-```
-
-该脚本会串联 MinGW configure/build、native CTest、Electron manager 测试、typecheck 和前端 build。ASIO 驱动、真实 WASAPI Exclusive DAC、Native DSD、SACD ISO 播放和真实 DoP DAC smoke 都不进入默认门禁，通过 `TAE_RUN_REAL_AUDIO_BACKEND_TESTS=1` 开启，不伪造结果。
+Windows CI 运行 CTest 和 x86 ASIO 桥接检查。真实设备测试使用 `TAE_RUN_REAL_AUDIO_BACKEND_TESTS=1`。
 
 Windows MinGW 的构建能力与 provider 采用状态分开记录：preset 会编译 miniaudio，但当前编译期默认仍为 `legacy`。短时 Shared PCM A/B 可显式设置 `TWILIGHT_AUDIO_PCM_PROVIDER=miniaudio`；完整 Windows 真机矩阵、packaged burn-in 和 MA-106 独立决策完成前，不得把编译能力或 bounded A/B 写成默认采用。
 
 ## 构建目标
 
 - `twilight_audio_engine`：共享 C 接口动态库，Windows 输出名为 `twilight-audio-engine.dll`。
-- `twilight_audio_node`：Node-API 桥接模块，MinGW preset 默认启用。
-- `twilight_asio_helper`：x64 构建输出 `twilight-asio-helper.exe`；独立 MSVC Win32 构建输出 `twilight-asio-helper-x86.exe`，不构建 x86 引擎或 Node addon。构建入口为 `pnpm run build:asio-helper-x86`，验收入口为 `pnpm run test:asio-x86-bridge`。
+- `twilight_audio_node`：可选的独立 Node-API 桥接模块，GPUI 构建默认关闭。
+- `twilight_asio_helper`：x64 构建输出 `twilight-asio-helper.exe`；独立 MSVC Win32 构建输出 `twilight-asio-helper-x86.exe`，不构建 x86 引擎或 Node addon。构建与验收入口为 `node scripts/run-asio-x86-bridge.cjs`。
 - `twilight_audio_tests` 和相关单元测试：C ABI、DSP、metadata、bit-perfect evaluator、queue、backend factory、platform backend smoke、ASIO mock、CoreAudio mock、ALSA mock、output backend。
 
 ## Windows MinGW
@@ -61,7 +53,6 @@ $env:W64DEVKIT_ROOT = 'C:\path\to\w64devkit'
 $env:TWILIGHT_GNU_PATCH = 'C:\Program Files\Git\usr\bin\patch.exe'
 # 仓库路径含空白时必须设置；该目录必须可写且完整路径不含空白。
 $env:TAE_MINGW_BUILD_DIR = 'C:\twilight-build\mingw-static'
-pnpm run test:audio-toolchain
 pnpm run configure:audio-engine:mingw
 pnpm run build:audio-engine:mingw
 pnpm run test:audio-engine:mingw
@@ -79,15 +70,13 @@ ctest --test-dir $env:TAE_MINGW_BUILD_DIR -N
 
 ```text
 $env:TAE_MINGW_BUILD_DIR/twilight-audio-engine.dll
-$env:TAE_MINGW_BUILD_DIR/twilight_audio_node.node
 resources/audio-engine/twilight-audio-engine.dll
-resources/audio-engine/twilight_audio_node.node
 resources/audio-engine/libstdc++-6.dll
 resources/audio-engine/libgcc_s_seh-1.dll
 resources/audio-engine/libmcfgthread-2.dll
 ```
 
-`windows-mingw-static` 的 static 只针对 vcpkg triplet，libstdc++ / libgcc / mcfgthread 仍是动态链接，所以那三个运行时 DLL 必须和 `.node` 放在同一目录，否则任何没有装同款工具链的机器都会 dlopen 失败（表现为「未加载 twilight_audio_node.node」）。`stage:audio-engine` 会解析产物的 import table 自动补齐它们，来源优先取构建目录 `CMakeCache.txt` 里记录的编译器所在目录（必须与产物同源：PATH 上另一套 MinGW 的 libstdc++ 会导致 `The specified procedure could not be found`），其次是 `W64DEVKIT_ROOT`；也可用 `--runtime-dir` 或 `TAE_MINGW_RUNTIME_DIR` 指定。缺任何一个都会直接失败而不是暂存出一份不完整的运行时。
+`windows-mingw-static` 的 static 只针对 vcpkg triplet，libstdc++ / libgcc / mcfgthread 仍是动态链接，所以那三个运行时 DLL 必须和音频引擎 DLL 放在同一目录。`scripts/stage-audio-engine.cjs` 会解析产物的 import table 自动补齐它们，来源优先取构建目录 `CMakeCache.txt` 里记录的编译器所在目录（必须与产物同源：PATH 上另一套 MinGW 的 libstdc++ 会导致 `The specified procedure could not be found`），其次是 `W64DEVKIT_ROOT`；也可用 `--runtime-dir` 或 `TAE_MINGW_RUNTIME_DIR` 指定。缺任何一个都会直接失败而不是暂存出一份不完整的运行时。
 
 ## 重采样相位与独立 SoX 库
 
@@ -144,10 +133,9 @@ Float32-only 节点现在显式用准备格式的声道数调用 `processFloatBr
 调用方提供新输出路径，并在失败或取消后删除半成品。源提前结束、文件写入错误或超过 RIFF 32 位长度会失败，不补齐未知音频、不回退整轨。共享 Core 在 analysis worker 中调用此接口，等待完成后才发媒体 token；取消等待 worker 退出，Stop ACK 后释放生成文件。HTTP(S) 来源由 Core 禁止重定向地暂存后再解码。
 
 ```powershell
-cmake --build <build-dir> --target twilight_pcm_segment_tests twilight_audio_node
+cmake --build <build-dir> --target twilight_pcm_segment_tests
 ctest --test-dir <build-dir> -R '^twilight_pcm_segment_unit$' --output-on-failure
-$env:TWILIGHT_SEGMENT_NATIVE_BINDING='<staged-runtime>/twilight_audio_node.node'
-pnpm run test:cast-segment-native
+cargo test --locked -p twilight-core cast_segment
 ```
 
 原生目标用内存 WAV／FLAC 检查逐字节分段、静音、重读和失败边界；后一个入口使用真实 worker／addon 与静默 loopback DLNA 接收端，检查鉴权 URL、Range、小数秒控制及回收，不打开音频输出设备。
@@ -164,7 +152,7 @@ WASAPI Exclusive / ASIO 已具备 typed PCM passthrough 分支：当无 DSP、�
 
 原生 JSON 可用 `visualizerBarMode:"peak"` 在每个对数频带内取原生 FFT bin 的最大显示电平；默认仍为 `"interpolated"`，保留桌面原有结果。Android 直接 JNI 的 48 段监测选择新模式，桌面 Core 尚未开放该选项。频谱仍来自各 PCM 声道的算术平均，等幅反相会相消，不是声道能量和；新模式不做时间峰值保持。`twilight_audio_monitor_tests` 校验独立 DFT、频带归属和既有累计 L/R 相关性；`--profile` 离线模拟 10 Hz 轮询。完整参数与标度见 `audio-engine/include/twilight_audio_engine.h`，Android 软件证据见相邻路线图第 36 节。
 
-同一队列的手动选曲可使用 `TAE_SelectQueueIndex` / Node-API `SelectQueueIndex` 更新游标，再调用原有 Play 接口。Electron 的 `selectQueueItem` 还会校验主进程签发的队列版本、索引、逻辑 ID 和重新授权的规范路径；队列内容、CUE 范围、响度数据变更或服务重启后须重新加载队列。
+同一队列的手动选曲可使用 `TAE_SelectQueueIndex` / Node-API `SelectQueueIndex` 更新游标，再调用原有 Play 接口。
 
 Phase 6B 中，后端只上报事实：WASAPI Shared 始终按系统混音路径报告 false；WASAPI Exclusive/ASIO 只有实际格式完整上报并与 decoded PCM 完全匹配时才进入 evaluator；CoreAudio 默认路径在 Hog/Exclusive 未验证前继续 false；ALSA `default` / `plughw:` 默认 false，只有显式 `hw:` 且格式匹配才可能 true。
 
@@ -172,17 +160,9 @@ Phase 6B 中，后端只上报事实：WASAPI Shared 始终按系统混音路径
 
 暂存发布清单中的 `capabilities.pcmOutputProvider` 将构建可用性、编译默认 provider、实际活动 provider、运行观测和设备验证分开记录；没有打开播放路由时 `activeProvider` 为 `null`，不代表真实设备通过。当前编译默认和显式 rollback 都是 `legacy`。
 
-## Electron 集成
+## GPUI 集成
 
-Electron 默认走 native engine。`src/main/audioEngineManager.ts` 会从开发构建目录、`resources/audio-engine` 和 packaged resources 查找 `twilight_audio_node.node`。
-
-HTMLAudio 不再静默兜底；只有设置环境变量时才允许临时 Renderer 播放通道：
-
-```powershell
-$env:TWILIGHT_ENABLE_HTMLAUDIO_FALLBACK="1"
-```
-
-未启用该变量时，native 播放失败会向 Renderer 返回明确错误原因。
+桌面客户端和音频子进程加载构建目录旁的原生音频 DLL。运行时随 Windows 便携包或安装程序一起分发。
 
 ## 当前非闭环范围
 
@@ -194,9 +174,9 @@ $env:TWILIGHT_ENABLE_HTMLAUDIO_FALLBACK="1"
 - Native DSD 支持 ASIO 与 ALSA `hw:`（`DSD_U8` / `DSD_U16_LE` / `DSD_U32_LE` 直送，rate = DSD bit-clock / phys_width，静音字节 `0x69`，格式顺序 U8→U32_LE→U16_LE，`backendCanAttemptNativeDsd("alsa")==true`，nativeDsdRuntimeFacts 开打开时 Candidate、首次成功 `writei` 后 Proven）；只有运行态 facts 证明为 `proven` 时才声明 `dsdMode=native`、`sourceExact=true` 和 `outputPerfect=true`，否则按 DoP、PCM 顺序回退。WASAPI 与 CoreAudio 没有 native DSD 通道（平台限制），走 DoP 或 PCM。
 - SACD ISO 支持未压缩 DSD area 的曲目切片播放，并进入与 DSF/DFF 相同的 Native DSD -> DoP -> PCM 决策链；DST 压缩曲目通过 DSD-preserving provider（vendored FFmpeg dstdec，LGPL-2.1+，attribution 保留、未 relicense 为 Apache，输出原始 DSD 字节而非 PCM）解出 DSD 后进入同一决策链，provider 默认可用。provider 不可用时返回 `dst_dsd_provider_unavailable`，失败时返回 `dst_dsd_provider_failed`，不把 FFmpeg PCM DST decode 伪装成 Native DSD/DoP。
 - Metadata 默认测试覆盖空 source、缺失文件 shape、generated DSF DSD64/128/256 和 SACD ISO `isoTracks`。FFmpeg decoder 默认测试通过生成 WAV/DSF fixture 覆盖 PCM/DSD shape；如设置 `TAE_AUDIO_FIXTURE_MANIFEST`，会读取外部 JSON 矩阵；如设置 `TAE_AUDIO_FIXTURES_DIR`，会额外扫描 MP3/FLAC/M4A/OGG/AAC 等真实小样本做 opt-in 解码 smoke，真实样本不作为默认门禁依赖。
-- 外部格式矩阵 runner：`pnpm run smoke:audio-format-matrix -- --manifest "<matrix.json>" --json` 默认执行 metadata/assertion；加 `--playback --backend wasapi-exclusive --device "<device>"`、`--backend asio` 或 macOS Hog 的 `--backend coreaudio-exclusive` 可生成真实硬件 playback raw artifact。
-- WASAPI 真实设备 smoke 可用 `pnpm run smoke:wasapi -- --device "M30" --buffer 256 --expect-bit-perfect --format-matrix` 跑多格式矩阵；矩阵只要求实际匹配格式 bit-perfect，不支持或被协商到其它格式的样本必须给出明确 non-perfect reason。
-- 真实设备 smoke 结果可用 `pnpm run smoke:audio-evidence -- --input <evidence-envelope.json>` 或 `--input-dir <dir>` 汇总到 `output/audio-smoke-evidence/audio-smoke-evidence.md` 与 `.json`；报告固定列出 WASAPI Exclusive、ASIO PCM、DoP DAC、Native DSD、SACD ISO、CoreAudio Hog、ALSA `hw:`，未覆盖项显示为 `not-run`，JSON 写入 `coverage` 摘要和未闭环 surface 的 `actionPlan`。`coverage.complete` 只接受带固定采集字段、存在本地 artifact 与匹配 SHA-256 的 `real-device` pass；mock 与未知来源只验证逻辑，绝不计入硬件覆盖。发布前可手动加 `--require-complete`，证据不完整时退出非 0；该检查不进入默认 CI。
+- 外部格式矩阵 runner：`node scripts/audio-format-matrix.cjs --manifest "<matrix.json>" --json` 默认执行 metadata/assertion；加 `--playback --backend wasapi-exclusive --device "<device>"`、`--backend asio` 或 macOS Hog 的 `--backend coreaudio-exclusive` 可生成真实硬件 playback raw artifact。
+- WASAPI 真实设备 smoke 可用 `node scripts/wasapi-real-smoke.cjs --device "M30" --buffer 256 --expect-bit-perfect --format-matrix` 跑多格式矩阵；矩阵只要求实际匹配格式 bit-perfect，不支持或被协商到其它格式的样本必须给出明确 non-perfect reason。
+- 真实设备 smoke 结果可用 `node scripts/audio-smoke-evidence.cjs --input <evidence-envelope.json>` 或 `--input-dir <dir>` 汇总到 `output/audio-smoke-evidence/audio-smoke-evidence.md` 与 `.json`；报告固定列出 WASAPI Exclusive、ASIO PCM、DoP DAC、Native DSD、SACD ISO、CoreAudio Hog、ALSA `hw:`，未覆盖项显示为 `not-run`，JSON 写入 `coverage` 摘要和未闭环 surface 的 `actionPlan`。`coverage.complete` 只接受带固定采集字段、存在本地 artifact 与匹配 SHA-256 的 `real-device` pass；mock 与未知来源只验证逻辑，绝不计入硬件覆盖。发布前可手动加 `--require-complete`，证据不完整时退出非 0；该检查不进入默认 CI。
 - macOS/Linux 后端需要对应平台工具链和真实设备 smoke 后才能声明发布级能力；CoreAudio / ALSA 后端逻辑已通过 ICoreAudioHost / IAlsaHost + Mock 在 Windows 单元测试覆盖，真实硬件 smoke 保持 opt-in（`TAE_RUN_REAL_AUDIO_BACKEND_TESTS=1`），不伪造结果。
 
 ### macOS HAL 与独占输出

@@ -141,7 +141,7 @@ pub(super) async fn run(h:H,rt:&TwilightRuntime,c:&mut AsyncApp,out:&Path)->anyh
     let actions=Arc::new(Mutex::new(Vec::<PlayingMusicAction>::new()));let log=actions.clone();
     let host=h.update(c,|_,_,cx|cx.entity())?;
     let p=c.update(|cx|{let mut options=main_window_options(cx);options.show=false;options.focus=false;
-        cx.open_window(options,|_,cx|cx.new(|cx|BrowseFixture{
+        cx.open_window_sync(options,|_,cx|cx.new(|cx|BrowseFixture{
             page:cx.new(|_|{
                 let mut page=PlayingMusicView::new(model,PlayingMusicActions::with_handler(move|a|log.lock().unwrap().push(a.clone())));
                 page.stage.backdrop=twilight_core::NowPlayingBackground::Solid;

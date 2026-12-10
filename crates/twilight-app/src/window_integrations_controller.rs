@@ -962,7 +962,7 @@ impl TwilightDesktopApp {
         };
         let on_window_close = callbacks.on_return_to_main.clone();
         let motion = self.runtime.as_ref().map(|rt|rt.app().settings().snapshot().motion_preference).unwrap_or_default();
-        if let Ok(handle) = cx.open_window(opts, move |window, cx| {
+        if let Ok(handle) = cx.open_window_sync(opts, move |window, cx| {
             if let Some(restore) = on_window_close {
                 window.on_window_should_close(cx, move |_, _| {
                     restore();
@@ -1057,7 +1057,7 @@ impl TwilightDesktopApp {
             })),
             ..Default::default()
         };
-        if let Ok(handle) = cx.open_window(opts, move |_, cx| {
+        if let Ok(handle) = cx.open_window_sync(opts, move |_, cx| {
             cx.new(|_| {
                 let mut w = DynamicIslandWindow::new(config, bounds, callbacks);
                 w.set_state(snap, now_epoch_ms().max(0) as u64);

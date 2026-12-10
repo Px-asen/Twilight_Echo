@@ -130,7 +130,7 @@ pub fn run(out: PathBuf) -> anyhow::Result<()> {
                         gpui::point(px(0.), px(0.)),
                         gpui::size(px(1280.), px(900.)),
                     )));
-                    cx.open_window(o, |w, cx| {
+                    cx.open_window_sync(o, |w, cx| {
                         cx.new(|cx| {
                             let mut v = TwilightDesktopApp::new(None, w, cx);
                             ActiveThemeState::update_global(cx, |t| {

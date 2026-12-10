@@ -284,7 +284,7 @@ pub fn run(out: PathBuf, mode: &str) -> anyhow::Result<()> {
  cx.spawn(async move|cx|{let work=async{
  let h=cx.update(|cx|{let mut o=main_window_options(cx);
  // Simulate a narrow work area for the SDK document's phone-width media query.
- o.window_min_size=Some(size(px(320.),px(490.)));o.focus=false;o.show=false;cx.open_window(o,|w,cx|cx.new(|cx|TwilightDesktopApp::new(None,w,cx)))})?;h.update(cx,|_,w,_|crate::capture::present_motion_fixture(w,1040.,720.))??;cx.background_executor().timer(Duration::from_millis(140)).await;resize(h,cx).await?;
+ o.window_min_size=Some(size(px(320.),px(490.)));o.focus=false;o.show=false;cx.open_window_sync(o,|w,cx|cx.new(|cx|TwilightDesktopApp::new(None,w,cx)))})?;h.update(cx,|_,w,_|crate::capture::present_motion_fixture(w,1040.,720.))??;cx.background_executor().timer(Duration::from_millis(140)).await;resize(h,cx).await?;
  open(h,cx)?;
  if errors_only{stale_album(h,cx,&rt,&out).await?;return Ok(());}
  if restricted{

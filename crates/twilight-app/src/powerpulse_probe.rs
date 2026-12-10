@@ -92,7 +92,7 @@ pub fn run_probe(out: PathBuf) -> anyhow::Result<()> {
         cx.set_global(twilight_ui::audit::NativeUiAudit::default());SessionContext::new(Some(rt),None,Default::default()).publish_initialized_registry(cx);
         cx.spawn(async move|cx|{
             let result=async{
-                let h=cx.update(|cx|{let mut o=main_window_options(cx);o.focus=false;o.show=false;cx.open_window(o,|w,cx|cx.new(|cx|TwilightDesktopApp::new(None,w,cx)))})?;
+                let h=cx.update(|cx|{let mut o=main_window_options(cx);o.focus=false;o.show=false;cx.open_window_sync(o,|w,cx|cx.new(|cx|TwilightDesktopApp::new(None,w,cx)))})?;
                 h.update(cx,|a,w,cx|{
                     crate::capture::present_motion_fixture(w,1040.,720.)?;
                     a.handle_plugins_domain_event(super::super::plugins_controller::Event::HydratePlugins,cx); Ok::<_,anyhow::Error>(())

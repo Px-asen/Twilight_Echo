@@ -213,7 +213,7 @@ pub fn run(out: PathBuf, mode: Option<&str>) -> anyhow::Result<()> {
         opt.show = false;
         opt.focus = false;
         let h = cx
-            .open_window(opt, |w, cx| {
+            .open_window_sync(opt, |w, cx| {
                 cx.new(|cx| TwilightDesktopApp::new(None, w, cx))
             })
             .unwrap();

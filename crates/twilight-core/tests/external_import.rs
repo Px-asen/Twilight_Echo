@@ -191,7 +191,7 @@ async fn bounded_provider_pages_cancel_stale_mapping_and_refresh_copy() -> Resul
     std::fs::write(dir.join("plugin.json"),json!({"id":"com.example.playlist-fixture","version":"1.0.0","name":"Import QA","description":"offline","author":"QA","license":"MIT","type":["provider"],"main":"index.mjs","engines":{"twilightEcho":">=0.20.0"},"apiVersion":4,"permissions":["network","library:read"]}).to_string()).unwrap();
     std::fs::write(
         dir.join("index.mjs"),
-        include_str!("../../../native/playlist-import/fixture.mjs"),
+        include_str!("fixtures/playlist-import.mjs"),
     )
     .unwrap();
     let mut cfg = TwilightRuntimeConfig::isolated(profile.path().join("profile"), None);

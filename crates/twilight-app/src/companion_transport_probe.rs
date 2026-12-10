@@ -116,7 +116,7 @@ pub fn run(out: PathBuf) -> anyhow::Result<()> {
             let result=async {
                 let main=cx.update(|cx| {
                     let mut o=main_window_options(cx);o.show=false;o.focus=false;
-                    cx.open_window(o,|w,cx|cx.new(|cx|TwilightDesktopApp::new(None,w,cx)))
+                    cx.open_window_sync(o,|w,cx|cx.new(|cx|TwilightDesktopApp::new(None,w,cx)))
                 })?;
                 frame(main,cx).await?;
                 let attached=main.update(cx,|v,_,cx|v.current_mini_snapshot(cx))?;
@@ -128,7 +128,7 @@ pub fn run(out: PathBuf) -> anyhow::Result<()> {
                 let mini=cx.update(|cx| {
                     let settings=MiniPlayerSettings { always_on_top:false,..Default::default() };
                     let mut o=MiniPlayerWindow::window_options(&settings,work);o.show=false;o.focus=false;
-                    cx.open_window(o,|_,cx|cx.new(|_| {
+                    cx.open_window_sync(o,|_,cx|cx.new(|_| {
                         let mut v=MiniPlayerWindow::new(settings,work,MiniPlayerCallbacks {
                             on_command:Some(Arc::new(move |command|dispatched.lock().unwrap().push(command))),
                             ..Default::default()
@@ -192,7 +192,7 @@ pub fn run(out: PathBuf) -> anyhow::Result<()> {
                 anyhow::ensure!((mini_seek-6.).abs()<0.3,"unexpected mini seek position: {mini_seek}");
                 let restored=cx.update(|cx| {
                     let mut o=main_window_options(cx);o.show=false;o.focus=false;
-                    cx.open_window(o,|w,cx|cx.new(|cx|TwilightDesktopApp::new(None,w,cx)))
+                    cx.open_window_sync(o,|w,cx|cx.new(|cx|TwilightDesktopApp::new(None,w,cx)))
                 })?;
                 frame(restored,cx).await?;
                 let after=restored.update(cx,|v,_,cx|v.current_mini_snapshot(cx))?;

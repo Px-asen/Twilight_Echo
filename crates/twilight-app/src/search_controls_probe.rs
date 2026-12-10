@@ -503,7 +503,7 @@ pub fn run(out: PathBuf, command_palette: bool) -> anyhow::Result<()> {
         gpui_tokio::init(cx);cx.set_quit_mode(QuitMode::Explicit);crate::fonts::register_bundled_fonts(cx).unwrap();
         cx.set_global(twilight_ui::audit::NativeUiAudit::default());SessionContext::new(Some(rt),None,Default::default()).publish_initialized_registry(cx);
         cx.spawn(async move|c|{let done=async{
-            let h=c.update(|cx|{let mut opt=main_window_options(cx);opt.show=false;opt.focus=false;cx.open_window(opt,|w,cx|cx.new(|cx|TwilightDesktopApp::new(None,w,cx)))})?;
+            let h=c.update(|cx|{let mut opt=main_window_options(cx);opt.show=false;opt.focus=false;cx.open_window_sync(opt,|w,cx|cx.new(|cx|TwilightDesktopApp::new(None,w,cx)))})?;
             h.update(c,|a,w,cx|{crate::capture::present_motion_fixture(w,1100.,720.)?;a.navigate_to_page("search",cx);Ok::<_,anyhow::Error>(())})??;
             super::navigation_motion_probe::resize(h,1100.,720.,c).await?;
             expect(h,c,"default local search",|s|s["available"].as_array().is_some_and(|v|v.len()>=2)).await?;

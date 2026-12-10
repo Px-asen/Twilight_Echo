@@ -65,7 +65,7 @@ pub(super) async fn capture(out: &Path, cx: &mut AsyncApp) -> anyhow::Result<Val
             gpui::point(px(0.), px(0.)),
             gpui::size(px(520.), px(340.)),
         )));
-        cx.open_window(options, |_, cx| cx.new(|_| ShadowEvidence))
+        cx.open_window_sync(options, |_, cx| cx.new(|_| ShadowEvidence))
     })?;
     cx.background_executor()
         .timer(Duration::from_millis(50))

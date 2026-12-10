@@ -3,7 +3,7 @@
 use std::sync::LazyLock;
 use twilight_theme::native_style::{Element, ElementTree, NativeStylesheet, keyframes::Effect};
 static BOUNCE: LazyLock<[Effect; 3]> = LazyLock::new(|| {
-    let css = include_str!("../../../src/renderer/src/mini-player/MiniPlayer.css");
+    let css = include_str!("mini_equalizer.css");
     let sheet = NativeStylesheet::parse(css).expect("bundled MiniPlayer.css");
     let mut tree = ElementTree::default();
     let parent = tree.push(Element::new("div", &["mini-equalizer", "active"]), None);

@@ -128,13 +128,11 @@ async function stage(profile, dest, { portable = true } = {}) {
   for (const name of ['LICENSE', 'THIRD-PARTY-NOTICES.txt'])
     copyFile(path.join(root, name), path.join(dest, name))
   copyFile(
-    path.join(root, 'vendor/zed-gpui/LICENSE-APACHE'),
+    path.join(root, 'patches/gpui-0.3.0/gpui/LICENSE-APACHE'),
     path.join(dest, 'resources/licenses/GPUI-Apache-2.0.txt')
   )
   if (portable)
     copyFile(path.join(root, 'docs/GPUI_PORTABLE.md'), path.join(dest, 'gpui-preview.txt'))
-  const editor = path.join(root, 'node_modules/electron-winstaller/vendor/rcedit.exe')
-  run(editor, [path.join(dest, executable), '--set-icon', path.join(root, 'build/icon.ico')])
 }
 async function checkExtractedServer(tested, clean, out, cwd, env) {
   const binary = path.join(tested, server)

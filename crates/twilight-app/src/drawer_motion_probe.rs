@@ -149,7 +149,7 @@ pub fn run(out: PathBuf) -> anyhow::Result<()> {
                     let mut o = main_window_options(cx);
                     o.show = false;
                     o.focus = false;
-                    cx.open_window(o, |w, cx| cx.new(|cx| TwilightDesktopApp::new(None, w, cx)))
+                    cx.open_window_sync(o, |w, cx| cx.new(|cx| TwilightDesktopApp::new(None, w, cx)))
                 })?;
                 h.update(cx, |v, w, cx| {
                     crate::capture::present_motion_fixture(w, 1040., 720.)?;

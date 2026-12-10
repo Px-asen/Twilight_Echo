@@ -1,7 +1,0 @@
-img.default-track-cover {
-  content: url('./images/default-track-cover-light.webp');
-}
-
-:root[data-theme='dark'] img.default-track-cover {
-  content: url('./images/default-track-cover-dark.webp');
-}

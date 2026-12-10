@@ -20,7 +20,7 @@ impl Render for FormPreview {
     }
 }
 async fn component(form:PluginSettingsFormModel,out:&std::path::Path,name:&str,cx:&mut AsyncApp)->anyhow::Result<()> {
-    let h=cx.update(|cx|cx.open_window(WindowOptions{show:false,focus:false,titlebar:None,
+    let h=cx.update(|cx|cx.open_window_sync(WindowOptions{show:false,focus:false,titlebar:None,
         window_bounds:Some(WindowBounds::Windowed(Bounds::new(gpui::point(px(0.),px(0.)),size(px(1000.),px(960.))))),..Default::default()},|_,cx|cx.new(|_|FormPreview{form})))?;
     let raw=cx.update_window(h.into(),|_,window,_|{hidden(window)?;Ok::<_,anyhow::Error>(crate::capture::extract_window_hwnd(window).unwrap().0 as usize)})??;
     cx.background_executor().spawn(async move{super::settings_navigation_probe::size_hidden(raw,1000,960)}).await?;
@@ -158,7 +158,7 @@ pub fn run(out:PathBuf)->anyhow::Result<()> {
         SessionContext::new(Some(rt.clone()),None,Default::default()).publish_initialized_registry(cx);
         cx.spawn(async move|cx|{let mut active_window=None;let finish=async{
             let h=cx.update(|cx|{let mut options=main_window_options(cx);options.show=false;options.focus=false;
-                cx.open_window(options,|window,cx|cx.new(|cx|TwilightDesktopApp::new(None,window,cx)))})?;
+                cx.open_window_sync(options,|window,cx|cx.new(|cx|TwilightDesktopApp::new(None,window,cx)))})?;
             active_window=Some(h);
             let raw=cx.update_window(h.into(),|_,window,_|{hidden(window)?;Ok::<_,anyhow::Error>(crate::capture::extract_window_hwnd(window).unwrap().0 as usize)})??;
             cx.background_executor().spawn(async move{super::settings_navigation_probe::size_hidden(raw,1200,1000)}).await?;

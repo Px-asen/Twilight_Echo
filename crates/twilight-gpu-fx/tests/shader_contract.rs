@@ -10,12 +10,12 @@ fn validate(source: &str, capabilities: naga::valid::Capabilities) -> naga::Modu
 
 #[test]
 fn shipped_shader_variants_and_polychrome_abi_are_valid() {
-    let shared = include_str!("../../../vendor/zed-gpui/crates/gpui_wgpu/src/shaders.wgsl");
+    let shared = include_str!("../../../patches/gpui-0.3.0/gpui_renderer_wgpu/src/shaders.wgsl");
     let storage =
-        include_str!("../../../vendor/zed-gpui/crates/gpui_wgpu/src/shaders_storage.wgsl");
-    let webgl = include_str!("../../../vendor/zed-gpui/crates/gpui_wgpu/src/shaders_webgl.wgsl");
+        include_str!("../../../patches/gpui-0.3.0/gpui_renderer_wgpu/src/shaders_storage.wgsl");
+    let webgl = include_str!("../../../patches/gpui-0.3.0/gpui_renderer_wgpu/src/shaders_webgl.wgsl");
     let subpixel =
-        include_str!("../../../vendor/zed-gpui/crates/gpui_wgpu/src/shaders_subpixel.wgsl");
+        include_str!("../../../patches/gpui-0.3.0/gpui_renderer_wgpu/src/shaders_subpixel.wgsl");
     for (source, capabilities) in [
         (
             format!("{shared}{storage}"),
@@ -62,7 +62,7 @@ fn shipped_shader_variants_and_polychrome_abi_are_valid() {
         "instance_id * {}u",
         std::mem::size_of::<gpui::PolychromeSprite>() / 4
     )));
-    let hlsl = include_str!("../../../vendor/zed-gpui/crates/gpui_windows/src/shaders.hlsl");
+    let hlsl = include_str!("../../../patches/gpui-0.3.0/gpui_renderer_d3d11/src/shaders.hlsl");
     for shader in [shared, hlsl] {
         assert!(
             shader

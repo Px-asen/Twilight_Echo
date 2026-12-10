@@ -9,7 +9,7 @@ use twilight_theme::native_style::{
 };
 
 const CSS: &str =
-    include_str!("../../../../src/renderer/src/components/onboarding/OnboardingWizard.css");
+    include_str!("wizard.css");
 const NAMES: [&str; 5] = [
     "onb-blob-a",
     "onb-blob-b",

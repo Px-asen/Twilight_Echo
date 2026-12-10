@@ -36,7 +36,7 @@ Options:
   --gate <prefix-or-exact>             Filter by gate (comma-separated or repeatable)
   --include-gated                      Include GATED_* tests in addition to RUNNABLE_NOW*
   --runnable-only                      Restrict to RUNNABLE_NOW* gates (default unless --gate/--include-gated/--id)
-  --target <target>                    Filter by target: gpui|electron|both|server|installer|harness-selftest
+  --target <target>                    Filter by target: gpui|server|installer|harness-selftest
   --build-profile <debug|release|auto> Preferred GPUI/server build profile (default: auto)
   --foreground                         Enable foreground focus, CopyFromScreen & SendInput hotkeys
   --out-dir <path>                     Output directory (default: .cache/e2e-runs/<timestamp>)
@@ -257,9 +257,7 @@ export function matchesBaseFilters(test, opts) {
     if (!lowerTags.some((t) => opts.tags.has(t))) return false
   }
   if (opts.targetExplicit) {
-    if (opts.target === 'both') {
-      if (!test.targets.includes('gpui') || !test.targets.includes('electron')) return false
-    } else if (!test.targets.includes(opts.target)) {
+    if (!test.targets.includes(opts.target)) {
       return false
     }
   }
@@ -554,13 +552,6 @@ export async function runSuite(opts) {
         if (handle?.pid) activePids.add(handle.pid)
         return handle
       }
-      const origLaunchElectron = ctx.electron.launch
-      ctx.electron.launch = async (elecOpts = {}) => {
-        const handle = await origLaunchElectron(elecOpts)
-        if (handle?.pid) activePids.add(handle.pid)
-        return handle
-      }
-
       activeTestCleanup = () => ctx.cleanup()
       const timeoutMs = opts.timeoutMs ?? test.timeoutMs
       const t0 = Date.now()

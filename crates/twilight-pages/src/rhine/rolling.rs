@@ -52,11 +52,11 @@ impl Style {
         };
         let starts: Vec<_> = text.grapheme_indices(true).map(|(i, _)| i).collect();
         for run in &mut output.runs {
-            for glyph in &mut run.glyphs {
+            for (index, position) in run.glyphs.indexed_positions_mut() {
                 let i = starts
-                    .partition_point(|i| *i <= glyph.index)
+                    .partition_point(|i| *i <= index)
                     .saturating_sub(1);
-                glyph.position.x += px(i as f32 * self.tracking);
+                position.x += px(i as f32 * self.tracking);
             }
         }
         output.width += px(starts.len() as f32 * self.tracking);

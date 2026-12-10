@@ -49,10 +49,10 @@ impl Asset for Sleeve {
         let svg = cx.svg_renderer();
         let locale = crate::ActiveLocaleState::current(cx);
         let fallback = if k.dark {
-            include_bytes!("../../../src/renderer/src/assets/images/default-track-cover-dark.webp")
+            include_bytes!("../../../resources/gpui/default-track-cover-dark.webp")
                 .as_slice()
         } else {
-            include_bytes!("../../../src/renderer/src/assets/images/default-track-cover-light.webp")
+            include_bytes!("../../../resources/gpui/default-track-cover-light.webp")
                 .as_slice()
         };
         let image: Option<Pin<Box<dyn Future<Output = PixelsResult> + Send>>> =

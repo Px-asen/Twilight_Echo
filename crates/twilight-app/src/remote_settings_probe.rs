@@ -85,7 +85,7 @@ pub fn run(out: PathBuf, busy_only: bool) -> anyhow::Result<()> {
         cx.set_global(twilight_ui::audit::NativeUiAudit::default());SessionContext::new(Some(rt.clone()),None,Default::default()).publish(cx);
         cx.spawn(async move|cx|{
             let result=async{
-                let h=cx.update(|cx|{let mut o=main_window_options(cx);o.show=false;o.focus=false;o.window_bounds=Some(WindowBounds::Windowed(Bounds::new(gpui::point(px(0.),px(0.)),size(px(1264.),px(727.)))));cx.open_window(o,|w,cx|cx.new(|cx|{let mut v=TwilightDesktopApp::new(None,w,cx);v.set_active_tool(Some(TitleBarTool::Settings),cx);{let mut s=v.shared.lock().unwrap();s.settings_workspace.active_section=SettingsSectionKey::Connections;s.settings_workspace.active_anchor=Some("external-connections".into());s.settings_workspace.anchor_revision+=1;}v}))})?;
+                let h=cx.update(|cx|{let mut o=main_window_options(cx);o.show=false;o.focus=false;o.window_bounds=Some(WindowBounds::Windowed(Bounds::new(gpui::point(px(0.),px(0.)),size(px(1264.),px(727.)))));cx.open_window_sync(o,|w,cx|cx.new(|cx|{let mut v=TwilightDesktopApp::new(None,w,cx);v.set_active_tool(Some(TitleBarTool::Settings),cx);{let mut s=v.shared.lock().unwrap();s.settings_workspace.active_section=SettingsSectionKey::Connections;s.settings_workspace.active_anchor=Some("external-connections".into());s.settings_workspace.anchor_revision+=1;}v}))})?;
                 frame(h,cx).await?;
                 anyhow::ensure!(io.block_on(rt.remote_listener_snapshot()).is_none());
                 shot(h,&out,"off",cx)?;

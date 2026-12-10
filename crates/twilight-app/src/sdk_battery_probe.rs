@@ -112,7 +112,7 @@ pub fn run(out: PathBuf, altered: bool) -> anyhow::Result<()> {
     let ret = result.clone();
     gpui_platform::application().run(move|cx|{gpui_tokio::init(cx);cx.set_quit_mode(gpui::QuitMode::Explicit);crate::fonts::register_bundled_fonts(cx).unwrap();cx.set_global(twilight_ui::audit::NativeUiAudit::default());SessionContext::new(Some(rt.clone()),None,Default::default()).publish_initialized_registry(cx);
  cx.spawn(async move|cx|{let work=async{
-  let h=cx.update(|cx|{let mut o=main_window_options(cx);o.focus=false;o.show=false;cx.open_window(o,|w,cx|cx.new(|cx|TwilightDesktopApp::new(None,w,cx)))})?;
+  let h=cx.update(|cx|{let mut o=main_window_options(cx);o.focus=false;o.show=false;cx.open_window_sync(o,|w,cx|cx.new(|cx|TwilightDesktopApp::new(None,w,cx)))})?;
   h.update(cx,|a,w,cx|{crate::capture::present_motion_fixture(w,1040.,720.)?;a.shell.update(cx,|s,cx|{s.model.menu_open=true;cx.notify();});a.refresh_sidebar_widgets(cx);Ok::<_,anyhow::Error>(())})??;
   cx.background_executor().timer(Duration::from_millis(150)).await;super::super::super::drawer_motion_probe::resize(h,cx).await?;
   wait(h,cx,"installed sidebar contribution",|_,cx|cx.try_global::<SidebarWidgetsState>().is_some_and(|s|s.entries.iter().any(|e|e.plugin_id==ID&&e.widget_id=="battery"&&e.height_px==128.))).await?;

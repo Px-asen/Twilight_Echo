@@ -1133,7 +1133,7 @@ fn default_track_art(dark: bool) -> Arc<Image> {
     static DARK: LazyLock<Arc<Image>> = LazyLock::new(|| {
         Arc::new(Image::from_bytes(
             ImageFormat::Webp,
-            include_bytes!("../../../src/renderer/src/assets/images/default-track-cover-dark.webp")
+            include_bytes!("../../../resources/gpui/default-track-cover-dark.webp")
                 .to_vec(),
         ))
     });
@@ -1141,7 +1141,7 @@ fn default_track_art(dark: bool) -> Arc<Image> {
         Arc::new(Image::from_bytes(
             ImageFormat::Webp,
             include_bytes!(
-                "../../../src/renderer/src/assets/images/default-track-cover-light.webp"
+                "../../../resources/gpui/default-track-cover-light.webp"
             )
             .to_vec(),
         ))

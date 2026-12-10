@@ -176,6 +176,9 @@ twilight-windows = { workspace = true, optional = true }
 [target.'cfg(target_os = "windows")'.dependencies]
 windows.workspace = true
 
+[target.'cfg(target_os = "windows")'.build-dependencies]
+embed-resource = "3.0.12"
+
 [[example]]
 name = "official_wallpaper_layout"
 required-features = ["official-provider-tests"]

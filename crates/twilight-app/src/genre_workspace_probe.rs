@@ -162,7 +162,7 @@ pub fn run(out: PathBuf) -> anyhow::Result<()> {
  cx.spawn(async move|cx|{let job=async{
   let cfg=||twilight_core::TwilightRuntimeConfig::isolated(&profile,None);let rt=TwilightRuntime::new(cfg())?;
   rt.app().update_settings(|s|{s.onboarding_completed=true;s.watch_library=false;s.smtc_enabled=false;s.online_lyrics_fallback=false;})?;let db=rt.app().db().clone();seed(&db)?;
-  let h=cx.update(|cx|{let mut o=main_window_options(cx);o.show=false;o.focus=false;o.window_bounds=Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(gpui::point(px(0.),px(0.)),gpui::size(px(1280.),px(900.)))));cx.open_window(o,|w,cx|cx.new(|cx|{let mut v=TwilightDesktopApp::new(None,w,cx);v.runtime=Some(rt.clone());v.navigate_to_page("genres",cx);v}))})?;
+  let h=cx.update(|cx|{let mut o=main_window_options(cx);o.show=false;o.focus=false;o.window_bounds=Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(gpui::point(px(0.),px(0.)),gpui::size(px(1280.),px(900.)))));cx.open_window_sync(o,|w,cx|cx.new(|cx|{let mut v=TwilightDesktopApp::new(None,w,cx);v.runtime=Some(rt.clone());v.navigate_to_page("genres",cx);v}))})?;
   frame(h,cx).await?;press(h,"genre-workspace-hierarchy",cx).await?;snap(h,cx,&out,"closed")?;
   let s=press(h,"genre-workspace-toggle",cx).await?;anyhow::ensure!(s["pages"]["tree"]["total"].as_i64().unwrap_or(0)>20,"{}",s["error"]);snap(h,cx,&out,"open")?;
   let s=press(h,"genre-tree-next",cx).await?;anyhow::ensure!(s["tree_offset"]==20);bring(h,"genre-tree-prev",cx).await?;snap(h,cx,&out,"paged")?;press(h,"genre-tree-prev",cx).await?;
