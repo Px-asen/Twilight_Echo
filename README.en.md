@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/Px-asen/Twilight_Echo/releases/latest"><img alt="Latest Release" src="https://img.shields.io/github/v/release/Px-asen/Twilight_Echo?display_name=tag&style=flat-square&color=8b5cf6" /></a>
-  <img alt="Supported Platforms" src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-2563eb?style=flat-square" />
+  <img alt="GPUI desktop: Windows x64" src="https://img.shields.io/badge/GPUI%20Desktop-Windows%20x64-2563eb?style=flat-square" />
   <a href="#community--feedback"><img alt="Official QQ Group 1093775290" src="https://img.shields.io/badge/QQ%20Group-1093775290-0ea5e9?style=flat-square&logo=tencentqq&logoColor=white" /></a>
   <a href="./LICENSE"><img alt="Apache 2.0 License" src="https://img.shields.io/badge/license-Apache--2.0-64748b?style=flat-square" /></a>
 </p>
@@ -21,7 +21,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Px-asen/Twilight_Echo/releases/latest"><strong>Download Latest</strong></a>
+  <a href="#download--installation"><strong>Download &amp; Installation</strong></a>
   · <a href="#interface-preview">Interface Preview</a>
   · <a href="#key-features">Key Features</a>
   · <a href="#quick-start">Quick Start</a>
@@ -155,6 +155,8 @@ Dynamic cover-art ambient lighting blends seamlessly with bilingual synchronized
 ## Download & Installation
 
 This branch maintains the GPUI 0.3.0 Windows x64 client and Rust server. Follow the [Windows build and packaging guide](./docs/GPUI_PORTABLE.md) to create a ZIP or installer. The portable client uses a separate profile and supports importing legacy data.
+
+Find **legacy Electron** installers on the [v2.0.2 release page](https://github.com/Px-asen/Twilight_Echo/releases/tag/v2.0.2). On Arch Linux, install the [community AUR package](https://aur.archlinux.org/packages/twilight-echo-bin) with `paru -S twilight-echo-bin` or `yay -S twilight-echo-bin`. It repackages the Electron Linux `.deb`. Report packaging issues on the AUR page.
 
 ---
 
