@@ -45,27 +45,6 @@ pub(super) fn card(
     } else {
         color_var(cx, "--te-glass-border", color(0xffffff).opacity(0.55))
     };
-    let mut shadows = if u.dark {
-        vec![shadow(color(0).opacity(0.42), 20., 70., 0.)]
-    } else {
-        cx.global::<ActiveThemeState>()
-            .runtime
-            .css_variables
-            .get("--te-glass-shadow")
-            .map(|v| twilight_ui::theme_cx::parse_css_shadows(v))
-            .unwrap_or_else(|| vec![shadow(color(0x5646a0).opacity(0.16), 20., 70., 0.)])
-    };
-    if hot {
-        shadows.push(shadow(u.accent.opacity(0.12), 0., 0., 4.));
-        shadows.push(shadow(u.accent.opacity(0.22), 14., 44., 0.));
-    }
-    // CSS forbids an outset shadow from tinting the translucent interior.
-    // Keep the existing default plane; the selected card has two extra accent shadows.
-    let selected_shadows = if hot {
-        Some(std::mem::take(&mut shadows))
-    } else {
-        None
-    };
     let mut card = col()
         .relative()
         .w(px(width(u.width)))
@@ -79,7 +58,7 @@ pub(super) fn card(
         .border_2()
         .border_color(edge)
         .bg(bg)
-        .shadow(shadows)
+        .shadow(u.choice_shadows(hot, cx))
         .child(glyph(name, 46., u.accent))
         .child(
             txt(title, 17., u.ink)
@@ -123,26 +102,5 @@ pub(super) fn card(
         w,
         cx,
     );
-    let surface = if let Some(shadows) = selected_shadows {
-        div()
-            .relative()
-            .flex()
-            .w(px(width(u.width)))
-            .flex_shrink_0()
-            .child(
-                gpui::canvas(
-                    |_, _, _| (),
-                    move |bounds, _, w, _| {
-                        w.paint_css_outset_shadows(bounds, px(20.).into(), &shadows)
-                    },
-                )
-                .absolute()
-                .inset_0(),
-            )
-            .child(button)
-            .into_any_element()
-    } else {
-        button
-    };
-    u.rise.card(hot, selected, surface)
+    u.rise.card(hot, selected, button)
 }

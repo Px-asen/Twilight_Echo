@@ -194,6 +194,7 @@ pub(super) fn paint_rise(
     scale: f32,
     alpha: f32,
     blur: f32,
+    shadow_outset: f32,
     cache: BackdropBlurCache,
     draw: impl FnOnce(&mut Window),
 ) {
@@ -204,7 +205,9 @@ pub(super) fn paint_rise(
         draw(w);
         return;
     }
-    let clip=w.content_mask().bounds.intersect(&bounds.dilate(px(24.+blur*3.)));
+    let clip = w.content_mask().bounds.intersect(
+        &bounds.dilate(px(24. + shadow_outset * scale + blur * 3.)),
+    );
     if clip.is_empty(){return}
     w.with_content_mask(Some(ContentMask{bounds:clip}),|w|paint_group(w,
         Pose{y:0.,scale,alpha,blur},cache,

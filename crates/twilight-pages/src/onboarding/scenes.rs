@@ -1555,10 +1555,7 @@ impl Ui<'_> {
             true,
             gpui::Role::Button,
             None,
-            row()
-                .w(px(self.body - 2.))
-                .justify_between()
-                .px(px(20.))
+            panel_row(self.body)
                 .py(px(14.))
                 .child(
                     col()

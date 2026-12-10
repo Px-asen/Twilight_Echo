@@ -33,6 +33,12 @@ pub trait Styled: Sized {
     gpui_macros::border_style_methods!();
     gpui_macros::box_shadow_style_methods!();
 
+    /// Keep the element's fill visible through translucent surfaces and focus rings.
+    fn outset_shadow_cutout(mut self) -> Self {
+        self.style().outset_shadow_cutout = Some(true);
+        self
+    }
+
     /// Sets the display type of the element to `block`.
     /// [Docs](https://tailwindcss.com/docs/display)
     fn block(mut self) -> Self {

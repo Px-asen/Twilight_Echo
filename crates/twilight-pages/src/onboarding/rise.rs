@@ -1,6 +1,6 @@
 use super::{Model, Scene};
 use gpui::{prelude::*, *};
-use std::{cell::RefCell, rc::Rc, time::Instant};
+use std::{cell::{Cell, RefCell}, rc::Rc, time::Instant};
 use twilight_gpu_fx::backdrop_blur::BackdropBlurCache;
 use twilight_theme::native_style::{
     Element as CssElement, ElementTree, MediaEnvironment, keyframes::Effect,
@@ -37,6 +37,7 @@ struct Live {
 #[derive(Clone)]
 pub(super) struct Stage {
     nodes: Rc<RefCell<Vec<Node>>>,
+    card_outset: Rc<Cell<f32>>,
     live: Rc<RefCell<Live>>,
     full: bool,
     blur: bool,
@@ -66,6 +67,7 @@ impl Stage {
         }
         Self {
             nodes: Default::default(),
+            card_outset: Default::default(),
             live,
             full,
             blur: m.live["blurEffect"] != false,
@@ -111,6 +113,13 @@ impl Stage {
             rest: 1.,
         }
         .into_any_element()
+    }
+    pub fn include_card_shadows(&self, shadows: &[BoxShadow]) {
+        for shadow in shadows.iter().filter(|s| !s.inset) {
+            let offset = shadow.offset.x.as_f32().abs().max(shadow.offset.y.as_f32().abs());
+            let tail = offset + shadow.spread_radius.as_f32() + 3. * shadow.blur_radius.as_f32();
+            self.card_outset.set(self.card_outset.get().max(tail));
+        }
     }
     pub fn card(&self, selected: bool, has_selection: bool, child: impl IntoElement) -> AnyElement {
         Rising {
@@ -366,12 +375,22 @@ impl Element for Rising {
         cx: &mut App,
     ) {
         let cache = self.stage.live.borrow().slots[self.index].cache.clone();
+        // Both isolation layers must contain the feathered shadow during entry and hover.
+        let nodes = self.stage.nodes.borrow();
+        let node = &nodes[self.index];
+        let shadow_outset = if node.card || node.classes.split_ascii_whitespace().any(|c| c == "onb-cards") {
+            self.stage.card_outset.get()
+        } else {
+            0.
+        };
+        drop(nodes);
         super::scene_motion::paint_rise(
             w,
             Bounds::new(b.origin + point(px(0.), px(p.y)), b.size),
             p.scale,
             p.alpha,
             p.blur,
+            shadow_outset,
             cache,
             |w| self.child.paint(w, cx),
         );

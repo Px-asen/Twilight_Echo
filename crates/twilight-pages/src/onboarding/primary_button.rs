@@ -210,6 +210,7 @@ pub(super) fn button(u: &Ui<'_>, label: &str, on: bool, w: &mut Window, cx: &mut
         .gap(px(8.))
         .rounded_full()
         .overflow_hidden()
+        .outset_shadow_cutout()
         .bg(linear_gradient(
             135.,
             linear_color_stop(a, 0.),

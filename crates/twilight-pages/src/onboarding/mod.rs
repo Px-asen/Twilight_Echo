@@ -65,6 +65,16 @@ fn row() -> Div {
         .min_w_0()
         .flex_shrink_0()
 }
+const PANEL_RADIUS: f32 = 16.;
+
+// Each full-width row paints its own hover fill inside the panel's 1px border.
+fn panel_row(width: f32) -> Div {
+    row()
+        .w(px(width - 2.))
+        .rounded(px(PANEL_RADIUS - 1.))
+        .justify_between()
+        .px(px(20.))
+}
 fn txt(s: impl Into<String>, size: f32, c: Hsla) -> Div {
     div()
         .text_size(px(size))
@@ -174,7 +184,7 @@ impl Ui<'_> {
         enabled: bool,
         role: gpui::Role,
         selected: Option<bool>,
-        base: Div,
+        mut base: Div,
         w: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
@@ -187,8 +197,16 @@ impl Ui<'_> {
         let on = enabled && !self.m.busy;
         let ring = self.accent;
         let primary = id == "primary";
-        let usage_card=id.starts_with("usage-");let feature=self.m.flow.scene==Scene::Finish&&id=="lyrics";let ghost=self.m.flow.scene==Scene::Finish&&id=="other-home";
+        let usage_card = id.starts_with("usage-");
+        let feature = self.m.flow.scene == Scene::Finish && id == "lyrics";
+        let ghost = self.m.flow.scene == Scene::Finish && id == "other-home";
+        let tint = ring.opacity(if ghost { 0.06 } else { 0.10 });
+        let hover_fill = base.style().background.as_ref()
+            .and_then(|fill| fill.color()?.as_solid())
+            .filter(|fill| fill.a > 0.)
+            .map_or(tint, |fill| fill.blend(tint));
         let el = base
+            .outset_shadow_cutout()
             .id(key.clone())
             .accessibility_id(key.clone())
             .role(role)
@@ -211,7 +229,10 @@ impl Ui<'_> {
                         spread_radius: px(2.),
                     }])
                 })
-                .when(!primary&&!usage_card&&!feature&&!ghost,|e|e.hover(move|s|s.bg(ring.opacity(0.15)))).when(feature,|e|e.hover(move|s|s.border_color(ring.opacity(0.5)))).when(ghost,|e|e.hover(move|s|s.bg(ring.opacity(0.06))))
+                .when(!primary && !usage_card && !feature, |e| {
+                    e.hover(move |s| s.bg(hover_fill))
+                })
+                .when(feature, |e| e.hover(move |s| s.border_color(ring.opacity(0.5))))
                 .on_click(move |_, w, cx| {
                     f.focus(w, cx);
                     bus.dispatch(&DialogsAction::Onboarding(seq, action.clone()));
@@ -261,7 +282,7 @@ impl Ui<'_> {
     fn surface(&self) -> Div {
         col()
             .w_full()
-            .rounded(px(16.))
+            .rounded(px(PANEL_RADIUS))
             .border_1()
             .border_color(self.line)
             .bg(self.card)
@@ -309,8 +330,6 @@ impl Ui<'_> {
     ) -> AnyElement {
         let hot = selected == Some(true);
         if self.m.flow.scene==Scene::Usage{return usage::card(self,id,title,description,icon,hot,a,w,cx);}
-        let has_selection =
-            self.m.flow.scene != Scene::Usage || !self.m.flow.draft["usage"].is_null();
         let available = id != "exclusive" || self.m.devices["exclusiveAvailable"] == true;
         let mut card = col()
             .relative()
@@ -329,13 +348,7 @@ impl Ui<'_> {
             } else {
                 self.card
             })
-            .shadow(vec![shadow(color(0), 8., 30., -8.)])
-            .when(hot, |e| {
-                e.shadow(vec![
-                    shadow(self.accent.opacity(0.14), 0., 0., 3.),
-                    shadow(self.accent.opacity(0.16), 7., 25., 0.),
-                ])
-            })
+            .shadow(self.choice_shadows(hot, cx))
             .child(glyph(icon, 36., self.accent))
             .child(
                 txt(title, 17., self.ink)
@@ -362,7 +375,7 @@ impl Ui<'_> {
                     )),
             )
         }
-        self.rise.card(hot,has_selection,self.action(
+        self.rise.card(hot,true,self.action(
             id,
             title,
             a,
@@ -373,6 +386,25 @@ impl Ui<'_> {
             w,
             cx,
         ))
+    }
+    fn choice_shadows(&self, selected: bool, cx: &App) -> Vec<gpui::BoxShadow> {
+        let mut shadows = if self.dark {
+            vec![shadow(color(0).opacity(0.42), 20., 70., 0.)]
+        } else {
+            cx.global::<ActiveThemeState>().runtime.css_variables.get("--te-glass-shadow")
+                .map(|value| twilight_ui::theme_cx::parse_css_shadows(value))
+                .unwrap_or_else(|| vec![shadow(color(0x5646a0).opacity(0.16), 20., 70., 0.)])
+        };
+        if selected {
+            shadows.push(shadow(self.accent.opacity(0.12), 0., 0., 4.));
+            shadows.push(shadow(self.accent.opacity(0.22), 14., 44., 0.));
+        }
+        // CSS blur lengths are diameters. GPUI paints out to three Gaussian sigmas.
+        for shadow in &mut shadows {
+            shadow.blur_radius = shadow.blur_radius * 0.5;
+        }
+        self.rise.include_card_shadows(&shadows);
+        shadows
     }
     fn toggle(
         &self,
@@ -403,11 +435,8 @@ impl Ui<'_> {
             true,
             gpui::Role::Switch,
             Some(on),
-            row()
-                .w(px(self.body - 2.))
-                .justify_between()
+            panel_row(self.body)
                 .gap(px(14.))
-                .px(px(20.))
                 .py(px(12.))
                 .child(
                     col()
@@ -542,7 +571,7 @@ pub(super) fn render(
                 i != idx && m.flow.visited.contains(step),
                 gpui::Role::Button,
                 Some(i == idx),
-                row().h(px(18.)).items_center().child(
+                row().h(px(18.)).rounded_full().items_center().child(
                     div()
                         .w(px(if idx == i { 30. } else { 8. }))
                         .h(px(8.))
@@ -640,7 +669,7 @@ pub(super) fn render(
             true,
             gpui::Role::Button,
             None,
-            div().p(px(8.)).child(txt(skip_label, 12., u.faint)),
+            div().rounded_full().p(px(8.)).child(txt(skip_label, 12., u.faint)),
             w,
             cx,
         ))
@@ -656,6 +685,7 @@ pub(super) fn render(
         None,
         div()
             .size(px(40.))
+            .rounded_full()
             .flex()
             .items_center()
             .justify_center()
