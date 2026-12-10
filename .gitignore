@@ -105,7 +105,7 @@ Desktop.ini
 ehthumbs.db
 $RECYCLE.BIN/
 
-# AI editor rules (personal development configs)
+# Local editor preferences
 .clinerules
 .cursorrules
 CLAUDE.md
@@ -116,7 +116,7 @@ CLAUDE.md
 !/.github/ISSUE_TEMPLATE/
 !/.github/ISSUE_TEMPLATE/**
 
-# AI agent session state / local tool state
+# Local development files
 .birdview/
 .workbuddy/
 .omo/
@@ -241,3 +241,7 @@ resources/sponsor/wechat.png
 !resources/sponsor/
 !resources/sponsor/alipay.jpg
 !resources/sponsor/wechat.png
+
+# Local development files
+/.local-work/
+.codex-*
