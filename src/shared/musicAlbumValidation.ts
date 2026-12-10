@@ -3,6 +3,7 @@ import type {
   IdentificationInput,
   IdentificationSourceInput
 } from './musicIdentification.ts'
+import { sameIdentityName, sameIdentityNames, keepNameScript } from './musicIdentityNames.ts'
 import type { TrackTagValue } from './trackIdentification.ts'
 
 const norm = (v: string) => v.normalize('NFKC').trim().toLocaleLowerCase('en')
@@ -11,6 +12,9 @@ const raw = <T>(v: TrackTagValue<T> | undefined): T | undefined =>
 const positive = (v: unknown): v is number => Number.isSafeInteger(v) && Number(v) > 0
 const same = (a: string[], b: string[]) =>
   a.length === b.length && a.every((v, i) => norm(v) === norm(b[i]))
+export function albumNameGuard(input: IdentificationInput, release: IdentificationAlbumRelease): boolean {
+  return !!release.preserveNameScript || keepNameScript(input.name, input.artist, release.title, ...release.artists.map(a => a.name))
+}
 export function albumSourceArtists(s: IdentificationSourceInput): string[] {
   return raw(s.tags.artists) ?? (raw(s.tags.artist) ? [raw(s.tags.artist)!] : [])
 }
@@ -75,7 +79,8 @@ export function localAlbumLayout(input: IdentificationInput) {
  * IDs are compared as complete sets, never zipped to parallel name arrays. */
 export function validateAlbumTracks(
   input: IdentificationInput,
-  release: IdentificationAlbumRelease
+  release: IdentificationAlbumRelease,
+  preserve = false
 ) {
   const layout = localAlbumLayout(input),
     missing = [...layout.missing],
@@ -90,7 +95,8 @@ export function validateAlbumTracks(
   )
     missing.push('complete_remote_tracks')
   if (release.tracks.length !== sources.length) conflicts.push('track_count')
-  if (norm(release.title) !== norm(input.name)) conflicts.push('album_title')
+  const keep = preserve || albumNameGuard(input, release)
+  if (!sameIdentityName(release.title, input.name, keep)) conflicts.push('album_title')
   const positions = new Set<string>()
   for (const t of release.tracks) {
     const key = `${t.disc}:${t.position}`
@@ -118,11 +124,12 @@ export function validateAlbumTracks(
       conflicts.push('track_position')
       continue
     }
-    if (norm(raw(tags.title)!) !== norm(t.title)) conflicts.push('track_title')
+    const trackGuard = keep || !!t.preserveNameScript || keepNameScript(raw(tags.title), t.title, ...t.artists.map(a => a.name), ...albumSourceArtists(s))
+    if (!sameIdentityName(raw(tags.title)!, t.title, trackGuard)) conflicts.push('track_title')
     if (
-      !same(
+      !sameIdentityNames(
         albumSourceArtists(s),
-        t.artists.map((a) => a.name)
+        t.artists.map((a) => a.name), trackGuard
       )
     )
       conflicts.push('track_artists')
@@ -153,9 +160,9 @@ export function validateAlbumTracks(
       raw(tags.albumArtists) ?? (raw(tags.albumArtist) ? [raw(tags.albumArtist)!] : [])
     if (
       albumArtists.length &&
-      !same(
+      !sameIdentityNames(
         albumArtists,
-        release.artists.map((a) => a.name)
+        release.artists.map((a) => a.name), keep
       )
     )
       conflicts.push('album_artists')

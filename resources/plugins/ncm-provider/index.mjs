@@ -2716,6 +2716,16 @@ async function getLyrics(track, requestContext) {
   return getLegacyLyrics(songId, requestContext)
 }
 
+// Carry declared title language into identity search; an album title may be all Kanji/Hanja.
+function identityLanguage(...rows) {
+  for (const row of rows) {
+    const value = row?.language ?? row?.lang
+    if (typeof value === 'string' && value.trim() && value.trim().length <= 48)
+      return { language: value.trim() }
+  }
+  return {}
+}
+
 async function searchSongs(keywords, limit = 30, offset = 0, requestContext) {
   const data = await requestOptionalAuth(
     `/cloudsearch?keywords=${encodeURIComponent(keywords)}&type=1&limit=${limit}&offset=${offset}`,
@@ -2727,7 +2737,7 @@ async function searchSongs(keywords, limit = 30, offset = 0, requestContext) {
     throw new Error('网易云返回了无效的歌曲搜索结果')
   const songs = Array.isArray(result.songs) ? result.songs : []
   const total = typeof result.songCount === 'number' ? result.songCount : songs.length
-  return { items: songs.map(normalizeTrack), total }
+  return { items: songs.map(s => ({ ...normalizeTrack(s), ...identityLanguage(s, s.al ?? s.album) })), total }
 }
 
 async function searchAlbums(keywords, limit = 30, offset = 0, requestContext) {
@@ -2753,7 +2763,7 @@ async function searchAlbums(keywords, limit = 30, offset = 0, requestContext) {
   const incomplete = !Number.isSafeInteger(result.albumCount) || result.albumCount < 0 ||
     albums.length !== (result.albums ?? []).length ||
     albums.some(a => !identityId(a.id) || typeof a.name !== 'string' || !a.name.trim())
-  return { items: albums.map(normalizeAlbum), total, ...(incomplete ? { incomplete: true } : {}) }
+  return { items: albums.map(a => ({ ...normalizeAlbum(a), ...identityLanguage(a) })), total, ...(incomplete ? { incomplete: true } : {}) }
 }
 
 async function searchPlaylists(keywords, limit = 30, offset = 0) {
@@ -2778,7 +2788,7 @@ async function searchArtists(keywords, limit = 30, offset = 0, requestContext) {
   const artists = Array.isArray(result.artists) ? result.artists : []
   const total = typeof result.artistCount === 'number' ? result.artistCount : artists.length
   return {
-    items: artists.map(normalizeArtist),
+    items: artists.map(a => ({ ...normalizeArtist(a), ...identityLanguage(a) })),
     total
   }
 }
@@ -2964,7 +2974,7 @@ async function searchRecordingIdentities(query, limit = 10, offset = 0, requestC
     total: Number.isSafeInteger(result.songCount) && result.songCount >= songs.length ? result.songCount : null,
     items: songs.slice(0, 10).map(song => {
       const album = song.al ?? song.album, milliseconds = song.dt ?? song.duration
-      return { id: identityId(song.id), title: identityText(song.name),
+      return { id: identityId(song.id), title: identityText(song.name), ...identityLanguage(song, album),
         artists: identityArtists(song.ar ?? song.artists).map(a => {
           const raw = (song.ar ?? song.artists).find(raw => identityId(raw.id) === a.id && identityText(raw.name) === a.name)
           const aliases = a.id ? artistIdentityAliases(raw) : []
@@ -3013,7 +3023,7 @@ async function fetchAlbumIdentity(albumId, requestContext) {
     const milliseconds = song.dt ?? song.duration
     return {
       id,
-      title: identityText(song.name ?? song.title),
+      title: identityText(song.name ?? song.title), ...identityLanguage(song),
       artists: identityArtists(song.ar ?? song.artists),
       durationSeconds: typeof milliseconds === 'number' && Number.isFinite(milliseconds) && milliseconds > 0
         ? milliseconds / 1000 : null,
@@ -3026,7 +3036,7 @@ async function fetchAlbumIdentity(albumId, requestContext) {
     schemaVersion: 1,
     provider: 'ncm',
     id: identityId(album.id),
-    title: identityText(album.name),
+    title: identityText(album.name), ...identityLanguage(album),
     artists: identityArtists(album.artists ?? (album.artist ? [album.artist] : [])),
     trackCount,
     complete: trackCount !== null && trackCount === body.songs.length && body.songs.length <= 64 &&

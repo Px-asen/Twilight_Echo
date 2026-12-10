@@ -250,12 +250,19 @@ fn namespace_conflicts(refs: &[ExternalReference], conflicts: &mut Vec<String>) 
     }
 }
 pub fn preview(db: &TwilightDb, req: &Request) -> DbResult<Preview> {
-    db.read(|c| {
+    let preview = db.read(|c| {
         let tx = c.unchecked_transaction()?;
         let out = read(&tx, req)?;
         tx.commit()?;
         Ok(out)
-    })
+    })?;
+    // Direct archive/deep links can bypass the candidate list. Require a fresh review if
+    // its retained spelling evidence changed rather than accepting an obsolete revision.
+    if matches!(req.origin, Origin::Candidate { .. }) &&
+        super::refresh_candidate_names(db, &req.entity, std::slice::from_ref(&preview.evidence))? {
+        return Err(changed());
+    }
+    Ok(preview)
 }
 
 fn suppress(

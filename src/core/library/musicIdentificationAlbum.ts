@@ -3,9 +3,11 @@ import type {
   IdentificationInput,
   IdentificationProposal
 } from '../../shared/musicIdentification.ts'
-import { localAlbumLayout, validateAlbumTracks } from '../../shared/musicAlbumValidation.ts'
+import { albumNameGuard, localAlbumLayout, validateAlbumTracks } from '../../shared/musicAlbumValidation.ts'
 import { validAlbumRelease } from '../../shared/musicIdentificationVerification.ts'
 import type { IdentificationResponse } from './identificationResponseCache.ts'
+
+import { preserveAlbumProposalNames, sourceKeepsNameScript } from '../../shared/musicIdentityNames.ts'
 
 const MAX_RELEASES = 4
 const obj = (v: unknown): Record<string, unknown> =>
@@ -37,6 +39,7 @@ export function musicBrainzAlbum(raw: Record<string, unknown>): IdentificationAl
   )
     return null
   const release: IdentificationAlbumRelease = {
+    ...(sourceKeepsNameScript(raw) ? { preserveNameScript: true } : {}),
     id: str(raw.id).toLowerCase(),
     projectId: str(obj(raw['release-group']).id).toLowerCase(),
     title: str(raw.title),
@@ -51,6 +54,7 @@ export function musicBrainzAlbum(raw: Record<string, unknown>): IdentificationAl
         const track = obj(t),
           recording = obj(track.recording)
         return {
+          ...(sourceKeepsNameScript(track) || sourceKeepsNameScript(recording) ? { preserveNameScript: true as const } : {}),
           disc: Number(obj(m).position),
           position: Number(track.position),
           title: str(track.title),
@@ -160,7 +164,9 @@ export async function verifyMusicBrainzAlbums(
         reasons.push('invalid_or_incomplete_release_tracks')
         continue
       }
-      const v = validateAlbumTracks(input, release)
+      if ((input.kind === 'release' || release.title === p.evidence.nameComparison?.originalName) &&
+        albumNameGuard(input, release)) preserveAlbumProposalNames(p, input)
+      const v = validateAlbumTracks(input, release, p.evidence.nameComparison?.preserve)
       if (v.missing.length) {
         incomplete = true
         reasons.push('incomplete_track_comparison')

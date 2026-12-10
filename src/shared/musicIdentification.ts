@@ -20,10 +20,17 @@ export interface IdentificationEvidence {
   /** A truncated response must never be interpreted as a unique match. */
   incomplete: boolean
   provenance: string
+  /** Original service spelling; affects display/equality only, never an identity proof. */
+  nameComparison?: {
+    version: 1; originalName: string; originalSummary: string; originalCredit?: string; preserve: boolean
+    /** Conflict labels reclassified from an older receipt, retained for audit. */
+    resolvedConflicts?: string[]
+  }
   /** Private adapters supply structured proof; display match labels are not authority. */
   verification?: IdentificationVerification
 }
 export interface IdentificationAlbumTrack {
+  preserveNameScript?: true
   disc: number
   position: number
   title: string
@@ -34,6 +41,7 @@ export interface IdentificationAlbumTrack {
   isrcs: string[]
 }
 export interface IdentificationAlbumRelease {
+  preserveNameScript?: true
   id: string
   projectId: string
   title: string
@@ -45,6 +53,7 @@ export interface IdentificationAlbumRelease {
   tracks: IdentificationAlbumTrack[]
 }
 export interface IdentificationArtistRecording {
+  preserveNameScript?: true
   id: string
   title: string
   duration: number

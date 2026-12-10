@@ -1,3 +1,4 @@
+import { needsCandidateNameReview, reviewRetainedNames, sourceKeepsNameScript } from '../../shared/musicIdentityNames.ts'
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { CatalogKind } from '../../shared/musicCatalog.ts'
@@ -480,13 +481,33 @@ export class LibraryDatabaseIdentification {
       })
     })
   }
+  /** Upgrade only the bounded set of receipts which the current page actually needs.
+   * Keep the receipt key, suppressed/review state and immutable decision history. */
+  refreshCandidateNames(entityId: string, ids: string[]) {
+    if (!ids.length || ids.length > 100) throw new Error('无效的候选分页')
+    return this.transaction(() => {
+      const rows = this.sql.prepare(`SELECT payload FROM metadata_identity_candidates
+        WHERE entity_id=? AND id IN (SELECT value FROM json_each(?))`).all(entityId, JSON.stringify(ids)) as Row[]
+      const old = rows.map(decode).filter(needsCandidateNameReview)
+      if (!old.length) return false
+      const input = this.input(entityId)
+      let changed = false
+      for (const c of old) {
+        const next = reviewRetainedNames(c, input)
+        if (next === c) continue
+        this.save({ ...next, revision: c.revision + 1 })
+        changed = true
+      }
+      return changed
+    })
+  }
   candidates(query: IdentificationCandidatesQuery) {
     if (!validIdentificationPayload('identification.candidates', query))
       throw new Error('无效的候选查询')
     this.entity(query.entityId)
     const where = `entity_id=?${query.state ? ' AND state=?' : ''}`
     const args = query.state ? [query.entityId, query.state] : [query.entityId]
-    return {
+    const page = {
       total: Number(
         (
           this.sql
@@ -502,6 +523,12 @@ export class LibraryDatabaseIdentification {
           .all(...args, query.limit ?? 50, query.offset ?? 0) as Row[]
       ).map(decode)
     }
+    const old = page.items.filter(needsCandidateNameReview)
+    if (old.length) {
+      const input = this.input(query.entityId)
+      page.items = page.items.map(c => reviewRetainedNames(c, input))
+    }
+    return page
   }
   inbox(query: IdentificationInboxQuery): IdentificationInboxPage {
     if (!validIdentificationPayload('identification.inbox', query)) throw new Error('无效的资料复核查询')
@@ -539,7 +566,7 @@ export class LibraryDatabaseIdentification {
     if (!row) throw new Error('候选不存在')
     const candidate = decode(row)
     if (candidate.revision !== request.revision) throw stale()
-    return candidate
+    return needsCandidateNameReview(candidate) ? reviewRetainedNames(candidate, this.input(candidate.entityId)) : candidate
   }
   private targets(references: MusicExternalReference[]): string[] {
     return [
@@ -738,11 +765,11 @@ export class LibraryDatabaseIdentification {
         !sameSources((input.sources ?? []).map(s => s.sourceId)) ||
         !['release', 'album_project'].includes(input.kind) ||
         ref.value !== (input.kind === 'release' ? proof.release.id : proof.release.projectId)) return false
-      const validation = validateAlbumTracks(input, proof.release)
+      const validation = validateAlbumTracks(input, proof.release, c.evidence.nameComparison?.preserve)
       if (validation.missing.length || validation.conflicts.length ||
         (input.kind === 'release' && (!validation.pressing || proof.matchedReleaseIds.length !== 1))) return false
       if (proof.matchedReleases?.some(release => {
-        const comparison = validateAlbumTracks(input, release)
+        const comparison = validateAlbumTracks(input, release, c.evidence.nameComparison?.preserve)
         return comparison.missing.length || comparison.conflicts.length || release.projectId !== proof.release.projectId
       })) return false
     } else if (proof.method === 'platform_album_tracks') {
@@ -750,7 +777,7 @@ export class LibraryDatabaseIdentification {
         !sameSources((input.sources ?? []).map(s => s.sourceId)) ||
         ref.provider !== proof.album.provider || ref.idType !== 'native' || ref.value !== proof.album.id ||
         proof.matchedAlbumIds.length !== 1 || proof.matchedAlbumIds[0] !== ref.value) return false
-      const validation = validatePlatformAlbum(input, proof.album)
+      const validation = validatePlatformAlbum(input, proof.album, c.evidence.nameComparison?.preserve)
       if (validation.missing.length || validation.conflicts.length) return false
     } else return false
     const review = { candidateId: c.id, revision: c.revision, linkRevision: c.linkRevision }
@@ -784,8 +811,10 @@ export class LibraryDatabaseIdentification {
       // project only, not that the first pressing's child IDs apply to all.
       const releases = proof.matchedReleases ?? (proof.matchedReleaseIds.length === 1 ? [proof.release] : [])
       if (!releases.length) return undefined
-      albums = releases.map(r => ({ id: r.id, tracks: r.tracks.map(t => ({ ...t, id: t.recordingId })) }))
-    } else if (proof.method === 'platform_album_tracks') albums = [{ id: proof.album.id, tracks: proof.album.tracks }]
+      albums = releases.map(r => ({ id: r.id, preserveNameScript: r.preserveNameScript || parent.evidence.nameComparison?.preserve,
+        tracks: r.tracks.map(t => ({ ...t, id: t.recordingId })) }))
+    } else if (proof.method === 'platform_album_tracks') albums = [{ id: proof.album.id,
+      preserveNameScript: sourceKeepsNameScript(proof.album) || parent.evidence.nameComparison?.preserve, tracks: proof.album.tracks }]
     else return undefined
     const receipt: AlbumMemberProof['parent'] = {
       entityId: input.entityId, candidateId: parent.id, historySeq: Number(history.seq),

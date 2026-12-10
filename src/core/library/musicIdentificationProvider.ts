@@ -18,6 +18,7 @@ import { verifyMusicBrainzAlbumSubset } from './musicIdentificationAlbumSubset.t
 import { localAlbumLayout } from '../../shared/musicAlbumValidation.ts'
 import { verifyPlatformAlbums } from './musicIdentificationPlatformAlbum.ts'
 import { IdentificationResponseCache } from './identificationResponseCache.ts'
+import { keepNameScript, nameKey, projectProposalNames, sourceKeepsNameScript } from '../../shared/musicIdentityNames.ts'
 import { validPlatformAlbumIdentity } from '../../shared/musicPlatformAlbum.ts'
 import { artistRecordingSources, verifyArtistRecordings } from '../../shared/musicArtistRecordingVerification.ts'
 import { ncmFileReferences } from '../../shared/ncmFileIdentity.ts'
@@ -61,9 +62,9 @@ const evidence = (
   incomplete: inputIncomplete(input),
   provenance
 })
-function compare(e: IdentificationEvidence, field: string, expected: string, actual: string) {
+function compare(e: IdentificationEvidence, field: string, expected: string, actual: string, preserve = true) {
   if (!usable(expected) || !actual) e.missing.push(field)
-  else (norm(expected) === norm(actual) ? e.matches : e.conflicts).push(field)
+  else (nameKey(expected, preserve) === nameKey(actual, preserve) ? e.matches : e.conflicts).push(field)
 }
 function compareDuration(e: IdentificationEvidence, input: IdentificationInput, seconds: unknown) {
   if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0) {
@@ -253,37 +254,45 @@ export class MusicBrainzIdentificationProvider implements IdentificationProvider
       e.incomplete = true
       e.missing.push('complete_remote_metadata')
     }
-    compare(e, kind === 'artist' ? 'name' : 'title', input.name, name)
+    const credit = rawCredit.map((c) => str(obj(c).name) || str(obj(obj(c).artist).name)).filter(Boolean)
+    const preserve = sourceKeepsNameScript(data) || array(data.releases).some(sourceKeepsNameScript) ||
+      (kind === 'artist' && (['JP','KR','KP'].includes(str(data.country)) ||
+        array(data.aliases).some(a => str(obj(a).name) === name && sourceKeepsNameScript(a)))) ||
+      keepNameScript(input.name, input.artist, name, ...credit)
+    const key = (v: string) => nameKey(v, preserve)
+    compare(e, kind === 'artist' ? 'name' : 'title', input.name, name, preserve)
     if (
       kind === 'artist' &&
       e.conflicts.includes('name') &&
-      array(data.aliases).some((a) => norm(str(obj(a).name)) === norm(input.name))
+      array(data.aliases).some((a) => {
+        const guard = preserve || sourceKeepsNameScript(a)
+        return nameKey(str(obj(a).name), guard) === nameKey(input.name, guard)
+      })
     ) {
       e.conflicts = e.conflicts.filter((c) => c !== 'name')
       e.matches.push('artist_alias')
     }
     if (kind === 'artist' && origin === 'explicit_id') {
-      const names = [name, ...array(data.aliases).map((a) => str(obj(a).name))].map(norm)
       for (const s of input.sources ?? []) {
         if (explicitMusicBrainzIds({ ...input, sources: [s] }).get(id) !== true) continue
         const rawName = s.tags.artists?.value[0] ?? s.tags.artist?.value
-        if (rawName && !names.includes(norm(rawName))) e.conflicts.push('raw_artist_name')
+        if (rawName && key(rawName) !== key(name) && !array(data.aliases).some(a => {
+          const guard = preserve || sourceKeepsNameScript(a)
+          return nameKey(rawName, guard) === nameKey(str(obj(a).name), guard)
+        })) e.conflicts.push('raw_artist_name')
       }
     }
-    const credit = array(data['artist-credit'])
-      .map((c) => str(obj(c).name) || str(obj(obj(c).artist).name))
-      .filter(Boolean)
-    if (kind !== 'artist') compare(e, 'artist_credit', input.artist, credit.join(' / '))
+    if (kind !== 'artist') compare(e, 'artist_credit', input.artist, credit.join(' / '), preserve)
     if (kind === 'recording')
       compareDuration(e, input, typeof data.length === 'number' ? data.length / 1000 : undefined)
     if (kind === 'recording') {
       for (const s of input.sources ?? []) {
-        if (s.tags.title) compare(e, 'raw_title', s.tags.title.value, name)
+        if (s.tags.title) compare(e, 'raw_title', s.tags.title.value, name, preserve)
         const names = s.tags.artists?.value ?? (s.tags.artist ? [s.tags.artist.value] : [])
         if (
           names.length &&
           (names.length !== credit.length ||
-            names.some((n, i) => norm(n) !== norm(credit[i] ?? '')))
+            names.some((n, i) => key(n) !== key(credit[i] ?? '')))
         )
           e.conflicts.push('raw_artist_credits')
         const isrcs = array(data.isrcs).map((v) => str(v).toUpperCase())
@@ -319,13 +328,13 @@ export class MusicBrainzIdentificationProvider implements IdentificationProvider
     }
     if (kind === 'release' || kind === 'album_project') {
       for (const s of input.sources ?? []) {
-        if (s.tags.album) compare(e, 'raw_album_title', s.tags.album.value, name)
+        if (s.tags.album) compare(e, 'raw_album_title', s.tags.album.value, name, preserve)
         const names =
           s.tags.albumArtists?.value ?? (s.tags.albumArtist ? [s.tags.albumArtist.value] : [])
         if (
           names.length &&
           (names.length !== credit.length ||
-            names.some((n, i) => norm(n) !== norm(credit[i] ?? '')))
+            names.some((n, i) => key(n) !== key(credit[i] ?? '')))
         )
           e.conflicts.push('raw_album_artists')
       }
@@ -355,7 +364,7 @@ export class MusicBrainzIdentificationProvider implements IdentificationProvider
         reference,
         sourceIds: identityProofSources(input, reference)
       }
-    return {
+    return projectProposalNames({
       provider: this.id,
       name,
       summary: [
@@ -372,7 +381,7 @@ export class MusicBrainzIdentificationProvider implements IdentificationProvider
       references: [reference],
       evidence: e,
       matcherVersion: this.matcherVersion
-    }
+    }, preserve, credit.join(' / '))
   }
   private async verifyArtist(
     input: IdentificationInput,
@@ -410,6 +419,7 @@ export class MusicBrainzIdentificationProvider implements IdentificationProvider
         return {
           id: str(row.id).toLowerCase(),
           title: str(row.title),
+          ...(sourceKeepsNameScript(row) || array(row.releases).some(sourceKeepsNameScript) ? { preserveNameScript: true as const } : {}),
           duration: typeof row.length === 'number' ? row.length / 1000 : 0,
           artists: array(row['artist-credit']).map((rawCredit) => {
             const credit = obj(rawCredit),
@@ -623,8 +633,9 @@ export class PlatformIdentificationProvider implements IdentificationProvider {
     const disagreements = new Set<string>()
     const observe = (id: string, item: { name: string; artist: string; duration?: number }) => {
       const previous = values.get(id)
-      if (previous && (norm(previous.name) !== norm(item.name) ||
-        norm(previous.artist) !== norm(item.artist) ||
+      const preserve = this.providerId !== 'ncm' || keepNameScript(previous?.name, previous?.artist, item.name, item.artist, input.name, input.artist)
+      if (previous && (nameKey(previous.name, preserve) !== nameKey(item.name, preserve) ||
+        nameKey(previous.artist, preserve) !== nameKey(item.artist, preserve) ||
         (previous.duration && item.duration && Math.abs(previous.duration - item.duration) > 2))) disagreements.add(id)
       values.set(id, item)
     }
@@ -662,12 +673,13 @@ export class PlatformIdentificationProvider implements IdentificationProvider {
       if (values.size > 1) e.conflicts.push('multiple_native_ids')
       if (disagreements.has(id)) e.conflicts.push('contradictory_native_observations')
       e.incomplete ||= values.size > LIMIT
-      compare(e, 'name', input.name, item.name)
+      const preserve = this.providerId !== 'ncm' || keepNameScript(input.name, input.artist, item.name, item.artist)
+      compare(e, 'name', input.name, item.name, preserve)
       if (input.kind === 'recording') {
         compareDuration(e, input, item.duration)
         for (const s of input.sources ?? []) {
-          if (s.tags.title) compare(e, 'raw_title', s.tags.title.value, item.name)
-          compare(e, 'artist_credit', s.artist, item.artist)
+          if (s.tags.title) compare(e, 'raw_title', s.tags.title.value, item.name, preserve)
+          compare(e, 'artist_credit', s.artist, item.artist, preserve)
         }
         e.matches = [...new Set(e.matches)]
         e.missing = [...new Set(e.missing)]
@@ -677,7 +689,7 @@ export class PlatformIdentificationProvider implements IdentificationProvider {
         const reference = { provider: this.providerId, kind: input.kind, idType: 'native', value: id }
         e.verification = { method: 'provider_native', reference, sourceIds: identityProofSources(input, reference) }
       }
-      return this.proposal(input, id, item.name, item.artist, e)
+      return this.proposal(input, id, item.name, item.artist, e, preserve)
     })
   }
   private proposal(
@@ -685,9 +697,10 @@ export class PlatformIdentificationProvider implements IdentificationProvider {
     id: string,
     name: string,
     summary: string,
-    e: IdentificationEvidence
+    e: IdentificationEvidence,
+    preserve = keepNameScript(input.name, input.artist, name, summary)
   ): IdentificationProposal {
-    return {
+    const p: IdentificationProposal = {
       provider: this.providerId,
       name: str(name),
       summary: str(summary, 4096),
@@ -695,6 +708,7 @@ export class PlatformIdentificationProvider implements IdentificationProvider {
       references: [{ provider: this.providerId, kind: input.kind, idType: 'native', value: id }],
       evidence: e
     }
+    return this.providerId === 'ncm' ? projectProposalNames(p, preserve, summary) : p
   }
   private async recordingPage(query: string, context: string, signal: AbortSignal): Promise<PlatformRecordingPage> {
     const page: PlatformRecordingPage = { items: [], total: null }
@@ -773,12 +787,15 @@ export class PlatformIdentificationProvider implements IdentificationProvider {
         samples.push({ sourceId: source.sourceId, page })
       }
       const ids = platformRecordingReferences(input, samples)
+      const preserve = ids.length > 0 && (keepNameScript(input.name, input.artist) || samples.some(s =>
+        matchedPlatformRecordings(input, s.sourceId, s.page).some(row =>
+          sourceKeepsNameScript(row) || keepNameScript(row.title, row.album?.title, ...row.artists.map(a => a.name)))))
       if (ids.length) return { proposals: ids.map(value => {
         const e = evidence(input, 'search', JSON.stringify({ provider: 'ncm', method: 'searchRecordingIdentities', samples: samples.map(s => s.sourceId) }))
         e.matches.push('raw_title', 'raw_duration_2s', 'all_track_artists', 'recording_album')
         if (ids.length !== 1) e.conflicts.push('multiple_native_ids')
         else e.verification = { method: 'platform_recordings', reference: { provider: 'ncm', kind: input.kind, idType: 'native', value }, sourceIds: samples.map(s => s.sourceId), samples }
-        return this.proposal(input, value, input.name, input.artist, e)
+        return this.proposal(input, value, input.name, input.artist, e, preserve)
       }), incomplete: false, reasons: [] }
     }
     if (!usable(input.name))
@@ -809,7 +826,8 @@ export class PlatformIdentificationProvider implements IdentificationProvider {
           const row = obj(raw)
           return { id: typeof row.id === 'number' || typeof row.id === 'string' ? row.id : null,
             name: text(row.name), title: text(row.title), artist: text(row.artist),
-            source: text(row.source), duration: typeof row.duration === 'number' ? row.duration : null }
+            source: text(row.source), duration: typeof row.duration === 'number' ? row.duration : null,
+            preserveScript: sourceKeepsNameScript(row) }
         })
       }
       const valid = Number.isSafeInteger(page.total) && Number(page.total) >= page.items.length &&
@@ -863,13 +881,15 @@ export class PlatformIdentificationProvider implements IdentificationProvider {
           retrievedAt: response.retrievedAt
         })
       )
-      compare(e, 'name', input.name, name)
-      if (input.kind !== 'artist') compare(e, 'artist_credit', input.artist, str(row.artist))
+      const preserve = this.providerId !== 'ncm' || row.preserveScript === true ||
+        keepNameScript(input.name, input.artist, name, str(row.artist))
+      compare(e, 'name', input.name, name, preserve)
+      if (input.kind !== 'artist') compare(e, 'artist_credit', input.artist, str(row.artist), preserve)
       if (input.kind === 'recording') compareDuration(e, input, row.duration)
       e.missing.push('verified_identity')
       if (input.kind === 'release')
         e.missing.push('complete_track_validation', 'pressing_disambiguation')
-      proposals.push(this.proposal(input, id, name, str(row.artist), e))
+      proposals.push(this.proposal(input, id, name, str(row.artist), e, preserve))
     }
     for (const p of proposals) p.evidence.incomplete ||= incomplete
     if (input.kind === 'release' && proposals.length && this.options.albumIdentity &&

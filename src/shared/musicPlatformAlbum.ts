@@ -2,6 +2,7 @@
  * Keep in sync with PlatformAlbumIdentity in @twilight-echo/plugin-api. */
 export interface PlatformAlbumIdentity {
   schemaVersion: 1
+  language?: string
   provider: string
   id: string
   title: string
@@ -11,6 +12,7 @@ export interface PlatformAlbumIdentity {
   /** Retrieval completeness only; unknown comparison fields remain unknown. */
   complete: boolean
   tracks: Array<{
+    language?: string
     id: string
     title: string
     artists: Array<{ name: string; id?: string }>
@@ -43,7 +45,7 @@ export function validPlatformAlbumIdentity(v: unknown): v is PlatformAlbumIdenti
   return (
     object(v) &&
     keys(v, [
-      'schemaVersion',
+      'schemaVersion', 'language',
       'provider',
       'id',
       'title',
@@ -52,7 +54,7 @@ export function validPlatformAlbumIdentity(v: unknown): v is PlatformAlbumIdenti
       'complete',
       'tracks'
     ]) &&
-    v.schemaVersion === 1 &&
+    v.schemaVersion === 1 && (v.language === undefined || text(v.language, 48)) &&
     text(v.provider, 128) &&
     /^[a-z0-9][a-z0-9._-]*$/.test(v.provider) &&
     !['local', 'musicbrainz'].includes(v.provider) &&
@@ -66,7 +68,8 @@ export function validPlatformAlbumIdentity(v: unknown): v is PlatformAlbumIdenti
     v.tracks.every(
       (t) =>
         object(t) &&
-        keys(t, ['id', 'title', 'artists', 'durationSeconds', 'disc', 'position', 'isrcs']) &&
+        keys(t, ['id', 'title', 'artists', 'durationSeconds', 'disc', 'position', 'isrcs', 'language']) &&
+        (t.language === undefined || text(t.language, 48)) &&
         id(t.id) &&
         text(t.title) &&
         artists(t.artists) &&

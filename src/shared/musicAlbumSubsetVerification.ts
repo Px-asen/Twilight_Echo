@@ -1,5 +1,6 @@
 import type { IdentificationInput, IdentificationVerification } from './musicIdentification.ts'
-import { albumSourceArtists, localAlbumLayout } from './musicAlbumValidation.ts'
+import { sameIdentityName, sameIdentityNames, keepNameScript } from './musicIdentityNames.ts'
+import { albumSourceArtists, localAlbumLayout, albumNameGuard } from './musicAlbumValidation.ts'
 
 type Proof = Extract<IdentificationVerification, { method: 'album_subset' }>
 const norm = (s: string) => s.normalize('NFKC').trim().toLocaleLowerCase('en')
@@ -40,7 +41,8 @@ export function albumSubsetSourcesUsable(input: IdentificationInput): boolean {
 export function verifyAlbumSubset(input: IdentificationInput, proof: Proof): boolean {
   const sources = input.sources ?? [],
     release = proof.release,
-    ref = proof.reference
+    ref = proof.reference,
+    keep = albumNameGuard(input, release)
   if (
     !albumSubsetSourcesUsable(input) ||
     sources.length > 64 ||
@@ -51,8 +53,8 @@ export function verifyAlbumSubset(input: IdentificationInput, proof: Proof): boo
     ref.idType !== 'mbid' ||
     ref.value !== release.projectId ||
     proof.toleranceSeconds !== 2 ||
-    norm(input.name) !== norm(release.title) ||
-    norm(input.artist) !== norm(release.artists.map((a) => a.name).join(' / '))
+    !sameIdentityName(input.name, release.title, keep) ||
+    !sameIdentityName(input.artist, release.artists.map((a) => a.name).join(' / '), keep)
   )
     return false
   // A release with omitted/duplicate positions is not a complete remote witness.
@@ -76,9 +78,9 @@ export function verifyAlbumSubset(input: IdentificationInput, proof: Proof): boo
     if (
       albumArtists &&
       (!raw(albumArtists) ||
-        !same(
+        !sameIdentityNames(
           albumArtists.value,
-          release.artists.map((a) => a.name)
+          release.artists.map((a) => a.name), keep
         ))
     )
       return false
@@ -94,11 +96,12 @@ export function verifyAlbumSubset(input: IdentificationInput, proof: Proof): boo
     if (tags.catalogNumbers?.some((n) => !release.catalogNumbers.some((r) => norm(r) === norm(n))))
       return false
     return release.tracks.some(
-      (t) =>
-        norm(t.title) === norm(tags.title!.value) &&
-        same(
+      (t) => {
+        const trackGuard = keep || !!t.preserveNameScript || keepNameScript(tags.title!.value, t.title, ...artists, ...t.artists.map(a => a.name))
+        return sameIdentityName(t.title, tags.title!.value, trackGuard) &&
+        sameIdentityNames(
           artists,
-          t.artists.map((a) => a.name)
+          t.artists.map((a) => a.name), trackGuard
         ) &&
         t.duration > 0 &&
         Math.abs(t.duration - tags.durationSeconds!.value) <= 2 &&
@@ -107,6 +110,6 @@ export function verifyAlbumSubset(input: IdentificationInput, proof: Proof): boo
         (!mb?.artistIds.length ||
           same([...mb.artistIds].sort(), t.artists.map((a) => a.id ?? '').sort())) &&
         (!tags.isrcs?.length || tags.isrcs.every((id) => t.isrcs.some((r) => norm(r) === norm(id))))
-    )
+    })
   })
 }

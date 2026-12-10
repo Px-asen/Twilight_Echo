@@ -76,10 +76,10 @@ test('recording identity search is anonymous, exact-precision, bounded and exclu
     assert.equal(u.pathname, '/cloudsearch')
     assert.equal(u.searchParams.get('limit'), '10')
     return { code: 200, result: { songCount: 1, songs: [{ id: 123, name: 'Song', dt: 200125,
-      ar: [{ id: 42, name: 'AC/DC' }, { id: 43, name: 'Guest' }], al: { id: 456, name: 'Album' }, url: 'unused' }] } }
+      ar: [{ id: 42, name: 'AC/DC' }, { id: 43, name: 'Guest' }], al: { id: 456, name: 'Album', language: 'jpn' }, url: 'unused' }] } }
   }, new Map())
   try {
-    assert.deepEqual(await provider.searchRecordingIdentities('Song', 30, 0), { total: 1, items: [{ id: '123', title: 'Song',
+    assert.deepEqual(await provider.searchRecordingIdentities('Song', 30, 0), { total: 1, items: [{ id: '123', title: 'Song', language: 'jpn',
       durationSeconds: 200.125, artists: [{ id: '42', name: 'AC/DC' }, { id: '43', name: 'Guest' }], album: { id: '456', title: 'Album' } }] })
   } finally { ncmProvider.deactivate() }
 })

@@ -85,6 +85,7 @@ const explicitFiles = [
   "src/core/library/entityMetadataPolicy.test.ts",
   "src/core/library/musicIdentification.test.ts",
   "src/core/library/musicIdentificationRecall.test.ts",
+  "src/core/library/musicIdentificationNames.test.ts",
   "src/core/library/ncmFileIdentity.test.ts",
   "src/core/library/musicPlatformRecording.test.ts",
   "src/core/library/musicArtistIdentification.test.ts",

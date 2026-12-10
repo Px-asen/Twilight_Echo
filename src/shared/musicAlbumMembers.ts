@@ -6,11 +6,15 @@ import type {
 } from './musicIdentification.ts'
 import { validMusicExternalReference } from './musicIdentification.ts'
 import { albumSourceArtists } from './musicAlbumValidation.ts'
+import { keepNameScript, nameKey, projectProposalNames, sourceKeepsNameScript } from './musicIdentityNames.ts'
 
 export type AlbumMemberProof = Extract<IdentificationVerification, { method: 'album_member' }>
 export interface AlbumMemberView {
   id: string
+  preserveNameScript?: boolean
   tracks: Array<{
+    preserveNameScript?: boolean
+    language?: string
     disc: number | null
     position: number | null
     id?: string
@@ -35,7 +39,9 @@ export function albumMemberProposals(
   const missing = new Set<string>(),
     conflicts = new Set<string>(),
     targets = new Map<string, string>(),
+    preserveIds = new Set<string>(),
     covered = new Set<string>()
+  const fold = namespace.provider === 'musicbrainz' || namespace.provider === 'ncm'
   if (child.sourcesTruncated || child.sources?.some((s) => s.tags.truncated))
     missing.add('complete_member_sources')
   for (const source of child.sources ?? []) {
@@ -54,13 +60,17 @@ export function albumMemberProposals(
         missing.add('member_track_position')
         continue
       }
+      const preserve = !fold || !!album.preserveNameScript || !!track.preserveNameScript || sourceKeepsNameScript(track) ||
+        keepNameScript(child.name, parent.name, source.title, source.artist, track.title, ...track.artists.map(a => a.name))
+      const key = (v: string) => nameKey(v, preserve)
       if (child.kind === 'recording') {
         if (!track.id) {
           missing.add('recording_identity')
           continue
         }
         targets.set(track.id, track.title)
-        if (norm(child.name) !== norm(track.title)) conflicts.add('member_name')
+        if (preserve) preserveIds.add(track.id)
+        if (key(child.name) !== key(track.title)) conflicts.add('member_name')
       } else if (child.kind === 'artist') {
         const names = albumSourceArtists(source)
         if (
@@ -75,13 +85,13 @@ export function albumMemberProposals(
         }
         for (const index of source.artistIndexes) {
           const name = names[index]
-          if (!name || !track.artists[index] || norm(track.artists[index].name) !== norm(name)) {
+          if (!name || !track.artists[index] || key(track.artists[index].name) !== key(name)) {
             missing.add('artist_credit_alignment')
             continue
           }
           // Two different people can have the same credit name. Equal strings do
           // not establish which of their IDs belongs to a local credit position.
-          const credits = track.artists.filter((a) => norm(a.name) === norm(name))
+          const credits = track.artists.filter((a) => key(a.name) === key(name))
           if (credits.length !== 1) missing.add('ambiguous_artist_credit')
           for (const artist of credits) {
             if (!artist.id) {
@@ -89,7 +99,8 @@ export function albumMemberProposals(
               continue
             }
             targets.set(artist.id, artist.name)
-            if (norm(child.name) !== norm(artist.name)) conflicts.add('member_name')
+            if (preserve) preserveIds.add(artist.id)
+            if (key(child.name) !== key(artist.name)) conflicts.add('member_name')
           }
         }
       }
@@ -109,7 +120,7 @@ export function albumMemberProposals(
           ? `${namespace.provider}:${id}`
           : id
       const reference: MusicExternalReference = { ...namespace, kind: child.kind, value }
-      return { name, reference }
+      return { name, reference, preserve: preserveIds.has(id) }
     })
     .filter(({ reference }) => {
       // A valid service ID can exceed the established reference bound once it is
@@ -118,8 +129,8 @@ export function albumMemberProposals(
       missing.add('member_reference_limit')
       return false
     })
-  const proposals = entries.map(({ name, reference }): IdentificationProposal => {
-    return {
+  const proposals = entries.map(({ name, reference, preserve }): IdentificationProposal => {
+    const proposal: IdentificationProposal = {
       provider: namespace.provider,
       name,
       summary: parent.name,
@@ -144,6 +155,7 @@ export function albumMemberProposals(
         }
       }
     }
+    return fold ? projectProposalNames(proposal, preserve) : proposal
   })
   return {
     proposals,

@@ -90,6 +90,7 @@ function barrier() {
 }
 const executor = (ready) => (ready === false || barrier() ? repo : library)
 const ops = {
+  refreshCandidateNames: (id, ids) => repo.identification.refreshCandidateNames(id, ids),
   healthRead: (operation, ...args) => {
     if (operation === 'detail') return repo.detail(...args)
     if (operation === 'candidates') return repo.identification.candidates(...args)

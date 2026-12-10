@@ -5,6 +5,8 @@ import type {
   IdentificationVerification
 } from './musicIdentification.ts'
 
+import { keepNameScript, nameKey } from './musicIdentityNames.ts'
+
 type Proof = Extract<IdentificationVerification, { method: 'artist_recordings' }>
 const norm = (value: string) => value.normalize('NFKC').trim().toLocaleLowerCase('en')
 const mbid = (value: unknown): value is string =>
@@ -41,7 +43,7 @@ export function artistRecordingSources(input: IdentificationInput): Identificati
         artists.some((name, i) => norm(name) !== norm(source.artists[i].name))
       )
         return false
-      const title = norm(tags.title.value)
+      const title = nameKey(tags.title.value, keepNameScript(tags.title.value, ...artists))
       if (titles.has(title)) return false
       titles.add(title)
       return true
@@ -112,14 +114,16 @@ export function verifyArtistRecordings(input: IdentificationInput, proof: Proof)
     )
       return false
     const recordings = proof.samples[i].recordings.filter(
-      (r) =>
-        norm(r.title) === norm(tags.title!.value) &&
+      (r) => {
+        const preserve = !!r.preserveNameScript || keepNameScript(input.name, tags.title!.value, r.title, ...expectedNames, ...r.artists.map(a => a.name), ...r.albums)
+        const key = (v: string) => nameKey(v, preserve)
+        return key(r.title) === key(tags.title!.value) &&
         (!tags.musicbrainz?.recordingId || tags.musicbrainz.recordingId.toLowerCase() === r.id) &&
         Math.abs(r.duration - tags.durationSeconds!.value) <= 2 &&
         r.artists.length === expectedNames.length &&
-        r.artists.every((a, index) => norm(a.name) === norm(expectedNames[index])) &&
-        (sources.length > 1 || r.albums.some((album) => norm(album) === norm(tags.album!.value)))
-    )
+        r.artists.every((a, index) => key(a.name) === key(expectedNames[index])) &&
+        (sources.length > 1 || r.albums.some((album) => key(album) === key(tags.album!.value)))
+    })
     if (!recordings.length || recordings.some((r) => used.has(r.id))) return false
     recordings.forEach((r) => used.add(r.id))
     const ids = new Set(recordings.map((r) => r.artists[source.artistIndexes[0]].id))

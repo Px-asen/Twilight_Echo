@@ -248,6 +248,8 @@ pub enum Command {
     LibraryClaim,
     LibraryDue,
     LibraryFinish,
+    /// Local-only, bounded repair of retained display/evidence; never schedules provider work.
+    RefreshCandidateNames,
     EnqueueIdentify,
     EnqueueEnrich,
     Recover,
@@ -317,6 +319,7 @@ impl Command {
             Self::Cancel => "cancel",
             Self::Sources => "sources",
             Self::Requery => "requery",
+            Self::RefreshCandidateNames => "refreshCandidateNames",
         }
     }
 }
@@ -400,6 +403,9 @@ pub fn execute(db: &TwilightDb, op: Command, args: Value) -> DbResult<Value> {
                 {
                     crate::library::bump_browse_revision_tx(&tx, "metadata", now)?;
                 }
+            }
+            if matches!(op, Command::RefreshCandidateNames) && result == true {
+                crate::library::bump_browse_revision_tx(&tx, "metadata", crate::library::now_epoch_ms())?;
             }
             tx.commit()?;
             Ok(result)

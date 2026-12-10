@@ -1,17 +1,16 @@
+import { keepNameScript, sameIdentityName, sameIdentityNames, sourceKeepsNameScript } from './musicIdentityNames.ts'
 import type { IdentificationInput } from './musicIdentification.ts'
 import type { PlatformAlbumIdentity } from './musicPlatformAlbum.ts'
 import { validPlatformAlbumIdentity } from './musicPlatformAlbum.ts'
 import { albumSourceArtists, localAlbumLayout } from './musicAlbumValidation.ts'
 
 const norm = (v: string) => v.normalize('NFKC').trim().toLocaleLowerCase('en')
-const same = (a: string[], b: string[]) =>
-  a.length === b.length && a.every((v, i) => norm(v) === norm(b[i]))
 const raw = <T>(v: { value: T; origin: string } | undefined) =>
   v && ['audio_tag', 'cue', 'manual'].includes(v.origin) ? v.value : undefined
 
 /** Establishes only a native platform album, not MB IDs or a specific pressing.
  * Disc counts are derived only after an independent total proves retrieval. */
-export function validatePlatformAlbum(input: IdentificationInput, album: PlatformAlbumIdentity) {
+export function validatePlatformAlbum(input: IdentificationInput, album: PlatformAlbumIdentity, preserve = false) {
   const layout = localAlbumLayout(input),
     missing = [...layout.missing],
     conflicts = [...layout.conflicts]
@@ -27,8 +26,9 @@ export function validatePlatformAlbum(input: IdentificationInput, album: Platfor
     missing.push('complete_remote_tracks')
   if (new Set(album.tracks.map((t) => t.id)).size !== album.tracks.length)
     conflicts.push('duplicate_remote_track_id')
+  const keep = preserve || album.provider !== 'ncm' || sourceKeepsNameScript(album) || keepNameScript(input.name, input.artist, album.title, ...album.artists.map(a => a.name))
   if (!album.title.trim()) missing.push('remote_album_title')
-  else if (norm(album.title) !== norm(input.name)) conflicts.push('album_title')
+  else if (!sameIdentityName(album.title, input.name, keep)) conflicts.push('album_title')
   if (!album.artists.length || album.artists.some((a) => !a.name.trim()))
     missing.push('remote_album_artists')
   const discs = new Map<number, Set<number>>()
@@ -68,11 +68,12 @@ export function validatePlatformAlbum(input: IdentificationInput, album: Platfor
         conflicts.push('track_position')
         continue
       }
-      if (norm(raw(tags.title)!) !== norm(t.title)) conflicts.push('track_title')
+      const trackGuard = keep || sourceKeepsNameScript(t) || keepNameScript(raw(tags.title), t.title, ...albumSourceArtists(s), ...t.artists.map(a => a.name))
+      if (!sameIdentityName(raw(tags.title)!, t.title, trackGuard)) conflicts.push('track_title')
       if (
-        !same(
+        !sameIdentityNames(
           albumSourceArtists(s),
-          t.artists.map((a) => a.name)
+          t.artists.map((a) => a.name), trackGuard
         )
       )
         conflicts.push('track_artists')
@@ -85,9 +86,9 @@ export function validatePlatformAlbum(input: IdentificationInput, album: Platfor
         raw(tags.albumArtists) ?? (raw(tags.albumArtist) ? [raw(tags.albumArtist)!] : [])
       if (
         albumArtists.length &&
-        !same(
+        !sameIdentityNames(
           albumArtists,
-          album.artists.map((a) => a.name)
+          album.artists.map((a) => a.name), keep
         )
       )
         conflicts.push('album_artists')

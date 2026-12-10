@@ -7,6 +7,7 @@ import { validPlatformAlbumIdentity } from '../../shared/musicPlatformAlbum.ts'
 import type { PlatformAlbumIdentity } from '../../shared/musicPlatformAlbum.ts'
 import { validatePlatformAlbum } from '../../shared/musicPlatformAlbumValidation.ts'
 import type { IdentificationResponse } from './identificationResponseCache.ts'
+import { keepNameScript, preserveAlbumProposalNames, sourceKeepsNameScript } from '../../shared/musicIdentityNames.ts'
 
 /** One complete search page plus at most four detailed lookups. Unknown or
  * incomplete comparisons keep the entire candidate set reviewable. */
@@ -43,7 +44,9 @@ export async function verifyPlatformAlbums(
       reasons.push('invalid_platform_album_identity')
       continue
     }
-    const validation = validatePlatformAlbum(input, album)
+    if (provider === 'ncm' && (sourceKeepsNameScript(album) || keepNameScript(album.title, ...album.artists.map(a => a.name))))
+      preserveAlbumProposalNames(p, input)
+    const validation = validatePlatformAlbum(input, album, p.evidence.nameComparison?.preserve)
     p.evidence.matches = p.evidence.matches.filter((c) => c !== 'artist_credit')
     p.evidence.conflicts = p.evidence.conflicts.filter((c) => c !== 'artist_credit')
     p.evidence.missing = p.evidence.missing.filter((c) => c !== 'artist_credit')
@@ -53,7 +56,7 @@ export async function verifyPlatformAlbums(
       incomplete = true
       reasons.push('incomplete_platform_album_comparison')
     }
-    if (!validation.missing.length && !validation.conflicts.length) {
+    if (!validation.missing.length && !p.evidence.conflicts.length) {
       p.evidence.origin = 'album_tracks'
       p.evidence.matches.push(
         'complete_album_tracks',

@@ -135,6 +135,7 @@ const artists = (v: IdentificationAlbumRelease['artists']) =>
 export function validAlbumRelease(r: IdentificationAlbumRelease): boolean {
   return (
     !!r &&
+    (r.preserveNameScript === undefined || r.preserveNameScript === true) &&
     mbid(r.id) &&
     mbid(r.projectId) &&
     text(r.title) &&
@@ -154,6 +155,7 @@ export function validAlbumRelease(r: IdentificationAlbumRelease): boolean {
     r.tracks.every(
       (t) =>
         t &&
+        (t.preserveNameScript === undefined || t.preserveNameScript === true) &&
         Number.isSafeInteger(t.disc) &&
         Number.isSafeInteger(t.position) &&
         text(t.title) &&

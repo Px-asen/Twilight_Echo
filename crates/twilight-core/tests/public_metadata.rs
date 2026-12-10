@@ -27,16 +27,16 @@ async fn typed_recording_facts_graph_retry_and_revocation() {
         &[twilight_db::library::TrackInput {
             id: "track".into(),
             source: "local".into(),
-            title: "Song".into(),
-            artist: "Artist".into(),
+            title: "我的快乐时代".into(),
+            artist: "陈奕迅".into(),
             album: "Album".into(),
             file_path: "C:/Music/Song.wav".into(),
             ..Default::default()
         }],
     )
     .unwrap();
-    db.write(|c|{c.execute_batch(r#"INSERT INTO catalog_entities VALUES('r','recording','Song','Artist','source'),('a','release','Album','Artist','source');
- INSERT INTO catalog_sources VALUES('s','["local","C:/Music/Song.wav"]','local','track','r','a','album','{"title":"Song","artist":"Artist","album":"Album","source":"local","duration":40,"identityTags":{"version":1,"scope":"audio_file","musicbrainz":{"artistIds":[],"albumArtistIds":[],"recordingId":"a223958d-5c56-4b2c-a30a-87e357bc121b"}}}','indexed');
+    db.write(|c|{c.execute_batch(r#"INSERT INTO catalog_entities VALUES('r','recording','我的快乐时代','陈奕迅','source'),('a','release','Album','陈奕迅','source');
+ INSERT INTO catalog_sources VALUES('s','["local","C:/Music/Song.wav"]','local','track','r','a','album','{"title":"我的快乐时代","artist":"陈奕迅","album":"Album","source":"local","duration":40,"identityTags":{"version":1,"scope":"audio_file","musicbrainz":{"artistIds":[],"albumArtistIds":[],"recordingId":"a223958d-5c56-4b2c-a30a-87e357bc121b"}}}','indexed');
  INSERT INTO catalog_memberships VALUES('local','s');DELETE FROM catalog_pending WHERE track_id='track';"#)?;Ok(())}).unwrap();
     let received = Arc::new(AtomicUsize::new(0));
     let mode = Arc::new(AtomicUsize::new(0));
@@ -72,7 +72,7 @@ async fn typed_recording_facts_graph_retry_and_revocation() {
                         if mode.load(Ordering::SeqCst) == 2 {
                             approved.store(false, Ordering::SeqCst);
                         }
-                        let data = json!({"id":ID,"title":"Song","length":40000,"artist-credit":[{"name":"Artist","artist":{"name":"Artist","id":ARTIST}}],"disambiguation":if mode.load(Ordering::SeqCst)==2{"revoked text"}else{"Published fixture"}});
+                        let data = json!({"id":ID,"title":"我的快樂時代","length":40000,"artist-credit":[{"name":"陳奕迅","artist":{"name":"陳奕迅","id":ARTIST}}],"disambiguation":if mode.load(Ordering::SeqCst)==2{"revoked text"}else{"Published fixture"}});
                         Ok(
                             json!({"status":200,"headers":[["content-type","application/json"]],"body":STANDARD.encode(data.to_string())}),
                         )
@@ -107,6 +107,13 @@ async fn typed_recording_facts_graph_retry_and_revocation() {
         execute(&db, C::Identity, json!(["r"])).unwrap()["link"]["confirmation"]["mode"],
         "automatic"
     );
+    let page = twilight_db::music_identity::candidates(&db, "r", Some("confirmed"), 0, 10).unwrap();
+    assert_eq!(page.total, 1);
+    assert_eq!(page.items[0]["name"], "我的快乐时代");
+    let evidence = &page.items[0]["evidence"];
+    assert_eq!(evidence["nameComparison"]["originalName"], "我的快樂時代");
+    assert_eq!(evidence["nameComparison"]["originalCredit"], "陳奕迅");
+    assert_eq!(evidence["conflicts"], json!([]));
     let update = realm.act("update", req.clone()).await.unwrap();
     assert_eq!(update["error"], "", "{update}");
     let j = wait(&db, "enrich").await;

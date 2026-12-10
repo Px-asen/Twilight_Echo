@@ -415,6 +415,8 @@ export type PlatformMetadataResult =
   | { status: 'not_found' | 'not_provided' | 'unsupported' }
 
 export interface PlatformAlbumIdentity {
+  /** Language of this title, when the source declares it. */
+  language?: string
   schemaVersion: 1
   provider: string
   id: string
@@ -428,6 +430,7 @@ export interface PlatformAlbumIdentity {
     id: string
     title: string
     artists: Array<{ name: string; id?: string }>
+    language?: string
     /** Original precision in seconds, null when unavailable. */
     durationSeconds: number | null
     /** Actual ordinals; never inferred from array order or defaulted to 1. */
@@ -438,6 +441,8 @@ export interface PlatformAlbumIdentity {
 }
 
 export interface PlatformRecordingIdentity {
+  /** Language of this title, when the source declares it. */
+  language?: string
   id: string
   title: string
   artists: Array<{ id: string | null; name: string; aliases?: string[] }>

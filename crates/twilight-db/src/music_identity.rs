@@ -304,12 +304,30 @@ pub fn candidates(
     {
         return Err(DbError::invalid_arg("候选分页条件无效"));
     }
-    db.read(|conn|{
+    let page = || db.read(|conn|{
         let tx=conn.unchecked_transaction()?;entity_kind(&tx,id)?;
         let total=tx.query_row("SELECT COUNT(*) FROM metadata_identity_candidates WHERE entity_id=?1 AND (?2 IS NULL OR state=?2)",params![id,state],|r|r.get::<_,i64>(0))? as usize;
         let mut stmt=tx.prepare("SELECT payload FROM metadata_identity_candidates WHERE entity_id=?1 AND (?2 IS NULL OR state=?2) ORDER BY id LIMIT ?3 OFFSET ?4")?;
         let raw=stmt.query_map(params![id,state,limit as i64,offset as i64],|r|r.get::<_,String>(0))?.collect::<Result<Vec<_>,_>>()?;
         let items=raw.iter().map(|v|serde_json::from_str(v)).collect::<Result<Vec<_>,_>>()?;
         drop(stmt);tx.commit()?;Ok(CandidatePage{total,items})
-    })
+    });
+    let initial = page()?;
+    if refresh_candidate_names(db, id, &initial.items)? { page() } else { Ok(initial) }
+}
+
+/// Keep the common path a WAL read. Old CJK receipts go to the same first-party matcher
+/// and SQLite writer as fresh ones, once, bounded by the requested page.
+fn refresh_candidate_names(db: &TwilightDb, entity: &str, items: &[Value]) -> DbResult<bool> {
+    let ids: Vec<&str> = items.iter().filter(|v| {
+        matches!(v["provider"].as_str(), Some("ncm" | "musicbrainz"))
+            && v["evidence"]["nameComparison"].is_null()
+            && v["evidence"]["conflicts"].is_array() && v["evidence"]["matches"].is_array()
+            && ["name","summary"].iter().any(|key| v[key].as_str().is_some_and(|s|
+                s.chars().any(|c| matches!(c as u32, 0x3400..=0x9fff | 0xf900..=0xfaff | 0x20000..=0x3347f))))
+    }).filter_map(|v| v["id"].as_str()).collect();
+    if ids.is_empty() { return Ok(false); }
+    let result = crate::metadata_work::execute(db, crate::metadata_work::Command::RefreshCandidateNames,
+        serde_json::json!([entity, ids]))?;
+    Ok(result == true)
 }

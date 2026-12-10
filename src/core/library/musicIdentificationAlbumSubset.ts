@@ -7,6 +7,8 @@ import {
   verifyAlbumSubset
 } from '../../shared/musicAlbumSubsetVerification.ts'
 import { musicBrainzAlbum } from './musicIdentificationAlbum.ts'
+import { albumNameGuard } from '../../shared/musicAlbumValidation.ts'
+import { preserveAlbumProposalNames } from '../../shared/musicIdentityNames.ts'
 import type { IdentificationResponse } from './identificationResponseCache.ts'
 
 /** A positive release witness suffices for one unique project. We need not
@@ -54,6 +56,10 @@ export async function verifyMusicBrainzAlbumSubset(
     receipts.push({ url: url.href, retrievedAt: result.retrievedAt })
     const release = result.value && musicBrainzAlbum(result.value)
     if (!release || release.id !== id.toLowerCase()) continue
+    if (release.title === p.evidence.nameComparison?.originalName && albumNameGuard(input, release)) {
+      preserveAlbumProposalNames(p, input)
+      if (p.evidence.conflicts.length) return
+    }
     const proof = {
       method: 'album_subset' as const,
       reference: ref,
