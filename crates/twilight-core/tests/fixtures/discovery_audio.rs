@@ -1,11 +1,25 @@
 //! Range-serving WAV in a loopback HTTP proxy for offline, genuinely decoded queue tests.
 use std::sync::Arc;
+use tokio::sync::Notify;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
 };
 use twilight_core::twilight_plugins::proxy::{ProxyConfig, ProxyMode};
+
+pub struct ReadBarrier {
+    pub recording: &'static str,
+    pub started: Notify,
+    pub resume: Notify,
+}
+
 pub async fn serve() -> (ProxyConfig, tokio::task::JoinHandle<()>) {
+    serve_with_barrier(None).await
+}
+
+pub async fn serve_with_barrier(
+    barrier: Option<Arc<ReadBarrier>>,
+) -> (ProxyConfig, tokio::task::JoinHandle<()>) {
     let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", tcp.local_addr().unwrap());
     let n = 48000u32 * 2 * 20;
@@ -22,10 +36,17 @@ pub async fn serve() -> (ProxyConfig, tokio::task::JoinHandle<()>) {
     bytes.extend(b"data");
     bytes.extend(n.to_le_bytes());
     bytes.resize(n as usize + 44, 0);
+    if barrier.is_some() {
+        for (frame, sample) in bytes[44..].chunks_exact_mut(2).enumerate() {
+            let tone = ((frame as f32 * std::f32::consts::TAU / 100.0).sin() * 12_000.0) as i16;
+            sample.copy_from_slice(&tone.to_le_bytes());
+        }
+    }
     let bytes = Arc::new(bytes);
     let task = tokio::spawn(async move {
         while let Ok((mut s, _)) = tcp.accept().await {
             let bytes = bytes.clone();
+            let barrier = barrier.clone();
             tokio::spawn(async move {
                 let mut req = Vec::new();
                 let mut buf = [0; 2048];
@@ -60,6 +81,16 @@ pub async fn serve() -> (ProxyConfig, tokio::task::JoinHandle<()>) {
                     bytes.len()
                 );
                 let _ = s.write_all(header.as_bytes()).await;
+                if let Some(barrier) = barrier
+                    && req.split_whitespace().nth(1).is_some_and(|url| {
+                        url.split_once('?').is_some_and(|(_, query)| {
+                            query.split('&').any(|param| param == barrier.recording)
+                        })
+                    })
+                {
+                    barrier.started.notify_one();
+                    barrier.resume.notified().await;
+                }
                 let _ = s.write_all(&bytes[a..=b]).await;
             });
         }
