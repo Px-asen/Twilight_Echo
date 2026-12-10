@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import https from 'node:https'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import tls from 'node:tls'
 import { killProcessTree } from '../../lib/gpui-driver.mjs'
 import {
@@ -17,7 +18,7 @@ import {
   loopbackEnv
 } from '../../lib/loopback.mjs'
 
-const REMOTE_TEST_CJS = 'D:\\Project\\Twilight_Echo\\resources\\remote\\remote.test.cjs'
+const REMOTE_TEST_CJS = fileURLToPath(new URL('../../../../resources/remote/remote.test.cjs', import.meta.url))
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 function readZonesAudit(gpui) {
@@ -691,7 +692,7 @@ export function registerTests(suite) {
     targets: ['server'],
     gate: 'RUNNABLE_NOW (Reference/SelfCheck)',
     tags: ['remote', 'reference-suite', 'security', 'pin', 'rate-limit'],
-    title: 'Run unmodified D:\\Project\\Twilight_Echo\\resources\\remote\\remote.test.cjs + live server 401/429 PIN rate limit',
+    title: 'Run the bundled remote client tests and check the server PIN rate limit',
     timeoutMs: 60000,
     async run(ctx) {
       ctx.assert.ok(existsSync(REMOTE_TEST_CJS), `Missing unmodified remote reference test: ${REMOTE_TEST_CJS}`)
