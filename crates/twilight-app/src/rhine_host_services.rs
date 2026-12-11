@@ -333,7 +333,7 @@ mod tests {
         config.bundled_plugins_dir=Some(root);
         let rt=TwilightRuntime::new(config).unwrap();rt.plugin_manager().discover_plugins().await.unwrap();
         let state=Arc::new(ServicesState::for_html(1,id.into(),permissions));
-        let events=Arc::default();
+        let events: SharedEventQueue = Arc::default();
         for method in ["online.providers","radio.list","podcasts.list","network.profiles","downloads.list","stats.read"] {
             assert!(dispatch(rt.clone(),state.clone(),method,json!({}),events.clone()).await.unwrap().is_ok(),"{method}");
         }
