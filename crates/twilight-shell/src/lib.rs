@@ -122,6 +122,7 @@ pub struct AppShellView {
     sidebar_motion: sidebar_motion::SidebarMotion,
     auto_hide:player_bar::AutoHideController,
     auto_hide_tick:std::time::Instant,
+    auto_hide_timer: Option<(std::time::Instant, gpui::Task<()>)>,
     slide:player_bar::BarSlide,
     bar_focus:Option<gpui::FocusHandle>,
     last_bar_transport:(Option<String>,bool),
@@ -198,6 +199,7 @@ impl AppShellView {
             sidebar_motion: Default::default(),
             auto_hide: Default::default(),
             auto_hide_tick: std::time::Instant::now(),
+            auto_hide_timer: None,
             slide: Default::default(),
             bar_focus: None,
             last_bar_transport: (None, false),
@@ -504,16 +506,21 @@ impl Render for AppShellView {
         }
         if self.auto_hide.active!=hide {
             self.auto_hide=player_bar::AutoHideController::new(hide,self.model.auto_hide_reveal_threshold_px,self.model.auto_hide_delay_ms);
+            self.auto_hide_timer = None;
         }else if self.auto_hide.reveal_threshold_px!=self.model.auto_hide_reveal_threshold_px || self.auto_hide.hide_delay_ms!=self.model.auto_hide_delay_ms {
             self.auto_hide.reveal_threshold_px=self.model.auto_hide_reveal_threshold_px;
             self.auto_hide.hide_delay_ms=self.model.auto_hide_delay_ms;
             self.auto_hide.pending_hide_elapsed_ms=None;
+            self.auto_hide_timer = None;
         }
         if hide {
             let pos=window.mouse_position();let xy=(f32::from(pos.x),f32::from(pos.y));let b=geom.player_bar.bounds;
             self.auto_hide.pointer_inside=window.is_window_hovered()&&self.auto_hide.revealed&&xy.0>=b.x&&xy.0<=b.right()&&xy.1>=b.y&&xy.1<=b.y+b.height;
             self.auto_hide.focus_inside=window.last_input_was_keyboard()&&focus.contains_focused(window,cx);
-            if changed && !(presentation.mode==player_bar::PlayerBarMode::Compact && self.model.window.immersive){self.auto_hide.reveal();}
+            if changed && !(presentation.mode==player_bar::PlayerBarMode::Compact && self.model.window.immersive) {
+                self.auto_hide.reveal();
+                self.auto_hide_timer = None;
+            }
             self.auto_hide.on_pointer_move(if window.is_window_hovered(){xy.1}else{-1.},vh);
             self.auto_hide.set_keep_open(
                 self.model.volume_drawer_open
@@ -522,8 +529,21 @@ impl Render for AppShellView {
                     || (presentation.mode != player_bar::PlayerBarMode::Mini
                         && player_bar::is_cast_popover_open(cx)),
             );
-            self.auto_hide.advance_time_ms(elapsed);
-            if self.auto_hide.pending_hide_elapsed_ms.is_some(){window.request_animation_frame();}
+            if self.auto_hide.pending_hide_elapsed_ms.is_none() {
+                self.auto_hide_timer = None;
+            } else if let Some((deadline, _)) = &self.auto_hide_timer {
+                if now >= *deadline {
+                    self.auto_hide.advance_time_ms(self.auto_hide.hide_delay_ms);
+                    self.auto_hide_timer = None;
+                }
+            } else {
+                let delay = std::time::Duration::from_millis(self.auto_hide.hide_delay_ms.into());
+                let timer = cx.background_executor().timer(delay);
+                self.auto_hide_timer = Some((now + delay, cx.spawn(async move |view, cx| {
+                    timer.await;
+                    let _ = view.update(cx, |_, cx| cx.notify());
+                })));
+            }
         }
         if self.model.auto_hide_revealed!=self.auto_hide.revealed{self.model.auto_hide_revealed=self.auto_hide.revealed;geom=self.resolve_geometry_with_theme(active_theme.as_ref());}
         let duration=if self.model.bar_motion_ms==0{0}else if presentation.mode==player_bar::PlayerBarMode::Compact && self.model.window.immersive {
