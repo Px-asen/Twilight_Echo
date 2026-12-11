@@ -32,6 +32,7 @@ use tae::vst3::Vst3CatalogService;
 use tae::{Engine, InputProvider};
 use twilight_db::TwilightDb;
 use twilight_db::identity::get_logical_track_key;
+use twilight_db::pool::ReadVersion;
 use twilight_db::queue::{
     LibraryNativeQueueMaintainer, LibraryQueueEdit, QueueEntryView, QueueInsertItem, QueueOrder,
     QueuePlayMode, QueuePlaybackWindow, clone_library_queue, create_library_queue,
@@ -1332,6 +1333,7 @@ struct NativePlaybackObservation {
 
 struct NativeWindowCursor {
     items: Vec<TaeQueueItem>,
+    base_items: NativeBaseItems,
     revision: u64,
     track_serial: u64,
     queue_serial: u64,
@@ -1339,6 +1341,37 @@ struct NativeWindowCursor {
     failed: bool,
     terminal_boundary: bool,
     preferences_rev: (i64, i64, i64),
+}
+
+/// Keep at most the two hydrated items needed for the acknowledged window.
+/// Provider bindings, measured loudness, and queue-end markers are applied separately.
+#[derive(Default)]
+struct NativeBaseItems {
+    version: Option<ReadVersion>,
+    slots: [Option<(QueueEntryView, TaeQueueItem)>; 2],
+}
+
+impl NativeBaseItems {
+    fn refresh(&mut self, db: &TwilightDb) {
+        let version = db.read_version().ok();
+        if version != self.version {
+            self.slots = [None, None];
+            self.version = version;
+        }
+    }
+
+    fn item(&mut self, slot: usize, db: &TwilightDb, entry: &QueueEntryView) -> TaeQueueItem {
+        if let Some((cached_entry, item)) = &self.slots[slot]
+            && cached_entry == entry
+        {
+            return item.clone();
+        }
+        let (ext, hydrated) = load_queue_ext(db, entry);
+        let item = build_tae_queue_item_from_ext(entry, ext);
+        self.slots[slot] = (hydrated && self.version.is_some())
+            .then(|| (entry.clone(), item.clone()));
+        item
+    }
 }
 
 #[path="settings_restore_audio.rs"] mod settings_restore_audio;
@@ -4780,7 +4813,8 @@ impl PlaybackCoordinator {
         self.automix.invalidate(Some(stack), "new_preparation");
         *self.native_window.lock() = None;
         *self.stream_title.lock() = None;
-        let items = self.native_items(win, mode);
+        let mut base_items = NativeBaseItems::default();
+        let items = self.native_items(win, mode, &mut base_items);
         if items.is_empty() {
             return Ok(());
         }
@@ -4814,6 +4848,7 @@ impl PlaybackCoordinator {
         let pref_rev = self.preferences_revision();
         *self.native_window.lock() = Some(NativeWindowCursor {
             items,
+            base_items,
             revision: info.queue_revision,
             mode: native_mode.into(),
             failed: false,
@@ -4833,17 +4868,26 @@ impl PlaybackCoordinator {
     }
 
     fn native_record_item(&self,entry:&QueueEntryView)->TaeQueueItem{
-        let mut item=build_tae_queue_item(&self.db,entry);
-        if let Some(u)=self.provider_slots.original_source(entry){item.source=u;item.sub_track=None;}
+        let mut item = build_tae_queue_item(&self.db, entry);
+        self.apply_original_source(entry, &mut item);
         item
     }
+
+    fn apply_original_source(&self, entry: &QueueEntryView, item: &mut TaeQueueItem) {
+        if let Some(source) = self.provider_slots.original_source(entry) {
+            item.source = source;
+            item.sub_track = None;
+        }
+    }
+
     fn native_items(
         &self,
         win: &QueuePlaybackWindow,
         mode: PlaybackOrderMode,
+        base_items: &mut NativeBaseItems,
     ) -> Vec<TaeQueueItem> {
         let is_auto = win.queue.source_kind == "streaming" && self.is_automatic_queue(&win.queue.id);
-        self.native_items_for_queue(win, mode, is_auto)
+        self.native_items_for_queue(win, mode, is_auto, base_items)
     }
 
     fn native_items_for_queue(
@@ -4851,21 +4895,28 @@ impl PlaybackCoordinator {
         win: &QueuePlaybackWindow,
         mode: PlaybackOrderMode,
         is_auto: bool,
+        base_items: &mut NativeBaseItems,
     ) -> Vec<TaeQueueItem> {
         self.provider_slots.bind(win);
+        base_items.refresh(&self.db);
         let mut items = Vec::with_capacity(2);
+        let mut add_item = |entry: &QueueEntryView, logical_end: bool| {
+            let mut item = base_items.item(items.len(), &self.db, entry);
+            self.apply_original_source(entry, &mut item);
+            self.loudnorm.overlay(&mut item);
+            item.logical_queue_end = Some(logical_end);
+            items.push(item);
+        };
         if !is_auto {
             for entry in win.current.iter().chain(win.next.iter().filter(|next| {
                 win.current
                     .as_ref()
                     .is_none_or(|c| c.entry_id != next.entry_id)
             })) {
-                let mut item = self.native_record_item(entry);
-                self.loudnorm.overlay(&mut item);
-                item.logical_queue_end = Some(
+                add_item(
+                    entry,
                     mode != PlaybackOrderMode::Repeat && entry.position + 1 == win.queue.total,
                 );
-                items.push(item);
             }
             return items;
         }
@@ -4891,20 +4942,17 @@ impl PlaybackCoordinator {
         };
 
         if let Some(current) = &win.current {
-            let mut item = self.native_record_item(current);
-            self.loudnorm.overlay(&mut item);
-            item.logical_queue_end = Some(
+            add_item(
+                current,
                 mode != PlaybackOrderMode::Repeat
                     && (current.position + 1 == win.queue.total || next_eligible.is_none() && !wrap),
             );
-            items.push(item);
         }
-        if let Some(next) = next_eligible {
-            let mut item = self.native_record_item(&next);
-            self.loudnorm.overlay(&mut item);
-            item.logical_queue_end =
-                Some(mode != PlaybackOrderMode::Repeat && next.position + 1 == win.queue.total);
-            items.push(item);
+        if let Some(next) = &next_eligible {
+            add_item(
+                next,
+                mode != PlaybackOrderMode::Repeat && next.position + 1 == win.queue.total,
+            );
         }
         items
     }
@@ -5241,7 +5289,7 @@ impl PlaybackCoordinator {
         } else {
             cursor.preferences_rev
         };
-        let items = self.native_items_for_queue(&win, mode, is_auto);
+        let items = self.native_items_for_queue(&win, mode, is_auto, &mut cursor.base_items);
         let native_mode = to_native_play_mode_str(mode);
         let mut rebound_items = false;
         if cursor.items != items || cursor.mode != native_mode || cursor.preferences_rev != pref_rev {
@@ -5907,7 +5955,12 @@ fn parse_replay_gain_from_value(
     }
 }
 
-fn load_queue_ext(db: &TwilightDb, entry: &QueueEntryView) -> HydratedQueueExt {
+#[cfg(test)]
+thread_local! {
+    static QUEUE_EXT_QUERIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn load_queue_ext(db: &TwilightDb, entry: &QueueEntryView) -> (HydratedQueueExt, bool) {
     let mut ext = HydratedQueueExt::default();
     let mut rg = TaeReplayGainTags::default();
     let mut has_rg = false;
@@ -5920,33 +5973,39 @@ fn load_queue_ext(db: &TwilightDb, entry: &QueueEntryView) -> HydratedQueueExt {
         .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
         .is_some_and(|value| value["playlistSourceSnapshot"] == true);
 
-    if let Ok((rg_json, src_json, pf_rg)) = db.read(|conn| {
-        let te: Option<(Option<String>, Option<String>)> = if snapshot_only {None}else{conn
-            .query_row(
+    let rows = db.read(|conn| {
+        let te: Option<(Option<String>, Option<String>)> = if snapshot_only {
+            None
+        } else {
+            #[cfg(test)]
+            QUEUE_EXT_QUERIES.set(QUEUE_EXT_QUERIES.get() + 1);
+            conn.prepare_cached(
                 "SELECT replaygain_json, source_payload_json FROM track_ext WHERE track_id = ?1",
+            )?.query_row(
                 params![track_id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
-            .optional()?};
+            .optional()?
+        };
 
-        let pf: Option<(Option<f64>, Option<f64>, Option<f64>, Option<f64>)> = if let Some(fk) =
-            file_key
-        {
-            conn.query_row(
-                "SELECT replaygain_track_db, replaygain_album_db, lufs_integrated, true_peak_db FROM physical_files WHERE file_key = ?1",
+        let pf: Option<(Option<f64>, Option<f64>, Option<f64>)> = if let Some(fk) = file_key {
+            #[cfg(test)]
+            QUEUE_EXT_QUERIES.set(QUEUE_EXT_QUERIES.get() + 1);
+            conn.prepare_cached(
+                "SELECT replaygain_track_db, replaygain_album_db, lufs_integrated FROM physical_files WHERE file_key = ?1",
+            )?.query_row(
                 params![fk],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?
         } else {
             None
         };
-        Ok((
-            te.as_ref().and_then(|x| x.0.clone()),
-            te.and_then(|x| x.1),
-            pf,
-        ))
-    }) {
+        let (replay_gain, source) = te.unwrap_or_default();
+        Ok((replay_gain, source, pf))
+    });
+    let hydrated = rows.is_ok();
+    if let Ok((rg_json, src_json, pf_rg)) = rows {
         if let Some(raw_rg) = rg_json
             && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw_rg)
         {
@@ -5965,7 +6024,7 @@ fn load_queue_ext(db: &TwilightDb, entry: &QueueEntryView) -> HydratedQueueExt {
                 ext.sacd_source = Some(s.to_string());
             }
         }
-        if let Some((t_db, a_db, lufs, _peak_db)) = pf_rg {
+        if let Some((t_db, a_db, lufs)) = pf_rg {
             if rg.track_gain_db.is_none()
                 && let Some(v) = t_db
             {
@@ -6004,13 +6063,16 @@ fn load_queue_ext(db: &TwilightDb, entry: &QueueEntryView) -> HydratedQueueExt {
     if has_rg {
         ext.replay_gain = Some(rg);
     }
-    ext
+    (ext, hydrated)
 }
 
 /// Converts a SQLite [`QueueEntryView`] (hydrating `track_ext` ReplayGain & SACD sub-track URIs)
 /// into a native [`TaeQueueItem`] matching `QueueManager.cpp` expectations.
 pub fn build_tae_queue_item(db: &TwilightDb, entry: &QueueEntryView) -> TaeQueueItem {
-    let mut ext = load_queue_ext(db, entry);
+    build_tae_queue_item_from_ext(entry, load_queue_ext(db, entry).0)
+}
+
+fn build_tae_queue_item_from_ext(entry: &QueueEntryView, mut ext: HydratedQueueExt) -> TaeQueueItem {
     let base_source = resolve_entry_source(entry);
     let granted=base_source.starts_with("twilight-provider://audio/");
     if granted{ext.sacd_source=None;ext.sub_track=None;}
@@ -6163,6 +6225,101 @@ pub(crate) fn profile_local_output(s:&AppSettings)->CoreResult<OutputConfig>{out
 mod listening_stats_tests {
     use super::*;
     use twilight_db::library::{TrackInput, upsert_tracks};
+
+    #[test]
+    fn native_lookahead_reuses_hydration_and_refreshes_after_external_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.sqlite");
+        let db = TwilightDb::open(&path).unwrap();
+        let external = TwilightDb::open(&path).unwrap();
+        let tracks = ["first", "next"].map(|id| TrackInput {
+            id: id.into(),
+            title: id.into(),
+            source: "local".into(),
+            file_key: id.into(),
+            file_path: dir
+                .path()
+                .join(format!("{id}.flac"))
+                .to_string_lossy()
+                .into_owned(),
+            duration: 100.0,
+            ..Default::default()
+        });
+        let files = tracks.each_ref().map(|track| twilight_db::PhysicalFileInput {
+            file_key: track.file_key.clone(),
+            abs_path: track.file_path.clone(),
+            ..Default::default()
+        });
+        twilight_db::library::upsert_physical_files(&db, &files).unwrap();
+        upsert_tracks(&db, &tracks).unwrap();
+        let persistence = PlaybackWorkspacePersistence::new(
+            dir.path().join("playback-session.json"),
+            dir.path().join("queue-workspace.json"),
+        );
+        let coord =
+            PlaybackCoordinator::new(db, None, persistence, &AppSettings::default()).unwrap();
+        let entries = tracks.map(|track| QueueInsertItem {
+            track_id: track.id,
+            snapshot_json: None,
+        });
+        let win = coord
+            .load_tracks(&entries, 0, PlaybackOrderMode::Sequential, "test", false)
+            .unwrap()
+            .window
+            .unwrap();
+        let current = win.current.as_ref().unwrap();
+        let next = win.next.as_ref().unwrap();
+
+        QUEUE_EXT_QUERIES.set(0);
+        for _ in 0..20 {
+            build_tae_queue_item(&coord.db, current);
+            build_tae_queue_item(&coord.db, next);
+        }
+        let uncached = QUEUE_EXT_QUERIES.replace(0);
+        assert_eq!(uncached, 80);
+        let mut cache = NativeBaseItems::default();
+        let first = coord.native_items(&win, PlaybackOrderMode::Sequential, &mut cache);
+        assert_eq!(QUEUE_EXT_QUERIES.replace(0), 4);
+        for _ in 0..20 {
+            assert_eq!(
+                coord.native_items(&win, PlaybackOrderMode::Sequential, &mut cache),
+                first
+            );
+        }
+        let cached = QUEUE_EXT_QUERIES.replace(0);
+        assert_eq!(cached, 0);
+        eprintln!("20 stable refreshes: {uncached} -> {cached} supplemental metadata queries");
+
+        external.write(|tx| {
+            assert_eq!(tx.execute(
+                "UPDATE physical_files SET replaygain_track_db = -3 WHERE file_key = ?1",
+                [&current.track.as_ref().unwrap().file_key],
+            )?, 1);
+            tx.execute(
+                "INSERT INTO track_ext (track_id, replaygain_json) VALUES (?1, '{\"trackGainDb\":-6}')
+                 ON CONFLICT(track_id) DO UPDATE SET replaygain_json = excluded.replaygain_json",
+                [&next.track_id],
+            )?;
+            Ok(())
+        }).unwrap();
+        let updated = coord.native_items(&win, PlaybackOrderMode::Sequential, &mut cache);
+        assert_eq!(updated[0].replay_gain_track_db, Some(-3.0));
+        assert_eq!(updated[1].replay_gain_track_db, Some(-6.0));
+        assert_eq!(QUEUE_EXT_QUERIES.replace(0), 4);
+        assert_eq!(updated[0].logical_queue_end, Some(false));
+        assert_eq!(updated[1].logical_queue_end, Some(true));
+
+        // Queue semantics update independently of the hydrated metadata.
+        let mut terminal = win.clone();
+        terminal.queue.total = 1;
+        terminal.next = None;
+        let items = coord.native_items(&terminal, PlaybackOrderMode::Sequential, &mut cache);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].logical_queue_end, Some(true));
+        let items = coord.native_items(&terminal, PlaybackOrderMode::Repeat, &mut cache);
+        assert_eq!(items[0].logical_queue_end, Some(false));
+        assert_eq!(QUEUE_EXT_QUERIES.replace(0), 0);
+    }
 
     fn make_coordinator(dir: &Path) -> (TwilightDb, PlaybackCoordinator) {
         let db = TwilightDb::open_in_memory().unwrap();
@@ -8383,7 +8540,11 @@ mod automix_and_host_recovery_tests {
         .unwrap();
 
         let win = coord.snapshot().window.unwrap();
-        let native = coord.native_items(&win, PlaybackOrderMode::Sequential);
+        let native = coord.native_items(
+            &win,
+            PlaybackOrderMode::Sequential,
+            &mut NativeBaseItems::default(),
+        );
         assert_eq!(native.len(), 2);
         assert_eq!(native[1].source, "https://example.com/3.mp3");
 

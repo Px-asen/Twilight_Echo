@@ -4,6 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::{self, JoinHandle};
 use std::{cell::RefCell, rc::Rc};
 
@@ -41,12 +42,36 @@ pub struct TwilightDb {
     pub(crate) version_session: Arc<Mutex<Option<crate::version_store::Snapshot>>>,
 }
 
+/// An opaque cache token scoped to a database connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadVersion {
+    connection: u64,
+    version: u64,
+}
+
+static NEXT_CONNECTION_ID: AtomicU64 = AtomicU64::new(0);
+
+struct PooledReader {
+    connection: Connection,
+    id: u64,
+}
+
+impl PooledReader {
+    fn open(path: &Path) -> DbResult<Self> {
+        Ok(Self {
+            connection: open_readonly_conn(path)?,
+            id: NEXT_CONNECTION_ID.fetch_add(1, Ordering::Relaxed),
+        })
+    }
+}
+
 struct TwilightDbInner {
     db_path: Option<PathBuf>,
     writer_tx: Mutex<Option<Sender<WriteTask>>>,
     writer_handle: Mutex<Option<JoinHandle<()>>>,
-    readers: Mutex<Vec<Connection>>,
+    readers: Mutex<Vec<PooledReader>>,
     max_readers: usize,
+    memory_connection_id: Option<u64>,
     archive: Mutex<Option<crate::metadata_work::ArchiveReader>>,
 }
 
@@ -77,7 +102,7 @@ impl TwilightDb {
         let pool_cap = max_readers.max(1);
         let mut readers = Vec::with_capacity(pool_cap);
         for _ in 0..pool_cap.min(2) {
-            readers.push(open_readonly_conn(&path)?);
+            readers.push(PooledReader::open(&path)?);
         }
 
         let (tx, rx) = bounded::<WriteTask>(512);
@@ -92,6 +117,7 @@ impl TwilightDb {
                 archive: Mutex::default(),
                 readers: Mutex::new(readers),
                 max_readers: pool_cap,
+                memory_connection_id: None,
             }),
         })
     }
@@ -114,6 +140,7 @@ impl TwilightDb {
                 archive: Mutex::default(),
                 readers: Mutex::new(Vec::new()),
                 max_readers: 0,
+                memory_connection_id: Some(NEXT_CONNECTION_ID.fetch_add(1, Ordering::Relaxed)),
             }),
         })
     }
@@ -150,19 +177,51 @@ impl TwilightDb {
         let Some(path) = self.inner.db_path.as_deref() else {
             return self.write_raw(|conn| f(conn));
         };
+        self.with_reader(path, |reader| f(&reader.connection))
+    }
 
-        let mut conn = {
+    /// Samples the version before loading cached data. A different result requires reloading.
+    /// A pool connection change also invalidates the token because SQLite versions are local
+    /// to each reader. The read-only readers observe commits from every writer connection.
+    pub fn read_version(&self) -> DbResult<ReadVersion> {
+        let Some(path) = self.inner.db_path.as_deref() else {
+            // An in-memory database has only the owner connection. Count its own changes.
+            return self.read(|conn| {
+                Ok(ReadVersion {
+                    connection: self.inner.memory_connection_id.expect("in-memory owner"),
+                    version: conn.total_changes(),
+                })
+            });
+        };
+        self.with_reader(path, |reader| {
+            let version = reader
+                .connection
+                .prepare_cached("PRAGMA main.data_version")?
+                .query_row([], |row| row.get(0))?;
+            Ok(ReadVersion {
+                connection: reader.id,
+                version,
+            })
+        })
+    }
+
+    fn with_reader<R>(
+        &self,
+        path: &Path,
+        f: impl FnOnce(&PooledReader) -> DbResult<R>,
+    ) -> DbResult<R> {
+        let reader = {
             let mut pool = self.inner.readers.lock();
             pool.pop()
         };
-        if conn.is_none() {
-            conn = Some(open_readonly_conn(path)?);
-        }
-        let conn = conn.expect("reader connection initialized");
-        let res = f(&conn);
+        let reader = match reader {
+            Some(reader) => reader,
+            None => PooledReader::open(path)?,
+        };
+        let res = f(&reader);
         let mut pool = self.inner.readers.lock();
         if pool.len() < self.inner.max_readers {
-            pool.push(conn);
+            pool.push(reader);
         }
         res
     }
@@ -272,9 +331,9 @@ impl TwilightDb {
             conn.execute_batch("PRAGMA shrink_memory;")?;
             Ok(())
         })?;
-        let mut readers = self.inner.readers.lock();
-        for conn in readers.iter_mut() {
-            let _ = conn.execute_batch("PRAGMA shrink_memory;");
+        let readers = self.inner.readers.lock();
+        for reader in readers.iter() {
+            let _ = reader.connection.execute_batch("PRAGMA shrink_memory;");
         }
         Ok(())
     }
