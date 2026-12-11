@@ -38,7 +38,7 @@ fn pointer(h:H,id:&str,select:bool,cx:&mut AsyncApp)->anyhow::Result<()>{
         Ok::<_,anyhow::Error>(())
     })??;Ok(())
 }
-fn scroll(h:H,dy:f32,cx:&mut AsyncApp)->anyhow::Result<()>{
+pub(super) fn scroll(h:H,dy:f32,cx:&mut AsyncApp)->anyhow::Result<()>{
     cx.update_window(h.into(),|_,w,cx|{w.dispatch_event(PlatformInput::Scroll(ScrollEvent{position:point(px(670.),px(450.)),delta:ScrollDelta::Pixels(point(px(0.),px(dy))),..Default::default()}),cx);})?;Ok(())
 }
 fn card(h:H,prefix:&str,cx:&mut AsyncApp)->anyhow::Result<String>{
