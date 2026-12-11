@@ -204,8 +204,10 @@ use gpui::{
 use search_local_detail::{HistoryEntry, LocalDetailTarget};
 use tracing::{info, warn};
 use twilight_core::library_view::LibraryView;
-use twilight_core::tae::analysis::VisualizationLease;
-use twilight_core::tae::types::{EqBand as TaeEqBand, VisualizationOptions};
+use twilight_core::tae::types::{EqBand as TaeEqBand, OutputStageStatus, PlaybackInfo};
+
+#[path = "audio_presentation.rs"]
+mod audio_presentation;
 use twilight_core::twilight_db::library::{
     LibraryQuery, LibrarySort, SortDirection,
 };
@@ -630,7 +632,13 @@ pub struct TwilightDesktopApp {
     pub(in crate::app_controller) search_metadata_origins: Vec<search_controller::metadata::Origin>,
     pub(crate) runtime_error: Option<String>,
     pub(in crate::app_controller) notice_store: shell_notices::NoticeStore,
-    pub(crate) _vis_lease: Option<VisualizationLease>,
+    audio_presentation: Option<audio_presentation::AudioPresentation>,
+    audio_presentation_suspended: bool,
+    spectrum_lease_active: bool,
+    observed_output_stage: Option<OutputStageStatus>,
+    last_output_stage_poll: Option<Instant>,
+    cast_playback_info: Option<PlaybackInfo>,
+    last_cast_info_poll: Option<Instant>,
     pub(crate) active_track_index: usize,
     pub(crate) seed_bundle: SeededStateBundle,
     pub(crate) tour_covers: TourCoverAssets,
@@ -1003,7 +1011,13 @@ impl TwilightDesktopApp {
             playlist_create_cancel: None,
             runtime_error: None,
             notice_store: Default::default(),
-            _vis_lease: None,
+            audio_presentation: None,
+            audio_presentation_suspended: false,
+            spectrum_lease_active: false,
+            observed_output_stage: None,
+            last_output_stage_poll: None,
+            cast_playback_info: None,
+            last_cast_info_poll: None,
             active_track_index: initial_track_index,
             seed_bundle: bundle,
             tour_covers,
@@ -1098,11 +1112,14 @@ impl TwilightDesktopApp {
 
                 let keep_going = weak_app
                     .update_in(cx, |app, win, cx| {
+                        let had_events = !events.is_empty();
                         for ev in events {
                             app.dispatch_app_event(ev, win, cx);
                         }
                         app.tick_live_state(win, cx);
-                        cx.notify();
+                        if had_events {
+                            cx.notify();
+                        }
                     })
                     .is_ok();
 
@@ -3257,7 +3274,7 @@ impl TwilightDesktopApp {
         } else {
             None
         };
-        self.shell.update(cx, |shell, _| {
+        self.shell.update(cx, |shell, cx| {
             if track_changed && current.is_none() {
                 shell.model.queue.open = false;
                 shell.model.volume_drawer_open = false;
@@ -3333,6 +3350,7 @@ impl TwilightDesktopApp {
                 shell.model.queue.undo_label = None;
                 shell.queue_rows = None;
             }
+            cx.notify();
         });
         self.sync_queue_workspace(cx);
         self.refresh_palette(cx);
@@ -3357,7 +3375,8 @@ impl TwilightDesktopApp {
         }else{None};
         let hifi=&self.shell.read(cx).model.hifi;let lyric_rate=hifi.playback_rate;
         let accent=if hifi.use_cover_theme{hifi.cover_color.unwrap_or(0x1a73e8)}else{0x7c4dff};
-        self.playing_music.update(cx, |page, _| {
+        let immersive = self.shell.read(cx).model.window.immersive;
+        self.playing_music.update(cx, |page, cx| {
             if let Some(meta)=technical {page.bind_instrument(occurrence,meta);}
             if page.model.is_playing && !playback.is_playing {page.pause_instrument();}
             page.stage.fallback_color=accent;page.stage.playback_rate=lyric_rate;
@@ -3378,9 +3397,62 @@ impl TwilightDesktopApp {
                 model.lines.clear();
             }
             if track_changed {page.lyrics_changed();}
+            if immersive {
+                cx.notify();
+            }
         });
         if self.playing_lyrics.occurrence.as_deref()!=current.map(|e|e.entry_id.as_str()) || track_changed{
             self.sync_live_lyrics(current,cx);
+        }
+    }
+
+    fn project_playback_clock(
+        &mut self,
+        runtime: &TwilightRuntime,
+        state: &twilight_core::PlaybackCoordinatorState,
+        refresh_metadata: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let model = &self.shell.read(cx).model;
+        let clock = &state.clock;
+        let queue = state.window.as_ref().map(|window| &window.queue);
+        let entry = state.window.as_ref().and_then(|window| window.current.as_ref());
+        let transport_changed = model.playback.is_playing != (clock.state == PlaybackTransportState::Playing)
+            || model.playback.is_buffering != (clock.state == PlaybackTransportState::Loading)
+            || model.playback.track_id.as_deref() != entry.map(|entry| entry.track_id.as_str())
+            || model.queue.selected_entry_id.as_deref() != entry.map(|entry| entry.entry_id.as_str())
+            || queue.is_some_and(|queue| queue.id != model.queue.queue_id
+                || queue.revision.max(0) as u64 != model.queue.revision)
+            || queue.is_none() && !model.queue.queue_id.is_empty()
+            || model.playback.volume != state.volume as f32
+            || model.hifi.sleep_timer != state.sleep_timer
+            || model.playback.is_live && model.playback.stream_title != state.stream_title;
+        if refresh_metadata || transport_changed {
+            self.project_playback(runtime, state, cx);
+            if transport_changed {
+                cx.notify();
+            }
+            return;
+        }
+        let duration = if clock.duration.is_finite() && clock.duration > 0. {
+            clock.duration
+        } else {
+            entry.map_or(0., twilight_core::playback::entry_duration_seconds)
+        };
+        let immersive = model.window.immersive;
+        if model.playback.position_sec != clock.position || model.playback.duration_sec != duration {
+            self.shell.update(cx, |shell, cx| {
+                shell.model.playback.position_sec = clock.position;
+                shell.model.playback.duration_sec = duration;
+                cx.notify();
+            });
+            self.playing_music.update(cx, |page, cx| {
+                page.model.position_sec = clock.position;
+                page.model.duration_sec = duration;
+                if immersive {
+                    cx.notify();
+                }
+            });
         }
     }
 
@@ -3829,10 +3901,23 @@ impl TwilightDesktopApp {
         self.sync_secondary_windows(cx);
     }
 
+    pub(crate) fn suspend_audio_presentation(&mut self) -> Vec<tokio::task::JoinHandle<()>> {
+        self.audio_presentation_suspended = true;
+        self.spectrum_lease_active = false;
+        self.audio_presentation.take().map(|audio| audio.stop())
+            .into_iter().chain(self.dsp_domain.stop_polling()).collect()
+    }
+
+    pub(crate) fn resume_audio_presentation(&mut self) {
+        self.audio_presentation_suspended = false;
+    }
+
     fn tick_live_state(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.tick_local_domain();
         self.tick_window_domain();
-        self.tick_dsp_domain();
+        if !self.audio_presentation_suspended {
+            self.tick_dsp_domain(_window, cx);
+        }
         self.tick_settings_domain(cx);
         self.tick_appearance_domain(cx);
         self.tick_plugins_domain(cx);
@@ -3853,8 +3938,19 @@ impl TwilightDesktopApp {
         }
         let now = Instant::now();
         self.last_tick = now;
+        let telemetry_due = now.duration_since(self.last_telemetry_poll) >= Duration::from_millis(500);
+        if telemetry_due {
+            self.last_telemetry_poll = now;
+            // Controllers that project shared panels still publish at their
+            // polling cadence. Playback-only changes notify their own views.
+            cx.notify();
+        }
         if let Ok(mut shared) = self.shared.lock() {
-            shared.settings_workspace.window_lifecycle.ready = crate::desktop_session::ready(cx);
+            let ready = crate::desktop_session::ready(cx);
+            if shared.settings_workspace.window_lifecycle.ready != ready {
+                shared.settings_workspace.window_lifecycle.ready = ready;
+                cx.notify();
+            }
         }
 
         if self.is_tour_mode {
@@ -3862,14 +3958,16 @@ impl TwilightDesktopApp {
             let now_ms = now_epoch_ms().max(0) as u64;
             if let Some(handle) = &self.mini_player_win {
                 let _ = handle.update(cx, |w, _, cx| {
-                    let _ = w.step_animations(now, now_ms);
-                    cx.notify();
+                    if w.step_animations(now, now_ms) {
+                        cx.notify();
+                    }
                 });
             }
             if let Some(handle) = &self.dynamic_island_win {
                 let _ = handle.update(cx, |w, _, cx| {
-                    let _ = w.tick(now, now_ms);
-                    cx.notify();
+                    if w.tick(now, now_ms) {
+                        cx.notify();
+                    }
                 });
             }
             return;
@@ -3891,7 +3989,8 @@ impl TwilightDesktopApp {
             }
             self.provider_accounts.update(cx,|a,cx|a.probe_title(cx));
             let art=rt.artwork().revision();
-            if art!=self.last_artwork_revision{self.last_artwork_revision=art;self.sync_account_badge(cx);self.local_pages.update(cx,|lp,cx|{crate::library_projection::refresh_ncm_toplist_covers(&rt,&mut lp.model.ncm_toplists);cx.notify();});self.provider_library.update(cx,|_,cx|cx.notify());self.discovery_pages.update(cx,|v,cx|v.artwork_changed(cx));self.artist_profile.update(cx,|v,cx|v.artwork_changed(cx));self.provider_accounts.update(cx,|_,cx|cx.notify());self.cloud_library.update(cx,|_,cx|cx.notify());self.shell.update(cx,|_,cx|cx.notify());cx.notify();}
+            let artwork_changed = art != self.last_artwork_revision;
+            if artwork_changed{self.last_artwork_revision=art;self.sync_account_badge(cx);self.local_pages.update(cx,|lp,cx|{crate::library_projection::refresh_ncm_toplist_covers(&rt,&mut lp.model.ncm_toplists);cx.notify();});self.provider_library.update(cx,|_,cx|cx.notify());self.discovery_pages.update(cx,|v,cx|v.artwork_changed(cx));self.artist_profile.update(cx,|v,cx|v.artwork_changed(cx));self.provider_accounts.update(cx,|_,cx|cx.notify());self.cloud_library.update(cx,|_,cx|cx.notify());self.shell.update(cx,|_,cx|cx.notify());cx.notify();}
             let initial_catalog = self.catalog_updates.is_none();
             let catalog = self
                 .catalog_updates
@@ -3914,6 +4013,7 @@ impl TwilightDesktopApp {
                 if let Ok(mut state) = self.shared.lock() {
                     project_scan(&snapshot, &mut state.settings_workspace);
                 }
+                cx.notify();
                 if snapshot.job_id > 0 && !snapshot.state.is_active() {
                     self.refresh_library(cx);
                 }
@@ -3921,7 +4021,7 @@ impl TwilightDesktopApp {
             self.project_podcast_progress(&rt);
             let playback = rt.app().playback().try_snapshot();
             if let Some(st) = &playback {
-                self.project_playback(&rt, st, cx);
+                self.project_playback_clock(&rt, st, telemetry_due || artwork_changed, cx);
                 let page=self.playing_music.read(cx);let active=self.shell.read(cx).model.window.immersive&&!page.model.visualizer_open;
                 if active || self.movie.has_surface_work() || self.shell.read(cx).model.window.mv_cinema_active {
                 let projection=self.movie.sync(&rt,st,active,page.stage.mv_dark_text,cx);
@@ -3935,12 +4035,21 @@ impl TwilightDesktopApp {
                 let on_controls=shell.window.mv_cinema_revealed && hover && (y<=40.||bar||(y<103.&&(x<175.||x>w-100.)));
                 let hold=on_controls||self.playing_music.read(cx).holds_movie_chrome()||shell.volume_drawer_open||shell.queue.open||shell.hifi.open;
                 let shown=self.cinema.tick(cinema,hover.then_some((x,y)),h,hold,Instant::now());
-                self.shell.update(cx,|s,_|{s.model.window.mv_cinema_active=cinema;s.model.window.mv_cinema_revealed=shown;});
-                self.playing_music.update(cx,|page,_|{
+                let chrome_changed = shell.window.mv_cinema_active != cinema || shell.window.mv_cinema_revealed != shown;
+                if chrome_changed {
+                    self.shell.update(cx, |s, cx| {
+                        s.model.window.mv_cinema_active = cinema;
+                        s.model.window.mv_cinema_revealed = shown;
+                        cx.notify();
+                    });
+                    cx.notify();
+                }
+                self.playing_music.update(cx,|page,cx|{
                     if !cinema{page.reset_movie_hover();}
                     page.movie_animating=projection.advancing;page.model.mv_chrome_revealed=shown;
                     page.model.movie=projection.controls;page.model.mv_mode=projection.mode;page.model.mv_original_audio=projection.wanted;
                     page.model.mv_enabled=projection.surface.is_some();page.mv_surface=projection.surface;
+                    cx.notify();
                 });
                 if let Some(note)=projection.notice{self.report_error(note,cx);}
                 }
@@ -3954,15 +4063,67 @@ impl TwilightDesktopApp {
             let stage_visualizer=stage_visible && playing_stage.model.visualizer_open;
             let stage_reacts=stage_visible && !stage_visualizer && playing_stage.stage.backdrop==twilight_core::NowPlayingBackground::Fluid && playing_stage.stage.full_motion && playing_stage.stage.fluid.audio_reactive && playing_stage.model.is_playing;
             let analyzer_running=stage_visualizer && playing_stage.instrument_visible() && playing_stage.model.is_playing;
-            let show_spectrum=self.dynamic_island_win.is_some() || analyzer_running || stage_reacts || (!geometry.presentation.hidden && geometry.visualizer_stage_height_px>0.);
-            if !show_spectrum {self._vis_lease.take();}
-            else if self._vis_lease.is_none(){self._vis_lease=rt.app().playback().acquire_visualization_lease().ok();}
+            let compact_visible = _window.is_visible() && reserve > 0. && geometry.visualizer_stage_height_px > 0.;
+            let spectrum_mode = if analyzer_running && _window.is_visible() {
+                audio_presentation::SpectrumMode::Analyzer
+            } else if self.dynamic_island_win.is_some() || (stage_reacts && _window.is_visible()) || compact_visible {
+                audio_presentation::SpectrumMode::Compact
+            } else {
+                audio_presentation::SpectrumMode::Off
+            };
             if stage_visualizer && !analyzer_running && self.playing_music.read(cx).instrument_active() {
                 self.playing_music.update(cx,|p,cx|{p.pause_instrument();cx.notify()});
             }
-            let options=if analyzer_running {VisualizationOptions{spectrum_points:4096,waveform_points:256,spectrogram_frames:0,oscilloscope_points:0,visualizer_bar_count:140,..Default::default()}} else {VisualizationOptions::default()};
-            if !rt.app().playback().audio_recovery_state().busy() && self._vis_lease.is_some() && let Ok(vis) = rt.app().playback().sample_visualization(&options)
+            let hifi_open = self.shell.read(cx).model.hifi.open && _window.is_visible();
+            if !hifi_open {
+                self.last_output_stage_poll = None;
+                self.observed_output_stage = None;
+            }
+            let poll_stage = hifi_open && self.last_output_stage_poll
+                .is_none_or(|last| now.duration_since(last) >= Duration::from_millis(500));
+            let casting = rt.app().playback().is_managed_cast();
+            if !casting {
+                self.cast_playback_info = None;
+                self.last_cast_info_poll = None;
+            }
+            let poll_cast = casting && self.last_cast_info_poll
+                .is_none_or(|last| now.duration_since(last) >= Duration::from_millis(500));
+            let demand = audio_presentation::Demand {
+                spectrum: spectrum_mode,
+                occurrence: self.shell.read(cx).model.queue.selected_entry_id.clone(),
+                clock_epoch: playback.as_ref().map(|state| state.clock.epoch),
+            };
+            let sample = self.audio_presentation.as_mut().and_then(|audio| audio.take_sample());
+            let mut spectrum = None;
+            if let Some(sample) = sample {
+                self.spectrum_lease_active = sample.lease_active;
+                if hifi_open && sample.polled_output_stage {
+                    self.observed_output_stage = sample.output_stage;
+                }
+                if casting && sample.polled_cast {
+                    self.cast_playback_info = sample.cast_playback_info;
+                }
+                if playback.is_some() && sample.demand == demand {
+                    spectrum = sample.spectrum;
+                }
+            }
+            if !self.audio_presentation_suspended
+                && ((spectrum_mode != audio_presentation::SpectrumMode::Off && playback.is_some())
+                    || self.spectrum_lease_active || poll_stage || poll_cast)
             {
+                let audio = self.audio_presentation.get_or_insert_with(|| {
+                    audio_presentation::AudioPresentation::new(rt.clone(), cx)
+                });
+                if audio.request(demand, poll_stage, poll_cast) {
+                    if poll_stage {
+                        self.last_output_stage_poll = Some(now);
+                    }
+                    if poll_cast {
+                        self.last_cast_info_poll = Some(now);
+                    }
+                }
+            }
+            if let Some(vis) = spectrum {
                 let spec: Vec<f32> = vis.spectrum.iter().take(256).map(|&v| v as f32).collect();
                 let wave: Vec<f32> = vis.waveform.iter().take(256).map(|&v| v as f32).collect();
                 if stage_reacts || stage_visualizer{
@@ -3976,13 +4137,17 @@ impl TwilightDesktopApp {
                         cx.notify();
                     });
                 }
-                self.shell.update(cx, |sh, _| {
-                    sh.model.playback.spectrum = spec.clone();
-                    sh.model.playback.waveform = wave.clone();
+                self.shell.update(cx, |sh, cx| {
+                    if sh.model.playback.spectrum != spec || sh.model.playback.waveform != wave {
+                        sh.model.playback.spectrum = spec;
+                        sh.model.playback.waveform = wave;
+                        if compact_visible {
+                            cx.notify();
+                        }
+                    }
                 });
             }
-            if now.duration_since(self.last_telemetry_poll) >= Duration::from_millis(500) {
-                self.last_telemetry_poll = now;
+            if telemetry_due {
                 let loudness_progress = {
                     let m = &self.local_pages.read(cx).model.maintenance;
                     m.loudness_running
@@ -4004,7 +4169,15 @@ impl TwilightDesktopApp {
                 self.observe_wizard(cx);
                 self.observe_album_preview(cx);
                 self.refresh_settings_projection();
-                if !rt.app().playback().audio_recovery_state().busy() && let Ok(Some(info)) = rt.app().playback().native_playback_info() {
+                let occurrence = playback.as_ref()
+                    .and_then(|s| s.window.as_ref()?.current.as_ref())
+                    .map(|e| e.entry_id.as_str());
+                let observed = rt.app().playback().observed_native_playback_info(occurrence);
+                let info = if casting { self.cast_playback_info.as_ref() } else { observed.as_deref() };
+                if playback.is_some()
+                    && !rt.app().playback().audio_recovery_state().busy()
+                    && let Some(info) = info
+                {
                     let out = &info.output_info;
                     if let Ok(mut state)=self.shared.lock(){crate::playback_settings::project_runtime(&info,&mut state.settings_workspace.playback);}
                     let entry = playback
@@ -4075,8 +4248,7 @@ impl TwilightDesktopApp {
                     let has_track=entry.is_some();
                     let live=self.shell.read(cx).model.hifi.open.then(||{
                         let settings=rt.app().settings().snapshot();
-                        let stage=rt.app().playback().native().and_then(|n|n.engine.dsp_graph_status().ok()).map(|g|g.output_stage);
-                        (settings,stage,rt.app().resolved_locale())
+                        (settings,self.observed_output_stage.as_ref(),rt.app().resolved_locale())
                     });
                     self.shell.update(cx, |sh, _| {
                         let h = &mut sh.model.hifi;
@@ -4119,7 +4291,7 @@ impl TwilightDesktopApp {
                         sh.model.hifi.dsp_active = info.dsp_active;
                         if let Some((settings,stage,locale))=&live{
                             let rq=serde_json::to_value(settings.audio_processing.resampler_quality).unwrap_or_default();
-                            sh.model.hifi.project_signal(&info,format,&settings.audio_processing,settings.audio_exclusive_mode,*locale,stage.as_ref(),rq.as_str().unwrap_or("native"));
+                            sh.model.hifi.project_signal(&info,format,&settings.audio_processing,settings.audio_exclusive_mode,*locale,*stage,rq.as_str().unwrap_or("native"));
                         }
                     });
                     if let Ok(mut g) = self.shared.lock() {
@@ -4250,7 +4422,7 @@ impl TwilightDesktopApp {
                     "mode": sh.player_bar_mode,
                     "visibility": sh.player_bar_visibility,
                     "revealed": sh.auto_hide_revealed,
-                    "spectrumLease": self._vis_lease.is_some(),
+                    "spectrumLease": self.spectrum_lease_active,
                     "streamTitle": stream_title_str,
                     "presentation": twilight_shell::player_bar::resolve_player_bar_geometry(sh).presentation,
                 });

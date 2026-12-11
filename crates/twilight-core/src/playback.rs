@@ -1179,6 +1179,7 @@ pub struct PlaybackCoordinator {
     automix: playback_automix::Observer,
     hotplug: Mutex<HotplugPollState>,
     last_engine_generation: AtomicU64,
+    observed_native: Mutex<Option<NativePlaybackObservation>>,
     engine_events: Mutex<EngineEventInbox>,
     pub(crate) provider_slots:Arc<crate::hub::provider_audio::Slots>,
     native: OnceLock<NativeAudioStack>,
@@ -1323,6 +1324,12 @@ struct HotplugPollState {
     last_diag_signature: String,
 }
 
+struct NativePlaybackObservation {
+    generation: u64,
+    entry_id: Option<String>,
+    info: Arc<PlaybackInfo>,
+}
+
 struct NativeWindowCursor {
     items: Vec<TaeQueueItem>,
     revision: u64,
@@ -1420,6 +1427,7 @@ impl PlaybackCoordinator {
             automix,
             hotplug: Mutex::new(HotplugPollState::default()),
             last_engine_generation: AtomicU64::new(last_gen),
+            observed_native: Mutex::new(None),
             engine_events: Mutex::new(EngineEventInbox::from_rx(engine_events)),
             db,
             native: native.map(OnceLock::from).unwrap_or_default(),
@@ -4411,6 +4419,23 @@ impl PlaybackCoordinator {
         stack.engine.playback_info().map(Some).map_err(Into::into)
     }
 
+    /// Reuses the coordinator's last host poll for presentation. Queue metadata
+    /// only consumes decoder facts from the same acknowledged occurrence.
+    pub fn observed_native_playback_info(
+        &self,
+        entry_id: Option<&str>,
+    ) -> Option<Arc<PlaybackInfo>> {
+        let stack = self.native.get()?;
+        let cached = self.observed_native.lock();
+        let cached = cached.as_ref()?;
+        if cached.generation != stack.engine.generation()
+            || entry_id.is_some() && cached.entry_id.as_deref() != entry_id
+        {
+            return None;
+        }
+        Some(Arc::clone(&cached.info))
+    }
+
     fn is_automatic_queue(&self, queue_id: &str) -> bool {
         self.db
             .read(|c| {
@@ -4798,9 +4823,18 @@ impl PlaybackCoordinator {
         win: &QueuePlaybackWindow,
         mode: PlaybackOrderMode,
     ) -> Vec<TaeQueueItem> {
+        let is_auto = win.queue.source_kind == "streaming" && self.is_automatic_queue(&win.queue.id);
+        self.native_items_for_queue(win, mode, is_auto)
+    }
+
+    fn native_items_for_queue(
+        &self,
+        win: &QueuePlaybackWindow,
+        mode: PlaybackOrderMode,
+        is_auto: bool,
+    ) -> Vec<TaeQueueItem> {
         self.provider_slots.bind(win);
         let mut items = Vec::with_capacity(2);
-        let is_auto = self.is_automatic_queue(&win.queue.id);
         if !is_auto {
             for entry in win.current.iter().chain(win.next.iter().filter(|next| {
                 win.current
@@ -4959,7 +4993,10 @@ impl PlaybackCoordinator {
     /// Adopts native progress and natural advancement. An acknowledged rebind replaces only
     /// lookahead; it never calls load/play/seek on a stream already owned by the engine.
     fn poll_native(&self, now_ms: i64) -> CoreResult<()> {
-        if self.is_managed_cast(){return Ok(())}
+        if self.is_managed_cast() {
+            *self.observed_native.lock() = None;
+            return Ok(());
+        }
         let Some(stack) = self.native.get() else {
             return Ok(());
         };
@@ -4972,8 +5009,9 @@ impl PlaybackCoordinator {
         }
         let epoch = self.clock.lock().snapshot().epoch;
         let info = match stack.engine.playback_info() {
-            Ok(info) => info,
+            Ok(info) => Arc::new(info),
             Err(err) => {
+                *self.observed_native.lock() = None;
                 let gen_after = stack.engine.generation();
                 let post_crash = self.drain_host_crash_events(expected_gen);
                 if post_crash
@@ -4997,6 +5035,17 @@ impl PlaybackCoordinator {
         self.sync_auto_dsp_scene_if_changed(stack, &info);
         self.poll_hotplug_if_due(stack, &info, now_ms);
         let mut cursor_guard = self.native_window.lock();
+        let entry_id = cursor_guard
+            .as_ref()
+            .filter(|cursor| !cursor.failed && cursor.revision == info.queue_revision)
+            .and_then(|cursor| cursor.items.get(usize::try_from(info.queue_index).ok()?))
+            .filter(|item| item.source == info.source)
+            .map(|item| item.id.clone());
+        *self.observed_native.lock() = Some(NativePlaybackObservation {
+            generation: gen_now,
+            entry_id,
+            info: Arc::clone(&info),
+        });
         let Some(cursor) = cursor_guard.as_mut() else {
             return Ok(());
         };
@@ -5026,7 +5075,7 @@ impl PlaybackCoordinator {
                 .current_window()
                 .cloned()
                 .ok_or_else(|| CoreError::Conflict("native queue has no SQLite window".into()))?;
-            let is_auto = self.is_automatic_queue(&win.queue.id);
+            let is_auto = win.queue.source_kind == "streaming" && self.is_automatic_queue(&win.queue.id);
             let advanced = win.current.as_ref().is_none_or(|c| c.entry_id != item.id);
             if advanced {
                 let expected_next = win
@@ -5173,7 +5222,7 @@ impl PlaybackCoordinator {
         } else {
             cursor.preferences_rev
         };
-        let items = self.native_items(&win, mode);
+        let items = self.native_items_for_queue(&win, mode, is_auto);
         let native_mode = to_native_play_mode_str(mode);
         let mut rebound_items = false;
         if cursor.items != items || cursor.mode != native_mode || cursor.preferences_rev != pref_rev {

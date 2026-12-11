@@ -827,17 +827,25 @@ impl DesktopLyricsWindow {
         self.session = session;
     }
 
-    pub fn push_clock(&mut self, next: DesktopLyricsClockSnapshot) {
+    /// Applies the ordered clock update and reports whether it affects the display.
+    pub fn push_clock(&mut self, next: DesktopLyricsClockSnapshot) -> bool {
         if self.clock_initialized
             && (next.epoch < self.clock.epoch
                 || (next.epoch == self.clock.epoch && next.sequence <= self.clock.sequence))
         {
-            return;
+            return false;
         }
+        let changed = !self.clock_initialized
+            || next.state == DesktopLyricsTransportState::Playing
+            || next.state != self.clock.state
+            || next.epoch != self.clock.epoch
+            || next.position_ms != self.clock.position_ms
+            || next.rate != self.clock.rate;
         self.clock = next;
         self.clock_initialized = true;
         self.clock_received_at = Instant::now();
         self.refresh_pause_hide(self.clock_received_at);
+        changed
     }
 
     /// Interpolates live lyric clock position in milliseconds (`position_ms + lyric_offset_ms`).

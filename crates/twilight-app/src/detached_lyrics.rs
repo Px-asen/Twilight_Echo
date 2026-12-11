@@ -49,7 +49,9 @@ impl DesktopSession {
             self.detached_lyrics.cancel();
             return;
         };
-        let state = runtime.app().playback().snapshot();
+        let Some(state) = runtime.app().playback().try_snapshot() else {
+            return;
+        };
         let entry = state.window.as_ref().and_then(|w| w.current.as_ref());
         let Some(token) = self
             .detached_lyrics
@@ -68,7 +70,11 @@ impl DesktopSession {
             ..Default::default()
         };
         if let Some(entry) = entry {
-            let summary = crate::app_controller::live_mini_snapshot(runtime).track;
+            let summary = crate::app_controller::window_integrations_controller::mini_snapshot_from_state(
+                runtime,
+                &state,
+                crate::app_controller::now_epoch_ms().max(0) as u64,
+            ).track;
             session.track = Some(DesktopLyricsTrackSummary {
                 id: entry.track_id.clone(),
                 title: summary
@@ -128,7 +134,16 @@ impl DesktopSession {
         let Some(runtime) = &self.context.runtime else {
             return;
         };
-        let state = runtime.app().playback().snapshot();
+        let Some(state) = runtime.app().playback().try_snapshot() else {
+            if self.detached_lyrics.accepts(token, occurrence, Some(occurrence)) {
+                self.context.send(SessionCommand::DetachedLyrics {
+                    token,
+                    occurrence: occurrence.to_owned(),
+                    result,
+                });
+            }
+            return;
+        };
         let current = state.window.as_ref().and_then(|w| w.current.as_ref());
         if !self
             .detached_lyrics

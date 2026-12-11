@@ -530,6 +530,8 @@ struct DesktopSession {
     shutdown_complete: bool,
     ready: bool,
     initialization: Option<tokio::task::JoinHandle<()>>,
+    playback_tick: Option<tokio::task::JoinHandle<()>>,
+    retiring_audio_presentation: Vec<tokio::task::JoinHandle<()>>,
     detached_lyrics: detached_lyrics::Pending,
     last_error: Option<String>,
     audit_path: Option<PathBuf>,
@@ -619,6 +621,8 @@ impl DesktopSession {
             shutdown_complete: false,
             ready: false,
             initialization: None,
+            playback_tick: None,
+            retiring_audio_presentation: Vec::new(),
             detached_lyrics: Default::default(),
             last_error: error,
             audit_path: std::env::var_os("TWILIGHT_GPUI_AUDIT_STATE")
@@ -802,6 +806,8 @@ impl DesktopSession {
                 .then(|| session.context.runtime.clone())
                 .flatten();
             let initialization = session.initialization.take();
+            let playback_tick = session.playback_tick.take();
+            let audio_presentation = session.suspend_audio_presentation(cx);
             if let Some(task) = &initialization {
                 task.abort();
             }
@@ -822,6 +828,12 @@ impl DesktopSession {
             let debug_session = session.context.debug_session.clone();
             let task = gpui_tokio::Tokio::spawn(cx, async move {
                 if let Some(task) = initialization {
+                    let _ = task.await;
+                }
+                if let Some(task) = playback_tick {
+                    let _ = task.await;
+                }
+                for task in audio_presentation {
                     let _ = task.await;
                 }
                 let _ = telemetry.end_session().await;
@@ -1026,10 +1038,12 @@ impl DesktopSession {
             }
             self.taskbar_hook.take();
             if let Some(main) = self.main {
-                main.update(cx, |view, window, cx| {
-                    view.unload_presentation(cx);
+                let retiring = main.update(cx, |view, window, cx| {
+                    let retiring = view.unload_presentation(cx);
                     window.remove_window();
+                    retiring
                 })?;
+                self.track_retiring_audio_presentation(retiring);
                 self.main = None;
             }
             self.main_hwnd = None;
@@ -1135,6 +1149,8 @@ impl DesktopSession {
         }
         self.quitting = true;
         let initialization = self.initialization.take();
+        let playback_tick = self.playback_tick.take();
+        let audio_presentation = self.suspend_audio_presentation(cx);
         if let Some(task) = &initialization {
             task.abort();
         }
@@ -1156,6 +1172,12 @@ impl DesktopSession {
             if let Some(task) = initialization {
                 let _ = task.await;
             }
+            if let Some(task) = playback_tick {
+                let _ = task.await;
+            }
+            for task in audio_presentation {
+                let _ = task.await;
+            }
             let _ = context.telemetry.end_session().await;
             context.debug_session.flush_on_shutdown();
             discord.disconnect().await;
@@ -1167,6 +1189,20 @@ impl DesktopSession {
             context.send(SessionCommand::QuitFinished(result));
         })
         .detach();
+    }
+
+    fn track_retiring_audio_presentation(&mut self, retiring: Vec<tokio::task::JoinHandle<()>>) {
+        self.retiring_audio_presentation.retain(|task| !task.is_finished());
+        self.retiring_audio_presentation.extend(retiring);
+    }
+
+    fn suspend_audio_presentation(&mut self, cx: &mut App) -> Vec<tokio::task::JoinHandle<()>> {
+        if let Some(main) = self.main
+            && let Ok(retiring) = main.update(cx, |view, _, _| view.suspend_audio_presentation())
+        {
+            self.track_retiring_audio_presentation(retiring);
+        }
+        std::mem::take(&mut self.retiring_audio_presentation)
     }
 
     fn retry_runtime(&mut self, cx: &mut Context<Self>) -> anyhow::Result<()> {
@@ -1189,10 +1225,12 @@ impl DesktopSession {
             self.context.publish(cx);
             self.save_checkpoint(cx)?;
             if let Some(main) = self.main {
-                main.update(cx, |view, window, cx| {
-                    view.unload_presentation(cx);
+                let retiring = main.update(cx, |view, window, cx| {
+                    let retiring = view.unload_presentation(cx);
                     window.remove_window();
+                    retiring
                 })?;
+                self.track_retiring_audio_presentation(retiring);
                 self.main = None;
             }
             self.main_hwnd = None;
@@ -1221,6 +1259,21 @@ impl DesktopSession {
                 }
             }
         }
+    }
+
+    fn schedule_playback_tick(&mut self, runtime: &Arc<TwilightRuntime>, cx: &App) {
+        if self.initialization.as_ref().is_some_and(|task| !task.is_finished())
+            || self.playback_tick.as_ref().is_some_and(|task| !task.is_finished())
+        {
+            return;
+        }
+        let runtime = Arc::clone(runtime);
+        let context = self.context.clone();
+        self.playback_tick = Some(gpui_tokio::Tokio::handle(cx).spawn_blocking(move || {
+            if let Err(error) = runtime.app().playback().tick(now_epoch_ms()) {
+                context.send(SessionCommand::Error(error.to_string()));
+            }
+        }));
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) {
@@ -1445,6 +1498,9 @@ impl DesktopSession {
                         }
                         Err(error) => {
                             self.quitting = false;
+                            if let Some(main) = self.main {
+                                let _ = main.update(cx, |view, _, _| view.resume_audio_presentation());
+                            }
                             let _ = self.restore(cx);
                             self.fail(format!("退出保存失败：{error}"));
                         }
@@ -1471,9 +1527,6 @@ impl DesktopSession {
             }
         }
         if let Some(runtime) = self.context.runtime.clone() {
-            if let Err(error) = runtime.app().playback().tick(now_epoch_ms()) {
-                self.fail(error.to_string());
-            }
             self.poll_platform(&runtime, cx);
             if self
                 .tray_hidden_since
@@ -1481,11 +1534,15 @@ impl DesktopSession {
             {
                 self.close_tray(cx);
             }
-            if let Some(tray) = self.tray_player {
-                let snap = crate::app_controller::live_mini_snapshot(&runtime);
+            if let Some(tray) = self.tray_player
+                && self.tray_hidden_since.is_none()
+                && let Some(snap) = crate::app_controller::window_integrations_controller::try_live_mini_snapshot(&runtime)
+            {
                 let _ = tray.update(cx, |view, _, cx| {
-                    view.set_state(snap, now_epoch_ms().max(0) as u64);
-                    cx.notify();
+                    if view.state.needs_repaint(&snap) {
+                        view.set_state(snap, now_epoch_ms().max(0) as u64);
+                        cx.notify();
+                    }
                 });
             }
             if self.main.is_none() {
@@ -1549,6 +1606,9 @@ impl DesktopSession {
             }
         }
         self.write_audit(cx);
+        if let Some(runtime) = self.context.runtime.clone() {
+            self.schedule_playback_tick(&runtime, cx);
+        }
     }
 
     fn unload_hidden(&mut self, cx: &mut Context<Self>) -> anyhow::Result<()> {
@@ -1559,12 +1619,14 @@ impl DesktopSession {
         let anchor = AfterglowAnchorWindow::spawn(false)?;
         self.taskbar_hook.take();
         if let Some(main) = self.main {
-            self.companions = main.update(cx, |view, window, cx| {
+            let (companions, retiring) = main.update(cx, |view, window, cx| {
                 let companions = view.take_companions();
-                view.unload_presentation(cx);
+                let retiring = view.unload_presentation(cx);
                 window.remove_window();
-                companions
+                (companions, retiring)
             })?;
+            self.companions = companions;
+            self.track_retiring_audio_presentation(retiring);
             self.main = None;
         }
         self.main_hwnd = None;
@@ -2234,8 +2296,8 @@ impl DesktopSession {
             .unwrap_or("");
         let data = serde_json::json!({"pid":std::process::id(), "phase":self.phase, "mainHwnd":self.main_hwnd,
             "hiddenUnloaded":self.hidden_unloaded, "anchorHwnd":self.anchor.as_ref().and_then(|a| a.hwnd()).map(|h| h.0 as isize), "restoreAccelerator":self.restore_accelerator,
-            "favorite":self.context.runtime.as_ref().map(|r|r.observe_favorite(r.app().playback().snapshot().window.as_ref().and_then(|w|w.current.as_ref())).liked), "smtc":self.smtc.status(), "ready":self.ready, "quitting":self.quitting, "error":self.last_error, "runtimeIdentity":self.context.runtime.as_ref().map(|r| Arc::as_ptr(r) as usize),
-            "native":self.context.runtime.as_ref().and_then(|r| r.app().playback().native_playback_info().ok().flatten()).map(|p| serde_json::json!({"state":p.state,"position":p.position,"volume":p.volume,"actualBackend":p.actual_backend,"rate":p.actual_sample_rate,"sourceChannels":p.source_channels,"replayGainDb":p.replay_gain_db,"loudnorm":p.loudnorm_active,"queueIndex":p.queue_index,"queueRevision":p.queue_revision,"source":p.source,"streamTitle":cached_stream_title,"boundaries":p.natural_boundaries})),
+            "favorite":self.context.runtime.as_ref().map(|r|r.observe_favorite(playback.as_ref().and_then(|s|s.window.as_ref()?.current.as_ref())).liked), "smtc":self.smtc.status(), "ready":self.ready, "quitting":self.quitting, "error":self.last_error, "runtimeIdentity":self.context.runtime.as_ref().map(|r| Arc::as_ptr(r) as usize),
+            "native":self.context.runtime.as_ref().and_then(|r| r.app().playback().observed_native_playback_info(None)).map(|p| serde_json::json!({"state":p.state,"position":p.position,"volume":p.volume,"actualBackend":p.actual_backend,"rate":p.actual_sample_rate,"sourceChannels":p.source_channels,"replayGainDb":p.replay_gain_db,"loudnorm":p.loudnorm_active,"queueIndex":p.queue_index,"queueRevision":p.queue_revision,"source":p.source,"streamTitle":cached_stream_title,"boundaries":p.natural_boundaries})),
             "track":playback.as_ref().and_then(|p| p.window.as_ref()?.current.as_ref()?.track.as_ref()).map(|t| serde_json::json!({"title":t.title,"artist":t.artist,"album":t.album,"cover":t.cover_ref,"sampleRate":t.sample_rate,"bitDepth":t.bits_per_sample})),
             "volume":playback.as_ref().map(|p|p.volume), "playMode":playback.as_ref().map(|p|p.play_mode),
             "miniPlayerState":{"showRemaining":mini_show_remaining,"isLive":mini_is_live},

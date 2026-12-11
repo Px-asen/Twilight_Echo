@@ -2,7 +2,7 @@
 use super::*;
 use twilight_core::tae::{
     dsp::RackState,
-    types::{DspGraphStatus, DspNode, DspNodeType},
+    types::{DspGraphConfig, DspGraphStatus, DspNode, DspNodeType},
 };
 use twilight_ui::workspaces::dsp_workspace::{DSP_NODE_CATALOG, EqFilterType};
 
@@ -530,7 +530,11 @@ pub(super) fn project_scenes_from_settings(
 }
 
 impl TwilightDesktopApp {
-    pub(super) fn refresh_dsp_library_projection(&mut self) {
+    pub(super) fn refresh_dsp_library_projection(&self) {
+        self.project_dsp_library(None);
+    }
+
+    fn project_dsp_library(&self, confirmed_graph: Option<&DspGraphConfig>) {
         let Some(rt) = &self.runtime else {
             return;
         };
@@ -540,7 +544,12 @@ impl TwilightDesktopApp {
         let vst3_entries = pb.vst3_entries();
         let scan_roots = pb.vst3_scan_roots();
         let native = pb.native();
-        let active_graph = native.map(|s| s.dsp.graph());
+        let live_graph = if confirmed_graph.is_none() {
+            native.map(|s| s.dsp.graph())
+        } else {
+            None
+        };
+        let active_graph = confirmed_graph.or(live_graph.as_ref());
 
         if let Ok(mut g) = self.shared.lock() {
             let m = &mut g.dsp_workspace;
@@ -578,7 +587,7 @@ impl TwilightDesktopApp {
                     for sc in &settings.dsp_scenes {
                         refs += check_graph(&sc.graph);
                     }
-                    if let Some(ref ag) = active_graph {
+                    if let Some(ag) = active_graph {
                         refs += check_graph(ag);
                     }
                     twilight_ui::workspaces::dsp_workspace::DspAssetSummary {
@@ -653,8 +662,8 @@ impl TwilightDesktopApp {
             g.dsp_workspace.can_redo = !self.dsp_domain.redo_stack.is_empty();
             g.dsp_workspace.status_message.clear();
         }
+        self.project_dsp_library(Some(&draft.base.graph));
         self.dsp_draft = Some(draft);
-        self.refresh_dsp_library_projection();
         self.sync_vst3_editor_open_flags();
     }
 

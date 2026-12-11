@@ -10,6 +10,9 @@ use twilight_ui::workspaces::dsp_workspace::{
 
 #[path = "dsp_editor_window.rs"]
 pub(crate) mod dsp_editor_window;
+#[path = "dsp_presentation.rs"]
+mod dsp_presentation;
+use dsp_presentation::{DraftRevision, SpectrumDemand};
 
 #[derive(Debug, Clone)]
 pub enum Event {
@@ -230,8 +233,18 @@ pub(crate) fn apply_overview_op(
     op: DspOverviewOp,
 ) {
     match op {
-        DspOverviewOp::ToggleFft(v) => ov.fft_enabled = v,
-        DspOverviewOp::SetFftSize(sz) => ov.fft_size = sz,
+        DspOverviewOp::ToggleFft(v) => {
+            if ov.fft_enabled != v {
+                domain.spectrum_epoch += 1;
+                ov.fft_enabled = v;
+            }
+        }
+        DspOverviewOp::SetFftSize(sz) => {
+            if ov.fft_size != sz {
+                domain.spectrum_epoch += 1;
+                ov.fft_size = sz;
+            }
+        }
         DspOverviewOp::TogglePeakHold(v) => {
             ov.peak_hold = v;
             if !v {
@@ -239,10 +252,16 @@ pub(crate) fn apply_overview_op(
                 ov.peak_hold_db.clear();
             }
         }
-        DspOverviewOp::TogglePause(v) => ov.paused = v,
+        DspOverviewOp::TogglePause(v) => {
+            if ov.paused != v {
+                domain.spectrum_epoch += 1;
+                ov.paused = v;
+            }
+        }
         DspOverviewOp::ToggleQuickTuning => ov.show_quick_tuning = !ov.show_quick_tuning,
         DspOverviewOp::ToggleDiagnostics => ov.show_diagnostics = !ov.show_diagnostics,
         DspOverviewOp::Refresh => {
+            domain.spectrum_epoch += 1;
             domain.peak_hold_bins.clear();
             ov.peak_hold_db.clear();
             domain.last_vis_poll = None;
@@ -260,7 +279,9 @@ pub(super) fn accept_spectrum_sample(
         return;
     }
     if sample.sample_rate > 0 { ov.spectrum_sample_rate_hz = sample.sample_rate; }
-    ov.spectrum_db = sample.spectrum.iter().map(|level| level.clamp(0., 1.) * 100. - 90.).collect();
+    ov.spectrum_db.clear();
+    ov.spectrum_db
+        .extend(sample.spectrum.iter().map(|level| level.clamp(0., 1.) * 100. - 90.));
     if ov.peak_hold {
         if domain.peak_hold_bins.len() != ov.spectrum_db.len() {
             domain.peak_hold_bins.clone_from(&ov.spectrum_db);
@@ -328,10 +349,11 @@ pub(crate) struct DomainState {
     pub(super) manual_eq_preamp_edit: bool,
     pub(crate) undo_stack: Vec<tae::dsp::RackState>,
     pub(crate) redo_stack: Vec<tae::dsp::RackState>,
-    pub(crate) vis_lease: Option<tae::VisualizationLease>,
+    poll: Option<dsp_presentation::DspPoll>,
+    spectrum_epoch: u64,
+    lease_active: bool,
     pub(crate) last_vis_poll: Option<Instant>,
     pub(crate) last_status_poll: Option<Instant>,
-    pub(crate) last_synced_engine_revision: Option<u64>,
     pub(crate) last_audition_source: Option<String>,
     pub(crate) peak_hold_bins: Vec<f64>,
     pub(crate) detached_window: Option<gpui::WindowHandle<dsp_editor_window::DetachedDspWindow>>,
@@ -363,12 +385,29 @@ impl Drop for DomainState {
     }
 }
 
+impl DomainState {
+    pub(super) fn stop_polling(&mut self) -> Option<tokio::task::JoinHandle<()>> {
+        self.lease_active = false;
+        self.last_vis_poll = None;
+        self.last_status_poll = None;
+        self.poll.take().map(dsp_presentation::DspPoll::stop)
+    }
+}
+
 fn send_domain(eq: &SharedEventQueue, ev: Event) {
     push_event(eq, AppEvent::DspDomainEvent(ev));
 }
 
+fn set_if_changed<T: PartialEq>(value: &mut T, next: T) -> bool {
+    if *value == next {
+        return false;
+    }
+    *value = next;
+    true
+}
+
 impl TwilightDesktopApp {
-    pub(super) fn tick_dsp_domain(&mut self) {
+    pub(super) fn tick_dsp_domain(&mut self, window: &Window, cx: &mut Context<Self>) {
         if self.dsp_domain.detached_window.is_some()
             && !self
                 .dsp_domain
@@ -391,54 +430,69 @@ impl TwilightDesktopApp {
             return;
         };
         let Some(stack) = rt.app().playback().native() else {
-            self.dsp_domain.vis_lease = None;
             return;
         };
-        let info = stack.engine.playback_info().ok();
-        let active_source = info
-            .as_ref()
-            .map(|i| i.source.trim().to_string())
-            .filter(|s| !s.is_empty());
-
         let detached_minimized = self
             .dsp_domain
             .detached_hwnd
             .is_some_and(twilight_windows::auxiliary::dsp_editor::is_hwnd_iconic_raw);
 
-        let (dsp_visible, want_overview, want_audition_check, paused, fft_size) = self
+        let (dsp_visible, spectrum, want_audition_check) = self
             .shared
             .lock()
             .map(|g| {
                 let m = &g.dsp_workspace;
-                let main_visible =
-                    g.active_tool == Some(TitleBarTool::Dsp) && !m.detached_window_open;
+                let main_visible = window.is_visible()
+                    && g.active_tool == Some(TitleBarTool::Dsp)
+                    && !m.detached_window_open;
                 let detached_visible = m.detached_window_open && !detached_minimized;
                 let visible = main_visible || detached_visible;
                 (
                     visible,
-                    visible && should_poll_vis_tap(m),
+                    (visible && should_poll_vis_tap(m)).then_some(SpectrumDemand {
+                        tab: m.active_tab,
+                        detached: detached_visible,
+                        fft_size: m.overview.fft_size,
+                        paused: m.overview.paused,
+                        epoch: self.dsp_domain.spectrum_epoch,
+                    }),
                     visible
                         && (m.audition.active
                             || m.open_dropdown.as_deref() == Some("audition-panel")),
-                    m.overview.paused,
-                    m.overview.fft_size.max(64),
                 )
             })
-            .unwrap_or((false, false, false, false, 4096));
+            .unwrap_or_default();
 
-        if let Some(ref pinfo) = info
+        self.poll_dsp_presentation(&rt, stack, dsp_visible, spectrum, cx);
+        if !dsp_visible
+            && self.dsp_domain.last_audition_source.is_none()
+            && self.dsp_domain.vst3_editors.is_empty()
+        {
+            return;
+        }
+        let info = rt.app().playback().observed_native_playback_info(None);
+
+        if dsp_visible
+            && let Some(ref pinfo) = info
             && let Ok(mut g) = self.shared.lock()
         {
             let out = &mut g.dsp_workspace.output_stage;
+            let mut changed = false;
             if pinfo.actual_sample_rate > 0 {
-                out.actual_sample_rate_hz = Some(pinfo.actual_sample_rate);
+                changed |= set_if_changed(
+                    &mut out.actual_sample_rate_hz,
+                    Some(pinfo.actual_sample_rate),
+                );
             }
             if pinfo.source_sample_rate > 0 {
-                out.source_sample_rate_hz = Some(pinfo.source_sample_rate);
+                changed |= set_if_changed(
+                    &mut out.source_sample_rate_hz,
+                    Some(pinfo.source_sample_rate),
+                );
             }
             let buf = pinfo.output_info.buffer_size_frames.max(pinfo.buffer_size_frames);
             if buf > 0 {
-                out.actual_buffer_frames = Some(buf as u32);
+                changed |= set_if_changed(&mut out.actual_buffer_frames, Some(buf as u32));
             }
             let lat = if pinfo.output_info.latency_ms > 0.0 {
                 pinfo.output_info.latency_ms
@@ -446,13 +500,16 @@ impl TwilightDesktopApp {
                 pinfo.latency_ms
             };
             if lat > 0.0 {
-                out.output_latency_ms = Some(lat);
+                changed |= set_if_changed(&mut out.output_latency_ms, Some(lat));
+            }
+            if changed {
+                cx.notify();
             }
         }
 
         // Auto-cancel active A/B audition if track changes or stopped.
-        if self.dsp_domain.last_audition_source.is_some()
-            && active_source != self.dsp_domain.last_audition_source
+        if let (Some(last), Some(info)) = (&self.dsp_domain.last_audition_source, &info)
+            && info.source.trim() != last
         {
             self.dsp_domain.last_audition_source = None;
             let _ = stack.audition.end(false);
@@ -461,18 +518,21 @@ impl TwilightDesktopApp {
                 g.dsp_workspace.audition.busy = false;
                 g.dsp_workspace.audition.status_label = "曲目已切换，等响度对比已自动退出".into();
             }
+            cx.notify();
         }
 
+        self.poll_vst3_editors(&stack.vst3);
         if want_audition_check {
-            let rack_state = self
-                .dsp_draft
-                .as_ref()
-                .map(|d| d.next.clone())
-                .unwrap_or_else(|| stack.dsp.rack_state());
+            let native_rack = self.dsp_draft.is_none()
+                .then(|| stack.dsp.try_rack_state())
+                .flatten();
+            let rack_state = self.dsp_draft.as_ref()
+                .map(|draft| &draft.next)
+                .or(native_rack.as_ref());
             let unsupported = if let Some(ref pinfo) = info {
                 if pinfo.state == tae::types::PlaybackState::Stopped {
                     Some("请先开始播放本地 PCM 曲目".to_string())
-                } else {
+                } else if let Some(rack_state) = rack_state {
                     tae::dsp::validate_audition_preflight(
                         &pinfo.source,
                         Some(pinfo),
@@ -480,138 +540,185 @@ impl TwilightDesktopApp {
                         &rack_state.graph,
                     )
                     .err()
+                } else {
+                    return;
                 }
             } else {
                 Some("当前没有活动播放会话".to_string())
             };
-            if let Ok(mut g) = self.shared.lock() {
-                g.dsp_workspace.audition.unsupported_reason = unsupported;
+            if let Ok(mut g) = self.shared.lock()
+                && set_if_changed(&mut g.dsp_workspace.audition.unsupported_reason, unsupported)
+            {
+                cx.notify();
+            }
+        }
+    }
+
+    fn dsp_draft_revision(&self) -> DraftRevision {
+        match self.dsp_draft.as_ref() {
+            None => DraftRevision::Unloaded,
+            Some(draft) if draft.dirty() => DraftRevision::Dirty,
+            Some(draft) => DraftRevision::Clean(draft.ack.revision),
+        }
+    }
+
+    fn poll_dsp_presentation(
+        &mut self,
+        rt: &Arc<TwilightRuntime>,
+        stack: &twilight_core::playback::NativeAudioStack,
+        visible: bool,
+        spectrum: Option<SpectrumDemand>,
+        cx: &mut Context<Self>,
+    ) {
+        let generation = stack.engine.generation();
+        let sample = self.dsp_domain.poll.as_mut()
+            .and_then(dsp_presentation::DspPoll::take_sample);
+        if let Some(sample) = sample {
+            self.dsp_domain.lease_active = sample.lease_active;
+            if visible
+                && sample.request.engine_generation == generation
+                && !rt.app().playback().audio_recovery_state().busy()
+                && self.apply_dsp_sample(sample, spectrum)
+            {
+                cx.notify();
             }
         }
 
-        if dsp_visible && self.dsp_draft.is_none()
-            && let Ok((state, ack)) = stack.dsp.confirmed_rack()
+        if !visible {
+            self.dsp_domain.last_status_poll = None;
+            self.dsp_domain.last_vis_poll = None;
+        }
+        let now = Instant::now();
+        let capture = spectrum.is_some_and(|demand| !demand.paused)
+            && self.dsp_domain.last_vis_poll
+                .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(45));
+        // Pausing FFT freezes the trace but still follows device and rack changes.
+        let graph_status = visible
+            && (capture || self.dsp_domain.last_status_poll
+                .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(150)));
+        let update_lease = spectrum.is_some() != self.dsp_domain.lease_active;
+        if !capture && !graph_status && !update_lease {
+            return;
+        }
+        let request = dsp_presentation::Request {
+            engine_generation: generation,
+            spectrum,
+            capture,
+            graph_status,
+            draft: if graph_status { self.dsp_draft_revision() } else { DraftRevision::Dirty },
+        };
+        let poll = self.dsp_domain.poll
+            .get_or_insert_with(|| dsp_presentation::start(rt.clone(), cx));
+        if poll.request(request) {
+            if capture {
+                self.dsp_domain.last_vis_poll = Some(now);
+            }
+            if graph_status {
+                self.dsp_domain.last_status_poll = Some(now);
+            }
+        }
+    }
+
+    fn apply_dsp_sample(
+        &mut self,
+        sample: dsp_presentation::Sample,
+        spectrum: Option<SpectrumDemand>,
+    ) -> bool {
+        let dsp_presentation::Sample { request, spectrum: data, graph, rack, .. } = sample;
+        let mut changed = false;
+        let graph = match rack {
+            Some((state, ack))
+                if request.draft == self.dsp_draft_revision()
+                    && graph.as_ref().is_none_or(|graph| ack.revision >= graph.revision) =>
+            {
+                let status = graph.filter(|graph| graph.revision == ack.revision)
+                    .unwrap_or_else(|| ack.clone());
+                self.load_confirmed_rack(state, ack);
+                changed = true;
+                Some(status)
+            }
+            _ => graph,
+        };
+        let accept_spectrum = request.capture && request.spectrum == spectrum;
+        let Ok(mut g) = self.shared.lock() else {
+            return changed;
+        };
+        let m = &mut g.dsp_workspace;
+        let ov = &mut m.overview;
+        if accept_spectrum && let Some(data) = data {
+            changed |= data.active || !ov.spectrum_db.is_empty();
+            accept_spectrum_sample(&mut self.dsp_domain, ov, &data);
+            if data.peak_db.is_finite() && data.active {
+                ov.peak_db = Some(data.peak_db);
+            }
+            if data.rms_db.is_finite() && data.active {
+                ov.rms_db = Some(data.rms_db);
+            }
+            if let Some(lufs) = data.lufs_momentary && lufs.is_finite() {
+                changed |= set_if_changed(&mut ov.lufs_momentary, Some(lufs));
+            }
+        }
+        let Some(gs) = graph.filter(|status| m.ack_revision.is_none_or(|ack| status.revision >= ack))
+        else {
+            return changed;
+        };
+        changed |= set_if_changed(&mut m.ack_revision, Some(gs.revision));
+        for node in &mut m.nodes {
+            if let Some(status) = gs.nodes.iter().find(|s| s.id == node.id) {
+                changed |= set_if_changed(&mut node.active, status.active);
+                if node.bypass_reason != status.bypass_reason {
+                    node.bypass_reason.clone_from(&status.bypass_reason);
+                    changed = true;
+                }
+                changed |= set_if_changed(&mut node.latency_frames, status.latency_frames as u32);
+            }
+        }
+        if !accept_spectrum {
+            return changed;
+        }
+        if let Some(meter) = gs.meter {
+            if meter.updated_at > 0 {
+                if meter.integrated_lufs.is_finite() {
+                    changed |= set_if_changed(&mut ov.lufs_integrated, Some(meter.integrated_lufs));
+                }
+                if meter.momentary_lufs.is_finite() {
+                    changed |= set_if_changed(&mut ov.lufs_momentary, Some(meter.momentary_lufs));
+                }
+                if meter.short_term_lufs.is_finite() {
+                    changed |= set_if_changed(&mut ov.lufs_short_term, Some(meter.short_term_lufs));
+                }
+                if meter.true_peak_db.is_finite() {
+                    changed |= set_if_changed(&mut ov.true_peak_db, Some(meter.true_peak_db));
+                }
+            }
+            if meter.loudness_range_lu.is_finite() {
+                changed |= set_if_changed(&mut ov.lra_lu, Some(meter.loudness_range_lu));
+            }
+            if meter.correlation.is_finite() {
+                changed |= set_if_changed(&mut ov.correlation, meter.correlation);
+            }
+            changed |= set_if_changed(&mut ov.clip_count, meter.clip_count);
+        }
+        changed |= set_if_changed(&mut ov.process_ms, Some(
+            gs.nodes.iter().map(|node| node.average_process_ms.max(0.0)).sum(),
+        ));
+        if gs.nodes.len() != ov.node_timings.len()
+            || gs.nodes.iter().zip(&ov.node_timings).any(|(node, (id, time, active))| {
+                node.id != *id || node.average_process_ms != *time || node.active != *active
+            })
         {
-            self.dsp_domain.last_synced_engine_revision = Some(ack.revision);
-            self.load_confirmed_rack(state, ack);
+            ov.node_timings.clear();
+            ov.node_timings.extend(gs.nodes.into_iter().map(|node| {
+                (node.id, node.average_process_ms, node.active)
+            }));
+            changed = true;
         }
-
-        let mut polled_graph_status: Option<tae::types::DspGraphStatus> = None;
-
-        if want_overview {
-            if self.dsp_domain.vis_lease.is_none() {
-                self.dsp_domain.vis_lease = stack.vis_tap.acquire().ok();
-            }
-            let due = self
-                .dsp_domain
-                .last_vis_poll
-                .is_none_or(|t| t.elapsed() >= Duration::from_millis(45));
-            if due && !paused {
-                self.dsp_domain.last_vis_poll = Some(Instant::now());
-                self.dsp_domain.last_status_poll = Some(Instant::now());
-                let pts = fft_size.max(2048) as u32;
-                let opts = tae::types::VisualizationOptions {
-                    spectrum_points: pts,
-                    ..Default::default()
-                };
-                let vis = stack.vis_tap.capture(&opts).ok();
-                let graph_status = stack.engine.dsp_graph_status().ok();
-                if let Ok(mut g) = self.shared.lock() {
-                    let ov = &mut g.dsp_workspace.overview;
-                    if let Some(v) = vis {
-                        accept_spectrum_sample(&mut self.dsp_domain, ov, &v);
-                        if v.peak_db.is_finite() && v.active {
-                            ov.peak_db = Some(v.peak_db);
-                        }
-                        if v.rms_db.is_finite() && v.active {
-                            ov.rms_db = Some(v.rms_db);
-                        }
-                        if let Some(m_lufs) = v.lufs_momentary
-                            && m_lufs.is_finite()
-                        {
-                            ov.lufs_momentary = Some(m_lufs);
-                        }
-                    }
-                    if let Some(ref gs) = graph_status {
-                        if let Some(ref meter) = gs.meter {
-                            if meter.integrated_lufs.is_finite() && meter.updated_at > 0 {
-                                ov.lufs_integrated = Some(meter.integrated_lufs);
-                            }
-                            if meter.momentary_lufs.is_finite() && meter.updated_at > 0 {
-                                ov.lufs_momentary = Some(meter.momentary_lufs);
-                            }
-                            if meter.short_term_lufs.is_finite() && meter.updated_at > 0 {
-                                ov.lufs_short_term = Some(meter.short_term_lufs);
-                            }
-                            if meter.true_peak_db.is_finite() && meter.updated_at > 0 {
-                                ov.true_peak_db = Some(meter.true_peak_db);
-                            }
-                            if meter.loudness_range_lu.is_finite() {
-                                ov.lra_lu = Some(meter.loudness_range_lu);
-                            }
-                            if meter.correlation.is_finite() {
-                                ov.correlation = meter.correlation;
-                            }
-                            ov.clip_count = meter.clip_count;
-                        }
-                        let mut total_ms = 0.0_f64;
-                        let mut timings = Vec::with_capacity(gs.nodes.len());
-                        for ns in &gs.nodes {
-                            total_ms += ns.average_process_ms.max(0.0);
-                            timings.push((ns.id.clone(), ns.average_process_ms, ns.active));
-                        }
-                        ov.process_ms = Some(total_ms);
-                        ov.node_timings = timings;
-                        if gs.latency_sample_rate > 0 {
-                            ov.latency_ms = Some(
-                                (gs.total_latency_frames as f64 / gs.latency_sample_rate as f64)
-                                    * 1000.0,
-                            );
-                        }
-                    }
-                }
-                polled_graph_status = graph_status;
-            }
-        } else if self.dsp_domain.vis_lease.is_some() {
-            self.dsp_domain.vis_lease = None;
+        if gs.latency_sample_rate > 0 {
+            changed |= set_if_changed(&mut ov.latency_ms, Some(
+                gs.total_latency_frames as f64 / gs.latency_sample_rate as f64 * 1000.0,
+            ));
         }
-
-        if dsp_visible
-            && polled_graph_status.is_none()
-            && self
-                .dsp_domain
-                .last_status_poll
-                .is_none_or(|t| t.elapsed() >= Duration::from_millis(150))
-        {
-            self.dsp_domain.last_status_poll = Some(Instant::now());
-            polled_graph_status = stack.engine.dsp_graph_status().ok();
-        }
-
-        if let Some(gs) = polled_graph_status {
-            if let Ok(mut g) = self.shared.lock() {
-                g.dsp_workspace.ack_revision = Some(gs.revision);
-                for node in &mut g.dsp_workspace.nodes {
-                    if let Some(ns) = gs.nodes.iter().find(|s| s.id == node.id) {
-                        node.active = ns.active;
-                        node.bypass_reason = ns.bypass_reason.clone();
-                        node.latency_frames = ns.latency_frames as u32;
-                    }
-                }
-            }
-            let needs_reload = self.dsp_draft.as_ref().is_some_and(|d| {
-                !d.dirty()
-                    && d.ack.revision != gs.revision
-                    && self.dsp_domain.last_synced_engine_revision != Some(gs.revision)
-            });
-            if needs_reload {
-                self.dsp_domain.last_synced_engine_revision = Some(gs.revision);
-                if let Ok((state, ack)) = stack.dsp.confirmed_rack() {
-                    self.load_confirmed_rack(state, ack);
-                }
-            }
-        }
-
-        self.poll_vst3_editors(&stack.vst3);
+        changed
     }
 
     fn poll_vst3_editors(&mut self, vst3: &tae::Vst3CatalogService) {
@@ -3457,6 +3564,25 @@ mod tests {
 
     static GPUI_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+    async fn wait_for_dsp(
+        window: gpui::WindowHandle<super::TwilightDesktopApp>,
+        cx: &mut gpui::AsyncApp,
+        ready: impl Fn(&super::TwilightDesktopApp) -> bool,
+        failure: &str,
+    ) -> anyhow::Result<()> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            if window.update(cx, |app, window, cx| {
+                app.tick_dsp_domain(window, cx);
+                ready(app)
+            })? {
+                return Ok(());
+            }
+            anyhow::ensure!(std::time::Instant::now() < deadline, "{failure}");
+            cx.background_executor().timer(std::time::Duration::from_millis(30)).await;
+        }
+    }
+
     #[test]
     fn detached_dsp_window_lifecycle_and_bidirectional_sync() {
         let _gpui_guard = GPUI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -3727,13 +3853,10 @@ mod tests {
                         );
                         app.dsp_domain.last_vis_poll = None;
                         app.dsp_domain.last_status_poll = None;
-                        app.tick_dsp_domain();
-                        anyhow::ensure!(
-                            app.dsp_domain.vis_lease.is_some(),
-                            "vis_lease must stay active while detached Overview is open"
-                        );
-                        Ok::<_, anyhow::Error>(())
-                    })??;
+                    })?;
+                    wait_for_dsp(h, cx, |app| app.dsp_domain.lease_active,
+                        "visualization lease must stay active while detached Overview is open"
+                    ).await?;
 
                     // External engine write (simulating HiFi Drawer / Settings) when draft is clean -> auto-syncs!
                     let native = rt.app().playback().native().unwrap();
@@ -3745,20 +3868,14 @@ mod tests {
                     h.update(cx, |app, _, _| {
                         app.dsp_domain.last_vis_poll = None;
                         app.dsp_domain.last_status_poll = None;
-                        app.tick_dsp_domain();
-                        let ack_rev = app.shared.lock().unwrap().dsp_workspace.ack_revision;
-                        anyhow::ensure!(
-                            ack_rev.is_some_and(|r| r > prev_ack.revision),
-                            "external engine revision did not sync to workspace"
-                        );
-                        anyhow::ensure!(
-                            app.dsp_draft
-                                .as_ref()
-                                .is_some_and(|d| (d.next.processing.crossfeed_strength - 0.61).abs() < 1e-6),
-                            "clean draft did not adopt external engine rack state"
-                        );
-                        Ok::<_, anyhow::Error>(())
-                    })??;
+                    })?;
+                    wait_for_dsp(h, cx, |app| {
+                        let revision = app.shared.lock().unwrap().dsp_workspace.ack_revision;
+                        revision.is_some_and(|r| r > prev_ack.revision)
+                            && app.dsp_draft.as_ref().is_some_and(|d| {
+                                (d.next.processing.crossfeed_strength - 0.61).abs() < 1e-6
+                            })
+                    }, "clean draft did not adopt external engine rack state").await?;
 
                     // Challenger Defect 2 regression: when overview.paused == true, spectrum polling freezes,
                     // yet 150ms dsp_graph_status() telemetry and clean-draft external sync MUST still run.
@@ -3779,21 +3896,18 @@ mod tests {
                     h.update(cx, |app, _, _| {
                         app.dsp_domain.last_vis_poll = None;
                         app.dsp_domain.last_status_poll = None;
-                        app.tick_dsp_domain();
+                    })?;
+                    wait_for_dsp(h, cx, |app| {
+                        let revision = app.shared.lock().unwrap().dsp_workspace.ack_revision;
+                        revision.is_some_and(|r| r > prev_paused_ack.revision)
+                            && app.dsp_draft.as_ref().is_some_and(|d| {
+                                (d.next.processing.crossfeed_strength - 0.73).abs() < 1e-6
+                            })
+                    }, "paused overview froze external rack synchronization").await?;
+                    h.update(cx, |app, _, _| {
                         anyhow::ensure!(
                             app.dsp_domain.last_vis_poll.is_none(),
                             "spectrum capture must remain paused when overview.paused == true"
-                        );
-                        let ack_rev = app.shared.lock().unwrap().dsp_workspace.ack_revision;
-                        anyhow::ensure!(
-                            ack_rev.is_some_and(|r| r > prev_paused_ack.revision),
-                            "paused overview froze ack_revision telemetry"
-                        );
-                        anyhow::ensure!(
-                            app.dsp_draft
-                                .as_ref()
-                                .is_some_and(|d| (d.next.processing.crossfeed_strength - 0.73).abs() < 1e-6),
-                            "paused overview froze clean-draft external engine sync"
                         );
                         Ok::<_, anyhow::Error>(())
                     })??;
@@ -3825,11 +3939,12 @@ mod tests {
                     rt.app().save_dsp_rack(&base2, ext2)?;
                     h.update(cx, |app, _, _| {
                         app.dsp_domain.last_status_poll = None;
-                        app.tick_dsp_domain();
-                        anyhow::ensure!(
-                            app.shared.lock().unwrap().dsp_workspace.ack_revision.is_some_and(|r| r > ack2.revision),
-                            "telemetry ack_revision did not update while dirty"
-                        );
+                    })?;
+                    wait_for_dsp(h, cx, |app| {
+                        app.shared.lock().unwrap().dsp_workspace.ack_revision
+                            .is_some_and(|r| r > ack2.revision)
+                    }, "telemetry ack_revision did not update while dirty").await?;
+                    h.update(cx, |app, _, _| {
                         anyhow::ensure!(
                             app.dsp_draft.as_ref().is_some_and(|d| d.dirty()),
                             "dirty draft was clobbered by external engine sync"
@@ -3838,6 +3953,9 @@ mod tests {
                     })??;
 
                     // 6. Main window close/drop must automatically tear down DetachedDspWindow (zero leaks).
+                    for task in h.update(cx, |app, _, _| app.suspend_audio_presentation())? {
+                        task.await?;
+                    }
                     rt.app().prepare_shutdown()?;
                     h.update(cx, |_, win, _| win.remove_window())?;
                     for _ in 0..4 {
@@ -3990,24 +4108,20 @@ mod tests {
                                 cx,
                             );
                             app.dsp_domain.last_vis_poll = None;
-                            app.tick_dsp_domain();
-                            anyhow::ensure!(app.dsp_domain.vis_lease.is_some());
-                            Ok::<_, anyhow::Error>(app.dsp_domain.detached_hwnd)
-                        })??
+                            app.dsp_domain.detached_hwnd
+                        })?
                         .ok_or_else(|| anyhow::anyhow!("missing detached HWND"))?;
+                    wait_for_dsp(h, cx, |app| app.dsp_domain.lease_active,
+                        "detached window did not acquire its visualization lease"
+                    ).await?;
                     let det_hwnd = HWND(det_hwnd_raw as *mut c_void);
                     unsafe {
                         let _ = ShowWindow(det_hwnd, SW_MINIMIZE);
                         anyhow::ensure!(IsIconic(det_hwnd).as_bool(), "detached HWND did not minimize");
                     }
-                    h.update(cx, |app, _, _| {
-                        app.tick_dsp_domain();
-                        anyhow::ensure!(
-                            app.dsp_domain.vis_lease.is_none(),
-                            "vis_lease stayed active while detached window was minimized and main showed placeholder"
-                        );
-                        Ok::<_, anyhow::Error>(())
-                    })??;
+                    wait_for_dsp(h, cx, |app| !app.dsp_domain.lease_active,
+                        "visualization lease stayed active while detached window was minimized"
+                    ).await?;
 
                     // 3. Challenger Defect 1a: minimize main window (SW_MINIMIZE), then dispatch
                     //    Event::DockDetachedWindow via event_queue -> weak_app.update_in.
@@ -4103,6 +4217,9 @@ mod tests {
                         );
                     }
 
+                    for task in h.update(cx, |app, _, _| app.suspend_audio_presentation())? {
+                        task.await?;
+                    }
                     rt.app().prepare_shutdown()?;
                     h.update(cx, |_, win, _| win.remove_window())?;
                     for _ in 0..4 {
@@ -4329,8 +4446,8 @@ mod tests {
                     })?;
                     for _ in 0..8 {
                         pump(cx).await;
-                        let synced = h.update(cx, |app, _, _| {
-                            app.tick_dsp_domain();
+                        let synced = h.update(cx, |app, window, cx| {
+                            app.tick_dsp_domain(window, cx);
                             let g = app.shared.lock().unwrap();
                             let v = g
                                 .dsp_workspace
@@ -4522,6 +4639,9 @@ mod tests {
                     anyhow::ensure!(cx.update(|cx| cx.windows().len()) == 2);
                     let _ = node_id_2;
 
+                    for task in h.update(cx, |app, _, _| app.suspend_audio_presentation())? {
+                        task.await?;
+                    }
                     rt.app().prepare_shutdown()?;
                     h.update(cx, |_, win, _| win.remove_window())?;
                     for _ in 0..4 {

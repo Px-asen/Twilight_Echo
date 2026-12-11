@@ -1,6 +1,6 @@
 //! Reconcile the plugin host's requested overlay with the HWND owned by the current
 //! presentation (or detached desktop session). Never borrow the main view during paint.
-use crate::app_controller::live_mini_snapshot;
+use crate::app_controller::window_integrations_controller::try_live_mini_snapshot;
 use anyhow::Context as _;
 use gpui::{App, AppContext as _, DisplayId, WindowHandle};
 use twilight_core::TwilightRuntime;
@@ -86,7 +86,9 @@ pub fn reconcile_with_lyrics(
             let _ = h.update(cx, |_, w, _| w.remove_window());
         }
     }
-    let snap = live_mini_snapshot(rt);
+    let Some(snap) = try_live_mini_snapshot(rt) else {
+        return Ok(());
+    };
     if !should_show_dynamic_island(&cfg, &snap, expanded) {
         return Ok(());
     }

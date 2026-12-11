@@ -301,6 +301,28 @@ impl Default for MiniPlayerStateSnapshot {
 }
 
 impl MiniPlayerStateSnapshot {
+    /// Timestamp-only updates do not change a paused transport's presentation.
+    pub fn needs_repaint(&self, next: &Self) -> bool {
+        next.is_playing
+            || next.is_loading
+            || self.is_playing != next.is_playing
+            || self.is_loading != next.is_loading
+            || self.is_live != next.is_live
+            || self.current_time != next.current_time
+            || self.duration != next.duration
+            || self.playback_rate != next.playback_rate
+            || self.volume != next.volume
+            || self.play_mode != next.play_mode
+            || self.track != next.track
+            || self.favorite_available != next.favorite_available
+            || self.favorite_liked != next.favorite_liked
+            || self.favorite_loading != next.favorite_loading
+            || self.dominant_color != next.dominant_color
+            || self.queue_index != next.queue_index
+            || self.queue_length != next.queue_length
+            || self.locale != next.locale
+    }
+
     /// Clamps numeric fields, queue bounds, and dominant hex color per `normalizeMiniPlayerStateSnapshot`.
     pub fn normalized(mut self) -> Self {
         self.duration = if self.duration.is_finite() {

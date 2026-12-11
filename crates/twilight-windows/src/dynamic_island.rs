@@ -641,18 +641,22 @@ impl DynamicIslandWindow {
             .set_target(pct, self.state.is_playing);
     }
 
-    pub fn set_visualizer_bars(&mut self, raw_bars: &[f32]) {
+    pub fn set_visualizer_bars(&mut self, raw_bars: &[f32]) -> bool {
+        let mut changed = false;
         for (dst, src) in self
             .bars
             .iter_mut()
             .zip(raw_bars.iter().copied().chain(std::iter::repeat(0.0)))
         {
-            *dst = if src.is_finite() {
+            let next = if src.is_finite() {
                 src.clamp(0.0, 1.0)
             } else {
                 0.0
             };
+            changed |= *dst != next;
+            *dst = next;
         }
+        changed
     }
 
     pub fn set_expanded(&mut self, next: bool, now: Instant) {
