@@ -273,7 +273,7 @@ impl Render for LocalPagesView {
         if picker.is_none() {
             self.manual_source_picker = None;
         }
-        if self.model.route == LocalPageRoute::SongList {
+        if matches!(self.model.route, LocalPageRoute::SongList | LocalPageRoute::Playlists) {
             let cache = self.cover_cache.get_or_insert_with(|| cover_cache::CoverCache::new(cx));
             gpui::image_cache(cache.clone()).size_full().child(root).into_any_element()
         } else {
