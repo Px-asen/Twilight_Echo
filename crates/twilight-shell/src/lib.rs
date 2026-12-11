@@ -624,7 +624,7 @@ impl Render for AppShellView {
                         };
                         scale_surface(base).into()
                     }
-                    BuiltInThemePresetId::TwilightEchoDefault => {
+                    BuiltInThemePresetId::TwilightEchoDefault | BuiltInThemePresetId::FlatPoster => {
                         scale_surface(tokens.color("surface.app")).into()
                     }
                 }

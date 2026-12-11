@@ -3,6 +3,7 @@ mod shelves_probe;
 #[path="local_record_probe.rs"] mod record_probe;
 #[path="home_transport_probe.rs"] mod hero_probe;
 #[path="online_dashboard_probe.rs"] mod online_probe;
+#[path="home_poster_probe.rs"] mod poster_probe;
 use super::lyrics_settings_probe::{frame, hidden, key};
 use super::*;
 use gpui::AsyncApp;
@@ -27,6 +28,14 @@ fn snapshot(h: H, out: &Path, n: &str, cx: &mut AsyncApp) -> anyhow::Result<Valu
 }
 pub fn run(out: PathBuf, stage: &str) -> anyhow::Result<()> {
     let stage = stage.to_owned();
+    if let Some((dark, width)) = match stage.as_str() {
+        "poster-light" => Some((false, 1264.)),
+        "poster-dark" => Some((true, 1264.)),
+        "poster-narrow" => Some((false, 800.)),
+        _ => None,
+    } {
+        return poster_probe::run(out, dark, (width, 727.));
+    }
     let populated = matches!(stage.as_str(), "library" | "shelves" | "record-light" | "record-dark") || hero_probe::visibility(&stage).is_some();
     anyhow::ensure!(populated || matches!(stage.as_str(), "empty-local" | "empty-auto" | "empty-online"));
     fs::create_dir_all(&out)?;

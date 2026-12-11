@@ -79,6 +79,8 @@ pub struct SignalPanel {
     pub reload: FocusHandle,
     pub close: FocusHandle,
     pub content_width: f32,
+    /// Square, borderless card for the poster home; the rounded card stays the default.
+    pub flat: bool,
     route: ScrollHandle,
     nodes: ScrollHandle,
 }
@@ -110,6 +112,7 @@ impl SignalPanel {
             reload: cx.focus_handle(),
             close: cx.focus_handle(),
             content_width: 0.,
+            flat: false,
             route: ScrollHandle::new(),
             nodes: ScrollHandle::new(),
         }
@@ -768,6 +771,7 @@ impl Render for SignalPanel {
             w.viewport_size().width.as_f32()
         };
         let d = &self.data;
+        let flat = self.flat;
         let mut strip = div()
             .min_w_0()
             .w_full()
@@ -842,7 +846,7 @@ impl Render for SignalPanel {
                             .collect(),
                     )))
                 })
-                .rounded_full()
+                .when(!flat, |d| d.rounded_full())
                 .text_size(px(12. * body))
                 .line_height(px(18. * body))
                 .font_weight(if endpoint {
@@ -859,7 +863,9 @@ impl Render for SignalPanel {
                     .gap(px(6.))
                     .when(i > 0, |v| {
                         v.child(div().w(px(14.)).h(px(2.)).rounded_full().bg(
-                            if active || d.processing {
+                            if flat && (active || d.processing) {
+                                accent.into()
+                            } else if active || d.processing {
                                 linear_gradient(
                                     90.,
                                     linear_color_stop(accent, 0.),
@@ -889,11 +895,12 @@ impl Render for SignalPanel {
             .cursor_pointer()
             .w_full()
             .px(px((width * 0.028).clamp(20., 36.)))
-            .py(px(16.))
-            .rounded(px(16.))
+            .py(px(if flat { 22. } else { 16. }))
+            .rounded(px(if flat { 0. } else { 16. }))
             .border_1()
-            .border_color(line)
-            .bg(card)
+            .border_color(if flat { gpui::transparent_black() } else { line })
+            .bg(if flat { ink.opacity(0.045) } else { card })
+            .when(flat, |d| d.hover(move |s| s.bg(ink.opacity(0.08))))
             .flex()
             .flex_col()
             .gap(px(12.))
@@ -967,7 +974,7 @@ impl Render for SignalPanel {
                                     } else {
                                         soft
                                     })
-                                    .rounded_full()
+                                    .when(!flat, |d| d.rounded_full())
                                     .child(div().size(px(7.)).rounded_full().bg(if d.processing {
                                         t.tokens.color("color.success")
                                     } else {

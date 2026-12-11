@@ -4330,9 +4330,9 @@ mod tests {
     }
 
     #[test]
-    fn apply_select_source_resolves_all_7_builtin_presets_cleanly() {
+    fn apply_select_source_resolves_all_builtin_presets_cleanly() {
         let dom = DomainState::default();
-        assert_eq!(twilight_theme::BUILT_IN_THEME_PRESETS.len(), 7);
+        assert_eq!(twilight_theme::BUILT_IN_THEME_PRESETS.len(), 8);
 
         for spec in twilight_theme::BUILT_IN_THEME_PRESETS.iter() {
             let expected_key = format!("preset:{}", spec.id);
@@ -4396,7 +4396,7 @@ mod tests {
     }
 
     #[test]
-    fn builtin_presets_export_tetheme_and_roundtrip_all_7() {
+    fn builtin_presets_export_tetheme_and_roundtrip_all() {
         let dir = std::env::temp_dir().join(format!(
             "twilight_m4_export_all7_{}",
             std::time::SystemTime::now()
@@ -4408,7 +4408,7 @@ mod tests {
         let dom = DomainState::default();
         let png_bytes = minimal_test_png_bytes();
 
-        assert_eq!(twilight_theme::BUILT_IN_THEME_PRESETS.len(), 7);
+        assert_eq!(twilight_theme::BUILT_IN_THEME_PRESETS.len(), 8);
         for spec in twilight_theme::BUILT_IN_THEME_PRESETS.iter() {
             // 1. Unmodified built-in preset must export cleanly and round-trip.
             let mut m = AppearanceWorkspaceModel::default();

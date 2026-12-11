@@ -219,8 +219,8 @@ fn shell_grid_4x4_solver_and_all_7_preset_layouts() {
     assert!(compact.navigation_is_temporary_overlay);
     assert_eq!(compact.navigation.map(|n| n.x), Some(4.0));
 
-    // Verify all 7 preset structural definitions match reference stylesheets.
-    assert_eq!(BUILT_IN_THEME_PRESET_IDS.len(), 7);
+    // Verify all 8 preset structural definitions match reference stylesheets.
+    assert_eq!(BUILT_IN_THEME_PRESET_IDS.len(), 8);
     let obsidian = resolve_preset_shell_profile(BuiltInThemePresetId::ObsidianGlass);
     assert_eq!(obsidian.navigation.outer_radii.top_right, 0.0);
     assert_eq!(obsidian.navigation.outer_radii.bottom_right, 0.0);
