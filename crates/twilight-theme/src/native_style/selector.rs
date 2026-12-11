@@ -19,7 +19,7 @@ pub struct ElementState {
     pub checked: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum PseudoElement {
     Before,
     After,
@@ -172,7 +172,34 @@ enum Part {
     Sibling,
 }
 
+pub(super) enum CandidateKey<'a> {
+    Id(&'a str),
+    Class(&'a str),
+    Tag(&'a str),
+    Pseudo(PseudoElement),
+}
+
 impl Selector {
+    /// Use only positive requirements from the subject compound. Ancestors
+    /// (including a pseudo-element's originating element) have different keys.
+    pub(super) fn candidate_key(&self) -> Option<CandidateKey<'_>> {
+        let mut key = None;
+        for part in &self.parts {
+            match part {
+                Part::OriginatingElement | Part::Descendant | Part::Child | Part::Adjacent
+                | Part::Sibling => break,
+                Part::PseudoElement(pseudo) => return Some(CandidateKey::Pseudo(*pseudo)),
+                Part::Id(id) => key = Some(CandidateKey::Id(id)),
+                Part::Class(class) if !matches!(key, Some(CandidateKey::Id(_) | CandidateKey::Class(_))) => {
+                    key = Some(CandidateKey::Class(class));
+                }
+                Part::Tag(tag) if key.is_none() => key = Some(CandidateKey::Tag(tag)),
+                _ => {}
+            }
+        }
+        key
+    }
+
     pub fn requires_complete_tree(&self)->bool {
         self.parts.iter().any(|p|match p {
             Part::Adjacent|Part::Sibling|Part::Position(_)|Part::Has(_)|Part::State("empty"|"focus-within")=>true,

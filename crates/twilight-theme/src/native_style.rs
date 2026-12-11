@@ -48,7 +48,7 @@ use lightningcss::{
 };
 pub use media::MediaEnvironment;
 pub use properties::{Color, LayoutPatch, Length, StylePatch};
-use selector::Selector;
+use selector::{CandidateKey, Selector};
 pub use selector::{Element, ElementState, ElementTree, PseudoElement};
 use std::collections::{BTreeMap, BTreeSet};
 use value::{Expression, Variables};
@@ -56,10 +56,96 @@ use value::{Expression, Variables};
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NativeStylesheet {
     rules: Vec<Rule>,
+    rule_index: RuleIndex,
+    capabilities: SheetCapabilities,
     keyframes: BTreeMap<String, Vec<keyframes::Definition>>,
     prefix_sensitive: Vec<Selector>,
     /// Features outside the native mapping remain visible to the author.
     pub unsupported: BTreeSet<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct RuleIndex {
+    ids: BTreeMap<String, Vec<usize>>,
+    classes: BTreeMap<String, Vec<usize>>,
+    tags: BTreeMap<String, Vec<usize>>,
+    pseudos: BTreeMap<PseudoElement, Vec<usize>>,
+    fallback: Vec<usize>,
+}
+
+impl RuleIndex {
+    fn build(rules: &[Rule]) -> Self {
+        let mut index = Self::default();
+        for (rule_id, rule) in rules.iter().enumerate() {
+            for selector in &rule.selectors {
+                let bucket = match selector.candidate_key() {
+                    Some(CandidateKey::Id(id)) => index.ids.entry(id.into()).or_default(),
+                    Some(CandidateKey::Class(class)) => index.classes.entry(class.into()).or_default(),
+                    Some(CandidateKey::Tag(tag)) => index.tags.entry(tag.to_ascii_lowercase()).or_default(),
+                    Some(CandidateKey::Pseudo(pseudo)) => index.pseudos.entry(pseudo).or_default(),
+                    None => &mut index.fallback,
+                };
+                if bucket.last() != Some(&rule_id) {
+                    bucket.push(rule_id);
+                }
+            }
+        }
+        index
+    }
+
+    fn candidates(&self, element: &Element) -> Vec<usize> {
+        let mut rules = self.fallback.clone();
+        if let Some(pseudo) = element.pseudo {
+            rules.extend(self.pseudos.get(&pseudo).into_iter().flatten().copied());
+        }
+        rules.extend(self.ids.get(&element.id).into_iter().flatten().copied());
+        for class in &element.classes {
+            rules.extend(self.classes.get(class).into_iter().flatten().copied());
+        }
+        // Match the selector's ASCII-insensitive comparison without allocating
+        // for the lowercase tag names used by most native elements.
+        let tag = if element.tag.bytes().any(|byte| byte.is_ascii_uppercase()) {
+            std::borrow::Cow::Owned(element.tag.to_ascii_lowercase())
+        } else {
+            std::borrow::Cow::Borrowed(element.tag.as_str())
+        };
+        rules.extend(self.tags.get(tag.as_ref()).into_iter().flatten().copied());
+        // A rule can arrive from multiple selector arms. Preserve its position
+        // and let the matcher choose the highest specificity among all arms.
+        rules.sort_unstable();
+        rules.dedup();
+        rules
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct SheetCapabilities {
+    stacking: bool,
+    display: bool,
+    complete_tree: bool,
+    authored_media: bool,
+    container: bool,
+}
+
+impl SheetCapabilities {
+    fn inspect(rules: &[Rule]) -> Self {
+        let mut caps = Self::default();
+        for rule in rules {
+            caps.container |= rule.conditions.iter().any(|c| matches!(c, Condition::Container(_)));
+            if rule.baseline == Baseline::None {
+                caps.complete_tree |= rule.selectors.iter().any(Selector::requires_complete_tree);
+                caps.authored_media |= rule.conditions.iter().any(|c| matches!(c, Condition::Media(_)));
+                for declaration in &rule.declarations {
+                    match declaration.property.as_str() {
+                        "z-index" | "isolation" => caps.stacking = true,
+                        "display" => caps.display = true,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        caps
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -161,41 +247,68 @@ pub struct ComputedStyle {
 /// A cache belongs to one immutable semantic prefix, stylesheet and viewport.
 pub type ComputedStyleCache = BTreeMap<usize, std::sync::Arc<ComputedStyle>>;
 
-/// Library subcomponents also render directly in dialogs and independent pages.
-/// Keep baseline activation and prefix-cache invalidation on the same contract.
-fn has_library_component(tree: &ElementTree) -> bool {
-    const MARKERS: &[&str] = &[
-        "data-v-te-song-list",
-        "data-v-te-album-artwork",
-        "data-v-te-album-card",
-        "data-v-te-album-header",
-        "data-v-te-entity-metadata",
-        "data-v-te-artist-detail",
-        "data-v-te-artist-identity",
-        "data-v-te-artist-manager",
-        "data-v-te-artist-image-credit",
-        "data-v-te-metadata-attribution",
-        "data-v-te-identity-review",
-        "data-v-te-identity-references",
-        "data-v-te-identity-history",
-        "data-v-te-introduction-editor",
-        "data-v-te-personal-metadata",
-        "data-v-te-personal-preferences",
-        "data-v-te-identity-preference-impact",
-        "data-v-te-identity-rating-impact",
-        "data-v-te-application-playlists",
-        "data-v-te-playlist-library",
-        "data-v-te-playlist-lifecycle",
-        "data-v-te-exploration-search",
-        "data-v-te-music-exploration",
-        "data-v-te-genre-browse",
-        "data-v-te-genre-workspace",
-    ];
-    tree.nodes.iter().any(|node| {
-        MARKERS
-            .iter()
-            .any(|marker| node.attributes.contains_key(*marker))
-    })
+#[derive(Clone, Copy)]
+struct ActiveBaselines(u16);
+
+impl ActiveBaselines {
+    fn components(nodes: &[Element]) -> Self {
+        let mut active = Self(0);
+        for node in nodes {
+            for (key, value) in &node.attributes {
+                let component = match key.as_str() {
+                    "data-settings-layout" if value == "categories" => Baseline::Settings,
+                    "data-v-te-side-menu" | "data-v-te-player-bar" | "data-v-te-title-bar" => Baseline::Shell,
+                    "data-v-te-local-dashboard" => Baseline::Home,
+                    "data-v-te-archive-home" | "data-v-te-archive-artwork" => Baseline::Archive,
+                    "data-v-te-playing-music" => Baseline::Playing,
+                    "data-v-te-streaming-home"
+                    | "data-v-te-streaming-loading-stage"
+                    | "data-v-te-streaming-page"
+                    | "data-v-te-streaming-search"
+                    | "data-v-te-provider-music-home"
+                    | "data-v-te-streaming-detail-stage"
+                    | "data-v-te-streaming-track-toolbar" => Baseline::Streaming,
+                    // Library components can also appear outside library pages.
+                    "data-v-te-song-list"
+                    | "data-v-te-album-artwork"
+                    | "data-v-te-album-card"
+                    | "data-v-te-album-header"
+                    | "data-v-te-entity-metadata"
+                    | "data-v-te-artist-detail"
+                    | "data-v-te-artist-identity"
+                    | "data-v-te-artist-manager"
+                    | "data-v-te-artist-image-credit"
+                    | "data-v-te-metadata-attribution"
+                    | "data-v-te-identity-review"
+                    | "data-v-te-identity-references"
+                    | "data-v-te-identity-history"
+                    | "data-v-te-introduction-editor"
+                    | "data-v-te-personal-metadata"
+                    | "data-v-te-personal-preferences"
+                    | "data-v-te-identity-preference-impact"
+                    | "data-v-te-identity-rating-impact"
+                    | "data-v-te-application-playlists"
+                    | "data-v-te-playlist-library"
+                    | "data-v-te-playlist-lifecycle"
+                    | "data-v-te-exploration-search"
+                    | "data-v-te-music-exploration"
+                    | "data-v-te-genre-browse"
+                    | "data-v-te-genre-workspace" => Baseline::Library,
+                    _ => continue,
+                };
+                active.insert(component);
+            }
+        }
+        active
+    }
+
+    fn insert(&mut self, baseline: Baseline) {
+        self.0 |= 1 << baseline as u8;
+    }
+
+    fn has(self, baseline: Baseline) -> bool {
+        self.0 & (1 << baseline as u8) != 0
+    }
 }
 
 // Retained for component-specific native consumers. Generic paint still reports
@@ -255,30 +368,20 @@ fn playing_property(name: &str) -> bool {
 }
 
 impl NativeStylesheet {
-    pub fn has_stacking_rules(&self)->bool {
-        self.rules.iter().any(|r|r.baseline==Baseline::None&&r.declarations.iter().any(|d|matches!(d.property.as_str(),"z-index"|"isolation")))
+    pub fn has_stacking_rules(&self) -> bool {
+        self.capabilities.stacking
     }
-    pub fn has_display_rules(&self)->bool {
-        self.rules.iter().any(|r|r.baseline==Baseline::None&&r.declarations.iter().any(|d|d.property=="display"))
+    pub fn has_display_rules(&self) -> bool {
+        self.capabilities.display
     }
-    pub fn requires_complete_tree(&self)->bool {
-        self.rules.iter().any(|r|r.baseline==Baseline::None&&r.selectors.iter().any(Selector::requires_complete_tree))
+    pub fn requires_complete_tree(&self) -> bool {
+        self.capabilities.complete_tree
     }
     pub fn has_authored_media_rules(&self) -> bool {
-        self.rules.iter().any(|rule| {
-            rule.baseline == Baseline::None
-                && rule
-                    .conditions
-                    .iter()
-                    .any(|c| matches!(c, Condition::Media(_)))
-        })
+        self.capabilities.authored_media
     }
     pub fn has_container_rules(&self) -> bool {
-        self.rules.iter().any(|r| {
-            r.conditions
-                .iter()
-                .any(|c| matches!(c, Condition::Container(_)))
-        })
+        self.capabilities.container
     }
     pub fn parse_cached(css: &str) -> Result<std::sync::Arc<Self>, String> {
         static LAST: std::sync::Mutex<Option<(String, std::sync::Arc<NativeStylesheet>)>> =
@@ -494,6 +597,8 @@ impl NativeStylesheet {
             .filter(|selector| selector.depends_on_later_nodes())
             .cloned()
             .collect();
+        out.rule_index = RuleIndex::build(&out.rules);
+        out.capabilities = SheetCapabilities::inspect(&out.rules);
         Ok(out)
     }
 
@@ -503,32 +608,8 @@ impl NativeStylesheet {
         if !after.nodes.starts_with(&before.nodes) {
             return false;
         }
-        let component_flags = |tree: &ElementTree| {
-            let marker = |name: &str| {
-                tree.nodes
-                    .iter()
-                    .any(|node| node.attributes.contains_key(name))
-            };
-            [
-                marker("data-v-te-side-menu")
-                    || marker("data-v-te-player-bar")
-                    || marker("data-v-te-title-bar"),
-                has_library_component(tree),
-                marker("data-v-te-local-dashboard"),
-                marker("data-v-te-archive-home") || marker("data-v-te-archive-artwork"),
-                marker("data-v-te-streaming-page")
-                    || marker("data-v-te-provider-music-home")
-                    || marker("data-v-te-streaming-detail-stage")
-                    || marker("data-v-te-streaming-track-toolbar"),
-                marker("data-v-te-playing-music"),
-                tree.nodes.iter().any(|node| {
-                    node.attributes
-                        .get("data-settings-layout")
-                        .is_some_and(|v| v == "categories")
-                }),
-            ]
-        };
-        component_flags(before) == component_flags(after)
+        let appended = ActiveBaselines::components(&after.nodes[before.nodes.len()..]);
+        (appended.0 == 0 || appended.0 & !ActiveBaselines::components(&before.nodes).0 == 0)
             && (0..before.nodes.len()).all(|node| {
                 self.prefix_sensitive
                     .iter()
@@ -714,9 +795,7 @@ impl NativeStylesheet {
         environment: Option<MediaEnvironment>,
     ) -> ComputedStyle {
         let mut cache = BTreeMap::new();
-        self.compute_element(tree, element, defaults, environment, &mut cache)
-            .as_ref()
-            .clone()
+        self.compute_with_cache(tree, element, defaults, environment, &mut cache)
     }
 
     pub fn compute_with_cache(
@@ -727,7 +806,15 @@ impl NativeStylesheet {
         environment: Option<MediaEnvironment>,
         cache: &mut ComputedStyleCache,
     ) -> ComputedStyle {
-        self.compute_element(tree, element, defaults, environment, cache)
+        if let Some(style) = cache.get(&element) {
+            return style.as_ref().clone();
+        }
+        let mut baselines = ActiveBaselines::components(&tree.nodes);
+        // The active native theme supplies this token for a production document.
+        if defaults.contains_key("--te-font-size-body") {
+            baselines.insert(Baseline::Global);
+        }
+        self.compute_element(tree, element, defaults, environment, cache, baselines)
             .as_ref()
             .clone()
     }
@@ -739,65 +826,19 @@ impl NativeStylesheet {
         defaults: &IndexMap<String, String>,
         environment: Option<MediaEnvironment>,
         cache: &mut ComputedStyleCache,
+        baselines: ActiveBaselines,
     ) -> std::sync::Arc<ComputedStyle> {
         if let Some(style) = cache.get(&element) {
             return style.clone();
         }
         let parent = tree.nodes[element]
             .parent
-            .map(|p| self.compute_element(tree, p, defaults, environment, cache));
+            .map(|p| self.compute_element(tree, p, defaults, environment, cache, baselines));
         let inherited = parent.as_ref().map(|s| &s.variables).unwrap_or(defaults);
         let mut winners: IndexMap<String, (Priority, &Declaration)> = IndexMap::new();
-        let production_settings = tree.nodes.iter().any(|element| {
-            element
-                .attributes
-                .get("data-settings-layout")
-                .is_some_and(|v| v == "categories")
-        });
-        let production_shell = tree.nodes.iter().any(|element| {
-            element.attributes.contains_key("data-v-te-player-bar")
-                || element.attributes.contains_key("data-v-te-side-menu")
-                || element.attributes.contains_key("data-v-te-title-bar")
-        });
-        let production_library = has_library_component(tree);
-        let production_home = tree
-            .nodes
-            .iter()
-            .any(|element| element.attributes.contains_key("data-v-te-local-dashboard"));
-        let production_archive = tree.nodes.iter().any(|element| {
-            element.attributes.contains_key("data-v-te-archive-home")
-                || element.attributes.contains_key("data-v-te-archive-artwork")
-        });
-        let production_streaming = tree.nodes.iter().any(|element| {
-            [
-                "data-v-te-streaming-home",
-                "data-v-te-streaming-loading-stage",
-                "data-v-te-streaming-page",
-                "data-v-te-streaming-search",
-                "data-v-te-provider-music-home",
-                "data-v-te-streaming-detail-stage",
-                "data-v-te-streaming-track-toolbar",
-            ]
-            .iter()
-            .any(|marker| element.attributes.contains_key(*marker))
-        });
-        let production_playing = tree
-            .nodes
-            .iter()
-            .any(|element| element.attributes.contains_key("data-v-te-playing-music"));
-        for rule in &self.rules {
-            // A bare CSS evaluator has no application base document. The active
-            // native theme supplies this token when rendering a real document.
-            if matches!(rule.baseline, Baseline::Global)
-                && !defaults.contains_key("--te-font-size-body")
-                || matches!(rule.baseline, Baseline::Settings) && !production_settings
-                || matches!(rule.baseline, Baseline::Shell) && !production_shell
-                || matches!(rule.baseline, Baseline::Library) && !production_library
-                || matches!(rule.baseline, Baseline::Home) && !production_home
-                || matches!(rule.baseline, Baseline::Archive) && !production_archive
-                || matches!(rule.baseline, Baseline::Streaming) && !production_streaming
-                || matches!(rule.baseline, Baseline::Playing) && !production_playing
-            {
+        for rule_id in self.rule_index.candidates(&tree.nodes[element]) {
+            let rule = &self.rules[rule_id];
+            if rule.baseline != Baseline::None && !baselines.has(rule.baseline) {
                 continue;
             }
             if !rule.conditions.iter().all(|c| match c {
