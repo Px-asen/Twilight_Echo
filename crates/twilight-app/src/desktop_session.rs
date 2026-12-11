@@ -114,6 +114,7 @@ pub struct SessionContext {
     startup_claimed: Arc<std::sync::atomic::AtomicBool>,
     pub runtime: Option<Arc<TwilightRuntime>>,
     pub events: SharedEventQueue,
+    pub(crate) audio_lane: Arc<crate::app_controller::audio_commands::AudioLane>,
     commands: Arc<Mutex<Vec<SessionCommand>>>,
     pub startup_error: Option<String>,
     discord_status: Arc<Mutex<DiscordRpcStatus>>,
@@ -165,6 +166,7 @@ impl SessionContext {
             startup_claimed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             runtime,
             events: Arc::default(),
+            audio_lane: Arc::default(),
             commands: Arc::new(Mutex::new(Vec::new())),
             startup_error,
             discord_status: Arc::new(Mutex::new(DiscordRpcStatus {
@@ -189,6 +191,10 @@ impl SessionContext {
         if let Some(rt)=&self.runtime{let art=rt.artwork().clone();cx.set_global(twilight_ui::PublicCoverDisplay(Arc::new(move|id,edge|art.observe(id,if edge<=64.{twilight_core::ArtworkSize::Row}else if edge<=256.{twilight_core::ArtworkSize::Grid}else if edge<=500.{twilight_core::ArtworkSize::Full}else{twilight_core::ArtworkSize::Scene}))))}
         cx.set_global(self.clone())
     }
+    pub(crate) fn audio_command_errors(&self) -> Arc<Mutex<Vec<SessionCommand>>> {
+        self.commands.clone()
+    }
+
     pub fn send(&self, command: SessionCommand) {
         self.commands
             .lock()
@@ -807,7 +813,8 @@ impl DesktopSession {
                 .flatten();
             let initialization = session.initialization.take();
             let playback_tick = session.playback_tick.take();
-            let audio_presentation = session.suspend_audio_presentation(cx);
+            let mut audio_presentation = session.suspend_audio_presentation(cx);
+            audio_presentation.extend(session.context.audio_lane.stop());
             if let Some(task) = &initialization {
                 task.abort();
             }
@@ -1150,7 +1157,8 @@ impl DesktopSession {
         self.quitting = true;
         let initialization = self.initialization.take();
         let playback_tick = self.playback_tick.take();
-        let audio_presentation = self.suspend_audio_presentation(cx);
+        let mut audio_presentation = self.suspend_audio_presentation(cx);
+        audio_presentation.extend(self.context.audio_lane.stop());
         if let Some(task) = &initialization {
             task.abort();
         }
@@ -1498,6 +1506,7 @@ impl DesktopSession {
                         }
                         Err(error) => {
                             self.quitting = false;
+                            self.context.audio_lane.resume();
                             if let Some(main) = self.main {
                                 let _ = main.update(cx, |view, _, _| view.resume_audio_presentation());
                             }
@@ -1546,7 +1555,7 @@ impl DesktopSession {
                 });
             }
             if self.main.is_none() {
-                self.poll_companion_commands(&runtime);
+                self.poll_companion_commands(cx);
                 self.sync_detached_lyrics(&runtime, cx);
                 if !self.quitting && self.phase==AfterglowModePhase::Inactive && (self.companions.island.is_some() || runtime.experience_host().overlay_visible()) {
                     let ctx=self.context.clone();
@@ -1640,7 +1649,7 @@ impl DesktopSession {
         Ok(())
     }
 
-    fn poll_companion_commands(&mut self, runtime: &TwilightRuntime) {
+    fn poll_companion_commands(&mut self, cx: &App) {
         use twilight_windows::common::MiniPlayerCommand as M;
         use twilight_windows::desktop_lyrics::DesktopLyricsTransportAction as L;
         let events = std::mem::take(
@@ -1663,9 +1672,7 @@ impl DesktopSession {
                     M::Seek { value } => {
                         value.is_finite().then_some(Transport::Seek(value.max(0.)))
                     }
-                    M::SetVolume { value } => Some(Transport::VolumeBy(
-                        value - runtime.app().playback().snapshot().volume,
-                    )),
+                    M::SetVolume { value } => Some(Transport::Volume(value)),
                     M::CyclePlayMode => Some(Transport::CycleMode),
                     M::SetPlayMode { value } => Some(Transport::Mode(match value {
                         twilight_windows::common::MiniPlayerPlayMode::Sequential => {
@@ -1696,7 +1703,7 @@ impl DesktopSession {
                 }
             };
             if let Some(transport) = transport {
-                self.transport(runtime, transport);
+                self.transport(cx, transport);
             }
         }
         self.context
@@ -1875,13 +1882,13 @@ impl DesktopSession {
                 ),
                 TrayEvent::OpenMiniPlayer => self.show_ui(Some(AppEvent::ShowMiniPlayer(true)), cx),
                 TrayEvent::ToggleDesktopLyrics => self.toggle_desktop_lyrics(runtime,cx),
-                TrayEvent::ToggleFavorite => self.transport(runtime, Transport::Favorite),
+                TrayEvent::ToggleFavorite => self.transport(cx, Transport::Favorite),
                 TrayEvent::ToggleDesktopLyricsLock => self.toggle_desktop_lyrics_lock(runtime, cx),
-                TrayEvent::TogglePlay => self.transport(runtime, Transport::Toggle),
-                TrayEvent::Previous => self.transport(runtime, Transport::Previous),
-                TrayEvent::Next => self.transport(runtime, Transport::Next),
+                TrayEvent::TogglePlay => self.transport(cx, Transport::Toggle),
+                TrayEvent::Previous => self.transport(cx, Transport::Previous),
+                TrayEvent::Next => self.transport(cx, Transport::Next),
                 TrayEvent::SetPlayMode(mode) => self.transport(
-                    runtime,
+                    cx,
                     Transport::Mode(match mode {
                         TrayPlayMode::Sequential => PlaybackOrderMode::Sequential,
                         TrayPlayMode::ListLoop => PlaybackOrderMode::ListLoop,
@@ -1894,11 +1901,8 @@ impl DesktopSession {
         }
         let events: Vec<_> = self.smtc.events().try_iter().collect();
         for event in events {
-            if let SmtcEvent::Button{button}=&event{
-                let ctx=self.context.clone();if submit_receiver_media_button(runtime,button,move|r|if let Err(e)=r{ctx.commands.lock().unwrap_or_else(|e|e.into_inner()).push(SessionCommand::Error(e.to_string()));}){continue}
-            }
             self.transport(
-                runtime,
+                cx,
                 match event {
                     SmtcEvent::Button { button } => match button {
                         SmtcButton::Play => Transport::Play,
@@ -1938,16 +1942,16 @@ impl DesktopSession {
                 PlayerShortcutAction::ToggleDesktopLyrics => self.toggle_desktop_lyrics(runtime,cx),
                 PlayerShortcutAction::ToggleDesktopLyricsLock => self.toggle_desktop_lyrics_lock(runtime, cx),
                 PlayerShortcutAction::VolumeUp => {
-                    self.transport(runtime, Transport::VolumeBy(0.05))
+                    self.transport(cx, Transport::VolumeBy(0.05))
                 }
                 PlayerShortcutAction::VolumeDown => {
-                    self.transport(runtime, Transport::VolumeBy(-0.05))
+                    self.transport(cx, Transport::VolumeBy(-0.05))
                 }
-                PlayerShortcutAction::Previous => self.transport(runtime, Transport::Previous),
-                PlayerShortcutAction::Next => self.transport(runtime, Transport::Next),
-                PlayerShortcutAction::PlayPause => self.transport(runtime, Transport::Toggle),
-                PlayerShortcutAction::Pause => self.transport(runtime, Transport::Pause),
-                PlayerShortcutAction::Custom(0xb2) => self.transport(runtime, Transport::Stop),
+                PlayerShortcutAction::Previous => self.transport(cx, Transport::Previous),
+                PlayerShortcutAction::Next => self.transport(cx, Transport::Next),
+                PlayerShortcutAction::PlayPause => self.transport(cx, Transport::Toggle),
+                PlayerShortcutAction::Pause => self.transport(cx, Transport::Pause),
+                PlayerShortcutAction::Custom(0xb2) => self.transport(cx, Transport::Stop),
                 PlayerShortcutAction::Custom(_) => {}
             }
         }
@@ -2189,65 +2193,28 @@ impl DesktopSession {
                 }
             }
             TaskbarEvent::Command(command) => {
-                if let Some(runtime) = self.context.runtime.clone() {
-                    match command {
-                        ThumbbarCommand::TogglePlay => self.transport(&runtime, Transport::Toggle),
-                        ThumbbarCommand::Previous => self.transport(&runtime, Transport::Previous),
-                        ThumbbarCommand::Next => self.transport(&runtime, Transport::Next),
-                        ThumbbarCommand::ToggleFavorite => {
-                            self.transport(&runtime, Transport::Favorite)
-                        }
-                    }
-                }
+                self.transport(cx, match command {
+                    ThumbbarCommand::TogglePlay => Transport::Toggle,
+                    ThumbbarCommand::Previous => Transport::Previous,
+                    ThumbbarCommand::Next => Transport::Next,
+                    ThumbbarCommand::ToggleFavorite => Transport::Favorite,
+                });
             }
         }
     }
 
-    fn transport(&mut self, runtime: &TwilightRuntime, command: Transport) {
-        let playback = runtime.app().playback();
-        let state = playback.snapshot();
-        if playback.is_managed_cast(){
-            use twilight_core::hub::CastTransportCommand as C;
-            let mapped=match command{Transport::Play=>Some(C::Play),Transport::Pause=>Some(C::Pause),Transport::Toggle=>Some(C::Toggle),Transport::Stop=>Some(C::End),Transport::Next=>Some(C::Next(true)),Transport::Previous=>Some(C::Previous(true)),Transport::Seek(p)=>Some(C::Seek(p)),Transport::SeekBy(d)=>Some(C::Seek((state.clock.position+d).max(0.))),_=>None};
-            if let Some(c)=mapped{let client=self.context.clone();if runtime.submit_managed_cast(c,move|r|if let Err(e)=r{client.commands.lock().unwrap_or_else(|e|e.into_inner()).push(SessionCommand::Error(e.to_string()))}){return}}
+    fn transport(&self, cx: &App, command: Transport) {
+        if self.quitting {
+            return;
         }
-
-        let result = match command {
-            Transport::Favorite => {
-                if let Some(entry)=state.window.and_then(|w|w.current){
-                    let client=self.context.clone();
-                    runtime.submit_playing_favorite(entry.entry_id,move|result|{if let Err(e)=result{client.commands.lock().unwrap_or_else(|e|e.into_inner()).push(SessionCommand::Error(e.to_string()));}});
-                }
-                return;
-            }
-            Transport::Play => playback.play(),
-            Transport::Pause => playback.pause(),
-            Transport::Stop => playback.stop(),
-            Transport::Toggle => {
-                if state.clock.state == PlaybackTransportState::Playing {
-                    playback.pause()
-                } else {
-                    playback.play()
-                }
-            }
-            Transport::Next => playback.next(true),
-            Transport::Previous => playback.previous(true),
-            Transport::Seek(position) => playback.seek(position),
-            Transport::SeekBy(delta) => playback.seek((state.clock.position + delta).max(0.)),
-            Transport::Mode(mode) => playback.set_play_mode(mode),
-            Transport::CycleMode => playback.set_play_mode(match state.play_mode {
-                PlaybackOrderMode::Sequential => PlaybackOrderMode::ListLoop,
-                PlaybackOrderMode::ListLoop => PlaybackOrderMode::Repeat,
-                PlaybackOrderMode::Repeat => PlaybackOrderMode::Shuffle,
-                PlaybackOrderMode::Shuffle => PlaybackOrderMode::Heart,
-                PlaybackOrderMode::Heart => PlaybackOrderMode::Sequential,
-            }),
-            Transport::VolumeBy(delta) => playback
-                .set_volume(state.volume + delta)
-                .map(|_| playback.snapshot()),
-        };
-        if let Err(error) = result {
-            self.fail(format!("播放控制失败：{error}"));
+        if let Some(runtime) = self.context.runtime.clone() {
+            self.context.audio_lane.submit_system(
+                runtime,
+                self.context.events.clone(),
+                self.context.audio_command_errors(),
+                cx,
+                command,
+            );
         }
     }
 
@@ -2705,7 +2672,7 @@ pub fn compute_taskbar_progress(
     (TaskbarProgressState::NoProgress, 0, 0)
 }
 
-enum Transport {
+pub(crate) enum Transport {
     CycleMode,
     Favorite,
     Play,
@@ -2716,6 +2683,7 @@ enum Transport {
     Previous,
     Seek(f64),
     SeekBy(f64),
+    Volume(f64),
     VolumeBy(f64),
     Mode(PlaybackOrderMode),
 }
@@ -2861,6 +2829,7 @@ mod tests {
     }
 }
 
+#[cfg(feature = "visual-tests")]
 pub(crate) fn submit_receiver_media_button(rt:&TwilightRuntime,key:&SmtcButton,done:impl FnOnce(twilight_core::CoreResult<()>)+Send+'static)->bool{
     use twilight_core::hub::CastTransportCommand as C;
     if !rt.app().playback().is_managed_cast(){return false}

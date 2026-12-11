@@ -34,6 +34,12 @@ fn seek_targets_the_occurrence_instead_of_an_equal_track_id() {
         .unwrap()
         .entry_id;
     assert!(core.playback().seek_occurrence(&old, 22.).is_err());
+    assert!(
+        core.playback()
+            .seek_occurrence_if_current(&old, 22.)
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(core.playback().snapshot().clock.position, 0.);
     assert_eq!(
         core.playback()

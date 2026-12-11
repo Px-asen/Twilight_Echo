@@ -2273,20 +2273,39 @@ impl PlaybackCoordinator {
 
     /// A displayed lyric/timeline may outlive its queue occurrence.
     pub fn seek_occurrence(&self,entry_id:&str,position_sec:f64)->CoreResult<PlaybackCoordinatorState> {
-        let _transport=self.transport_serial.lock();
-        self.poll_native(now_epoch_ms())?;
-        if self.snapshot().window.and_then(|w|w.current).is_none_or(|e|e.entry_id!=entry_id){
-            return Err(CoreError::Conflict(
+        self.seek_occurrence_if_current(entry_id, position_sec)?.ok_or_else(|| {
+            CoreError::Conflict(
                 crate::i18n::pick(
                     self.resolved_locale(),
                     "播放项目已变化",
                     "Playback item has changed",
                 )
                 .into(),
-            ));
+            )
+        })
+    }
+
+    /// Seek from a desktop gesture. If playback advanced while the gesture was queued,
+    /// skip it rather than applying it to the next occurrence of the same track.
+    pub fn seek_occurrence_if_current(
+        &self,
+        entry_id: &str,
+        position_sec: f64,
+    ) -> CoreResult<Option<PlaybackCoordinatorState>> {
+        let transport = self.transport_serial.lock();
+        self.poll_native(now_epoch_ms())?;
+        let matches = self.maintainer.lock().as_ref()
+            .and_then(|maintainer| maintainer.current_window())
+            .and_then(|window| window.current.as_ref())
+            .is_some_and(|entry| entry.entry_id == entry_id);
+        if !matches {
+            return Ok(None);
         }
-        if self.is_managed_cast(){drop(_transport);return self.seek_on_receiver(entry_id,position_sec)}
-        self.seek_internal(position_sec,false)
+        if self.is_managed_cast() {
+            drop(transport);
+            return self.seek_on_receiver(entry_id, position_sec).map(Some);
+        }
+        self.seek_internal(position_sec, false).map(Some)
     }
 
     fn seek_internal(

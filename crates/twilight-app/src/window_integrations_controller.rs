@@ -1507,8 +1507,10 @@ impl TwilightDesktopApp {
                 self.sync_queue_workspace(cx);
             }
             AppEvent::QueueRowEdited { queue_id, result } => {
-                if let Some(runtime)=self.runtime.clone() {
-                    self.project_playback(&runtime,&runtime.app().playback().snapshot(),cx);
+                if let Some(runtime) = self.runtime.clone()
+                    && let Some(state) = runtime.app().playback().try_snapshot()
+                {
+                    self.project_playback_clock(&runtime, &state, false, cx);
                 }
                 self.shell.update(cx,|shell,cx| {
                     shell.model.queue.busy=false;

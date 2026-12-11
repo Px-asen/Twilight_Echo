@@ -1381,6 +1381,14 @@ impl PlayingMusicView {
     pub fn stop_instrument(&mut self){self.instrument.stop();}
     pub fn instrument_signal(&mut self,rate:u32,bars:&[f64],wave:&[f64],peak:f64,rms:f64,lufs:Option<f64>){self.instrument.ingest(rate,bars,wave,peak,rms,lufs)}
     pub fn instrument_active(&self)->bool{self.instrument.has_signal()}
+    pub fn preview_seek(&mut self, position: f64) {
+        if self.model.visualizer_open {
+            self.instrument.control();
+        }
+        self.model.position_sec = position;
+        self.viewport.snap = true;
+    }
+
     pub fn update_model(&mut self, model: PlayingMusicViewModel, is_seek: bool) {
         if self.model.visualizer_open && (is_seek || (self.model.position_sec-model.position_sec).abs()>3.) {self.instrument.control();}
         let changed = self.model.lines != model.lines;
