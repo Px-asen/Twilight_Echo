@@ -248,7 +248,7 @@ impl TwilightDesktopApp {
         self.local_pages.update(cx, |p, cx| {
             p.online_catalog = Some(status);
             p.model.content_revision = p.model.content_revision.saturating_add(1);
-            p.set_library_rows(LibraryRowsSource { sample: None,
+            p.set_library_rows(LibraryRowsSource { sample: None, read_render: None,
                 total: len,
                 read: Arc::new(move |r| {
                     Ok((r.start.min(len)..r.end.min(len))

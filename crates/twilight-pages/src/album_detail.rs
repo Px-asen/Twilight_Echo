@@ -90,8 +90,11 @@ fn album_genres(view:&LocalPagesView, album:&AlbumSummaryItem)->Vec<String> {
         album.genre.as_deref().map(twilight_core::twilight_db::identity::split_genre_values)
             .unwrap_or_default().into_iter().filter(|g|g!="未知").take(6).collect())
 }
-fn album_sample(view:&LocalPagesView)->Option<std::sync::MutexGuard<'_,LibrarySampleWindow>> {
-    view.library_rows.as_ref()?.sample.as_ref()?.lock().ok().filter(|s|!s.range.is_empty())
+fn album_sample(view: &LocalPagesView) -> Option<LibrarySampleWindow> {
+    view.row_cache.sample().or_else(|| {
+        let sample = view.library_rows.as_ref()?.sample.as_ref()?.try_lock().ok()?;
+        (!sample.range.is_empty()).then(|| sample.clone())
+    })
 }
 
 #[derive(Default)]

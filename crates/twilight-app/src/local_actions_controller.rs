@@ -796,7 +796,7 @@ impl TwilightDesktopApp {
                     self.playlist_view = None;
                     self.local_pages.update(cx, |page, cx| {page.aggregate_view=None;
                         page.model.content_revision = page.model.content_revision.saturating_add(1);
-                        page.set_library_rows(twilight_pages::local_pages::LibraryRowsSource { sample: None,
+                        page.set_library_rows(twilight_pages::local_pages::LibraryRowsSource { sample: None, read_render: None,
                             total: 0,
                             read: Arc::new(|_| Ok(Vec::new())),
                         });

@@ -220,21 +220,21 @@ impl LocalPagesView {
             Kind::Artists => artists.len(),
             Kind::Folders => folders.len(),
         };
-        let indices = (0..len)
-            .filter(|&i| {
-                projection.is_some()
-                    || query.is_empty()
-                    || match kind {
-                        Kind::Albums => {
-                            albums[i].title.to_lowercase().contains(&query)
-                                || albums[i].artist.to_lowercase().contains(&query)
-                        }
-                        Kind::Artists => artists[i].name.to_lowercase().contains(&query),
-                        Kind::Folders => true,
+        // The database projection already has the filtered row order.
+        let indices = (projection.is_none() && !query.is_empty() && kind != Kind::Folders)
+            .then(|| {
+                (0..len).filter(|&i| match kind {
+                    Kind::Albums => {
+                        albums[i].title.to_lowercase().contains(&query)
+                            || albums[i].artist.to_lowercase().contains(&query)
                     }
-            })
-            .collect::<Vec<_>>();
-        if indices.is_empty() {
+                    Kind::Artists => artists[i].name.to_lowercase().contains(&query),
+                    Kind::Folders => true,
+                }).collect::<Vec<_>>()
+            });
+        let count = indices.as_ref().map_or(len, Vec::len);
+        let item_at = |index: usize| indices.as_ref().map_or(index, |indices| indices[index]);
+        if count == 0 {
             let narrowed = !query.is_empty() || projection.is_some_and(|m| m.state.genre.is_some());
             return css::surface(div().w_full().h(px(w.viewport_size().height.as_f32()*0.6)).flex().flex_col().items_center().justify_center()
                 .child(css::text("div",&["empty-text"],if narrowed{l(locale,"没有符合条件的分类","No Matching Items")}else{l(locale,"暂无内容","No Content Yet")}))
@@ -248,7 +248,7 @@ impl LocalPagesView {
         let context = current(w, cx).unwrap_or_else(|| css::document(&theme));
         let g = css::geometry(&context, width, kind, w, cx);
         let stride = g.height + g.gap_y;
-        let rows = indices.len().div_ceil(g.columns);
+        let rows = count.div_ceil(g.columns);
         let base = self.grid_scroll.0.borrow().base_handle.clone();
         let offset = -base.offset().y.as_f32();
         let top = if self.collection_grid_state.grid_top > 0. {
@@ -267,20 +267,9 @@ impl LocalPagesView {
             Kind::Artists => artists[i].name.as_str(),
             Kind::Folders => folders[i].name.as_str(),
         };
-        let mut letters = [None; 27];
-        for (n, &i) in indices.iter().enumerate() {
-            let ch = super::super::song_list::initial_letter_bucket(name(i));
-            let b = if ch.is_ascii_uppercase() {
-                (ch as u8 - b'A') as usize
-            } else {
-                26
-            };
-            letters[b].get_or_insert(n);
-        }
         let active_index = ((((offset + 104. - top).max(0.) / stride).floor() as usize)
             * g.columns)
-            .min(indices.len() - 1);
-        let active = super::super::song_list::initial_letter_bucket(name(indices[active_index]));
+            .min(count - 1);
         let mut grid = div().w_full().flex().flex_col();
         if first > 0 {
             grid = grid.child(div().h(px(first as f32 * stride)).flex_shrink_0());
@@ -295,8 +284,8 @@ impl LocalPagesView {
             if row + 1 < rows {
                 line = line.mb(px(g.gap_y));
             }
-            for index in row * g.columns..((row + 1) * g.columns).min(indices.len()) {
-                let item = indices[index];
+            for index in row * g.columns..((row + 1) * g.columns).min(count) {
+                let item = item_at(index);
                 let item = match kind {
                     Kind::Albums => {
                         let a = &albums[item];
@@ -366,6 +355,17 @@ impl LocalPagesView {
             .w_full()
             .child(div().w_full().pr(px(g.rail + g.rail_gap)).child(grid));
         if kind != Kind::Folders {
+            let letters = projection.and_then(|p| p.letter_offsets).unwrap_or_else(|| {
+                let mut letters = [None; 26];
+                for index in 0..count {
+                    let letter = super::super::song_list::initial_letter_bucket(name(item_at(index)));
+                    if letter.is_ascii_uppercase() {
+                        letters[(letter as u8 - b'A') as usize].get_or_insert(index);
+                    }
+                }
+                letters
+            });
+            let active = super::super::song_list::initial_letter_bucket(name(item_at(active_index)));
             let page_top = css::number(&context.current_style(), "padding-top", 68., w);
             let sticky = page_top + (w.viewport_size().height.as_f32() / 2. - 238.).max(18.);
             let rail_top = (offset + sticky - top).max(0.);
@@ -428,7 +428,7 @@ impl LocalPagesView {
             .observe_bounds(move|bounds,w,cx|{
                 let top=bounds.origin.y.as_f32()-observed.bounds().origin.y.as_f32()-observed.offset().y.as_f32();
                 twilight_ui::audit::record("collection-grid-host".into(),vec![bounds],cx);
-                if cx.try_global::<twilight_ui::audit::NativeUiAudit>().is_some(){cx.global_mut::<twilight_ui::audit::NativeUiAudit>().values.insert("collection-css-geometry".into(),serde_json::json!({"width":width,"columns":g.columns,"cardWidth":g.width,"cardHeight":g.height,"rowStride":stride,"rowGap":g.gap_y,"columnGap":g.gap_x,"gridTop":top,"totalHeight":height,"visible":[first*g.columns,(end*g.columns).min(indices.len())]}).to_string());}
+                if cx.try_global::<twilight_ui::audit::NativeUiAudit>().is_some(){cx.global_mut::<twilight_ui::audit::NativeUiAudit>().values.insert("collection-css-geometry".into(),serde_json::json!({"width":width,"columns":g.columns,"cardWidth":g.width,"cardHeight":g.height,"rowStride":stride,"rowGap":g.gap_y,"columnGap":g.gap_x,"gridTop":top,"totalHeight":height,"visible":[first*g.columns,(end*g.columns).min(count)]}).to_string());}
                 let _=weak.update(cx,|v,_|{let changed=v.collection_grid_state.key!=key;if changed{observed.set_offset(point(px(0.),px(0.)))}v.collection_grid_state.key=key.clone();v.collection_grid_state.grid_top=top;if changed{w.refresh()}});
             }).into_any_element()
     }

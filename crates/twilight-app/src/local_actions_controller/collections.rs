@@ -40,6 +40,7 @@ impl TwilightDesktopApp {
                 genres: vec![],
                 loading: error.is_none(),
                 error: error.clone(),
+                letter_offsets: None,
             });
             cx.notify();
         });

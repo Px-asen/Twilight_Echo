@@ -192,6 +192,9 @@ pub struct CollectionGridModel {
     pub genres: Vec<String>,
     pub loading: bool,
     pub error: Option<String>,
+    /// First row for each A–Z letter in this projection's display order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub letter_offsets: Option<[Option<usize>; 26]>,
 }
 
 /// Genre item rendered inside `GenreBrowse` / `GenreWorkspace`.
@@ -967,12 +970,21 @@ pub struct LibraryRowsSource {
     pub total: usize,
     /// Album header facts follow the loaded table pages as the viewport moves.
     pub sample: Option<Arc<std::sync::Mutex<LibrarySampleWindow>>>,
+    /// Album readers return header facts with the rows. The view publishes the
+    /// facts only when it presents that range.
+    pub read_render: Option<LibraryRenderRead>,
     pub read: Arc<
         dyn Fn(std::ops::Range<usize>) -> Result<Vec<(usize, LibraryTrackItem)>, RowsReadError>
             + Send
             + Sync,
     >,
 }
+
+pub type LibraryRenderRead = Arc<
+    dyn Fn(std::ops::Range<usize>) -> Result<(Vec<(usize, LibraryTrackItem)>, LibrarySampleWindow), RowsReadError>
+        + Send
+        + Sync,
+>;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LibrarySampleWindow {

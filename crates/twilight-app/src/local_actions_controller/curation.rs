@@ -1722,7 +1722,7 @@ impl TwilightDesktopApp {
         self.local_domain.curation.custom_filtered_tracks = records;
         self.local_domain.curation.custom_view_active = true;
 
-        let source = LibraryRowsSource { sample: None,
+        let source = LibraryRowsSource { sample: None, read_render: None,
             total,
             read: Arc::new(move |range| {
                 let end = range.end.min(items_arc.len());

@@ -11,6 +11,7 @@ pub mod collection_grid;
 pub mod album_card;
 pub mod artist_style;
 mod collection_toolbar;
+mod cover_cache;
 pub mod exploration;
 pub mod focus;
 mod focus_legacy;
@@ -34,6 +35,7 @@ pub use home_locator::HomeChrome;
 pub mod maintenance;
 pub mod playlists;
 pub mod recent;
+mod row_cache;
 pub mod song_list;
 mod album_departure;
 pub mod tags;
@@ -91,6 +93,8 @@ pub struct LocalPagesView {
     library_table_geometry: std::rc::Rc<std::cell::RefCell<library_css::TableGeometry>>,
     pub grid_scroll: UniformListScrollHandle,
     pub library_rows: Option<LibraryRowsSource>,
+    pub(crate) row_cache: row_cache::RowCache,
+    cover_cache: Option<gpui::Entity<cover_cache::CoverCache>>,
     pub aggregate_source_labels:std::collections::BTreeMap<String,String>,
     pub playlist_artwork:Option<Arc<twilight_core::ArtworkBroker>>,
     pub aggregate_error:String,
@@ -164,7 +168,8 @@ impl LocalPagesView {
             table_scroll: UniformListScrollHandle::new(),
             library_table_geometry: Default::default(),
             grid_scroll: UniformListScrollHandle::new(),
-            library_rows: None,playlist_artwork:None,aggregate_error:String::new(),aggregate_view:None,aggregate_source_labels:Default::default(),
+            library_rows: None, row_cache: Default::default(), cover_cache: None,
+            playlist_artwork:None,aggregate_error:String::new(),aggregate_view:None,aggregate_source_labels:Default::default(),
             home_ambient: Arc::new(twilight_gpu_fx::ambient::AmbientSurface::new(
                 twilight_gpu_fx::ambient::AmbientState {
                     accent: [0.0; 4],
@@ -199,6 +204,7 @@ impl LocalPagesView {
             self.model.content_revision,
             self.model.history_revision,
         );
+        self.row_cache.sync_source(Some(&source));
         self.library_rows = Some(source);
     }
 
@@ -216,6 +222,12 @@ impl LocalPagesView {
 
 impl Render for LocalPagesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.row_cache.sync_source(if self.model.route == LocalPageRoute::SongList {
+            self.library_rows.as_ref()
+        } else {
+            None
+        });
+        self.row_cache.set_artwork_revision(self.playlist_artwork.as_ref().map_or(0, |art| art.revision()));
         let dark = self.model.theme_mode == ThemeMode::Dark;
         let ink = if dark { rgb(0xf8fafc) } else { rgb(0x111827) };
         if self.model.route == LocalPageRoute::Home
@@ -239,8 +251,14 @@ impl Render for LocalPagesView {
             LocalPageRoute::ListeningAnalytics => self.render_analytics(dark, window, cx),
         };
         let mut root = div().size_full().text_color(ink).child(content);
-        if let Some((id,picker))=&self.manual_source_picker{if self.model.route==LocalPageRoute::SongList && self.model.detail_section==LibraryDetailSection::PlaylistDetail && self.model.selected_playlist.as_ref().is_some_and(|p|&p.id==id){return root.child(picker.clone());}self.manual_source_picker=None;}
-        if let Some((position, entries)) = &self.context_menu {
+        let picker = self.manual_source_picker.as_ref().filter(|(id, _)| {
+            self.model.route == LocalPageRoute::SongList
+                && self.model.detail_section == LibraryDetailSection::PlaylistDetail
+                && self.model.selected_playlist.as_ref().is_some_and(|p| &p.id == id)
+        });
+        if let Some((_, picker)) = picker {
+            root = root.child(picker.clone());
+        } else if let Some((position, entries)) = &self.context_menu {
             let select = self.actions.clone();
             let dismiss = self.actions.clone();
             root = root.child(
@@ -252,6 +270,14 @@ impl Render for LocalPagesView {
                     .on_dismiss(move |_, _| dismiss.dispatch(&LocalPagesAction::DismissContext)),
             );
         }
-        root
+        if picker.is_none() {
+            self.manual_source_picker = None;
+        }
+        if self.model.route == LocalPageRoute::SongList {
+            let cache = self.cover_cache.get_or_insert_with(|| cover_cache::CoverCache::new(cx));
+            gpui::image_cache(cache.clone()).size_full().child(root).into_any_element()
+        } else {
+            root.into_any_element()
+        }
     }
 }

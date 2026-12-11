@@ -5,8 +5,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use twilight_core::twilight_db::library::{
-    CollectionKind, LibraryQuery, LibrarySort, SortDirection, TrackRecord,
-    browse_collections_with_genre_separators, get_track_by_id,
+    LibraryQuery, LibrarySort, SortDirection, TrackRecord, get_track_by_id,
 };
 use twilight_core::twilight_db::personal::list_playlists;
 use chrono::{Datelike, NaiveDate};
@@ -170,48 +169,57 @@ pub fn collection_row_source(
         .map_err(|_| anyhow::anyhow!("曲库视图不可用"))?
         .total();
     let sample = detailed_quality.then(|| Arc::new(Mutex::new(twilight_pages::local_pages::LibrarySampleWindow::default())));
-    let publish_sample = sample.clone();
-    Ok(LibraryRowsSource {
-        total,
-        sample,
-        read: Arc::new(move |range| {
-            let mut view = view
-                .lock()
-                .map_err(|_| RowsReadError::Failed("曲库视图不可用".to_string()))?;
-            if let Some(sample) = &publish_sample {
-                let page = twilight_core::twilight_db::library::LIBRARY_PAGE_SIZE;
-                let loaded = (range.start / page * page)..range.end.div_ceil(page).saturating_mul(page).min(total);
-                let mut sample = sample.lock().map_err(|_| RowsReadError::Failed("专辑窗口不可用".into()))?;
-                if sample.range != loaded {
-                    let rows = view.rows(loaded.clone()).map_err(|error| match error {
-                        twilight_core::twilight_db::DbError::StaleRevision { .. } => RowsReadError::Stale,
-                        _ => RowsReadError::Failed(format!("读取曲库失败：{error}")),
-                    })?;
-                    sample.range = loaded;
-                    sample.genres.clear();
-                    for (_,track) in &rows { if !sample.genres.contains(&track.genre) {sample.genres.push(track.genre.clone());} }
-                    sample.quality_label = rows.iter().find_map(|(_, track)| {
+    let read_db = move |range| {
+        view.lock()
+            .map_err(|_| RowsReadError::Failed("曲库视图不可用".into()))?
+            .rows(range)
+            .map_err(|error| match error {
+                twilight_core::twilight_db::DbError::StaleRevision { .. } => RowsReadError::Stale,
+                _ => RowsReadError::Failed(format!("读取曲库失败：{error}")),
+            })
+    };
+    let read_render: Option<twilight_pages::local_pages::LibraryRenderRead> = detailed_quality.then(|| {
+        let read_db = read_db.clone();
+        let covers = covers.clone();
+        Arc::new(move |range: std::ops::Range<usize>| {
+            use twilight_pages::local_pages::LibrarySampleWindow;
+            let page = twilight_core::twilight_db::library::LIBRARY_PAGE_SIZE;
+            let loaded = (range.start / page * page)..range.end.div_ceil(page).saturating_mul(page).min(total);
+            let rows = read_db(loaded.clone())?;
+            let mut sample = LibrarySampleWindow { range: loaded, ..Default::default() };
+            for (_, track) in &rows {
+                if !sample.genres.contains(&track.genre) {
+                    sample.genres.push(track.genre.clone());
+                }
+            }
+            sample.quality_label = rows.iter().find_map(|(_, track)| {
                         let label=twilight_core::twilight_db::album_view::quality_label(&track.codec,track.sample_rate,track.bits_per_sample);
                         if !label.is_empty() { return Some(label); }
                         let extension=std::path::Path::new(&track.file_name).extension()?.to_str()?.trim().to_ascii_uppercase();
                         (!extension.is_empty()&&extension.len()<=5).then_some(extension)
-                    });
-                }
+            });
+            let projected = rows.into_iter()
+                .filter(|(index, _)| range.contains(index))
+                .map(|(index, track)| (index, covers.track(&track)))
+                .collect();
+            Ok((projected, sample))
+        }) as twilight_pages::local_pages::LibraryRenderRead
+    });
+    let publish_sample = sample.clone();
+    let album_read = read_render.clone();
+    Ok(LibraryRowsSource {
+        total,
+        sample,
+        read_render,
+        read: Arc::new(move |range| {
+            if let (Some(sample), Some(album_read)) = (&publish_sample, &album_read) {
+                let (rows, facts) = album_read(range)?;
+                *sample.lock().map_err(|_| RowsReadError::Failed("专辑窗口不可用".into()))? = facts;
+                return Ok(rows);
             }
-            view.rows(range)
-                .map(|rows| {
-                    rows.into_iter()
-                        .map(|(index, track)| {
-                            (index, covers.track(&track))
-                        })
-                        .collect()
-                })
-                .map_err(|error| match error {
-                    twilight_core::twilight_db::DbError::StaleRevision { .. } => {
-                        RowsReadError::Stale
-                    }
-                    _ => RowsReadError::Failed(format!("读取曲库失败：{error}")),
-                })
+            Ok(read_db(range)?.into_iter()
+                .map(|(index, track)| (index, covers.track(&track)))
+                .collect())
         }),
     })
 }
@@ -224,6 +232,7 @@ pub fn playlist_row_source(
     LibraryRowsSource {
         total: view.entry_ids.len(),
         sample: None,
+        read_render: None,
         read: Arc::new(move |range| {
             twilight_core::twilight_db::playlist_view::read_playlist_rows(&db, &view, range)
                 .map_err(|error| match error {
@@ -300,10 +309,15 @@ pub fn collection_grid(
     let covers = CoverResolver::new(runtime);
     let mut model = twilight_pages::local_pages::CollectionGridModel {
         kind, state, search, albums: Vec::new(), artists: Vec::new(), genres: snap.genres,
-        loading: false, error: None,
+        loading: false, error: None, letter_offsets: None,
     };
-    for item in snap.items {
+    let mut letter_offsets = [None; 26];
+    for (index, item) in snap.items.into_iter().enumerate() {
         let s = item.summary;
+        let letter = twilight_core::twilight_db::pinyin::collection_index_letter(&s.name);
+        if letter.is_ascii_uppercase() {
+            letter_offsets[(letter as u8 - b'A') as usize].get_or_insert(index);
+        }
         match kind {
             Kind::Albums => model.albums.push(AlbumSummaryItem { compilation: false,
                 id: s.key, title: s.name, artist: s.subtitle, release_date: item.release_date,
@@ -317,6 +331,7 @@ pub fn collection_grid(
             }),
         }
     }
+    model.letter_offsets = Some(letter_offsets);
     Ok(model)
 }
 
@@ -350,8 +365,6 @@ pub fn populate_library(
         .iter()
         .map(|(_, track)| covers.track(track))
         .collect();
-    model.albums.clear();
-    model.artists.clear();
     let settings = runtime.app().settings().snapshot();
     model.genre_cover_pool = twilight_core::twilight_db::library::recent_genre_cover_references(
         runtime.app().db(), 120,
@@ -367,51 +380,9 @@ pub fn populate_library(
         added_at,
         cover_url: covers.resolve(item.cover_ref.as_deref()),
     }).collect();
-    for kind in [
-        CollectionKind::Albums,
-        CollectionKind::Artists,
-    ] {
-        let mut offset = 0;
-        loop {
-            let page = browse_collections_with_genre_separators(
-                runtime.app().db(),
-                kind,
-                None,
-                offset,
-                1000,
-                &settings.genre_separators,
-            )?;
-            let count = page.items.len();
-            for item in page.items {
-                match kind {
-                    CollectionKind::Albums => model.albums.push(AlbumSummaryItem { compilation: false,
-                        id: item.key,
-                        title: item.name,
-                        artist: item.subtitle,
-                        release_date: None,
-                        track_count: item.track_count.max(0) as usize,
-                        cover_url: covers.resolve(item.cover_ref.as_deref()),
-                        genre: None,
-                        rating: 0,
-                    }),
-                    CollectionKind::Artists => model.artists.push(ArtistProfileModel {
-                        id: item.key,
-                        name: item.name,
-                        aliases: Vec::new(),
-                        bio: String::new(),
-                        cover_url: covers.resolve(item.cover_ref.as_deref()),
-                        album_count: item.album_count.max(0) as usize,
-                        track_count: item.track_count.max(0) as usize,
-                    }),
-                    _ => unreachable!(),
-                }
-            }
-            offset += count;
-            if offset >= page.total || count == 0 {
-                break;
-            }
-        }
-    }
+    // Live album and artist pages load their own collection grid on demand.
+    model.albums.clear();
+    model.artists.clear();
     model.home_shelves=home_shelves::reported(runtime);
     populate_recent(runtime, model)?;
     populate_analytics(runtime, model)?;
@@ -1298,6 +1269,11 @@ mod search_cover_tests {
         populate_library(&rt, &mut full_model).unwrap();
         assert_eq!(full_model.genres.len(), 1);
         assert_eq!(full_model.curation.genres_count, 1);
+        assert!(full_model.albums.is_empty() && full_model.artists.is_empty());
+        use twilight_core::twilight_db::collection_view::{Kind, State};
+        let grid = collection_grid(&rt, Kind::Albums, State::default(), "Harbor".into()).unwrap();
+        assert_eq!(grid.albums[0].title, "Harbor");
+        assert_eq!(grid.letter_offsets.unwrap()[(b'H' - b'A') as usize], Some(0));
     }
     #[test]
     fn themed_home_retains_thirty_newest_tracks_without_growing_the_table_preview() {

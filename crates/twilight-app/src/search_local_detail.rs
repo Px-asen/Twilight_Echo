@@ -242,6 +242,7 @@ impl TwilightDesktopApp {
                     page.set_library_rows(LibraryRowsSource {
                         total: 0,
                         sample: None,
+                        read_render: None,
                         read: Arc::new(|_| Ok(Vec::new())),
                     });
                     cx.notify();
