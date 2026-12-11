@@ -742,7 +742,10 @@ impl PlayingMusicView {
         // Artwork can animate at display rate even when the transport has sent no
         // new sample. Retain layout targets instead of walking and remeasuring the song.
         if v.snap || v.last_key != Some(key) {
-            self.controller.tick_at(
+            let clock_only = !v.snap
+                && !jumped
+                && v.last_key.is_some_and(|prior| FrameKey { time: key.time, ..prior } == key);
+            self.controller.tick_layout(
                 &self.model,
                 &self.timeline,
                 dt.min(0.12),
@@ -752,6 +755,7 @@ impl PlayingMusicView {
                 false,
                 std::mem::take(&mut v.snap) || jumped || !self.stage.full_motion,
                 v,
+                clock_only,
             );
             v.last_key = Some(key);
             v.moving = true;
@@ -1066,6 +1070,29 @@ mod tests {
         for i in 0..8 {viewport.measure(i,false,60.);viewport.measure(i,true,60.);}
         (model,viewport)
     }
+
+    #[test]
+    fn clock_updates_reuse_targets_until_the_active_line_changes() {
+        let (mut model, viewport) = browse_fixture();
+        let timeline = build_lyric_timeline(&model.lines);
+        let mut controller = PlayingMusicStageController::default();
+        let lines = controller
+            .tick_at(&model, &timeline, 0., true, true, &viewport)
+            .lines
+            .as_ptr();
+        model.position_sec = 4.4;
+        let within_line = controller
+            .tick_layout(&model, &timeline, 0.04, false, false, &viewport, true)
+            .lines
+            .as_ptr();
+        assert_eq!(within_line, lines);
+
+        model.position_sec = 6.2;
+        controller.tick_layout(&model, &timeline, 0.04, false, false, &viewport, true);
+        assert_eq!(controller.playhead.scroll_to_index, 3);
+        assert_eq!(controller.last_layout.as_ref().unwrap().lines[3].top, 215.);
+    }
+
     #[test]
     fn manual_browse_holds_geometry_while_clock_advances_and_releases_to_live_line() {
         let (mut model,mut viewport)=browse_fixture();
