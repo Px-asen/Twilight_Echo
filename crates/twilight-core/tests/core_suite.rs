@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use notify::Event;
-use notify::event::{CreateKind, EventKind, ModifyKind, RemoveKind};
+use notify::event::{CreateKind, EventKind, Flag, ModifyKind, RemoveKind};
 use rusqlite::{Connection, OpenFlags, params};
 use tae::Engine;
 use tae::dsp::AuditionBranch;
@@ -365,6 +365,22 @@ fn scanner_cue_sacd_incremental_reconcile_and_watcher_burst() {
     let burst = watcher.drain_settled_changes();
     assert_eq!(burst.len(), 1);
     assert_eq!(burst[0].kind, WatchChangeKind::Reconcile);
+
+    watcher.push_synthetic_event(Event::new(EventKind::Other).set_flag(Flag::Rescan));
+    std::thread::sleep(Duration::from_millis(220));
+    let overflow = watcher.drain_settled_changes();
+    assert_eq!(overflow.len(), 1);
+    assert_eq!(overflow[0].root, root);
+    assert_eq!(overflow[0].path, root);
+    assert_eq!(overflow[0].kind, WatchChangeKind::Reconcile);
+
+    watcher.push_synthetic_event(
+        Event::new(EventKind::Remove(RemoveKind::Folder)).add_path(root.join("dotted.folder")),
+    );
+    std::thread::sleep(Duration::from_millis(220));
+    let folder = watcher.drain_settled_changes();
+    assert_eq!(folder.len(), 1);
+    assert_eq!(folder[0].kind, WatchChangeKind::Reconcile);
 }
 
 #[test]

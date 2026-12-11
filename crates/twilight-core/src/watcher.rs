@@ -10,6 +10,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
+use notify::event::{CreateKind, ModifyKind, RemoveKind, RenameMode};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use parking_lot::Mutex;
 use tracing::{debug, warn};
@@ -419,8 +420,21 @@ fn ingest_raw_event(
     suppressed: &HashSet<String>,
     staged: &mut BTreeMap<(PathBuf, PathBuf), WatchChangeKind>,
 ) {
+    if event.need_rescan() {
+        // Backends may signal lost events with no affected paths. Reconcile all watched roots.
+        staged.clear();
+        for root in roots {
+            staged.insert((root.clone(), root.clone()), WatchChangeKind::Reconcile);
+        }
+        return;
+    }
     let base_kind = match event.kind {
-        EventKind::Remove(_) => WatchChangeKind::Remove,
+        EventKind::Create(CreateKind::Folder) | EventKind::Remove(RemoveKind::Folder) => {
+            WatchChangeKind::Reconcile
+        }
+        EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(RenameMode::From)) => {
+            WatchChangeKind::Remove
+        }
         EventKind::Create(_) | EventKind::Modify(_) => WatchChangeKind::Upsert,
         _ => return,
     };
@@ -443,7 +457,9 @@ fn ingest_raw_event(
             continue;
         };
 
-        let effective = if is_watchable_library_path(path) {
+        let effective = if base_kind == WatchChangeKind::Reconcile {
+            Some((root.clone(), WatchChangeKind::Reconcile))
+        } else if is_watchable_library_path(path) {
             Some((path.clone(), base_kind))
         } else if looks_like_directory_event(path) {
             Some((
