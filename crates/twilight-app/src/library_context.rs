@@ -591,7 +591,10 @@ mod tests {
         assert!(entries.iter().all(|e| action_id(e) != Some("source-picker")));
 
         let submenus: Vec<&str> = entries.iter().filter_map(submenu_id).collect();
-        assert_eq!(submenus, vec!["rate", "tags", "playlists"]);
+        assert_eq!(
+            submenus,
+            vec!["rate", "tags", "library:aggregate-targets", "playlists"]
+        );
 
         // Multi-source track exposes `source-picker`.
         let mut multi_source = single.clone();
@@ -612,7 +615,7 @@ mod tests {
         assert_eq!(action_id(&batch_entries[3]), Some("ban"));
         assert_eq!(action_id(&batch_entries[4]), Some("remove-from-library"));
         let batch_submenus: Vec<&str> = batch_entries.iter().filter_map(submenu_id).collect();
-        assert_eq!(batch_submenus, vec!["tags", "playlists"]);
+        assert_eq!(batch_submenus, vec!["tags", "library:aggregate-targets", "playlists"]);
 
         // Execute Ban toggle (None -> Ban -> None).
         single.run(&core, "ban").unwrap();
@@ -629,7 +632,8 @@ mod tests {
         );
 
         // Execute half-star rating & clear.
-        single.run(&core, "rate:7").unwrap();
+        let unrated = TrackContext::capture(&core, None, "t1", &[]).unwrap();
+        unrated.run(&core, "rate:7").unwrap();
         let rated = TrackContext::capture(&core, None, "t1", &[]).unwrap();
         assert_eq!(rated.current_rating_steps, Some(7));
         rated.run(&core, "rate:clear").unwrap();
@@ -638,7 +642,7 @@ mod tests {
 
         // Execute tag assign & unassign.
         let toggle_cmd = format!("tags:toggle:{}", tag.id);
-        single.run(&core, &toggle_cmd).unwrap();
+        cleared.run(&core, &toggle_cmd).unwrap();
         let tagged = TrackContext::capture(&core, None, "t1", &[]).unwrap();
         assert!(
             tagged
@@ -656,8 +660,8 @@ mod tests {
         );
 
         // Context-menu commands cannot bypass the confirmation and file-identity lease.
-        assert!(single.run(&core, "remove-from-library").is_err());
-        assert!(single.run(&core, "move-to-trash").is_err());
+        assert!(untagged.run(&core, "remove-from-library").is_err());
+        assert!(untagged.run(&core, "move-to-trash").is_err());
         assert!(get_track_by_id(core.db(), "t1").unwrap().is_some());
         assert!(list_exclusions(core.db()).unwrap().is_empty());
 
