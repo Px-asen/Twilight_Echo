@@ -339,6 +339,18 @@ pub fn populate_library(
     runtime: &TwilightRuntime,
     model: &mut LocalPagesViewModel,
 ) -> anyhow::Result<()> {
+    populate_library_overview(runtime, model)?;
+    populate_analytics(runtime, model)?;
+    crate::app_controller::local_actions_controller::populate_curation(runtime, model)?;
+    crate::app_controller::local_actions_controller::populate_maintenance(runtime, model)
+}
+
+/// The shared summary surfaces. Route-specific analytics and maintenance
+/// have their own refresh paths and need not run on every scan or rating.
+pub(crate) fn populate_library_overview(
+    runtime: &TwilightRuntime,
+    model: &mut LocalPagesViewModel,
+) -> anyhow::Result<()> {
     let covers = CoverResolver::new(runtime);
     let mut view = LibraryView::open(runtime.app().db().clone(), &LibraryQuery::default())?;
     model.catalog_view = twilight_core::twilight_db::album_view::AlbumViewState::read_catalog(runtime.app().db())?;
@@ -385,10 +397,7 @@ pub fn populate_library(
     model.artists.clear();
     model.home_shelves=home_shelves::reported(runtime);
     populate_recent(runtime, model)?;
-    populate_analytics(runtime, model)?;
-    populate_playlists(runtime, model)?;
-    crate::app_controller::local_actions_controller::populate_curation(runtime, model)?;
-    crate::app_controller::local_actions_controller::populate_maintenance(runtime, model)
+    populate_playlists(runtime, model)
 }
 
 fn resolve_analytics_cover(

@@ -13,6 +13,9 @@ mod file_tags_controller;
 mod maintenance;
 #[path = "local_actions_controller/collections.rs"]
 mod collections;
+#[path = "local_actions_controller/library_refresh.rs"]
+mod library_refresh;
+pub(super) use library_refresh::install_rows;
 #[path = "local_actions_controller/collection_navigation.rs"]
 mod collection_navigation;
 pub(super) use collection_navigation::Place as CollectionPlace;
@@ -66,7 +69,14 @@ pub enum Event {
 
 #[derive(Default)]
 pub(crate) struct DomainState {
-    collection_generation: u64,
+    collection_load: library_refresh::Latest<Option<collections::Request>>,
+    collection_edits: collections::Edits,
+    search_refresh: Option<gpui::Task<()>>,
+    overview_load: library_refresh::Latest<library_refresh::OverviewRequest>,
+    playlist_shelf_generation: u64,
+    library_row_load: library_refresh::Latest<library_refresh::Request>,
+    library_row_owner: Option<library_refresh::Owner>,
+    library_row_target: Option<library_refresh::Owner>,
     nav_places:collection_navigation::Memory,
     pub(crate) analytics_active: bool,
     pub(super) analytics_artist_request: Option<u64>,
@@ -545,6 +555,7 @@ impl TwilightDesktopApp {
     }
 
     pub(super) fn refresh_playlist_shelf(&mut self,cx:&mut Context<Self>){
+        self.local_domain.playlist_shelf_generation = self.local_domain.playlist_shelf_generation.wrapping_add(1);
         let Some(rt)=self.runtime.as_ref()else{return};
         let result=self.local_pages.update(cx,|p,cx|{
             let result=crate::library_projection::populate_playlists(rt,&mut p.model);cx.notify();result
@@ -675,27 +686,17 @@ impl TwilightDesktopApp {
     }
 
     pub(super) fn refresh_library(&mut self, cx: &mut Context<Self>) {
-        if !self.online_catalog.query.is_empty(){self.clear_online_catalog(cx);}
-
-        let Some(runtime) = self.runtime.clone() else {
-            return;
-        };
-        let mut model = self.local_pages.read(cx).model.clone();
-        match populate_library(&runtime, &mut model) {
-            Ok(()) => {
-                self.local_domain.last_seen_library_revision =
-                    i64::try_from(model.content_revision).ok();
-                let rating_before = self.rating_generation();
-                self.local_pages
-                    .update(cx, |view, _| view.update_model(model));
-                self.refresh_library_view(cx);
-                self.refresh_clean_rating(rating_before, cx);
-            }
-            Err(error) => self.report_error(format!("刷新曲库失败：{error}"), cx),
-        }
+        self.request_library_overview(false, cx);
     }
 
     pub(super) fn refresh_library_view(&mut self, cx: &mut Context<Self>) {
+        self.local_domain.search_refresh.take();
+        self.refresh_library_view_impl(false, cx);
+    }
+
+    fn refresh_library_view_impl(&mut self, preserve_selection: bool, cx: &mut Context<Self>) {
+        self.local_domain.library_row_load.replace(None);
+        self.local_domain.library_row_target = None;
         if self.shared.lock().is_ok_and(|s|s.imported_id.is_some()){return}
         self.sync_artist_profile(cx);
         let Some(runtime) = self.runtime.clone() else {
@@ -712,7 +713,7 @@ impl TwilightDesktopApp {
                 lp.people_search=Some(panel); }
         });
         if self.update_online_catalog(cx){return}
-        if self.refresh_search_library_detail(cx) {
+        if self.refresh_search_library_detail_preserving(preserve_selection, cx) {
             return;
         }
         let (route, detail_section) = {
@@ -734,8 +735,8 @@ impl TwilightDesktopApp {
             return;
         }
         if route == LocalPageRoute::SongList && self.local_pages.read(cx).model.song_display_mode == SongListDisplayMode::FolderGrid {
-            let result = self.local_pages.update(cx, |p,cx| { let result = curation::project_folders(&runtime, &mut p.model); cx.notify(); result });
-            if let Err(e) = result {self.report_error(format!("读取文件夹失败：{e}"),cx);}
+            let search = self.local_pages.read(cx).model.search_query.clone();
+            self.request_library_rows(library_refresh::Query::Folders(search), preserve_selection, cx);
             return;
         }
         if self.try_refresh_curation_view(cx) {
@@ -755,59 +756,18 @@ impl TwilightDesktopApp {
                 "时长" => (Some(LibrarySort::Duration), SortDirection::Desc),
                 _ => (None, SortDirection::Asc),
             };
-            let result = twilight_core::twilight_db::manual_members::open_view(
-                runtime.app().db(),
-                &playlist.id,
-                &twilight_core::twilight_db::playlist_view::PlaylistQuery {
+            let request = library_refresh::Query::Playlist {
+                id: playlist.id.clone(),
+                query: twilight_core::twilight_db::playlist_view::PlaylistQuery {
                     search: model.search_query.clone(),
                     sort,
                     direction,
                 },
-                &model.manual_view,
-            );
-            match result {
-                Ok(view) => {
-                    let view = Arc::new(view);
-                    let source = playlist_row_source(
-                        runtime.app().db().clone(),
-                        view.clone(),
-                        CoverResolver::new(&runtime),
-                    );
-                    self.library_view = None;
-                    self.playlist_view = Some(view.clone());
-                    if view.aggregate.is_some(){
-                        let rt=runtime.clone();let q=self.event_queue.clone();let id=view.playlist.id.clone();
-                        gpui_tokio::Tokio::spawn(cx,async move{let labels=rt.plugin_manager().list_providers_in_registration_order().await.into_iter().map(|p|(p.id,p.name)).collect();push_event(&q,AppEvent::AggregateLabels(id,labels));}).detach();
-                    }
-                    self.local_pages.update(cx, |page, cx| {
-                        page.aggregate_view=view.aggregate.as_ref().map(|_|view.clone());
-                        page.model.total_library_duration_sec = view.total_duration;
-                        if let Some(playlist) = page.model.selected_playlist.as_mut() {
-                            playlist.title = view.playlist.name.clone();
-                            playlist.track_count = view.playlist.item_count.max(0) as usize;
-                        }
-                        page.model.content_revision = page.model.content_revision.saturating_add(1);
-                        page.set_library_rows(source);
-                        cx.notify();
-                    });
-                }
-                Err(error) => {
-                    self.library_view = None;
-                    self.playlist_view = None;
-                    self.local_pages.update(cx, |page, cx| {page.aggregate_view=None;
-                        page.model.content_revision = page.model.content_revision.saturating_add(1);
-                        page.set_library_rows(twilight_pages::local_pages::LibraryRowsSource { sample: None, read_render: None,
-                            total: 0,
-                            read: Arc::new(|_| Ok(Vec::new())),
-                        });
-                        cx.notify();
-                    });
-                    self.report_error(format!("打开歌单失败：{error}"), cx);
-                }
-            }
+                state: model.manual_view.clone(),
+            };
+            self.request_library_rows(request, preserve_selection, cx);
             return;
         }
-        self.playlist_view = None;
         let home = model.route == LocalPageRoute::Home;
         let (sort, direction) = match model.sort_label.as_str() {
             _ if home => (LibrarySort::RowOrder, SortDirection::Asc),
@@ -840,63 +800,42 @@ impl TwilightDesktopApp {
         let catalog = !home && model.route==LocalPageRoute::SongList
             && model.song_display_mode==SongListDisplayMode::Table
             && model.detail_section==LibraryDetailSection::Tracks && model.curation.active_folder.is_none();
-        let db=runtime.app().db();
-        let result = if let (Some(path),Some(roots))=(&query.dir_path,&query.folder_roots) {
-            twilight_core::twilight_db::library::folder_table_window(db,path,roots,&model.search_query,&model.curation.folder_view)
-                .map(|w|LibraryView::from_members(db.clone(),w))
+        let table = if query.dir_path.is_some() && query.folder_roots.is_some() {
+            Some((model.search_query.clone(), model.curation.folder_view.clone()))
         } else if catalog && (model.catalog_view != twilight_core::twilight_db::album_view::AlbumViewState::catalog_default() || !model.search_query.trim().is_empty()) {
-            twilight_core::twilight_db::library::catalog_table_window(db,&model.search_query,&model.catalog_view)
-                .map(|w|LibraryView::from_members(db.clone(),w))
-        } else { LibraryView::open(db.clone(), &query) }
-            .map_err(anyhow::Error::from)
-            .and_then(|view| {
-                let view = Arc::new(Mutex::new(view));
-                let source = row_source(view.clone(), CoverResolver::new(&runtime))?;
-                Ok((view, source))
-            });
-        match result {
-            Ok((view, source)) => {
-                let duration = view.lock().ok().map(|v|v.total_duration()).unwrap_or_default();
-                let anchor = self.local_pages.read(cx).model.active_track_id.as_deref()
-                    .and_then(|id| view.lock().ok()?.index_of_local_track(id).ok().flatten());
-                self.library_view = Some(view);
-                self.local_pages.update(cx, |page, cx| {
-                    if page.model.curation.active_folder.is_some(){page.model.curation.folder_duration_ms=(duration*1000.).round() as u64;}
-                    page.model.content_revision = page.model.content_revision.saturating_add(1);
-                    page.set_library_rows(source);
-                    page.catalog_anchor=anchor;
-                    cx.notify();
-                });
-            }
-            Err(error) => self.report_error(format!("读取曲库失败：{error}"), cx),
-        }
+            Some((model.search_query.clone(), model.catalog_view.clone()))
+        } else {
+            None
+        };
+        let anchor = model.active_track_id.clone();
+        self.request_library_rows(library_refresh::Query::Library { query, table, anchor }, preserve_selection, cx);
+    }
+
+    pub(super) fn request_library_detail_rows(
+        &mut self,
+        request: super::search_local_detail::DetailRefresh,
+        preserve_selection: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.request_library_rows(library_refresh::Query::Detail(request), preserve_selection, cx);
     }
 
     pub(super) fn refresh_library_preserving_selection(&mut self, cx: &mut Context<Self>) {
-        let before = self.library_view.clone();
-        let playlist = self.playlist_view.clone();
-        let mut selection = self.local_pages.read(cx).selection.clone();
-        self.refresh_library(cx);
-        let unchanged = if let (Some(before), Some(after)) = (&before, &self.library_view) {
-            Arc::ptr_eq(before, after)
-                || before
-                    .lock()
-                    .ok()
-                    .zip(after.lock().ok())
-                    .is_some_and(|(before, after)| before.same_row_order(&after))
-        } else if let (Some(before), Some(after)) = (&playlist, &self.playlist_view) {
-            before.playlist.id == after.playlist.id && before.entry_ids == after.entry_ids
-        } else {
-            false
-        };
-        if unchanged {
-            self.local_pages.update(cx, |page, cx| {
-                selection.content_revision = page.model.content_revision;
-                selection.history_revision = page.model.history_revision;
-                page.selection = selection;
-                cx.notify();
+        self.request_library_overview(true, cx);
+    }
+
+    fn debounce_library_search(&mut self, cx: &mut Context<Self>) {
+        self.local_domain.library_row_load.replace(None);
+        let owner = library_refresh::Owner::current(self, cx);
+        self.local_domain.library_row_target = Some(owner.clone());
+        self.local_domain.search_refresh = Some(cx.spawn(async move |weak, cx| {
+            cx.background_executor().timer(Duration::from_millis(120)).await;
+            let _ = weak.update(cx, |app, cx| {
+                if library_refresh::Owner::current(app, cx) == owner {
+                    app.refresh_library_view_impl(false, cx);
+                }
             });
-        }
+        }));
     }
 
     pub(super) fn play_library_index(
@@ -1165,16 +1104,18 @@ impl TwilightDesktopApp {
             }
             LocalPagesAction::SetSearchQuery(q) => {
                 self.cancel_library_command();
-                self.local_pages
-                    .update(cx, |lp, _| {
-                        if lp.model.detail_section == LibraryDetailSection::AlbumDetail && lp.model.search_query != q {
-                            let mut scroll=lp.table_scroll.0.borrow_mut();
-                            scroll.deferred_scroll_to_item=None;
-                            scroll.base_handle.set_offset(gpui::point(px(0.),px(0.)));
-                        }
-                        lp.model.search_query = q;
-                    });
-                self.refresh_library_view(cx);
+                let changed = self.local_pages.update(cx, |page, cx| {
+                    if page.model.search_query == q { return false; }
+                    if page.model.detail_section == LibraryDetailSection::AlbumDetail {
+                        let mut scroll = page.table_scroll.0.borrow_mut();
+                        scroll.deferred_scroll_to_item = None;
+                        scroll.base_handle.set_offset(gpui::point(px(0.), px(0.)));
+                    }
+                    page.model.search_query = q;
+                    cx.notify();
+                    true
+                });
+                if changed { self.debounce_library_search(cx); }
             }
             LocalPagesAction::ToggleOnlineSearch => {
                 self.local_pages.update(cx, |lp, _| {

@@ -1137,10 +1137,15 @@ fn load_exclusion_items(
 }
 
 pub(super) fn project_folders(runtime: &TwilightRuntime, model: &mut LocalPagesViewModel) -> anyhow::Result<()> {
+    model.curation.folders = read_folders(runtime, &model.search_query)?;
+    Ok(())
+}
+
+pub(super) fn read_folders(runtime: &TwilightRuntime, search: &str) -> anyhow::Result<Vec<CurationFolderItem>> {
     let covers = CoverResolver::new(runtime);
     let settings = runtime.app().settings().snapshot();
-    let folders = twilight_core::twilight_db::folder_browse::summaries(runtime.app().db(), &settings.library_folders, &model.search_query)?;
-    model.curation.folders = folders
+    let folders = twilight_core::twilight_db::folder_browse::summaries(runtime.app().db(), &settings.library_folders, search)?;
+    Ok(folders
         .into_iter()
         .map(|summary| {
             let name = {
@@ -1161,9 +1166,7 @@ pub(super) fn project_folders(runtime: &TwilightRuntime, model: &mut LocalPagesV
                 cover_url: covers.resolve(summary.cover_ref.as_deref()),
             }
         })
-        .collect();
-
-    Ok(())
+        .collect())
 }
 
 /// Projects M1b curation summaries into `LocalPagesViewModel` during `library_projection::populate_library`.
@@ -1171,9 +1174,45 @@ pub(crate) fn populate_curation(
     runtime: &TwilightRuntime,
     model: &mut LocalPagesViewModel,
 ) -> anyhow::Result<()> {
-    let db = runtime.app().db();
     project_folders(runtime, model)?;
+    populate_curation_summaries(runtime, model);
+    let db = runtime.app().db();
+    // 6. Personal Ratings & Personal Preferences browse lists
+    let rated_kind = model.curation.effective_rated_kind_filter().to_string();
+    let rated_sort = model.curation.effective_rated_sort().to_string();
+    model.curation.rated_items = load_rated_items(
+        runtime,
+        model.curation.rated_min_steps,
+        &rated_kind,
+        &rated_sort,
+    );
 
+    let pref_state = model
+        .curation
+        .effective_preference_state_filter()
+        .to_string();
+    let pref_kind = model
+        .curation
+        .effective_preference_kind_filter()
+        .to_string();
+    model.curation.preference_items = load_preference_items(runtime, &pref_state, &pref_kind);
+
+    // 7. Exploration results
+    let exp_kind = model.curation.effective_exploration_kind().to_string();
+    let exp_query = model.curation.exploration_query.clone();
+    let exp_lib_only = model.curation.exploration_library_only;
+    model.curation.exploration_results =
+        load_exploration_results(db, &exp_kind, &exp_query, exp_lib_only);
+
+    // 8. Inline MusicVersions summary
+    let ver_scope = model.curation.effective_versions_scope().to_string();
+    model.curation.versions_groups = load_versions_groups(db, &ver_scope);
+
+    Ok(())
+}
+
+pub(super) fn populate_curation_summaries(runtime: &TwilightRuntime, model: &mut LocalPagesViewModel) {
+    let db = runtime.app().db();
     // 2. A-Z + '#' index letter counts
     let letter_map = twilight_core::library_view::index_letter_counts(db).unwrap_or_default();
     let mut letter_counts = Vec::with_capacity(27);
@@ -1225,39 +1264,71 @@ pub(crate) fn populate_curation(
     model.curation.genre_nodes = genre_nodes;
     model.curation.genre_unmapped = genre_unmapped;
     model.curation.genres_count = model.genres.len();
+}
 
-    // 6. Personal Ratings & Personal Preferences browse lists
-    let rated_kind = model.curation.effective_rated_kind_filter().to_string();
-    let rated_sort = model.curation.effective_rated_sort().to_string();
-    model.curation.rated_items = load_rated_items(
-        runtime,
-        model.curation.rated_min_steps,
-        &rated_kind,
-        &rated_sort,
-    );
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum SectionRead {
+    Ratings(Option<u8>, String, String),
+    Preferences(String, String),
+    Exploration(String, String, bool),
+    Versions(String),
+}
 
-    let pref_state = model
-        .curation
-        .effective_preference_state_filter()
-        .to_string();
-    let pref_kind = model
-        .curation
-        .effective_preference_kind_filter()
-        .to_string();
-    model.curation.preference_items = load_preference_items(runtime, &pref_state, &pref_kind);
+impl SectionRead {
+    pub(super) fn active(model: &LocalPagesViewModel) -> Option<Self> {
+        if model.route != LocalPageRoute::SongList {
+            return None;
+        }
+        let curation = &model.curation;
+        Some(match model.detail_section {
+            LibraryDetailSection::PersonalRatings => Self::Ratings(
+                curation.rated_min_steps,
+                curation.effective_rated_kind_filter().to_owned(),
+                curation.effective_rated_sort().to_owned(),
+            ),
+            LibraryDetailSection::PersonalPreferences => Self::Preferences(
+                curation.effective_preference_state_filter().to_owned(),
+                curation.effective_preference_kind_filter().to_owned(),
+            ),
+            LibraryDetailSection::MusicExploration => Self::Exploration(
+                curation.effective_exploration_kind().to_owned(),
+                curation.exploration_query.clone(),
+                curation.exploration_library_only,
+            ),
+            LibraryDetailSection::MusicVersions => {
+                Self::Versions(curation.effective_versions_scope().to_owned())
+            }
+            _ => return None,
+        })
+    }
 
-    // 7. Exploration results
-    let exp_kind = model.curation.effective_exploration_kind().to_string();
-    let exp_query = model.curation.exploration_query.clone();
-    let exp_lib_only = model.curation.exploration_library_only;
-    model.curation.exploration_results =
-        load_exploration_results(db, &exp_kind, &exp_query, exp_lib_only);
+    pub(super) fn populate(&self, rt: &TwilightRuntime, data: &mut LocalPagesViewModel) {
+        let db = rt.app().db();
+        match self {
+            Self::Ratings(min_steps, kind, sort) => {
+                data.curation.rated_items = load_rated_items(rt, *min_steps, kind, sort);
+            }
+            Self::Preferences(state, kind) => {
+                data.curation.preference_items = load_preference_items(rt, state, kind);
+            }
+            Self::Exploration(kind, search, library_only) => {
+                data.curation.exploration_results = load_exploration_results(db, kind, search, *library_only);
+            }
+            Self::Versions(scope) => data.curation.versions_groups = load_versions_groups(db, scope),
+        }
+    }
 
-    // 8. Inline MusicVersions summary
-    let ver_scope = model.curation.effective_versions_scope().to_string();
-    model.curation.versions_groups = load_versions_groups(db, &ver_scope);
-
-    Ok(())
+    pub(super) fn install(self, data: &mut LocalPagesViewModel, model: &mut LocalPagesViewModel) {
+        if Self::active(model).as_ref() != Some(&self) {
+            return;
+        }
+        match self {
+            Self::Ratings(..) => model.curation.rated_items = std::mem::take(&mut data.curation.rated_items),
+            Self::Preferences(..) => model.curation.preference_items = std::mem::take(&mut data.curation.preference_items),
+            Self::Exploration(..) => model.curation.exploration_results = std::mem::take(&mut data.curation.exploration_results),
+            Self::Versions(..) => model.curation.versions_groups = std::mem::take(&mut data.curation.versions_groups),
+        }
+    }
 }
 
 #[path="import_flow.rs"] mod import_flow;

@@ -16,12 +16,25 @@ impl RenderOnce for PageBody {
         self.view
             .update(cx, |view, cx| {
                 let header = view.classification_toolbar(self.kind, self.search, w, cx);
+                let error = self.kind != Kind::Folders
+                    && view.grid_projection(self.kind == Kind::Albums).is_some_and(|projection| {
+                        projection.error.is_some()
+                            && (!projection.albums.is_empty() || !projection.artists.is_empty())
+                    });
                 let grid = Grid {
                     view: cx.entity().downgrade(),
                     kind: self.kind,
                 };
                 css::surface(
-                    div().w_full().min_w_0().child(header).child(grid),
+                    div().w_full().min_w_0().child(header).when(error, |surface| {
+                        surface.child(
+                            super::super::catalog_table::control(
+                                "collection-reload-visible".into(),
+                                LocalPagesAction::RefreshLibrary,
+                                &view.actions,
+                            ).child(l(ActiveLocaleState::current(cx), "重试读取分类", "Retry Collection Load"))
+                        )
+                    }).child(grid),
                     "div",
                     &["grid-view"],
                 )
@@ -182,7 +195,9 @@ impl LocalPagesView {
         let projection = (kind != Kind::Folders)
             .then(|| self.grid_projection(kind == Kind::Albums))
             .flatten();
-        if let Some(m) = projection.filter(|m| m.loading || m.error.is_some()) {
+        if let Some(m) = projection.filter(|m| {
+            (m.loading || m.error.is_some()) && m.albums.is_empty() && m.artists.is_empty()
+        }) {
             let retry = self.actions.clone();
             return css::surface(
                 div()

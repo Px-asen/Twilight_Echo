@@ -8,6 +8,56 @@ pub(super) struct LocalDetailTarget {
     pub(super) kind: Kind,
     pub(super) id: String,
 }
+pub(super) struct DetailRefresh {
+    target: LocalDetailTarget,
+    search: String,
+    album_view: twilight_core::twilight_db::album_view::AlbumViewState,
+    sort: Option<(LibrarySort, SortDirection)>,
+    track: Option<String>,
+}
+
+pub(super) struct DetailProjection {
+    item: Arc<Item>,
+    facts: twilight_core::twilight_db::library::CollectionMemberFacts,
+    view: Arc<Mutex<LibraryView>>,
+    rows: LibraryRowsSource,
+    track: Option<String>,
+    anchor: Option<usize>,
+    cover: Option<String>,
+}
+
+impl DetailRefresh {
+    pub(super) fn read(self, rt: &TwilightRuntime) -> anyhow::Result<DetailProjection> {
+        let (item, facts, view) = if self.target.kind == Kind::Albums {
+            rt.local_album_view(&self.target.id, None, &self.search, Some(&self.album_view))
+                .map(|(item, facts, view, _)| (item, facts, view))?
+        } else {
+            rt.local_collection_view(self.target.kind, &self.target.id, None, &self.search, self.sort)?
+        };
+        detail_projection(rt, self.target.kind, item, facts, view, self.track)
+    }
+}
+
+fn detail_projection(
+    rt: &TwilightRuntime,
+    kind: Kind,
+    item: Arc<Item>,
+    facts: twilight_core::twilight_db::library::CollectionMemberFacts,
+    view: LibraryView,
+    track: Option<String>,
+) -> anyhow::Result<DetailProjection> {
+    let anchor = track.as_deref().and_then(|id| view.index_of_local_track(id).ok().flatten());
+    let covers = CoverResolver::new(rt);
+    let cover = if kind == Kind::Albums {
+        item.summary["cover"].as_str().and_then(|reference| covers.resolve(Some(reference)))
+    } else {
+        item.summary["picUrl"].as_str().and_then(|reference| covers.search_cover(reference))
+    };
+    let view = Arc::new(Mutex::new(view));
+    let rows = crate::library_projection::collection_row_source(view.clone(), covers, kind == Kind::Albums)?;
+    Ok(DetailProjection { item, facts, view, rows, track, anchor, cover })
+}
+
 #[derive(Clone, Debug)]
 pub(super) enum HistoryEntry {
     Page(String),
@@ -161,12 +211,8 @@ impl TwilightDesktopApp {
                 rt.local_collection_view(target.kind, &target.id, expected, &query, None)?;
             (item, facts, view, Default::default())
         };
-        let view = Arc::new(Mutex::new(view));
-        let source = crate::library_projection::collection_row_source(
-            view.clone(),
-            CoverResolver::new(&rt),
-            target.kind == Kind::Albums,
-        )?;
+        let track = self.local_pages.read(cx).model.active_track_id.clone();
+        let projection = detail_projection(&rt, target.kind, item, albums, view, track)?;
         if remember {
             self.history_back.push(HistoryEntry::SearchResults);
             self.history_forward.clear();
@@ -179,7 +225,7 @@ impl TwilightDesktopApp {
             lp.people_search=None;
             lp.model.sort_label = "曲目顺序".into();
         });
-        self.install_search_library_view(&item, albums, view, source, cx);
+        self.install_refreshed_detail(projection, false, cx);
         self.settle_collection_place(cx);
         if remember {
             self.sync_shell_chrome(cx);
@@ -188,6 +234,10 @@ impl TwilightDesktopApp {
     }
 
     pub(super) fn refresh_search_library_detail(&mut self, cx: &mut Context<Self>) -> bool {
+        self.refresh_search_library_detail_preserving(false, cx)
+    }
+
+    pub(super) fn refresh_search_library_detail_preserving(&mut self, preserve_selection: bool, cx: &mut Context<Self>) -> bool {
         let Some(target) = self.search_library_target.as_ref() else {
             return false;
         };
@@ -204,9 +254,6 @@ impl TwilightDesktopApp {
             self.search_library_target = None;
             return false;
         }
-        let Some(rt) = self.runtime.clone() else {
-            return false;
-        };
         let sort = match model.sort_label.as_str() {
             "名称 A-Z" => Some((LibrarySort::Title, SortDirection::Asc)),
             "名称 Z-A" => Some((LibrarySort::Title, SortDirection::Desc)),
@@ -214,64 +261,28 @@ impl TwilightDesktopApp {
             "时长" => Some((LibrarySort::Duration, SortDirection::Asc)),
             _ => None,
         };
-        let result = if target.kind == Kind::Albums {
-            rt.local_album_view(
-                &target.id,
-                None,
-                &model.search_query,
-                Some(&model.album_view),
-            )
-            .map(|(i, f, v, _)| (i, f, v))
-        } else {
-            rt.local_collection_view(target.kind, &target.id, None, &model.search_query, sort)
-        }
-        .map_err(anyhow::Error::from)
-        .and_then(|(item, albums, v)| {
-            let view = Arc::new(Mutex::new(v));
-            let source = crate::library_projection::collection_row_source(
-                view.clone(),
-                CoverResolver::new(&rt),
-                target.kind == Kind::Albums,
-            )?;
-            Ok((item, albums, view, source))
-        });
-        match result {
-            Ok((item, albums, view, source)) => {
-                self.install_search_library_view(&item, albums, view, source, cx)
-            }
-            Err(error) => {
-                self.leave_album_rating(cx);
-                self.library_view = None;
-                self.local_pages.update(cx, |page, cx| {
-                    page.model.content_revision = page.model.content_revision.saturating_add(1);
-                    page.set_library_rows(LibraryRowsSource {
-                        total: 0,
-                        sample: None,
-                        read_render: None,
-                        read: Arc::new(|_| Ok(Vec::new())),
-                    });
-                    cx.notify();
-                });
-                self.refresh_album_actions(cx);
-                self.report_error(error.to_string(), cx);
-            }
-        }
+        let request = DetailRefresh {
+            target: target.clone(),
+            search: model.search_query.clone(),
+            album_view: model.album_view.clone(),
+            sort,
+            track: model.active_track_id.clone(),
+        };
+        self.request_library_detail_rows(request, preserve_selection, cx);
         true
     }
 
-    fn install_search_library_view(
+    pub(super) fn install_refreshed_detail(
         &mut self,
-        item: &Arc<Item>,
-        facts: twilight_core::twilight_db::library::CollectionMemberFacts,
-        view: Arc<Mutex<LibraryView>>,
-        source: LibraryRowsSource,
+        projection: DetailProjection,
+        preserve_selection: bool,
         cx: &mut Context<Self>,
     ) {
+        let DetailProjection { item, facts, view, rows, track, anchor, cover } = projection;
         let target = self
             .search_library_target
             .as_ref()
             .expect("local detail target");
-        let covers = CoverResolver::new(self.runtime.as_ref().expect("live runtime"));
         let genre_separators = self.runtime.as_ref().expect("live runtime").app().settings().snapshot().genre_separators.clone();
         let genres = facts.album_genres(&genre_separators);
         let title = item.summary["name"].as_str().unwrap_or("").to_owned();
@@ -279,7 +290,9 @@ impl TwilightDesktopApp {
         let rating_context = (target.kind == Kind::Albums)
             .then(|| view.lock().ok().map(|v| (target.id.clone(), v.revision())))
             .flatten();
-        let anchor=self.local_pages.read(cx).model.active_track_id.as_deref().and_then(|id|view.lock().ok()?.index_of_local_track(id).ok().flatten());
+        let preserve = preserve_selection && self.library_view.as_ref()
+            .and_then(|old| old.try_lock().ok().zip(view.try_lock().ok()))
+            .is_some_and(|(old, new)| old.same_row_order(&new));
         self.library_view = Some(view);
         self.local_pages.update(cx, |lp, cx| {
             lp.model.route = LocalPageRoute::SongList;
@@ -300,9 +313,7 @@ impl TwilightDesktopApp {
                         artist: item.summary["artist"].as_str().unwrap_or("").into(),
                         release_date: facts.release_date,
                         track_count: count,
-                        cover_url: item.summary["cover"]
-                            .as_str()
-                            .and_then(|h| covers.resolve(Some(h))),
+                        cover_url: cover,
                         genre: facts.album_genre,
                         rating: 0,
                         compilation: item.summary["compilation"].as_bool().unwrap_or(false),
@@ -315,9 +326,7 @@ impl TwilightDesktopApp {
                         name: title,
                         aliases: vec![],
                         bio: String::new(),
-                        cover_url: item.summary["picUrl"]
-                            .as_str()
-                            .and_then(|h| covers.search_cover(h)),
+                        cover_url: cover,
                         track_count: count,
                         album_count: facts.album_count,
                     });
@@ -325,9 +334,8 @@ impl TwilightDesktopApp {
                 }
                 Kind::Playlists => unreachable!(),
             }
-            lp.model.content_revision = lp.model.content_revision.saturating_add(1);
-            lp.set_library_rows(source);
-            lp.catalog_anchor=anchor;
+            local_actions_controller::install_rows(lp, rows, preserve);
+            lp.catalog_anchor = (lp.model.active_track_id == track).then_some(anchor).flatten();
             cx.notify();
         });
         self.sync_artist_profile(cx);

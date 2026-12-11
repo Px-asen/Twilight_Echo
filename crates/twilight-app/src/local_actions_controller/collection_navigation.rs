@@ -40,6 +40,8 @@ impl TwilightDesktopApp{
     pub(in crate::app_controller) fn remember_collection_place(&mut self,cx:&App){
         let key=self.collection_place(cx);self.local_domain.nav_places.departed=key.clone();
         let Some(key)=key else{return};
+        let loading_rows = self.local_domain.library_row_target.as_ref()
+            .is_some_and(|target| *target == super::library_refresh::Owner::current(self, cx));
         let p=self.local_pages.read(cx);
         let q=p.model.search_query.clone();
         let order=self.collection_order(&key,cx);
@@ -47,7 +49,7 @@ impl TwilightDesktopApp{
         let offset=scroll.0.borrow().base_handle.offset();
         let memory=&mut self.local_domain.nav_places;
         memory.queries.insert(key.clone(),q.clone());
-        if memory.pending.as_ref()==Some(&(key.clone(),q)) || matches!(key,Place::Albums|Place::Artists)&&p.model.collection_grid.as_ref().is_none_or(|v|v.loading||v.search!=p.model.search_query) {return;}
+        if loading_rows || memory.pending.as_ref()==Some(&(key.clone(),q)) || matches!(key,Place::Albums|Place::Artists)&&p.model.collection_grid.as_ref().is_none_or(|v|v.loading||v.search!=p.model.search_query) {return;}
         memory.offsets.retain(|(place,stamp,_)|place!=&key||stamp!=&order);
         memory.offsets.push_back((key,order,offset));
         if memory.offsets.len()>100{memory.offsets.pop_front();}
@@ -60,6 +62,7 @@ impl TwilightDesktopApp{
         self.local_pages.update(cx,|p,_|{p.model.search_query=q;if changed{p.selection.clear();}});
     }
     pub(in crate::app_controller) fn settle_collection_place(&mut self,cx:&mut Context<Self>){
+        if self.local_domain.library_row_target.as_ref().is_some_and(|target| *target == super::library_refresh::Owner::current(self, cx)){return}
         let Some((key,query))=self.local_domain.nav_places.pending.take()else{return};
         if self.collection_place(cx)!=Some(key.clone()){return}
         let page=self.local_pages.read(cx);
