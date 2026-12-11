@@ -93,7 +93,7 @@ async fn delayed_result(h: H, out: &Path, fail: bool, cx: &mut AsyncApp) -> anyh
     name(h, if fail { "Rejected A" } else { "Saved A" }, cx).await?;
     // Hold delivery, not the database or UI thread. The reply is the real save
     // task's result; replay it after the user has opened a new dialog.
-    let intercepted: SharedEventQueue = Arc::new(Mutex::new(Vec::new()));
+    let intercepted: SharedEventQueue = Arc::default();
     let old = h.update(cx, |v, _, _| {
         std::mem::replace(&mut v.event_queue, intercepted.clone())
     })?;

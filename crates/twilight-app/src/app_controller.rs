@@ -502,11 +502,38 @@ pub enum AppEvent {
     },
 }
 
-pub type SharedEventQueue = Arc<Mutex<Vec<AppEvent>>>;
+pub type SharedEventQueue = Arc<AppEventQueue>;
+
+#[derive(Default)]
+pub struct AppEventQueue {
+    pending: Mutex<Vec<AppEvent>>,
+    ready: tokio::sync::Notify,
+}
+
+impl AppEventQueue {
+    pub(crate) fn lock(&self) -> std::sync::LockResult<std::sync::MutexGuard<'_, Vec<AppEvent>>> {
+        self.pending.lock()
+    }
+
+    fn take_into(&self, events: &mut Vec<AppEvent>) {
+        if let Ok(mut pending) = self.lock()
+            && !pending.is_empty()
+        {
+            std::mem::swap(&mut *pending, events);
+        }
+    }
+}
 
 pub(crate) fn push_event(queue: &SharedEventQueue, event: AppEvent) {
-    if let Ok(mut guard) = queue.lock() {
+    let should_wake = if let Ok(mut guard) = queue.lock() {
+        let was_empty = guard.is_empty();
         guard.push(event);
+        was_empty
+    } else {
+        false
+    };
+    if should_wake {
+        queue.ready.notify_one();
     }
 }
 
@@ -737,7 +764,7 @@ impl TwilightDesktopApp {
         } else {
             build_production_state_bundle()
         };
-        let event_queue: SharedEventQueue = Arc::new(Mutex::new(Vec::new()));
+        let event_queue: SharedEventQueue = Arc::default();
         let context = (!is_tour_mode)
             .then(|| cx.try_global::<SessionContext>().cloned())
             .flatten();
@@ -1101,22 +1128,24 @@ impl TwilightDesktopApp {
     fn spawn_background_ticker(&self, window: &mut Window, cx: &mut Context<Self>) {
         let eq = self.event_queue.clone();
         cx.spawn_in(window, async move |weak_app, cx| {
+            let interval = Duration::from_millis(50);
+            let mut next_tick = cx.background_executor().timer(interval);
+            let mut events = Vec::new();
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(50))
-                    .await;
-                let events: Vec<AppEvent> = eq
-                    .lock()
-                    .map(|mut g| g.drain(..).collect())
-                    .unwrap_or_default();
-
+                let tick = tokio::select! {
+                    () = &mut next_tick => true,
+                    () = eq.ready.notified() => false,
+                };
+                eq.take_into(&mut events);
                 let keep_going = weak_app
                     .update_in(cx, |app, win, cx| {
                         let had_events = !events.is_empty();
-                        for ev in events {
+                        for ev in events.drain(..) {
                             app.dispatch_app_event(ev, win, cx);
                         }
-                        app.tick_live_state(win, cx);
+                        if tick {
+                            app.tick_live_state(win, cx);
+                        }
                         if had_events {
                             cx.notify();
                         }
@@ -1125,6 +1154,13 @@ impl TwilightDesktopApp {
 
                 if !keep_going {
                     break;
+                }
+                if tick {
+                    next_tick = cx.background_executor().timer(interval);
+                } else {
+                    // Dispatch may enqueue more work. Give GPUI a turn before
+                    // draining it, even when the next wake is already pending.
+                    tokio::task::yield_now().await;
                 }
             }
         })

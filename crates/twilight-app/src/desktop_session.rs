@@ -164,7 +164,7 @@ impl SessionContext {
             ready: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             startup_claimed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             runtime,
-            events: Arc::new(Mutex::new(Vec::new())),
+            events: Arc::default(),
             commands: Arc::new(Mutex::new(Vec::new())),
             startup_error,
             discord_status: Arc::new(Mutex::new(DiscordRpcStatus {
