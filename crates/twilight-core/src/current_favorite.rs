@@ -6,8 +6,13 @@ use parking_lot::Mutex;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::sync::{Mutex as AsyncMutex, watch};
+use twilight_db::music_search::{FavoriteStamp, favorite_stamp};
 use twilight_db::queue::QueueEntryView;
+
+// Scan and import paths write through the database without sending a favorite event.
+const LOCAL_REFRESH_INTERVAL: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -76,7 +81,9 @@ struct Inner {
     generation: u64,
     who: Who,
     plugin: Option<String>,
-    local_stamp: Option<twilight_db::music_search::FavoriteStamp>,
+    local_stamp: Option<FavoriteStamp>,
+    // None while a refresh has been queued or is reading.
+    local_refresh_after: Option<Instant>,
 }
 pub(super) struct Owner {
     inner: Mutex<Inner>,
@@ -93,6 +100,7 @@ impl Default for Owner {
                 who: Who::Local,
                 plugin: None,
                 local_stamp: None,
+                local_refresh_after: None,
             }),
             changed: watch::channel(0).0,
             writes: AsyncMutex::new(()),
@@ -103,8 +111,11 @@ impl Owner {
     fn update(&self, generation: u64, op: impl FnOnce(&mut Inner)) {
         let mut s = self.inner.lock();
         if s.generation == generation {
+            let before = (s.value.available, s.value.liked, s.value.loading);
             op(&mut s);
-            self.changed.send_modify(|v| *v = v.wrapping_add(1));
+            if before != (s.value.available, s.value.liked, s.value.loading) {
+                self.changed.send_modify(|v| *v = v.wrapping_add(1));
+            }
         }
     }
 }
@@ -114,17 +125,24 @@ impl TwilightRuntime {
         let mut s = owner.inner.lock();
         let occurrence = entry.map(|e| &e.entry_id);
         let epoch = self.plugin_manager.provider_epoch();
-        if s.value.occurrence.as_ref() != occurrence || epoch != s.epoch {
+        if s.value.occurrence.as_ref() != occurrence
+            || (epoch != s.epoch && matches!(s.who, Who::Provider { .. }))
+        {
             s.generation = s.generation.wrapping_add(1);
             s.epoch = epoch;
             s.plugin = None;
             s.local_stamp = None;
+            s.local_refresh_after = None;
             s.value = CurrentFavorite {
                 occurrence: occurrence.cloned(),
                 ..Default::default()
             };
             s.who = entry.map_or(Who::Local, who);
-            if let Who::Provider {
+            if occurrence.is_some() && matches!(s.who, Who::Local) {
+                s.value.available = true;
+                s.value.loading = true;
+                s.local_refresh_after = Some(Instant::now());
+            } else if let Who::Provider {
                 provider,
                 id: Some(id),
             } = &s.who
@@ -169,32 +187,62 @@ impl TwilightRuntime {
             }
             owner.changed.send_modify(|v| *v = v.wrapping_add(1));
         }
-        if let Some(e) = entry
-            && matches!(s.who, Who::Local)
+        // All windows share the snapshot and the same deadline. No SQLite work runs here.
+        let value = s.value.clone();
+        if let Some(entry) = entry
+            && s.local_refresh_after.is_some_and(|at| Instant::now() >= at)
         {
-            s.value.available = true;
-            // Only rebuild logical favorite membership when its inputs change; the player
-            // and companion windows observe this path on every frame.
-            match twilight_db::music_search::favorite_stamp(self.app.db(), s.local_stamp.as_ref()) {
-                Ok(stamp) if s.local_stamp.as_ref() == Some(&stamp) => {}
-                Ok(stamp) => match self.app.playback().entry_favorite(e) {
-                    Ok(liked) => {
-                        s.value.liked = liked;
-                        s.local_stamp = Some(stamp);
-                    }
-                    Err(_) => {
-                        s.value.liked = false;
-                        s.local_stamp = None;
-                    }
-                },
-                Err(_) => {
-                    s.value.liked = false;
-                    s.local_stamp = None;
-                }
-            }
+            s.local_refresh_after = None;
+            let generation = s.generation;
+            drop(s);
+            self.refresh_local_favorite(generation, entry.clone());
         }
-        s.value.clone()
+        value
     }
+
+    fn refresh_local_favorite(&self, generation: u64, entry: QueueEntryView) {
+        let weak = self.weak.clone();
+        self.network_input_provider.io_runtime.spawn(async move {
+            let Some(rt) = weak.upgrade() else { return };
+            let owner = &rt.current_favorite;
+            // Read and publish on the same lane as writes so an older read cannot
+            // overwrite a just-completed toggle on the same occurrence.
+            let _serial = owner.writes.lock().await;
+            let previous = {
+                let s = owner.inner.lock();
+                if s.generation != generation {
+                    return;
+                }
+                s.local_stamp.clone()
+            };
+            let app = rt.app.clone();
+            let result = tokio::task::spawn_blocking(move || -> CoreResult<_> {
+                let stamp = favorite_stamp(app.db(), previous.as_ref())?;
+                let liked = if previous.as_ref() == Some(&stamp) {
+                    None
+                } else {
+                    Some(app.playback().entry_favorite(&entry)?)
+                };
+                Ok((stamp, liked))
+            })
+            .await;
+            owner.update(generation, |s| {
+                s.local_refresh_after = Some(Instant::now() + LOCAL_REFRESH_INTERVAL);
+                s.value.loading = false;
+                match result {
+                    Ok(Ok((stamp, liked))) => {
+                        s.local_stamp = Some(stamp);
+                        if let Some(liked) = liked {
+                            s.value.liked = liked;
+                        }
+                    }
+                    // Keep the last confirmed heart and retry on the next deadline.
+                    _ => s.local_stamp = None,
+                }
+            });
+        });
+    }
+
     pub fn submit_playing_favorite(
         &self,
         occurrence: String,
@@ -238,7 +286,9 @@ impl TwilightRuntime {
                             .into(),
                     ));
                 }
-                if s.value.loading {
+                // A local toggle reads membership from SQLite itself. It can run
+                // before the initial snapshot, which waits on this same lane.
+                if s.value.loading && !matches!(s.who, Who::Local) {
                     None
                 } else {
                     if !s.value.available {
@@ -302,9 +352,15 @@ impl TwilightRuntime {
         };
         self.current_favorite.update(generation, |s| {
             s.value.loading = false;
+            if matches!(s.who, Who::Local) {
+                s.local_stamp = None;
+                if s.local_refresh_after.is_some() {
+                    s.local_refresh_after = Some(Instant::now());
+                }
+            }
             if let Ok(liked) = result {
                 s.value.liked = liked;
-            } else {
+            } else if matches!(s.who, Who::Provider { .. }) {
                 s.epoch = u64::MAX;
             }
         });
