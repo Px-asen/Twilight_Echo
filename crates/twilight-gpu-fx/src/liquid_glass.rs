@@ -9,7 +9,7 @@ use crate::color::{
 use crate::dx11::{
     CommonPipelineObjects, OffscreenTarget, SmallLruCache, clone_borrowed_com, compiled_shaders,
     content_mask_to_scissor, create_constant_buffer, create_pixel_shader, create_vertex_shader,
-    draw_quad_pass, readback_texture_rgba, same_com_device, unbind_ps_srvs, update_constant_buffer,
+    draw_quad_pass, same_com_device, unbind_ps_srvs, update_constant_buffer, TextureReadback,
 };
 use anyhow::{Context, Result};
 use bytemuck::{Pod, Zeroable};
@@ -849,6 +849,8 @@ pub struct Dx11LiquidGlassRenderer {
     down_chain: [Option<OffscreenTarget>; 4],
     up_chain: [Option<OffscreenTarget>; 4],
     sample_target: Option<OffscreenTarget>,
+    sample_readback: Option<TextureReadback>,
+    sample_pending: bool,
     test_output: Option<OffscreenTarget>,
 }
 
@@ -880,19 +882,19 @@ impl Dx11LiquidGlassRenderer {
             down_chain: [None, None, None, None],
             up_chain: [None, None, None, None],
             sample_target: None,
+            sample_readback: None,
+            sample_pending: false,
             test_output: None,
         })
     }
 
-    /// Downsamples the backdrop region behind `ctx.bounds` into an 8x8 offscreen texture
-    /// and classifies its luminance for `adaptive_tone`.
-    pub fn sample_backdrop_luminance(
+    /// Queue one 8×8 backdrop sample for a later frame.
+    fn submit_backdrop_sample(
         &mut self,
         context: &ID3D11DeviceContext,
         backdrop_srv: &ID3D11ShaderResourceView,
         ctx: &Dx11SurfaceContext,
-        is_dark: bool,
-    ) -> Result<LiquidGlassEnvironment> {
+    ) -> Result<()> {
         let sample = OffscreenTarget::ensure(
             &mut self.sample_target,
             &self.device,
@@ -933,8 +935,24 @@ impl Dx11LiquidGlassRenderer {
             &self.common.rasterizer_none,
             None,
         );
-        let rgba = readback_texture_rgba(&self.device, context, &sample.texture)?;
-        Ok(analyze_liquid_glass_pixels(rgba.as_raw(), is_dark))
+        if self.sample_readback.is_none() {
+            self.sample_readback = Some(TextureReadback::new(&self.device, &sample.texture)?);
+        }
+        self.sample_readback
+            .as_ref()
+            .expect("staging texture initialized")
+            .copy_from(context, &sample.texture);
+        self.sample_pending = true;
+        Ok(())
+    }
+
+    fn poll_backdrop_sample(&mut self, context: &ID3D11DeviceContext) -> Option<image::RgbaImage> {
+        let result = self.sample_readback.as_ref()?.try_read(context);
+        if matches!(result, Ok(None)) {
+            return None;
+        }
+        self.sample_pending = false;
+        result.ok().flatten()
     }
 
     /// Runs the Dual-Kawase ping-pong pyramid and returns an SRV to the blurred backdrop.
@@ -1252,6 +1270,14 @@ impl CustomGpuSurface for LiquidGlassSurface {
         true
     }
 
+    fn needs_follow_up_frame(&self) -> bool {
+        let params = self.params.lock();
+        params.sampled_luminance.is_none()
+            && params.settings.adaptive_tone
+            && !params.settings.over_light
+            && self.renderer.lock().as_ref().is_some_and(|r| r.sample_pending)
+    }
+
     fn paint_dx11(&self, ctx: &Dx11SurfaceContext) -> Result<()> {
         // SAFETY: `DirectXRenderer` passes valid borrowed COM pointers for the call duration.
         let device: ID3D11Device = unsafe { clone_borrowed_com(ctx.device) }
@@ -1275,29 +1301,28 @@ impl CustomGpuSurface for LiquidGlassSurface {
             .is_none_or(|r| !same_com_device(&r.device, ctx.device));
         if recreate {
             *renderer_guard = Some(Dx11LiquidGlassRenderer::new(&device)?);
+            *self.dx11_sampled_luminance.lock() = None;
+            *self.last_backdrop_sample.lock() = None;
         }
         let renderer = renderer_guard.as_mut().expect("renderer initialized");
 
         let effective_luminance = if let Some(explicit) = params.sampled_luminance {
             Some(explicit)
         } else if params.settings.adaptive_tone && !params.settings.over_light {
-            let should_sample = {
-                let mut last = self.last_backdrop_sample.lock();
-                let due = last.is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(120));
-                if due {
-                    *last = Some(std::time::Instant::now());
+            if renderer.sample_pending {
+                if let Some(rgba) = renderer.poll_backdrop_sample(&context) {
+                    let env = analyze_liquid_glass_pixels(
+                        rgba.as_raw(),
+                        params.app_tone == MaterialTone::Dark,
+                    );
+                    *self.dx11_sampled_luminance.lock() = Some(env.luminance);
                 }
-                due
-            };
-            if should_sample
-                && let Ok(env) = renderer.sample_backdrop_luminance(
-                    &context,
-                    &backdrop_srv,
-                    ctx,
-                    params.app_tone == MaterialTone::Dark,
-                )
-            {
-                *self.dx11_sampled_luminance.lock() = Some(env.luminance);
+            } else {
+                let mut last = self.last_backdrop_sample.lock();
+                if last.is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(120)) {
+                    *last = Some(std::time::Instant::now());
+                    let _ = renderer.submit_backdrop_sample(&context, &backdrop_srv, ctx);
+                }
             }
             *self.dx11_sampled_luminance.lock()
         } else {

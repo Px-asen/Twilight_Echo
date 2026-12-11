@@ -15,7 +15,7 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_ZERO, D3D11_BUFFER_DESC, D3D11_COLOR_WRITE_ENABLE_ALL,
     D3D11_COMPARISON_ALWAYS, D3D11_CPU_ACCESS_READ, D3D11_CPU_ACCESS_WRITE, D3D11_CULL_NONE,
     D3D11_DEPTH_STENCIL_DESC, D3D11_DEPTH_WRITE_MASK_ZERO, D3D11_FILL_SOLID,
-    D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_MAP_READ, D3D11_MAP_WRITE_DISCARD,
+    D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_MAP_FLAG_DO_NOT_WAIT, D3D11_MAP_READ, D3D11_MAP_WRITE_DISCARD,
     D3D11_MAPPED_SUBRESOURCE, D3D11_RASTERIZER_DESC, D3D11_SAMPLER_DESC, D3D11_SDK_VERSION,
     D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
     D3D11_USAGE_DYNAMIC, D3D11_USAGE_STAGING, D3D11_VIEWPORT, D3D11CreateDevice, ID3D11BlendState,
@@ -23,6 +23,7 @@ use windows::Win32::Graphics::Direct3D11::{
     ID3D11RasterizerState, ID3D11RenderTargetView, ID3D11SamplerState, ID3D11ShaderResourceView,
     ID3D11Texture2D, ID3D11VertexShader,
 };
+use windows::Win32::Graphics::Dxgi::DXGI_ERROR_WAS_STILL_DRAWING;
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC,
 };
@@ -534,66 +535,114 @@ pub(crate) fn readback_texture_rgba(
     context: &ID3D11DeviceContext,
     texture: &ID3D11Texture2D,
 ) -> Result<image::RgbaImage> {
-    let mut desc = D3D11_TEXTURE2D_DESC::default();
-    // SAFETY: Reading texture description from valid GPU texture.
-    unsafe { texture.GetDesc(&mut desc) };
+    let readback = TextureReadback::new(device, texture)?;
+    readback.copy_from(context, texture);
+    readback
+        .read(context, false)?
+        .context("synchronous texture readback did not finish")
+}
 
-    let staging_desc = D3D11_TEXTURE2D_DESC {
-        Width: desc.Width,
-        Height: desc.Height,
-        MipLevels: 1,
-        ArraySize: 1,
-        Format: desc.Format,
-        SampleDesc: DXGI_SAMPLE_DESC {
-            Count: 1,
-            Quality: 0,
-        },
-        Usage: D3D11_USAGE_STAGING,
-        BindFlags: 0,
-        CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-        MiscFlags: 0,
-    };
+#[derive(Debug)]
+pub(crate) struct TextureReadback {
+    staging: ID3D11Texture2D,
+    width: u32,
+    height: u32,
+    format: DXGI_FORMAT,
+}
 
-    let mut staging: Option<ID3D11Texture2D> = None;
-    // SAFETY: Creating CPU-readable staging copy with matching size and format.
-    unsafe { device.CreateTexture2D(&staging_desc, None, Some(&mut staging))? };
-    let staging = staging.context("missing staging readback texture")?;
-    // SAFETY: Copying full GPU texture into staging resource on immediate context.
-    unsafe { context.CopyResource(&staging, texture) };
-
-    let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-    // SAFETY: Mapping staging resource synchronously for CPU read.
-    unsafe { context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))? };
-
-    let width = desc.Width;
-    let height = desc.Height;
-    let row_bytes = (width as usize) * 4;
-    let mut pixels = vec![0u8; row_bytes * height as usize];
-    // SAFETY: `mapped.pData` is valid for `height` rows each strided by `mapped.RowPitch >= row_bytes`.
-    unsafe {
-        let src = mapped.pData as *const u8;
-        for row in 0..height as usize {
-            let s = src.add(row * mapped.RowPitch as usize);
-            let d = pixels.as_mut_ptr().add(row * row_bytes);
-            std::ptr::copy_nonoverlapping(s, d, row_bytes);
-        }
-        context.Unmap(&staging, 0);
-    }
-
-    if desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM {
-        for px in pixels.chunks_exact_mut(4) {
-            px.swap(0, 2);
-        }
-    } else {
+impl TextureReadback {
+    pub(crate) fn new(device: &ID3D11Device, texture: &ID3D11Texture2D) -> Result<Self> {
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        // SAFETY: Reading texture description from valid GPU texture.
+        unsafe { texture.GetDesc(&mut desc) };
         anyhow::ensure!(
             desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM || desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM,
             "unsupported readback format: {:?}",
             desc.Format
         );
+
+        let staging_desc = D3D11_TEXTURE2D_DESC {
+            Width: desc.Width,
+            Height: desc.Height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: desc.Format,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_STAGING,
+            BindFlags: 0,
+            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+            MiscFlags: 0,
+        };
+
+        let mut staging: Option<ID3D11Texture2D> = None;
+        // SAFETY: Creating CPU-readable staging copy with matching size and format.
+        unsafe { device.CreateTexture2D(&staging_desc, None, Some(&mut staging))? };
+        Ok(Self {
+            staging: staging.context("missing staging readback texture")?,
+            width: desc.Width,
+            height: desc.Height,
+            format: desc.Format,
+        })
     }
 
-    image::RgbaImage::from_raw(width, height, pixels)
-        .context("failed to build RgbaImage from DX11 staging readback")
+    pub(crate) fn copy_from(&self, context: &ID3D11DeviceContext, texture: &ID3D11Texture2D) {
+        // SAFETY: The source matches the staging resource's device, size, and format.
+        unsafe { context.CopyResource(&self.staging, texture) };
+    }
+
+    pub(crate) fn try_read(&self, context: &ID3D11DeviceContext) -> Result<Option<image::RgbaImage>> {
+        self.read(context, true)
+    }
+
+    fn read(
+        &self,
+        context: &ID3D11DeviceContext,
+        nonblocking: bool,
+    ) -> Result<Option<image::RgbaImage>> {
+        let flags = if nonblocking {
+            D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32
+        } else {
+            0
+        };
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        // SAFETY: This CPU-readable staging resource is unmapped between reads.
+        if let Err(error) = unsafe {
+            context.Map(&self.staging, 0, D3D11_MAP_READ, flags, Some(&mut mapped))
+        } {
+            if nonblocking && error.code() == DXGI_ERROR_WAS_STILL_DRAWING {
+                return Ok(None);
+            }
+            return Err(error.into());
+        }
+
+        let width = self.width;
+        let height = self.height;
+        let row_bytes = (width as usize) * 4;
+        let mut pixels = vec![0u8; row_bytes * height as usize];
+        // SAFETY: The mapping has `height` rows each strided by `RowPitch >= row_bytes`.
+        unsafe {
+            let src = mapped.pData as *const u8;
+            for row in 0..height as usize {
+                let s = src.add(row * mapped.RowPitch as usize);
+                let d = pixels.as_mut_ptr().add(row * row_bytes);
+                std::ptr::copy_nonoverlapping(s, d, row_bytes);
+            }
+            context.Unmap(&self.staging, 0);
+        }
+
+        if self.format == DXGI_FORMAT_B8G8R8A8_UNORM {
+            for pixel in pixels.chunks_exact_mut(4) {
+                pixel.swap(0, 2);
+            }
+        }
+
+        image::RgbaImage::from_raw(width, height, pixels)
+            .map(Some)
+            .context("failed to build RgbaImage from DX11 staging readback")
+    }
 }
 
 /// Converts GPUI `ContentMask<ScaledPixels>` to a `RECT` clamped to `[0..vp_w, 0..vp_h]`.

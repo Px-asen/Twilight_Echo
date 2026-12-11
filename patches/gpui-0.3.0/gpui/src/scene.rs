@@ -1568,6 +1568,12 @@ pub trait CustomGpuSurface: Send + Sync + Debug {
         false
     }
 
+    /// Returns true while the surface has GPU work to collect on a later present.
+    /// The window can present the existing scene without rebuilding its layout.
+    fn needs_follow_up_frame(&self) -> bool {
+        false
+    }
+
     /// A decorative surface may be omitted if the backdrop or its effect cannot be drawn.
     /// A skipped effect never suppresses later primitives such as interactive dialog controls.
     fn is_optional(&self) -> bool {

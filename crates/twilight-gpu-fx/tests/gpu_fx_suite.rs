@@ -1094,7 +1094,13 @@ fn liquid_glass_live_backdrop_sampling_drives_adaptive_tone() {
     surface
         .paint_dx11(&ctx)
         .expect("LiquidGlassSurface paint_dx11 with live backdrop sampling");
+    assert!(surface.sampled_luminance().is_none());
+    assert!(surface.needs_follow_up_frame());
 
+    // Synchronize the test device only. Production polls without blocking.
+    dx.readback_rgba(&dst.texture).expect("finish submitted GPU work");
+    surface.paint_dx11(&ctx).expect("collect backdrop sample");
+    assert!(!surface.needs_follow_up_frame());
     let luma = surface
         .sampled_luminance()
         .expect("DX11 adaptive_tone should sample backdrop luminance");

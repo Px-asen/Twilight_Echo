@@ -2395,7 +2395,7 @@ impl Window {
                 }
 
                 let should_draw = invalidator.is_dirty() || force_render;
-                let needs_present = request_frame_options.require_presentation
+                let should_present = request_frame_options.require_presentation
                     || needs_present.get()
                     || scene_animation_interval.get().is_some()
                     || high_rate_input;
@@ -2425,7 +2425,7 @@ impl Window {
                             })
                             .log_err();
                     })
-                } else if needs_present {
+                } else if should_present {
                     handle
                         .update(&mut cx, |_, window, cx| {
                             window.advance_scene_animations(cx);
@@ -2440,6 +2440,7 @@ impl Window {
                 handle
                     .update(&mut cx, |_, window, _| {
                         if window.invalidator.is_dirty()
+                            || window.needs_present.get()
                             || !window.next_frame_callbacks.borrow().is_empty()
                             || window.scene_animation_interval.get().is_some()
                         {
@@ -2460,6 +2461,7 @@ impl Window {
                 // animations scheduled next-frame callbacks), re-arm the frame
                 // source explicitly.
                 if invalidator.is_dirty()
+                    || needs_present.get()
                     || !next_frame_callbacks.borrow().is_empty()
                     || scene_animation_interval.get().is_some()
                 {
@@ -4458,6 +4460,12 @@ impl Window {
                 || self.scene_animation_interval.get().is_some(),
             self.scene_animation_interval.get().is_some(),
         );
+        #[cfg(target_os = "windows")]
+        self.needs_present.set(self.rendered_frame.scene.surfaces.iter().any(|surface| {
+            matches!(&surface.source, crate::WindowsSurfaceSource::Custom(custom)
+                if custom.needs_follow_up_frame())
+        }));
+        #[cfg(not(target_os = "windows"))]
         self.needs_present.set(false);
         profiling::finish_frame!();
     }
