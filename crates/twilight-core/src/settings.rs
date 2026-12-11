@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use tae::dsp::DspScene;
 
@@ -939,6 +939,7 @@ impl AppSettings {
 pub struct SettingsStore {
     file_path: PathBuf,
     default_cache_path: PathBuf,
+    writer: Mutex<()>,
     current: RwLock<AppSettings>,
     system_locale_hint: RwLock<Option<String>>,
     metadata_changes: tokio::sync::watch::Sender<()>,
@@ -977,6 +978,7 @@ impl SettingsStore {
         Ok(Self {
             file_path,
             default_cache_path,
+            writer: Mutex::new(()),
             current: RwLock::new(settings),
             system_locale_hint: RwLock::new(None),
             metadata_changes: tokio::sync::watch::channel(()).0,
@@ -994,6 +996,7 @@ impl SettingsStore {
         Self {
             file_path: file_path.as_ref().to_path_buf(),
             default_cache_path,
+            writer: Mutex::new(()),
             current: RwLock::new(settings),
             system_locale_hint: RwLock::new(None),
             metadata_changes: tokio::sync::watch::channel(()).0,
@@ -1040,34 +1043,82 @@ impl SettingsStore {
     where
         F: FnOnce(&mut AppSettings) -> CoreResult<()>,
     {
-        let mut guard = self.current.write();
-        let mut next = guard.clone();
+        let _writer = self.writer.lock();
+        let previous = self.snapshot();
+        let mut next = previous.clone();
         mutate(&mut next)?;
         next.normalize(&self.default_cache_path);
         write_json_value_atomic(&self.file_path, &next, Self::JSON_OPTS, |_| true)?;
-        let changed = guard.music_identification != next.music_identification
-            || guard.language != next.language;
-        self.backup_paths.lock().remember_removed(&guard,&next);
-        *guard = next.clone();
-        self.backup_revision.fetch_add(1,std::sync::atomic::Ordering::Release);
+        self.publish(&previous, &next);
+        Ok(next)
+    }
+
+    // The writer mutex serializes transactions. Readers see the last committed
+    // settings throughout validation, persistence and rollback.
+    fn publish(&self, previous: &AppSettings, next: &AppSettings) {
+        let changed = previous.music_identification != next.music_identification
+            || previous.language != next.language;
+        self.backup_paths.lock().remember_removed(previous, next);
+        let published = next.clone();
+        {
+            let mut current = self.current.write();
+            *current = published;
+            self.backup_revision.fetch_add(1, std::sync::atomic::Ordering::Release);
+        }
         if changed {
             self.metadata_changes.send_replace(());
         }
-        Ok(next)
     }
 
     pub(crate) fn default_cache_for_backup(&self)->&Path{&self.default_cache_path}
     pub(crate) fn backup_snapshot(&self)->(AppSettings,u64){let v=self.current.read();(v.clone(),self.backup_revision.load(std::sync::atomic::Ordering::Acquire))}
-    pub(crate) fn commit_settings_pair(&self,rev:u64,old:&AppSettings,next:AppSettings,preflight:impl FnOnce()->CoreResult<()>,after:impl FnOnce()->CoreResult<()>,effects:impl Fn(&AppSettings,&AppSettings)->CoreResult<()>)->CoreResult<AppSettings>{
-       let locale = self.resolved_locale();
-       let mut guard=self.current.write();if self.backup_revision.load(std::sync::atomic::Ordering::Acquire)!=rev||&*guard!=old{return Err(crate::CoreError::Conflict(pick(locale, "设置已变化，请重新选择备份", "Settings changed, please reselect the backup").into()))}
-       preflight()?;let mut wrote_settings=false;
-       let result=(||->CoreResult<()>{effects(old,&next)?;write_json_value_atomic(&self.file_path,&next,Self::JSON_OPTS,|_|true)?;wrote_settings=true;after()})();
-       if let Err(e)=result{let restore=effects(&next,old);if wrote_settings{write_json_value_atomic(&self.file_path,old,Self::JSON_OPTS,|_|true)?;}if let Err(rollback)=restore{return Err(crate::CoreError::Conflict(match locale { AppLocale::ZhCn => format!("设置恢复失败：{e}；恢复先前的状态失败：{rollback}"), AppLocale::EnUs => format!("Failed to restore settings: {e}; failed to roll back prior state: {rollback}") }))}return Err(e)}
-       let changed=old.music_identification!=next.music_identification||old.language!=next.language;self.backup_paths.lock().remember_removed(old,&next);*guard=next.clone();self.backup_revision.fetch_add(1,std::sync::atomic::Ordering::Release);if changed{self.metadata_changes.send_replace(());}Ok(next)
+    pub(crate) fn commit_settings_pair(
+        &self,
+        revision: u64,
+        old: &AppSettings,
+        next: AppSettings,
+        preflight: impl FnOnce() -> CoreResult<()>,
+        after: impl FnOnce() -> CoreResult<()>,
+        effects: impl Fn(&AppSettings, &AppSettings) -> CoreResult<()>,
+    ) -> CoreResult<AppSettings> {
+        let _writer = self.writer.lock();
+        let locale = self.resolved_locale();
+        if self.backup_revision.load(std::sync::atomic::Ordering::Acquire) != revision
+            || &*self.current.read() != old
+        {
+            return Err(crate::CoreError::Conflict(pick(
+                locale,
+                "设置已变化，请重新选择备份",
+                "Settings changed, please reselect the backup",
+            ).into()));
+        }
+        preflight()?;
+        let mut wrote_settings = false;
+        let result = (|| -> CoreResult<()> {
+            effects(old, &next)?;
+            write_json_value_atomic(&self.file_path, &next, Self::JSON_OPTS, |_| true)?;
+            wrote_settings = true;
+            after()
+        })();
+        if let Err(error) = result {
+            let restore = effects(&next, old);
+            if wrote_settings {
+                write_json_value_atomic(&self.file_path, old, Self::JSON_OPTS, |_| true)?;
+            }
+            if let Err(rollback) = restore {
+                return Err(crate::CoreError::Conflict(match locale {
+                    AppLocale::ZhCn => format!("设置恢复失败：{error}；恢复先前的状态失败：{rollback}"),
+                    AppLocale::EnUs => format!("Failed to restore settings: {error}; failed to roll back prior state: {rollback}"),
+                }));
+            }
+            return Err(error);
+        }
+        self.publish(old, &next);
+        Ok(next)
     }
     /// Persists the current in-memory snapshot atomically to `settings.json`.
     pub fn save(&self) -> CoreResult<()> {
+        let _writer = self.writer.lock();
         let snap = self.snapshot();
         write_json_value_atomic(&self.file_path, &snap, Self::JSON_OPTS, |_| true)?;
         Ok(())
@@ -1150,6 +1201,19 @@ mod portable_theme_mode{
 mod appearance_settings_tests {
     use super::*;
     use twilight_theme::{AppBackgroundPage, LiquidGlassCoverage};
+
+    #[test]
+    fn settings_readers_keep_the_committed_value_during_an_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SettingsStore::new_default(dir.path().join("settings.json"), dir.path());
+        let old_volume = store.snapshot().software_volume;
+        store.update(|settings| {
+            settings.software_volume = 0.42;
+            let visible = store.current.try_read().expect("a writer blocked snapshot readers");
+            assert_eq!(visible.software_volume, old_volume);
+        }).unwrap();
+        assert_eq!(store.snapshot().software_volume, 0.42);
+    }
 
     #[test]
     fn normalize_clamps_appearance_fields_and_validates_startup_experience() {
