@@ -35,7 +35,9 @@ use walkdir::WalkDir;
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::{AppLocale, pick};
 use crate::settings::SettingsStore;
-use crate::watcher::LibraryWatcherService;
+use crate::watcher::{LibraryWatchChange, LibraryWatcherService};
+
+mod watch_paths;
 
 /// Audio file extensions indexed by the local library scanner (`src/shared/audioFormats.ts`).
 pub const SUPPORTED_AUDIO_EXTENSIONS: [&str; 20] = [
@@ -432,6 +434,24 @@ impl LibraryScanner {
         options: &ScanOptions,
         observer: &dyn ScanObserver,
     ) -> CoreResult<ScanSummary> {
+        self.scan_pass(options, None, observer)
+    }
+
+    pub(crate) fn scan_watched(
+        &self,
+        options: &ScanOptions,
+        changes: &[LibraryWatchChange],
+        observer: &dyn ScanObserver,
+    ) -> CoreResult<ScanSummary> {
+        self.scan_pass(options, Some(changes), observer)
+    }
+
+    fn scan_pass(
+        &self,
+        options: &ScanOptions,
+        changes: Option<&[LibraryWatchChange]>,
+        observer: &dyn ScanObserver,
+    ) -> CoreResult<ScanSummary> {
         let locale = self.resolved_locale();
         let epoch = self.reset_epoch()?;
         let _scan_guard = self.scan_lock.lock();
@@ -463,15 +483,33 @@ impl LibraryScanner {
             fs::create_dir_all(cover_dir)?;
         }
 
-        let known = self.load_known_state()?;
+        let mut watched = None;
+        if let Some(changes) = changes {
+            watched = watch_paths::discover(changes, observer);
+            checkpoint!();
+        }
+        let scoped = match &watched {
+            Some(input) => self.db.read(|conn| KnownState::read_watched(conn, input))?,
+            None => None,
+        };
+        let known = match scoped {
+            Some(known) => known,
+            None => {
+                watched = None;
+                self.load_known_state()?
+            }
+        };
         let exclusions = &known.exclusions;
 
-        let mut discovered_audio: Vec<DiscoveredFile> = Vec::new();
+        let (watched_paths, mut discovered_audio) = match watched {
+            Some(input) => (Some(input.paths), input.audio),
+            None => (None, Vec::new()),
+        };
         let mut discovered_cues: Vec<DiscoveredFile> = Vec::new();
         let mut normalized_roots: Vec<String> = Vec::with_capacity(options.roots.len());
         let mut readable_roots = 0;
 
-        for root in &options.roots {
+        for root in options.roots.iter().filter(|_| watched_paths.is_none()) {
             checkpoint!();
             if !root.is_dir() {
                 summary
@@ -531,27 +569,11 @@ impl LibraryScanner {
                         continue;
                     }
                 };
-                let size = meta.len() as i64;
-                let mtime_ms = meta
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                    .map(|d| d.as_millis() as i64)
-                    .unwrap_or(0);
+                let file = DiscoveredFile::new(path.to_path_buf(), portable, &meta);
                 if is_cue {
-                    discovered_cues.push(DiscoveredFile {
-                        abs_path: path.to_path_buf(),
-                        portable_path: portable,
-                        size,
-                        mtime_ms,
-                    });
+                    discovered_cues.push(file);
                 } else {
-                    discovered_audio.push(DiscoveredFile {
-                        abs_path: path.to_path_buf(),
-                        portable_path: portable,
-                        size,
-                        mtime_ms,
-                    });
+                    discovered_audio.push(file);
                     progress.total_files = discovered_audio.len();
                     progress.current_path = path.to_string_lossy().into_owned();
                     observer.progress(progress.clone());
@@ -570,7 +592,7 @@ impl LibraryScanner {
         discovered_cues.dedup_by(|a, b| a.portable_path == b.portable_path);
         summary.discovered_files = discovered_audio.len();
         progress.total_files = discovered_audio.len();
-        if !options.roots.is_empty() && readable_roots == 0 {
+        if watched_paths.is_none() && !options.roots.is_empty() && readable_roots == 0 {
             return Err(crate::error::CoreError::NotFound(summary.errors.join("；")));
         }
 
@@ -767,7 +789,8 @@ impl LibraryScanner {
         let mut missing_track_ids = Vec::new();
         if options.reconcile_removals {
             for (path, file) in &known.files {
-                if under_scanned_root(path)
+                if (under_scanned_root(path)
+                    || watched_paths.as_ref().is_some_and(|paths| paths.contains(path)))
                     && !active.contains(path.as_str())
                     && let Some(prior) = known.tracks.get(&file.file_key)
                 {
@@ -794,14 +817,16 @@ impl LibraryScanner {
         progress.phase = ScanPhase::Writing;
         observer.progress(progress.clone());
         checkpoint!();
-        let (_, replaced) = commit_scanned_library_replacing(
-            &self.db,
-            &physical_batch,
-            &cue_sheets_batch,
-            &combined_tracks,
-            &stale_track_ids,
-        )?;
-        summary.tracks_removed = replaced;
+        if watched_paths.is_none() || !physical_batch.is_empty() {
+            let (_, replaced) = commit_scanned_library_replacing(
+                &self.db,
+                &physical_batch,
+                &cue_sheets_batch,
+                &combined_tracks,
+                &stale_track_ids,
+            )?;
+            summary.tracks_removed = replaced;
+        }
         summary.tracks_upserted = combined_tracks.len();
         progress.parsed_files = progress.metadata_attempts;
         progress.persisted_tracks = summary.tracks_upserted;
@@ -853,7 +878,7 @@ impl LibraryScanner {
     }
 
     fn load_known_state(&self) -> CoreResult<KnownState> {
-        self.db.read(KnownState::read).map_err(Into::into)
+        self.db.read(|conn| KnownState::read(conn, None)).map_err(Into::into)
     }
 
     fn record_removal_journal(&self, removed_track_ids: &[String]) -> CoreResult<()> {
@@ -891,6 +916,23 @@ struct DiscoveredFile {
     mtime_ms: i64,
 }
 
+impl DiscoveredFile {
+    fn new(abs_path: PathBuf, portable_path: String, metadata: &fs::Metadata) -> Self {
+        let mtime_ms = metadata
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        Self {
+            abs_path,
+            portable_path,
+            size: metadata.len() as i64,
+            mtime_ms,
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq, Hash)]
 enum Slot {
     Whole,
@@ -917,7 +959,25 @@ struct KnownState {
     sheets_by_path: HashMap<String, KnownSheet>,
 }
 impl KnownState {
-    fn read(conn: &rusqlite::Connection) -> twilight_db::DbResult<Self> {
+    fn read_watched(
+        conn: &rusqlite::Connection,
+        input: &watch_paths::WatchedFiles,
+    ) -> twilight_db::DbResult<Option<Self>> {
+        let scoped = Self::read(conn, Some(&input.paths))?;
+        // The full pass reconciles sidecars and prunes excluded tracks across the library.
+        if !scoped.exclusions.is_empty()
+            || scoped.tracks.values().flatten().any(|t| t.sidecar.is_some())
+            || input.has_indexed_descendants(conn)?
+        {
+            return Ok(None);
+        }
+        Ok(Some(scoped))
+    }
+
+    fn read(
+        conn: &rusqlite::Connection,
+        paths: Option<&HashSet<String>>,
+    ) -> twilight_db::DbResult<Self> {
         let exclusions = conn
             .prepare_cached("SELECT path FROM library_exclusions")?
             .query_map([], |r| r.get::<_, String>(0))?
@@ -930,10 +990,28 @@ impl KnownState {
             exclusions,
             ..Default::default()
         };
-        let mut files = conn.prepare_cached(
-            "SELECT portable_path, file_key, size, mtime_ms, root_id FROM physical_files",
-        )?;
-        for row in files.query_map([], |r| {
+        // The input list drives indexed probes. Paths are already in the catalog's portable form.
+        let (file_sql, file_args) = if let Some(paths) = paths {
+            (
+                if cfg!(windows) {
+                    "SELECT f.portable_path, f.file_key, f.size, f.mtime_ms, f.root_id
+                     FROM json_each(?1) AS p CROSS JOIN physical_files f
+                     ON f.portable_path = p.value COLLATE NOCASE"
+                } else {
+                    "SELECT f.portable_path, f.file_key, f.size, f.mtime_ms, f.root_id
+                     FROM json_each(?1) AS p CROSS JOIN physical_files f
+                     ON f.portable_path = p.value"
+                },
+                vec![serde_json::to_string(paths)?],
+            )
+        } else {
+            (
+                "SELECT portable_path, file_key, size, mtime_ms, root_id FROM physical_files",
+                Vec::new(),
+            )
+        };
+        let mut files = conn.prepare_cached(file_sql)?;
+        for row in files.query_map(rusqlite::params_from_iter(&file_args), |r| {
             Ok((
                 scan_path(&r.get::<_, String>(0)?),
                 KnownFileInfo {
@@ -948,18 +1026,30 @@ impl KnownState {
             state.files.insert(path, file);
         }
 
-        let mut sheets = conn.prepare_cached("SELECT cue_path, cue_hash FROM cue_sheets")?;
-        for row in sheets.query_map([], |r| {
-            Ok((
-                scan_path(&r.get::<_, String>(0)?),
-                KnownSheet { hash: r.get(1)? },
-            ))
-        })? {
-            let (path, sheet) = row?;
-            state.sheets_by_path.insert(path, sheet);
+        if paths.is_none() {
+            let mut sheets = conn.prepare_cached("SELECT cue_path, cue_hash FROM cue_sheets")?;
+            for row in sheets.query_map([], |r| {
+                Ok((
+                    scan_path(&r.get::<_, String>(0)?),
+                    KnownSheet { hash: r.get(1)? },
+                ))
+            })? {
+                let (path, sheet) = row?;
+                state.sheets_by_path.insert(path, sheet);
+            }
         }
         // Only fetch the discriminator, not entire raw tags/covers for every local track.
-        let mut tracks=conn.prepare_cached("SELECT t.file_key,t.id,t.cue_sheet_key,t.cue_track_no,t.sacd_iso_track,
+        let (sources, track_args) = if paths.is_some() {
+            (
+                "json_each(?1) AS f CROSS JOIN tracks t ON t.file_key = f.value",
+                vec![serde_json::to_string(
+                    &state.files.values().map(|f| &f.file_key).collect::<Vec<_>>(),
+                )?],
+            )
+        } else {
+            ("tracks t", Vec::new())
+        };
+        let sql = format!("SELECT t.file_key,t.id,t.cue_sheet_key,t.cue_track_no,t.sacd_iso_track,
             COALESCE(json_extract(e.source_payload_json,'$.sacdSource'),json_extract(e.source_payload_json,'$.subTrack')),
             COALESCE(c.cue_path,json_extract(e.source_payload_json,'$.cueSheetPath')),
             json_type(e.source_payload_json,'$.cueRange.startSeconds') IN ('real','integer') AND
@@ -968,9 +1058,10 @@ impl KnownState {
             json_type(e.source_payload_json,'$.cueRange.virtualPregapSeconds') IN ('real','integer') AND
             json_type(e.source_payload_json,'$.cueRange.sourcePregapSeconds') IN ('real','integer'),
             t.portable_path,t.cue_start_sec,t.track_number,t.duration,t.cue_end_sec
-            FROM tracks t LEFT JOIN cue_sheets c ON c.cue_key=t.cue_sheet_key
-            LEFT JOIN track_ext e ON e.track_id=t.id WHERE t.source='local'")?;
-        for row in tracks.query_map([], |r| {
+            FROM {sources} LEFT JOIN cue_sheets c ON c.cue_key=t.cue_sheet_key
+            LEFT JOIN track_ext e ON e.track_id=t.id WHERE t.source='local'");
+        let mut tracks = conn.prepare_cached(&sql)?;
+        for row in tracks.query_map(rusqlite::params_from_iter(&track_args), |r| {
             let key: Option<String> = r.get(2)?;
             let number: Option<i64> = r.get(3)?;
             let program: Option<String> = r.get(5)?;

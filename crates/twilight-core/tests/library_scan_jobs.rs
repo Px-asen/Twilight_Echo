@@ -253,6 +253,134 @@ fn watcher_updates_database_without_a_window_and_settings_survive_restart() {
 }
 
 #[test]
+fn watcher_edits_one_file_in_a_populated_library() {
+    let dir = TempDir::new().unwrap();
+    let music = dir.path().join("music");
+    for album in 0..16 {
+        let folder = music.join(format!("album-{album}"));
+        fs::create_dir_all(&folder).unwrap();
+        for song in 0..64 {
+            wav(&folder.join(format!("song-{song}.wav")));
+        }
+    }
+    let core = AppCore::bootstrap(
+        AppCorePaths::isolated(dir.path().join("profile")),
+        None,
+        false,
+    )
+    .unwrap();
+    let path = music.join("album-0/song-0.wav");
+    twilight_db::library::upsert_physical_files(
+        core.db(),
+        &[twilight_db::library::PhysicalFileInput {
+            file_key: "migrated-file".into(),
+            abs_path: path.to_string_lossy().into_owned(),
+            ..Default::default()
+        }],
+    )
+    .unwrap();
+    twilight_db::library::upsert_tracks(
+        core.db(),
+        &[twilight_db::library::TrackInput {
+            id: "migrated-track".into(),
+            file_key: "migrated-file".into(),
+            file_path: path.to_string_lossy().into_owned(),
+            source: "local".into(),
+            is_favorite: true,
+            ..Default::default()
+        }],
+    )
+    .unwrap();
+    core.scan_service().import_roots(vec![music.clone()]).unwrap();
+    wait_for(|| core.scan_service().snapshot().state == ScanJobState::Completed);
+    assert_eq!(track_count(core.db()), 1024);
+    core.update_settings(|s| s.watch_library = true).unwrap();
+    core.watcher().discard_pending_changes();
+    let portable = twilight_db::identity::normalize_portable_library_path(&path.to_string_lossy());
+    let row = || {
+        core.db()
+            .read(|conn| {
+                Ok(conn.query_row(
+                    "SELECT t.id, f.size, t.is_favorite FROM tracks t JOIN physical_files f USING(file_key)
+                     WHERE t.portable_path=?1 COLLATE NOCASE AND t.source='local'",
+                    [&portable],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, bool>(2)?)),
+                )?)
+            })
+            .unwrap()
+    };
+    let (old_id, old_size, favorite) = row();
+    assert_eq!(old_id, "migrated-track");
+    assert!(favorite);
+    let mut data = fs::read(&path).unwrap();
+    data[4..8].copy_from_slice(&436u32.to_le_bytes());
+    data[40..44].copy_from_slice(&400u32.to_le_bytes());
+    data.extend([0; 200]);
+    let old_job = core.scan_service().snapshot().job_id;
+    let started = Instant::now();
+    fs::write(&path, data).unwrap();
+    wait_for(|| {
+        let job = core.scan_service().snapshot();
+        job.job_id > old_job && job.state == ScanJobState::Completed
+    });
+    let job = core.scan_service().snapshot();
+    assert!(job.from_watcher);
+    assert_eq!(row(), (old_id, old_size + 200, true));
+    assert_eq!(track_count(core.db()), 1024);
+    eprintln!("single edit in 1024 files: {:?}, {:?}", started.elapsed(), job.progress);
+    assert_eq!(job.progress.total_files, 1);
+    assert_eq!(job.progress.checked_files, 1);
+    assert_eq!(job.progress.metadata_attempts, 1);
+    assert_eq!(job.progress.persisted_tracks, 1);
+
+    fs::remove_file(&path).unwrap();
+    wait_for(|| {
+        let next = core.scan_service().snapshot();
+        next.job_id > job.job_id && next.state == ScanJobState::Completed
+    });
+    let removed = core.scan_service().snapshot();
+    assert_eq!(removed.removed_tracks, 1);
+    assert_eq!(removed.progress.checked_files, 0);
+    assert_eq!(track_count(core.db()), 1023);
+}
+
+#[test]
+fn watcher_reconciles_a_sidecar_with_a_different_basename() {
+    use rusqlite::OptionalExtension;
+
+    let dir = TempDir::new().unwrap();
+    let music = dir.path().join("music");
+    fs::create_dir(&music).unwrap();
+    wav(&music.join("backing.wav"));
+    let core = AppCore::bootstrap(
+        AppCorePaths::isolated(dir.path().join("profile")),
+        None,
+        false,
+    )
+    .unwrap();
+    let cue_title = || {
+        core.db()
+            .read(|conn| {
+                Ok(conn
+                    .query_row("SELECT title FROM tracks WHERE cue_track_no=1", [], |r| {
+                        r.get::<_, String>(0)
+                    })
+                    .optional()?)
+            })
+            .unwrap()
+    };
+    core.scan_service().import_roots(vec![music.clone()]).unwrap();
+    wait_for(|| core.scan_service().snapshot().state == ScanJobState::Completed);
+    core.update_settings(|s| s.watch_library = true).unwrap();
+
+    let cue = music.join("edition.cue");
+    fs::write(&cue, "FILE \"backing.wav\" WAVE\n TRACK 01 AUDIO\n TITLE \"Edition\"\n INDEX 01 00:00:00\n").unwrap();
+    wait_for(|| cue_title().as_deref() == Some("Edition"));
+    fs::remove_file(&cue).unwrap();
+    wait_for(|| cue_title().is_none() && track_count(core.db()) == 1);
+}
+
+#[test]
 fn failed_settings_write_keeps_the_last_persisted_value() {
     let dir = TempDir::new().unwrap();
     let parent = dir.path().join("data");

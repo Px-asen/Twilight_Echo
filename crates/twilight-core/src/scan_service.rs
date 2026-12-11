@@ -17,7 +17,7 @@ use twilight_media::atomic_json::{
 use crate::error::{CoreError, CoreResult};
 use crate::scanner::{LibraryScanner, ScanMode, ScanObserver, ScanOptions, ScanProgress};
 use crate::settings::SettingsStore;
-use crate::watcher::LibraryWatcherService;
+use crate::watcher::{LibraryWatchChange, LibraryWatcherService, WatchChangeKind};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -323,6 +323,7 @@ impl LibraryScanService {
                 loop {
                     let mut polling = false;
                     let mut importing=false;
+                    let mut watch_changes = Vec::new();
                     let options = match receiver.recv_timeout(Duration::from_millis(100)) {
                         Ok(WorkerCommand::Start(options,explicit)) => {importing=explicit;options},
                         Ok(WorkerCommand::MaintainFiles(work)) => {
@@ -379,19 +380,26 @@ impl LibraryScanService {
                                         .library_folders
                                         .iter()
                                         .any(|r| std::path::Path::new(r) == change.root)
-                                    && !roots.contains(&change.root)
                                 {
-                                    roots.push(change.root);
+                                    if !roots.contains(&change.root) {
+                                        roots.push(change.root.clone());
+                                    }
+                                    watch_changes.push(change);
                                 }
                             }
                             if current.watch_library && Instant::now() >= next_poll {
                                 let statuses = watcher.status();
                                 for root in &current.library_folders {
                                     let root = PathBuf::from(root);
-                                    if !statuses.iter().any(|s| s.root == root && s.active)
-                                        && !roots.contains(&root)
-                                    {
-                                        roots.push(root);
+                                    if !statuses.iter().any(|s| s.root == root && s.active) {
+                                        if !roots.contains(&root) {
+                                            roots.push(root.clone());
+                                        }
+                                        watch_changes.push(LibraryWatchChange {
+                                            path: root.clone(),
+                                            root,
+                                            kind: WatchChangeKind::Reconcile,
+                                        });
                                         polling = true;
                                     }
                                 }
@@ -435,7 +443,11 @@ impl LibraryScanService {
                             twilight_db::music_preferences::exclusions::restore_import_roots(scanner.db(),&options.roots)?;
                             watcher.sync_exclusions_from_db(scanner.db(),&worker_settings.snapshot().library_exclusions)?;
                         }
-                        scanner.scan_observed(&options, worker_control.as_ref())
+                        if watch_changes.is_empty() {
+                            scanner.scan_observed(&options, worker_control.as_ref())
+                        } else {
+                            scanner.scan_watched(&options, &watch_changes, worker_control.as_ref())
+                        }
                     })();
                     if polling {
                         let changed = result
