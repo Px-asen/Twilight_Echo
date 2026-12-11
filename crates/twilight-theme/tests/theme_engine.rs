@@ -264,8 +264,8 @@ fn modes_visibility_and_icon_slots_match_registry() {
 
 #[test]
 fn built_in_presets_and_player_bar_mode_resolve_accurately() {
-    assert_eq!(BUILT_IN_THEME_PRESET_IDS.len(), 8);
-    assert_eq!(BUILT_IN_THEME_PRESETS.len(), 8);
+    assert_eq!(BUILT_IN_THEME_PRESET_IDS.len(), 7);
+    assert_eq!(BUILT_IN_THEME_PRESETS.len(), 7);
 
     let expected_compact = [
         BuiltInThemePresetId::AuroraReference,
@@ -1010,10 +1010,10 @@ fn partial_json_deserialization_font_normalization_and_image_palette_recipe() {
 }
 
 #[test]
-fn all_builtin_preset_ids_have_single_builtin_prefix_and_resolve() {
-    assert_eq!(BUILT_IN_PRESET_SPECS.len(), 8);
-    assert_eq!(BUILT_IN_THEME_PRESETS.len(), 8);
-    assert_eq!(BUILT_IN_THEME_PRESET_IDS.len(), 8);
+fn all_7_builtin_preset_ids_have_single_builtin_prefix_and_resolve() {
+    assert_eq!(BUILT_IN_PRESET_SPECS.len(), 7);
+    assert_eq!(BUILT_IN_THEME_PRESETS.len(), 7);
+    assert_eq!(BUILT_IN_THEME_PRESET_IDS.len(), 7);
 
     for (spec, materialized) in BUILT_IN_PRESET_SPECS
         .iter()

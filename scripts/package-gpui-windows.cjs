@@ -31,7 +31,6 @@ const fonts = {
   'OFL-Inter.txt': 'Inter-OFL.txt',
   'OFL-Lora.txt': 'ArchiveSerif-OFL.txt',
   'OFL-JetBrainsMono.txt': 'JetBrainsMono-OFL.txt',
-  'OFL-SpaceGrotesk.txt': 'PosterGrotesk-OFL.txt',
   'misans/LICENSE': 'MiSans-Apache-2.0.txt',
   'PrimeIcons-LICENSE': 'PrimeIcons-MIT.txt',
   'Phosphor-LICENSE': 'Phosphor-MIT.txt'

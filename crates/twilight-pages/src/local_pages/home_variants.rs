@@ -8,8 +8,6 @@ mod hero_transport;
 mod shortcuts;
 #[path="home_recent.rs"]
 mod recent;
-#[path="home_poster.rs"]
-mod poster;
 use super::LocalPagesView;
 use super::home_css;
 use twilight_ui::native_style_scope::NativeStyleElement as _;
@@ -300,22 +298,6 @@ impl LocalPagesView {
             total_minutes,
             css_measurements:css_measurements.clone(),
         };
-        // The Poster preset draws its own flat home. Workshop CSS and the appearance preview keep
-        // the CSS-addressable dashboard their decorations are authored against.
-        if variant==HomeVariant::LocalHome
-            && m.preset_id==BuiltInThemePresetId::FlatPoster
-            && !self.appearance_preview
-            && css_measurements.is_none()
-        {
-            let host_width=(self.home_host_width.unwrap_or(viewport_width)-10.).max(0.);
-            let side=(host_width*0.042).clamp(24.,64.);
-            let content_width=(host_width.min(1440.)-side*2.).max(280.);
-            // The stage plate bleeds past the content column to the host's right edge.
-            let bleed=side+(host_width-host_width.min(1440.))/2.+10.;
-            let page=self.render_poster_home(&hctx,content_width,bleed,window,cx)
-                .w_full().max_w(px(1440.)).mx_auto().px(px(side)).pt(px(52.)).pb(px(136.));
-            return self.home_locator.wrap(page,self.home_chrome,self.appearance_preview,cx);
-        }
         let page_content = match variant {
             HomeVariant::LocalHome => self.render_local_home(&hctx,window,cx),
             _=>div().child(match variant {

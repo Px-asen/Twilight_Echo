@@ -1306,7 +1306,6 @@ fn preset_display_label(preset: BuiltInThemePresetId) -> &'static str {
         BuiltInThemePresetId::NeonGradient => "Neon Gradient",
         BuiltInThemePresetId::StudioSplit => "Studio Split",
         BuiltInThemePresetId::ZenMinimal => "Zen Minimal",
-        BuiltInThemePresetId::FlatPoster => "Flat Poster",
     }
 }
 

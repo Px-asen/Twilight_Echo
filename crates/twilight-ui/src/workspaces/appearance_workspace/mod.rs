@@ -290,11 +290,7 @@ impl AppearancePageView {
                     .text_size(px(10.5))
                     .font_weight(FontWeight::BOLD)
                     .text_color(muted)
-                    .child(format!(
-                        "{} ({})",
-                        l(locale, "内置预设", "Built-in Presets"),
-                        BUILT_IN_THEME_PRESETS.len()
-                    )),
+                    .child(l(locale, "内置预设 (7)", "Built-in Presets (7)")),
             );
         for spec in BUILT_IN_THEME_PRESETS.iter() {
             let key = builtin_preset_source_key(&spec.id);
@@ -1428,10 +1424,10 @@ mod appearance_workspace_tests {
     }
 
     #[test]
-    fn all_builtin_presets_source_keys_matching_and_labels_never_double_prefix() {
+    fn all_7_builtin_presets_source_keys_matching_and_labels_never_double_prefix() {
         use twilight_theme::get_built_in_theme_preset;
 
-        assert_eq!(BUILT_IN_THEME_PRESETS.len(), 8);
+        assert_eq!(BUILT_IN_THEME_PRESETS.len(), 7);
         for spec in BUILT_IN_THEME_PRESETS.iter() {
             assert!(
                 spec.id.starts_with("builtin:") && !spec.id.starts_with("builtin:builtin:"),

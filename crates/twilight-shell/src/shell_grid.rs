@@ -40,7 +40,7 @@ pub struct PresetNavigationStructure {
     pub studio_rack_headers: bool,
 }
 
-/// Complete structural layout characterization for each of the 8 built-in theme presets.
+/// Complete structural layout characterization for each of the 7 built-in theme presets.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct PresetShellProfile {
     pub preset_id: BuiltInThemePresetId,
@@ -263,34 +263,6 @@ pub fn resolve_preset_shell_profile(preset_id: BuiltInThemePresetId) -> PresetSh
                 chamfer_cut_px: 0.0,
                 active_pill_width_px: 0.0,
                 active_dot_size_px: Some(3.0),
-                studio_rack_headers: false,
-            },
-            chamfer: None,
-        },
-        // Flat poster: opaque square-cornered chrome, a thick accent bar, no glass.
-        BuiltInThemePresetId::FlatPoster => PresetShellProfile {
-            preset_id,
-            layout_key: preset_id.layout_key(),
-            style_label: "Flat Poster",
-            default_player_bar_mode: PlayerBarMode::Standard,
-            use_liquid_glass_chrome: false,
-            default_rail_navigation: false,
-            content_max_width_px: None,
-            navigation: PresetNavigationStructure {
-                top_inset_px: None,
-                bottom_inset_px: None,
-                outer_radii: ShellCornerRadii::zero(),
-                right_border_px: 0.0,
-                backdrop_blur_px: 0.0,
-                backdrop_saturation: 1.0,
-                has_shadow: false,
-                item_height_px: 40.0,
-                item_radius_px: 2.0,
-                vertical_tile_items: false,
-                tile_min_height_px: None,
-                chamfer_cut_px: 0.0,
-                active_pill_width_px: 4.0,
-                active_dot_size_px: None,
                 studio_rack_headers: false,
             },
             chamfer: None,

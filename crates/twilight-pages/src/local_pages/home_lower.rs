@@ -279,10 +279,7 @@ impl LocalPagesView {
         let animate = self.home_chrome.motion && !cx.reduce_motion();
         let data = &self.model.home_shelves;
         if let Some(signal) = &self.home_signal {
-            signal.update(cx, |signal, _| {
-                signal.content_width = card_width;
-                signal.flat = false;
-            });
+            signal.update(cx, |signal, _| signal.content_width = card_width);
         }
         if let Some(e) = &data.error {
             let reload = l(locale, "重新读取", "Reload");

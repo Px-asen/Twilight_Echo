@@ -49,43 +49,6 @@ fn main() {
         assert!((default - 85.89583587646484).abs() < 0.01, "default kerning differs from original Chromium");
         assert_eq!(default, on);
         assert!((off - 84.25).abs() < 0.01, "explicit kern=0 differs from original Chromium");
-
-        // The home page prints every figure in this face; both weights must resolve to
-        // themselves, and tabular figures must keep changing values the same width.
-        for weight in [gpui::FontWeight::MEDIUM, gpui::FontWeight::BOLD] {
-            let font = gpui::Font {
-                family: "Twilight Poster Grotesk".into(),
-                weight,
-                ..Default::default()
-            };
-            let id = cx.text_system().resolve_font(&font);
-            assert_eq!(
-                cx.text_system().get_font_for_id(id).as_ref(),
-                Some(&font),
-                "poster figures fell back at weight {weight:?}"
-            );
-        }
-        let figures = |text: &'static str, tnum: bool| {
-            let features = if tnum {
-                gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]))
-            } else {
-                gpui::FontFeatures::default()
-            };
-            let font = gpui::Font {
-                family: "Twilight Poster Grotesk".into(),
-                weight: gpui::FontWeight::BOLD,
-                features,
-                ..Default::default()
-            };
-            text_system.shape_line(
-                text.into(), gpui::px(40.),
-                &[gpui::TextRun { len: text.len(), font, color: gpui::black(),
-                    background_color: None, underline: None, strikethrough: None }], None,
-            ).width.as_f32()
-        };
-        let (ones, zeros) = (figures("1111", true), figures("0000", true));
-        println!("Poster Grotesk 40px 700 tnum: 1111={ones}, 0000={zeros}, proportional 1111={}", figures("1111", false));
-        assert!((ones - zeros).abs() < 0.01, "tabular figures are not tabular");
         cx.quit();
     });
 }

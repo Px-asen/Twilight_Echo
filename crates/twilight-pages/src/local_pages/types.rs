@@ -629,9 +629,7 @@ pub enum LocalPageRoute {
 #[derive(Debug,Clone,Default,PartialEq,Serialize,Deserialize)]
 pub struct HomeRank{pub key:String,pub track_id:Option<String>,pub remote:bool,pub title:String,pub artist:String,pub cover:Option<String>,pub seconds:f64,pub plays:i64}
 #[derive(Debug,Clone,Default,PartialEq,Serialize,Deserialize)]
-pub struct HomeShelves{#[serde(default)] pub error:Option<String>,pub library_revision:i64,pub statistics_revision:i64,pub rank:Vec<HomeRank>,pub albums:Vec<AlbumSummaryItem>,pub days:std::collections::BTreeMap<String,f64>,pub recorded:bool,
-    /// Library totals as the album and artist pages count them (collections with tracks).
-    #[serde(default)] pub album_count:usize,#[serde(default)] pub artist_count:usize}
+pub struct HomeShelves{#[serde(default)] pub error:Option<String>,pub library_revision:i64,pub statistics_revision:i64,pub rank:Vec<HomeRank>,pub albums:Vec<AlbumSummaryItem>,pub days:std::collections::BTreeMap<String,f64>,pub recorded:bool}
 /// Unified decoupled state model driving Home, SongList, Playlists, Recent, and Analytics pages.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LocalPagesViewModel {

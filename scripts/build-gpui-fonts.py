@@ -70,20 +70,6 @@ def archive_display_face():
             "characters": len(face.getBestCmap()), "sources": [source.relative_to(ROOT).as_posix()]}
 
 
-def poster_fonts():
-    """PosterHome figures: geometric numerals beside MiSans display type."""
-    source = SOURCE / "SpaceGrotesk-latin-wght-normal.woff2"
-    manifest = []
-    for style, weight in [("Medium", 500), ("Bold", 700)]:
-        face = instantiateVariableFont(TTFont(source), {"wght": weight}, inplace=True)
-        normalize_names(face, "Twilight Poster Grotesk", style, weight)
-        output = OUTPUT / f"PosterGrotesk-{weight}.ttf"
-        face.save(output)
-        manifest.append({"file": output.name, "family": "Twilight Poster Grotesk", "weight": weight,
-                         "characters": len(face.getBestCmap()), "sources": [source.relative_to(ROOT).as_posix()]})
-    return manifest
-
-
 def deck_fonts():
     """Use the same mono digits and Phosphor Regular glyphs as HiFiSidebar.css."""
     import shutil
@@ -133,7 +119,6 @@ def main():
     manifest.extend(inter_fonts())
     manifest.extend(deck_fonts())
     manifest.append(archive_display_face())
-    manifest.extend(poster_fonts())
     archive_caption()
     (OUTPUT / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf8")
     print(json.dumps([{k: v for k, v in item.items() if k != 'sources'} for item in manifest], indent=2))

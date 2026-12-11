@@ -1,4 +1,4 @@
-//! Built-in theme presets (8 presets), user theme profiles/library,
+//! Built-in theme presets (7 presets), user theme profiles/library,
 //! playerBar preset mode resolver (`themePlayerBar.ts`), and structured plugin themes (v1/v2/v3).
 
 use crate::appearance::{
@@ -39,7 +39,7 @@ pub const MAX_USER_THEME_PROFILES: usize = 32;
 pub const MAX_THEME_PROFILE_HISTORY_ENTRIES: usize = 8;
 pub const MAX_THEME_PROFILE_HISTORY_BYTES: usize = 256 * 1024;
 
-/// Built-in preset enum covering all 8 factory presets.
+/// Built-in preset enum covering all 7 factory presets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum BuiltInThemePresetId {
     #[serde(rename = "builtin:twilight-echo-default")]
@@ -56,8 +56,6 @@ pub enum BuiltInThemePresetId {
     StudioSplit,
     #[serde(rename = "builtin:zen-minimal")]
     ZenMinimal,
-    #[serde(rename = "builtin:flat-poster")]
-    FlatPoster,
 }
 
 impl BuiltInThemePresetId {
@@ -71,7 +69,6 @@ impl BuiltInThemePresetId {
             Self::NeonGradient => "builtin:neon-gradient",
             Self::StudioSplit => "builtin:studio-split",
             Self::ZenMinimal => "builtin:zen-minimal",
-            Self::FlatPoster => "builtin:flat-poster",
         }
     }
 
@@ -91,7 +88,7 @@ impl BuiltInThemePresetId {
     }
 }
 
-/// Ordered array of all 8 built-in preset identifiers.
+/// Ordered array of all 7 built-in preset identifiers.
 pub const BUILT_IN_THEME_PRESET_IDS: &[BuiltInThemePresetId] = &[
     BuiltInThemePresetId::TwilightEchoDefault,
     BuiltInThemePresetId::AuroraReference,
@@ -100,10 +97,9 @@ pub const BUILT_IN_THEME_PRESET_IDS: &[BuiltInThemePresetId] = &[
     BuiltInThemePresetId::NeonGradient,
     BuiltInThemePresetId::StudioSplit,
     BuiltInThemePresetId::ZenMinimal,
-    BuiltInThemePresetId::FlatPoster,
 ];
 
-/// Returns true if `value` matches one of the 8 built-in preset IDs.
+/// Returns true if `value` matches one of the 7 built-in preset IDs.
 pub fn is_built_in_theme_preset_id(value: &str) -> bool {
     BuiltInThemePresetId::from_str_id(value).is_some()
 }
@@ -261,7 +257,7 @@ impl StaticPresetSpec {
     }
 }
 
-/// Materialized list of all 8 built-in `ThemeProfileV2` presets (`BUILT_IN_THEME_PRESETS`).
+/// Materialized list of all 7 built-in `ThemeProfileV2` presets (`BUILT_IN_THEME_PRESETS`).
 pub static BUILT_IN_THEME_PRESETS: LazyLock<Vec<ThemeProfileV2>> = LazyLock::new(|| {
     BUILT_IN_PRESET_SPECS
         .iter()

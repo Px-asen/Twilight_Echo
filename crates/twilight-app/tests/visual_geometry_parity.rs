@@ -198,7 +198,7 @@ fn seeded_bundle_and_canonical_routes_and_modals_are_complete() {
     assert_eq!(actual, expected);
     assert!(build_palette_pages().len() >= 17);
     assert_eq!(ALL_MODAL_DIALOG_KINDS.len(), 28);
-    assert_eq!(BUILT_IN_THEME_PRESET_IDS.len(), 8);
+    assert_eq!(BUILT_IN_THEME_PRESET_IDS.len(), 7);
     assert_eq!(ALL_SETTINGS_SECTIONS.len(), 12);
     assert_eq!(DSP_NODE_CATALOG.len(), 17);
     assert_eq!(ALL_APPEARANCE_PARTS.len(), 11);

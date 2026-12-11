@@ -12,8 +12,6 @@ pub fn register_bundled_fonts(cx: &gpui::App) -> anyhow::Result<()> {
         include_bytes!("../../../resources/font/native/DeckMono-700.ttf"),
         include_bytes!("../../../resources/font/native/Inter-400.ttf"),
         include_bytes!("../../../resources/font/native/ArchiveSerif-500.ttf"),
-        include_bytes!("../../../resources/font/native/PosterGrotesk-500.ttf"),
-        include_bytes!("../../../resources/font/native/PosterGrotesk-700.ttf"),
         include_bytes!("../../../resources/font/native/Inter-500.ttf"),
         include_bytes!("../../../resources/font/native/Inter-600.ttf"),
         include_bytes!("../../../resources/font/native/Inter-650.ttf"),

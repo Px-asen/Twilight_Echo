@@ -555,24 +555,6 @@
     ]
   },
   {
-    "file": "PosterGrotesk-500.ttf",
-    "family": "Twilight Poster Grotesk",
-    "weight": 500,
-    "characters": 230,
-    "sources": [
-      "resources/font/SpaceGrotesk-latin-wght-normal.woff2"
-    ]
-  },
-  {
-    "file": "PosterGrotesk-700.ttf",
-    "family": "Twilight Poster Grotesk",
-    "weight": 700,
-    "characters": 230,
-    "sources": [
-      "resources/font/SpaceGrotesk-latin-wght-normal.woff2"
-    ]
-  },
-  {
     "file": "Inter-800.ttf",
     "family": "Inter",
     "weight": 800,
