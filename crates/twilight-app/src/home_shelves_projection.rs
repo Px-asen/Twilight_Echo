@@ -78,8 +78,12 @@ pub fn read(rt: &TwilightRuntime) -> anyhow::Result<HomeShelves> {
     let albums=db.read(|c|{let mut st=c.prepare("SELECT album_key,title,album_artist,track_count,cover_ref FROM albums ORDER BY track_count DESC,sort_title_blob ASC,album_key ASC LIMIT 5")?;Ok(st.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,usize>(3)?,r.get::<_,Option<String>>(4)?)))?.collect::<Result<Vec<_>,_>>()?)})?.into_iter().map(|(id,title,artist,track_count,cover)|AlbumSummaryItem{ compilation: false,id,title,artist,track_count,cover_url:covers.resolve(cover.as_deref()),release_date:None,genre:None,rating:0}).collect();
     let (album_count, artist_count) = db.read(|c| {
         Ok(c.query_row(
-            "SELECT (SELECT COUNT(DISTINCT a.album_key) FROM albums a JOIN tracks t ON t.album_key=a.album_key),
-                    (SELECT COUNT(DISTINCT r.artist_key) FROM track_artist_credits r JOIN artists a ON a.artist_key=r.artist_key JOIN tracks t ON t.id=r.track_id)",
+            "SELECT (SELECT COUNT(*) FROM albums a
+                     WHERE EXISTS (SELECT 1 FROM tracks t WHERE t.album_key = a.album_key)),
+                    (SELECT COUNT(*) FROM artists a
+                     WHERE EXISTS (SELECT 1 FROM track_artist_credits r
+                                   JOIN tracks t ON t.id = r.track_id
+                                   WHERE r.artist_key = a.artist_key))",
             [],
             |r| Ok((r.get::<_, i64>(0)?.max(0) as usize, r.get::<_, i64>(1)?.max(0) as usize)),
         )?)

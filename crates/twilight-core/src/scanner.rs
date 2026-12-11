@@ -510,6 +510,19 @@ impl LibraryScanner {
                     continue;
                 }
                 let path = entry.path();
+                let is_cue = is_cue_sheet_path(path);
+                let is_audio = !is_cue && is_supported_audio_path(path);
+                if !is_cue && !is_audio && exclusions.is_empty() {
+                    continue;
+                }
+                let portable = scan_path(&path.to_string_lossy());
+                if is_path_excluded(&portable, exclusions) {
+                    summary.skipped_excluded += 1;
+                    continue;
+                }
+                if !is_cue && !is_audio {
+                    continue;
+                }
                 let meta = match entry.metadata() {
                     Ok(meta) => meta,
                     Err(error) => {
@@ -525,21 +538,14 @@ impl LibraryScanner {
                     .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                     .map(|d| d.as_millis() as i64)
                     .unwrap_or(0);
-                let portable = scan_path(&path.to_string_lossy());
-
-                if is_path_excluded(&portable, exclusions) {
-                    summary.skipped_excluded += 1;
-                    continue;
-                }
-
-                if is_cue_sheet_path(path) {
+                if is_cue {
                     discovered_cues.push(DiscoveredFile {
                         abs_path: path.to_path_buf(),
                         portable_path: portable,
                         size,
                         mtime_ms,
                     });
-                } else if is_supported_audio_path(path) {
+                } else {
                     discovered_audio.push(DiscoveredFile {
                         abs_path: path.to_path_buf(),
                         portable_path: portable,
