@@ -116,7 +116,27 @@ pub(super) fn start(h:H,rt:Arc<TwilightRuntime>,out:PathBuf,done:Arc<Mutex<Optio
                 }
                 resize(h,hwnd,case["computed"]["viewport"][0].as_i64().unwrap() as i32,cx).await?;
                 anyhow::ensure!(h.update(cx,|_,w,_|w.viewport_size().width.as_f32())?==case["computed"]["viewport"][0].as_f64().unwrap() as f32,"album viewport differs from source");
-                let menu=name=="album-sidebar";if h.update(cx,|app,_,cx|app.shell.read(cx).model.menu_open)?!=menu{h.update(cx,|app,_,_|push_event(&app.event_queue,AppEvent::Shell(ShellAction::ToggleMenu)))?;frames(h,cx).await?;}
+                if name == "album-sidebar" {
+                    // The legacy image shows the global sidebar beside the album.
+                    // Exercise that preference without comparing against the old layout.
+                    let was_open = h.update(cx, |app, _, cx| app.shell.update(cx, |shell, cx| {
+                        cx.notify();
+                        std::mem::replace(&mut shell.model.menu_open, true)
+                    }))?;
+                    frames(h, cx).await?;
+                    anyhow::ensure!(h.update(cx, |app, w, cx| {
+                        let geometry = app.shell.read(cx)
+                            .resolve_geometry_with_theme(ActiveThemeState::for_window(w, cx));
+                        geometry.primary_navigation_rect.is_none()
+                            && geometry.frame.content_left_padding == 0.0
+                            && !cx.global::<twilight_ui::audit::NativeUiAudit>().elements.contains_key("tb-menu")
+                    })?, "album detail exposed the global sidebar");
+                    h.update(cx, |app, _, cx| app.shell.update(cx, |shell, cx| {
+                        shell.model.menu_open = was_open;
+                        cx.notify();
+                    }))?;
+                    continue;
+                }
                 if geometry||name=="album-dark"||name=="album-favorited"||(refresh&&name=="album-played"){tone(h,name=="album-dark",cx).await?;}
                 match name {
                     "album-favorited"=>{click(h,"sl-album-favorite",cx)?;for _ in 0..20{frames(h,cx).await?;if h.update(cx,|app,_,cx|app.local_pages.read(cx).model.album_all_favorited==Some(true))?{break;}}anyhow::ensure!(h.update(cx,|app,_,cx|app.local_pages.read(cx).model.album_all_favorited==Some(true))?,"favorite readback");},

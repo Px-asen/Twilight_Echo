@@ -1432,9 +1432,11 @@ impl TwilightDesktopApp {
                 self.set_active_tool(Some(TitleBarTool::Appearance), cx);
             }
             TourSceneId::Settings => {
+                menu_open = true;
                 self.set_active_tool(Some(TitleBarTool::Settings), cx);
             }
             TourSceneId::Plugins => {
+                menu_open = true;
                 self.navigate_to_page("plugins", cx);
                 self.set_active_tool(Some(TitleBarTool::Plugins), cx);
             }
@@ -1654,7 +1656,7 @@ impl TwilightDesktopApp {
 
     pub(crate) fn sync_shell_chrome(&mut self, cx: &mut Context<Self>) {
         self.sync_search_playlist_capability(cx);
-        let (active_page_id, active_tool, playing_open, center_pills) = self
+        let (active_page_id, active_tool, playing_open, imported_detail, network_browse, center_pills) = self
             .shared
             .lock()
             .map(|g| {
@@ -1662,12 +1664,16 @@ impl TwilightDesktopApp {
                     if g.accounts_open {"login".into()} else {g.active_page_id.clone()},
                     if g.accounts_open {None} else {g.active_tool},
                     !g.accounts_open && g.playing_page_open,
+                    g.imported_id.is_some(),
+                    g.network_sources.browsing_profile_id.is_some(),
                     if !g.accounts_open && g.active_tool == Some(TitleBarTool::Appearance) { appearance_controller::page_dock(&g.appearance_workspace) } else { vec![] },
                 )
             })
             .unwrap_or((
                 String::new(),
                 None,
+                false,
+                false,
                 false,
                 Vec::new(),
             ));
@@ -1701,26 +1707,47 @@ impl TwilightDesktopApp {
             },
         };
 
-        let search_back = active_page_id == "search"
-            && self
-                .shared
-                .lock()
-                .is_ok_and(|s| crate::search_page::back_action(&s.streaming).is_some());
-        let can_back = (active_page_id=="network" && self.network_back_action().is_some()) || (matches!(active_page_id.as_str(),"streaming-home"|"discover") && self.discovery_pages.read(cx).has_detail()) || (active_page_id=="library" && self.provider_library.read(cx).has_detail()) || playing_open
-            || search_back
+        let search_back = if active_page_id == "search" {
+            self.shared.lock().ok().and_then(|s| crate::search_page::back_action(&s.streaming))
+        } else {
+            None
+        };
+        let provider_detail = (matches!(active_page_id.as_str(), "streaming-home" | "discover")
+            && self.discovery_pages.read(cx).has_detail())
+            || (active_page_id == "library" && self.provider_library.read(cx).has_detail());
+        let local = &self.local_pages.read(cx).model;
+        let genre_detail = active_page_id == "genres" && local.active_genre.is_some();
+        let local_detail = match active_page_id.as_str() {
+            "folders" => local.curation.active_folder.is_some(),
+            "albums" | "artists" | "playlists" | "aggregate" | "allSongs"
+                if local.route == LocalPageRoute::SongList =>
+            {
+                match local.detail_section {
+                    LibraryDetailSection::AlbumDetail => local.selected_album.is_some(),
+                    LibraryDetailSection::ArtistDetail | LibraryDetailSection::ArtistIdentity => {
+                        local.selected_artist.is_some()
+                    }
+                    LibraryDetailSection::PlaylistDetail => local.selected_playlist.is_some(),
+                    _ => false,
+                }
+            }
+            _ => false,
+        };
+        let secondary_page = !playing_open
+            && (is_login || imported_detail || local_detail || provider_detail
+                || genre_detail
+                || (active_page_id == "network" && network_browse)
+                || matches!(search_back, Some(StreamingAction::CloseDetail)));
+        let can_back = search_back.is_some()
+            || provider_detail
+            || genre_detail
+            || (active_page_id == "network" && self.network_back_action().is_some())
+            || playing_open
             || is_login
-            || matches!(
-                active_tool,
-                Some(
-                    TitleBarTool::Dsp
-                        | TitleBarTool::Appearance
-                        | TitleBarTool::Settings
-                        | TitleBarTool::Plugins
-                )
-            )
+            || active_tool.is_some()
             || !self.history_back.is_empty();
         // Like useAppNavigation, a foreground tool owns the current page until dismissed.
-        let can_fwd = !is_login && !playing_open && !matches!(active_tool, Some(TitleBarTool::Appearance | TitleBarTool::Dsp | TitleBarTool::Plugins | TitleBarTool::Settings))
+        let can_fwd = !is_login && !playing_open && active_tool.is_none()
             && !self.history_forward.is_empty();
 
         let settings = self.runtime.as_ref().map(|r| r.app().settings().snapshot());
@@ -1836,7 +1863,8 @@ impl TwilightDesktopApp {
                 sh.model.side_menu_style = nav_style;
             }
             sh.model.liquid_glass_chrome = liquid_glass_chrome;
-            sh.appearance_live_window=appearance_live_window;
+            sh.model.appearance_live_window = appearance_live_window;
+            sh.model.secondary_page = secondary_page;
             sh.model.window.has_player_bar = !hide_player_bar;
             sh.model.player_bar_mode = bar_mode;
             sh.model.bar_motion_ms=motion_ms;
@@ -2524,8 +2552,12 @@ impl TwilightDesktopApp {
                 self.handle_appearance_dock_action(&action_id, window, cx)
             }
             ShellAction::ToggleMenu => {
-                self.shell
-                    .update(cx, |sh, _| sh.model.menu_open = !sh.model.menu_open);
+                self.shell.update(cx, |sh, cx| {
+                    if sh.model.allows_primary_navigation() {
+                        sh.model.menu_open = !sh.model.menu_open;
+                        cx.notify();
+                    }
+                });
             }
             ShellAction::SelectPage(page_id) => {
                 if let Some(rest) = page_id.strip_prefix("plugin-title-btn:") {
@@ -2565,6 +2597,13 @@ impl TwilightDesktopApp {
                     self.sync_shell_chrome(cx);
                 } else if let Some(action) = search_back {
                     self.handle_search_action(&action, cx);
+                } else if self.shell.read(cx).model.active_page_id == "genres"
+                    && self.local_pages.read(cx).model.active_genre.is_some()
+                {
+                    self.handle_local_action(
+                        LocalPagesAction::SetDetailSection(LibraryDetailSection::GenreBrowse),
+                        cx,
+                    );
                 } else if let Some(prev) = self.history_back.pop() {
                     let current = self.current_history_entry(cx);
                     self.history_forward.push(current);
@@ -4932,7 +4971,15 @@ impl Render for TwilightDesktopApp {
             let shell=self.shell.read(cx);let custom=shell.model.custom_layout.is_some();
             let width=window.viewport_size().width.as_f32();
             let geom=shell.resolve_geometry_with_theme(ActiveThemeState::for_window(window,cx));
-            let content_width=if custom{geom.content_rect.width}else{width-8.-if width>900.&&shell.model.menu_open{geom.side_menu.bounds.width}else{0.}};
+            let content_width = if geom.custom_grid.is_some() {
+                geom.content_rect.width
+            } else {
+                width - 8.0 - if width > 900.0 && geom.primary_navigation_rect.is_some() {
+                    geom.side_menu.bounds.width
+                } else {
+                    0.0
+                }
+            };
             let sound_field=variant==twilight_pages::local_pages::HomeVariant::SoundFieldHome;
             let has_bar=if sound_field{content_width-10.<=820.}else{shell.model.window.has_player_bar};
             let bar=geom.player_bar.presentation;

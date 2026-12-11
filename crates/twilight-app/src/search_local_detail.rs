@@ -128,6 +128,8 @@ impl TwilightDesktopApp {
             HistoryEntry::LocalCollection(target) => {
                 if let Err(e) = self.enter_search_library_detail(target, None, false, cx) {
                     self.report_error(e.to_string(), cx);
+                } else {
+                    self.sync_shell_chrome(cx);
                 }
             }
         }
@@ -179,6 +181,9 @@ impl TwilightDesktopApp {
         });
         self.install_search_library_view(&item, albums, view, source, cx);
         self.settle_collection_place(cx);
+        if remember {
+            self.sync_shell_chrome(cx);
+        }
         Ok(())
     }
 

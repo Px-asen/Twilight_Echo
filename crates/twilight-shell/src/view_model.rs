@@ -336,6 +336,12 @@ pub struct ShellViewModel {
     pub window: ShellWindowState,
     pub custom_layout: Option<ThemeShellLayout>,
     pub active_tool: Option<TitleBarTool>,
+    /// The foreground route is a detail page rather than a main navigation destination.
+    #[serde(default, skip_serializing)]
+    pub secondary_page: bool,
+    /// Appearance is showing the app underneath the editor for a live preview.
+    #[serde(default, skip_serializing)]
+    pub appearance_live_window: bool,
     pub can_go_back: bool,
     pub can_go_forward: bool,
     pub back_hint: Option<String>,
@@ -401,6 +407,19 @@ fn login_hint_default() -> String {
     twilight_core::i18n::translate(twilight_core::AppLocale::default(), "titlebar.login.default")
 }
 
+impl ShellViewModel {
+    pub(crate) fn is_secondary_page(&self) -> bool {
+        self.secondary_page
+            || self.active_tool.is_some_and(|tool| {
+                tool != TitleBarTool::Appearance || !self.appearance_live_window
+            })
+    }
+
+    pub fn allows_primary_navigation(&self) -> bool {
+        !self.is_secondary_page() && !self.window.immersive && !self.window.close_only
+    }
+}
+
 impl Default for ShellViewModel {
     fn default() -> Self {
         Self {
@@ -413,6 +432,8 @@ impl Default for ShellViewModel {
             window: ShellWindowState::default(),
             custom_layout: None,
             active_tool: None,
+            secondary_page: false,
+            appearance_live_window: false,
             can_go_back: false,
             can_go_forward: false,
             back_hint: None,

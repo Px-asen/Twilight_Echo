@@ -157,6 +157,9 @@ pub fn compute_title_bar_layout(width: f32, model: &ShellViewModel) -> TitleBarL
             (TitleBarItemKind::Menu, model.menu_open),
             (TitleBarItemKind::Login, false),
         ] {
+            if kind == TitleBarItemKind::Menu && !model.allows_primary_navigation() {
+                continue;
+            }
             let hitbox = ShellRect::new(
                 left_cursor,
                 0.0,
@@ -806,8 +809,9 @@ pub fn render_title_bar_with_theme(
                 &["title-bar-back", "no-drag"],
             ));
         }
-        let mut start = div().h_full().flex().flex_shrink_0().child(
-            render_slot_pill_button(
+        let mut start = div().h_full().flex().flex_shrink_0();
+        if model.allows_primary_navigation() {
+            start = start.child(render_slot_pill_button(
                 "tb-menu",
                 ThemeIconSlot::NavigationMenu,
                 caption_copy(model, TitleBarItemKind::Menu),
@@ -825,8 +829,8 @@ pub fn render_title_bar_with_theme(
             .css_attribute(
                 "aria-expanded",
                 if model.menu_open { "true" } else { "false" },
-            ),
-        );
+            ));
+        }
         let person = move || {
             css::Icon(ThemeIconSlot::NavigationPerson, TITLEBAR_TOOL_ICON_SIZE_PX)
                 .into_any_element()

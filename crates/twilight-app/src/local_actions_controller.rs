@@ -1249,6 +1249,7 @@ impl TwilightDesktopApp {
                 }
                 self.refresh_curation_section_data(cx);
                 self.refresh_library_view(cx);
+                self.sync_shell_chrome(cx);
             }
             LocalPagesAction::UseArtistProfile{id,target,reset}=>{
                 self.artist_profile.update(cx,|s,cx|s.choose_receipt((!reset).then_some(twilight_core::hub::artist_profile::ArtistProfileReceipt{entity_id:id,target_id:target,revision:0}),cx));}
@@ -1715,6 +1716,7 @@ impl TwilightDesktopApp {
                     lp.model.search_query.clear();
                 });
                 self.refresh_library_view(cx);
+                self.sync_shell_chrome(cx);
             }
             LocalPagesAction::RateTrack {
                 track_id,

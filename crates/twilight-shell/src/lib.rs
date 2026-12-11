@@ -83,6 +83,8 @@ pub struct ResolvedShellGeometry {
     pub title_bar: TitleBarLayout,
     pub player_bar: PlayerBarGeometry,
     pub side_menu: SideMenuGeometry,
+    /// Visible primary navigation slot. Hidden pages have no slot, including in a custom theme.
+    pub primary_navigation_rect: Option<ShellRect>,
     pub custom_grid: Option<SolvedShellGrid>,
     pub content_rect: ShellRect,
     pub queue_drawer_rect: Option<ShellRect>,
@@ -132,7 +134,6 @@ pub struct AppShellView {
     pub output_extras:Option<gpui::AnyView>,
     pub hifi_hidden_for_lyrics:bool,
     pub drawer_modal_open:bool,
-    pub appearance_live_window:bool,
     pub page_overlay: Option<gpui::AnyView>,
     /// Bottom-right extension slot reserved for M3 `DebugSessionNotice`.
     pub debug_session_notice: Option<AnyElement>,
@@ -205,7 +206,6 @@ impl AppShellView {
             queue_rows: None,
             queue_scroll: gpui::UniformListScrollHandle::new(),
             hifi_lyrics:None,output_extras:None,hifi_hidden_for_lyrics:false,drawer_modal_open:false,
-            appearance_live_window:false,
             page_overlay: None,
             debug_session_notice: None,
             debug_session_notice_builder: None,
@@ -343,10 +343,12 @@ impl AppShellView {
                 crate::player_bar::STANDARD_PLAYER_BOTTOM_PX
             };
 
+        let navigation_allowed = self.model.allows_primary_navigation();
+        let menu_open = navigation_allowed && self.model.menu_open;
         let frame = resolve_shell_frame_metrics(
             vw,
             vh,
-            self.model.menu_open,
+            menu_open,
             side_menu.bounds.width,
             player_bar.bounds.height,
             player_bottom_margin,
@@ -354,24 +356,39 @@ impl AppShellView {
             self.model.window.scroll_behind_caption,
         );
 
-        let custom_grid = self.model.custom_layout.as_ref().and_then(|layout| {
-            solve_shell_layout_grid(
-                layout,
-                ShellSize {
-                    width: vw,
-                    height: vh,
-                },
-                ShellGridSlotSizes {
-                    titlebar_height: TITLEBAR_HEIGHT_PX,
-                    navigation_width: side_menu.bounds.width,
-                    navigation_open: self.model.menu_open,
-                    playerbar_height: player_bar.bounds.height,
-                    playerbar_visible: self.model.window.has_player_bar
-                        && !player_bar.presentation.hidden,
-                    immersive: self.model.window.immersive,
-                },
-            )
-        });
+        // Secondary pages use the standard frame so a fixed navigation track
+        // in a Workshop layout can't leave a gap beside the page.
+        let custom_grid = self
+            .model
+            .custom_layout
+            .as_ref()
+            .filter(|_| !self.model.is_secondary_page())
+            .and_then(|layout| {
+                solve_shell_layout_grid(
+                    layout,
+                    ShellSize {
+                        width: vw,
+                        height: vh,
+                    },
+                    ShellGridSlotSizes {
+                        titlebar_height: TITLEBAR_HEIGHT_PX,
+                        navigation_width: side_menu.bounds.width,
+                        navigation_open: menu_open,
+                        playerbar_height: player_bar.bounds.height,
+                        playerbar_visible: self.model.window.has_player_bar
+                            && !player_bar.presentation.hidden,
+                        immersive: self.model.window.immersive,
+                    },
+                )
+            });
+
+        let primary_navigation_rect = if !navigation_allowed {
+            None
+        } else if let Some(grid) = &custom_grid {
+            grid.navigation
+        } else {
+            menu_open.then_some(side_menu.bounds)
+        };
 
         let content_rect = custom_grid
             .as_ref()
@@ -406,6 +423,7 @@ impl AppShellView {
             title_bar,
             player_bar,
             side_menu,
+            primary_navigation_rect,
             custom_grid,
             content_rect,
             queue_drawer_rect,
@@ -648,9 +666,12 @@ impl Render for AppShellView {
             theme_backdrop
         };
 
-        let appearance_workspace = self.model.active_tool == Some(TitleBarTool::Appearance) && !self.appearance_live_window;
-        let ordinary_navigation = !appearance_workspace && !self.model.window.immersive &&
-            !self.model.window.close_only && geom.custom_grid.is_none() && self.preview_layer.is_none();
+        let appearance_workspace = self.model.active_tool == Some(TitleBarTool::Appearance)
+            && !self.model.appearance_live_window;
+        let navigation_allowed = self.model.allows_primary_navigation();
+        let menu_open = navigation_allowed && self.model.menu_open;
+        let ordinary_navigation = navigation_allowed && geom.custom_grid.is_none()
+            && self.preview_layer.is_none();
         let full = ordinary_navigation && self.model.bar_motion_ms > 120 && window.is_visible();
         let vars = active_theme.as_ref().map(|theme| &theme.runtime.css_variables);
         let duration_ms = if full {
@@ -662,17 +683,17 @@ impl Render for AppShellView {
         } else { 0. };
         let curve = vars.and_then(|v| v.get("--te-ease-soft")).filter(|s| !s.contains("var("))
             .map(|s| twilight_ui::parse_css_easing(s)).unwrap_or(twilight_ui::CubicBezier { x1:0.22,y1:1.,x2:0.36,y2:1. });
-        let sliding = self.sidebar_motion.slide.step(self.model.menu_open, now, duration_ms, curve);
+        let sliding = self.sidebar_motion.slide.step(menu_open, now, duration_ms, curve);
         let fade_labels=ordinary_navigation && self.model.preset_id==BuiltInThemePresetId::TwilightEchoDefault
             && active_theme.as_ref().is_none_or(|theme|theme.workshop_runtime.is_none());
-        let fading=self.sidebar_motion.labels.step(self.model.menu_open, now, if full && fade_labels {200.} else {0.},
+        let fading=self.sidebar_motion.labels.step(menu_open, now, if full && fade_labels {200.} else {0.},
             twilight_ui::CubicBezier {x1:0.25,y1:0.1,x2:0.25,y2:1.});
         let label_alpha=self.sidebar_motion.labels.position;
         if sliding || fading { window.request_animation_frame(); }
         if ordinary_navigation && !geom.frame.breakpoints.below_900_navigation_drawer {
             geom.frame.content_left_padding = self.sidebar_motion.slide.position * geom.side_menu.bounds.width;
         }
-        if self.model.menu_open || !sliding { self.sidebar_motion.leaving = None; }
+        if menu_open || !sliding { self.sidebar_motion.leaving = None; }
         else if self.sidebar_motion.leaving.is_none() {
             self.sidebar_motion.leaving = self.sidebar_motion.first.take().zip(self.sidebar_motion.last.take())
                 .and_then(|(first,last)| window.snapshot_paint(first,last)).map(std::rc::Rc::new);
@@ -680,7 +701,7 @@ impl Render for AppShellView {
         if cx.try_global::<twilight_ui::audit::NativeUiAudit>().is_some() {
             use gpui::BorrowAppContext as _;
             cx.update_global::<twilight_ui::audit::NativeUiAudit, _>(|a,_| {
-                a.values.insert("sidebar-motion".into(),serde_json::json!({"open":self.model.menu_open,"position":self.sidebar_motion.slide.position,"labelOpacity":label_alpha,
+                a.values.insert("sidebar-motion".into(),serde_json::json!({"open":menu_open,"position":self.sidebar_motion.slide.position,"labelOpacity":label_alpha,
                     "contentPadding":geom.frame.content_left_padding,"width":geom.side_menu.bounds.width,
                     "snapshot":self.sidebar_motion.leaving.is_some(),"sliding":sliding}).to_string());
             });
@@ -974,17 +995,10 @@ impl Render for AppShellView {
         }
 
         // Sidebar navigation (`SideMenu`) positioned over/alongside content (or via custom Workshop grid).
-        if show_layer(ShellPreviewLayer::Navigation) && !appearance_workspace && !self.model.window.immersive && !self.model.window.close_only {
-            let nav_rect_opt = if let Some(ref grid) = geom.custom_grid {
-                grid.navigation
-            } else if self.model.menu_open {
-                Some(geom.side_menu.bounds)
-            } else {
-                None
-            };
+        if show_layer(ShellPreviewLayer::Navigation) && navigation_allowed {
             let offset = if ordinary_navigation { (self.sidebar_motion.slide.position - 1.) *
                 (geom.side_menu.bounds.x + geom.side_menu.bounds.width) } else { 0. };
-            if let Some(mut nav_rect) = nav_rect_opt {
+            if let Some(mut nav_rect) = geom.primary_navigation_rect {
                 nav_rect.x += offset;
                 self.sidebar_motion.painted_x = offset;
                 self.sidebar_focus.sync(&self.model,cx);let sidebar_keys=self.sidebar_focus.controls();
@@ -1219,6 +1233,39 @@ mod tests {
     }
 
     #[test]
+    fn secondary_pages_hide_the_main_menu_and_restore_its_previous_state() {
+        use crate::title_bar::TitleBarItemKind;
+
+        let mut shell = AppShellView::new(&CoreRuntimeInfo::default());
+        for width in [800.0, 1280.0] {
+            shell.set_viewport_size(width, 800.0);
+            for open in [false, true] {
+                shell.model.menu_open = open;
+                let root = shell.resolve_geometry();
+                assert_eq!(root.primary_navigation_rect.is_some(), open);
+                assert!(root.title_bar.find(&TitleBarItemKind::Menu).is_some());
+
+                shell.model.can_go_back = true;
+                for tool in [TitleBarTool::Settings, TitleBarTool::Plugins, TitleBarTool::Dsp,
+                    TitleBarTool::Appearance, TitleBarTool::Zones] {
+                    shell.model.active_tool = Some(tool);
+                    let detail = shell.resolve_geometry();
+                    assert!(detail.primary_navigation_rect.is_none(), "{tool:?}");
+                    assert_eq!(detail.frame.content_left_padding, 0.0);
+                    assert!(detail.title_bar.find(&TitleBarItemKind::Menu).is_none());
+                    assert!(detail.title_bar.find(&TitleBarItemKind::Back).is_some());
+                }
+                shell.model.active_tool = None;
+
+                shell.model.secondary_page = true;
+                assert!(shell.resolve_geometry().primary_navigation_rect.is_none());
+                shell.model.secondary_page = false;
+                assert_eq!(shell.resolve_geometry().primary_navigation_rect, root.primary_navigation_rect);
+            }
+        }
+    }
+
+    #[test]
     fn custom_workshop_layout_and_navigation_style_project_to_shell_geometry() {
         let info = CoreRuntimeInfo::default();
         let mut shell = AppShellView::new(&info);
@@ -1268,6 +1315,16 @@ mod tests {
         let grid = geom_custom.custom_grid.expect("solved custom grid");
         let nav_rect = grid.navigation.expect("right navigation rect");
         assert!(nav_rect.x > grid.content.x);
+
+        shell.model.active_tool = Some(TitleBarTool::Appearance);
+        let workspace = shell.resolve_geometry_with_theme(Some(&theme));
+        assert!(workspace.primary_navigation_rect.is_none());
+        assert_eq!(workspace.content_rect.width, workspace.frame.content_rect.width);
+        shell.model.appearance_live_window = true;
+        assert_eq!(
+            shell.resolve_geometry_with_theme(Some(&theme)).primary_navigation_rect,
+            Some(nav_rect)
+        );
 
         // 3. Window transparency scales shell surface alpha only when enabled
         let base_color: gpui::Hsla = rgb(0x181b22).into();
