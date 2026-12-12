@@ -93,12 +93,12 @@ pub use scanner::{
     parse_sacd_iso_metadata_json,
 };
 pub use settings::{
-    AfterglowAutoEntry, AppSettings, AudioDeviceProfileSettings, CloseWindowBehavior,
+    AfterglowAutoEntry, AppSettings, AudioDeviceProfileSettings, CloseWindowBehavior, FrontendEdition,
     DEFAULT_SOFTWARE_VOLUME, GlobalShortcutSettings, HomePageMode, MAX_SETTINGS_FILE_BYTES,
     MotionPreference, MusicCachePolicySettings, NcmPlaybackQuality, NowPlayingBackground,
     NowPlayingFluidSettings, PlaybackOrderMode, PlaybackResumeMode, PreviousButtonAction,
     ProxyMode, SettingsStore, SleepTimerSettings, StartupHomePage, StreamingAudioCachePolicy,
-    TrackActivationMode, UiDensity, WindowTransparencyEffectSettings,
+    TrackActivationMode, UiDensity, WELCOME_REVISION, WindowTransparencyEffectSettings,
 };
 pub use watcher::{
     DEFAULT_WATCH_DEBOUNCE, FolderWatchStatus, LibraryWatchChange, LibraryWatcherService,

@@ -20,7 +20,7 @@ const HOVER_SECS: f32 = 0.24;
 
 /// Whether the settings page wears the default preset's look.
 pub(super) fn on(embedded: bool, cx: &App) -> bool {
-    if embedded || std::env::var_os("TWILIGHT_GPUI_LEGACY_SETTINGS").is_some() {
+    if embedded || std::env::var_os("TWILIGHT_GPUI_LEGACY_SETTINGS").is_some() || crate::classic_frontend(cx) {
         return false;
     }
     crate::ActiveThemeState::try_global(cx).is_some_and(|t| {

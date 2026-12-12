@@ -303,7 +303,7 @@ impl LocalPagesView {
         // The default preset's own home. Workshop stylesheets and appearance previews keep the
         // CSS-addressable dashboard below, since they style its selectors.
         if variant==HomeVariant::LocalHome && m.preset_id==BuiltInThemePresetId::TwilightEchoDefault
-            && !self.appearance_preview && css_measurements.is_none()
+            && !self.appearance_preview && css_measurements.is_none() && !twilight_ui::classic_frontend(cx)
         {
             let host_width=(self.home_host_width.unwrap_or(viewport_width)-10.).max(0.);
             let side=(host_width*0.042).clamp(24.,64.);

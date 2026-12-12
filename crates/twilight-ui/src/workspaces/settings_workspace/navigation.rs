@@ -482,6 +482,8 @@ fn localized_search_title(item: &SettingsSearchItem, locale: crate::UiLocale) ->
         "remote-control" => "LAN Remote Control",
         "remote-pairing" => "Pairing PIN / Access URL",
         "track-activation" => "Track List Activation",
+        "frontend-edition" => "Interface Style",
+        "welcome-screen" => "Welcome Screen",
         "home-page-mode" => "Home Page Content Mode",
         "launch-at-login" => "Launch at Startup",
         "close-window" => "When Closing Main Window",

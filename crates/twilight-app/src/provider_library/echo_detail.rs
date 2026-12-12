@@ -520,7 +520,7 @@ impl Library {
     /// Whether the library draws in the Echo language at all: the default preset, outside
     /// workshop themes, unless `TWILIGHT_GPUI_LEGACY_SONG_LISTS` asks for the old pages.
     pub(super) fn echo_theme_on(&self, cx: &App) -> bool {
-        if std::env::var_os("TWILIGHT_GPUI_LEGACY_SONG_LISTS").is_some() {
+        if std::env::var_os("TWILIGHT_GPUI_LEGACY_SONG_LISTS").is_some() || twilight_ui::classic_frontend(cx) {
             return false;
         }
         if cx.try_global::<ActiveThemeState>().is_some_and(|t| t.workshop_runtime.is_some()) {
