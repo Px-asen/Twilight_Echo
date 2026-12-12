@@ -91,6 +91,75 @@ fn pointer(h: H, id: &str, cancel: bool, cx: &mut AsyncApp) -> anyhow::Result<()
     Ok(())
 }
 
+async fn check_disclosures(h: H, out: &Path, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    let draw = |cx: &mut AsyncApp, image: Option<&str>| {
+        cx.update_window(h.into(), |_, w, cx| {
+            w.refresh();
+            w.draw(cx).clear(cx);
+            let a = cx.global::<twilight_ui::audit::NativeUiAudit>();
+            let y = |key: &str| a.elements.get(key).and_then(|rows| rows.first()).map(|r| r[1])
+                .ok_or_else(|| anyhow::anyhow!("missing {key}"));
+            let rows = [y("nav-group-local-library")?, y("nav-tool-import")?, y("nav-tool-edit-pages")?];
+            if let Some(name) = image {
+                w.render_to_image()?.save(out.join(format!("{name}.png")))?;
+            }
+            Ok::<_, anyhow::Error>(rows)
+        })?
+    };
+    let narrow = draw(cx, Some("tools-clear"))?;
+    resize(h, 1496., 720., cx).await?;
+    let wide = draw(cx, Some("tools-aligned"))?;
+    for i in [1, 2] {
+        anyhow::ensure!(wide[i] - narrow[i] > 60., "footer did not return to bottom: {narrow:?} {wide:?}");
+    }
+    anyhow::ensure!(wide[2] > 660. && narrow[2] < 610., "footer overlap: {narrow:?} {wide:?}");
+    let toggle = "nav-group-streaming";
+    if h.update(cx, |v, _, cx| v.shell.read(cx).model.expanded_groups.iter().any(|g| g == "streaming"))? {
+        click(h, toggle, cx)?;
+        cx.background_executor().timer(Duration::from_millis(320)).await;
+    }
+    let closed = draw(cx, Some("group-closed"))?[0];
+    let mut height = 0.;
+    let mut series = Vec::new();
+    for phase in ["expand", "collapse", "reverse"] {
+        click(h, toggle, cx)?;
+        let start = Instant::now();
+        let mut samples = Vec::new();
+        let mut reversed = false;
+        let mut middle = None;
+        loop {
+            let y = draw(cx, None)?[0];
+            samples.push(y);
+            if height == 0. {
+                height = cx.update(|cx| cx.global::<twilight_ui::audit::NativeUiAudit>()
+                    .elements.get("surface-motion-sidebar-group-streaming")
+                    .and_then(|b| b.first()).map_or(0., |r| r[3]));
+            }
+            if y > closed + 0.5 && y < closed + height - 0.5 && middle.is_none() {
+                if phase == "reverse" {
+                    click(h, toggle, cx)?;
+                    reversed = true;
+                }
+                middle = Some(cx.update_window(h.into(), |_, w, _| w.render_to_image())??);
+            }
+            let expected = if phase == "expand" { closed + height } else { closed };
+            if middle.is_some() && (y - expected).abs() < 0.5 { break; }
+            if start.elapsed() >= Duration::from_millis(1500) { break; }
+            cx.background_executor().timer(Duration::from_millis(4)).await;
+        }
+        let end = draw(cx, Some(&format!("group-{phase}")))?[0];
+        let expected = if phase == "expand" { closed + height } else { closed };
+        let valid_end = height > 0. && (end - expected).abs() < 1.;
+        anyhow::ensure!(valid_end && (phase != "reverse" || reversed), "{phase} ending at {end}, closed={closed}: {samples:?}");
+        middle.ok_or_else(|| anyhow::anyhow!("no intermediate {phase} frame: {samples:?}"))?
+            .save(out.join(format!("group-{phase}-mid.png")))?;
+        series.push(json!({"phase":phase,"y":samples}));
+    }
+    fs::write(out.join("disclosures.json"), serde_json::to_vec_pretty(&json!({"narrow":narrow,"wide":wide,"height":height,"series":series}))?)?;
+    resize(h, 1040., 720., cx).await?;
+    Ok(())
+}
+
 async fn shoot(h: H, out: &Path, name: &str, cx: &mut AsyncApp) -> anyhow::Result<Vec<Value>> {
     let start = Instant::now();
     let mut frames = Vec::new();
@@ -99,10 +168,21 @@ async fn shoot(h: H, out: &Path, name: &str, cx: &mut AsyncApp) -> anyhow::Resul
         let (s, image)=cx.update_window(h.into(), |_,w,cx| {
             let hwnd=crate::capture::extract_window_hwnd(w).unwrap();
             anyhow::ensure!(unsafe{GetForegroundWindow()}!=hwnd && w.is_visible(),"fixture visibility: cached={} platform={} foreground={}", w.is_visible(), unsafe{IsWindowVisible(hwnd)}.as_bool(), unsafe{GetForegroundWindow()}==hwnd);
-            cx.global_mut::<twilight_ui::audit::NativeUiAudit>().elements.remove("navigation-marker");
-            w.refresh();w.draw(cx).clear(cx);
+            let draw = |w: &mut gpui::Window, cx: &mut gpui::App| -> anyhow::Result<Value> {
+                cx.global_mut::<twilight_ui::audit::NativeUiAudit>().elements.remove("navigation-marker");
+                w.refresh();
+                w.draw(cx).clear(cx);
+                let a = cx.global::<twilight_ui::audit::NativeUiAudit>();
+                Ok(serde_json::from_str(&a.values["sidebar-motion"])?)
+            };
+            let mut sidebar = draw(w, cx)?;
+            // The initial slide sample still paints the previous endpoint. A synchronous
+            // full-window GPU readback here can consume the entire label transition.
+            if sidebar["sliding"] == true && (sidebar["position"] == 0. || sidebar["position"] == 1.) {
+                sidebar = draw(w, cx)?;
+            }
             let a=cx.global::<twilight_ui::audit::NativeUiAudit>();
-            let s=json!({"ms":start.elapsed().as_secs_f64()*1000.,"viewport":[w.viewport_size().width.as_f32(),w.viewport_size().height.as_f32()],"scale":w.scale_factor(),"sidebar":serde_json::from_str::<Value>(&a.values["sidebar-motion"])?,"marker":a.elements.get("navigation-marker")});
+            let s=json!({"ms":start.elapsed().as_secs_f64()*1000.,"viewport":[w.viewport_size().width.as_f32(),w.viewport_size().height.as_f32()],"scale":w.scale_factor(),"sidebar":sidebar,"marker":a.elements.get("navigation-marker")});
             Ok::<_,anyhow::Error>((s,w.render_to_image()?))
         })??;
         if name == "reverse"
@@ -115,8 +195,12 @@ async fn shoot(h: H, out: &Path, name: &str, cx: &mut AsyncApp) -> anyhow::Resul
             click(h, "tb-menu", cx)?;
             reversed = true;
         }
+        let settled = s["sidebar"]["sliding"] == false
+            && s["marker"].as_array().is_none_or(|rows| rows[0] == rows[1]);
         frames.push((s, image));
-        if start.elapsed() >= Duration::from_millis(1000) && frames.len() >= 3 {
+        if start.elapsed() >= Duration::from_millis(1000) && frames.len() >= 3
+            && (settled || start.elapsed() >= Duration::from_millis(1800))
+        {
             break;
         }
         cx.background_executor()
@@ -214,6 +298,7 @@ fn run_kind(out: PathBuf, which:Exercise) -> anyhow::Result<()> {
                 if which==Exercise::Workspaces {return workspaces::exercise(h,&out,&rt,cx).await}
                 if which==Exercise::Reorder {return reorder::exercise(h,&out,cx).await}
                 if which==Exercise::Routes { return routed::exercise(h,&out,&rt,cx).await; }
+                check_disclosures(h, &out, cx).await?;
                 let initial = shoot(h, &out, "initial", cx).await?;
                 pointer(h, "nav-item-search", true, cx)?;
                 let cancelled = shoot(h, &out, "cancelled", cx).await?;
