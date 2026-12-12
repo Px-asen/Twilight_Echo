@@ -1,6 +1,6 @@
 use crate::{
     AnyElement, AnyEntity, App, AppContext, Asset, AssetLogger, Bounds, Element, ElementId, Entity,
-    GlobalElementId, ImageAssetLoader, ImageCacheError, InspectorElementId, LayoutId,
+    EntityId, GlobalElementId, ImageAssetLoader, ImageCacheError, InspectorElementId, LayoutId,
     ParentElement, Pixels, RenderImage, Resource, Style, StyleRefinement, Styled, Window, hash,
 };
 
@@ -228,7 +228,13 @@ impl ImageCacheItem {
 
     /// Returns the cached result or subscribes the current view to completion.
     pub fn use_image(&self, window: &Window) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
-        self.0.use_by(window.current_view())
+        self.use_by(window.current_view())
+    }
+
+    /// Returns the cached result or notifies `entity` when the load finishes. A cache
+    /// can subscribe independently of the views that requested the image.
+    pub fn use_by(&self, entity: EntityId) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
+        self.0.use_by(entity)
     }
 }
 

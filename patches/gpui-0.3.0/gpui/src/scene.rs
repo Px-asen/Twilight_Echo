@@ -359,6 +359,23 @@ impl Scene {
         self.try_insert_primitive(primitive.into());
     }
 
+    /// Match the polychrome sprite clip before allocating its atlas tile. An
+    /// ancestor transform can bring a sprite into an otherwise disjoint mask.
+    pub(crate) fn image_is_visible(
+        &self,
+        mut bounds: Bounds<ScaledPixels>,
+        mut mask: ContentMask<ScaledPixels>,
+    ) -> bool {
+        if self.suppress_paint {
+            return false;
+        }
+        for transform in self.transforms.iter().rev() {
+            bounds = transform.bounds(bounds);
+            mask = transform.mask(mask);
+        }
+        !bounds.intersect(&mask.bounds).is_empty()
+    }
+
     /// Returns whether the primitive was kept, rather than clipped away.
     fn try_insert_primitive(&mut self, mut primitive: Primitive) -> bool {
         if self.suppress_paint { return false; }
