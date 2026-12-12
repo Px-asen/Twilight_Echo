@@ -28,7 +28,7 @@ impl CompanionWindows {
         if self.mini.is_none() && self.island.is_none() && self.lyrics.is_none() {
             return;
         }
-        let Some(playback) = runtime.app().playback().try_snapshot() else {
+        let Some(playback) = runtime.app().playback().try_shared_snapshot() else {
             return;
         };
         let now = now_epoch_ms().max(0) as u64;
@@ -71,7 +71,7 @@ pub(crate) fn live_mini_snapshot(runtime: &TwilightRuntime) -> MiniPlayerStateSn
     )
 }
 pub(crate) fn try_live_mini_snapshot(runtime: &TwilightRuntime) -> Option<MiniPlayerStateSnapshot> {
-    let playback = runtime.app().playback().try_snapshot()?;
+    let playback = runtime.app().playback().try_shared_snapshot()?;
     Some(mini_snapshot_from_state(runtime, &playback, now_epoch_ms().max(0) as u64))
 }
 
@@ -1146,7 +1146,7 @@ impl TwilightDesktopApp {
             return;
         }
         let now_ms = now_epoch_ms().max(0) as u64;
-        let playback = self.runtime.as_ref().and_then(|r| r.app().playback().try_snapshot());
+        let playback = self.runtime.as_ref().and_then(|r| r.app().playback().try_shared_snapshot());
         let snap = if show_mini {
             match (&self.runtime, &playback) {
                 (Some(rt), Some(state)) => {
@@ -1533,11 +1533,22 @@ impl TwilightDesktopApp {
                     self.publish_live_lyrics(Some(&id),result.as_deref().ok(),status,cx);
                 }
             }
-            AppEvent::CoverColorReady(url, color) => self.shell.update(cx, |sh, _| {
-                if sh.model.playback.cover_url.as_ref() == Some(&url) {
-                    sh.model.hifi.cover_color = color;
+            AppEvent::CoverColorReady(url, color) => {
+                let m = &self.shell.read(cx).model;
+                if m.playback.cover_url.as_ref() == Some(&url) {
+                    let use_cover_theme = m.hifi.use_cover_theme;
+                    self.shell.update(cx, |sh, cx| {
+                        sh.model.hifi.cover_color = color;
+                        cx.notify();
+                    });
+                    if use_cover_theme {
+                        self.playing_music.update(cx, |page, cx| {
+                            page.stage.fallback_color = color.unwrap_or(0x1a73e8);
+                            cx.notify();
+                        });
+                    }
                 }
-            }),
+            }
             AppEvent::Playing(action) => self.handle_playing_action(action, cx),
             AppEvent::LyricEditor(crate::lyric_editor::Signal::Close)=>self.close_lyric_editor(cx),
             AppEvent::LyricDeck(crate::lyric_deck::Signal::Desktop)=>self.handle_shell_action(ShellAction::ToggleDesktopLyrics,window,cx),

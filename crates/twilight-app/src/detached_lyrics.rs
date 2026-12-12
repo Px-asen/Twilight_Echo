@@ -49,7 +49,7 @@ impl DesktopSession {
             self.detached_lyrics.cancel();
             return;
         };
-        let Some(state) = runtime.app().playback().try_snapshot() else {
+        let Some(state) = runtime.app().playback().try_shared_snapshot() else {
             return;
         };
         let entry = state.window.as_ref().and_then(|w| w.current.as_ref());

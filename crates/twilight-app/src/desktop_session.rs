@@ -42,7 +42,7 @@ use twilight_win32::{
     smtc::{SmtcButton, SmtcEvent, SmtcRepeatMode, SmtcUpdate, WindowsSmtcService},
     taskbar::{
         TaskbarEvent, TaskbarProgressState, TaskbarThumbbar, TaskbarWindowHook, ThumbbarCommand,
-        ThumbbarState, is_system_integrated_ui_dark,
+        is_system_integrated_ui_dark,
     },
     tray::{SystemTrayHost, TrayEvent, TrayMenuState, TrayPlayMode},
     updater::{
@@ -67,6 +67,8 @@ use windows::Win32::{
 
 #[path = "detached_lyrics.rs"]
 mod detached_lyrics;
+mod playback_poll;
+use playback_poll::{PlaybackPoll, Presence};
 
 #[derive(Debug, Clone)]
 pub enum SessionCommand {
@@ -534,6 +536,7 @@ struct DesktopSession {
     tray: SystemTrayHost,
     smtc: WindowsSmtcService,
     smtc_enabled: bool,
+    playback_poll: PlaybackPoll,
     hidden_since: Option<Instant>,
     was_minimized: bool,
     quitting: bool,
@@ -547,9 +550,6 @@ struct DesktopSession {
     audit_path: Option<PathBuf>,
     discord: Arc<DiscordRpcClient>,
     discord_enabled: bool,
-    discord_last_meta_key: String,
-    discord_last_start_sec: Option<i64>,
-    discord_last_active: bool,
     updater: Option<Arc<AppUpdateManager>>,
     update_auto_task: Option<tokio::task::JoinHandle<()>>,
     debug_evidence_task: Option<tokio::task::JoinHandle<()>>,
@@ -627,6 +627,7 @@ impl DesktopSession {
             tray,
             smtc: WindowsSmtcService::with_default_identity(),
             smtc_enabled: false,
+            playback_poll: PlaybackPoll::default(),
             hidden_since: None,
             was_minimized: false,
             quitting: false,
@@ -642,9 +643,6 @@ impl DesktopSession {
                 .map(|path| PathBuf::from(path).with_extension("session.json")),
             discord: Arc::new(DiscordRpcClient::with_default_client()),
             discord_enabled: false,
-            discord_last_meta_key: String::new(),
-            discord_last_start_sec: None,
-            discord_last_active: false,
             updater,
             update_auto_task: None,
             debug_evidence_task: None,
@@ -995,16 +993,19 @@ impl DesktopSession {
             .context
             .runtime
             .as_ref()
-            .is_some_and(|r| r.app().settings().snapshot().smtc_enabled);
+            .is_some_and(|r| r.app().settings().shared_snapshot().smtc_enabled);
         let hwnd = self
             .anchor
             .as_ref()
             .and_then(|a| a.hwnd())
             .or_else(|| self.main_hwnd.map(|h| HWND(h as _)));
+        self.playback_poll.reset_smtc();
         if enabled {
             self.smtc.rebind_hwnd(hwnd)?;
         } else {
             self.smtc.stop();
+            // start() replays the last update. Never replay a track from before disable.
+            self.smtc.update(SmtcUpdate { enabled: false, ..Default::default() });
         }
         self.smtc_enabled = enabled;
         Ok(())
@@ -1288,7 +1289,7 @@ impl DesktopSession {
         let runtime = Arc::clone(runtime);
         let context = self.context.clone();
         self.playback_tick = Some(gpui_tokio::Tokio::handle(cx).spawn_blocking(move || {
-            if let Err(error) = runtime.app().playback().tick(now_epoch_ms()) {
+            if let Err(error) = runtime.app().playback().tick_shared(now_epoch_ms()) {
                 context.send(SessionCommand::Error(error.to_string()));
             }
         }));
@@ -1403,9 +1404,7 @@ impl DesktopSession {
                         self.fail(err.to_string());
                     }
                     self.discord_enabled = enabled;
-                    self.discord_last_meta_key.clear();
-                    self.discord_last_start_sec = None;
-                    self.discord_last_active = false;
+                    self.playback_poll.reset_discord();
                     let discord = self.discord.clone();
                     let ctx = self.context.clone();
                     gpui_tokio::Tokio::spawn(cx, async move {
@@ -2003,111 +2002,42 @@ impl DesktopSession {
             &scan_snap,
         );
 
-        let Some(state) = runtime.app().playback().try_snapshot() else {
+        let Some(state) = runtime.app().playback().try_shared_snapshot() else {
             self.context.set_discord_status(self.discord.status());
             return;
         };
         let current = state.window.as_ref().and_then(|w| w.current.as_ref());
-        let track = current.and_then(|entry| entry.track.as_ref());
-        let snapshot: Option<serde_json::Value> = current
-            .and_then(|e| e.snapshot_json.as_deref())
-            .and_then(|s| serde_json::from_str(s).ok());
-        let text = |key: &str| {
-            snapshot
-                .as_ref()
-                .and_then(|v| v.get(key))
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_owned()
-        };
-        let title = track
-            .map(|t| t.title.clone())
-            .unwrap_or_else(|| text("title"));
-        let artist = track
-            .map(|t| t.artist.clone())
-            .unwrap_or_else(|| text("artist"));
-        let album = track
-            .map(|t| t.album.clone())
-            .unwrap_or_else(|| text("album"));
-        let favorite=runtime.observe_favorite(current);
+        let favorite = runtime.observe_favorite(current);
         let playing = state.clock.state == PlaybackTransportState::Playing;
         self.context.telemetry.observe_playback(playing);
-        let can_navigate =
-            current.is_some() && state.window.as_ref().is_some_and(|w| w.queue.total > 1);
-        self.sync_discord_presence(
-            settings.discord_rpc_enabled,
-            current.is_some(),
-            &title,
-            &artist,
-            &album,
-            playing,
-            state.clock.position,
-            state.clock.duration,
-            cx,
+        self.playback_poll.observe(&state);
+        self.sync_discord_presence(settings.discord_rpc_enabled, &state, cx);
+        self.playback_poll.publish_smtc(
+            &state,
+            settings.smtc_enabled && self.smtc_enabled,
+            runtime.artwork().revision(),
+            Instant::now(),
+            |track, snapshot| crate::library_projection::CoverResolver::new(runtime)
+                .playback_cover(track, snapshot, twilight_core::ArtworkSize::Grid),
+            |update| self.smtc.update(update),
         );
-        self.smtc.update(SmtcUpdate {
-            enabled: settings.smtc_enabled,
-            has_track: current.is_some(),
-            is_playing: playing,
-            is_loading: state.clock.state == PlaybackTransportState::Loading,
-            can_next: can_navigate,
-            can_previous: can_navigate,
-            shuffle: state.play_mode == PlaybackOrderMode::Shuffle,
-            auto_repeat_mode: match state.play_mode {
-                PlaybackOrderMode::Repeat => SmtcRepeatMode::Track,
-                PlaybackOrderMode::ListLoop => SmtcRepeatMode::List,
-                _ => SmtcRepeatMode::None,
-            },
-            position_seconds: state.clock.position,
-            duration_seconds: state.clock.duration,
-            playback_rate: state.clock.rate,
-            title: title.clone(),
-            artist: artist.clone(),
-            album,
-            album_artist: track.map(|t| t.album_artist.clone()).unwrap_or_default(),
-            track_number: track.and_then(|t| t.track_number).unwrap_or(0).max(0) as u32,
-            cover_uri: crate::library_projection::CoverResolver::new(runtime)
-                .playback_cover(track,snapshot.as_ref(),twilight_core::ArtworkSize::Grid)
-                .unwrap_or_default(),
-        });
         if let (Some(bar), Some(hwnd)) = (&mut self.taskbar, taskbar_hwnd) {
-            let _ = bar.refresh(
-                hwnd,
-                &ThumbbarState {
-                    enabled: settings.taskbar_thumbar_buttons_enabled,
-                    track_id: current.map(|c| c.track_id.clone()),
-                    is_playing: playing,
-                    favorite_available: favorite.available,
-                    favorite_liked: favorite.liked,
-                    dark_system_ui: is_system_integrated_ui_dark(),
-                    ..Default::default()
-                },
-                false,
+            let buttons = self.playback_poll.thumbbar(
+                settings.taskbar_thumbar_buttons_enabled,
+                playing,
+                &favorite,
+                is_system_integrated_ui_dark(),
             );
+            let _ = bar.refresh(hwnd, buttons, false);
         }
-        self.tray.update(TrayMenuState {
-            track_id: current.map(|e| e.track_id.clone()),
-            track_title: current.map(|_| title),
-            track_artist: current.map(|_| artist),
-            is_playing: playing,
-            play_mode: match state.play_mode {
-                PlaybackOrderMode::Sequential => TrayPlayMode::Sequential,
-                PlaybackOrderMode::ListLoop => TrayPlayMode::ListLoop,
-                PlaybackOrderMode::Repeat => TrayPlayMode::Repeat,
-                PlaybackOrderMode::Shuffle => TrayPlayMode::Shuffle,
-                PlaybackOrderMode::Heart => TrayPlayMode::Heart,
-            },
-            favorite_available: favorite.available,
-            favorite_liked: favorite.liked,
-            desktop_lyrics_enabled: settings.desktop_lyrics.as_ref().is_some_and(|s| s["enabled"] == true),
-            desktop_lyrics_locked: settings.desktop_lyrics.as_ref().is_some_and(|s| s["locked"] == true),
-            afterglow_active: self.phase != AfterglowModePhase::Inactive,
-            afterglow_restore_accelerator: self
-                .restore_accelerator
-                .clone()
-                .unwrap_or_else(|| AFTERGLOW_RESTORE_ACCELERATORS[0].into()),
-            ..Default::default()
-        });
+        self.playback_poll.publish_tray(
+            &state,
+            &settings,
+            &favorite,
+            self.phase != AfterglowModePhase::Inactive,
+            self.restore_accelerator.as_deref().unwrap_or(AFTERGLOW_RESTORE_ACCELERATORS[0]),
+            |menu| self.tray.update(menu),
+        );
     }
 
     fn show_tray(
@@ -2250,7 +2180,7 @@ impl DesktopSession {
             .context
             .runtime
             .as_ref()
-            .and_then(|r| r.app().playback().try_snapshot());
+            .and_then(|r| r.app().playback().try_shared_snapshot());
         if self.context.runtime.is_some() && playback.is_none() {
             return;
         }
@@ -2269,14 +2199,11 @@ impl DesktopSession {
                 .as_ref()
                 .and_then(|w| w.current.as_ref())
                 .is_some_and(|e| {
-                    let snap = e
-                        .snapshot_json
-                        .as_deref()
-                        .and_then(|v| serde_json::from_str::<serde_json::Value>(v).ok());
+                    let snap = self.playback_poll.audit_snapshot(e);
                     crate::app_controller::compact_bar_controller::live_stream(
                         &e.track_id,
                         e.track.is_some(),
-                        snap.as_ref(),
+                        snap.as_deref(),
                         p.clock.duration,
                     )
                 })
@@ -2384,24 +2311,15 @@ impl DesktopSession {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn sync_discord_presence(
         &mut self,
         enabled: bool,
-        has_track: bool,
-        title: &str,
-        artist: &str,
-        album: &str,
-        playing: bool,
-        position_sec: f64,
-        duration_sec: f64,
+        state: &twilight_core::PlaybackCoordinatorState,
         cx: &Context<Self>,
     ) {
         if enabled != self.discord_enabled {
             self.discord_enabled = enabled;
-            self.discord_last_meta_key.clear();
-            self.discord_last_start_sec = None;
-            self.discord_last_active = false;
+            self.playback_poll.reset_discord();
             let discord = self.discord.clone();
             let ctx = self.context.clone();
             gpui_tokio::Tokio::spawn(cx, async move {
@@ -2414,57 +2332,22 @@ impl DesktopSession {
         if !enabled {
             return;
         }
-        let next_activity = if has_track && playing {
-            compute_discord_activity(
-                title,
-                artist,
-                (!album.trim().is_empty()).then_some(album),
-                playing,
-                position_sec,
-                duration_sec,
-                now_epoch_ms(),
-            )
-        } else {
-            None
+        let activity = match self.playback_poll.presence(state, now_epoch_ms()) {
+            Presence::Set(activity) => Some(activity),
+            Presence::Clear => None,
+            Presence::Unchanged => return,
         };
-
-        if let Some(act) = next_activity {
-            let meta_key = format!(
-                "{}\0{}\0{}\0{}",
-                act.title,
-                act.artist,
-                act.album.as_deref().unwrap_or(""),
-                act.playing
-            );
-            let start_sec = act.start_time_ms.unwrap_or(0) / 1000;
-            let meta_changed = !self.discord_last_active || meta_key != self.discord_last_meta_key;
-            let seek_shifted = self
-                .discord_last_start_sec
-                .is_none_or(|prev| (prev - start_sec).abs() >= 2);
-            if meta_changed || seek_shifted {
-                self.discord_last_active = true;
-                self.discord_last_meta_key = meta_key;
-                self.discord_last_start_sec = Some(start_sec);
-                let discord = self.discord.clone();
-                let ctx = self.context.clone();
-                gpui_tokio::Tokio::spawn(cx, async move {
-                    let _ = discord.update_activity(act).await;
-                    ctx.set_discord_status(discord.status());
-                })
-                .detach();
-            }
-        } else if self.discord_last_active {
-            self.discord_last_active = false;
-            self.discord_last_meta_key.clear();
-            self.discord_last_start_sec = None;
-            let discord = self.discord.clone();
-            let ctx = self.context.clone();
-            gpui_tokio::Tokio::spawn(cx, async move {
+        let discord = self.discord.clone();
+        let ctx = self.context.clone();
+        gpui_tokio::Tokio::spawn(cx, async move {
+            if let Some(activity) = activity {
+                let _ = discord.update_activity(activity).await;
+            } else {
                 let _ = discord.clear_activity().await;
-                ctx.set_discord_status(discord.status());
-            })
-            .detach();
-        }
+            }
+            ctx.set_discord_status(discord.status());
+        })
+        .detach();
     }
 
     fn poll_background_toasts(
@@ -2587,11 +2470,26 @@ pub fn compute_discord_activity(
     if !playing {
         return None;
     }
+    let (start_ms, _, end_ms) = discord_times(position_sec, duration_sec, now_ms);
+    Some(discord_activity(title, artist, album, start_ms, end_ms))
+}
+
+fn discord_times(position_sec: f64, duration_sec: f64, now_ms: i64) -> (i64, i64, Option<i64>) {
     let pos_ms = (position_sec.max(0.0) * 1000.0).round() as i64;
     let dur_ms = (duration_sec.max(0.0) * 1000.0).round() as i64;
     let start_ms = (now_ms - pos_ms).max(1_000);
     let end_ms = (dur_ms > pos_ms).then_some(now_ms + (dur_ms - pos_ms));
-    Some(DiscordActivityData {
+    (start_ms, dur_ms, end_ms)
+}
+
+fn discord_activity(
+    title: &str,
+    artist: &str,
+    album: Option<&str>,
+    start_ms: i64,
+    end_ms: Option<i64>,
+) -> DiscordActivityData {
+    DiscordActivityData {
         title: title.to_string(),
         artist: artist.to_string(),
         album: album
@@ -2601,7 +2499,7 @@ pub fn compute_discord_activity(
         playing: true,
         start_time_ms: Some(start_ms),
         end_time_ms: end_ms,
-    })
+    }
 }
 
 /// Aggregates Windows taskbar progress across AppUpdate > Provider downloads > Library scan / Loudness.
