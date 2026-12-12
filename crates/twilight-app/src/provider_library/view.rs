@@ -265,7 +265,8 @@ impl Render for Library {
         } else {
             0.
         };
-        let echo = migrated_detail && self.echo_list_on(cx);
+        let is_recent = self.detail.is_some() && !migrated_detail;
+        let echo = (migrated_detail || is_recent) && self.echo_list_on(cx);
         self.echo_prepare(echo, scroll_gutter, w, cx);
         // The library home draws in the Echo language with the default preset.
         let echo_home = self.detail.is_none() && !self.sections.has_frame() && self.echo_theme_on(cx);
@@ -320,7 +321,7 @@ impl Render for Library {
                     })
                 })
                 .w_full()
-                .when(!migrated_detail, |v| v.max_w(px(1320.)))
+                .when(!migrated_detail && !echo, |v| v.max_w(px(1320.)))
                 .mx_auto()
                 .flex_1()
                 .min_h_0(),
@@ -338,31 +339,33 @@ impl Render for Library {
                         |_, _, _, _| {},
                     ).absolute().size_0(),
                 );
-                if echo {
-                    // The Echo list sizes its margins from the page's real width.
-                    let host = self.echo.host_w.clone();
-                    body = body.child(
-                        gpui::canvas(
-                            move |b, w, _| {
-                                let width = b.size.width.as_f32();
-                                if (host.get() - width).abs() > 0.5 {
-                                    host.set(width);
-                                    w.request_layout_retry();
-                                }
-                            },
-                            |_, _, _, _| {},
-                        ).absolute().inset_0(),
-                    );
-                }
+            }
+            if echo {
+                // The Echo list sizes its margins from the page's real width.
+                let host = self.echo.host_w.clone();
+                body = body.child(
+                    gpui::canvas(
+                        move |b, w, _| {
+                            let width = b.size.width.as_f32();
+                            if (host.get() - width).abs() > 0.5 {
+                                host.set(width);
+                                w.request_layout_retry();
+                            }
+                        },
+                        |_, _, _, _| {},
+                    ).absolute().inset_0(),
+                );
             }
             let vh = scroll.viewport_bounds().size.height;
             let off = -scroll.scroll_px_offset_for_scrollbar().y;
             let max = scroll.max_offset_for_scrollbar().y;
             let sticky = max > px(0.) && vh > px(0.)
-                && !matches!(self.sections.songs, Some(twilight_core::NcmSongs::Recent(_)))
+                && (echo || !is_recent)
                 && scroll_controls::has_sticky_heading(&scroll);
             if max > px(0.) && vh > px(0.) {
-                if sticky && echo {
+                if sticky && echo && is_recent {
+                    body = body.children(self.echo_recent_sticky(scroll_gutter));
+                } else if sticky && echo {
                     body = body.children(self.echo_sticky(scroll_gutter));
                 } else if sticky {
                     body = body.child(
@@ -416,10 +419,16 @@ impl Render for Library {
                 ]{
                     if visible {
                         let target=scroll.clone();
-                        body=body.child(div().absolute().right(px(28.)).bottom(px(bottom)).child(audit(id,
+                        // Over the Echo history the buttons take the page's surface and accent.
+                        let (bg,hover,edge,tint,shadow)=self.echo_float_colors().map_or(
+                            (sticky_palette.card_bg,sticky_palette.card_bg,sticky_palette.card_border,sticky_palette.primary,None),
+                            |(bg,hover,edge,tint,shadow)|(bg,hover,edge,tint,Some(shadow)));
+                        let (side,right)=if shadow.is_some(){(44.,28.+scroll_gutter)}else{(40.,28.)};
+                        body=body.child(div().absolute().right(px(right)).bottom(px(bottom)).child(audit(id,
                             row().id(id).role(gpui::Role::Button).aria_label(name).focusable().tab_stop(true).occlude()
-                                .size(px(40.)).justify_center().rounded_full().bg(sticky_palette.card_bg).border_1().border_color(sticky_palette.card_border).shadow_md().cursor_pointer()
-                                .child(prime_icon(glyph,px(15.),sticky_palette.primary))
+                                .size(px(side)).justify_center().rounded_full().bg(bg).border_1().border_color(edge).cursor_pointer()
+                                .map(|d| match shadow { Some(css)=>d.shadow(twilight_ui::parse_css_shadows(css)).hover(move|b|b.bg(hover)).focus_visible(move|b|b.border_color(tint)), None=>d.shadow_md() })
+                                .child(prime_icon(glyph,px(if shadow.is_some(){17.}else{15.}),tint))
                                 .on_click(cx.listener(move|s,_,_,cx|{if id=="recent-locate"{s.locate_recent(cx)}else{target.scroll_to(gpui::ListOffset{item_ix:0,offset_in_item:px(0.)});cx.notify();}}))
                         )));
                     }
@@ -1002,6 +1011,10 @@ impl Library {
     }
     fn header(&mut self, p: &BohrPalette, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if let Some(twilight_core::NcmSongs::Recent(src))=&self.sections.songs {
+            if self.echo.frame.is_some() {
+                let src=src.clone();
+                return self.echo_recent_header(&src,w,cx);
+            }
             return self.recent_header(src,p,w,cx).into_any_element();
         }
         if self.echo.frame.is_some() {
@@ -1021,6 +1034,9 @@ impl Library {
                 return self.echo_track(i,w,cx);
             }
             return self.css_track(i,p,w,cx);
+        }
+        if self.echo.frame.is_some() {
+            return self.echo_recent_track(i,w,cx);
         }
         let heart=self.row_heart(i,p,cx);
         let recent=matches!(self.sections.songs,Some(twilight_core::NcmSongs::Recent(_)));
@@ -1150,7 +1166,7 @@ impl Library {
             )
             .children(heart)
             .when(recent && t["source"].as_str().is_some_and(|s|s!="local"), |r|r.child(
-                ink(t["source"].as_str().unwrap_or_default(),11.,p.primary,true).max_w(px(94.)).truncate()
+                ink(source_word(t["source"].as_str().unwrap_or_default(), true),11.,p.primary,true).max_w(px(94.)).truncate()
                     .px(px(6.)).rounded_full().bg(p.primary_soft).border_1().border_color(p.primary_line)))
             .when(!small && !part, |d| {
                 let album_track = t.clone();
@@ -1182,5 +1198,18 @@ impl Library {
                     .when(recent,|d|d.child(ink(t["format"].as_str().or(t["codec"].as_str()).unwrap_or_default().to_uppercase(),11.,p.fg_muted,false))),
             );
         if recent {div().py(px(2.)).px(px(14.)).child(audit(&format!("stream-row-{i}"),r.rounded(px(10.)))).into_any_element()} else {audit(&format!("stream-row-{i}"),r).into_any_element()}
+    }
+}
+
+/// A source as people say it: providers register English names, the page speaks Chinese.
+/// `short` is the tag-sized form used beside a row's artist.
+pub(in crate::provider_library) fn source_word(name: &str, short: bool) -> String {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "ncm" | "netease cloud music" | "netease" => (if short { "网易云" } else { "网易云音乐" }).into(),
+        "bili" | "bilibili" => "哔哩哔哩".into(),
+        "radio" => "电台".into(),
+        "network" => "网络源".into(),
+        "local" => (if short { "本地" } else { "本地音乐" }).into(),
+        _ => name.to_owned(),
     }
 }

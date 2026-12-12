@@ -37,6 +37,9 @@ use twilight_ui::{
     settings_text_input::{InlineInputOptions, SettingsTextInput},
 };
 
+#[path = "echo_recent.rs"]
+mod recent;
+
 /// Entrance choreography length; entrance frames stop being requested after it.
 const ENTER_END: f32 = 2.6;
 /// Painted row height inside the list's 64px stride.
@@ -362,6 +365,8 @@ pub(super) struct Slot {
     watch: Option<gpui::Subscription>,
     seen: (Option<String>, bool),
     pub(super) host_w: Rc<Cell<f32>>,
+    /// The history dial's dots and the dot or row the pointer is on.
+    dial: Rc<recent::DialHit>,
 }
 
 /// Everything the header and rows need for one frame.
@@ -506,7 +511,7 @@ impl Library {
     /// old list.
     pub(super) fn echo_list_on(&self, cx: &App) -> bool {
         let Some(d) = &self.detail else { return false };
-        if d.parts.enabled || matches!(self.sections.songs, Some(twilight_core::NcmSongs::Recent(_))) {
+        if d.parts.enabled {
             return false;
         }
         self.echo_theme_on(cx)
@@ -570,7 +575,13 @@ impl Library {
         let card_id = d.card["id"].to_string();
         let enter_key = format!("{kind}:{card_id}");
         let run_key = format!("{card_id}|{}|{}|{}|{}", d.query, d.sort, d.desc, d.total > 0);
-        let cover_src = if kind == "ranking" { d.row(0).cloned() } else { Some(d.card.clone()) };
+        let cover_src = match kind {
+            "ranking" => d.row(0).cloned(),
+            "recent" => recent::latest_row(d),
+            _ => Some(d.card.clone()),
+        };
+        // While the history reloads it has no rows; hold its colours until the new ones arrive.
+        let hold_tone = kind == "recent" && d.total == 0 && (self.busy || !d.pending.is_empty());
         let current_row = self
             .current
             .as_ref()
@@ -610,6 +621,7 @@ impl Library {
         let fallback = k.fallback;
         let plain = hue_set(&[], fallback);
         let target = match &cover {
+            _ if hold_tone => None,
             Some(url) => cover_info(url, w, cx).ok().map(|info| (url.clone(), hue_set(&info.hues, fallback))),
             None => Some((String::new(), plain)),
         };
