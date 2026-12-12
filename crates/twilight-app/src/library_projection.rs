@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use twilight_core::twilight_db::library::{
-    LibraryQuery, LibrarySort, SortDirection, TrackRecord, get_track_by_id,
+    LibraryQuery, LibrarySort, TrackRecord, get_track_by_id, query_device_recent,
+    query_library_overview,
 };
 use twilight_core::twilight_db::personal::list_playlists;
 use chrono::{Datelike, NaiveDate};
@@ -66,12 +67,58 @@ impl CoverResolver {
         if reference.starts_with("https://")||reference.starts_with("http://")||reference.starts_with("//")||reference.starts_with("twilight-media://image/native-"){self.artwork.as_ref()?.observe(reference,size).map(|s|s.to_string())}else{Some(reference.into())}
     }
     pub fn playback_cover(&self, track: Option<&TrackRecord>, dto: Option<&serde_json::Value>, size: twilight_core::ArtworkSize) -> Option<String> {
+        self.playback_cover_with(track, dto, |v| self.display(v, size))
+    }
+
+    pub(crate) fn current_cover(&self, track: Option<&TrackRecord>, dto: Option<&serde_json::Value>) -> (Option<String>, Option<u64>) {
+        let mut revision = None;
+        let cover = self.playback_cover_with(track, dto, |v| {
+            if v.starts_with("https://") || v.starts_with("http://") || v.starts_with("//") || v.starts_with("twilight-media://image/native-") {
+                // Sample before observing: a completion racing this lookup must be seen next tick.
+                revision.get_or_insert_with(|| self.artwork.as_ref().map_or(0, |art| art.revision()));
+            }
+            self.display(v, twilight_core::ArtworkSize::Full)
+        });
+        (cover, revision)
+    }
+
+    // SearchCover resolves handles at the displayed row size on each artwork notification.
+    // Never store a transient miss (or a remote URL) as the cached queue thumbnail.
+    fn queue_cover(&self, track: Option<&TrackRecord>, dto: Option<&serde_json::Value>) -> Option<String> {
+        self.playback_cover_with(track, dto, |v| {
+            if v.starts_with("https://") || v.starts_with("http://") || v.starts_with("//") {
+                self.artwork.as_ref()?.grant(v)
+            } else {
+                Some(v.to_owned())
+            }
+        })
+    }
+
+    // Prefer an already drawable fallback. If all candidates are cold, keep the
+    // granted reference so a late cover doesn't require re-reading playlist SQL.
+    fn playlist_cover(&self, track: Option<&TrackRecord>, dto: &serde_json::Value) -> Option<String> {
+        let mut pending = None;
+        let ready = self.playback_cover_with(track, Some(dto), |v| {
+            let uri = self.display(v, twilight_core::ArtworkSize::Row);
+            if uri.is_none() && pending.is_none() {
+                pending = if v.starts_with("twilight-media://image/native-") {
+                    Some(v.to_owned())
+                } else {
+                    self.artwork.as_ref()?.grant(v)
+                };
+            }
+            uri
+        });
+        ready.or(pending)
+    }
+
+    fn playback_cover_with(&self, track: Option<&TrackRecord>, dto: Option<&serde_json::Value>, mut display: impl FnMut(&str) -> Option<String>) -> Option<String> {
         if let Some(t) = track {
             for (raw, local_path) in [(t.cover_ref.as_deref(), t.source == "local"), (t.cover_source.as_deref(), false)] {
                 let Some(v) = raw.map(str::trim).filter(|s| !s.is_empty()) else { continue };
                 let uri = if v.starts_with("http://") || v.starts_with("https://") || v.starts_with("//")
                     || v.starts_with("twilight-media://image/native-") || v.starts_with("data:image/") {
-                    self.display(v, size)
+                    display(v)
                 } else if local_path {
                     self.resolve(Some(v)).or_else(|| self.search_cover(v))
                 } else if v.starts_with("cover://") {
@@ -89,7 +136,7 @@ impl CoverResolver {
             }
         }
         let reference = self.provider_reference(dto?, &["coverSource","cover","coverUrl","picUrl"])?;
-        self.display(&reference, size)
+        display(&reference)
     }
 
     pub fn search_cover(&self, handle: &str) -> Option<String> {
@@ -253,11 +300,7 @@ pub fn playlist_row_source(
                             payload.as_deref(),
                         )
                         .map_err(|error| RowsReadError::Failed(error.to_string()))?;
-                        let cover = covers.playback_cover(
-                            Some(track),
-                            Some(&data),
-                            twilight_core::ArtworkSize::Row,
-                        );
+                        let cover = covers.playlist_cover(Some(track), &data);
                         let mut item = CoverResolver::track_with_cover(track, cover);
                         if let Some(provider)=data["metadataMatch"]["providerId"].as_str() {
                             item.metadata_match_label=Some(format!("已匹配 {provider} · {}",if data["metadataMatch"]["confidence"]=="high" {"高置信度"}else{"中置信度"}));
@@ -290,7 +333,7 @@ pub fn playlist_row_source(
                                 .get("duration")
                                 .and_then(|v| v.as_f64())
                                 .unwrap_or_default(),
-                            cover_url:covers.playback_cover(None,Some(&snapshot),twilight_core::ArtworkSize::Row),
+                            cover_url: covers.playlist_cover(None, &snapshot),
                             explicit: false,
                             rating: 0,
                             rating_steps: None,
@@ -363,31 +406,18 @@ pub(crate) fn populate_library_overview(
     model: &mut LocalPagesViewModel,
 ) -> anyhow::Result<()> {
     let covers = CoverResolver::new(runtime);
-    let mut view = LibraryView::open(runtime.app().db().clone(), &LibraryQuery::default())?;
+    let overview = query_library_overview(
+        runtime.app().db(),
+        &LibraryQuery::default(),
+        model.recent_scope == twilight_core::RecentScope::Device,
+    )?;
     model.catalog_view = twilight_core::twilight_db::album_view::AlbumViewState::read_catalog(runtime.app().db())?;
     model.catalog_removed_count=runtime.app().db().read(|c|Ok(c.query_row("SELECT COUNT(*) FROM library_exclusions",[],|r|r.get(0))?))?;
-    model.total_library_tracks = view.total();
-    model.total_library_duration_sec = view.total_duration();
-    model.content_revision = view.revision().max(0) as u64;
-    model.tracks = view
-        .rows(0..24)?
-        .iter()
-        .map(|(_, track)| covers.track(track))
-        .collect();
-    let mut added = LibraryView::open(
-        runtime.app().db().clone(),
-        &LibraryQuery {
-            // The catalog's default direction for AddedAt is newest first.
-            sort: LibrarySort::AddedAt,
-            direction: SortDirection::Asc,
-            ..Default::default()
-        },
-    )?;
-    model.added_tracks = added
-        .rows(0..30)?
-        .iter()
-        .map(|(_, track)| covers.track(track))
-        .collect();
+    model.total_library_tracks = overview.total;
+    model.total_library_duration_sec = overview.total_duration;
+    model.content_revision = overview.library_revision.max(0) as u64;
+    model.tracks = overview.tracks.iter().map(|track| covers.track(track)).collect();
+    model.added_tracks = overview.added_tracks.iter().map(|track| covers.track(track)).collect();
     let settings = runtime.app().settings().snapshot();
     model.genre_cover_pool = twilight_core::twilight_db::library::recent_genre_cover_references(
         runtime.app().db(), 120,
@@ -407,7 +437,11 @@ pub(crate) fn populate_library_overview(
     model.albums.clear();
     model.artists.clear();
     model.home_shelves=home_shelves::reported(runtime);
-    populate_recent(runtime, model)?;
+    if let Some(recent) = overview.device_recent {
+        model.recent_tracks = recent.iter().map(|track| covers.track(track)).collect();
+    } else {
+        populate_recent(runtime, model)?;
+    }
     populate_playlists(runtime, model)
 }
 
@@ -431,19 +465,9 @@ pub fn populate_recent(
     let covers = CoverResolver::new(runtime);
     match model.recent_scope {
         twilight_core::RecentScope::Device => {
-            let mut recent = LibraryView::open(
-                runtime.app().db().clone(),
-                &LibraryQuery {
-                    sort: LibrarySort::LastPlayed,
-                    direction: SortDirection::Desc,
-                    ..Default::default()
-                },
-            )?;
-            model.recent_tracks = recent
-                .rows(0..100)?
+            model.recent_tracks = query_device_recent(runtime.app().db())?
                 .iter()
-                .filter(|(_, track)| track.last_played_at > 0)
-                .map(|(_, track)| covers.track(track))
+                .map(|track| covers.track(track))
                 .collect();
         }
         twilight_core::RecentScope::All => {
@@ -1061,11 +1085,8 @@ pub fn queue_source(
 ) -> twilight_shell::drawers::QueueRowsSource {
     let db = runtime.app().db().clone();
     let covers = CoverResolver::new(runtime);
-    // Keep the displayed occurrences mounted between the DB commit and its UI event.
-    // Replacing that frame with an error destroys keyboard focus after a row edit.
-    let last_rows = std::sync::Mutex::new(std::collections::VecDeque::<(std::ops::Range<usize>, Vec<twilight_shell::view_model::QueueRowViewModel>)>::new());
     twilight_shell::drawers::QueueRowsSource {
-        read: Arc::new(move |range, editing| {
+        read: Arc::new(move |range, _editing| {
             if range.is_empty() {
                 return Ok(Vec::new());
             }
@@ -1077,9 +1098,6 @@ pub fn queue_source(
             )
             .map_err(|error| error.to_string())?;
             if page.queue.revision != revision {
-                if editing && let Ok(cache)=last_rows.lock() && let Some((_,rows))=cache.iter().find(|(old,_)|*old==range) {
-                    return Ok(rows.clone());
-                }
                 return Err("队列已变化，正在刷新…".into());
             }
             let rows:Vec<_> = page
@@ -1114,15 +1132,10 @@ pub fn queue_source(
                             .as_ref()
                             .map(|track| track.artist.clone())
                             .unwrap_or_else(|| if unavailable { "可从队列移除".into() } else {text("artist")}),
-                        cover_url: covers.playback_cover(entry.track.as_ref(),snapshot.as_ref(),twilight_core::ArtworkSize::Row),
+                        cover_url: covers.queue_cover(entry.track.as_ref(), snapshot.as_ref()),
                     }
                 })
                 .collect();
-            if let Ok(mut cache)=last_rows.lock() {
-                cache.retain(|(old,_)|*old!=range);
-                cache.push_front((range,rows.clone()));
-                cache.truncate(8);
-            }
             Ok(rows)
         }),
     }
@@ -1155,6 +1168,8 @@ mod search_cover_tests {
                 .is_none()
         );
         assert!(resolver.search_cover("cover://legacy/album.jpg").is_none());
+        let dto = serde_json::json!({"cover": "cover://album.jpg"});
+        assert_eq!(resolver.current_cover(None, Some(&dto)), (resolver.search_cover("cover://album.jpg"), None));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1165,6 +1180,7 @@ mod search_cover_tests {
         // Serve only the fixture image. No provider account or external HTTP connection.
         let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = proxy.local_addr().unwrap();
+        let (release, send_image) = tokio::sync::oneshot::channel();
         let server = tokio::spawn(async move {
             let (mut stream, _) = proxy.accept().await.unwrap();
             let mut request = BufReader::new(&mut stream);
@@ -1172,6 +1188,7 @@ mod search_cover_tests {
             while request.read_line(&mut line).await.unwrap() > 0 && line != "\r\n" {
                 line.clear();
             }
+            send_image.await.unwrap();
             let png = include_bytes!("../../../resources/icon.png");
             let headers = format!("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", png.len());
             stream.write_all(headers.as_bytes()).await.unwrap();
@@ -1189,10 +1206,21 @@ mod search_cover_tests {
         let mut row = library::get_track_by_id(db, "test:one").unwrap().unwrap();
         let resolver = CoverResolver::new(&rt);
         let resolved = |row: &TrackRecord| resolver.playback_cover(Some(row), None, ArtworkSize::Grid);
+        assert_eq!(resolver.queue_cover(Some(&row), None).as_deref(), Some(cover.as_str()));
+        let dto = serde_json::json!({"coverUrl": "http://artwork.example/front.png"});
+        assert_eq!(resolver.queue_cover(None, Some(&dto)).as_deref(), Some(cover.as_str()));
         assert!(resolved(&row).is_none()); // Title can be published before artwork is ready.
+        assert_eq!(resolver.playlist_cover(None, &dto).as_deref(), Some(cover.as_str()));
+        let fallback = serde_json::json!({"cover": "data:image/png;base64,AAAA"});
+        assert_eq!(resolver.playlist_cover(Some(&row), &fallback).as_deref(), fallback["cover"].as_str());
+        release.send(()).unwrap();
         let uri = tokio::time::timeout(std::time::Duration::from_secs(10), async {
             loop {
-                if let Some(uri) = resolved(&row) { break uri; }
+                if let Some(uri) = resolved(&row)
+                    && rt.artwork().observe(&cover, ArtworkSize::Row).is_some()
+                {
+                    break uri;
+                }
                 tokio::time::sleep(std::time::Duration::from_millis(15)).await;
             }
         }).await.unwrap();
@@ -1242,7 +1270,7 @@ mod search_cover_tests {
 
         let mut model = LocalPagesViewModel::default();
         model.recent_scope = twilight_core::RecentScope::All;
-        populate_recent(&rt, &mut model).unwrap();
+        populate_library_overview(&rt, &mut model).unwrap();
         assert_eq!(model.recent_tracks.len(), 1);
         assert_eq!(model.recent_tracks[0].title, "Live Harbor");
         assert_eq!(model.recent_tracks[0].sample_rate_hz, Some(96000));
@@ -1297,19 +1325,37 @@ mod search_cover_tests {
     }
     #[test]
     fn themed_home_retains_thirty_newest_tracks_without_growing_the_table_preview() {
-        let dir=tempfile::tempdir().unwrap();
-        let mut cfg=twilight_core::TwilightRuntimeConfig::isolated(dir.path(),None);
-        cfg.auto_activate_bundled_providers=false;
-        let rt=TwilightRuntime::new(cfg).unwrap();
-        let tracks=(1..=34).map(|i|twilight_core::twilight_db::library::TrackInput{
-            id:format!("s{i}"),title:format!("Song {i}"),file_path:format!("D:/test/s{i}.wav"),source:"local".into(),added_at:1000+i,
-            ..Default::default()
-        }).collect::<Vec<_>>();
-        twilight_core::twilight_db::library::upsert_tracks(rt.app().db(),&tracks).unwrap();
-        let mut m=LocalPagesViewModel::default();populate_library(&rt,&mut m).unwrap();
-        let ids=m.added_tracks.iter().map(|t|t.id.clone()).collect::<Vec<_>>();
-        assert_eq!(ids,(5..=34).rev().map(|i|format!("s{i}")).collect::<Vec<_>>());
-        assert_eq!(m.tracks.len(),24);
+        use twilight_core::twilight_db::library::{TrackInput, upsert_tracks};
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = twilight_core::TwilightRuntimeConfig::isolated(dir.path(), None);
+        cfg.auto_activate_bundled_providers = false;
+        let rt = TwilightRuntime::new(cfg).unwrap();
+        let tracks = (1..=34)
+            .map(|i| TrackInput {
+                id: format!("s{i}"),
+                title: format!("Song {i:02}"),
+                file_path: format!("D:/test/s{i}.wav"),
+                source: "local".into(),
+                duration: 10.5,
+                added_at: 1000 + i,
+                last_played_at: if i <= 3 { 4 - i } else { 0 },
+                ..Default::default()
+            })
+            .collect::<Vec<_>>();
+        let revision = upsert_tracks(rt.app().db(), &tracks).unwrap();
+        let mut model = LocalPagesViewModel::default();
+        populate_library(&rt, &mut model).unwrap();
+        assert_eq!(model.content_revision, revision as u64);
+        assert_eq!(model.total_library_tracks, 34);
+        assert_eq!(model.total_library_duration_sec, 34.0 * 10.5);
+        let ids = |rows: &[LibraryTrackItem]| rows.iter().map(|t| t.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&model.tracks), (1..=24).map(|i| format!("s{i}")).collect::<Vec<_>>());
+        assert_eq!(ids(&model.added_tracks), (5..=34).rev().map(|i| format!("s{i}")).collect::<Vec<_>>());
+        assert_eq!(ids(&model.recent_tracks), ["s3", "s2", "s1"]);
+        model.recent_tracks.clear();
+        populate_recent(&rt, &mut model).unwrap();
+        assert_eq!(ids(&model.recent_tracks), ["s3", "s2", "s1"]);
     }
 
 }
