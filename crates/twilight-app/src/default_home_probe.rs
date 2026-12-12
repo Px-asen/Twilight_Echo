@@ -35,7 +35,7 @@ pub fn run(out: PathBuf, stage: &str) -> anyhow::Result<()> {
     if stage.starts_with("stream-") {
         return stream_probe::run(out, stage);
     }
-    if stage.starts_with("songs-") {
+    if stage.starts_with("songs-") || stage.starts_with("shelves-") {
         return songs_probe::run(out, stage);
     }
     let stage = stage.to_owned();

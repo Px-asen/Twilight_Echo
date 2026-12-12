@@ -3,6 +3,7 @@
 pub mod control_transition;
 pub mod drawers;
 pub mod drawer_motion;
+pub mod echo;
 mod hifi_tools;
 pub mod hifi_signal;
 pub mod hifi_dsp;

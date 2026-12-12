@@ -1,7 +1,6 @@
-use super::super::{LocalPagesAction, LocalPagesActions, LocalPagesView, focus::CurationAction};
+use super::super::{LocalPagesAction, LocalPagesActions, LocalPagesView, focus::CurationAction, folder_echo};
 use super::{Kind, css};
 use gpui::{prelude::*, *};
-use twilight_theme::native_style::Element as Node;
 use twilight_ui::native_style_scope::{current, scope};
 use twilight_ui::{ActiveLocaleState, ActiveThemeState, ThemeIcon, l};
 
@@ -10,12 +9,18 @@ struct PageBody {
     view: WeakEntity<LocalPagesView>,
     kind: Kind,
     search: FocusHandle,
+    nova_folders: bool,
 }
 impl RenderOnce for PageBody {
     fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
         self.view
             .update(cx, |view, cx| {
-                let header = view.classification_toolbar(self.kind, self.search, w, cx);
+                // The two RenderOnce scopes need to share the same hover preview.
+                let folders = self.nova_folders.then(|| folder_echo::Folders::new(view, w, cx));
+                let header = match &folders {
+                    Some(style) => style.toolbar(view, self.search, w, cx),
+                    None => view.classification_toolbar(self.kind, self.search, w, cx),
+                };
                 let error = self.kind != Kind::Folders
                     && view.grid_projection(self.kind == Kind::Albums).is_some_and(|projection| {
                         projection.error.is_some()
@@ -24,6 +29,7 @@ impl RenderOnce for PageBody {
                 let grid = Grid {
                     view: cx.entity().downgrade(),
                     kind: self.kind,
+                    folders,
                 };
                 css::surface(
                     div().w_full().min_w_0().child(header).when(error, |surface| {
@@ -47,11 +53,12 @@ impl RenderOnce for PageBody {
 struct Grid {
     view: WeakEntity<LocalPagesView>,
     kind: Kind,
+    folders: Option<folder_echo::Folders>,
 }
 impl RenderOnce for Grid {
     fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
         self.view
-            .update(cx, |v, cx| v.classification_grid(self.kind, w, cx))
+            .update(cx, |v, cx| v.classification_grid(self.kind, self.folders.as_ref(), w, cx))
             .unwrap_or_else(|_| div().into_any_element())
     }
 }
@@ -80,8 +87,12 @@ impl LocalPagesView {
             view: cx.entity().downgrade(),
             kind,
             search,
+            nova_folders: kind == Kind::Folders && self.song_echo_on(w, cx),
         };
         let scroll = self.grid_scroll.0.borrow().base_handle.clone();
+        if body.nova_folders {
+            return folder_echo::page(body, &scroll, w, cx);
+        }
         let observed = scroll.clone();
         let weak = cx.entity().downgrade();
         let overflow = w.use_keyed_state("classification-scroll-overflow", cx, |_, _| true);
@@ -185,6 +196,7 @@ impl LocalPagesView {
     fn classification_grid(
         &self,
         kind: Kind,
+        folder_style: Option<&folder_echo::Folders>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -251,6 +263,9 @@ impl LocalPagesView {
         let item_at = |index: usize| indices.as_ref().map_or(index, |indices| indices[index]);
         if count == 0 {
             let narrowed = !query.is_empty() || projection.is_some_and(|m| m.state.genre.is_some());
+            if let Some(style) = folder_style {
+                return style.empty(narrowed, locale);
+            }
             return css::surface(div().w_full().h(px(w.viewport_size().height.as_f32()*0.6)).flex().flex_col().items_center().justify_center()
                 .child(css::text("div",&["empty-text"],if narrowed{l(locale,"没有符合条件的分类","No Matching Items")}else{l(locale,"暂无内容","No Content Yet")}))
                 .child(css::text("div",&["empty-hint"],if narrowed{l(locale,"请更改流派筛选或搜索条件","Try changing your genre filter or search query")}else{l(locale,"打开左侧菜单，点击「导入歌曲」添加本地音乐。","Open the left sidebar and click \"Import Music\" to add local tracks.")})),"div",&["empty-state"]).into_any_element();
@@ -261,7 +276,11 @@ impl LocalPagesView {
             w.viewport_size().width.as_f32() - 106.
         };
         let context = current(w, cx).unwrap_or_else(|| css::document(&theme));
-        let g = css::geometry(&context, width, kind, w, cx);
+        let g = if folder_style.is_some() {
+            folder_echo::geometry(width)
+        } else {
+            css::geometry(&context, width, kind, w, cx)
+        };
         let stride = g.height + g.gap_y;
         let rows = count.div_ceil(g.columns);
         let base = self.grid_scroll.0.borrow().base_handle.clone();
@@ -271,11 +290,12 @@ impl LocalPagesView {
         } else {
             68. + self.collection_grid_state.header_height + 14.
         };
+        let overscan = if folder_style.is_some() { 2 } else { 3 };
         let first =
-            ((((offset - top).max(0.) / stride).floor() as usize).saturating_sub(3)).min(rows);
+            ((((offset - top).max(0.) / stride).floor() as usize).saturating_sub(overscan)).min(rows);
         let end = ((((offset - top + w.viewport_size().height.as_f32()).max(0.) / stride).ceil()
             as usize)
-            + 3)
+            + overscan)
         .min(rows);
         let name = |i: usize| match kind {
             Kind::Albums => albums[i].title.as_str(),
@@ -328,7 +348,7 @@ impl LocalPagesView {
                         let a = &folders[item];
                         Item {
                             id: a.path.clone(),
-                            title: a.name.to_lowercase(),
+                            title: if folder_style.is_some() { a.name.clone() } else { a.name.to_lowercase() },
                             artist: String::new(),
                             date: None,
                             count: a.track_count,
@@ -343,6 +363,7 @@ impl LocalPagesView {
                     &g,
                     self.actions.clone(),
                     locale,
+                    folder_style,
                     w,
                     cx,
                 ));
@@ -356,11 +377,19 @@ impl LocalPagesView {
                     .flex_shrink_0(),
             );
         }
-        let grid = css::surface(grid, "div", &["card-grid"])
+        let grid = if let Some(style) = folder_style {
+            style.motion.schedule(w);
+            grid.into_any_element()
+        } else {
             // Virtual rows already include the computed row gap. The scope still
             // exposes the original grid to CSS without adding that gap twice.
-            .resolve_style(|e, s, w, _| css::extra(e, s, w).flex().flex_col().gap_y(px(0.)));
-        let classes = if kind == Kind::Folders {
+            css::surface(grid, "div", &["card-grid"])
+                .resolve_style(|e, s, w, _| css::extra(e, s, w).flex().flex_col().gap_y(px(0.)))
+                .into_any_element()
+        };
+        let classes = if folder_style.is_some() {
+            vec!["echo-collection"]
+        } else if kind == Kind::Folders {
             vec!["collection-grid-layout"]
         } else {
             vec!["collection-grid-layout", "has-az-index"]
@@ -456,6 +485,7 @@ fn card(
     g: &css::Geometry,
     actions: LocalPagesActions,
     locale: twilight_ui::UiLocale,
+    folder_style: Option<&folder_echo::Folders>,
     w: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
@@ -513,7 +543,11 @@ fn card(
             actions.dispatch(&action);
             cx.stop_propagation()
         })
-        .child(css::Before);
+        .when(folder_style.is_none(), |d| d.child(css::Before));
+    if let Some(style) = folder_style {
+        let folder = folder_echo::Folder { id, name: item.title, cover: item.cover, count: item.count };
+        return style.card(card, folder, index, g, focus, w, cx);
+    }
     if kind == Kind::Albums {
         card = super::super::album_card::contents(card, super::super::album_card::Contents {
             title: item.title, artist: item.artist, date: item.date,

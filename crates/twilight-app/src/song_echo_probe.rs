@@ -4,8 +4,16 @@
 use super::*;
 use gpui::{PlatformInput, ScrollDelta, ScrollEvent};
 use twilight_pages::local_pages::LocalPagesAction;
+#[path = "library_echo_probe.rs"]
+mod library;
 
 fn shoot(h: H, out: &Path, name: &str, cx: &mut AsyncApp) -> anyhow::Result<Value> {
+    let (state, pixels) = capture_frame(h, out, name, cx)?;
+    pixels.save(out.join(format!("{name}.png")))?;
+    Ok(state)
+}
+
+fn capture_frame(h: H, out: &Path, name: &str, cx: &mut AsyncApp) -> anyhow::Result<(Value, image::RgbaImage)> {
     cx.update_window(h.into(), |_, window, cx| {
         hidden(window)?;
         window.refresh();
@@ -18,7 +26,8 @@ fn shoot(h: H, out: &Path, name: &str, cx: &mut AsyncApp) -> anyhow::Result<Valu
         let controls = cx.global::<twilight_ui::audit::NativeUiAudit>().elements.clone();
         let ours = controls
             .iter()
-            .filter(|(k, _)| k.starts_with("sl-") || k.starts_with("catalog-"))
+            .filter(|(k, _)| ["sl-", "catalog-", "collection-", "search-", "native-search-"]
+                .iter().any(|prefix| k.starts_with(prefix)))
             .map(|(k, v)| (k.clone(), json!(v)))
             .collect::<serde_json::Map<_, _>>();
         let state = json!({
@@ -31,8 +40,7 @@ fn shoot(h: H, out: &Path, name: &str, cx: &mut AsyncApp) -> anyhow::Result<Valu
             "viewport": [w.viewport_size().width.as_f32(), w.viewport_size().height.as_f32()],
         });
         fs::write(out.join(format!("{name}.json")), serde_json::to_vec_pretty(&state)?)?;
-        w.render_to_image()?.save(out.join(format!("{name}.png")))?;
-        Ok(state)
+        Ok((state, w.render_to_image()?))
     })?
 }
 
@@ -139,10 +147,19 @@ pub(super) fn run(out: PathBuf, stage: &str) -> anyhow::Result<()> {
 }
 
 fn capture(out: PathBuf, stage: &str) -> anyhow::Result<()> {
-    let dark = stage == "songs-dark";
-    let motion = stage == "songs-motion";
-    let narrow = stage == "songs-narrow";
-    let size = if narrow { (820., 760.) } else { (1264., 727.) };
+    let shelves = stage.starts_with("shelves-");
+    let search_only = stage.starts_with("shelves-search-");
+    let wide = stage == "shelves-search-wide";
+    let dark = stage.ends_with("-dark");
+    let motion = stage.ends_with("-motion");
+    let narrow = stage.ends_with("-narrow");
+    let size = if narrow {
+        (if shelves { 544. } else { 820. }, 760.)
+    } else if wide {
+        (1496., 855.)
+    } else {
+        (1264., 727.)
+    };
     fs::create_dir_all(&out)?;
     let dir = tempfile::tempdir_in(&out)?;
     unsafe {
@@ -182,11 +199,25 @@ fn capture(out: PathBuf, stage: &str) -> anyhow::Result<()> {
                     cx.open_window_sync(o, |w, cx| {
                         cx.new(|cx| {
                             let mut v = TwilightDesktopApp::new(None, w, cx);
-                            v.navigate_to_page("allSongs", cx);
+                            let page = if search_only { "search" } else if shelves { "folders" } else { "allSongs" };
+                            v.navigate_to_page(page, cx);
                             v
                         })
                     })
                 })?;
+                if shelves {
+                    if narrow || wide { super::super::navigation_motion_probe::resize(h, size.0, size.1, cx).await?; }
+                    if search_only && !narrow {
+                        h.update(cx, |v, _, cx| {
+                            v.shell.update(cx, |s, cx| {
+                                s.model.menu_open = true;
+                                s.model.expanded_groups = vec!["local-library".into()];
+                                cx.notify();
+                            });
+                        })?;
+                    }
+                    return library::exercise(h, &out, motion, search_only, cx).await;
+                }
                 if motion {
                     for i in 0..10 {
                         cx.update_window(h.into(), |_, w, cx| {
