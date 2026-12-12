@@ -1,9 +1,10 @@
 use gpui::{
-    App, AppContext, Entity, ImageCache, ImageCacheError, ImageCacheItem, RenderImage, Resource,
-    Window,
+    App, AppContext, Entity, ImageCache, ImageCacheError, ImageCacheItem, Pixels, RenderImage,
+    Resource, Window,
 };
 use std::{
     collections::HashMap,
+    num::NonZeroU32,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -11,6 +12,19 @@ use std::{
 const MAX_ENTRIES: usize = 256;
 const MAX_DECODED_BYTES: usize = 128 * 1024 * 1024;
 const RECENT_USE: Duration = Duration::from_millis(250);
+
+#[derive(Clone, Eq, Hash, PartialEq)]
+struct Key {
+    resource: Resource,
+    thumbnail_side: Option<NonZeroU32>,
+}
+
+fn thumbnail_bucket(side: Pixels, scale: f32) -> Option<NonZeroU32> {
+    const BUCKETS: [u32; 9] = [64, 96, 128, 192, 256, 384, 512, 768, 1024];
+    let physical = (side.as_f32() * scale).ceil() as u32;
+    let bucket = BUCKETS.into_iter().find(|&bucket| bucket >= physical).unwrap_or(1024);
+    (physical > 0).then(|| NonZeroU32::new(bucket).unwrap())
+}
 
 struct Entry {
     item: ImageCacheItem,
@@ -21,7 +35,7 @@ struct Entry {
 
 #[derive(Default)]
 pub(super) struct CoverCache {
-    entries: HashMap<u64, Entry>,
+    entries: HashMap<Key, Entry>,
     last_trim: Option<Instant>,
 }
 
@@ -62,10 +76,12 @@ impl CoverCache {
         let mut inactive: Vec<_> = self
             .entries
             .iter()
-            .filter(|(_, entry)| now.duration_since(entry.last_used) >= RECENT_USE)
-            .map(|(&key, entry)| (entry.last_used, key))
+            .filter(|(_, entry)| {
+                !entry.item.is_loading() && now.duration_since(entry.last_used) >= RECENT_USE
+            })
+            .map(|(key, entry)| (entry.last_used, key.clone()))
             .collect();
-        inactive.sort_unstable();
+        inactive.sort_unstable_by_key(|(last_used, _)| *last_used);
         for (_, key) in inactive {
             if self.entries.len() <= MAX_ENTRIES && total_bytes <= MAX_DECODED_BYTES {
                 break;
@@ -78,21 +94,23 @@ impl CoverCache {
             }
         }
     }
-}
-
-impl ImageCache for CoverCache {
-    fn load(
+    fn load_variant(
         &mut self,
         resource: &Resource,
+        thumbnail_side: Option<NonZeroU32>,
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
         let now = Instant::now();
+        let key = Key { resource: resource.clone(), thumbnail_side };
         let entry = self
             .entries
-            .entry(gpui::hash(resource))
+            .entry(key)
             .or_insert_with(|| Entry {
-                item: ImageCacheItem::new(resource, cx),
+                item: match thumbnail_side {
+                    Some(side) => ImageCacheItem::new_thumbnail(resource, side, cx),
+                    None => ImageCacheItem::new(resource, cx),
+                },
                 last_used: now,
                 decoded_bytes: 0,
                 accounted: false,
@@ -106,5 +124,49 @@ impl ImageCache for CoverCache {
             self.trim(now, window, cx);
         }
         result
+    }
+}
+
+impl ImageCache for CoverCache {
+    fn load(
+        &mut self,
+        resource: &Resource,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
+        self.load_variant(resource, None, window, cx)
+    }
+
+    fn load_thumbnail(
+        &mut self,
+        resource: &Resource,
+        side: Pixels,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
+        let bucket = thumbnail_bucket(side, window.scale_factor());
+        self.load_variant(resource, bucket, window, cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::px;
+
+    #[test]
+    fn cover_thumbnail_buckets_share_sizes_and_respect_window_scale() {
+        let resource = Resource::Embedded("cover.png".into());
+        let key = |side, scale| Key {
+            resource: resource.clone(),
+            thumbnail_side: thumbnail_bucket(px(side), scale),
+        };
+        assert!(key(50., 1.) == key(58., 1.));
+        assert!(key(50., 1.) != key(50., 2.));
+        assert!(key(58., 2.) == key(116., 1.));
+        assert_eq!(key(128., 1.5).thumbnail_side.unwrap().get(), 192);
+        assert_eq!(key(128.01, 1.5).thumbnail_side.unwrap().get(), 256);
+        assert_eq!(key(640., 2.).thumbnail_side.unwrap().get(), 1024);
+        assert!(key(0., 1.).thumbnail_side.is_none());
     }
 }

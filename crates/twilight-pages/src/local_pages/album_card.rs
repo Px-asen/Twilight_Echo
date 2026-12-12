@@ -18,7 +18,7 @@ pub fn contents<E: ParentElement>(card: E, album: Contents, locale: UiLocale) ->
     let artwork = css::node(div().w_full().flex_shrink_0().overflow_hidden()
         .when_some(album.side, |d, side| d.h(px(side)))
         .when(album.side.is_none(), |d| d.aspect_square())
-        .child(Artwork { cover: album.cover, dark: album.dark }),
+        .child(Artwork { cover: album.cover, dark: album.dark, side: album.side }),
         Node::new("div", &["album-artwork"]).attribute(css::ARTWORK, "").attribute(css::ALBUM, ""));
     let date = super::collection_grid::release_date_label_for(album.date.as_deref(), locale);
     let meta = album.count.map_or_else(|| date.clone(), |count| format!("{date} · {count} {}", l(locale, "首", "tracks")));
@@ -33,14 +33,15 @@ pub fn contents<E: ParentElement>(card: E, album: Contents, locale: UiLocale) ->
     card.child(artwork).child(info)
 }
 #[derive(IntoElement)]
-struct Artwork { cover: Option<String>, dark: bool }
+struct Artwork { cover: Option<String>, dark: bool, side: Option<f32> }
 impl RenderOnce for Artwork {
     fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
         let clip = current(w, cx).map(|c| c.current_style());
         let fallback = crate::playing_music::stage::default_art(!self.dark);
         let src = self.cover.map(|v| twilight_ui::icons::resolve_image_source(&v))
             .unwrap_or_else(|| fallback.clone());
-        css::node(img(src).size_full().object_fit(ObjectFit::Cover),
+        css::node(img(src).size_full().object_fit(ObjectFit::Cover)
+            .when_some(self.side, |image, side| image.cached_thumbnail(px(side))),
             Node::new("img", &["album-artwork-image"]).attribute(css::ARTWORK, ""))
             .resolve_style(move |mut image, style, w, _| {
                 if let Some(clip) = &clip {

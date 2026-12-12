@@ -545,6 +545,7 @@ fn card(
                     .w_full()
                     .h(px(g.cover))
                     .object_fit(ObjectFit::Cover)
+                    .cached_thumbnail(px(cover_size))
                     .with_fallback(move || {
                         css::surface(
                             div()

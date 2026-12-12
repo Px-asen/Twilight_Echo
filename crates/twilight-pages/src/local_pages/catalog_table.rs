@@ -428,7 +428,9 @@ fn row_layout(
                 }])
                 .child(match &t.cover_url {
                     Some(_) => {
-                        CoverImg::new(t.cover_url.clone(), px(50.), radius).into_any_element()
+                        CoverImg::new(t.cover_url.clone(), px(50.), radius)
+                            .cached_thumbnail()
+                            .into_any_element()
                     }
                     None => img(crate::playing_music::stage::default_art(!dark))
                         .size(px(50.))

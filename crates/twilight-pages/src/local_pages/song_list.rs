@@ -1798,11 +1798,10 @@ impl LocalPagesView {
                                                         .into_any_element()
                                                 }),
                                         )
-                                        .child(CoverImg::new(
-                                            track.cover_url.clone(),
-                                            px(40.0),
-                                            px(8.0),
-                                        ))
+                                        .child(
+                                            CoverImg::new(track.cover_url.clone(), px(40.0), px(8.0))
+                                                .cached_thumbnail(),
+                                        )
                                         .child(
                                             div()
                                                 .flex()
