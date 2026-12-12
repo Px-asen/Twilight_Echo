@@ -3,6 +3,9 @@ mod shelves_probe;
 #[path="local_record_probe.rs"] mod record_probe;
 #[path="home_transport_probe.rs"] mod hero_probe;
 #[path="online_dashboard_probe.rs"] mod online_probe;
+#[path="home_echo_probe.rs"] mod echo_probe;
+#[path="stream_echo_probe.rs"] mod stream_probe;
+#[path="song_echo_probe.rs"] mod songs_probe;
 use super::lyrics_settings_probe::{frame, hidden, key};
 use super::*;
 use gpui::AsyncApp;
@@ -26,6 +29,15 @@ fn snapshot(h: H, out: &Path, n: &str, cx: &mut AsyncApp) -> anyhow::Result<Valu
  })?
 }
 pub fn run(out: PathBuf, stage: &str) -> anyhow::Result<()> {
+    if stage.starts_with("echo-") {
+        return echo_probe::run(out, stage);
+    }
+    if stage.starts_with("stream-") {
+        return stream_probe::run(out, stage);
+    }
+    if stage.starts_with("songs-") {
+        return songs_probe::run(out, stage);
+    }
     let stage = stage.to_owned();
     let populated = matches!(stage.as_str(), "library" | "shelves" | "record-light" | "record-dark") || hero_probe::visibility(&stage).is_some();
     anyhow::ensure!(populated || matches!(stage.as_str(), "empty-local" | "empty-auto" | "empty-online"));
