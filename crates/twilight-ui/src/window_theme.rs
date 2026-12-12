@@ -39,6 +39,7 @@ struct LiquidEnvironmentKey {
 }
 struct WindowLiquidTheme {
     key: LiquidEnvironmentKey,
+    generation: u64,
     resolved: ActiveThemeState,
     _bitmap_bytes: Option<std::sync::Arc<[u8]>>,
 }
@@ -47,6 +48,12 @@ struct WindowLiquidThemes(HashMap<WindowId, WindowLiquidTheme>);
 impl Global for WindowLiquidThemes {}
 
 impl ActiveThemeState {
+    /// Changes when the window resolves a new theme, including backdrop-only changes.
+    pub fn window_theme_generation(window: &Window, cx: &App) -> Option<u64> {
+        cx.try_global::<WindowLiquidThemes>()?
+            .0.get(&window.window_handle().window_id()).map(|theme| theme.generation)
+    }
+
     pub fn for_window<'a>(window: &Window, cx: &'a App) -> Option<&'a Self> {
         Self::liquid_theme_for_window(window, cx)
             .or_else(|| Self::media_theme_for_window(window, cx))
@@ -115,10 +122,12 @@ impl ActiveThemeState {
         if cx.try_global::<WindowLiquidThemes>().is_none() {
             cx.set_global(WindowLiquidThemes::default());
         }
+        static NEXT_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         cx.global_mut::<WindowLiquidThemes>().0.insert(
             id,
             WindowLiquidTheme {
                 key,
+                generation: NEXT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
                 resolved,
                 _bitmap_bytes: bitmap.map(|b| b.rgba_pixels.clone()),
             },

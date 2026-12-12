@@ -74,7 +74,21 @@ fn square_radius_base(style: &gpui::StyleRefinement, metrics: StyleMetrics) -> O
 
 /// Component builders invoke this last so authored local CSS wins over their
 /// default colors/sizes. Hover/focus branches use the same function and metrics.
-pub fn apply<T: Styled>(mut element: T, patch: &StylePatch, metrics: StyleMetrics) -> T {
+pub fn apply<T: Styled>(element: T, patch: &StylePatch, metrics: StyleMetrics) -> T {
+    apply_with_image(element, patch, metrics, patch.background_image.as_deref())
+}
+
+/// A scoped surface paints its own image layers. Keep only the native solid
+/// color under an authored image, including an explicit `none`.
+pub(crate) fn apply_scoped(style: &mut gpui::StyleRefinement, patch: &StylePatch, metrics: StyleMetrics) {
+    if patch.background_image.is_some() {
+        let solid = style.background.as_ref().and_then(|b| b.color()).and_then(|b| b.as_solid());
+        style.background = solid.map(|c| gpui::Fill::Color(c.into()));
+    }
+    *style = apply_with_image(std::mem::take(style), patch, metrics, None);
+}
+
+fn apply_with_image<T: Styled>(mut element: T, patch: &StylePatch, metrics: StyleMetrics, image: Option<&str>) -> T {
     apply_layout(element.style(), &patch.layout, metrics);
     if let Some(enabled) = patch.pointer_events {
         element.style().pointer_events = Some(enabled);
@@ -108,7 +122,7 @@ pub fn apply<T: Styled>(mut element: T, patch: &StylePatch, metrics: StyleMetric
     if let Some(value) = patch.background {
         element = element.bg(color(value, current));
     }
-    if let Some(value) = patch.background_image.as_deref() {
+    if let Some(value) = image {
         if value == "none" {
             let existing = element
                 .style()
@@ -276,21 +290,14 @@ pub fn apply<T: Styled>(mut element: T, patch: &StylePatch, metrics: StyleMetric
     }
     // GPUI's built-in border has one color. Apply when the authored declaration
     // supplies a uniform border; per-edge colors require the dedicated painter.
-    let default_border = element.style().border_color.unwrap_or(current);
-    let colors: Vec<_> = patch
-        .border_colors
-        .iter()
-        .map(|value| {
-            value
-                .map(|value| color(value, current))
-                .unwrap_or(default_border)
-        })
-        .collect();
-    if let Some(first) = colors
-        .first()
-        .filter(|first| patch.border_colors.iter().any(Option::is_some) && colors.iter().all(|value| value == *first))
-    {
-        element = element.border_color(*first);
+    if patch.border_colors.iter().any(Option::is_some) {
+        let default_border = element.style().border_color.unwrap_or(current);
+        let colors = patch.border_colors.map(|value| {
+            value.map(|value| color(value, current)).unwrap_or(default_border)
+        });
+        if colors.iter().all(|value| *value == colors[0]) {
+            element = element.border_color(colors[0]);
+        }
     }
     if patch
         .border_styles
@@ -394,6 +401,31 @@ pub fn unsupported_paint(patch: &StylePatch) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scoped_paint_matches_the_image_free_fallback_without_mutating_the_patch() {
+        let metrics = StyleMetrics {
+            viewport: [800., 600.],
+            font_px: 14.,
+            root_font_px: 16.,
+            current_color: Hsla::black(),
+        };
+        for image in ["none", "linear-gradient(90deg,red,blue)"] {
+            let patch = StylePatch {
+                background_image: Some(image.into()),
+                opacity: Some(0.7),
+                ..Default::default()
+            };
+            let mut style = gpui::StyleRefinement::default().bg(Hsla::white());
+            let mut expected_patch = patch.clone();
+            expected_patch.background_image = None;
+            let expected = apply(style.clone(), &expected_patch, metrics);
+            apply_scoped(&mut style, &patch, metrics);
+            assert_eq!(style, expected);
+            assert_eq!(patch.background_image.as_deref(), Some(image));
+        }
+    }
+
     #[test]
     fn css_font_stack_preserves_fallback_order_and_style_reset() {
         use twilight_theme::native_style::{Element,ElementTree,NativeStylesheet};

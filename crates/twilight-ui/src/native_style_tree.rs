@@ -18,7 +18,7 @@ impl Document {
         Self{sheet:parent.sheet.clone(),pass,complete:Arc::new(base.clone()),paths:HashMap::new(),building:base,building_paths:HashMap::new()}
     }
 }
-pub(super) fn register(parent:&StyleContext,mut element:Element,native_id:Option<ElementId>,window:&Window,cx:&mut App)->StyleContext {
+pub(super) fn register(parent:StyleContext,mut element:Element,native_id:Option<ElementId>,window:&Window,cx:&mut App)->StyleContext {
     let pass=window.layout_pass();
     let cache=cx.default_global::<SemanticTrees>().0.entry(window.window_handle().window_id()).or_default();
     if cache.pass!=pass {cache.pass=pass;cache.ordinals.clear();cache.documents.retain(|_,d|d.pass.saturating_add(8)>=pass);}
@@ -26,8 +26,8 @@ pub(super) fn register(parent:&StyleContext,mut element:Element,native_id:Option
     let ordinal=cache.ordinals.entry(key.clone()).or_default();let path=format!("{key}[{ordinal}]");*ordinal+=1;
     let root=parent.semantic_document.is_none();
     let document_id=parent.semantic_document.clone().unwrap_or_else(||path.clone());
-    let document=cache.documents.entry(document_id.clone()).or_insert_with(||Document::new(parent,pass));
-    if !Arc::ptr_eq(&document.sheet,&parent.sheet)&&*document.sheet!=*parent.sheet {*document=Document::new(parent,pass);}
+    let document=cache.documents.entry(document_id.clone()).or_insert_with(||Document::new(&parent,pass));
+    if !Arc::ptr_eq(&document.sheet,&parent.sheet)&&*document.sheet!=*parent.sheet {*document=Document::new(&parent,pass);}
     if document.pass!=pass {
         document.pass=pass;document.building=ElementTree{nodes:parent.tree.nodes[..2].to_vec()};document.building_paths.clear();
     }
@@ -41,7 +41,7 @@ pub(super) fn register(parent:&StyleContext,mut element:Element,native_id:Option
         let parent=document.paths.get(&parent.layout_path).copied().unwrap_or(1);
         Arc::make_mut(&mut tree).push(element,Some(parent))
     };
-    let mut child=parent.clone();child.tree=tree;child.parent=node;child.layout_path=path;
+    let mut child=parent;child.tree=tree;child.parent=node;child.layout_path=path;
     child.semantic_document=Some(document_id);child.semantic_root=root;child.computed.get_mut().clear();child
 }
 pub(super) fn finish(context:&StyleContext,window:&mut Window,cx:&mut App) {

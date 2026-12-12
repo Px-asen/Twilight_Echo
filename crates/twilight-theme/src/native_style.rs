@@ -794,8 +794,15 @@ impl NativeStylesheet {
         defaults: &IndexMap<String, String>,
         environment: Option<MediaEnvironment>,
     ) -> ComputedStyle {
-        let mut cache = BTreeMap::new();
-        self.compute_with_cache(tree, element, defaults, environment, &mut cache)
+        // The temporary cache drops before we take ownership of the leaf.
+        let style = self.compute_shared_with_cache(
+            tree,
+            element,
+            defaults,
+            environment,
+            &mut ComputedStyleCache::new(),
+        );
+        std::sync::Arc::unwrap_or_clone(style)
     }
 
     pub fn compute_with_cache(
@@ -806,8 +813,23 @@ impl NativeStylesheet {
         environment: Option<MediaEnvironment>,
         cache: &mut ComputedStyleCache,
     ) -> ComputedStyle {
+        self.compute_shared_with_cache(tree, element, defaults, environment, cache)
+            .as_ref()
+            .clone()
+    }
+
+    /// Share the cached result, including on the first lookup. As with
+    /// `compute_with_cache`, reuse entries only for an unchanged cascade.
+    pub fn compute_shared_with_cache(
+        &self,
+        tree: &ElementTree,
+        element: usize,
+        defaults: &IndexMap<String, String>,
+        environment: Option<MediaEnvironment>,
+        cache: &mut ComputedStyleCache,
+    ) -> std::sync::Arc<ComputedStyle> {
         if let Some(style) = cache.get(&element) {
-            return style.as_ref().clone();
+            return style.clone();
         }
         let mut baselines = ActiveBaselines::components(&tree.nodes);
         // The active native theme supplies this token for a production document.
@@ -815,8 +837,6 @@ impl NativeStylesheet {
             baselines.insert(Baseline::Global);
         }
         self.compute_element(tree, element, defaults, environment, cache, baselines)
-            .as_ref()
-            .clone()
     }
 
     fn compute_element(
@@ -1231,13 +1251,17 @@ impl ComputedStyle {
     /// Descendants inherit a transitioning parent's presented color. Their own
     /// declarations still participate in the normal cascade and can override it.
     pub fn with_presentation_color(mut self, color: Color) -> Self {
+        self.set_presentation_color(color);
+        self
+    }
+
+    pub fn set_presentation_color(&mut self, color: Color) {
         if let Color::Rgba([r, g, b, a]) = color {
             let value = format!("#{r:02x}{g:02x}{b:02x}{a:02x}");
             self.properties.insert("color".into(), value.clone());
             self.authored.insert("color".into(), value);
             self.patch.color = Some(color);
         }
-        self
     }
     /// Authored winning value, including component declarations affected by an
     /// authored local variable. Specialized consumers keep baseline paint intact.
@@ -1275,6 +1299,11 @@ impl ComputedStyle {
     /// its color. Color-only overrides keep that image; `background` and
     /// `background-image:none` explicitly replace it through the normal patch.
     pub fn with_background_image(mut self, baseline: BackgroundLayer) -> Self {
+        self.set_background_image(baseline);
+        self
+    }
+
+    pub fn set_background_image(&mut self, baseline: BackgroundLayer) {
         if self.patch.background_image.is_none() {
             let mut layers = vec![baseline];
             background::apply_geometry(
@@ -1284,7 +1313,6 @@ impl ComputedStyle {
             );
             self.patch.background_layers = Some(layers);
         }
-        self
     }
 
     pub fn theme_tokens(&self) -> IndexMap<String, String> {

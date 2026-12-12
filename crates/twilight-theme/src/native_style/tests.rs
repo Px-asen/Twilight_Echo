@@ -2,6 +2,40 @@ use super::*;
 use serde_json::Value;
 
 #[test]
+fn shared_cache_returns_the_same_leaf_and_ancestors_as_the_owned_cascade() {
+    use std::sync::Arc;
+    let sheet = NativeStylesheet::parse(
+        ".panel { --ink: #123456; container-type: inline-size }\
+         .panel:has(.chosen) { --ink: #654321 }\
+         @container (min-width: 300px) { .chosen { color: var(--ink) } }\
+         .chosen::before { content: 'a'; color: inherit }",
+    )
+    .unwrap();
+    let mut tree = ElementTree::default();
+    let panel = tree.push(Element::new("div", &["panel"]).content_size(400., 100.), None);
+    let chosen = tree.push(Element::new("span", &["chosen"]), Some(panel));
+    let pseudo = tree.push(Element::pseudo(PseudoElement::Before), Some(chosen));
+    let defaults = IndexMap::from([("--base".into(), "1px".into())]);
+    let env = Some(MediaEnvironment::viewport(1280., 720.));
+    let mut cache = ComputedStyleCache::new();
+    let first = sheet.compute_shared_with_cache(&tree, chosen, &defaults, env, &mut cache);
+    assert!(Arc::ptr_eq(&first, &cache[&chosen]));
+    assert_eq!(first.patch.color, Color::parse("#654321"));
+    let parent = cache[&panel].clone();
+    let generated = sheet.compute_shared_with_cache(&tree, pseudo, &defaults, env, &mut cache);
+    assert_eq!(generated.patch.color, first.patch.color);
+    for (node, expected) in [(panel, parent), (chosen, first), (pseudo, generated)] {
+        let hit = sheet.compute_shared_with_cache(&tree, node, &defaults, env, &mut cache);
+        assert!(Arc::ptr_eq(&hit, &expected));
+        assert_eq!(*hit, sheet.compute_with_environment(&tree, node, &defaults, env));
+        let mut owned = sheet.compute_with_cache(&tree, node, &defaults, env, &mut cache);
+        assert_eq!(owned, *hit);
+        owned.variables.clear();
+        assert_eq!(cache[&node].variables["--base"], "1px");
+    }
+}
+
+#[test]
 fn rule_candidates_keep_every_matching_arm_in_source_order() {
     let sheet = NativeStylesheet::parse(
         r#"
