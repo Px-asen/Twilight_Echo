@@ -9,12 +9,16 @@ use gpui::{
     App, AppContext, Context, Entity, Global, WindowHandle,
 };
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use twilight_core::tae::Engine;
+use twilight_core::{
+    hub::provider_downloads::CoreDownloadTask,
+    settings::GlobalShortcutSettings,
+    tae::Engine,
+};
 use twilight_core::{
     AfterglowAutoEntry, CloseWindowBehavior, PlaybackOrderMode, PlaybackTransportState,
     ScanJobState, TwilightRuntime, TwilightRuntimeConfig,
@@ -521,7 +525,7 @@ struct DesktopSession {
     hotkeys: GlobalHotkeyManager,
     media_hotkeys: GlobalHotkeyManager,
     media_fallback: bool,
-    hotkey_settings: String,
+    hotkey_settings: Option<(bool, GlobalShortcutSettings, BTreeMap<String, bool>)>,
     tray_player: Option<WindowHandle<TrayPlayerWindow>>,
     tray_hidden_since: Option<Instant>,
     display_scale: f32,
@@ -555,6 +559,8 @@ struct DesktopSession {
     loudness_progress: Option<(usize, usize)>,
     last_scan_state: Option<(u64, ScanJobState)>,
     seen_download_terminals: HashSet<String>,
+    download_revision: Option<u64>,
+    download_progress: Option<TaskbarProgress>,
     last_update_notice_id: Option<String>,
 }
 
@@ -612,7 +618,7 @@ impl DesktopSession {
             hotkeys: GlobalHotkeyManager::new(),
             media_hotkeys: GlobalHotkeyManager::new(),
             media_fallback: false,
-            hotkey_settings: String::new(),
+            hotkey_settings: None,
             tray_player: None,
             tray_hidden_since: None,
             display_scale: 1.,
@@ -648,6 +654,8 @@ impl DesktopSession {
             loudness_progress: None,
             last_scan_state: None,
             seen_download_terminals: HashSet::new(),
+            download_revision: None,
+            download_progress: None,
             last_update_notice_id: None,
         }
     }
@@ -869,6 +877,8 @@ impl DesktopSession {
     }
 
     fn initialize(&mut self, runtime: Arc<TwilightRuntime>, cx: &App) {
+        self.download_revision = None;
+        self.download_progress = None;
         if self
             .initialization
             .as_ref()
@@ -1566,7 +1576,7 @@ impl DesktopSession {
             } else {
                 self.detached_lyrics.cancel();
             }
-            let settings = runtime.app().settings().snapshot();
+            let settings = runtime.app().settings().shared_snapshot();
             if let Some(raw) = self.main_hwnd {
                 let hwnd = HWND(raw as _);
                 let minimized = unsafe { IsIconic(hwnd).as_bool() };
@@ -1770,7 +1780,7 @@ impl DesktopSession {
         for event in events {
             self.taskbar_event(event, cx);
         }
-        let settings = runtime.app().settings().snapshot();
+        let settings = runtime.app().settings().shared_snapshot();
         if settings.smtc_enabled != self.smtc_enabled
             && let Err(error) = self.bind_smtc()
         {
@@ -1814,13 +1824,14 @@ impl DesktopSession {
                 Err(error) => self.fail(error.to_string()),
             }
         }
-        let signature = serde_json::to_string(&(
-            settings.global_shortcuts,
-            &settings.global_shortcut_bindings,
-            &settings.shortcut_enabled,
-        ))
-        .unwrap_or_default();
-        if signature != self.hotkey_settings {
+        let hotkeys_unchanged = self.hotkey_settings.as_ref().is_some_and(
+            |(enabled, bindings, overrides)| {
+                *enabled == settings.global_shortcuts
+                    && bindings == &settings.global_shortcut_bindings
+                    && overrides == &settings.shortcut_enabled
+            },
+        );
+        if !hotkeys_unchanged {
             let bindings: GlobalShortcutBindings = serde_json::from_value(
                 serde_json::to_value(&settings.global_shortcut_bindings).unwrap(),
             )
@@ -1842,7 +1853,11 @@ impl DesktopSession {
                     self.fail(error.to_string());
                 }
             }
-            self.hotkey_settings = signature;
+            self.hotkey_settings = Some((
+                settings.global_shortcuts,
+                settings.global_shortcut_bindings.clone(),
+                settings.shortcut_enabled.clone(),
+            ));
         }
         let events: Vec<_> = self.tray.events().try_iter().collect();
         for event in events {
@@ -1961,10 +1976,19 @@ impl DesktopSession {
             snap
         });
         let scan_snap = runtime.app().scan_service().snapshot();
-        let download_tasks = runtime.downloads().list();
-        let (tb_state, tb_completed, tb_total) = compute_taskbar_progress(
+        let downloads = runtime.downloads();
+        let revision = downloads.revision();
+        let download_tasks = if self.download_revision == Some(revision) {
+            Vec::new()
+        } else {
+            let tasks = downloads.list();
+            self.download_progress = download_taskbar_progress(&tasks);
+            self.download_revision = Some(revision);
+            tasks
+        };
+        let (tb_state, tb_completed, tb_total) = taskbar_progress(
             update_snap.as_ref(),
-            &download_tasks,
+            self.download_progress,
             &scan_snap,
             self.loudness_progress,
         );
@@ -2447,7 +2471,7 @@ impl DesktopSession {
         &mut self,
         runtime: &TwilightRuntime,
         update_snap: Option<&AppUpdateSnapshot>,
-        downloads: &[twilight_core::hub::provider_downloads::CoreDownloadTask],
+        downloads: &[CoreDownloadTask],
         scan: &twilight_core::ScanJobSnapshot,
     ) {
         let mut pending_toasts: Vec<(&'static str, String)> = Vec::new();
@@ -2581,12 +2605,39 @@ pub fn compute_discord_activity(
 }
 
 /// Aggregates Windows taskbar progress across AppUpdate > Provider downloads > Library scan / Loudness.
+type TaskbarProgress = (TaskbarProgressState, u64, u64);
+
 pub fn compute_taskbar_progress(
     update_snap: Option<&AppUpdateSnapshot>,
-    downloads: &[twilight_core::hub::provider_downloads::CoreDownloadTask],
+    downloads: &[CoreDownloadTask],
     scan: &twilight_core::ScanJobSnapshot,
     loudness_progress: Option<(usize, usize)>,
-) -> (TaskbarProgressState, u64, u64) {
+) -> TaskbarProgress {
+    taskbar_progress(update_snap, download_taskbar_progress(downloads), scan, loudness_progress)
+}
+
+fn download_taskbar_progress(downloads: &[CoreDownloadTask]) -> Option<TaskbarProgress> {
+    let (mut total, mut completed, mut any_downloading) = (0_u64, 0_u64, false);
+    for task in downloads.iter().filter(|task| !task.status.is_terminal()) {
+        total = total.saturating_add(1000);
+        completed = completed.saturating_add((task.progress.clamp(0.0, 1.0) * 1000.0).round() as u64);
+        any_downloading |= task.status == ProviderDownloadStatus::Downloading;
+    }
+    if any_downloading {
+        Some((TaskbarProgressState::Normal, completed.min(total), total))
+    } else if total > 0 {
+        Some((TaskbarProgressState::Indeterminate, 0, 0))
+    } else {
+        None
+    }
+}
+
+fn taskbar_progress(
+    update_snap: Option<&AppUpdateSnapshot>,
+    downloads: Option<TaskbarProgress>,
+    scan: &twilight_core::ScanJobSnapshot,
+    loudness_progress: Option<(usize, usize)>,
+) -> TaskbarProgress {
     if let Some(snap) = update_snap {
         let p = &snap.progress;
         match p.phase {
@@ -2623,23 +2674,8 @@ pub fn compute_taskbar_progress(
         }
     }
 
-    let active_downloads: Vec<_> = downloads
-        .iter()
-        .filter(|t| !t.status.is_terminal())
-        .collect();
-    if !active_downloads.is_empty() {
-        let any_downloading = active_downloads
-            .iter()
-            .any(|t| t.status == ProviderDownloadStatus::Downloading);
-        if any_downloading {
-            let total = (active_downloads.len() as u64).saturating_mul(1000);
-            let completed: u64 = active_downloads
-                .iter()
-                .map(|t| (t.progress.clamp(0.0, 1.0) * 1000.0).round() as u64)
-                .sum();
-            return (TaskbarProgressState::Normal, completed.min(total), total);
-        }
-        return (TaskbarProgressState::Indeterminate, 0, 0);
+    if let Some(progress) = downloads {
+        return progress;
     }
 
     if scan.state.is_active() {

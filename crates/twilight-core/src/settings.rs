@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
@@ -940,7 +941,7 @@ pub struct SettingsStore {
     file_path: PathBuf,
     default_cache_path: PathBuf,
     writer: Mutex<()>,
-    current: RwLock<AppSettings>,
+    current: RwLock<Arc<AppSettings>>,
     system_locale_hint: RwLock<Option<String>>,
     metadata_changes: tokio::sync::watch::Sender<()>,
     backup_revision:std::sync::atomic::AtomicU64,
@@ -979,7 +980,7 @@ impl SettingsStore {
             file_path,
             default_cache_path,
             writer: Mutex::new(()),
-            current: RwLock::new(settings),
+            current: RwLock::new(Arc::new(settings)),
             system_locale_hint: RwLock::new(None),
             metadata_changes: tokio::sync::watch::channel(()).0,
             backup_revision:Default::default(),
@@ -997,7 +998,7 @@ impl SettingsStore {
             file_path: file_path.as_ref().to_path_buf(),
             default_cache_path,
             writer: Mutex::new(()),
-            current: RwLock::new(settings),
+            current: RwLock::new(Arc::new(settings)),
             system_locale_hint: RwLock::new(None),
             metadata_changes: tokio::sync::watch::channel(()).0,
             backup_revision:Default::default(),
@@ -1022,9 +1023,14 @@ impl SettingsStore {
         (s.sleep_timer, s.use_cover_theme)
     }
 
-    /// Returns a cloned snapshot of current normalized settings.
     pub fn cover_cache_root(&self)->Option<std::path::PathBuf>{let s=self.current.read();s.cache_policy.cover.then(||std::path::Path::new(&s.cache_path).join("cover-cache"))}
+    /// Returns an owned snapshot of current normalized settings.
     pub fn snapshot(&self) -> AppSettings {
+        self.shared_snapshot().as_ref().clone()
+    }
+
+    /// Shares the latest committed settings with readers that do not need a mutable copy.
+    pub fn shared_snapshot(&self) -> Arc<AppSettings> {
         self.current.read().clone()
     }
 
@@ -1044,8 +1050,8 @@ impl SettingsStore {
         F: FnOnce(&mut AppSettings) -> CoreResult<()>,
     {
         let _writer = self.writer.lock();
-        let previous = self.snapshot();
-        let mut next = previous.clone();
+        let previous = self.shared_snapshot();
+        let mut next = previous.as_ref().clone();
         mutate(&mut next)?;
         next.normalize(&self.default_cache_path);
         write_json_value_atomic(&self.file_path, &next, Self::JSON_OPTS, |_| true)?;
@@ -1059,7 +1065,7 @@ impl SettingsStore {
         let changed = previous.music_identification != next.music_identification
             || previous.language != next.language;
         self.backup_paths.lock().remember_removed(previous, next);
-        let published = next.clone();
+        let published = Arc::new(next.clone());
         {
             let mut current = self.current.write();
             *current = published;
@@ -1071,7 +1077,7 @@ impl SettingsStore {
     }
 
     pub(crate) fn default_cache_for_backup(&self)->&Path{&self.default_cache_path}
-    pub(crate) fn backup_snapshot(&self)->(AppSettings,u64){let v=self.current.read();(v.clone(),self.backup_revision.load(std::sync::atomic::Ordering::Acquire))}
+    pub(crate) fn backup_snapshot(&self)->(AppSettings,u64){let v=self.current.read();(v.as_ref().clone(),self.backup_revision.load(std::sync::atomic::Ordering::Acquire))}
     pub(crate) fn commit_settings_pair(
         &self,
         revision: u64,
@@ -1084,7 +1090,7 @@ impl SettingsStore {
         let _writer = self.writer.lock();
         let locale = self.resolved_locale();
         if self.backup_revision.load(std::sync::atomic::Ordering::Acquire) != revision
-            || &*self.current.read() != old
+            || self.current.read().as_ref() != old
         {
             return Err(crate::CoreError::Conflict(pick(
                 locale,
@@ -1206,13 +1212,17 @@ mod appearance_settings_tests {
     fn settings_readers_keep_the_committed_value_during_an_update() {
         let dir = tempfile::tempdir().unwrap();
         let store = SettingsStore::new_default(dir.path().join("settings.json"), dir.path());
-        let old_volume = store.snapshot().software_volume;
+        let previous = store.shared_snapshot();
+        let old_volume = previous.software_volume;
+        assert!(Arc::ptr_eq(&previous, &store.shared_snapshot()));
         store.update(|settings| {
             settings.software_volume = 0.42;
             let visible = store.current.try_read().expect("a writer blocked snapshot readers");
             assert_eq!(visible.software_volume, old_volume);
         }).unwrap();
         assert_eq!(store.snapshot().software_volume, 0.42);
+        assert_eq!(store.shared_snapshot().software_volume, 0.42);
+        assert_eq!(previous.software_volume, old_volume);
     }
 
     #[test]
