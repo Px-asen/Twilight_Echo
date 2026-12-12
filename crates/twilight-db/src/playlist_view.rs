@@ -5,8 +5,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
 use crate::library::{
-    LIBRARY_MAX_PAGE_SIZE, LibrarySort, SortDirection, TrackRecord, get_browse_revision_conn,
-    get_track_by_id_conn,
+    LIBRARY_MAX_PAGE_SIZE, LibrarySort, SortDirection, TRACK_SELECT_COLS, TrackRecord,
+    get_browse_revision_conn, row_to_track_record,
 };
 use crate::personal::{PlaylistItemRecord, PlaylistRecord};
 use crate::queue::QueueInsertItem;
@@ -200,53 +200,117 @@ pub(crate) fn read_rows_conn(
     view: &PlaylistSnapshot,
     range: Range<usize>,
 ) -> DbResult<Vec<(usize, PlaylistRow)>> {
+    Ok(read_rows_batch(conn, view, range, false)?
+        .into_iter()
+        .map(|(index, row, _)| (index, row))
+        .collect())
+}
+
+fn read_rows_batch(
+    conn: &Connection,
+    view: &PlaylistSnapshot,
+    range: Range<usize>,
+    with_payload: bool,
+) -> DbResult<Vec<(usize, PlaylistRow, Option<String>)>> {
     let end = range.end.min(view.entry_ids.len());
     if range.start >= end {
         return Ok(Vec::new());
     }
-    let mut stmt = conn.prepare_cached("SELECT playlist_id,position,entry_id,track_id,source,portable_path,portable_path_rev,snapshot_json,added_at,external_entry_json FROM playlist_items WHERE playlist_id=?1 AND entry_id=?2")?;
-    let mut result = Vec::with_capacity(end - range.start);
-    for index in range.start..end {
-        let item = stmt
-            .query_row(params![view.playlist.id, view.entry_ids[index]], |r| {
-                Ok(PlaylistItemRecord {
-                    playlist_id: r.get(0)?,
-                    position: r.get(1)?,
-                    entry_id: r.get(2)?,
-                    track_id: r.get(3)?,
-                    source: r.get(4)?,
-                    portable_path: r.get(5)?,
-                    portable_path_rev: r.get(6)?,
-                    snapshot_json: r.get(7)?,
-                    added_at: r.get(8)?,
-                    external_entry_json: r.get(9)?,
-                })
-            })
-            .optional()?
-            .ok_or_else(|| DbError::NotFound("歌单条目已变化，请刷新后重试".into()))?;
-        let mut track = get_track_by_id_conn(conn, &item.track_id)?;
-        if let Some(candidate) = &track {
-            // Stored source identity survives a reused library ID or a removed provider.
-            if candidate.source != item.source
-                || (!item.portable_path.is_empty() && candidate.portable_path != item.portable_path)
-                || item.external_entry_json.is_some()
-                || item
-                    .snapshot_json
-                    .as_deref()
-                    .map(serde_json::from_str::<Value>)
-                    .transpose()?
-                    .is_some_and(|snapshot| {
-                        snapshot.get("cueRange").is_some_and(|v| !v.is_null())
-                            || snapshot.get("subTrack").is_some_and(|v| !v.is_null())
-                    })
-            {
-                track = None;
-            }
+    let entry_ids = &view.entry_ids[range.start..end];
+    let (requested, entry_id, replacement) = match &view.manual_resolution {
+        Some(resolution) if !resolution.replacements.is_empty() => {
+            // The manual resolution only replaces detached IDs. Keep the saved item intact.
+            let entries = entry_ids
+                .iter()
+                .map(|id| (id, resolution.replacements.get(id)))
+                .collect::<Vec<_>>();
+            (
+                serde_json::to_string(&entries)?,
+                "json_extract(page.value, '$[0]')",
+                "json_extract(page.value, '$[1]')",
+            )
         }
-        if let Some(id)=view.manual_resolution.as_ref().and_then(|r|r.replacements.get(&item.entry_id)) { track=get_track_by_id_conn(conn,id)?; }
-        result.push((index, PlaylistRow { item, track }));
+        _ => (serde_json::to_string(entry_ids)?, "page.value", "NULL"),
+    };
+    let (payload, payload_join) = if with_payload {
+        (
+            ", e.source_payload_json AS playlist_source_payload",
+            "LEFT JOIN track_ext e ON e.track_id=t.id",
+        )
+    } else {
+        ("", "")
+    };
+    let sql = format!(
+        "{TRACK_SELECT_COLS}, i.playlist_id, i.position, i.entry_id,
+            i.track_id AS playlist_track_id, i.source AS playlist_source,
+            i.portable_path AS playlist_path, i.portable_path_rev, i.snapshot_json,
+            i.added_at AS playlist_added_at, i.external_entry_json, page.key AS page_index,
+            {replacement} IS NOT NULL AS playlist_has_replacement {payload}
+         FROM json_each(?2) page
+         LEFT JOIN playlist_items i ON i.playlist_id=?1 AND i.entry_id={entry_id}
+         LEFT JOIN tracks t ON t.id=COALESCE({replacement}, i.track_id)
+         {payload_join}"
+    );
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let mut rows = stmt.query(params![view.playlist.id, requested])?;
+    let mut result = Vec::with_capacity(end - range.start);
+    while let Some(row) = rows.next()? {
+        let item = PlaylistItemRecord {
+            playlist_id: row
+                .get::<_, Option<String>>("playlist_id")?
+                .ok_or_else(|| DbError::NotFound("歌单条目已变化，请刷新后重试".into()))?,
+            position: row.get("position")?,
+            entry_id: row.get("entry_id")?,
+            track_id: row.get("playlist_track_id")?,
+            source: row.get("playlist_source")?,
+            portable_path: row.get("playlist_path")?,
+            portable_path_rev: row.get("portable_path_rev")?,
+            snapshot_json: row.get("snapshot_json")?,
+            added_at: row.get("playlist_added_at")?,
+            external_entry_json: row.get("external_entry_json")?,
+        };
+        let track = if row.get::<_, Option<i64>>(0)?.is_some() {
+            let candidate = row_to_track_record(row)?;
+            if row.get::<_, bool>("playlist_has_replacement")?
+                || live_track_matches_item(&candidate, &item)?
+            {
+                Some(candidate)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let payload = if with_payload && track.is_some() {
+            row.get("playlist_source_payload")?
+        } else {
+            None
+        };
+        let index = range.start + row.get::<_, usize>("page_index")?;
+        result.push((index, PlaylistRow { item, track }, payload));
     }
+    // Order by the snapshot's occurrence indices without buffering large payloads in a SQL sorter.
+    result.sort_unstable_by_key(|(index, _, _)| *index);
     Ok(result)
+}
+
+fn live_track_matches_item(track: &TrackRecord, item: &PlaylistItemRecord) -> DbResult<bool> {
+    // Stored source identity survives a reused library ID or a removed provider.
+    if track.source != item.source
+        || (!item.portable_path.is_empty() && track.portable_path != item.portable_path)
+        || item.external_entry_json.is_some()
+    {
+        return Ok(false);
+    }
+    let snapshot = item
+        .snapshot_json
+        .as_deref()
+        .map(serde_json::from_str::<Value>)
+        .transpose()?;
+    Ok(!snapshot.is_some_and(|snapshot| {
+        snapshot.get("cueRange").is_some_and(|v| !v.is_null())
+            || snapshot.get("subTrack").is_some_and(|v| !v.is_null())
+    }))
 }
 
 pub fn read_playlist_rows(
@@ -254,13 +318,34 @@ pub fn read_playlist_rows(
     view: &PlaylistSnapshot,
     range: Range<usize>,
 ) -> DbResult<Vec<(usize, PlaylistRow)>> {
+    read_playlist_page(db, view, range, read_rows_conn)
+}
+
+/// Reads the visible rows and each live track's source payload in the same snapshot.
+/// The payload is absent for snapshot-only occurrences and tracks without extensions.
+pub fn read_playlist_rows_with_payload(
+    db: &TwilightDb,
+    view: &PlaylistSnapshot,
+    range: Range<usize>,
+) -> DbResult<Vec<(usize, PlaylistRow, Option<String>)>> {
+    read_playlist_page(db, view, range, |conn, view, range| {
+        read_rows_batch(conn, view, range, true)
+    })
+}
+
+fn read_playlist_page<T: Send>(
+    db: &TwilightDb,
+    view: &PlaylistSnapshot,
+    range: Range<usize>,
+    read_page: fn(&Connection, &PlaylistSnapshot, Range<usize>) -> DbResult<Vec<T>>,
+) -> DbResult<Vec<T>> {
     if range.len() > LIBRARY_MAX_PAGE_SIZE {
         return Err(DbError::invalid_arg("歌单单次读取不能超过 1000 首"));
     }
     db.read(|conn| {
         let tx = conn.unchecked_transaction()?;
         validate_snapshot(&tx, view)?;
-        let rows = read_rows_conn(&tx, view, range)?;
+        let rows = read_page(&tx, view, range)?;
         tx.commit()?;
         Ok(rows)
     })

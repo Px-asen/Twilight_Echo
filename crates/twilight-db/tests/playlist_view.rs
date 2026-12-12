@@ -21,6 +21,89 @@ fn save(db: &TwilightDb, items: &[PlaylistItemInput]) {
 }
 
 #[test]
+fn playlist_page_projects_live_payloads_and_preserves_snapshot_only_occurrences() {
+    use serde_json::json;
+    use twilight_db::music_search::{track_data, track_data_with_payload};
+
+    let db = TwilightDb::open_in_memory().unwrap();
+    let path = "D:/music/album.iso";
+    let metadata = json!({"metadataMatch": {"providerId": "fixture", "confidence": "high"}});
+    upsert_tracks(
+        &db,
+        &[
+            TrackInput {
+                id: "live".into(),
+                source: "local".into(),
+                title: "Current title".into(),
+                file_path: path.into(),
+                source_payload_json: Some(metadata.to_string()),
+                ..Default::default()
+            },
+            TrackInput {
+                id: "no-payload".into(),
+                source: "local".into(),
+                file_path: "d:/music/no-payload.flac".into(),
+                ..Default::default()
+            },
+        ],
+    )
+    .unwrap();
+    let saved = |entry: &str, id: &str, source: &str, path: &str, snapshot: serde_json::Value| {
+        PlaylistItemInput {
+            entry_id: Some(entry.into()),
+            track_id: id.into(),
+            source: source.into(),
+            file_path: path.into(),
+            snapshot_json: Some(snapshot.to_string()),
+            added_at: 1,
+        }
+    };
+    save(&db, &[
+        saved("live-first", "live", "local", path, json!({"title":"Old title"})),
+        saved("cue", "live", "local", path, json!({"cueRange":{"startSeconds":1.}})),
+        saved("sacd", "live", "local", path, json!({"subTrack":"area:2"})),
+        saved("path-mismatch", "live", "local", "D:/music/replaced.iso", json!({})),
+        saved("source-mismatch", "live", "provider", "", json!({})),
+        saved("external", "live", "local", path, json!({})),
+        saved("no-payload", "no-payload", "local", "d:/music/no-payload.flac", json!({})),
+        saved("missing-track", "missing", "provider", "", json!({})),
+        saved("live-repeat", "live", "local", path, json!({"cueRange":null,"subTrack":null})),
+    ]);
+    db.write(|tx| {
+        tx.execute("UPDATE playlist_items SET external_entry_json='{}' WHERE playlist_id='mix' AND entry_id='external'", [])?;
+        Ok(())
+    })
+    .unwrap();
+
+    let view = open_playlist(&db, "mix", &Default::default()).unwrap();
+    let rows = read_playlist_rows_with_payload(&db, &view, 0..20).unwrap();
+    let base = read_playlist_rows(&db, &view, 0..20).unwrap();
+    assert_eq!(rows.len(), view.entry_ids.len());
+    for ((index, row, payload), (base_index, base_row)) in rows.iter().zip(base) {
+        assert_eq!(*index, base_index);
+        assert_eq!(row.item.entry_id, view.entry_ids[*index]);
+        assert_eq!(row.item, base_row.item);
+        assert_eq!(row.track, base_row.track);
+        if matches!(row.item.entry_id.as_str(), "live-first" | "live-repeat") {
+            let track = row.track.as_ref().unwrap();
+            let hydrated = track_data_with_payload(track, payload.as_deref()).unwrap();
+            assert_eq!(hydrated["metadataMatch"], metadata["metadataMatch"]);
+            assert_eq!(hydrated, db.read(|conn| track_data(conn, track)).unwrap());
+        } else {
+            assert_eq!(row.track.is_some(), row.item.entry_id == "no-payload");
+            assert!(payload.is_none());
+        }
+    }
+
+    let mut stale_occurrence = view;
+    stale_occurrence.entry_ids = vec!["valid-but-removed".into()].into();
+    assert!(matches!(
+        read_playlist_rows_with_payload(&db, &stale_occurrence, 0..1),
+        Err(DbError::NotFound(_))
+    ));
+}
+
+#[test]
 fn playlist_pages_search_queue_and_restart_retain_occurrences_and_missing_sources() {
     let directory = tempfile::tempdir().unwrap();
     let file = directory.path().join("library.sqlite");

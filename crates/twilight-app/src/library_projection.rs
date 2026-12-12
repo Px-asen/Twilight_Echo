@@ -114,6 +114,10 @@ impl CoverResolver {
     }
 
     pub fn track(&self, track: &TrackRecord) -> LibraryTrackItem {
+        Self::track_with_cover(track, self.resolve(track.cover_ref.as_deref()))
+    }
+
+    fn track_with_cover(track: &TrackRecord, cover_url: Option<String>) -> LibraryTrackItem {
         LibraryTrackItem {
             local_artist_links: track.local_artist_links.clone(),
             id: track.id.clone(),
@@ -121,7 +125,7 @@ impl CoverResolver {
             artist: track.artist.clone(),
             album: track.album.clone(),
             duration_sec: track.duration,
-            cover_url: self.resolve(track.cover_ref.as_deref()),
+            cover_url,
             explicit: false,
             rating: (track.rating_steps.unwrap_or(0).clamp(0, 10) / 2) as u8,
             rating_steps: track
@@ -234,7 +238,7 @@ pub fn playlist_row_source(
         sample: None,
         read_render: None,
         read: Arc::new(move |range| {
-            twilight_core::twilight_db::playlist_view::read_playlist_rows(&db, &view, range)
+            twilight_core::twilight_db::playlist_view::read_playlist_rows_with_payload(&db, &view, range)
                 .map_err(|error| match error {
                     twilight_core::twilight_db::DbError::StaleRevision { .. } => {
                         RowsReadError::Stale
@@ -242,15 +246,22 @@ pub fn playlist_row_source(
                     _ => RowsReadError::Failed(format!("读取歌单失败：{error}")),
                 })?
                 .into_iter()
-                .map(|(index, row)| {
+                .map(|(index, row, payload)| {
                     let track = if let Some(track) = &row.track {
-                        let mut item = covers.track(track);
-                        let data = db.read(|conn|twilight_core::twilight_db::music_search::track_data(conn,track))
-                            .map_err(|e|RowsReadError::Failed(e.to_string()))?;
+                        let data = twilight_core::twilight_db::music_search::track_data_with_payload(
+                            track,
+                            payload.as_deref(),
+                        )
+                        .map_err(|error| RowsReadError::Failed(error.to_string()))?;
+                        let cover = covers.playback_cover(
+                            Some(track),
+                            Some(&data),
+                            twilight_core::ArtworkSize::Row,
+                        );
+                        let mut item = CoverResolver::track_with_cover(track, cover);
                         if let Some(provider)=data["metadataMatch"]["providerId"].as_str() {
                             item.metadata_match_label=Some(format!("已匹配 {provider} · {}",if data["metadataMatch"]["confidence"]=="high" {"高置信度"}else{"中置信度"}));
                         }
-                        item.cover_url=covers.playback_cover(Some(track),Some(&data),twilight_core::ArtworkSize::Row);
                         item.version_label=None;
                         item
                     } else {
