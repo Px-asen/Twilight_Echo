@@ -186,9 +186,9 @@ pub(super) fn accepts(category: Category, v: &Value) -> bool {
     }
 }
 #[derive(Clone)]
-struct DraggedPlaylist {
-    id: String,
-    name: String,
+pub(super) struct DraggedPlaylist {
+    pub(super) id: String,
+    pub(super) name: String,
 }
 impl Render for DraggedPlaylist {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -267,8 +267,15 @@ impl Render for Library {
         };
         let echo = migrated_detail && self.echo_list_on(cx);
         self.echo_prepare(echo, scroll_gutter, w, cx);
-        let echo_page = self.echo.frame.as_ref().map(|f| f.page());
-        let pad = if echo {
+        // The library home draws in the Echo language with the default preset.
+        let echo_home = self.detail.is_none() && !self.sections.has_frame() && self.echo_theme_on(cx);
+        let echo_page = self
+            .echo
+            .frame
+            .as_ref()
+            .map(|f| f.page())
+            .or_else(|| echo_home.then(|| super::echo_detail::Kit::new(w, cx).page));
+        let pad = if echo || echo_home {
             0.
         } else if migrated_detail {
             detail_gutter(width, scroll_gutter)
@@ -435,6 +442,13 @@ impl Render for Library {
                 crate::streaming_components::panel_motion::panel("streaming-library-motion",key,depth,content,self.shell.as_ref(),w,cx)
             }
         } else {
+            if echo_home {
+                let content=self.echo_home(w,cx);
+                let content=crate::streaming_components::panel_motion::panel("streaming-library-motion",key,depth,
+                    content,self.shell.as_ref(),w,cx);
+                body.child(div().id("provider-library-scroll").size_full().overflow_y_scroll()
+                    .track_scroll(&self.library_scroll).child(content)).into_any_element()
+            } else {
             let loading=self.home.is_none()&&self.busy&&!self.sections.has_frame();
             let mut page=col().w_full().max_w(px(1320.)).mx_auto().pt(px(if loading&&width>900.{16.}else{13.})).pb(px(110.));
             let content=if self.sections.has_frame() {self.social_view(&p,width,cx)} else {
@@ -447,6 +461,7 @@ impl Render for Library {
             let content=if self.sections.has_frame(){content}else{page.child(content).into_any_element()};
             body.child(div().id("provider-library-scroll").size_full().overflow_y_scroll()
                 .track_scroll(self.sections.frame_scroll().unwrap_or(&self.library_scroll)).child(content)).into_any_element()
+            }
         };
         div().size_full().relative()
             .track_focus(&focus).on_key_down(cx.listener(|s,e,w,cx|s.key(e,w,cx)))

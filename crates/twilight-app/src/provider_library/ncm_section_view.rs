@@ -3,14 +3,14 @@ use crate::provider_library::view::{art, audit, button, col, ink, label, row};
 use gpui::{AnyElement, Div, SharedString, div, rgb};
 use twilight_ui::{BohrPalette, icons::prime_icon};
 
-fn classify(v: &Value) -> &str {
+pub(super) fn classify(v: &Value) -> &str {
     v["releaseType"]
         .as_str()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("__unclassified__")
 }
-fn class_label(id: &str) -> &str {
+pub(super) fn class_label(id: &str) -> &str {
     match id {
         "__unclassified__" => "未标注",
         "Single" => "单曲",
