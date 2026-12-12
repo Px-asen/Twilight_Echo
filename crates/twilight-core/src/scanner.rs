@@ -62,7 +62,7 @@ pub fn is_cue_sheet_path(path: &Path) -> bool {
 /// Scan scope / incremental policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ScanMode {
-    /// Skip files whose `(portable_path, size, mtime_ms)` matches `physical_files`.
+    /// Skip unchanged files, except when their saved metadata needs repair.
     #[default]
     Incremental,
     /// Re-parse all discovered files regardless of unchanged size/mtime.
@@ -655,7 +655,14 @@ impl LibraryScanner {
                     } else {
                         return false;
                     };
+                    // Legacy scans could index Vorbis tags without recording a duration.
+                    // Refresh those rows on a normal scan even if the file did not change.
+                    let missing_ogg_duration = f.abs_path.extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("ogg"))
+                        && ts.iter().any(|t| t.slot == Slot::Whole
+                            && !t.backing_end.is_some_and(|d| d.is_finite() && d > 0.0));
                     !ts.is_empty()
+                        && !missing_ogg_duration
                         && match choice {
                             SheetMatch::Unique(c) => {
                                 known.sheets_by_path.get(&c.path).is_some_and(|saved| {
