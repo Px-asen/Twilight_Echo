@@ -128,6 +128,7 @@ pub struct AppShellView {
     last_bar_transport:(Option<String>,bool),
     seek_activation_subscription: Option<gpui::Subscription>,
     seek_focus_subscription: Option<gpui::Subscription>,
+    progress_visibility_subscription: Option<gpui::Subscription>,
     pub queue_rows: Option<QueueRowsSource>,
     pub queue_scroll: gpui::UniformListScrollHandle,
     /// Page-owned modal layer below navigation and playback, as in the original shell.
@@ -205,6 +206,7 @@ impl AppShellView {
             last_bar_transport: (None, false),
             seek_activation_subscription: None,
             seek_focus_subscription: None,
+            progress_visibility_subscription: None,
             queue_rows: None,
             queue_scroll: gpui::UniformListScrollHandle::new(),
             hifi_lyrics:None,output_extras:None,hifi_hidden_for_lyrics:false,drawer_modal_open:false,
@@ -236,6 +238,58 @@ impl AppShellView {
                 && self.model.window.mv_cinema_active
                 && !self.model.window.mv_cinema_revealed)
             && custom_pb_opt.is_none_or(|pb| pb.is_some())
+    }
+
+    /// Whether a new clock position alone changes the player bar on screen.
+    pub fn playback_position_needs_redraw(
+        &self,
+        position: f64,
+        window: &Window,
+        cx: &gpui::App,
+    ) -> bool {
+        let model = &self.model;
+        let playback = &model.playback;
+        if !model.window.has_player_bar || playback.is_live {
+            return false;
+        }
+        let presentation = player_bar::resolve_player_bar_presentation(
+            model.player_bar_mode,
+            model.playing_page_mode,
+            model.player_bar_visibility,
+            model.playing_page_visibility,
+            model.window.immersive,
+        );
+        if presentation.hidden
+            || (model.window.immersive
+                && model.window.mv_cinema_active
+                && !model.window.mv_cinema_revealed)
+        {
+            return false;
+        }
+        if window.is_a11y_active()
+            || self
+                .bar_focus
+                .as_ref()
+                .is_some_and(|focus| focus.contains_focused(window, cx))
+            || *self.interaction.progress_dragging.lock().unwrap()
+        {
+            return true;
+        }
+        if !window.is_visible() {
+            return false;
+        }
+        let bounds = *self.interaction.progress_track_bounds.lock().unwrap();
+        let Some(bounds) = bounds.filter(|bounds| bounds.size.width > px(0.0)) else {
+            return true;
+        };
+        player_bar::position_changes_progress(
+            playback.position_sec,
+            position,
+            playback.duration_sec,
+            bounds.size.width.as_f32() * window.scale_factor(),
+            presentation.mode,
+            playback.waveform_peaks.len(),
+        )
     }
 
     /// Attaches a routed page content renderer (`twilight-pages`).
@@ -503,6 +557,14 @@ impl Render for AppShellView {
                 player_bar::cancel_seek_drag(&view.interaction);
                 cx.notify();
             }));
+        }
+        if self.progress_visibility_subscription.is_none() {
+            self.progress_visibility_subscription =
+                Some(cx.observe_window_visibility(window, |_, visibility, _, cx| {
+                    if visibility.is_visible() {
+                        cx.notify();
+                    }
+                }));
         }
         if self.auto_hide.active!=hide {
             self.auto_hide=player_bar::AutoHideController::new(hide,self.model.auto_hide_reveal_threshold_px,self.model.auto_hide_delay_ms);

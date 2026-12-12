@@ -1510,7 +1510,7 @@ impl TwilightDesktopApp {
                 if let Some(runtime) = self.runtime.clone()
                     && let Some(state) = runtime.app().playback().try_snapshot()
                 {
-                    self.project_playback_clock(&runtime, &state, false, cx);
+                    self.project_playback_clock(&runtime, &state, false, None, cx);
                 }
                 self.shell.update(cx,|shell,cx| {
                     shell.model.queue.busy=false;

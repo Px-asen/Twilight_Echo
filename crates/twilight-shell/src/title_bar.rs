@@ -297,8 +297,8 @@ pub fn compute_title_bar_layout(width: f32, model: &ShellViewModel) -> TitleBarL
     }
 }
 
-fn titlebar_colors(model: &ShellViewModel) -> (Hsla, Hsla, Hsla, Hsla, Hsla, Hsla) {
-    let dark = model.theme_mode == ThemeMode::Dark || model.window.immersive;
+fn titlebar_colors(model: &ShellViewModel, mode: ThemeMode) -> (Hsla, Hsla, Hsla, Hsla, Hsla, Hsla) {
+    let dark = mode == ThemeMode::Dark || model.window.immersive;
     let bg = if model.window.immersive || model.window.close_only {
         rgba(0x00000000).into()
     } else if model.preset_id == twilight_theme::presets::BuiltInThemePresetId::NeonGradient {
@@ -684,18 +684,9 @@ pub fn render_title_bar_with_theme(
     actions: &ShellActions,
     theme: Option<&twilight_ui::ActiveThemeState>,
 ) -> AnyElement {
-    let themed_model = theme.map(|theme| {
-        let mut model = model.clone();
-        model.theme_mode = if theme.tone == twilight_theme::ThemeTone::Dark {
-            ThemeMode::Dark
-        } else {
-            ThemeMode::Light
-        };
-        model
-    });
-    let model = themed_model.as_ref().unwrap_or(model);
+    let mode = crate::presented_window_mode(theme, model.theme_mode);
     let (mut bg, mut ink, mut hover_pill, mut active_pill, mut accent, rule_color) =
-        titlebar_colors(model);
+        titlebar_colors(model, mode);
     let mut mat_shadow = None;
     let mut mat_skin = None;
     if let Some(th) = theme {

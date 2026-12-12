@@ -2443,7 +2443,7 @@ impl TwilightDesktopApp {
                 if let Some(rt) = self.runtime.clone()
                     && let Some(state) = rt.app().playback().try_snapshot()
                 {
-                    self.project_playback_clock(&rt, &state, false, cx);
+                    self.project_playback_clock(&rt, &state, false, None, cx);
                 }
                 if let Err(e)=result{self.report_error(format!("投送操作失败：{e}"),cx);}
                 self.sync_cast_deck_bridge(cx);
@@ -2468,7 +2468,7 @@ impl TwilightDesktopApp {
                     if let Some(rt) = self.runtime.clone()
                         && let Some(state) = rt.app().playback().try_snapshot()
                     {
-                        self.project_playback_clock(&rt, &state, false, cx);
+                        self.project_playback_clock(&rt, &state, false, None, cx);
                     }
                     self.sync_secondary_windows(cx);
                 }
@@ -3457,6 +3457,7 @@ impl TwilightDesktopApp {
         runtime: &TwilightRuntime,
         state: &twilight_core::PlaybackCoordinatorState,
         refresh_metadata: bool,
+        tick_window: Option<&Window>,
         cx: &mut Context<Self>,
     ) {
         let model = &self.shell.read(cx).model;
@@ -3488,19 +3489,27 @@ impl TwilightDesktopApp {
             entry.map_or(0., twilight_core::playback::entry_duration_seconds)
         };
         let immersive = model.window.immersive;
-        let clock_changed = model.playback.position_sec != display.position
-            || model.playback.duration_sec != duration || model.playback.is_playing != display.is_playing;
-        if clock_changed || model.playback.is_buffering != display.is_buffering
-            || model.playback.volume != display.volume as f32
-        {
+        let position_changed = model.playback.position_sec != display.position;
+        let transport_changed = model.playback.duration_sec != duration
+            || model.playback.is_playing != display.is_playing;
+        let clock_changed = position_changed || transport_changed;
+        let controls_changed = transport_changed
+            || model.playback.is_buffering != display.is_buffering
+            || model.playback.volume != display.volume as f32;
+        if position_changed || controls_changed {
             self.shell.update(cx, |shell, cx| {
+                let redraw = controls_changed || tick_window.is_none_or(|window| {
+                    shell.playback_position_needs_redraw(display.position, window, cx)
+                });
                 shell.model.playback.position_sec = display.position;
                 shell.model.playback.duration_sec = duration;
                 shell.model.playback.is_playing = display.is_playing;
                 shell.model.playback.is_buffering = display.is_buffering;
                 shell.model.playback.volume = display.volume as f32;
                 shell.model.playback.muted = display.volume <= 0.0001;
-                cx.notify();
+                if redraw {
+                    cx.notify();
+                }
             });
         }
         if clock_changed {
@@ -4111,7 +4120,7 @@ impl TwilightDesktopApp {
             self.project_podcast_progress(&rt);
             let playback = rt.app().playback().try_snapshot();
             if let Some(st) = &playback {
-                self.project_playback_clock(&rt, st, telemetry_due || artwork_changed, cx);
+                self.project_playback_clock(&rt, st, telemetry_due || artwork_changed, Some(_window), cx);
                 let page=self.playing_music.read(cx);let active=self.shell.read(cx).model.window.immersive&&!page.model.visualizer_open;
                 if active || self.movie.has_surface_work() || self.shell.read(cx).model.window.mv_cinema_active {
                 let projection=self.movie.sync(&rt,st,active,page.stage.mv_dark_text,cx);

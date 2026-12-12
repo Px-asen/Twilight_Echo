@@ -969,13 +969,102 @@ fn bar_palette(model: &ShellViewModel, shape: PlayerBarMode) -> (Hsla, Hsla, Hsl
 }
 
 fn format_mm_ss(sec: f64) -> String {
-    if !sec.is_finite() || sec <= 0.0 {
-        return "0:00".to_string();
-    }
-    let total = sec.floor() as u64;
+    let total = displayed_whole_seconds(sec);
     let m = total / 60;
     let s = total % 60;
     format!("{m}:{s:02}")
+}
+
+fn displayed_whole_seconds(sec: f64) -> u64 {
+    if sec.is_finite() && sec > 0.0 {
+        sec.floor() as u64
+    } else {
+        0
+    }
+}
+
+fn progress_ratio(position: f64, duration: f64) -> f32 {
+    if duration.is_finite() && duration > 0.0 {
+        (position / duration).clamp(0.0, 1.0) as f32
+    } else {
+        0.0
+    }
+}
+
+fn played_waveform_bars(count: usize, ratio: f32) -> usize {
+    // Find the first unplayed bar using the rail's existing f32 division.
+    let (mut first, mut end) = (0, count);
+    while first < end {
+        let index = first + (end - first) / 2;
+        if index as f32 / count as f32 <= ratio {
+            first = index + 1;
+        } else {
+            end = index;
+        }
+    }
+    first
+}
+
+pub(crate) fn position_changes_progress(
+    previous: f64,
+    next: f64,
+    duration: f64,
+    track_width_px: f32,
+    mode: PlayerBarMode,
+    waveform_bars: usize,
+) -> bool {
+    if displayed_whole_seconds(previous) != displayed_whole_seconds(next) {
+        return true;
+    }
+    let previous = progress_ratio(previous, duration);
+    let next = progress_ratio(next, duration);
+    if mode == PlayerBarMode::Standard {
+        // The standard rail derives its text and waveform colors from the ratio.
+        if displayed_whole_seconds(f64::from(previous) * duration)
+            != displayed_whole_seconds(f64::from(next) * duration)
+        {
+            return true;
+        }
+        if played_waveform_bars(waveform_bars, previous)
+            != played_waveform_bars(waveform_bars, next)
+        {
+            return true;
+        }
+    }
+    // Compare against fixed pixel buckets so many subpixel steps accumulate.
+    (previous * track_width_px).floor() != (next * track_width_px).floor()
+}
+
+#[cfg(test)]
+#[test]
+fn waveform_played_bars_include_the_threshold() {
+    let bars: usize = 120;
+    assert_eq!(played_waveform_bars(0, 0.5), 0);
+    assert_eq!(played_waveform_bars(bars, 0.0), 1);
+    assert_eq!(played_waveform_bars(bars, 1.0), bars);
+    for i in 1..bars {
+        let threshold = i as f32 / bars as f32;
+        assert_eq!(played_waveform_bars(bars, threshold), i + 1);
+        assert_eq!(played_waveform_bars(bars, threshold.next_down()), i);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn position_updates_only_when_progress_changes() {
+    let standard = PlayerBarMode::Standard;
+    assert!(!position_changes_progress(10.1, 10.2, 200.0, 100.0, standard, 0));
+    assert!(position_changes_progress(10.9, 11.1, 200.0, 100.0, standard, 0));
+    assert!(position_changes_progress(10.49, 10.51, 100.0, 200.0, standard, 0));
+    assert!(position_changes_progress(10.49, 10.51, 21.0, 1.0, standard, 120));
+
+    let ordinary_playback = (1..=200)
+        .map(|tick| (f64::from(tick - 1) / 20.0, f64::from(tick) / 20.0))
+        .filter(|&(previous, next)| {
+            position_changes_progress(previous, next, 240.0, 400.0, standard, 0)
+        })
+        .count();
+    assert!((16..30).contains(&ordinary_playback), "{ordinary_playback}");
 }
 
 fn control_icon_button(
@@ -3403,10 +3492,8 @@ pub(crate) fn render_player_bar_interactive_with_theme(
         preview.ratio
     } else if model.playback.is_live {
         1.
-    } else if model.playback.duration_sec.is_finite() && model.playback.duration_sec > 0.0 {
-        (model.playback.position_sec / model.playback.duration_sec).clamp(0.0, 1.0) as f32
     } else {
-        0.0
+        progress_ratio(model.playback.position_sec, model.playback.duration_sec)
     };
 
     let standard_fill: gpui::Background = if model.theme_mode == ThemeMode::Dark {
