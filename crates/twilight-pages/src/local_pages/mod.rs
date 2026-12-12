@@ -25,6 +25,7 @@ pub mod people_personal;
 mod home_lower;
 mod home_css;
 mod home_shelves_css;
+pub mod echo_kit;
 mod online_feed;
 mod online_dashboard_view;
 pub use online_dashboard_view::AppearanceDashboard;
