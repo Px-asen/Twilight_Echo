@@ -154,20 +154,22 @@ impl Library {
             if !visible {
                 continue;
             }
-            let (bg, hover, border, ink, shadow) = if palette.is_dark {
+            let (bg, hover, border, ink, shadow): (gpui::Hsla, gpui::Hsla, gpui::Hsla, gpui::Hsla, &str) = if let Some(c) = self.echo_float_colors() {
+                c
+            } else if palette.is_dark {
                 (
-                    rgba(0x1c1c1fe6),
-                    rgba(0x2e2e33f5),
-                    rgba(0xffffff24),
-                    rgb(0x60a5fa),
+                    rgba(0x1c1c1fe6).into(),
+                    rgba(0x2e2e33f5).into(),
+                    rgba(0xffffff24).into(),
+                    rgb(0x60a5fa).into(),
                     "0 10px 28px rgba(0,0,0,0.44)",
                 )
             } else {
                 (
-                    rgba(0xffffffeb),
-                    rgba(0xffffffff),
-                    rgba(0x0f172a1a),
-                    rgb(0x2563eb),
+                    rgba(0xffffffeb).into(),
+                    rgba(0xffffffff).into(),
+                    rgba(0x0f172a1a).into(),
+                    rgb(0x2563eb).into(),
                     "0 8px 24px rgba(15,23,42,0.14)",
                 )
             };

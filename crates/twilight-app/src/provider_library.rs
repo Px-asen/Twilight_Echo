@@ -4,6 +4,7 @@ mod actions;
 mod ncm_management;
 mod source_hearts;
 mod css_detail;
+mod echo_detail;
 mod batch;
 mod recent_selection;
 mod recent_motion;
@@ -181,6 +182,7 @@ pub struct Library {
     visible: usize,
     error: String,
     busy: bool,
+    echo: echo_detail::Slot,
 }
 pub(crate) struct RecentLocation {
     source: String,
@@ -231,6 +233,7 @@ impl Library {
             visible: 48,
             error: String::new(),
             busy: false,
+            echo: Default::default(),
         }
     }
     pub(crate) fn attach_shell(&mut self, shell: gpui::WeakEntity<twilight_shell::AppShellView>) {

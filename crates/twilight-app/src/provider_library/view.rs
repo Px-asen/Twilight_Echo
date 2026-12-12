@@ -265,7 +265,12 @@ impl Render for Library {
         } else {
             0.
         };
-        let pad = if migrated_detail {
+        let echo = migrated_detail && self.echo_list_on(cx);
+        self.echo_prepare(echo, scroll_gutter, w, cx);
+        let echo_page = self.echo.frame.as_ref().map(|f| f.page());
+        let pad = if echo {
+            0.
+        } else if migrated_detail {
             detail_gutter(width, scroll_gutter)
         } else if matches!(self.sections.songs, Some(twilight_core::NcmSongs::Recent(_))) {
             (width * 0.044).min(48.)
@@ -279,7 +284,8 @@ impl Render for Library {
             .pl(px(pad))
             .pr(px(pad + scroll_gutter))
             .text_color(p.fg)
-            .when(self.main_recent && !p.is_dark,|d|d.bg(p.card_bg));
+            .when(self.main_recent && !p.is_dark,|d|d.bg(p.card_bg))
+            .when_some(echo_page, |d, page| d.bg(page));
         if let Some(d) = &self.detail {
             let state = d.list.clone();
             let scroll = state.clone();
@@ -325,6 +331,22 @@ impl Render for Library {
                         |_, _, _, _| {},
                     ).absolute().size_0(),
                 );
+                if echo {
+                    // The Echo list sizes its margins from the page's real width.
+                    let host = self.echo.host_w.clone();
+                    body = body.child(
+                        gpui::canvas(
+                            move |b, w, _| {
+                                let width = b.size.width.as_f32();
+                                if (host.get() - width).abs() > 0.5 {
+                                    host.set(width);
+                                    w.request_layout_retry();
+                                }
+                            },
+                            |_, _, _, _| {},
+                        ).absolute().inset_0(),
+                    );
+                }
             }
             let vh = scroll.viewport_bounds().size.height;
             let off = -scroll.scroll_px_offset_for_scrollbar().y;
@@ -333,7 +355,9 @@ impl Render for Library {
                 && !matches!(self.sections.songs, Some(twilight_core::NcmSongs::Recent(_)))
                 && scroll_controls::has_sticky_heading(&scroll);
             if max > px(0.) && vh > px(0.) {
-                if sticky {
+                if sticky && echo {
+                    body = body.children(self.echo_sticky(scroll_gutter));
+                } else if sticky {
                     body = body.child(
                         div()
                             .absolute()
@@ -965,6 +989,9 @@ impl Library {
         if let Some(twilight_core::NcmSongs::Recent(src))=&self.sections.songs {
             return self.recent_header(src,p,w,cx).into_any_element();
         }
+        if self.echo.frame.is_some() {
+            return self.echo_header(w,cx);
+        }
         self.css_header(p,w,cx)
     }
     fn track(
@@ -975,6 +1002,9 @@ impl Library {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if !matches!(self.sections.songs,Some(twilight_core::NcmSongs::Recent(_))) {
+            if self.echo.frame.is_some() {
+                return self.echo_track(i,w,cx);
+            }
             return self.css_track(i,p,w,cx);
         }
         let heart=self.row_heart(i,p,cx);
