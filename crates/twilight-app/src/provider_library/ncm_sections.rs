@@ -4,6 +4,8 @@ use super::*;
 use twilight_core::{NcmShelf as Shelf, NcmSongs};
 #[path = "entity_navigation.rs"]
 mod entity_navigation;
+#[path = "echo_library.rs"]
+mod echo_library;
 #[path = "ncm_recent_page.rs"]
 mod recent_page;
 #[path = "ncm_section_view.rs"]

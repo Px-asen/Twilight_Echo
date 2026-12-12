@@ -12,12 +12,24 @@ pub(super) type RowBounds = Rc<Cell<Option<Bounds<Pixels>>>>;
 #[derive(Default)]
 struct Spring {
     key: Option<String>,
+    child_delta: [f32; 4],
     target: [f32; 4],
     value: [f32; 4],
     velocity: [f32; 4],
     last: Option<Instant>,
 }
 impl Spring {
+    fn group_target(&mut self, key: &str, header: [f32; 4], child: Option<[f32; 4]>, fraction: f32) -> [f32; 4] {
+        // Collapsing immediately unmounts the buttons. Retain a local offset so
+        // scrolling or another group moving above this one cannot displace the marker.
+        if let Some(child) = child {
+            self.child_delta = std::array::from_fn(|i| child[i] - header[i]);
+        } else if self.key.as_deref() != Some(key) {
+            self.child_delta = [0.; 4];
+        }
+        std::array::from_fn(|i| header[i] + self.child_delta[i] * fraction)
+    }
+
     fn step(&mut self, key: &str, target: [f32; 4], animate: bool, now: Instant) -> bool {
         let changed_page = self.key.as_deref() != Some(key);
         let reset = self.key.is_none() || !animate || (!changed_page && target != self.target);
@@ -58,6 +70,7 @@ impl Spring {
 #[derive(IntoElement)]
 pub(super) struct NavigationMarker {
     pub row: RowBounds,
+    pub group: Option<(RowBounds, f32)>,
     pub page: String,
     pub full_motion: bool,
     pub fill: Hsla,
@@ -70,17 +83,20 @@ impl RenderOnce for NavigationMarker {
             window.use_keyed_state("navigation-marker-spring", cx, |_, _| Spring::default());
         canvas(
             move |origin, w, cx| {
-                let Some(row) = self.row.get() else {
+                let local = |row: Bounds<Pixels>| {
+                    let relative = row.origin - origin.origin;
+                    [relative.x.as_f32(), relative.y.as_f32(), row.size.width.as_f32(), row.size.height.as_f32()]
+                };
+                let child = self.row.get().map(local);
+                let group = self.group.as_ref().and_then(|(h, f)| Some((local(h.get()?), *f)));
+                let target = if let Some((header, fraction)) = group {
+                    spring.update(cx, |s, _| s.group_target(&self.page, header, child, fraction))
+                } else if let Some(row) = child {
+                    row
+                } else {
                     spring.update(cx, |s, _| *s = Spring::default());
                     return None;
                 };
-                let relative = row.origin - origin.origin;
-                let target = [
-                    relative.x.as_f32(),
-                    relative.y.as_f32(),
-                    row.size.width.as_f32(),
-                    row.size.height.as_f32(),
-                ];
                 let full = self.full_motion && !w.last_input_was_keyboard() && w.is_visible();
                 let (v, moving) = spring.update(cx, |s, _| {
                     let moving = s.step(&self.page, target, full, Instant::now());
@@ -125,7 +141,11 @@ impl RenderOnce for NavigationMarker {
                     .try_global::<twilight_ui::audit::NativeUiAudit>()
                     .is_some()
                 {
-                    twilight_ui::audit::record("navigation-marker".into(), vec![rect, row], cx);
+                    let destination = Bounds::new(
+                        origin.origin + point(px(target[0]), px(target[1])),
+                        size(px(target[2]), px(target[3])),
+                    );
+                    twilight_ui::audit::record("navigation-marker".into(), vec![rect, destination], cx);
                 }
                 Some(surface)
             },
@@ -144,6 +164,18 @@ impl RenderOnce for NavigationMarker {
 mod tests {
     use super::{Instant, Spring};
     use std::time::Duration;
+
+    #[test]
+    fn selected_child_follows_its_group_even_after_unmount() {
+        let mut spring = Spring::default();
+        let header = [0., 100., 200., 40.];
+        let child = [32., 220., 168., 36.];
+        assert_eq!(spring.group_target("a", header, Some(child), 1.), child);
+        spring.step("a", child, true, Instant::now());
+        let shifted = [0., 80., 200., 40.];
+        assert_eq!(spring.group_target("a", shifted, None, 0.5), [16., 140., 184., 38.]);
+        assert_eq!(spring.group_target("a", shifted, None, 0.), shifted);
+    }
 
     #[test]
     fn retarget_preserves_velocity_and_size_then_settles() {

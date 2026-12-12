@@ -479,9 +479,6 @@ impl ShortcutRowMetrics {
     }
 }
 
-// Same PrimeIcons glyph used by SettingsGroup.vue; resources/font/PrimeIcons-LICENSE.
-const DISCLOSURE_CHEVRON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024"><path transform="translate(0 960) scale(1 -1)" fill="white" d="M512 185.734c-0.084 0-0.183 0-0.282 0-16.621 0-31.655 6.79-42.481 17.748l-403.49 403.49c-6.608 9.557-10.557 21.395-10.557 34.153 0 33.426 27.098 60.522 60.522 60.522 13.37 0 25.728-4.335 35.742-11.677l-0.17 0.119 360.715-358.295 360.715 358.295c9.294 6.106 20.686 9.741 32.927 9.741 33.426 0 60.522-27.098 60.522-60.522 0-11.002-2.935-21.318-8.065-30.207l0.155 0.294-403.485-403.485c-10.561-11.928-25.717-19.583-42.668-20.171l-0.102-0.002z"/></svg>"#;
-
 /// CSS transform transition: sample the current angle before reversing direction.
 fn disclosure_chevron(open: bool, animate: bool, color: Hsla, w: &mut Window, cx: &mut App) -> impl IntoElement {
     use std::{cell::Cell, time::Instant};
@@ -502,8 +499,7 @@ fn disclosure_chevron(open: bool, animate: bool, color: Hsla, w: &mut Window, cx
     if cx.try_global::<crate::audit::NativeUiAudit>().is_some() {
         cx.global_mut::<crate::audit::NativeUiAudit>().values.insert("hotkey-chevron-turn".into(), value.to_string());
     }
-    gpui::svg().data(DISCLOSURE_CHEVRON).size(px(14.)).flex_shrink_0().text_color(color)
-        .with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::PI * value)))
+    crate::presence_motion::disclosure_chevron(value, px(14.), color, false)
 }
 
 fn hotkey_marker(id:String)->impl IntoElement {

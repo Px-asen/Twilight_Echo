@@ -12,6 +12,7 @@ use twilight_core::{
     ListeningDayTotal, PeriodTrendDirection, epoch_days_from_day_key, utc_day_key_from_epoch_ms,
 };
 use twilight_theme::ThemeIconSlot;
+use twilight_ui::presence_motion::{disclosure_chevron, inline_disclosure};
 use twilight_ui::{ActiveLocaleState, ActiveThemeState, CoverImg, ThemeIcon, UiLocale, hsla_from_rgb_u8, l};
 
 fn journal_cover(cover: Option<String>, size: f32, radius: f32) -> AnyElement {
@@ -567,12 +568,13 @@ impl LocalPagesView {
             // 2. Left Column: ListeningRhythm + Sound Shape
             let rhythm_section = self.render_rhythm_section(
                 &palette,
+                window,
                 cx,
             );
-            let formats_section = self.render_formats_section(&palette, cx);
+            let formats_section = self.render_formats_section(&palette, window, cx);
 
             // 3. Right Column: ListeningRankings
-            let rankings_section = self.render_rankings_section(&palette, cx);
+            let rankings_section = self.render_rankings_section(&palette, window, cx);
 
             let content_grid = div()
                 .flex()
@@ -598,7 +600,7 @@ impl LocalPagesView {
                 );
 
             // 4. ListeningFootprint (365-day heatmap)
-            let footprint_section = self.render_footprint_section(&palette, &today_key, cx);
+            let footprint_section = self.render_footprint_section(&palette, &today_key, window, cx);
 
             let footer = div()
                 .pt(px(14.0))
@@ -710,6 +712,7 @@ impl LocalPagesView {
     fn render_rhythm_section(
         &mut self,
         p: &twilight_ui::BohrPalette,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let locale = ActiveLocaleState::current(cx);
@@ -912,7 +915,38 @@ impl LocalPagesView {
             .unwrap_or_default();
 
         let expanded = self.analytics_rhythm_expanded;
-        let mut card = div()
+        let days_table = expanded.then(|| {
+            let mut rows = div().on_children_prepainted(|b,_,cx|twilight_ui::audit::record("journal-daily-rows".into(),b,cx)).id("analytics-rhythm-days").max_h(px(280.)).overflow_y_scroll().flex().flex_col().gap(px(4.0)).pt(px(4.0)).child(div().text_size(px(11.)).text_color(p.neutral_500).child({
+                let from = days.first().map(|d| d.day_key.as_str()).unwrap_or("");
+                let to = days.last().map(|d| d.day_key.as_str()).unwrap_or("");
+                if locale.is_en() {
+                    format!("{from} to {to} · UTC")
+                } else {
+                    format!("{from} 至 {to} · UTC")
+                }
+            }));
+            for d in &days {
+                rows = rows.child(
+                    div().min_h(px(28.)).flex_shrink_0()
+                        .flex()
+                        .flex_row()
+                        .justify_between()
+                        .py(px(4.0))
+                        .border_b_1()
+                        .border_color(p.card_border)
+                        .text_size(px(11.5))
+                        .child(div().text_color(p.neutral_700).child(d.day_key.clone()))
+                        .child(
+                            div()
+                                .text_color(p.neutral_500)
+                                .child(format_duration_text(d.seconds, locale)),
+                        ),
+                );
+            }
+            rows.into_any_element()
+        });
+        let (fraction, days_table) = inline_disclosure("journal-rhythm", days_table, self.catalog_motion_ms, 14., window, cx);
+        let card = div()
             .on_children_prepainted(|bounds, _, cx| {
                 twilight_ui::audit::record("analytics-rhythm".to_string(), bounds, cx);
             })
@@ -1094,6 +1128,8 @@ impl LocalPagesView {
             .child(
                 div()
                     .on_children_prepainted(|bounds,_,cx|twilight_ui::audit::record("rhythm-toggle-table".into(),bounds,cx)).id("rhythm-toggle-table")
+                    .aria_expanded(expanded)
+                    .flex().items_center().gap(px(4.))
                     .text_size(px(11.5))
                     .text_color(p.primary)
                     .cursor_pointer()
@@ -1103,44 +1139,14 @@ impl LocalPagesView {
                         }),
                     )
                     .child(if expanded {
-                        l(locale, "收起每日明细 ▲", "Hide Daily Details ▲")
+                        l(locale, "收起每日明细", "Hide Daily Details")
                     } else {
-                        l(locale, "查看每日明细 ▼", "Show Daily Details ▼")
-                    }),
+                        l(locale, "查看每日明细", "Show Daily Details")
+                    })
+                    .child(disclosure_chevron(fraction, px(10.), p.primary, false)),
             );
 
-        if expanded {
-            let mut rows = div().on_children_prepainted(|b,_,cx|twilight_ui::audit::record("journal-daily-rows".into(),b,cx)).id("analytics-rhythm-days").max_h(px(280.)).overflow_y_scroll().flex().flex_col().gap(px(4.0)).pt(px(4.0)).child(div().text_size(px(11.)).text_color(p.neutral_500).child({
-                let from = days.first().map(|d| d.day_key.as_str()).unwrap_or("");
-                let to = days.last().map(|d| d.day_key.as_str()).unwrap_or("");
-                if locale.is_en() {
-                    format!("{from} to {to} · UTC")
-                } else {
-                    format!("{from} 至 {to} · UTC")
-                }
-            }));
-            for d in &days {
-                rows = rows.child(
-                    div().min_h(px(28.)).flex_shrink_0()
-                        .flex()
-                        .flex_row()
-                        .justify_between()
-                        .py(px(4.0))
-                        .border_b_1()
-                        .border_color(p.card_border)
-                        .text_size(px(11.5))
-                        .child(div().text_color(p.neutral_700).child(d.day_key.clone()))
-                        .child(
-                            div()
-                                .text_color(p.neutral_500)
-                                .child(format_duration_text(d.seconds, locale)),
-                        ),
-                );
-            }
-            card = card.child(rows);
-        }
-
-        card.child(div().text_size(px(11.)).text_color(p.neutral_500).child(l(
+        card.children(days_table).child(div().text_size(px(11.)).text_color(p.neutral_500).child(l(
             locale,
             "仅切换本区时长 · UTC 日期，含尚未结束的今天",
             "Applies to this section only · UTC dates, including today",
@@ -1151,11 +1157,32 @@ impl LocalPagesView {
     fn render_formats_section(
         &mut self,
         p: &twilight_ui::BohrPalette,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let locale = ActiveLocaleState::current(cx);
         let formats = &self.model.analytics_v2.formats;
         let expanded = self.analytics_formats_expanded;
+        let distribution = (expanded && !formats.is_empty()).then(|| {
+            let mut tbl = div().flex().flex_col().gap(px(4.0)).pt(px(6.0)).border_t_1().border_color(p.card_border);
+            for f in formats {
+                tbl = tbl.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .justify_between()
+                        .text_size(px(11.5))
+                        .child(div().text_color(p.neutral_700).child(f.label.clone()))
+                        .child(div().text_color(p.neutral_500).child(if locale.is_en() {
+                            format!("{} tracks · {:.1}%", f.count, f.percent)
+                        } else {
+                            format!("{} 首 · {:.1}%", f.count, f.percent)
+                        })),
+                );
+            }
+            tbl.into_any_element()
+        });
+        let (fraction, distribution) = inline_disclosure("journal-formats", distribution, self.catalog_motion_ms, 12., window, cx);
         let mut grid = div().grid().grid_cols(2).gap(px(12.0)).w_full();
         for f in formats {
             let ratio = (f.percent as f32 / 100.0).clamp(0.03, 1.0);
@@ -1236,6 +1263,8 @@ impl LocalPagesView {
                     .child(
                         div()
                             .id("formats-toggle-table")
+                            .aria_expanded(expanded)
+                            .flex().items_center().gap(px(4.))
                             .text_size(px(11.5))
                             .text_color(p.primary)
                             .cursor_pointer()
@@ -1245,33 +1274,16 @@ impl LocalPagesView {
                                 }),
                             )
                             .child(if expanded {
-                                l(locale, "收起分布 ▲", "Hide Distribution ▲")
+                                l(locale, "收起分布", "Hide Distribution")
                             } else {
-                                l(locale, "详细分布 ▼", "Detailed Breakdown ▼")
-                            }),
+                                l(locale, "详细分布", "Detailed Breakdown")
+                            })
+                            .child(disclosure_chevron(fraction, px(10.), p.primary, false)),
                     ),
             )
             .child(grid);
 
-        if expanded && !formats.is_empty() {
-            let mut tbl = div().flex().flex_col().gap(px(4.0)).pt(px(6.0)).border_t_1().border_color(p.card_border);
-            for f in formats {
-                tbl = tbl.child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .justify_between()
-                        .text_size(px(11.5))
-                        .child(div().text_color(p.neutral_700).child(f.label.clone()))
-                        .child(div().text_color(p.neutral_500).child(if locale.is_en() {
-                            format!("{} tracks · {:.1}%", f.count, f.percent)
-                        } else {
-                            format!("{} 首 · {:.1}%", f.count, f.percent)
-                        })),
-                );
-            }
-            card = card.child(tbl);
-        }
+        card = card.children(distribution);
 
         card.when(formats.is_empty(), |d|d.child(div().text_size(px(11.)).text_color(p.neutral_500).child(l(locale, "还没有可统计的曲目格式", "No track formats recorded yet")))).child(div().text_size(px(11.)).text_color(p.neutral_500).child(l(locale, "按已听曲目快照计数，不代表实际输出音质。", "Counted from played track snapshots; does not reflect output hardware quality."))).into_any_element()
     }
@@ -1279,6 +1291,7 @@ impl LocalPagesView {
     fn render_rankings_section(
         &mut self,
         p: &twilight_ui::BohrPalette,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let locale = ActiveLocaleState::current(cx);
@@ -1296,6 +1309,7 @@ impl LocalPagesView {
         let act_sort_plays = self.actions.clone();
 
         let mut list = div().flex().flex_col().gap(px(6.0));
+        let mut rows = Vec::with_capacity(limit);
         match tab {
             AnalyticsRankingsTab::Tracks => {
                 if v2.ranked_tracks.is_empty() {
@@ -1335,7 +1349,7 @@ impl LocalPagesView {
                         } else {
                             0.0
                         };
-                        list = list.child(
+                        rows.push(
                             div()
                                 .id(SharedString::from(format!("rank-track-{idx}")))
                                 .flex()
@@ -1452,7 +1466,7 @@ impl LocalPagesView {
                         } else {
                             0.0
                         };
-                        list = list.child(
+                        rows.push(
                             div()
                                 .id(SharedString::from(format!("rank-artist-{idx}")))
                                 .flex()
@@ -1543,6 +1557,11 @@ impl LocalPagesView {
             AnalyticsRankingsTab::Tracks => v2.ranked_tracks.len(),
             AnalyticsRankingsTab::Artists => v2.ranked_artists.len(),
         };
+        let more = (rows.len() > 5).then(|| {
+            div().flex().flex_col().gap(px(6.)).children(rows.split_off(5)).into_any_element()
+        });
+        let (fraction, more) = inline_disclosure("journal-top-ten", more, self.catalog_motion_ms, 6., window, cx);
+        list = list.children(rows).children(more);
 
         div()
             .p(px(if self.analytics_width > 1138. {26.} else {20.}))
@@ -1726,6 +1745,8 @@ impl LocalPagesView {
                 d.child(
                     div()
                         .id("rankings-expand")
+                        .aria_expanded(expanded)
+                        .flex().items_center().gap(px(4.))
                         .text_size(px(11.5))
                         .text_color(p.primary)
                         .cursor_pointer()
@@ -1735,10 +1756,11 @@ impl LocalPagesView {
                             }),
                         )
                         .child(if expanded {
-                            l(locale, "收起 Top 10 ▲", "Collapse Top 10 ▲")
+                            l(locale, "收起 Top 10", "Collapse Top 10")
                         } else {
-                            l(locale, "展开 Top 10 ▼", "Expand Top 10 ▼")
-                        }),
+                            l(locale, "展开 Top 10", "Expand Top 10")
+                        })
+                        .child(disclosure_chevron(fraction, px(10.), p.primary, false)),
                 )
             })
             .child(
@@ -1758,6 +1780,7 @@ impl LocalPagesView {
         &mut self,
         p: &twilight_ui::BohrPalette,
         today_key: &str,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let locale = ActiveLocaleState::current(cx);
@@ -1925,7 +1948,7 @@ impl LocalPagesView {
         let total_pages = daily_rows.len().div_ceil(page_size).max(1);
         let page = self.analytics_footprint_page.min(total_pages - 1);
 
-        let mut card = div()
+        let card = div()
             .on_children_prepainted(|bounds, _, cx| {
                 twilight_ui::audit::record("analytics-footprint".to_string(), bounds, cx);
             })
@@ -2103,6 +2126,7 @@ impl LocalPagesView {
             .child(
                 div()
                     .on_children_prepainted(|bounds,_,cx|twilight_ui::audit::record("footprint-toggle-table".into(),bounds,cx)).id("footprint-toggle-table")
+                    .aria_expanded(expanded)
                     .text_size(px(11.5))
                     .text_color(p.primary)
                     .cursor_pointer()
@@ -2118,7 +2142,8 @@ impl LocalPagesView {
                     }),
             );
 
-        if expanded {
+        let details = expanded.then(|| {
+            let mut details = div().flex().flex_col().gap(px(14.));
             let mut tbl = div().on_children_prepainted(move |b,_,cx|twilight_ui::audit::record(format!("journal-calendar-page-{}",page+1),b,cx)).id("footprint-days").max_h(px(280.)).overflow_y_scroll().flex().flex_col().gap(px(4.0)).pt(px(6.0)).border_t_1().border_color(p.card_border);
             for d in daily_rows.iter().skip(page * page_size).take(page_size) {
                 tbl = tbl.child(
@@ -2133,7 +2158,7 @@ impl LocalPagesView {
                 );
             }
             if total_pages > 1 {
-                card = card.child(
+                details = details.child(
                     div()
                         .flex()
                         .flex_row()
@@ -2177,10 +2202,10 @@ impl LocalPagesView {
                         ),
                 );
             }
-            card = card.child(tbl);
-        }
-
-        card.into_any_element()
+            details.child(tbl).into_any_element()
+        });
+        let (_, details) = inline_disclosure("journal-footprint", details, self.catalog_motion_ms, 14., window, cx);
+        card.children(details).into_any_element()
     }
 }
 #[cfg(test)]

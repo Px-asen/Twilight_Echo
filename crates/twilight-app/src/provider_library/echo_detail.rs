@@ -37,6 +37,9 @@ use twilight_ui::{
     settings_text_input::{InlineInputOptions, SettingsTextInput},
 };
 
+#[path = "echo_recent.rs"]
+mod recent;
+
 /// Entrance choreography length; entrance frames stop being requested after it.
 const ENTER_END: f32 = 2.6;
 /// Painted row height inside the list's 64px stride.
@@ -44,8 +47,8 @@ const ROW_H: f32 = 60.;
 /// Rows that take part in a staggered reveal; later rows are already in place.
 const REVEAL_ROWS: usize = 24;
 /// The stage's corner radius, which the tide and ripples keep inside.
-const RADIUS: f32 = 28.;
-const MAX_W: f32 = 1440.;
+pub(super) const RADIUS: f32 = 28.;
+pub(super) const MAX_W: f32 = 1440.;
 /// Gap between the title bar and the stage, matching the streaming home.
 const TOP: f32 = 36.;
 /// The column heading; the sticky heading appears once it scrolls away.
@@ -67,11 +70,11 @@ const SORTS: [(&str, &str); 5] = [
 // Small helpers
 // ---------------------------------------------------------------------------------------------
 
-fn string(v: &Value, key: &str) -> String {
+pub(super) fn string(v: &Value, key: &str) -> String {
     v[key].as_str().unwrap_or_default().to_owned()
 }
 
-fn visual_frame() -> Option<f32> {
+pub(super) fn visual_frame() -> Option<f32> {
     std::env::var_os("TWILIGHT_GPUI_PROFILE")
         .is_some()
         .then(|| std::env::var("TWILIGHT_GPUI_VISUAL_FRAME_SECONDS").ok())
@@ -79,7 +82,7 @@ fn visual_frame() -> Option<f32> {
         .and_then(|v| v.trim().parse().ok())
 }
 
-fn typed<E: Styled>(e: E, size: f32, weight: FontWeight) -> E {
+pub(super) fn typed<E: Styled>(e: E, size: f32, weight: FontWeight) -> E {
     e.font_family(HEI).font_weight(weight).text_size(px(size)).line_height(px((size * 1.45).round()))
 }
 
@@ -127,7 +130,7 @@ fn kind_glyph(kind: &str) -> usize {
 }
 
 /// A rounded rectangle as a closed outline.
-fn rrect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Pts {
+pub(super) fn rrect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Pts {
     let r = r.min(w / 2.).min(h / 2.).max(0.);
     let mut p = Vec::with_capacity(128);
     p.extend(arc_pts(x + w - r, y + r, r, -PI / 2., 0.));
@@ -197,7 +200,7 @@ fn tide_levels(d: &Detail, seed: &str) -> (Vec<f32>, bool) {
 }
 
 /// Records an element's bounds under its id and its window-scoped id, as the scoped controls do.
-fn waudit(id: impl Into<String>, inner: impl IntoElement) -> Div {
+pub(super) fn waudit(id: impl Into<String>, inner: impl IntoElement) -> Div {
     let id = id.into();
     div()
         .on_children_prepainted(move |b, w, cx| {
@@ -209,7 +212,7 @@ fn waudit(id: impl Into<String>, inner: impl IntoElement) -> Div {
 
 /// A focusable control with the scoped controls' focus key, so focus survives a switch of
 /// presets and the probes find it in tab order.
-fn ctl(id: impl Into<SharedString>, enabled: bool, w: &mut Window, cx: &mut App) -> (Stateful<Div>, FocusHandle) {
+pub(super) fn ctl(id: impl Into<SharedString>, enabled: bool, w: &mut Window, cx: &mut App) -> (Stateful<Div>, FocusHandle) {
     let id: SharedString = id.into();
     let focus = w
         .use_keyed_state(SharedString::from(format!("streaming-focus-{id}")), cx, |_, cx| cx.focus_handle())
@@ -219,7 +222,7 @@ fn ctl(id: impl Into<SharedString>, enabled: bool, w: &mut Window, cx: &mut App)
     (el, focus)
 }
 
-fn search_mark(color: Hsla, side: f32) -> Canvas<()> {
+pub(super) fn search_mark(color: Hsla, side: f32) -> Canvas<()> {
     canvas(
         |_, _, _| (),
         move |b, _, w, _| {
@@ -236,7 +239,7 @@ fn search_mark(color: Hsla, side: f32) -> Canvas<()> {
     .flex_shrink_0()
 }
 
-fn cross_mark(color: Hsla, side: f32) -> Canvas<()> {
+pub(super) fn cross_mark(color: Hsla, side: f32) -> Canvas<()> {
     canvas(
         |_, _, _| (),
         move |b, _, w, _| {
@@ -252,7 +255,7 @@ fn cross_mark(color: Hsla, side: f32) -> Canvas<()> {
 }
 
 /// Three bars whose lengths turn over as the order flips from ascending to descending.
-fn order_mark(color: Hsla, side: f32, desc: f32) -> Canvas<()> {
+pub(super) fn order_mark(color: Hsla, side: f32, desc: f32) -> Canvas<()> {
     canvas(
         |_, _, _| (),
         move |b, _, w, _| {
@@ -275,20 +278,20 @@ fn order_mark(color: Hsla, side: f32, desc: f32) -> Canvas<()> {
 
 /// Page colours from the theme.
 #[derive(Clone, Copy)]
-struct Kit {
-    dark: bool,
-    page: Hsla,
-    ink: Hsla,
-    mute: Hsla,
-    soft: Hsla,
-    hair: Hsla,
-    field: Hsla,
-    lift: Hsla,
-    fallback: [f32; 3],
+pub(super) struct Kit {
+    pub(super) dark: bool,
+    pub(super) page: Hsla,
+    pub(super) ink: Hsla,
+    pub(super) mute: Hsla,
+    pub(super) soft: Hsla,
+    pub(super) hair: Hsla,
+    pub(super) field: Hsla,
+    pub(super) lift: Hsla,
+    pub(super) fallback: [f32; 3],
 }
 
 impl Kit {
-    fn new(w: &Window, cx: &App) -> Self {
+    pub(super) fn new(w: &Window, cx: &App) -> Self {
         let theme = ActiveThemeState::for_window(w, cx).unwrap_or_else(|| cx.global::<ActiveThemeState>());
         let dark = theme.palette.is_dark;
         let page = Hsla { a: 1., ..theme.tokens.color("surface.app") };
@@ -362,6 +365,8 @@ pub(super) struct Slot {
     watch: Option<gpui::Subscription>,
     seen: (Option<String>, bool),
     pub(super) host_w: Rc<Cell<f32>>,
+    /// The history dial's dots and the dot or row the pointer is on.
+    dial: Rc<recent::DialHit>,
 }
 
 /// Everything the header and rows need for one frame.
@@ -506,10 +511,16 @@ impl Library {
     /// old list.
     pub(super) fn echo_list_on(&self, cx: &App) -> bool {
         let Some(d) = &self.detail else { return false };
-        if d.parts.enabled || matches!(self.sections.songs, Some(twilight_core::NcmSongs::Recent(_))) {
+        if d.parts.enabled {
             return false;
         }
-        if std::env::var_os("TWILIGHT_GPUI_LEGACY_SONG_LISTS").is_some() {
+        self.echo_theme_on(cx)
+    }
+
+    /// Whether the library draws in the Echo language at all: the default preset, outside
+    /// workshop themes, unless `TWILIGHT_GPUI_LEGACY_SONG_LISTS` asks for the old pages.
+    pub(super) fn echo_theme_on(&self, cx: &App) -> bool {
+        if std::env::var_os("TWILIGHT_GPUI_LEGACY_SONG_LISTS").is_some() || twilight_ui::classic_frontend(cx) {
             return false;
         }
         if cx.try_global::<ActiveThemeState>().is_some_and(|t| t.workshop_runtime.is_some()) {
@@ -564,7 +575,13 @@ impl Library {
         let card_id = d.card["id"].to_string();
         let enter_key = format!("{kind}:{card_id}");
         let run_key = format!("{card_id}|{}|{}|{}|{}", d.query, d.sort, d.desc, d.total > 0);
-        let cover_src = if kind == "ranking" { d.row(0).cloned() } else { Some(d.card.clone()) };
+        let cover_src = match kind {
+            "ranking" => d.row(0).cloned(),
+            "recent" => recent::latest_row(d),
+            _ => Some(d.card.clone()),
+        };
+        // While the history reloads it has no rows; hold its colours until the new ones arrive.
+        let hold_tone = kind == "recent" && d.total == 0 && (self.busy || !d.pending.is_empty());
         let current_row = self
             .current
             .as_ref()
@@ -604,6 +621,7 @@ impl Library {
         let fallback = k.fallback;
         let plain = hue_set(&[], fallback);
         let target = match &cover {
+            _ if hold_tone => None,
             Some(url) => cover_info(url, w, cx).ok().map(|info| (url.clone(), hue_set(&info.hues, fallback))),
             None => Some((String::new(), plain)),
         };

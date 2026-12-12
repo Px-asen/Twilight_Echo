@@ -221,6 +221,7 @@ impl LocalPagesView {
             && !self.appearance_preview
             && ActiveThemeState::for_window(w, cx).and_then(|t| t.workshop_runtime.as_ref()).is_none()
             && std::env::var_os("TWILIGHT_GPUI_LEGACY_SONG_LISTS").is_none()
+            && !twilight_ui::classic_frontend(cx)
     }
 
     pub(super) fn render_song_echo(&self, search_focus: FocusHandle, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {

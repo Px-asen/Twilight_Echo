@@ -595,7 +595,10 @@ fn render_win32_caption_button(
             .aria_label(copy.name)
             .aria_disabled(true)
     } else {
+        // Keep the native hit target for Snap Layouts, but don't also run
+        // the Win32 caption fallback after queuing the shell action.
         caption_button(button, copy, ink, action, actions)
+            .on_click(|_, _, cx| cx.stop_propagation())
     };
     let mut node = button_semantic(id, false);
     node.state.disabled = disabled;

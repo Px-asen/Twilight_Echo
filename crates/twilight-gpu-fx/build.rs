@@ -21,6 +21,7 @@ const SHADERS: &[ShaderEntry] = &[
     ShaderEntry { file: "shaders/cover_mipmap.hlsl", entry: "cover_mipmap_vs", target: "vs_4_1", const_name: "COVER_MIPMAP_VS" },
     ShaderEntry { file: "shaders/cover_mipmap.hlsl", entry: "cover_mipmap_ps", target: "ps_4_1", const_name: "COVER_MIPMAP_PS" },
     ShaderEntry { file: "shaders/lyric_viewport_mask.hlsl", entry: "lyric_viewport_mask_ps", target: "ps_4_1", const_name: "LYRIC_VIEWPORT_MASK_PS" },
+    ShaderEntry { file: "shaders/lettering_ink.hlsl", entry: "lettering_ink_ps", target: "ps_4_1", const_name: "LETTERING_INK_PS" },
     ShaderEntry { file: "shaders/appearance_preview.hlsl", entry: "appearance_preview_ps", target: "ps_4_1", const_name: "APPEARANCE_PREVIEW_PS" },
     ShaderEntry { file: "shaders/rhine.hlsl", entry: "rhine_mesh_vs", target: "vs_4_1", const_name: "RHINE_MESH_VS" },
     ShaderEntry { file: "shaders/rhine.hlsl", entry: "rhine_mesh_ps", target: "ps_4_1", const_name: "RHINE_MESH_PS" },

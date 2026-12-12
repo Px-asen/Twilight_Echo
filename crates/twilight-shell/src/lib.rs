@@ -1076,6 +1076,19 @@ impl Render for AppShellView {
             root = root.child(div().absolute().inset_0().child(overlay.clone()));
         }
 
+        let custom_pb_opt = geom.custom_grid.as_ref().map(|g| g.player_bar);
+        let show_player_bar = !geom.player_bar.presentation.hidden
+            && self.model.window.has_player_bar
+            && !(self.model.window.immersive
+                && self.model.window.mv_cinema_active
+                && !self.model.window.mv_cinema_revealed)
+            && custom_pb_opt.is_none_or(|pb| pb.is_some());
+        let bar_region = show_player_bar.then(|| {
+            let mut rect=custom_pb_opt.flatten().unwrap_or(geom.player_bar.bounds);
+            if !(self.model.window.mv_cinema_active && self.model.window.mv_cinema_revealed){rect.y+=geom.player_bar.hidden_translate_y_px*progress;}
+            rect
+        });
+
         // Sidebar navigation (`SideMenu`) positioned over/alongside content (or via custom Workshop grid).
         if show_layer(ShellPreviewLayer::Navigation) && navigation_allowed {
             let offset = if ordinary_navigation { (self.sidebar_motion.slide.position - 1.) *
@@ -1103,6 +1116,7 @@ impl Render for AppShellView {
                             Some(&self.nav_liquid_surface),
                             Some(&sidebar_keys),
                             sidebar_widgets,fade_labels.then_some(label_alpha),
+                            Some((window, cx, bar_region)),
                         ))
                         .child(sidebar_motion::SidebarMotion::mark(self.sidebar_motion.last.clone())),
                 );
@@ -1143,21 +1157,9 @@ impl Render for AppShellView {
             }
         }
 
-        let custom_pb_opt = geom.custom_grid.as_ref().map(|g| g.player_bar);
-        let show_player_bar = !geom.player_bar.presentation.hidden
-            && self.model.window.has_player_bar
-            && !(self.model.window.immersive
-                && self.model.window.mv_cinema_active
-                && !self.model.window.mv_cinema_revealed)
-            && custom_pb_opt.is_none_or(|pb| pb.is_some());
         if !show_player_bar { player_bar::cancel_seek_drag(&self.interaction); }
         // Mirror PlayerBar.useFloatingPanels: a pointer outside the drawer and
         // player dismisses it without consuming the click intended for the page or toolbar.
-        let bar_region = show_player_bar.then(|| {
-            let mut rect=custom_pb_opt.flatten().unwrap_or(geom.player_bar.bounds);
-            if !(self.model.window.mv_cinema_active && self.model.window.mv_cinema_revealed){rect.y+=geom.player_bar.hidden_translate_y_px*progress;}
-            rect
-        });
         *self.interaction.volume_dismiss.lock().unwrap() = (bar_region, self.drawer_modal_open);
         let dismissal = || {
             let actions=self.actions.clone();

@@ -14,6 +14,7 @@ pub mod fluid_backdrop;
 pub mod liquid_glass;
 pub mod lyric_fx;
 pub mod lyric_viewport_mask;
+pub mod lettering_ink;
 pub mod lyric_spring;
 mod mv_stream;
 pub use mv_stream::MvReadAt;

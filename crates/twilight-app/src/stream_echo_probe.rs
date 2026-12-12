@@ -122,7 +122,32 @@ export async function activate(ctx){await ctx.twilight.providers.register({id:'n
  async searchSongs(){return {tracks:[],total:0}}});}
 "#;
 
+/// The stand-in with a signed-in library: a profile, a liked list, owned and saved playlists,
+/// saved albums and artists, and the playlist management methods.
+fn library_script() -> String {
+    SCRIPT
+        .replace(
+            "async checkLogin(){return {loggedIn:true,profile:{userId:42,nickname:'暮色听众'}}},",
+            "async checkLogin(){return {loggedIn:true,profile:{userId:42,nickname:'暮色听众',avatarUrl:cover(13),signature:'在城市的晚风里收集旋律，也收集散场后的安静。',follows:38,followeds:1264}}},",
+        )
+        .replace(
+            "async fetchUserLibrary(){return {created:[],subscribed:[],playlists:[]}},",
+            r"async fetchUserLibrary(){const mine=P.map((name,i)=>({id:900+i,name,cover:cover(i+3),coverSmall:cover(i+3),trackCount:[48,312,96,24,640,158,72,36,210,18,420,64,130,88][i],owned:i<6,creatorName:i<6?'暮色听众':['云上的鲸','听海人','阿夏'][i%3]}));
+  return {playlists:mine,likedPlaylist:{id:800,name:'暮色听众喜欢的音乐',cover:cover(0),coverSmall:cover(0),trackCount:1286,owned:true}}},
+ async fetchSavedAlbums(){const R=['专辑','EP','Single','专辑','专辑','EP','专辑','Single','专辑','EP','专辑','专辑'];
+  return ['夜航','潮汐备忘录','一个人的海','北纬三十度','旧唱片','风的形状','白昼航线','纸月亮','山谷回声','玻璃城','慢车时刻表','冬眠计划'].map((name,i)=>({id:3000+i,name,artist:T[i%T.length][1],cover:cover((i*5+2)%16),releaseType:R[i]}))},
+ async fetchSavedArtists(){return ['岛屿列车','夏川','暮色四重奏','林间小路','Neon Bloom','白鸽乐队','程野','苏晚','雾港','玻璃海'].map((name,i)=>({id:7100+i,name,picUrl:cover((i*7+1)%16)}))},
+ async fetchIntelligenceList(){return []},
+ async createPlaylist(){return {}},
+ async deletePlaylist(){return {}},",
+        )
+}
+
 fn init(dir: &Path, dark: bool, io: &tokio::runtime::Runtime) -> anyhow::Result<Arc<TwilightRuntime>> {
+    init_with(dir, dark, SCRIPT, io)
+}
+
+fn init_with(dir: &Path, dark: bool, script: &str, io: &tokio::runtime::Runtime) -> anyhow::Result<Arc<TwilightRuntime>> {
     let bundled = dir.join("bundled");
     let plugin = bundled.join("ncm-provider");
     fs::create_dir_all(&plugin)?;
@@ -130,7 +155,7 @@ fn init(dir: &Path, dark: bool, io: &tokio::runtime::Runtime) -> anyhow::Result<
         plugin.join("plugin.json"),
         json!({"id":PLUGIN,"name":"网易云音乐源","version":"1.0.0","description":"Echo 截图音源","author":"QA","license":"MIT","main":"index.mjs","type":["provider"],"permissions":["network","library:read"],"engines":{"twilightEcho":">=0.20.0"},"apiVersion":4}).to_string(),
     )?;
-    fs::write(plugin.join("index.mjs"), SCRIPT)?;
+    fs::write(plugin.join("index.mjs"), script)?;
     let tone = if dark { ThemeMode::Dark } else { ThemeMode::Light };
     let rt = super::super::builtins_probe::init_with(dir, tone, false, io, |cfg| {
         cfg.bundled_plugins_dir = Some(bundled.clone());
@@ -167,7 +192,7 @@ fn shoot(h: H, out: &Path, name: &str, cx: &mut AsyncApp) -> anyhow::Result<Valu
         let controls = cx.global::<twilight_ui::audit::NativeUiAudit>().elements.clone();
         let ours = controls
             .iter()
-            .filter(|(k, _)| k.starts_with("disc-") || k.starts_with("legacy-") || k.starts_with("stream-"))
+            .filter(|(k, _)| k.starts_with("disc-") || k.starts_with("legacy-") || k.starts_with("stream-") || k.starts_with("ncm-") || k.starts_with("recent-") || k.starts_with("settings-"))
             .map(|(k, v)| (k.clone(), json!(v)))
             .collect::<serde_json::Map<_, _>>();
         let state = json!({
@@ -370,8 +395,319 @@ async fn list_flow(h: H, out: &Path, tag: &str, motion: bool, cx: &mut AsyncApp)
     Ok(())
 }
 
+/// Opens the library page and waits for the home, the saved shelf and the covers.
+async fn library_ready(h: H, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    h.update(cx, |app, _, cx| {
+        app.set_active_tool(None, cx);
+        app.navigate_page_root("library", true, cx);
+    })?;
+    for _ in 0..120 {
+        frame(h, cx).await?;
+        cx.background_executor().timer(std::time::Duration::from_millis(30)).await;
+        let state = h.update(cx, |app, _, cx| app.provider_library.read(cx).observed())?;
+        if state["provider"] == "ncm" && state["busy"] == false && state["sections"]["savedBusy"] != true {
+            for _ in 0..16 {
+                frame(h, cx).await?;
+            }
+            cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
+            return frames(h, 8, cx).await;
+        }
+    }
+    let state = h.update(cx, |app, _, cx| app.provider_library.read(cx).observed())?;
+    anyhow::bail!("the library never settled: {state}")
+}
+
+async fn library_flow(h: H, out: &Path, tag: &str, motion: bool, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    if motion {
+        h.update(cx, |app, _, cx| {
+            app.set_active_tool(None, cx);
+            app.navigate_page_root("library", true, cx);
+        })?;
+        let start = std::time::Instant::now();
+        for i in 0..16 {
+            shoot(h, out, &format!("{tag}-{i}"), cx)?;
+            eprintln!("{tag}-{i} at {}ms", start.elapsed().as_millis());
+            cx.background_executor().timer(std::time::Duration::from_millis(120)).await;
+        }
+        for i in 0..4 {
+            cx.background_executor().timer(std::time::Duration::from_millis(260)).await;
+            fake_playback(h, true, cx)?;
+            shoot(h, out, &format!("{tag}-live-{i}"), cx)?;
+        }
+        return Ok(());
+    }
+    library_ready(h, cx).await?;
+    let first = shoot(h, out, &format!("{tag}-0"), cx)?;
+    for (id, name) in [("ncm-liked-card", "sleeve"), ("stream-library-stage", "skyline"), ("ncm-liked-play", "play")] {
+        if let Some(at) = centre(&first, id, 0) {
+            let at = if name == "skyline" { (at.0 * 0.7, at.1 + 120.) } else { at };
+            hover_shot(h, out, &format!("{tag}-{name}"), at, cx).await?;
+        }
+    }
+    if let Some(at) = centre(&first, "stream-library-source", 0) {
+        click_at(h, at, cx)?;
+        frames(h, 8, cx).await?;
+        shoot(h, out, &format!("{tag}-source"), cx)?;
+        click_at(h, at, cx)?;
+        pointer(h, 70., 700., cx)?;
+        frames(h, 4, cx).await?;
+    }
+    for i in 1..=6 {
+        scroll(h, -420., cx).await?;
+        cx.background_executor().timer(std::time::Duration::from_millis(200)).await;
+        frames(h, 6, cx).await?;
+        let state = shoot(h, out, &format!("{tag}-{i}"), cx)?;
+        for (id, name) in [("ncm-recent", "tile"), ("stream-card-901", "card"), ("ncm-album-3002", "album"), ("ncm-artist-7101", "artist")] {
+            let name = format!("{tag}-{name}");
+            if out.join(format!("{name}.png")).exists() {
+                continue;
+            }
+            if let Some(at) = centre(&state, id, 0) {
+                hover_shot(h, out, &name, at, cx).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A week of listening, clustered the way people actually listen: the commute, lunch, the
+/// evening, the odd sleepless night, then a thinning tail of older plays.
+fn seed_history(rt: &TwilightRuntime) -> anyhow::Result<usize> {
+    const SONGS: [(&str, &str, &str); 24] = [
+        ("晚风信笺", "岛屿列车", "夜航"),
+        ("雾港", "夏川", "潮汐备忘录"),
+        ("玻璃海", "暮色四重奏", "一个人的海"),
+        ("夏日留声", "林间小路", "北纬三十度"),
+        ("慢车", "Neon Bloom", "慢车时刻表"),
+        ("月台", "白鸽乐队", "旧唱片"),
+        ("旧城散步", "程野 / 苏晚", "风的形状"),
+        ("蓝色时刻", "夏川", "白昼航线"),
+        ("雨后初晴", "岛屿列车", "夜航"),
+        ("北方来信", "白鸽乐队", "旧唱片"),
+        ("海盐汽水", "苏晚", "纸月亮"),
+        ("白昼航线", "暮色四重奏", "白昼航线"),
+        ("星期四的猫", "林间小路", "山谷回声"),
+        ("失眠电台", "Neon Bloom", "玻璃城"),
+        ("橘子灯", "程野", "冬眠计划"),
+        ("鲸落", "岛屿列车", "一个人的海"),
+        ("纸飞机", "苏晚 / 夏川", "纸月亮"),
+        ("霓虹以南", "Neon Bloom", "玻璃城"),
+        ("山谷回声", "暮色四重奏", "山谷回声"),
+        ("第七个春天", "白鸽乐队", "风的形状"),
+        ("潮汐备忘录", "夏川", "潮汐备忘录"),
+        ("北纬三十度", "林间小路", "北纬三十度"),
+        ("冬眠计划", "程野", "冬眠计划"),
+        ("夜航", "岛屿列车", "夜航"),
+    ];
+    let days: [&[(u32, u32)]; 7] = [
+        &[(0, 42), (8, 12), (8, 17), (8, 21), (12, 8), (12, 14), (13, 51), (14, 9), (14, 26)],
+        &[(7, 55), (8, 3), (8, 9), (12, 30), (18, 40), (19, 5), (21, 30), (21, 36), (22, 50), (23, 40)],
+        &[(9, 10), (13, 20), (20, 15), (20, 20), (22, 10)],
+        &[(8, 10), (8, 16), (19, 45), (21, 0), (21, 5), (21, 9)],
+        &[(1, 20), (10, 30), (15, 45), (16, 0), (22, 30)],
+        &[(7, 50), (8, 5), (12, 40), (20, 30)],
+        &[(11, 0), (11, 6), (16, 20), (23, 15)],
+    ];
+    let now = chrono::DateTime::parse_from_rfc3339("2026-12-12T14:30:00+08:00")?;
+    let midnight = now.date_naive().and_hms_opt(0, 0, 0).unwrap();
+    let mut plays = Vec::new();
+    for (back, slots) in days.iter().enumerate() {
+        for &(h, m) in slots.iter() {
+            let at = midnight - chrono::Duration::days(back as i64) + chrono::Duration::hours(h as i64) + chrono::Duration::minutes(m as i64);
+            plays.push(at.and_local_timezone(*now.offset()).unwrap().timestamp_millis());
+        }
+    }
+    for back in [9i64, 12, 20, 35, 60, 400] {
+        let at = midnight - chrono::Duration::days(back) + chrono::Duration::hours(20) + chrono::Duration::minutes(back * 7 % 60);
+        plays.push(at.and_local_timezone(*now.offset()).unwrap().timestamp_millis());
+    }
+    plays.sort_unstable_by(|a, b| b.cmp(a));
+    let rows: Vec<(String, Value, i64)> = plays
+        .iter()
+        .enumerate()
+        .map(|(i, &ms)| {
+            let (title, artist, album) = SONGS[i % SONGS.len()];
+            let local = i % 5 == 3;
+            let id = if local { format!("local-hist-{i}") } else { format!("ncm:6{:04}", i) };
+            let c = format!("cover://sx-{}.png", (i * 7 + 3) % 16);
+            let artists: Vec<Value> = artist.split(" / ").enumerate().map(|(j, name)| json!({"id": 7000 + i * 3 + j, "name": name})).collect();
+            let row = json!({
+                "id": id, "title": title, "artist": artist, "album": album,
+                "duration": 150 + (i * 37) % 140, "cover": c, "coverSmall": c,
+                "source": if local { "local" } else { "ncm" },
+                "artists": artists,
+                "format": if local { "FLAC" } else { "MP3" },
+            });
+            (id, row, ms)
+        })
+        .collect();
+    rt.app().db().write(|tx| {
+        for (id, row, ms) in &rows {
+            tx.execute(
+                "INSERT INTO listening_track_stats(stat_key,track_snapshot_json,last_played_at,updated_at) VALUES(?1,?2,?3,1)",
+                (id, row.to_string(), ms),
+            )?;
+        }
+        Ok(())
+    })?;
+    Ok(rows.len())
+}
+
+/// Pretends a song from the seeded history is playing.
+fn fake_history_playback(h: H, id: &str, playing: bool, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    h.update(cx, |app, _, cx| {
+        app.shell.update(cx, |s, cx| {
+            s.model.playback.track_id = Some(id.into());
+            s.model.playback.is_playing = playing;
+            s.model.playback.position_sec = 71.;
+            s.model.playback.duration_sec = 203.;
+            cx.notify();
+        });
+    })
+}
+
+async fn recent_ready(h: H, total: usize, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    for _ in 0..160 {
+        frame(h, cx).await?;
+        cx.background_executor().timer(std::time::Duration::from_millis(25)).await;
+        let s = h.update(cx, |v, _, cx| v.provider_library.read(cx).observed())?;
+        if s["busy"] == false && s["error"] == "" && s["filtered"] == total {
+            for _ in 0..16 {
+                frame(h, cx).await?;
+            }
+            cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
+            return frames(h, 8, cx).await;
+        }
+    }
+    let s = h.update(cx, |v, _, cx| v.provider_library.read(cx).observed())?;
+    anyhow::bail!("history never settled at {total}: {s}")
+}
+
+async fn recent_flow(h: H, out: &Path, tag: &str, total: usize, motion: bool, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    h.update(cx, |app, _, cx| {
+        app.set_active_tool(None, cx);
+        app.navigate_page_root("recent", true, cx);
+    })?;
+    if motion {
+        let start = std::time::Instant::now();
+        for i in 0..16 {
+            shoot(h, out, &format!("{tag}-{i}"), cx)?;
+            eprintln!("{tag}-{i} at {}ms", start.elapsed().as_millis());
+            cx.background_executor().timer(std::time::Duration::from_millis(120)).await;
+        }
+        for i in 0..4 {
+            cx.background_executor().timer(std::time::Duration::from_millis(260)).await;
+            fake_history_playback(h, "ncm:60000", true, cx)?;
+            shoot(h, out, &format!("{tag}-live-{i}"), cx)?;
+        }
+        return Ok(());
+    }
+    recent_ready(h, total, cx).await?;
+    let first = shoot(h, out, &format!("{tag}-0"), cx)?;
+    if let Some(b) = first["controls"]["recent-echo-dial"][0].as_array() {
+        // The latest play, 14:26 today, sits on the outer ring just past the bottom.
+        let v: Vec<f32> = b.iter().filter_map(|n| n.as_f64().map(|n| n as f32)).collect();
+        let rr = v[2] / 2.;
+        let r = rr * 0.7 - 0.22 * rr * 0.34 / 6.;
+        let a = -std::f32::consts::FRAC_PI_2 + (14. * 60. + 26.) / 1440. * std::f32::consts::TAU;
+        hover_shot(h, out, &format!("{tag}-dial"), (v[0] + rr + r * a.cos(), v[1] + rr + r * a.sin()), cx).await?;
+    }
+    for (id, name) in [("recent-echo-cover", "cover"), ("stream-row-0", "row"), ("stream-play-all", "play")] {
+        if let Some(at) = centre(&first, id, 0) {
+            hover_shot(h, out, &format!("{tag}-{name}"), at, cx).await?;
+        }
+    }
+    if let Some(at) = centre(&first, "recent-echo-day-1", 0) {
+        hover_shot(h, out, &format!("{tag}-day"), at, cx).await?;
+    }
+    for (id, name) in [("ncm-recent-source", "source"), ("ncm-recent-filter", "filter")] {
+        if let Some(at) = centre(&first, id, 0) {
+            click_at(h, at, cx)?;
+            frames(h, 8, cx).await?;
+            pointer(h, 640., 60., cx)?;
+            frames(h, 3, cx).await?;
+            shoot(h, out, &format!("{tag}-{name}"), cx)?;
+            // Away from the popup, so the click only dismisses it.
+            click_at(h, (640., 60.), cx)?;
+            pointer(h, 70., 700., cx)?;
+            frames(h, 6, cx).await?;
+        }
+    }
+    fake_history_playback(h, "ncm:60000", true, cx)?;
+    frames(h, 4, cx).await?;
+    shoot(h, out, &format!("{tag}-playing"), cx)?;
+    for i in 1..=4 {
+        scroll(h, -380., cx).await?;
+        fake_history_playback(h, "ncm:60000", true, cx)?;
+        frames(h, 2, cx).await?;
+        shoot(h, out, &format!("{tag}-{i}"), cx)?;
+    }
+    Ok(())
+}
+
+/// The middle of an audited control, wherever it is in the window.
+fn mid(state: &Value, id: &str) -> Option<(f32, f32)> {
+    let b = state["controls"][id].as_array()?.last()?.as_array()?;
+    let v: Vec<f32> = b.iter().filter_map(|n| n.as_f64().map(|n| n as f32)).collect();
+    (v.len() == 4 && v[2] > 0.).then(|| (v[0] + v[2] / 2., v[1] + v[3] / 2.))
+}
+
+/// Walks every settings section through its rail, shooting the top of each and one screen
+/// further down.
+async fn settings_flow(h: H, out: &Path, tag: &str, motion: bool, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    h.update(cx, |v, _, cx| {
+        v.refresh_settings_projection();
+        v.set_active_tool(Some(TitleBarTool::Settings), cx);
+    })?;
+    if motion {
+        let start = std::time::Instant::now();
+        for i in 0..10 {
+            shoot(h, out, &format!("{tag}-{i}"), cx)?;
+            eprintln!("{tag}-{i} at {}ms", start.elapsed().as_millis());
+            cx.background_executor().timer(std::time::Duration::from_millis(110)).await;
+        }
+        let state = shoot(h, out, &format!("{tag}-ready"), cx)?;
+        if let Some(at) = mid(&state, "settings-nav-playback") {
+            click_at(h, at, cx)?;
+            pointer(h, 640., 60., cx)?;
+            for i in 0..8 {
+                shoot(h, out, &format!("{tag}-switch-{i}"), cx)?;
+                cx.background_executor().timer(std::time::Duration::from_millis(90)).await;
+            }
+        }
+        return Ok(());
+    }
+    frames(h, 20, cx).await?;
+    cx.background_executor().timer(std::time::Duration::from_millis(400)).await;
+    frames(h, 8, cx).await?;
+    let first = shoot(h, out, &format!("{tag}-overview"), cx)?;
+    if let Some(at) = mid(&first, "settings-nav-appearance") {
+        hover_shot(h, out, &format!("{tag}-nav-hover"), at, cx).await?;
+    }
+    scroll(h, -420., cx).await?;
+    shoot(h, out, &format!("{tag}-overview-1"), cx)?;
+    for name in ["general", "appearance", "interface", "lyrics", "playback", "library", "storage", "connections", "hotkeys", "system", "updates"] {
+        let state = shoot(h, out, "probe-scratch", cx)?;
+        let at = mid(&state, &format!("settings-nav-{name}")).ok_or_else(|| anyhow::anyhow!("no rail entry for {name}"))?;
+        click_at(h, at, cx)?;
+        pointer(h, 640., 60., cx)?;
+        frames(h, 16, cx).await?;
+        cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
+        frames(h, 6, cx).await?;
+        shoot(h, out, &format!("{tag}-{name}"), cx)?;
+        scroll(h, -420., cx).await?;
+        shoot(h, out, &format!("{tag}-{name}-1"), cx)?;
+    }
+    let _ = fs::remove_file(out.join("probe-scratch.png"));
+    let _ = fs::remove_file(out.join("probe-scratch.json"));
+    Ok(())
+}
+
 pub(super) fn run(out: PathBuf, stage: &str) -> anyhow::Result<()> {
     let list = stage.starts_with("stream-list");
+    let library = stage.starts_with("stream-lib-") || stage == "stream-lib";
+    let recent = stage.starts_with("stream-recent");
+    let settings = stage.starts_with("stream-settings");
     let dark = stage.ends_with("-dark");
     let motion = stage.ends_with("-motion");
     let size = if stage.ends_with("-narrow") { (820., 760.) } else { (1264., 727.) };
@@ -388,7 +724,8 @@ pub(super) fn run(out: PathBuf, stage: &str) -> anyhow::Result<()> {
         windows::Win32::UI::HiDpi::SetThreadDpiAwarenessContext(windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_UNAWARE);
     }
     let io = tokio::runtime::Runtime::new()?;
-    let rt = init(dir.path(), dark, &io)?;
+    let rt = if library || recent || settings { init_with(dir.path(), dark, &library_script(), &io)? } else { init(dir.path(), dark, &io)? };
+    let seeded = if recent { seed_history(&rt)? } else { 0 };
     let tag = stage.trim_start_matches("stream-").to_string();
     let ret = Arc::new(Mutex::new(None));
     let done = ret.clone();
@@ -414,6 +751,18 @@ pub(super) fn run(out: PathBuf, stage: &str) -> anyhow::Result<()> {
                 frame(h, cx).await?;
                 if size.0 != 1264. {
                     super::super::navigation_motion_probe::resize(h, size.0, size.1, cx).await?;
+                }
+                if library {
+                    pointer(h, 70., 700., cx)?;
+                    return library_flow(h, &out, &tag, motion, cx).await;
+                }
+                if recent {
+                    pointer(h, 70., 700., cx)?;
+                    return recent_flow(h, &out, &tag, seeded, motion, cx).await;
+                }
+                if settings {
+                    pointer(h, 640., 60., cx)?;
+                    return settings_flow(h, &out, &tag, motion, cx).await;
                 }
                 route(h, cx).await?;
                 pointer(h, 70., 700., cx)?;
