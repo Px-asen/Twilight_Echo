@@ -886,6 +886,11 @@ impl PlayingMusicView {
         let border = 1. / window.scale_factor();
         let styles = m.appearance.styles.for_format(self.stage.is_ttml);
         for target in &layout.lines {
+            // Folded lines share the anchor's coordinates and have a tiny positive
+            // opacity. Neither is a reliable visibility test. They take no space.
+            if target.focus_hidden {
+                continue;
+            }
             let i = target.index;
             let line = &m.lines[i];
             let top = self.controller.springs_pos_y[i].current_position();
@@ -904,7 +909,7 @@ impl PlayingMusicView {
             let a = self.actions.clone();
             let layer_style = if hot { &styles.active } else { &styles.normal };
             let mut inside = div().relative().w_full();
-            if layer_style.background_style != LyricsBackgroundStyle::None {
+            if !measurement && layer_style.background_style != LyricsBackgroundStyle::None {
                 let tint = color(&layer_style.background_color, Hsla::transparent_black())
                     .opacity((layer_style.background_opacity / 100.) as f32);
                 let mut panel = div()
@@ -986,7 +991,7 @@ impl PlayingMusicView {
                     window,
                     cx,
                 ))
-                .when(self.stage.full_motion && target.blur > 0.01 && !hot, |d| {
+                .when(!measurement && self.stage.full_motion && target.blur > 0.01 && !hot, |d| {
                     d.child(twilight_ui::BackdropBlur::new(
                         format!("pm-line-depth-{i}"),
                         px(target.blur as f32),
@@ -1116,6 +1121,34 @@ mod tests {
         assert_eq!(controller.last_layout.as_ref().unwrap().lines[4].top,215.);
     }
     #[test]
+    fn focus_culls_folded_lines_without_losing_their_springs() {
+        let (mut model, viewport) = browse_fixture();
+        for i in model.lines.len()..500 {
+            model.lines.push(LyricLineModel {
+                row_key: format!("line-{i}"),
+                start_sec: Some(i as f64 * 2.),
+                end_sec: Some(i as f64 * 2. + 1.8),
+                ..model.lines[0].clone()
+            });
+        }
+        model.position_sec = 500.2;
+        let timeline = build_lyric_timeline(&model.lines);
+        for (mode, count) in [
+            (LyricsFocusLineCount::One, 1),
+            (LyricsFocusLineCount::Three, 3),
+            (LyricsFocusLineCount::Five, 5),
+            (LyricsFocusLineCount::All, model.lines.len()),
+        ] {
+            model.appearance.focus_line_count = mode;
+            let mut controller = PlayingMusicStageController::default();
+            let layout = controller.tick_at(&model, &timeline, 0., true, true, &viewport);
+            assert_eq!(layout.lines.iter().filter(|row| !row.focus_hidden).count(), count);
+            assert!(layout.lines.iter().filter(|row| row.focus_hidden).all(|row| row.blur == 0.));
+            assert_eq!(controller.springs_pos_y.len(), model.lines.len());
+        }
+    }
+
+    #[test]
     fn manual_browse_expands_focus_and_new_wheel_events_use_the_live_anchor() {
         let (mut model,mut viewport)=browse_fixture();
         model.appearance.focus_line_count=LyricsFocusLineCount::One;
@@ -1127,6 +1160,7 @@ mod tests {
         controller.tick_at(&model,&timeline,0.,false,false,&viewport);
         let layout=controller.last_layout.as_ref().unwrap();
         assert!(layout.lines.iter().all(|line|line.opacity>0.01&&line.delay==0.));
+        assert!(layout.lines.iter().all(|line| !line.focus_hidden));
         assert_eq!(layout.lines[5].top-layout.lines[4].top,70.);
         let old=layout.lines[4].top;
         model.position_sec=8.2;
