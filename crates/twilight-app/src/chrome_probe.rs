@@ -304,6 +304,13 @@ pub fn run(out: PathBuf, mode: Option<&str>) -> anyhow::Result<()> {
                         })
                         .await?;
                     shot(h, "05-dock-compact", &out, cx).await?;
+                    // Secondary pages expose Back, not the primary navigation menu.
+                    h.update(cx, |v, _, cx| {
+                        v.set_active_tool(None, cx);
+                        v.navigate_page_root("genres", true, cx);
+                        v.sync_shell_chrome(cx);
+                    })?;
+                    frame(h, cx).await?;
                     pointer(h, "tb-menu", true, cx)?;
                     frame(h, cx).await?;
                     let before = h.update(cx, |v, _, cx| v.shell.read(cx).model.menu_open)?;

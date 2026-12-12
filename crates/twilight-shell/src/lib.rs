@@ -1128,11 +1128,7 @@ impl Render for AppShellView {
                         .top(px(grid.title_bar.y))
                         .w(px(grid.title_bar.width))
                         .h(px(grid.title_bar.height))
-                        .child(render_title_bar_with_theme(
-                            &self.model,
-                            &self.actions,
-                            active_theme.as_ref(),
-                        )),
+                        .child(render_title_bar_with_theme(&self.model, &self.actions, active_theme.as_ref())),
                 );
             } else {
                 root = root.child(
@@ -1142,11 +1138,7 @@ impl Render for AppShellView {
                         .left_0()
                         .right_0()
                         .h(px(TITLEBAR_HEIGHT_PX))
-                        .child(render_title_bar_with_theme(
-                            &self.model,
-                            &self.actions,
-                            active_theme.as_ref(),
-                        )),
+                        .child(title_bar::shell_caption(self, active_theme.as_ref(), window, cx)),
                 );
             }
         }
