@@ -65,7 +65,7 @@ async fn settle(h: Caption, cx: &mut AsyncApp) -> anyhow::Result<()> {
     }
     Ok(())
 }
-fn pointer(h: Caption, id: &str, cx: &mut AsyncApp) -> anyhow::Result<()> {
+fn pointer(h: Caption, id: &str, cx: &mut AsyncApp) -> anyhow::Result<bool> {
     cx.update_window(h.into(), |_, w, cx| {
         hidden(w)?;
         let key = format!("window:{:?}:{id}", w.window_handle().window_id());
@@ -92,7 +92,7 @@ fn pointer(h: Caption, id: &str, cx: &mut AsyncApp) -> anyhow::Result<()> {
             }),
             cx,
         );
-        w.dispatch_event(
+        let release = w.dispatch_event(
             PlatformInput::MouseUp(MouseUpEvent {
                 position,
                 button: MouseButton::Left,
@@ -101,9 +101,8 @@ fn pointer(h: Caption, id: &str, cx: &mut AsyncApp) -> anyhow::Result<()> {
             }),
             cx,
         );
-        Ok::<_, anyhow::Error>(())
-    })??;
-    Ok(())
+        Ok::<_, anyhow::Error>(!release.propagate)
+    })?
 }
 fn capture(
     h: Caption,
@@ -178,7 +177,10 @@ pub(super) async fn run(
     settle(h, cx).await?;
     let mut records = Vec::new();
     for id in ["tb-min", "tb-max", "tb-close"] {
-        pointer(h, id, cx)?;
+        anyhow::ensure!(
+            pointer(h, id, cx)?,
+            "{id} also reached the native caption handler"
+        );
         settle(h, cx).await?;
     }
     anyhow::ensure!(

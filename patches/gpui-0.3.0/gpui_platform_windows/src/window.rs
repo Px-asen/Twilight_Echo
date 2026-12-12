@@ -415,7 +415,8 @@ pub(crate) struct Callbacks {
     pub(crate) display_changed: Cell<Option<Box<dyn FnMut()>>>,
     pub(crate) should_close: Cell<Option<Box<dyn FnMut() -> bool>>>,
     pub(crate) close: Cell<Option<Box<dyn FnOnce()>>>,
-    pub(crate) hit_test_window_control: Cell<Option<Box<dyn FnMut() -> Option<WindowControlArea>>>>,
+    pub(crate) hit_test_window_control:
+        Cell<Option<Box<dyn FnMut(Option<Point<Pixels>>) -> Option<WindowControlArea>>>>,
     pub(crate) appearance_changed: Cell<Option<Box<dyn FnMut()>>>,
 }
 
@@ -968,7 +969,12 @@ impl PlatformWindow for WindowsWindow {
     fn zoom(&self) {
         unsafe {
             if IsWindowVisible(self.inner.hwnd).as_bool() {
-                ShowWindowAsync(self.inner.hwnd, SW_MAXIMIZE).ok().log_err();
+                let command = if self.state.is_maximized() {
+                    SW_NORMAL
+                } else {
+                    SW_MAXIMIZE
+                };
+                ShowWindowAsync(self.inner.hwnd, command).ok().log_err();
             } else if let Some(mut status) = self.state.initial_placement.take() {
                 status.state = WindowOpenState::Maximized;
                 self.state.initial_placement.set(Some(status));
@@ -1045,7 +1051,14 @@ impl PlatformWindow for WindowsWindow {
         self.state.callbacks.close.set(Some(callback));
     }
 
-    fn on_hit_test_window_control(&self, callback: Box<dyn FnMut() -> Option<WindowControlArea>>) {
+    fn on_hit_test_window_control(&self, mut callback: Box<dyn FnMut() -> Option<WindowControlArea>>) {
+        self.on_hit_test_window_control_at(Box::new(move |_| callback()));
+    }
+
+    fn on_hit_test_window_control_at(
+        &self,
+        callback: Box<dyn FnMut(Option<Point<Pixels>>) -> Option<WindowControlArea>>,
+    ) {
         self.inner
             .state
             .callbacks

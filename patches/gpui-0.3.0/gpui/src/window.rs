@@ -2637,13 +2637,17 @@ impl Window {
                     .unwrap_or(DispatchEventResult::default())
             })
         });
-        platform_window.on_hit_test_window_control({
+        platform_window.on_hit_test_window_control_at({
             let mut cx = cx.to_async();
-            Box::new(move || {
+            Box::new(move |position| {
                 handle
                     .update(&mut cx, |_, window, _cx| {
                         for (area, hitbox) in &window.rendered_frame.window_control_hitboxes {
-                            if window.mouse_hit_test.ids.contains(&hitbox.id) {
+                            let hit = match position {
+                                Some(p) => hitbox.bounds.contains(&p) && hitbox.is_hovered_at(p, window),
+                                None => window.mouse_hit_test.ids.contains(&hitbox.id),
+                            };
+                            if hit {
                                 return Some(*area);
                             }
                         }
