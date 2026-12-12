@@ -14,7 +14,7 @@ pub(super) struct TableGeometry {
 /// laying out only the rows inside its actual clipping rectangle.
 pub(super) struct PageRows {
     count: usize,
-    render: Rc<dyn Fn(Range<usize>, &mut Window, &mut App) -> Vec<gpui::AnyElement>>,
+    render: Rc<dyn Fn(Range<usize>, Range<usize>, &mut Window, &mut App) -> Vec<gpui::AnyElement>>,
     scroll: gpui::UniformListScrollHandle,
     geometry: Rc<RefCell<TableGeometry>>,
     stride: f32,
@@ -26,6 +26,14 @@ impl PageRows {
     pub(super) fn new(
         count: usize,
         render: impl Fn(Range<usize>, &mut Window, &mut App) -> Vec<gpui::AnyElement> + 'static,
+        scroll: gpui::UniformListScrollHandle,
+        geometry: Rc<RefCell<TableGeometry>>,
+    ) -> Self {
+        Self::with_visible_range(count, move |range, _, w, cx| render(range, w, cx), scroll, geometry)
+    }
+    pub(super) fn with_visible_range(
+        count: usize,
+        render: impl Fn(Range<usize>, Range<usize>, &mut Window, &mut App) -> Vec<gpui::AnyElement> + 'static,
         scroll: gpui::UniformListScrollHandle,
         geometry: Rc<RefCell<TableGeometry>>,
     ) -> Self {
@@ -84,7 +92,8 @@ impl GpuiElement for PageRows {
         let range = twilight_ui::virtual_list::compute_virtual_table_range(
             self.count, (mask.origin.y - bounds.origin.y).as_f32(), mask.size.height.as_f32(), 0., self.stride, 6,
         );
-        self.rows = (self.render)(range.start..range.end, window, cx);
+        let visible = visible_rows((mask.origin.y - bounds.origin.y).as_f32(), mask.size.height.as_f32(), self.stride, self.count);
+        self.rows = (self.render)(range.start..range.end, visible, window, cx);
         for (index, row) in (range.start..range.end).zip(self.rows.iter_mut()) {
             twilight_ui::audit::record(format!("library-row-{index}"),vec![gpui::Bounds::new(bounds.origin+gpui::point(gpui::px(0.),gpui::px(index as f32*self.stride+2.)),gpui::size(bounds.size.width,gpui::px(self.stride-4.)))],cx);
             row.layout_as_root(gpui::size(gpui::AvailableSpace::Definite(bounds.size.width), gpui::AvailableSpace::Definite(gpui::px(self.stride))), window, cx);
@@ -94,6 +103,23 @@ impl GpuiElement for PageRows {
     fn paint(&mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>, _: gpui::Bounds<gpui::Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
         for row in &mut self.rows { row.paint(window, cx); }
     }
+}
+
+// Unlike overscan, this must be empty when the table is entirely below the hero.
+fn visible_rows(top: f32, height: f32, stride: f32, count: usize) -> Range<usize> {
+    if height <= 0. { return 0..0; }
+    let start = (top / stride).floor() as usize;
+    let end = ((top + height) / stride).ceil() as usize;
+    start.min(count)..end.min(count)
+}
+
+#[test]
+fn visible_rows_exclude_overscan_but_include_partial_rows() {
+    assert_eq!(visible_rows(-300., 200., 68., 50), 0..0);
+    assert_eq!(visible_rows(-150., 200., 68., 50), 0..1);
+    assert_eq!(visible_rows(68., 136., 68., 50), 1..3);
+    assert_eq!(visible_rows(69., 136., 68., 50), 1..4);
+    assert_eq!(visible_rows(690., 136., 68., 10), 10..10);
 }
 
 pub(super) const COMPONENT: &str = "data-v-te-song-list";
@@ -169,7 +195,7 @@ pub(super) fn row_semantic(selected: bool, playing: bool, manual: bool) -> Eleme
 /// Source CSS can override the inline 64px only with !important.
 pub(super) fn row_height(semantic: &Element, window: &Window, cx: &App) -> f32 {
     let Some(context) = current(window, cx) else { return 64.; };
-    let style = context.compute(semantic.clone());
+    let style = context.compute_shared(semantic.clone());
     let length = style.patch.height.unwrap_or(Length::Px(64.));
     match length {
         Length::Px(n) => n,

@@ -9,13 +9,75 @@ const CACHED_RANGES: usize = 4;
 const ROW_BATCH: usize = 64;
 type TrackRow = (usize, Arc<LibraryTrackItem>);
 
+struct PendingCover {
+    index: usize,
+    handle: String,
+    checked: Option<u64>,
+}
+
 struct Page {
     range: Range<usize>,
     rows: Vec<Option<Arc<LibraryTrackItem>>>,
     sample: Option<LibrarySampleWindow>,
     error: Option<RowsReadError>,
-    artwork_revision: u64,
-    has_missing_covers: bool,
+    pending: Vec<PendingCover>,
+}
+
+impl Page {
+    fn loaded(
+        range: Range<usize>,
+        rows: Vec<(usize, LibraryTrackItem)>,
+        sample: Option<LibrarySampleWindow>,
+    ) -> Self {
+        let mut indexed = vec![None; range.len()];
+        let mut pending = Vec::new();
+        for (index, mut row) in rows {
+            if !range.contains(&index) {
+                continue;
+            }
+            if let Some(handle) = row
+                .cover_url
+                .take_if(|s| s.starts_with("twilight-media://image/native-"))
+            {
+                pending.push(PendingCover {
+                    index,
+                    handle,
+                    checked: None,
+                });
+            }
+            indexed[index - range.start] = Some(Arc::new(row));
+        }
+        Self {
+            range,
+            rows: indexed,
+            sample,
+            error: None,
+            pending,
+        }
+    }
+
+    // Only an actual provider handle can become ready. An absent local cover
+    // stays absent until the row source changes, regardless of broker traffic.
+    fn resolve_visible(
+        &mut self,
+        visible: &Range<usize>,
+        revision: u64,
+        mut lookup: impl FnMut(&str) -> Option<Arc<str>>,
+    ) {
+        self.pending.retain_mut(|cover| {
+            if !visible.contains(&cover.index) || cover.checked == Some(revision) {
+                return true;
+            }
+            cover.checked = Some(revision);
+            let Some(uri) = lookup(&cover.handle) else {
+                return true;
+            };
+            if let Some(row) = &mut self.rows[cover.index - self.range.start] {
+                Arc::make_mut(row).cover_url = Some(uri.to_string());
+            }
+            false
+        });
+    }
 }
 
 #[derive(Default)]
@@ -25,7 +87,7 @@ struct State {
     sample: Option<LibrarySampleWindow>,
     loading: bool,
     wanted: Option<Range<usize>>,
-    artwork_revision: u64,
+    artwork: Option<Arc<twilight_core::ArtworkBroker>>,
 }
 
 #[derive(Clone, Default)]
@@ -51,8 +113,16 @@ impl RowCache {
         self.0.borrow().sample.clone()
     }
 
-    pub fn set_artwork_revision(&self, revision: u64) {
-        self.0.borrow_mut().artwork_revision = revision;
+    pub fn set_artwork(&self, broker: Option<&Arc<twilight_core::ArtworkBroker>>) {
+        self.0.borrow_mut().artwork = broker.cloned();
+    }
+
+    pub fn awaiting_artwork(&self) -> bool {
+        self.0
+            .borrow()
+            .pages
+            .iter()
+            .any(|page| !page.pending.is_empty())
     }
 
     pub fn get(
@@ -93,7 +163,14 @@ impl RowCache {
                 page.range.start <= range.start && page.range.end >= range.end
             }
         }) {
-            let page = state.pages.remove(page_index).expect("cached page");
+            let mut page = state.pages.remove(page_index).expect("cached page");
+            if !page.pending.is_empty()
+                && let Some(art) = &state.artwork
+            {
+                page.resolve_visible(&range, art.revision(), |id| {
+                    art.observe(id, twilight_core::ArtworkSize::Row)
+                });
+            }
             let result = if let Some(error) = &page.error {
                 Err(error.clone())
             } else {
@@ -116,16 +193,10 @@ impl RowCache {
                     })
                     .collect())
             };
-            let refresh =
-                page.has_missing_covers && page.artwork_revision != state.artwork_revision;
-            let refresh_range = page.range.clone();
             state.pages.push_front(page);
             // A uniform list can measure a row before asking for the viewport.
             // A cached viewport cancels that speculative request.
             state.wanted = None;
-            if refresh {
-                self.request(&mut state, refresh_range, owner, actions, cx);
-            }
             return result;
         }
 
@@ -149,7 +220,7 @@ impl RowCache {
     }
 
     fn load(&self, owner: EntityId, actions: LocalPagesActions, cx: &mut App) {
-        let (range, source, artwork_revision) = {
+        let (range, source) = {
             let mut state = self.0.borrow_mut();
             if state.loading {
                 return;
@@ -161,7 +232,7 @@ impl RowCache {
                 return;
             };
             state.loading = true;
-            (range, source, state.artwork_revision)
+            (range, source)
         };
         let reader = source.clone();
         let requested = range.clone();
@@ -172,15 +243,7 @@ impl RowCache {
             } else {
                 ((reader.read)(requested.clone())?, None)
             };
-            let mut indexed = vec![None; requested.len()];
-            let mut has_missing_covers = false;
-            for (index, row) in rows {
-                if requested.contains(&index) {
-                    has_missing_covers |= row.cover_url.is_none();
-                    indexed[index - requested.start] = Some(Arc::new(row));
-                }
-            }
-            Ok::<_, RowsReadError>((indexed, sample, has_missing_covers))
+            Ok::<_, RowsReadError>(Page::loaded(requested, rows, sample))
         });
         let cache = Rc::downgrade(&self.0);
         cx.spawn(async move |cx| {
@@ -195,14 +258,7 @@ impl RowCache {
                 .is_some_and(|active| Arc::ptr_eq(&active.read, &source.read))
             {
                 let page = match result {
-                    Ok((rows, sample, has_missing_covers)) => Page {
-                        range,
-                        rows,
-                        sample,
-                        error: None,
-                        artwork_revision,
-                        has_missing_covers,
-                    },
+                    Ok(page) => page,
                     Err(error) => {
                         match &error {
                             RowsReadError::Stale => {
@@ -217,8 +273,7 @@ impl RowCache {
                             rows: Vec::new(),
                             sample: None,
                             error: Some(error),
-                            artwork_revision,
-                            has_missing_covers: false,
+                            pending: Vec::new(),
                         }
                     }
                 };
@@ -230,5 +285,65 @@ impl RowCache {
             let _ = cx.update(|cx| cx.notify(owner));
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn artwork_updates_only_visible_grants_and_preserves_the_previous_frame() {
+        let rows = [
+            None,
+            Some("twilight-media://image/native-one"),
+            Some("file:///local.png"),
+            Some("twilight-media://image/native-two"),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, cover)| {
+            (
+                64 + i,
+                LibraryTrackItem {
+                    cover_url: cover.map(str::to_owned),
+                    ..Default::default()
+                },
+            )
+        })
+        .collect();
+        let mut page = Page::loaded(64..68, rows, None);
+        let previous = page.rows.clone();
+        let mut calls = 0;
+        for _ in 0..50 {
+            page.resolve_visible(&(64..67), 0, |id| {
+                assert!(id.ends_with("one"));
+                calls += 1;
+                None
+            });
+        }
+        assert_eq!(calls, 1);
+        page.resolve_visible(&(64..67), 1, |_| Some("file:///one.png".into()));
+        page.resolve_visible(&(67..68), 1, |id| {
+            assert!(id.ends_with("two"));
+            Some("file:///two.png".into())
+        });
+        assert!(previous[1].as_ref().unwrap().cover_url.is_none());
+        assert!(page.pending.is_empty());
+        page.resolve_visible(&(64..68), 2, |_| panic!("no more pending covers"));
+        let urls: Vec<_> = page
+            .rows
+            .iter()
+            .map(|row| row.as_ref().unwrap().cover_url.as_deref())
+            .collect();
+        assert_eq!(
+            urls,
+            [
+                None,
+                Some("file:///one.png"),
+                Some("file:///local.png"),
+                Some("file:///two.png")
+            ]
+        );
     }
 }

@@ -73,6 +73,30 @@ enum Display {
 }
 const MAX_ENTRIES: usize = 192;
 const MEM_BUDGET: usize = 64 << 20;
+// Encoded cache bytes don't include the RGBA working set of concurrent decoders.
+// All callers run on blocking workers; never wait for pixels on an async executor.
+const DECODE_BUDGET: u64 = 128 << 20;
+static DECODE_BYTES: Mutex<u64> = Mutex::new(0);
+static DECODE_READY: parking_lot::Condvar = parking_lot::Condvar::new();
+
+struct DecodeReservation(u64);
+impl DecodeReservation {
+    fn acquire(bytes: u64) -> Self {
+        let bytes = bytes.min(DECODE_BUDGET);
+        let mut used = DECODE_BYTES.lock();
+        while *used + bytes > DECODE_BUDGET {
+            DECODE_READY.wait(&mut used);
+        }
+        *used += bytes;
+        Self(bytes)
+    }
+}
+impl Drop for DecodeReservation {
+    fn drop(&mut self) {
+        *DECODE_BYTES.lock() -= self.0;
+        DECODE_READY.notify_all();
+    }
+}
 const TTL: Duration = Duration::from_secs(7 * 86400);
 #[derive(Default)]
 struct Grants {
@@ -399,12 +423,14 @@ fn derivative(img: Content, size: ArtworkSize) -> Result<Content, ()> {
     derivative_checked(img, size, false)
 }
 fn derivative_checked(img: Content, size: ArtworkSize, verify: bool) -> Result<Content, ()> {
-    let reader = || {
-        ImageReader::new(Cursor::new(img.bytes.as_ref()))
-            .with_guessed_format()
-            .map_err(|_| ())
-    };
-    let (w, h) = reader()?.into_dimensions().map_err(|_| ())?;
+    use image::ImageDecoder;
+    let mut rd = ImageReader::new(Cursor::new(img.bytes.as_ref()))
+        .with_guessed_format().map_err(|_| ())?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(160 << 20);
+    rd.limits(limits.clone());
+    let mut decoder = rd.into_decoder().map_err(|_| ())?;
+    let (w, h) = decoder.dimensions();
     if w == 0 || h == 0 || w > 16384 || h > 16384 || u64::from(w) * u64::from(h) > 32 * 1024 * 1024
     {
         return Err(());
@@ -412,13 +438,15 @@ fn derivative_checked(img: Content, size: ArtworkSize, verify: bool) -> Result<C
     let target = size.width();
     let passthrough = w <= target || !matches!(img.mime, "image/png" | "image/webp" | "image/jpeg");
     if passthrough && !verify {
+        drop(decoder);
         return Ok(img);
     }
-    let mut rd = reader()?;
-    let mut limits = image::Limits::default();
-    limits.max_alloc = Some(160 << 20);
-    rd.limits(limits);
-    let bitmap = rd.decode().map_err(|_| ())?;
+    // Match ImageReader::decode's output-buffer reservation and decoder limits.
+    limits.reserve(decoder.total_bytes()).map_err(|_| ())?;
+    decoder.set_limits(limits).map_err(|_| ())?;
+    let pixels = u64::from(w) * u64::from(h);
+    let _reservation = DecodeReservation::acquire(decoder.total_bytes().max(pixels * 4));
+    let bitmap = image::DynamicImage::from_decoder(decoder).map_err(|_| ())?;
     if passthrough {
         return Ok(img);
     }
@@ -428,7 +456,7 @@ fn derivative_checked(img: Content, size: ArtworkSize, verify: bool) -> Result<C
             ((u64::from(h) * target as u64) / w as u64).max(1) as u32,
             image::imageops::FilterType::Triangle,
         )
-        .to_rgb8();
+        .into_rgb8();
     let mut out = vec![];
     JpegEncoder::new_with_quality(&mut out, size.quality())
         .encode_image(&bitmap)
@@ -459,4 +487,34 @@ fn raster_svg(bytes: &[u8]) -> Result<Content, ()> {
         mime: "image/png",
         bytes: pix.encode_png().map_err(|_| ())?.into(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn large_decode_waits_for_other_pixels_and_releases_its_budget() {
+        let one = DecodeReservation::acquire(1);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let all = DecodeReservation::acquire(DECODE_BUDGET + 1);
+            tx.send(all.0).unwrap();
+        });
+        assert!(rx.recv_timeout(Duration::from_millis(40)).is_err());
+        drop(one);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), DECODE_BUDGET);
+        worker.join().unwrap();
+
+        // A valid header gets past dimension checks; corrupt the pixel stream itself.
+        let mut png = Cursor::new(Vec::new());
+        image::DynamicImage::new_rgba8(128, 128).write_to(&mut png, ImageFormat::Png).unwrap();
+        let mut bytes = png.into_inner();
+        let idat = bytes.windows(4).position(|w| w == b"IDAT").unwrap();
+        bytes.truncate(idat + 6);
+        assert_eq!(ImageReader::with_format(Cursor::new(&bytes), ImageFormat::Png)
+            .into_dimensions().unwrap(), (128, 128));
+        assert!(normalize(bytes, "image/png").is_err());
+        assert_eq!(*DECODE_BYTES.lock(), 0);
+    }
 }

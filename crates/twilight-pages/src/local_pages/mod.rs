@@ -200,6 +200,19 @@ impl LocalPagesView {
         }
     }
 
+    /// Local files have their own image completion notifications. Only provider
+    /// covers need a redraw when the artwork broker publishes a new revision.
+    pub fn awaiting_artwork(&self) -> bool {
+        match self.model.route {
+            LocalPageRoute::Home => self.online_feed.is_some(),
+            LocalPageRoute::SongList => self.row_cache.awaiting_artwork(),
+            LocalPageRoute::Playlists => self.model.playlists.iter().any(|card| {
+                card.cover_url.as_deref().is_some_and(|url| url.starts_with("twilight-media://image/native-"))
+            }),
+            LocalPageRoute::RecentPlayback | LocalPageRoute::ListeningAnalytics => false,
+        }
+    }
+
     pub fn set_library_rows(&mut self, source: LibraryRowsSource) {
         self.selection.sync_revision(
             source.total,
@@ -229,7 +242,7 @@ impl Render for LocalPagesView {
         } else {
             None
         });
-        self.row_cache.set_artwork_revision(self.playlist_artwork.as_ref().map_or(0, |art| art.revision()));
+        self.row_cache.set_artwork(self.playlist_artwork.as_ref());
         let dark = self.model.theme_mode == ThemeMode::Dark;
         let ink = if dark { rgb(0xf8fafc) } else { rgb(0x111827) };
         if self.model.route == LocalPageRoute::Home

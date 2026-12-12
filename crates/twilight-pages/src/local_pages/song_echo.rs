@@ -337,7 +337,7 @@ impl LocalPagesView {
             let bus = self.actions.clone();
             let ranges = Arc::new(self.selection.selected_ranges.clone());
             let labels = self.online_catalog.as_ref().map(|s| Rc::new(s.labels.clone()));
-            let render_rows = move |range: std::ops::Range<usize>, w: &mut Window, cx: &mut App| -> Vec<AnyElement> {
+            let render_rows = move |range: std::ops::Range<usize>, visible: std::ops::Range<usize>, w: &mut Window, cx: &mut App| -> Vec<AnyElement> {
                 let rows: Vec<Option<(usize, (usize, Arc<LibraryTrackItem>))>> = if let Some(source) = &library_rows {
                     match row_cache.get(source, range.clone(), row_owner, &bus, w, cx) {
                         Ok(rows) => rows.into_iter().map(|row| row.map(|pair| (pair.0, pair))).collect(),
@@ -374,7 +374,7 @@ impl LocalPagesView {
                     };
                     let selected = ranges.iter().any(|&(s, e)| index >= s && index < e);
                     let current = paint.active.as_deref() == Some(t.id.as_str());
-                    live |= current && paint.playing;
+                    live |= current && paint.playing && visible.contains(&display);
                     let label = labels.as_ref().and_then(|m| m.get(&t.id)).cloned();
                     out.push(echo_row(&paint, &mo, &t, display, index, selected, current, label, &bus, w, cx));
                 }
@@ -383,7 +383,7 @@ impl LocalPagesView {
                 }
                 out
             };
-            css::PageRows::new(total, render_rows, self.table_scroll.clone(), self.library_table_geometry.clone()).into_any_element()
+            css::PageRows::with_visible_range(total, render_rows, self.table_scroll.clone(), self.library_table_geometry.clone()).into_any_element()
         };
 
         let column = div()

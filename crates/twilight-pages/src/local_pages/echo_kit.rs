@@ -247,14 +247,17 @@ impl Screen {
 }
 
 thread_local! {
-    static COVERS: RefCell<HashMap<String, Rc<CoverInfo>>> = RefCell::new(HashMap::new());
+    static COVERS: RefCell<HashMap<String, (Instant, Rc<CoverInfo>)>> = RefCell::new(HashMap::new());
     /// A soft round spot, printed when there is no cover to screen.
     static SPOT: Rc<Screen> = Rc::new(spot());
 }
 
 /// The cover's hues and screen once its pixels are loaded. Returns `Err(())` while loading.
 pub fn cover_info(url: &str, w: &mut Window, cx: &mut App) -> Result<Rc<CoverInfo>, ()> {
-    if let Some(hit) = COVERS.with(|t| t.borrow().get(url).cloned()) {
+    if let Some(hit) = COVERS.with(|t| t.borrow_mut().get_mut(url).map(|(used, info)| {
+        *used = Instant::now();
+        info.clone()
+    })) {
         return Ok(hit);
     }
     let data = resolve_image_source(url).use_data(None, w, cx).ok_or(())?;
@@ -270,10 +273,10 @@ pub fn cover_info(url: &str, w: &mut Window, cx: &mut App) -> Result<Rc<CoverInf
     let info = Rc::new(info);
     COVERS.with(|t| {
         let mut t = t.borrow_mut();
-        if t.len() > 256 {
-            t.clear();
+        if t.len() >= 256 && let Some(oldest) = t.iter().min_by_key(|(_, (used, _))| *used).map(|(url, _)| url.clone()) {
+            t.remove(&oldest);
         }
-        t.insert(url.to_string(), info.clone());
+        t.insert(url.to_string(), (Instant::now(), info.clone()));
     });
     Ok(info)
 }
