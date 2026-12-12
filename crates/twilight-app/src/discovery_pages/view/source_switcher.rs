@@ -13,6 +13,11 @@ use twilight_ui::{
     theme_cx::parse_css_color,
 };
 
+/// A provider's display name; the bundled NetEase provider registers an English name.
+pub(in crate::discovery_pages) fn provider_label(p: &Provider) -> String {
+    if p.id == "ncm" { "网易云音乐".into() } else { p.name.clone() }
+}
+
 pub(in crate::discovery_pages) struct SourceSwitcher {
     pub(in crate::discovery_pages) open: bool,
     anchor: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -48,9 +53,9 @@ impl SourceSwitcher {
         let accent_line = accent.opacity(0.34);
         let size = palette.font_size_body;
         let aria = if enabled {
-            format!("切换音源，当前为{}", active.name)
+            format!("切换音源，当前为{}", provider_label(active))
         } else {
-            format!("当前音源：{}", active.name)
+            format!("当前音源：{}", provider_label(active))
         };
         let mut trigger = row()
             .id("disc-provider")
@@ -86,7 +91,7 @@ impl SourceSwitcher {
                 palette.neutral_500
             })
             .child(provider_icon(active, size * (15. / 14.), accent))
-            .child(gpui::div().min_w_0().truncate().child(active.name.clone()));
+            .child(gpui::div().min_w_0().truncate().child(provider_label(active)));
         if enabled {
             trigger = trigger
                 .track_focus(&self.trigger)
@@ -182,7 +187,7 @@ impl SourceSwitcher {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .child(option.name.clone()),
+                            .child(provider_label(option)),
                     )
                     .when(selected, |d| {
                         d.child(prime_icon("check", size * (12. / 14.), accent))

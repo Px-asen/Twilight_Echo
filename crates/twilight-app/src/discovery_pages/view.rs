@@ -7,6 +7,9 @@ use gpui::{
 use twilight_ui::{ActiveThemeState, BohrPalette, icons::prime_icon};
 mod charts;
 mod discover;
+mod echo;
+mod echo_hero;
+mod echo_stations;
 mod home;
 pub(crate) mod flow_section;
 mod legacy_hero;
@@ -270,7 +273,10 @@ impl Render for Pages {
             return crate::streaming_components::panel_motion::panel("streaming-discovery-motion",self.detail_key.clone(),1,
                 div().size_full().child(detail).into_any_element(),self.shell.as_ref(),w,cx);
         }
-        let p = cx.global::<ActiveThemeState>().palette.clone();
+        if self.echo_on(cx) {
+            return self.echo_render(w, cx);
+        }
+        let p =cx.global::<ActiveThemeState>().palette.clone();
         let vw = w.viewport_size().width.as_f32();
         let gutter = if vw <= 900. {
             // The original scroll viewport starts 4 px in; narrow headers
