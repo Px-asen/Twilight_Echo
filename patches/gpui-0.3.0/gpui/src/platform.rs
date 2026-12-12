@@ -66,6 +66,7 @@ use std::borrow::Cow;
 use std::collections::hash_map::Entry;
 use std::hash::{Hash, Hasher};
 use std::io::Cursor;
+use std::num::NonZeroU32;
 use std::ops;
 use std::time::Duration;
 use std::{
@@ -3601,20 +3602,34 @@ pub(crate) fn decode_static_image(
     bytes: &[u8],
     format: image::ImageFormat,
 ) -> Result<SmallVec<[Frame; 1]>> {
+    decode_static_image_at_size(bytes, format, None)
+}
+
+fn decode_static_image_at_size(
+    bytes: &[u8],
+    format: image::ImageFormat,
+    thumbnail_side: Option<NonZeroU32>,
+) -> Result<SmallVec<[Frame; 1]>> {
     let decoder = image::ImageReader::with_format(Cursor::new(bytes), format)
         .into_decoder()
         .context("creating image decoder")?;
-    decode_static_image_from_decoder(decoder)
+    decode_static_image_from_decoder(decoder, thumbnail_side)
 }
 
-pub(crate) fn decode_static_image_from_decoder(
+fn decode_static_image_from_decoder(
     mut decoder: impl image::ImageDecoder,
+    thumbnail_side: Option<NonZeroU32>,
 ) -> Result<SmallVec<[Frame; 1]>> {
     let orientation = decoder
         .orientation()
         .context("reading decoder's orientation")?;
     let mut image = DynamicImage::from_decoder(decoder).context("decoding image")?;
     image.apply_orientation(orientation);
+    if let Some(side) = thumbnail_side
+        && let Some((width, height)) = thumbnail_dimensions(image.width(), image.height(), side)
+    {
+        image = image.thumbnail_exact(width, height);
+    }
 
     let mut data = image.into_rgba8();
     for pixel in data.chunks_exact_mut(4) {
@@ -3624,15 +3639,35 @@ pub(crate) fn decode_static_image_from_decoder(
     Ok(SmallVec::from_elem(Frame::new(data), 1))
 }
 
+// Keep enough pixels on the shorter edge for a square ObjectFit::Cover slot. The longer
+// edge limit bounds storage for panoramic art without changing its crop or aspect ratio.
+fn thumbnail_dimensions(width: u32, height: u32, side: NonZeroU32) -> Option<(u32, u32)> {
+    let short = width.min(height);
+    let long = width.max(height);
+    let side = f64::from(side.get());
+    let scale = (side / f64::from(short)).min(side * 4. / f64::from(long));
+    (scale < 1.).then(|| {
+        let scaled = |original| (f64::from(original) * scale).round().max(1.) as u32;
+        (scaled(width), scaled(height))
+    })
+}
+
 fn decode_animated_frames<'a>(
     decoder: impl image::AnimationDecoder<'a>,
     format_name: &str,
+    thumbnail_side: Option<NonZeroU32>,
 ) -> Result<SmallVec<[Frame; 1]>> {
     let mut frames = SmallVec::new();
 
     for frame in decoder.into_frames() {
         match frame {
             Ok(mut frame) => {
+                if let Some(side) = thumbnail_side
+                    && let Some((width, height)) =
+                        thumbnail_dimensions(frame.buffer().width(), frame.buffer().height(), side)
+                {
+                    *frame.buffer_mut() = image::imageops::thumbnail(frame.buffer(), width, height);
+                }
                 // Convert from RGBA to BGRA.
                 for pixel in frame.buffer_mut().chunks_exact_mut(4) {
                     pixel.swap(0, 2);
@@ -3653,18 +3688,44 @@ fn decode_animated_frames<'a>(
 }
 
 pub(crate) fn decode_gif_image(bytes: &[u8]) -> Result<SmallVec<[Frame; 1]>> {
+    decode_gif_image_at_size(bytes, None)
+}
+
+fn decode_gif_image_at_size(
+    bytes: &[u8],
+    thumbnail_side: Option<NonZeroU32>,
+) -> Result<SmallVec<[Frame; 1]>> {
     let decoder = GifDecoder::new(Cursor::new(bytes))?;
-    decode_animated_frames(decoder, "GIF")
+    decode_animated_frames(decoder, "GIF", thumbnail_side)
 }
 
 pub(crate) fn decode_webp_image(bytes: &[u8]) -> Result<SmallVec<[Frame; 1]>> {
+    decode_webp_image_at_size(bytes, None)
+}
+
+fn decode_webp_image_at_size(
+    bytes: &[u8],
+    thumbnail_side: Option<NonZeroU32>,
+) -> Result<SmallVec<[Frame; 1]>> {
     let mut decoder = WebPDecoder::new(Cursor::new(bytes))?;
 
     if decoder.has_animation() {
         let _ = decoder.set_background_color(Rgba([0, 0, 0, 0]));
-        decode_animated_frames(decoder, "WebP")
+        decode_animated_frames(decoder, "WebP", thumbnail_side)
     } else {
-        decode_static_image_from_decoder(decoder)
+        decode_static_image_from_decoder(decoder, thumbnail_side)
+    }
+}
+
+pub(crate) fn decode_raster_image(
+    bytes: &[u8],
+    format: image::ImageFormat,
+    thumbnail_side: Option<NonZeroU32>,
+) -> Result<SmallVec<[Frame; 1]>> {
+    match format {
+        image::ImageFormat::Gif => decode_gif_image_at_size(bytes, thumbnail_side),
+        image::ImageFormat::WebP => decode_webp_image_at_size(bytes, thumbnail_side),
+        _ => decode_static_image_at_size(bytes, format, thumbnail_side),
     }
 }
 
@@ -3854,6 +3915,44 @@ impl From<String> for ClipboardString {
 mod image_tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn thumbnail_decode_preserves_aspect_ratio_and_limits_panorama_storage() {
+        let image = DynamicImage::new_rgba8(480, 240);
+        let mut bytes = Cursor::new(Vec::new());
+        image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        let side = NonZeroU32::new(64).unwrap();
+        let thumbnail = decode_raster_image(bytes.get_ref(), image::ImageFormat::Png, Some(side))
+            .unwrap();
+        assert_eq!(thumbnail[0].buffer().dimensions(), (128, 64));
+        assert_eq!(thumbnail_dimensions(2000, 100, side), Some((256, 13)));
+        assert_eq!(thumbnail_dimensions(32, 32, side), None);
+    }
+
+    #[test]
+    fn gif_thumbnail_preserves_frames_and_delays() {
+        let mut bytes = Vec::new();
+        let frames = [([255, 0, 0, 255], 50), ([0, 0, 255, 255], 90)].map(|(color, ms)| {
+            Frame::from_parts(
+                image::RgbaImage::from_pixel(128, 128, Rgba(color)),
+                0,
+                0,
+                image::Delay::from_numer_denom_ms(ms, 1),
+            )
+        });
+        image::codecs::gif::GifEncoder::new(&mut bytes)
+            .encode_frames(frames)
+            .unwrap();
+        let full = decode_raster_image(&bytes, image::ImageFormat::Gif, None).unwrap();
+        let thumbnail = decode_raster_image(&bytes, image::ImageFormat::Gif, NonZeroU32::new(64))
+            .unwrap();
+        assert_eq!(thumbnail.len(), 2);
+        for (original, smaller) in full.iter().zip(&thumbnail) {
+            assert_eq!(smaller.buffer().dimensions(), (64, 64));
+            assert_eq!(smaller.delay(), original.delay());
+            assert_eq!(smaller.buffer().get_pixel(0, 0), original.buffer().get_pixel(0, 0));
+        }
+    }
 
     #[test]
     fn test_image_to_image_data_applies_exif_orientation() {

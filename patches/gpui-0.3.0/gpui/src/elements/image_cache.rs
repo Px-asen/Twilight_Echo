@@ -30,6 +30,13 @@ pub struct AnyImageCache {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Result<Arc<RenderImage>, ImageCacheError>>,
+    load_thumbnail_fn: fn(
+        image_cache: &AnyEntity,
+        resource: &Resource,
+        side: Pixels,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Result<Arc<RenderImage>, ImageCacheError>>,
 }
 
 impl<I: ImageCache> From<Entity<I>> for AnyImageCache {
@@ -37,11 +44,22 @@ impl<I: ImageCache> From<Entity<I>> for AnyImageCache {
         Self {
             image_cache: image_cache.into_any(),
             load_fn: any_image_cache::load::<I>,
+            load_thumbnail_fn: any_image_cache::load_thumbnail::<I>,
         }
     }
 }
 
 impl AnyImageCache {
+    pub(crate) fn load_thumbnail(
+        &self,
+        resource: &Resource,
+        side: Pixels,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
+        (self.load_thumbnail_fn)(&self.image_cache, resource, side, window, cx)
+    }
+
     /// Load an image given a resource
     /// returns the result of loading the image if it has finished loading, or None if it is still loading
     pub fn load(
@@ -65,6 +83,17 @@ mod any_image_cache {
     ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
         let image_cache = image_cache.clone().downcast::<I>().unwrap();
         image_cache.update(cx, |image_cache, cx| image_cache.load(resource, window, cx))
+    }
+
+    pub(crate) fn load_thumbnail<I: ImageCache>(
+        image_cache: &AnyEntity,
+        resource: &Resource,
+        side: Pixels,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
+        let image_cache = image_cache.clone().downcast::<I>().unwrap();
+        image_cache.update(cx, |cache, cx| cache.load_thumbnail(resource, side, window, cx))
     }
 }
 
@@ -171,9 +200,24 @@ impl std::fmt::Debug for ImageCacheItem {
 }
 
 impl ImageCacheItem {
+    /// Returns whether this image still has a decode or fetch in progress.
+    pub fn is_loading(&self) -> bool {
+        self.0.is_loading()
+    }
+
     /// Starts loading an image into a new cache entry.
     pub fn new(source: &Resource, cx: &mut App) -> Self {
         let future = AssetLogger::<ImageAssetLoader>::load(source.clone(), cx);
+        Self(CachedLoad::new(future, cx))
+    }
+
+    /// Decodes into a smaller raster before publishing the cache result. The target is in
+    /// device pixels. Animated images keep their frames and delays.
+    pub fn new_thumbnail(source: &Resource, side: std::num::NonZeroU32, cx: &mut App) -> Self {
+        use futures::TryFutureExt as _;
+
+        let future = ImageAssetLoader::load_resource(source.clone(), Some(side), cx)
+            .inspect_err(|error| log::error!("Failed to load asset: {error:?}"));
         Self(CachedLoad::new(future, cx))
     }
 
@@ -199,6 +243,18 @@ pub trait ImageCache: 'static {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Result<Arc<RenderImage>, ImageCacheError>>;
+
+    /// Loads a thumbnail for a square slot with this side length in logical pixels.
+    /// Caches that do not track thumbnail variants use the original image.
+    fn load_thumbnail(
+        &mut self,
+        resource: &Resource,
+        _side: Pixels,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
+        self.load(resource, window, cx)
+    }
 }
 
 /// An object that can create an ImageCache during the render phase.

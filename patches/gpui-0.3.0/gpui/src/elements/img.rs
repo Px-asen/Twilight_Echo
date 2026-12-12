@@ -2,8 +2,7 @@ use crate::{
     AnyElement, AnyImageCache, App, Asset, AssetLogger, Bounds, DefiniteLength, Element, ElementId,
     Entity, GlobalElementId, Hitbox, Image, ImageCache, InspectorElementId, InteractiveElement,
     Interactivity, LayoutId, Length, ObjectFit, Pixels, Point, RenderImage, Resource, SharedString,
-    SharedUri, StyleRefinement, Styled, Task, Window, decode_gif_image, decode_static_image,
-    decode_webp_image, px,
+    SharedUri, StyleRefinement, Styled, Task, Window, decode_raster_image, px,
 };
 use anyhow::{Result, anyhow};
 
@@ -18,6 +17,7 @@ use image::{ImageError, ImageFormat};
 use std::{
     fs,
     io::{self, Read as _},
+    num::NonZeroU32,
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
     str::FromStr,
@@ -215,6 +215,7 @@ pub struct Img {
     source: ImageSource,
     style: ImageStyle,
     image_cache: Option<AnyImageCache>,
+    thumbnail_side: Option<Pixels>,
 }
 
 /// Create a new image element.
@@ -225,10 +226,26 @@ pub fn img(source: impl Into<ImageSource>) -> Img {
         source: source.into(),
         style: ImageStyle::default(),
         image_cache: None,
+        thumbnail_side: None,
     }
 }
 
 impl Img {
+    /// Requests a cached thumbnail for an explicitly sized square slot.
+    /// The cache chooses the physical resolution. Images that use intrinsic dimensions or
+    /// a scale-down fit must retain their original size.
+    pub fn cached_thumbnail(mut self, side: Pixels) -> Self {
+        self.thumbnail_side = Some(side);
+        self
+    }
+
+    fn thumbnail_side(&self) -> Option<Pixels> {
+        match self.style.object_fit {
+            ObjectFit::Cover | ObjectFit::Contain | ObjectFit::Fill => self.thumbnail_side,
+            ObjectFit::None | ObjectFit::ScaleDown => None,
+        }
+    }
+
     /// A list of all format extensions currently supported by this img element
     pub fn extensions() -> &'static [&'static str] {
         // This is the list in [image::ImageFormat::from_extension] + `svg`
@@ -306,6 +323,7 @@ impl Element for Img {
             frame_index: 0,
             replacement: None,
         };
+        let thumbnail_side = self.thumbnail_side();
 
         window.with_optional_element_state(global_id, |state, window| {
             let mut state = state.map(|state| {
@@ -326,12 +344,8 @@ impl Element for Img {
                 |mut style, window, cx| {
                     let mut replacement_id = None;
 
-                    match self.source.use_data(
-                        self.image_cache
-                            .clone()
-                            .or_else(|| window.image_cache_stack.last().cloned()),
-                        window,
-                        cx,
+                    match self.source.use_cached_data(
+                        self.image_cache.as_ref(), thumbnail_side, window, cx,
                     ) {
                         Some(Ok(data)) => {
                             let frame_count = data.frame_count();
@@ -489,7 +503,7 @@ impl Element for Img {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let source = self.source.clone();
+        let thumbnail_side = self.thumbnail_side();
         self.interactivity.paint(
             global_id,
             inspector_id,
@@ -498,12 +512,8 @@ impl Element for Img {
             window,
             cx,
             |style, window, cx| {
-                if let Some(Ok(data)) = source.use_data(
-                    self.image_cache
-                        .clone()
-                        .or_else(|| window.image_cache_stack.last().cloned()),
-                    window,
-                    cx,
+                if let Some(Ok(data)) = self.source.use_cached_data(
+                    self.image_cache.as_ref(), thumbnail_side, window, cx,
                 ) {
                     if data.frame_count() == 0 {
                         return;
@@ -554,6 +564,20 @@ impl InteractiveElement for Img {
 impl StatefulInteractiveElement for Img {}
 
 impl ImageSource {
+    fn use_cached_data(
+        &self,
+        cache: Option<&AnyImageCache>,
+        thumbnail_side: Option<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
+        let cache = cache.or_else(|| window.image_cache_stack.last()).cloned();
+        if let (Some(cache), Self::Resource(resource), Some(side)) = (&cache, self, thumbnail_side) {
+            return cache.load_thumbnail(resource, side, window, cx);
+        }
+        self.use_data(cache, window, cx)
+    }
+
     /// Resolve image data through the same window cache used by `img`. Custom
     /// painters can share decoding, loading invalidation, and resource lifetime.
     pub fn use_data(
@@ -647,13 +671,23 @@ impl Asset for ImageAssetLoader {
         source: Self::Source,
         cx: &mut App,
     ) -> impl Future<Output = Self::Output> + Send + 'static {
+        Self::load_resource(source, None, cx)
+    }
+}
+
+impl ImageAssetLoader {
+    pub(crate) fn load_resource(
+        source: Resource,
+        thumbnail_side: Option<NonZeroU32>,
+        cx: &mut App,
+    ) -> impl Future<Output = Result<Arc<RenderImage>, ImageCacheError>> + Send + 'static {
         let client = cx.http_client();
         // TODO: Can we make SVGs always rescale?
         // let scale_factor = cx.scale_factor();
         let svg_renderer = cx.svg_renderer();
         let asset_source = cx.asset_source().clone();
         async move {
-            let bytes = match source.clone() {
+            let bytes = match source {
                 Resource::Path(path) => read_local_image(&path, MAX_LOCAL_IMAGE_BYTES)?,
                 Resource::Uri(uri) => {
                     fetch_remote_image(client, &uri, MAX_REMOTE_IMAGE_BYTES).await?
@@ -671,11 +705,7 @@ impl Asset for ImageAssetLoader {
             };
 
             if let Ok(format) = image::guess_format(&bytes) {
-                let data = match format {
-                    ImageFormat::Gif => decode_gif_image(&bytes)?,
-                    ImageFormat::WebP => decode_webp_image(&bytes)?,
-                    _ => decode_static_image(&bytes, format)?,
-                };
+                let data = decode_raster_image(&bytes, format, thumbnail_side)?;
 
                 Ok(Arc::new(RenderImage::new(data)))
             } else {
