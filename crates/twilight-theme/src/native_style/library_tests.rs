@@ -374,3 +374,19 @@ fn artist_editors_and_selected_tabs_receive_their_independent_source_scopes() {
     assert_eq!(style.patch.height,None);
     assert_eq!(style.generated_paint_patch().height,Some(Length::Px(3.)));
 }
+
+#[test]
+fn echo_song_list_flattens_the_people_search_card() {
+    let sheet = NativeStylesheet::parse("").unwrap();
+    let defaults = crate::theme_tokens_to_css_variables(&crate::twilight_default_tokens(crate::ThemeTone::PureWhite));
+    let mut tree = ElementTree::default();
+    let body = tree.push(Element::new("body", &[]), None);
+    let page = tree.push(Element::new("div", &["song-echo"]).attribute("data-v-te-song-list", ""), Some(body));
+    let host = tree.push(Element::new("div", &[]), Some(page));
+    let card = tree.push(Element::new("section", &["exploration-search"]).attribute("data-v-te-exploration-search", ""), Some(host));
+    let style = sheet.compute(&tree, card, &defaults);
+    assert_eq!(style.properties["padding-left"], "22px");
+    assert_eq!(style.properties["border-top-left-radius"], "22px");
+    let plain = tree.push(Element::new("section", &["exploration-search"]).attribute("data-v-te-exploration-search", ""), Some(body));
+    assert_eq!(sheet.compute(&tree, plain, &defaults).properties["padding-left"], "16px");
+}

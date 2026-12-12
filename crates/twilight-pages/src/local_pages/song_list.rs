@@ -298,6 +298,9 @@ impl LocalPagesView {
             };
             if let Some(kind) = kind { return self.classification_page(kind, search_focus.clone(), window, cx); }
         }
+        if catalog && self.song_echo_on(window, cx) {
+            return self.render_song_echo(search_focus.clone(), window, cx);
+        }
         let tracks = self.model.tracks.clone();
         let selected_ranges = self.selection.selected_ranges.clone();
         let active_track_id = self.model.active_track_id.clone();
