@@ -1,7 +1,13 @@
 export const SHORTCUT_IDS = [
   'closeWindow',
   'commandPalette',
+  'shortcutHelp',
   'playbackSpace',
+  'seekBackward',
+  'seekForward',
+  'togglePlayingPage',
+  'toggleFavoriteTrack',
+  'toggleMiniPlayer',
   'volumeUp',
   'volumeDown',
   'previous',

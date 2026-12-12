@@ -10,21 +10,34 @@ import { libraryTrack } from './libraryTrack.ts'
 import { toPlaybackQueueSnapshot } from './queueSnapshots.ts'
 import { projectCoreError } from '../projections.ts'
 import { automaticPlaybackTracks, type AutomaticPlaybackAllowed } from './automaticPlayback.ts'
+import { buildOfflineHeartRecommendations, type HeartCandidate } from './offlineHeart.ts'
+
+const MAX_RECENT_ROAM_IDS = 200
 
 export interface HeartProviders {
+  candidates?(seed: TrackData, signal: AbortSignal): Promise<readonly HeartCandidate[]>
   call(
     method: 'fetchUserLibrary' | 'fetchLikedTracksPage' | 'fetchIntelligenceList',
     args: unknown[],
     signal: AbortSignal
   ): Promise<unknown>
 }
-interface Options extends HeartProviders {
+interface Options extends Partial<HeartProviders> {
   automaticPlaybackAllowed?: AutomaticPlaybackAllowed
   queue(): CoreQueueReference | null
   track(): TrackData | null
   append(queueId: string, tracks: TrackData[], current: () => boolean): Promise<number>
   now(): number
   changed(): void
+}
+
+function normalizeQueueCandidate(track: TrackData): TrackData {
+  const snapshot = toPlaybackQueueSnapshot(libraryTrack({ ...track }))
+  if (snapshot.source !== 'local' && snapshot.source !== 'network') {
+    snapshot.filePath = ''
+    snapshot.streamUrl = null
+  }
+  return snapshot
 }
 
 function tracks(value: unknown): TrackData[] {
@@ -46,11 +59,29 @@ export class HeartQueue {
   private retryAfter = 0
   private error: string | null = null
   private closed = false
+  private readonly recentOfflineIds = new Set<string>()
   private readonly options: Options
   constructor(options: Options) {
     this.options = options
   }
 
+  private canUseNcmSeed(track: TrackData | null, playlistId?: number): boolean {
+    return typeof this.options.call === 'function' && track?.source === 'ncm' &&
+      Boolean(track.ncmSongId && track.ncmSongId > 0) && (playlistId === undefined || playlistId > 0)
+  }
+  private canUseOfflineSeed(track: TrackData | null): boolean {
+    return typeof this.options.candidates === 'function' && !!track && track.source !== 'radio' && track.source !== 'podcast'
+  }
+  private rememberOfflineBatch(batch: TrackData[]): void {
+    for (const track of batch) {
+      this.recentOfflineIds.add(track.id)
+      while (this.recentOfflineIds.size > MAX_RECENT_ROAM_IDS) {
+        const oldest = this.recentOfflineIds.values().next().value
+        if (oldest === undefined) break
+        this.recentOfflineIds.delete(oldest)
+      }
+    }
+  }
   attach(context: CoreHeartContext): void {
     this.stop()
     this.context = structuredClone(context)
@@ -62,6 +93,7 @@ export class HeartQueue {
     this.failedWrite = false
     this.retryAfter = 0
     this.error = null
+    this.recentOfflineIds.clear()
   }
   persisted(): CoreHeartContext | undefined {
     return this.context ? structuredClone(this.context) : undefined
@@ -75,7 +107,8 @@ export class HeartQueue {
     const queue = this.options.queue(),
       track = this.options.track()
     const attached = !!this.context && this.context.queueId === queue?.id
-    const available = attached && track?.source === 'ncm'
+    const offlineReady = Boolean(queue) && this.canUseOfflineSeed(track)
+    const available = attached ? track?.source === 'ncm' || this.canUseOfflineSeed(track) : offlineReady
     return {
       available,
       active: attached && !!this.context?.baseQueue,
@@ -106,7 +139,9 @@ export class HeartQueue {
      *  streams it is already playing and no longer owned by the start command. */
     useSignal(signal: AbortSignal): void
   }> {
-    const library = (await this.options.call('fetchUserLibrary', [], signal)) as {
+    if (!this.options.call) throw new Error('NCM liked playlist is unavailable')
+    const call = this.options.call.bind(this.options)
+    const library = (await call('fetchUserLibrary', [], signal)) as {
       likedPlaylist?: { id?: unknown }
     }
     signal.throwIfAborted()
@@ -123,7 +158,7 @@ export class HeartQueue {
     const nextBatch = async (): Promise<LibraryQueueSeedPage | null> => {
       if (exhausted) return null
       pageSignal.throwIfAborted()
-      const page = (await this.options.call(
+      const page = (await call(
         'fetchLikedTracksPage',
         [offset, 200, false],
         pageSignal
@@ -167,22 +202,33 @@ export class HeartQueue {
       }
     }
   }
-  async fetch(playlistId: number, seed: TrackData, signal: AbortSignal): Promise<TrackData[]> {
-    if (seed.source !== 'ncm' || !seed.ncmSongId) throw new Error('Heart mode requires an NCM seed')
-    const result = await this.options.call(
-      'fetchIntelligenceList',
-      [
-        {
-          songId: seed.ncmSongId,
-          playlistId,
-          startSongId: seed.ncmSongId,
-          count: 20
-        }
-      ],
-      signal
-    )
+  private async fetchOfflineRecommendations(seed: TrackData, signal: AbortSignal): Promise<TrackData[]> {
+    const pool = await this.options.candidates!(seed, signal)
     signal.throwIfAborted()
-    return automaticPlaybackTracks(tracks(result), this.options.automaticPlaybackAllowed, signal)
+    const ranked = buildOfflineHeartRecommendations(seed, pool, {
+      count: 40, now: this.options.now(), excludeIds: this.recentOfflineIds
+    }).map(normalizeQueueCandidate)
+    const allowed = await automaticPlaybackTracks(ranked, this.options.automaticPlaybackAllowed, signal)
+    const batch = allowed.slice(0, 20)
+    this.rememberOfflineBatch([seed, ...batch])
+    return batch
+  }
+  async fetch(playlistId: number, seed: TrackData, signal: AbortSignal): Promise<TrackData[]> {
+    if (this.canUseNcmSeed(seed, playlistId)) {
+      try {
+        const result = await this.options.call!('fetchIntelligenceList', [
+          { songId: seed.ncmSongId, playlistId, startSongId: seed.ncmSongId, count: 20 }
+        ], signal)
+        signal.throwIfAborted()
+        const onlineBatch = await automaticPlaybackTracks(tracks(result), this.options.automaticPlaybackAllowed, signal)
+        if (onlineBatch.length > 0 || !this.canUseOfflineSeed(seed)) return onlineBatch
+      } catch (error) {
+        signal.throwIfAborted()
+        if (!this.canUseOfflineSeed(seed)) throw error
+      }
+    }
+    if (this.canUseOfflineSeed(seed)) return this.fetchOfflineRecommendations(seed, signal)
+    throw new Error('Heart mode requires an NCM seed')
   }
   refill(explicit = false): Promise<number> {
     if (this.pending) return this.pending
@@ -199,9 +245,8 @@ export class HeartQueue {
       (!explicit && this.options.now() < this.retryAfter)
     )
       return Promise.resolve(0)
-    // Source recovery can keep this recommendation occurrence playing locally.
-    // It remains an automatic queue, but a local decoder is not a provider seed.
-    if (seed.source !== 'ncm' || !seed.ncmSongId) {
+    const canSeed = this.canUseNcmSeed(seed, context.likedPlaylistId) || this.canUseOfflineSeed(seed)
+    if (!canSeed) {
       if (explicit) return Promise.reject(new Error('Heart mode requires an NCM seed'))
       return Promise.resolve(0)
     }

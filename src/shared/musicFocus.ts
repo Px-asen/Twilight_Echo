@@ -20,8 +20,12 @@ export type MusicFocusNode =
   | { notPlayedWithinDays: number }
   | { classification: { dimension: ClassificationDimension; values: string[] } }
   | { text: string }
-export type MusicFocusSortField = 'title' | 'artist' | 'personalRating' | 'lastPlayed' | 'releaseYear'
+export const MUSIC_FOCUS_SORT_FIELDS = ['title', 'artist', 'personalRating', 'lastPlayed', 'releaseYear',
+  'addedAt', 'playCount', 'bpm', 'duration', 'sampleRate', 'random'] as const
+export type MusicFocusSortField = typeof MUSIC_FOCUS_SORT_FIELDS[number]
+export const MAX_MUSIC_FOCUS_QUERY_LIMIT = 10_000
 export interface MusicFocusQuery {
+  limit?: number
   version: 1; entity: 'recording' | 'release'; scope?: 'library' | 'catalog'; where?: MusicFocusNode
   sort?: Array<{ field: MusicFocusSortField; direction: 'asc' | 'desc' }>
 }
@@ -97,8 +101,9 @@ function number(v: unknown, extra: string[] = []): boolean {
 }
 export const normalizeMusicFocusName = (v: string): string => v.normalize('NFKC').trim().replace(/\s+/gu, ' ').toLocaleLowerCase('en-US')
 export function validMusicFocusQuery(value: unknown): value is MusicFocusQuery {
-  if (!record(value) || !keys(value, 'version', 'entity', 'scope', 'where', 'sort') || value.version !== 1 ||
-    !['recording', 'release'].includes(String(value.entity)) || (value.scope !== undefined && !['library', 'catalog'].includes(String(value.scope)))) return false
+  if (!record(value) || !keys(value, 'version', 'entity', 'scope', 'where', 'sort', 'limit') || value.version !== 1 ||
+    !['recording', 'release'].includes(String(value.entity)) || (value.scope !== undefined && !['library', 'catalog'].includes(String(value.scope))) ||
+    (value.limit !== undefined && (!uint(value.limit) || value.limit < 1 || value.limit > MAX_MUSIC_FOCUS_QUERY_LIMIT))) return false
   let leaves = 0, nodes = 0
   const node = (v: unknown, depth: number): boolean => {
     if (++nodes > 512 || depth > 8 || !record(v) || Object.keys(v).length !== 1) return false
@@ -130,7 +135,7 @@ export function validMusicFocusQuery(value: unknown): value is MusicFocusQuery {
     return false
   }
   return (value.where === undefined || node(value.where, 1)) && (value.sort === undefined || (Array.isArray(value.sort) && value.sort.length >= 1 && value.sort.length <= 5 &&
-    value.sort.every(s => record(s) && keys(s, 'field', 'direction') && ['title', 'artist', 'personalRating', 'lastPlayed', 'releaseYear'].includes(String(s.field)) && ['asc', 'desc'].includes(String(s.direction))) &&
+    value.sort.every(s => record(s) && keys(s, 'field', 'direction') && (MUSIC_FOCUS_SORT_FIELDS as readonly string[]).includes(String(s.field)) && ['asc', 'desc'].includes(String(s.direction))) &&
     new Set(value.sort.map(s => s.field)).size === value.sort.length))
 }
 const STATE_KEYS = ['savedRevision', 'catalogRevision', 'contentRevision', 'genresRevision', 'metadataRevision', 'ratingsRevision', 'preferencesRevision', 'tagsRevision', 'linkRevision', 'historyRevision'] as const

@@ -2,10 +2,12 @@ import type {
   AudioDeviceOption,
   AudioOutputId,
   AudioProcessingSettings,
+  HeadphoneCompensationSettings,
   OutputConfig
 } from './audioEngineTypes.ts'
 import { normalizeOutputConfig } from './audioOutputConfig.ts'
 import { normalizeDsdRouteSettings } from './audioProcessingOptions.ts'
+import { normalizeHeadphoneCompensationSettings } from './headphoneCompensation.ts'
 import { normalizeDspOutputStage, type DspOutputStageConfig } from './dspGraph.ts'
 import { deviceOptionsForOutput } from './audioDeviceRouting.ts'
 
@@ -39,6 +41,7 @@ export interface AudioDeviceProfile {
   outputStage: DspOutputStageConfig
   processing: DeviceProfileProcessing
   dspSceneId: string | null
+  headphoneCompensation?: HeadphoneCompensationSettings
   autoApply: boolean
 }
 
@@ -131,6 +134,7 @@ export function normalizeAudioDeviceProfile(value: unknown): AudioDeviceProfile 
     volumeCeiling: volume(raw.volumeCeiling, 0.7),
     outputStage: normalizeDspOutputStage(raw.outputStage),
     processing: normalizeDeviceProfileProcessing(raw.processing),
+    headphoneCompensation: normalizeHeadphoneCompensationSettings(raw.headphoneCompensation),
     dspSceneId: text(raw.dspSceneId, 128) || null,
     autoApply: raw.autoApply === true
   }

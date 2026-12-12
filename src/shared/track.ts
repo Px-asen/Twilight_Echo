@@ -37,6 +37,21 @@ export interface TrackData {
   album: string
   releaseDate?: string
   genre?: string | null
+  genres?: string[]
+  composer?: string
+  conductor?: string
+  lyricist?: string
+  work?: string
+  movement?: string
+  discSubtitle?: string
+  initialKey?: string
+  comment?: string
+  relativePath?: string
+  hasEmbeddedLyrics?: boolean
+  localLyricsUri?: string
+  embeddedLyricsText?: string
+  measuredIntegratedLufs?: number
+  measuredTruePeakDb?: number
   albumArtist?: string
   albumId?: string
   filePath: string

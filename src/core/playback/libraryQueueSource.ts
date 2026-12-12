@@ -223,7 +223,8 @@ export class LibraryQueueSource {
         }
         return { ...result, queue: { ...result.queue } }
       } catch (error) {
-        if (this.current(attachment)) {
+        if (this.current(attachment) && (error as { code?: string })?.code !== 'NOT_FOUND' &&
+          (error as { code?: string })?.code !== 'INVALID_REQUEST') {
           // A timeout or worker crash may have committed. Never replay the edit;
           // require an authoritative refresh before the next explicit command.
           this.requiresRefresh = true

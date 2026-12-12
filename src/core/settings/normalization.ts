@@ -178,6 +178,8 @@ const BASE_SETTINGS: AppSettings = {
   onlineLyricsFallback: false,
   smtcEnabled: true,
   discordRpcEnabled: false,
+  dynamicIslandEnabled: false,
+  telemetryEnabled: true,
   accentColor: 'blue',
   lightAccentColor: 'blue',
   darkAccentColor: 'blue',
@@ -248,6 +250,7 @@ const BASE_SETTINGS: AppSettings = {
   audioDevice: 'auto',
   audioExclusiveMode: false,
   audioExclusiveAutoRelease: false,
+  pauseOnOutputDisconnect: true,
   autoMixMode: 'off',
   autoMixStemMode: 'auto',
   autoMixStemDevice: 'auto',
@@ -763,6 +766,8 @@ export function normalizeAppSettings(
     onlineLyricsFallback: settings.onlineLyricsFallback === true,
     smtcEnabled: settings.smtcEnabled !== false,
     discordRpcEnabled: settings.discordRpcEnabled === true,
+    dynamicIslandEnabled: settings.dynamicIslandEnabled === true,
+    telemetryEnabled: settings.telemetryEnabled !== false,
     accentColor: normalizeAccentColor(
       settings.lightAccentColor ?? DEFAULT_SETTINGS.lightAccentColor
     ),
@@ -798,6 +803,7 @@ export function normalizeAppSettings(
     audioDevice: normalizeAudioDevice(settings.audioDevice),
     audioExclusiveMode: settings.audioExclusiveMode === true,
     audioExclusiveAutoRelease: settings.audioExclusiveAutoRelease === true,
+    pauseOnOutputDisconnect: settings.pauseOnOutputDisconnect !== false,
     autoMixMode: normalizeAutoMixMode(settings.autoMixMode),
     autoMixStemMode: normalizeAutoMixStemMode(settings.autoMixStemMode),
     autoMixStemDevice: normalizeAutoMixStemDevice(settings.autoMixStemDevice),

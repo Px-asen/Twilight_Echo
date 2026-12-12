@@ -669,6 +669,61 @@ test('library sync replaces or merges membership without touching the queue', as
   assert.deepEqual(search.items.map((item) => item.id), ['d'])
 })
 
+test('Android scans keep large and platform-owned libraries out of the playback checkpoint', async () => {
+  const platform = createFakePlatform()
+  const h = createEmbeddedHarness({ platform })
+  await h.boot({ epoch: 'scan' })
+  for (const [count, persist, saved] of [[200, true, 200], [201, true, 0], [2, false, 0]]) {
+    const tracks = Array.from({ length: count }, (_, i) => wireTrack(String(i)))
+    const result = await h.value('library.syncTracks', { tracks, persist })
+    assert.equal(result.snapshot.libraryTrackCount, count)
+    assert.equal(JSON.parse(platform.stored).tracks.length, saved)
+  }
+})
+
+test('Android playlist import resolves SAF paths and round-trips inline favorites and metadata', async () => {
+  const h = createEmbeddedHarness({ platform: createFakePlatform() })
+  await h.boot({ epoch: 'playlist' })
+  const track = wireTrack('saf', {
+    relativePath: 'Album/song.flac', hasEmbeddedLyrics: true, embeddedLyricsText: '[00:01]Line',
+    localLyricsUri: 'content://lyrics/song', measuredIntegratedLufs: -15.5, replayGainTrackGainDb: -3
+  })
+  const fav = await h.value('playlists.toggleFavorite', { track })
+  assert.deepEqual(fav.snapshot.favoriteTrackIds, ['saf'])
+  const result = await h.value('playlists.importDocument', {
+    fileName: 'mix.m3u8', contents: '#EXTM3U\nMusic/Album/SONG.flac\nAlbum/song.flac\nmissing.mp3\n',
+    resolvedTracks: [track]
+  })
+  assert.equal(result.importedCount, 1)
+  assert.equal(result.unresolvedEntries, 1)
+  assert.deepEqual(result.snapshot.playlists[0].trackIds, ['saf'])
+  for (const format of ['m3u8', 'pls']) {
+    const data = await h.value('playlists.export', { playlistId: result.playlistId, format }, 'query')
+    assert.match(data.contents, /Album\/song\.flac/)
+  }
+  await h.value('playback.replaceQueue', { tracks: [track], startIndex: 0, play: true })
+  const current = (await h.snapshot()).track
+  for (const key of ['relativePath', 'hasEmbeddedLyrics', 'embeddedLyricsText', 'localLyricsUri',
+    'measuredIntegratedLufs', 'replayGainTrackGainDb']) assert.equal(current[key], track[key], key)
+})
+
+test('Android stale queue edits leave the playing selection and revision intact', async () => {
+  const h = await bootWithQueue()
+  const { id, revision, occurrenceId } = (await h.snapshot()).queue
+  for (const edit of [
+    { kind: 'remove', entryIds: [occurrenceId, 'stale'] },
+    { kind: 'move', entryId: occurrenceId, beforeEntryId: 'stale' }
+  ]) {
+    const response = await h.request('queue.edit', { id, revision, edit })
+    assert.equal(response.ok, false)
+    const after = await h.snapshot()
+    assert.equal(after.queue.revision, revision)
+    assert.equal(after.queue.occurrenceId, occurrenceId)
+    assert.equal(after.queue.total, 3)
+    assert.equal(after.playback.state, 'playing')
+  }
+})
+
 test('playlists, favorites and collections go through the Core playlist service', async () => {
   const h = await bootWithQueue()
   let snapshot = (await h.value('playlists.create', { name: 'Commute', trackIds: ['a', 'b'] })).snapshot

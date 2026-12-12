@@ -62,7 +62,7 @@ const oneOf = (v: unknown, values: readonly unknown[]) => values.includes(v)
 const keys = (v: RecordValue, allowed: string[]) =>
   Object.keys(v).every((key) => allowed.includes(key))
 const optional = (v: unknown, check: (v: unknown) => boolean) => v === undefined || check(v)
-const strings = (v: unknown, count = LIBRARY_MAX_PAGE_SIZE, length = 32_768) =>
+const strings = (v: unknown, count = LIBRARY_MAX_PAGE_SIZE, length = 32_768): v is string[] =>
   Array.isArray(v) && v.length <= count && v.every((s) => text(s, length))
 const modes = ['sequential', 'listLoop', 'repeat', 'shuffle', 'heart']
 
@@ -371,7 +371,7 @@ function edit(v: unknown): boolean {
     case 'remove':
       return (
         keys(v, ['kind', 'entryIds']) &&
-        strings(v.entryIds, LIBRARY_MAX_PAGE_SIZE, MAX_QUEUE_OCCURRENCE_ID_LENGTH)
+        strings(v.entryIds, LIBRARY_MAX_PAGE_SIZE, MAX_QUEUE_OCCURRENCE_ID_LENGTH) && v.entryIds.length > 0
       )
     case 'move':
       return (
@@ -2039,27 +2039,43 @@ function tagPatch(value: unknown): boolean {
     !keys(value, [
       'title',
       'artist',
+      'artists',
       'album',
       'albumArtist',
+      'albumArtists',
       'track',
       'disc',
       'year',
       'genre',
+      'genres', 'composer', 'conductor', 'lyricist', 'work', 'movement', 'discSubtitle',
+      'bpm', 'initialKey', 'isrc', 'comment',
       'coverBase64'
     ])
   )
     return false
-  return Object.entries(value).every(([key, value]) =>
-    ['track', 'disc', 'year'].includes(key)
-      ? uint(value) && value >= 1 && value <= 9999
-      : key === 'coverBase64'
-        ? typeof value === 'string' &&
-          value.length > 0 &&
-          value.length <= 11_184_812 &&
-          value.length % 4 === 0 &&
-          /^[A-Za-z0-9+/]*={0,2}$/.test(value)
-        : typeof value === 'string' && value.length <= 1024
-  )
+  return Object.entries(value).every(([key, fieldValue]) => {
+    if (['track', 'disc', 'year'].includes(key)) {
+      return uint(fieldValue) && fieldValue >= 1 && fieldValue <= 9999
+    }
+    if (key === 'bpm') {
+      return typeof fieldValue === 'number' && Number.isFinite(fieldValue) && fieldValue >= 1 && fieldValue <= 999
+    }
+    if (['artists', 'albumArtists', 'genres'].includes(key)) {
+      return Array.isArray(fieldValue) && fieldValue.length >= 1 && fieldValue.length <= 64 &&
+        fieldValue.every(item => typeof item === 'string' && item.trim().length > 0 && item.length <= 1024 && !item.includes('\0'))
+    }
+    if (key === 'coverBase64') {
+      return typeof fieldValue === 'string' && fieldValue.length > 0 && fieldValue.length <= 11_184_812 &&
+        fieldValue.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/.test(fieldValue)
+    }
+    if (key === 'comment') {
+      return typeof fieldValue === 'string' && fieldValue.length <= 4096 && !fieldValue.includes('\0')
+    }
+    if (key === 'initialKey' || key === 'isrc') {
+      return typeof fieldValue === 'string' && fieldValue.length <= 64 && !fieldValue.includes('\0')
+    }
+    return typeof fieldValue === 'string' && fieldValue.length <= 1024 && !fieldValue.includes('\0')
+  })
 }
 
 function pluginId(value: unknown): value is string {

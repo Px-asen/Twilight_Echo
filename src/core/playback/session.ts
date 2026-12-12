@@ -2908,9 +2908,13 @@ export class CorePlaybackSession {
               duration: selected?.duration ?? 0
             }
             this.restored = true
+          } else if (!this.detachedHeartTrack && selected && this.mapping.length > 0) {
+            const ref = this.controller.reference()
+            if (ref) this.mapping = [ref.index]
           }
         } catch (error) {
-          await this.failStopped(error)
+          if ((error as { code?: string })?.code !== 'NOT_FOUND' &&
+            (error as { code?: string })?.code !== 'INVALID_REQUEST') await this.failStopped(error)
           throw error
         }
       })

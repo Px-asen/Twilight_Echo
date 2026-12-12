@@ -128,6 +128,7 @@ export function toPlaylistTrackSnapshot(track: Track): Track {
     ...(track.trackNumber !== undefined ? { trackNumber: track.trackNumber } : {}),
     filePath: track.filePath,
     fileName: track.fileName,
+    ...(track.relativePath !== undefined ? { relativePath: track.relativePath } : {}),
     ...(track.dir !== undefined ? { dir: track.dir } : {}),
     ...(track.subTrack !== undefined ? { subTrack: track.subTrack } : {}),
     ...(track.cueRange !== undefined ? { cueRange: { ...track.cueRange } } : {}),

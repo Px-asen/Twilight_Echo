@@ -49,7 +49,22 @@ export interface CoreRemovalDatabase {
 export type CoreLibrarySelectionPage = Omit<LibrarySelectionPage, 'rows'> & {
   rows: Array<Omit<LibrarySelectionPage['rows'][number], 'track'> & { track: CoreTrackView }>
 }
-export type CoreTagPatch = Omit<LocalLibraryTagPatch, 'coverData'> & { coverBase64?: string }
+export type CoreTagPatch = Omit<LocalLibraryTagPatch, 'coverData'> & {
+  artists?: string[]
+  albumArtists?: string[]
+  genres?: string[]
+  composer?: string
+  conductor?: string
+  lyricist?: string
+  work?: string
+  movement?: string
+  discSubtitle?: string
+  bpm?: number
+  initialKey?: string
+  isrc?: string
+  comment?: string
+  coverBase64?: string
+}
 export interface CoreTagWrite {
   selectionId: string
   /** Common batch edits, or per-track overrides, resolve to distinct selected physical files. */

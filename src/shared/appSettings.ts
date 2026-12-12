@@ -251,6 +251,8 @@ export interface AppSettings {
   onlineLyricsFallback: boolean
   smtcEnabled: boolean
   discordRpcEnabled: boolean
+  dynamicIslandEnabled?: boolean
+  telemetryEnabled?: boolean
   accentColor: string
   lightAccentColor: string
   darkAccentColor: string
@@ -286,6 +288,7 @@ export interface AppSettings {
   audioDevice: string
   audioExclusiveMode: boolean
   audioExclusiveAutoRelease: boolean
+  pauseOnOutputDisconnect?: boolean
   audioOutputConfig: OutputConfig
   audioDeviceProfiles: import('./audioDeviceProfiles.ts').AudioDeviceProfileSettings
   audioProcessing: AudioProcessingSettings

@@ -39,6 +39,7 @@ import {
   type PlaybackBookmarksDocument
 } from '../shared/playbackBookmarks.ts'
 import type { Playlist } from '../shared/playlists.ts'
+import { createPlaylistDocumentWriter, parsePlaylistDocument, type PlaylistFileFormat } from '../shared/playlistLifecycle.ts'
 import type { TrackData } from '../shared/track.ts'
 import { LIBRARY_PAGE_SIZE } from '../shared/libraryDatabase.ts'
 import { normalizeCueRange, type CueRange } from '../shared/cue.ts'
@@ -789,6 +790,7 @@ function wireTrack(rt: Runtime, view: Json): Json {
   setOpt(track, 'bpm', optPositiveNum(merged.bpm))
   setOpt(track, 'isrc', optStr(merged.isrc))
   setOpt(track, 'catalog', optStr(merged.catalog))
+  copyPortableMetadata(track, merged)
   setOpt(track, 'cueRange', normalizeCueRange(merged.cueRange) ?? undefined)
   return track
 }
@@ -876,8 +878,20 @@ function trackFromWire(raw: unknown): TrackData | null {
   setOpt(track, 'bpm', optPositiveNum(raw.bpm))
   setOpt(track, 'addedAt', optNonNegativeInt(raw.addedAt))
   setOpt(track, 'cueRange', cueRange)
+  copyPortableMetadata(track, raw)
   if (sacd) track.subTrack = source
   return track as unknown as TrackData
+}
+
+function copyPortableMetadata(track: Json, raw: Json): void {
+  setOpt(track, 'relativePath', optStr(raw.relativePath))
+  if (raw.hasEmbeddedLyrics === true) track.hasEmbeddedLyrics = true
+  setOpt(track, 'localLyricsUri', optStr(raw.localLyricsUri))
+  setOpt(track, 'embeddedLyricsText', optStr(raw.embeddedLyricsText))
+  for (const key of ['replayGainTrackGainDb', 'replayGainAlbumGainDb', 'r128TrackGainDb',
+    'r128AlbumGainDb', 'measuredIntegratedLufs', 'measuredTruePeakDb']) {
+    if (typeof raw[key] === 'number' && Number.isFinite(raw[key])) track[key] = raw[key]
+  }
 }
 
 function collections(rt: Runtime): { view: CoreLibraryCollectionsView; count: number } {
@@ -1568,14 +1582,137 @@ function syncLibrary(rt: Runtime, payload: Json): void {
       merged.set(track.id, track as unknown as TrackData)
     }
     for (const track of tracks) merged.set(track.id, track)
-    rt.host.replaceLibraryTracks([...merged.values()])
+    rt.host.replaceLibraryTracks([...merged.values()], payload.persist !== false)
   } else {
-    rt.host.replaceLibraryTracks(tracks)
+    rt.host.replaceLibraryTracks(tracks, payload.persist !== false)
   }
 }
 
+function resolveTracksOrInline(rt: Runtime, ids: unknown, inlineItems: unknown): TrackData[] {
+  if (Array.isArray(inlineItems) && inlineItems.length > 0) {
+    const converted = inlineItems.map((item, index) => {
+      const track = trackFromWire(item)
+      if (!track) throw wireFailure('INVALID_REQUEST', `Track ${index} is invalid`, false)
+      return track
+    })
+    rt.host.queueStore.rememberTracks(converted)
+    return converted
+  }
+  return resolveTracks(rt, ids)
+}
+
+function normalizePlaylistMatchPath(value: unknown): string {
+  return str(value).replace(/\\/g, '/').trim().toLocaleLowerCase('en-US')
+}
+
+async function playlistAddTracksChunked(rt: Runtime, wire: WireRequest, playlistId: string, tracks: TrackData[]): Promise<void> {
+  for (let offset = 0; offset < tracks.length; offset += LIBRARY_PAGE_SIZE) {
+    await playlistEdit(rt, wire, { kind: 'add', id: playlistId, tracks: tracks.slice(offset, offset + LIBRARY_PAGE_SIZE) })
+  }
+}
+
+function exportPlaylistWire(rt: Runtime, payload: Json): Json {
+  const playlist = requirePlaylist(rt, payload.playlistId ?? payload.id)
+  const format = str(payload.format).trim().toLocaleLowerCase('en-US')
+  if (!['m3u', 'm3u8', 'pls'].includes(format)) {
+    throw wireFailure('INVALID_REQUEST', '仅支持导出 M3U、M3U8 或 PLS 歌单', false)
+  }
+  const writer = createPlaylistDocumentWriter(format as PlaylistFileFormat)
+  for (const tid of playlist.trackIds) {
+    const track = rt.host.queueStore.getTrack(tid) ?? playlist.trackSnapshots?.[tid]
+    if (!track) continue
+    const exportPath = optStr(track.subTrack) || optStr(track.relativePath) || optStr(track.filePath) || optStr(track.source) || String(track.id)
+    writer.append({ ...(track as TrackData), filePath: exportPath })
+  }
+  return { revision: rt.host.playlists.getRevision(), contents: writer.finish() }
+}
+
+async function importPlaylistDocumentWire(rt: Runtime, wire: WireRequest, payload: Json): Promise<Json> {
+  const fileName = str(payload.fileName).trim()
+  const contents = typeof payload.contents === 'string' ? payload.contents : ''
+  if (!fileName || !contents) throw wireFailure('INVALID_REQUEST', '歌单文件名或内容不能为空', false)
+  let parsed
+  try {
+    parsed = parsePlaylistDocument(contents, fileName)
+  } catch (err) {
+    throw wireFailure('INVALID_REQUEST', errorMessage(err), false)
+  }
+  const requestedId = optStr(payload.playlistId)
+  if (!requestedId && !parsed.entries.length) {
+    throw wireFailure('INVALID_REQUEST', '歌单文件不包含任何有效曲目条目', false)
+  }
+  // SAF URIs do not expose a stable filesystem path. Prefer the host's current resolution.
+  const candidates = new Map<string, TrackData>()
+  if (Array.isArray(payload.resolvedTracks)) {
+    for (const item of payload.resolvedTracks) {
+      const track = trackFromWire(item)
+      if (track && !candidates.has(track.id)) {
+        candidates.set(track.id, track)
+        rt.host.queueStore.rememberTrack(track)
+      }
+    }
+  }
+  for (const track of rt.host.queueStore.knownTracks()) {
+    if (track.id && !candidates.has(track.id)) candidates.set(track.id, track as unknown as TrackData)
+  }
+  const byPath = new Map<string, TrackData>()
+  const byFileName = new Map<string, TrackData[]>()
+  const bySuffix = new Map<string, { path: string; track: TrackData }[]>()
+  for (const track of candidates.values()) {
+    for (const path of [track.relativePath, track.filePath, track.subTrack].map(normalizePlaylistMatchPath)) {
+      if (path && !byPath.has(path)) byPath.set(path, track)
+    }
+    for (const path of [track.relativePath, track.filePath].map(normalizePlaylistMatchPath)) {
+      const base = path.split('/').pop()
+      if (!base) continue
+      const paths = bySuffix.get(base) ?? []
+      paths.push({ path, track })
+      bySuffix.set(base, paths)
+    }
+    const relativeName = normalizePlaylistMatchPath(track.relativePath).split('/').pop()
+    const name = relativeName || normalizePlaylistMatchPath(optStr(track.fileName) || track.filePath).split('/').pop()
+    if (name) {
+      const list = byFileName.get(name) ?? []
+      list.push(track)
+      byFileName.set(name, list)
+    }
+  }
+  const matched = new Map<string, TrackData>()
+  let unresolvedEntries = 0
+  for (const entry of parsed.entries) {
+    const path = normalizePlaylistMatchPath(entry.path)
+    let hit = byPath.get(path)
+    const base = path.split('/').pop()
+    if (!hit && base) {
+      const hits = byFileName.get(base) ?? []
+      // An exported path may have an extra parent directory on a different device.
+      hit = bySuffix.get(base)?.find(({ path: candidate }) =>
+        path.endsWith('/' + candidate) || candidate.endsWith('/' + path)
+      )?.track
+      if (!hit && hits.length === 1) hit = hits[0]
+      const duration = entry.durationSeconds
+      if (!hit && hits.length > 1 && duration !== undefined && duration > 0) {
+        const sameDuration = hits.filter(track => Math.abs((track.duration || 0) - duration) <= 2)
+        if (sameDuration.length === 1) hit = sameDuration[0]
+      }
+    }
+    if (hit) matched.set(hit.id, hit)
+    else unresolvedEntries++
+  }
+  const name = fileName.replace(/\.[^./\\]+$/, '').trim() || '导入歌单'
+  const targetId = requestedId ? requirePlaylist(rt, requestedId).id
+    : optStr((await playlistEdit(rt, wire, { kind: 'create', name })).result)
+  if (!targetId) throw wireFailure('FAILED', '无法创建目标歌单', false)
+  await playlistAddTracksChunked(rt, wire, targetId, [...matched.values()])
+  markDirty(rt)
+  return { playlistId: targetId, importedCount: matched.size, unresolvedEntries,
+    warnings: parsed.warnings, snapshot: projectSnapshot(rt) }
+}
+
 async function toggleFavorite(rt: Runtime, wire: WireRequest, payload: Json): Promise<void> {
-  const [track] = resolveTracks(rt, [payload.trackId])
+  const inlineTrack = isObject(payload.track) ? trackFromWire(payload.track) : null
+  if (inlineTrack) rt.host.queueStore.rememberTrack(inlineTrack)
+  const track = inlineTrack ?? resolveTracks(rt, [payload.trackId])[0]
   const favorite = await rt.host.playlists.isFavorite(track)
   await playlistEdit(rt, wire, { kind: 'favorite', tracks: [track], favorite: !favorite })
 }
@@ -1583,10 +1720,10 @@ async function toggleFavorite(rt: Runtime, wire: WireRequest, payload: Json): Pr
 async function createPlaylist(rt: Runtime, wire: WireRequest, payload: Json): Promise<void> {
   const name = str(payload.name ?? payload.playlistName).trim()
   if (!name) throw wireFailure('INVALID_REQUEST', '歌单名称不能为空', false)
-  const tracks = resolveTracks(rt, payload.trackIds)
+  const tracks = resolveTracksOrInline(rt, payload.trackIds, payload.tracks)
   const created = await playlistEdit(rt, wire, { kind: 'create', name })
   const id = optStr(created?.result)
-  if (id && tracks.length) await playlistEdit(rt, wire, { kind: 'add', id, tracks })
+  if (id && tracks.length) await playlistAddTracksChunked(rt, wire, id, tracks)
 }
 
 async function addBookmark(rt: Runtime, wire: WireRequest, payload: Json): Promise<void> {
@@ -1675,6 +1812,8 @@ async function execute(
       return collections(rt).view
     case 'playlists.list':
       return wirePlaylists(rt.host.getPlaylists())
+    case 'playlists.export':
+      return exportPlaylistWire(rt, payload)
     case 'audio.getEq':
       return rt.host.getEqConfig()
     case 'audioDevice.getRoute': {
@@ -1748,6 +1887,10 @@ async function execute(
         edit: payload.edit
       })
       break
+    case 'playback.refresh':
+    case 'queue.refresh':
+      await command('queue.refresh')
+      break
     case 'playback.platformInterruption':
       if (payload.shouldPause === true) {
         await rt.host.triggerPlatformSafetyBrake(str(payload.reason) || 'platform')
@@ -1774,10 +1917,12 @@ async function execute(
       break
     case 'playlists.addTracks': {
       const playlist = requirePlaylist(rt, payload.playlistId)
-      const tracks = resolveTracks(rt, payload.trackIds)
-      if (tracks.length) await playlistEdit(rt, wire, { kind: 'add', id: playlist.id, tracks })
+      const tracks = resolveTracksOrInline(rt, payload.trackIds, payload.tracks)
+      if (tracks.length) await playlistAddTracksChunked(rt, wire, playlist.id, tracks)
       break
     }
+    case 'playlists.importDocument':
+      return importPlaylistDocumentWire(rt, wire, payload)
     case 'playlists.removeTrack': {
       const playlist = requirePlaylist(rt, payload.playlistId)
       await playlistEdit(rt, wire, { kind: 'remove', id: playlist.id, ids: [str(payload.trackId)] })

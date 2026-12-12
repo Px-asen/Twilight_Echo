@@ -111,6 +111,7 @@ export function validCoreAudioPayload(name: string, value: Record<string, unknow
         'volumeCeiling',
         'outputStage',
         'processing',
+        'headphoneCompensation',
         'dspSceneId',
         'autoApply'
       ]) &&

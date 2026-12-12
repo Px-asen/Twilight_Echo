@@ -772,7 +772,8 @@ class PortableQueueAndLibraryStore {
 
   /** A platform scan is the whole local library; queue-only records stay
    * reachable through their queue rows and are dropped once unreferenced. */
-  replaceLibraryTracks(items: readonly TrackData[]): void {
+  replaceLibraryTracks(items: readonly TrackData[], persist = true): void {
+    this.persistLibraryTracks = persist !== false && items.length <= LIBRARY_PAGE_SIZE
     this.libraryIds.clear()
     for (const item of items) {
       this.tracks.set(item.id, toTrackRecord(item))
@@ -787,7 +788,7 @@ class PortableQueueAndLibraryStore {
     for (const item of items) this.rememberTrack(item)
   }
 
-  private rememberTrack(track: TrackData | LibraryTrackRecord): void {
+  rememberTrack(track: TrackData | LibraryTrackRecord): void {
     if (!this.libraryIds.has(track.id)) this.tracks.set(track.id, toTrackRecord(track))
   }
 
@@ -818,6 +819,10 @@ class PortableQueueAndLibraryStore {
     return this.libraryTracks().map((t) => structuredClone(t))
   }
 
+  knownTracks(): Iterable<Readonly<LibraryTrackRecord>> {
+    return this.tracks.values()
+  }
+
   private libraryTracks(): LibraryTrackRecord[] {
     const list: LibraryTrackRecord[] = []
     for (const id of this.libraryIds) {
@@ -833,8 +838,9 @@ class PortableQueueAndLibraryStore {
 
   exportState(): Pick<PersistedEnvelope, 'queues' | 'tracks'> {
     return {
-      // Queue rows carry their own snapshots; only library rows are durable here.
-      tracks: this.libraryTracks().map((t) => structuredClone(t)),
+      // Queue rows carry their own snapshots; only small test libraries persist inline.
+      tracks: this.persistLibraryTracks && this.libraryIds.size <= LIBRARY_PAGE_SIZE
+        ? this.libraryTracks().map((t) => structuredClone(t)) : [],
       queues: [...this.queues.values()].map((q) => ({
         id: q.id,
         revision: q.revision,
@@ -1189,6 +1195,14 @@ class PortableQueueAndLibraryStore {
         break
       }
       case 'remove': {
+        if (!Array.isArray(edit.entryIds) || edit.entryIds.length === 0) {
+          throw Object.assign(new Error('Queue remove requires at least one entryId'), { code: 'INVALID_REQUEST' })
+        }
+        const existingIds = new Set(record.rows.map((r) => r.queueEntryId))
+        const missingEntryId = edit.entryIds.find((entryId) => !existingIds.has(entryId))
+        if (missingEntryId !== undefined) {
+          throw Object.assign(new Error(`Queue entry ${missingEntryId} not found`), { code: 'NOT_FOUND' })
+        }
         pushUndo('remove')
         const removeSet = new Set(edit.entryIds)
         const currentSelected = record.selectedEntryId
@@ -1210,12 +1224,19 @@ class PortableQueueAndLibraryStore {
         break
       }
       case 'move': {
-        pushUndo('move')
         const fromIdx = record.rows.findIndex((r) => r.queueEntryId === edit.entryId)
-        if (fromIdx < 0) throw new Error(`Queue entry ${edit.entryId} not found`)
+        if (fromIdx < 0) throw Object.assign(new Error(`Queue entry ${edit.entryId} not found`), { code: 'NOT_FOUND' })
+        if (edit.beforeEntryId === edit.entryId) break
+        if (edit.beforeEntryId !== null && edit.beforeEntryId !== undefined) {
+          const beforeIdx = record.rows.findIndex((r) => r.queueEntryId === edit.beforeEntryId)
+          if (beforeIdx < 0) {
+            throw Object.assign(new Error(`Queue entry ${edit.beforeEntryId} not found`), { code: 'NOT_FOUND' })
+          }
+        }
+        pushUndo('move')
         const [moved] = record.rows.splice(fromIdx, 1)
         let toIdx = record.rows.length
-        if (edit.beforeEntryId !== null) {
+        if (edit.beforeEntryId !== null && edit.beforeEntryId !== undefined) {
           const beforeIdx = record.rows.findIndex((r) => r.queueEntryId === edit.beforeEntryId)
           if (beforeIdx >= 0) toIdx = beforeIdx
         }
@@ -1436,6 +1457,7 @@ class PortableQueueAndLibraryStore {
     }
   }
 
+  private persistLibraryTracks = true
   private readonly playlistViews = new Map<
     string,
     {
@@ -1944,7 +1966,7 @@ export interface PortableMusicCoreHost {
   initialize(): Promise<void>
   seedTracks(tracks: readonly TrackData[]): void
   /** A full platform scan replaces library membership; queued tracks stay playable. */
-  replaceLibraryTracks(tracks: readonly TrackData[]): void
+  replaceLibraryTracks(tracks: readonly TrackData[], persist?: boolean): void
   playTracks(tracks: readonly TrackData[], startIndex?: number): Promise<void>
   getSnapshot(): CoreSnapshot
   getSnapshotJson(): string
@@ -2740,8 +2762,8 @@ export function createPortableMusicCoreHost(options: PortableHostOptions): Porta
       playbackSession.invalidateLibrary(queueStore.getLibraryRevision())
       application.changed()
     },
-    replaceLibraryTracks(tracks) {
-      queueStore.replaceLibraryTracks(tracks)
+    replaceLibraryTracks(tracks, persist = true) {
+      queueStore.replaceLibraryTracks(tracks, persist)
       playbackSession.invalidateLibrary(queueStore.getLibraryRevision())
       void persistEnvelope().catch((error) => {
         options.onFatalError?.(error instanceof Error ? error : new Error(String(error)))
