@@ -113,6 +113,21 @@ impl RowCache {
         self.0.borrow().sample.clone()
     }
 
+    /// Rows already loaded for `range`, without asking for any more.
+    pub fn peek(&self, range: Range<usize>) -> Vec<Option<TrackRow>> {
+        let state = self.0.borrow();
+        range
+            .map(|i| {
+                state
+                    .pages
+                    .iter()
+                    .find(|p| p.range.contains(&i))
+                    .and_then(|p| p.rows[i - p.range.start].clone())
+                    .map(|row| (i, row))
+            })
+            .collect()
+    }
+
     pub fn set_artwork(&self, broker: Option<&Arc<twilight_core::ArtworkBroker>>) {
         self.0.borrow_mut().artwork = broker.cloned();
     }

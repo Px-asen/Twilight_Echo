@@ -304,6 +304,13 @@ impl LocalPagesView {
         if catalog && self.song_echo_on(window, cx) {
             return self.render_song_echo(search_focus.clone(), window, cx);
         }
+        if self.model.detail_section == LibraryDetailSection::AlbumDetail
+            && self.model.song_display_mode == SongListDisplayMode::Table
+            && let Some(album) = self.model.selected_album.clone()
+            && self.song_echo_on(window, cx)
+        {
+            return self.render_album_echo(&album, search_focus.clone(), window, cx);
+        }
         let tracks = self.model.tracks.clone();
         let selected_ranges = self.selection.selected_ranges.clone();
         let active_track_id = self.model.active_track_id.clone();

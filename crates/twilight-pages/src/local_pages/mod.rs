@@ -43,6 +43,7 @@ pub mod recent;
 mod row_cache;
 pub mod song_list;
 mod song_echo;
+mod album_echo;
 mod album_departure;
 pub mod tags;
 mod types;
