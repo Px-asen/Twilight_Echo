@@ -51,6 +51,8 @@ pub struct Profile {
     credit_open: bool,
     participation: Option<(String, gpui::Entity<twilight_pages::local_pages::people_search::Panel>)>,
     host_scroll: gpui::ScrollHandle,
+    /// The local pages hosting the profile: whether they draw Echo, and what is playing.
+    pages: Option<gpui::WeakEntity<twilight_pages::local_pages::LocalPagesView>>,
     editors: Editors,
     pref_draft: Option<(
         Receipt,
@@ -87,6 +89,7 @@ impl Profile {
             credit_open: false,
             participation: None,
             host_scroll: gpui::ScrollHandle::new(),
+            pages: None,
             editors: Editors::default(),
             pref_draft: None,
             busy: false,
@@ -259,6 +262,9 @@ impl Profile {
         if let Some((_, panel)) = &self.participation {
             panel.update(cx, |p, _| p.attach_host_scroll(scroll));
         }
+    }
+    pub fn attach_pages(&mut self, pages: gpui::WeakEntity<twilight_pages::local_pages::LocalPagesView>) {
+        self.pages = Some(pages);
     }
     fn ensure_participation(&mut self, cx: &mut Context<Self>) {
         let id = self.doc.as_ref().and_then(|doc| doc.data["participationId"].as_str()).map(str::to_owned);

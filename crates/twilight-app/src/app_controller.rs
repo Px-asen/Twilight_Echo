@@ -881,7 +881,7 @@ impl TwilightDesktopApp {
         let q=event_queue.clone();
         let cloud_library=cx.new(|_|crate::cloud_library::CloudLibrary::new(runtime.clone(),Arc::new(move|s|push_event(&q,AppEvent::CloudLibrary(s)))));
         let q=event_queue.clone();let artist_profile=cx.new(|_|crate::artist_profile_controller::Profile::new(runtime.clone(),Arc::new(move|s|push_event(&q,AppEvent::ArtistProfile(s)))));
-        if !is_tour_mode && runtime.is_some(){local_pages.update(cx,|p,_|p.artist_profile_panel=Some(artist_profile.clone().into()));}
+        if !is_tour_mode && runtime.is_some(){local_pages.update(cx,|p,_|p.artist_profile_panel=Some(artist_profile.clone().into()));artist_profile.update(cx,|p,_|p.attach_pages(local_pages.downgrade()));}
         let q=event_queue.clone();
         let import_signal:Arc<dyn Fn(crate::external_import::Signal)+Send+Sync>=Arc::new(move|v|push_event(&q,AppEvent::ExternalImport(v)));
         let external_import=cx.new(|_|crate::external_import::Importer::new(runtime.clone(),import_signal.clone()));

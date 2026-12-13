@@ -200,6 +200,10 @@ impl LocalPagesView {
         }
         let artist_page = matches!(self.model.detail_section, LibraryDetailSection::ArtistDetail | LibraryDetailSection::ArtistIdentity)
             && self.artist_profile_panel.is_some();
+        if artist_page && self.song_echo_on(window, cx) {
+            let search_focus = window.use_keyed_state("sl-search-focus", cx, |_, app| app.focus_handle()).read(cx).clone();
+            return self.render_artist_echo(search_focus, window, cx);
+        }
         if artist_page && !self.artist_track_section {
             let scroll = self.table_scroll.0.borrow().base_handle.clone();
             let contents = css::surface(div().w_full().min_w_0().flex().flex_col()
