@@ -4,6 +4,7 @@ pub mod control_transition;
 pub mod drawers;
 pub mod drawer_motion;
 pub mod echo;
+mod hifi_nova;
 mod hifi_tools;
 pub mod hifi_signal;
 pub mod hifi_dsp;
@@ -1225,7 +1226,26 @@ impl Render for AppShellView {
         }
 
         // Right-anchored drag-resizable HiFi signal panel (sits above PlayerBar matching Electron).
+        let hifi_nova = echo::nova(window, cx);
         let hifi_panel = geom.hifi_panel_rect.filter(|_| !self.hifi_hidden_for_lyrics).map(|hifi_rect| {
+                let console = if hifi_nova {
+                    hifi_nova::Console::new(
+                        &self.model,
+                        hifi_rect,
+                        &self.actions,
+                        &self.interaction,
+                        self.hifi_lyrics.clone(),
+                        self.output_extras.clone(),
+                    )
+                    .into_any_element()
+                } else {
+                    drawers::render_hifi_with_lyrics(
+                        &self.model,
+                        hifi_rect,
+                        &self.actions,
+                        &self.interaction,self.hifi_lyrics.clone(),self.output_extras.clone(),
+                    )
+                };
                 div()
                     .absolute()
                     .left(px(hifi_rect.x))
@@ -1233,12 +1253,7 @@ impl Render for AppShellView {
                     .w(px(hifi_rect.width))
                     .h(px(hifi_rect.height))
                     .when(!self.drawer_modal_open,|d|d.on_mouse_down_out(dismissal()))
-                    .child(drawers::render_hifi_with_lyrics(
-                        &self.model,
-                        hifi_rect,
-                        &self.actions,
-                        &self.interaction,self.hifi_lyrics.clone(),self.output_extras.clone(),
-                    )).into_any_element()
+                    .child(console).into_any_element()
         });
         root = root.child(drawer_motion::DrawerMotion::new(drawer_motion::Drawer::Hifi, hifi_panel, if self.hifi_hidden_for_lyrics {0} else {self.model.bar_motion_ms}));
 

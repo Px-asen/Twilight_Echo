@@ -18,7 +18,7 @@ pub(super) struct ToolsPanel {
     pub border: Hsla,
 }
 
-fn choices(
+pub(crate) fn choices(
     locale: twilight_core::AppLocale,
     default: u32,
     armed: Option<u32>,
@@ -87,7 +87,7 @@ pub(super) fn tracked(text: &str, gap: f32) -> gpui::Div {
         }))
 }
 
-fn describe(
+pub(crate) fn describe(
     locale: twilight_core::AppLocale,
     timer: Option<&SleepTimerState>,
     default: u32,
@@ -142,7 +142,7 @@ fn describe(
     }
 }
 
-fn format_tool_time(sec: f64) -> String {
+pub(crate) fn format_tool_time(sec: f64) -> String {
     if !sec.is_finite() || sec < 0.0 {
         return "--:--".to_string();
     }

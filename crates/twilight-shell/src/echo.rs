@@ -28,6 +28,20 @@ pub fn hex(v: u32) -> Hsla {
     gpui::rgb(v).into()
 }
 
+/// Whether the window wears the Nova print: the stock Twilight Echo theme on the modern frontend.
+pub fn nova(window: &Window, cx: &App) -> bool {
+    !twilight_ui::classic_frontend(cx)
+        && twilight_ui::ActiveThemeState::for_window(window, cx).is_some_and(|theme| {
+            theme.workshop_runtime.is_none()
+                && matches!(
+                    theme.selection,
+                    twilight_theme::ThemeSelection::Builtin {
+                        id: twilight_theme::BuiltInThemePresetId::TwilightEchoDefault
+                    }
+                )
+        })
+}
+
 pub fn expo(t: f32) -> f32 {
     let t = t.clamp(0., 1.);
     if t >= 1. { 1. } else { 1. - 2f32.powf(-10. * t) }
