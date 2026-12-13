@@ -1,4 +1,4 @@
-use super::super::{LocalPagesAction, LocalPagesActions, LocalPagesView, focus::CurationAction, folder_echo};
+use super::super::{LocalPagesAction, LocalPagesActions, LocalPagesView, focus::CurationAction, folder_echo, shelf_echo};
 use super::{Kind, css};
 use gpui::{prelude::*, *};
 use twilight_ui::native_style_scope::{current, scope};
@@ -9,16 +9,17 @@ struct PageBody {
     view: WeakEntity<LocalPagesView>,
     kind: Kind,
     search: FocusHandle,
-    nova_folders: bool,
+    /// Drawn as the Echo shelf rather than the classic grid.
+    echo: bool,
 }
 impl RenderOnce for PageBody {
     fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
         self.view
             .update(cx, |view, cx| {
-                // The two RenderOnce scopes need to share the same hover preview.
-                let folders = self.nova_folders.then(|| folder_echo::Folders::new(view, w, cx));
-                let header = match &folders {
-                    Some(style) => style.toolbar(view, self.search, w, cx),
+                // The header and the grid share one shelf: its colours, motion and featured item.
+                let shelf = self.echo.then(|| shelf_echo::Shelf::new(view, self.kind, w, cx));
+                let header = match &shelf {
+                    Some(shelf) => shelf.toolbar(view, self.search, w, cx),
                     None => view.classification_toolbar(self.kind, self.search, w, cx),
                 };
                 let error = self.kind != Kind::Folders
@@ -26,21 +27,23 @@ impl RenderOnce for PageBody {
                         projection.error.is_some()
                             && (!projection.albums.is_empty() || !projection.artists.is_empty())
                     });
+                let reload = error.then(|| match &shelf {
+                    Some(shelf) => shelf.reload_pill(view, w, cx),
+                    None => super::super::catalog_table::control(
+                        "collection-reload-visible".into(),
+                        LocalPagesAction::RefreshLibrary,
+                        &view.actions,
+                    )
+                    .child(l(ActiveLocaleState::current(cx), "重试读取分类", "Retry Collection Load"))
+                    .into_any_element(),
+                });
                 let grid = Grid {
                     view: cx.entity().downgrade(),
                     kind: self.kind,
-                    folders,
+                    shelf,
                 };
                 css::surface(
-                    div().w_full().min_w_0().child(header).when(error, |surface| {
-                        surface.child(
-                            super::super::catalog_table::control(
-                                "collection-reload-visible".into(),
-                                LocalPagesAction::RefreshLibrary,
-                                &view.actions,
-                            ).child(l(ActiveLocaleState::current(cx), "重试读取分类", "Retry Collection Load"))
-                        )
-                    }).child(grid),
+                    div().w_full().min_w_0().child(header).children(reload).child(grid),
                     "div",
                     &["grid-view"],
                 )
@@ -53,12 +56,12 @@ impl RenderOnce for PageBody {
 struct Grid {
     view: WeakEntity<LocalPagesView>,
     kind: Kind,
-    folders: Option<folder_echo::Folders>,
+    shelf: Option<shelf_echo::Shelf>,
 }
 impl RenderOnce for Grid {
     fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
         self.view
-            .update(cx, |v, cx| v.classification_grid(self.kind, self.folders.as_ref(), w, cx))
+            .update(cx, |v, cx| v.classification_grid(self.kind, self.shelf.as_ref(), w, cx))
             .unwrap_or_else(|_| div().into_any_element())
     }
 }
@@ -69,6 +72,8 @@ struct Item {
     artist: String,
     date: Option<String>,
     count: usize,
+    /// An artist's albums, or a folder's minutes.
+    extra: usize,
     cover: Option<String>,
 }
 
@@ -87,10 +92,10 @@ impl LocalPagesView {
             view: cx.entity().downgrade(),
             kind,
             search,
-            nova_folders: kind == Kind::Folders && self.song_echo_on(w, cx),
+            echo: self.song_echo_on(w, cx),
         };
         let scroll = self.grid_scroll.0.borrow().base_handle.clone();
-        if body.nova_folders {
+        if body.echo {
             return folder_echo::page(body, &scroll, w, cx);
         }
         let observed = scroll.clone();
@@ -196,7 +201,7 @@ impl LocalPagesView {
     fn classification_grid(
         &self,
         kind: Kind,
-        folder_style: Option<&folder_echo::Folders>,
+        shelf: Option<&shelf_echo::Shelf>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -210,6 +215,9 @@ impl LocalPagesView {
         if let Some(m) = projection.filter(|m| {
             (m.loading || m.error.is_some()) && m.albums.is_empty() && m.artists.is_empty()
         }) {
+            if let Some(shelf) = shelf {
+                return shelf.waiting(self, m.error.clone(), w, cx);
+            }
             let retry = self.actions.clone();
             return css::surface(
                 div()
@@ -263,8 +271,8 @@ impl LocalPagesView {
         let item_at = |index: usize| indices.as_ref().map_or(index, |indices| indices[index]);
         if count == 0 {
             let narrowed = !query.is_empty() || projection.is_some_and(|m| m.state.genre.is_some());
-            if let Some(style) = folder_style {
-                return style.empty(narrowed, locale);
+            if let Some(shelf) = shelf {
+                return shelf.empty(self, narrowed, w, cx);
             }
             return css::surface(div().w_full().h(px(w.viewport_size().height.as_f32()*0.6)).flex().flex_col().items_center().justify_center()
                 .child(css::text("div",&["empty-text"],if narrowed{l(locale,"没有符合条件的分类","No Matching Items")}else{l(locale,"暂无内容","No Content Yet")}))
@@ -276,8 +284,8 @@ impl LocalPagesView {
             w.viewport_size().width.as_f32() - 106.
         };
         let context = current(w, cx).unwrap_or_else(|| css::document(&theme));
-        let g = if folder_style.is_some() {
-            folder_echo::geometry(width)
+        let g = if shelf.is_some() {
+            shelf_echo::geometry(kind, width)
         } else {
             css::geometry(&context, width, kind, w, cx)
         };
@@ -290,7 +298,7 @@ impl LocalPagesView {
         } else {
             68. + self.collection_grid_state.header_height + 14.
         };
-        let overscan = if folder_style.is_some() { 2 } else { 3 };
+        let overscan = if shelf.is_some() { 2 } else { 3 };
         let first =
             ((((offset - top).max(0.) / stride).floor() as usize).saturating_sub(overscan)).min(rows);
         let end = ((((offset - top + w.viewport_size().height.as_f32()).max(0.) / stride).ceil()
@@ -330,6 +338,7 @@ impl LocalPagesView {
                             artist: a.artist.clone(),
                             date: a.release_date.clone(),
                             count: a.track_count,
+                            extra: 0,
                             cover: a.cover_url.clone(),
                         }
                     }
@@ -341,6 +350,7 @@ impl LocalPagesView {
                             artist: String::new(),
                             date: None,
                             count: a.track_count,
+                            extra: a.album_count,
                             cover: a.cover_url.clone(),
                         }
                     }
@@ -348,10 +358,11 @@ impl LocalPagesView {
                         let a = &folders[item];
                         Item {
                             id: a.path.clone(),
-                            title: if folder_style.is_some() { a.name.clone() } else { a.name.to_lowercase() },
+                            title: if shelf.is_some() { a.name.clone() } else { a.name.to_lowercase() },
                             artist: String::new(),
                             date: None,
                             count: a.track_count,
+                            extra: (a.duration_ms / 60_000) as usize,
                             cover: a.cover_url.clone(),
                         }
                     }
@@ -363,7 +374,7 @@ impl LocalPagesView {
                     &g,
                     self.actions.clone(),
                     locale,
-                    folder_style,
+                    shelf,
                     w,
                     cx,
                 ));
@@ -377,8 +388,8 @@ impl LocalPagesView {
                     .flex_shrink_0(),
             );
         }
-        let grid = if let Some(style) = folder_style {
-            style.motion.schedule(w);
+        let grid = if let Some(shelf) = shelf {
+            shelf.motion.schedule(w);
             grid.into_any_element()
         } else {
             // Virtual rows already include the computed row gap. The scope still
@@ -387,7 +398,7 @@ impl LocalPagesView {
                 .resolve_style(|e, s, w, _| css::extra(e, s, w).flex().flex_col().gap_y(px(0.)))
                 .into_any_element()
         };
-        let classes = if folder_style.is_some() {
+        let classes = if shelf.is_some() {
             vec!["echo-collection"]
         } else if kind == Kind::Folders {
             vec!["collection-grid-layout"]
@@ -398,6 +409,7 @@ impl LocalPagesView {
             .relative()
             .w_full()
             .child(div().w_full().pr(px(g.rail + g.rail_gap)).child(grid));
+        let height = rows as f32 * stride - g.gap_y + g.pad_top + g.pad_bottom;
         if kind != Kind::Folders {
             let letters = projection.and_then(|p| p.letter_offsets).unwrap_or_else(|| {
                 let mut letters = [None; 26];
@@ -410,6 +422,10 @@ impl LocalPagesView {
                 letters
             });
             let active = super::super::song_list::initial_letter_bucket(name(item_at(active_index)));
+            if let Some(shelf) = shelf {
+                let rail = shelf.rail(letters, active, top, stride, g.columns, offset, height, &base, w, cx);
+                host = host.child(rail);
+            } else {
             let page_top = css::number(&context.current_style(), "padding-top", 68., w);
             let sticky = page_top + (w.viewport_size().height.as_f32() / 2. - 238.).max(18.);
             let rail_top = (offset + sticky - top).max(0.);
@@ -458,6 +474,7 @@ impl LocalPagesView {
                     .w(px(g.rail))
             });
             host = host.child(rail);
+            }
         }
         let weak = cx.entity().downgrade();
         let key = format!(
@@ -467,7 +484,6 @@ impl LocalPagesView {
                 .unwrap_or_default()
         );
         let observed = base.clone();
-        let height = rows as f32 * stride - g.gap_y + g.pad_top + g.pad_bottom;
         css::surface(host,"div",&classes).resolve_style(|e,s,w,_|{let mut e=css::extra(e,s,w);e.style().display=Some(Display::Block);e})
             .observe_bounds(move|bounds,w,cx|{
                 let top=bounds.origin.y.as_f32()-observed.bounds().origin.y.as_f32()-observed.offset().y.as_f32();
@@ -485,7 +501,7 @@ fn card(
     g: &css::Geometry,
     actions: LocalPagesActions,
     locale: twilight_ui::UiLocale,
-    folder_style: Option<&folder_echo::Folders>,
+    shelf: Option<&shelf_echo::Shelf>,
     w: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
@@ -543,10 +559,18 @@ fn card(
             actions.dispatch(&action);
             cx.stop_propagation()
         })
-        .when(folder_style.is_none(), |d| d.child(css::Before));
-    if let Some(style) = folder_style {
-        let folder = folder_echo::Folder { id, name: item.title, cover: item.cover, count: item.count };
-        return style.card(card, folder, index, g, focus, w, cx);
+        .when(shelf.is_none(), |d| d.child(css::Before));
+    if let Some(shelf) = shelf {
+        let pick = shelf_echo::Pick::new(
+            id,
+            item.title,
+            item.artist,
+            item.date.as_deref(),
+            item.count,
+            item.extra,
+            item.cover.as_deref(),
+        );
+        return shelf.card(card, pick, index, g, focus, w, cx);
     }
     if kind == Kind::Albums {
         card = super::super::album_card::contents(card, super::super::album_card::Contents {

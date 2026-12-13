@@ -1,18 +1,14 @@
-//! Folder artwork and the hover preview shared by the grid and its header.
-use super::{LocalPagesAction, LocalPagesView, catalog_table, collection_grid::css, echo_kit::*};
+//! Folder artwork shared by the folder shelf, its stage and the folder detail band.
+use super::{LocalPagesView, collection_grid::css, echo_kit::*};
 use gpui::{prelude::*, *};
 use std::f32::consts::{PI, TAU};
 use std::time::Instant;
-use twilight_ui::{
-    ActiveLocaleState, ActiveThemeState, BohrInput, UiLocale, icons::prime_icon, l, resolve_image_source,
-};
+use twilight_ui::{ActiveThemeState, resolve_image_source};
 
 #[derive(Clone, Copy)]
 struct Stock {
     page: Hsla,
     text: Hsla,
-    muted: Hsla,
-    subtle: Hsla,
     paper: Hsla,
     ink: Hsla,
     second: Hsla,
@@ -80,25 +76,10 @@ impl Stock {
             second: hex(b),
             punch: hex(c),
             paper: mix(page, ink, if dark { 0.135 } else { 0.11 }),
-            muted: mix(text, page, 0.40),
-            subtle: mix(page, text, if dark { 0.075 } else { 0.045 }),
         }
     }
 }
 
-#[derive(Clone)]
-pub(super) struct Folder {
-    pub id: String,
-    pub name: String,
-    pub cover: Option<String>,
-    pub count: usize,
-}
-
-pub(super) struct Folders {
-    stock: Stock,
-    pub motion: Mo,
-    preview: Entity<Option<Folder>>,
-}
 
 #[derive(Clone, PartialEq)]
 struct Sleeve {
@@ -290,276 +271,39 @@ mod tests {
     }
 }
 
-impl Folders {
-    pub(super) fn new(view: &LocalPagesView, w: &mut Window, cx: &mut App) -> Self {
-        Self {
-            stock: Stock::new(w, cx),
-            motion: view.folder_motion(w, cx),
-            preview: w.use_keyed_state("folder-preview", cx, |_, _| None),
-        }
-    }
+/// A folder card's artwork: the folder in its own stable colours, with its cover tucked in.
+pub(super) fn card_art(id: &str, name: &str, cover: Option<&str>, side: f32, open: f32, w: &Window, cx: &App) -> Div {
+    let k = Stock::new(w, cx);
+    let (a, b, _) = jacket_inks(id, k.dark);
+    let tint = Stock {
+        ink: if k.dark { b } else { mix(a, b, 0.24) },
+        second: a,
+        ..k
+    };
+    let insert = cover
+        .filter(|url| !url.is_empty())
+        .map(|url| jacket(name, Some(url), side * 0.48, k.dark));
+    folder(tint, side, open, insert)
+}
 
-    pub(super) fn toolbar(
-        &self,
-        view: &LocalPagesView,
-        focus: FocusHandle,
-        w: &mut Window,
-        cx: &mut Context<LocalPagesView>,
-    ) -> AnyElement {
-        let locale = ActiveLocaleState::current(cx);
-        let width = if view.collection_grid_state.width > 0. {
-            view.collection_grid_state.width
-        } else {
-            w.viewport_size().width.as_f32() - 104.
-        };
-        let k = self.stock;
-        let mo = &self.motion;
-        let folders = &view.model.curation.folders;
-        let sample = folders.first().map(|a| (a.name.as_str(), a.cover_url.as_deref()));
-        let preview = self.preview.read(cx).clone();
-        let mast = banner(k, folders.len(), sample, preview.as_ref(), width, mo, locale, w, cx);
-        let (over, hv) = hover("folder-reload-hover", mo, w, cx);
-        let reload = catalog_table::control(
-            "sl-folder-refresh".into(),
-            LocalPagesAction::RefreshLibrary,
-            &view.actions,
-        )
-        .role(Role::Button)
-        .aria_label(l(locale, "刷新", "Refresh"))
-        .size(px(40.))
-        .rounded_full()
-        .flex_shrink_0()
-        .flex()
-        .justify_center()
-        .items_center()
-        .bg(mix(k.subtle, k.paper, hv))
-        .on_hover(track_hover(&over))
-        .child(reload_mark(
-            mix(k.text, k.ink, hv),
-            18.,
-            if mo.on { hv * 1.3 } else { 0. },
-            1.7,
-        ));
-        let actions = view.actions.clone();
-        let focused = glide(
-            "folder-field-focus",
-            if focus.is_focused(w) { 1. } else { 0. },
-            0.18,
-            mo,
-            w,
-            cx,
-        );
-        let field = div()
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .h(px(44.))
-            .rounded_full()
-            .px(px(16.))
-            .min_w_0()
-            .flex_1()
-            .max_w(px(if width < 710. { width } else { 410. }))
-            .bg(k.subtle)
-            .border_1()
-            .border_color(mix(k.text.opacity(0.09), k.ink, focused))
-            .child(prime_icon("search", px(14.), mix(k.muted, k.ink, focused)))
-            .child(
-                BohrInput::new("sl-search", view.model.search_query.clone())
-                    .font_size(14.)
-                    .track_focus(focus)
-                    .placeholder(l(locale, "搜索文件夹", "Search folders"))
-                    .flex_1()
-                    .min_w_0()
-                    .h(px(38.))
-                    .border_0()
-                    .px(px(0.))
-                    .bg(transparent_black())
-                    .on_change(move |q, _, _| actions.dispatch(&LocalPagesAction::SetSearchQuery(q))),
-            )
-            .when(!view.model.search_query.is_empty(), |d| {
-                d.child(
-                    catalog_table::control(
-                        "sl-search-clear".into(),
-                        LocalPagesAction::SetSearchQuery(String::new()),
-                        &view.actions,
-                    )
-                    .size(px(22.))
-                    .rounded_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .aria_label(l(locale, "清除搜索", "Clear search"))
-                    .child(prime_icon("times", px(11.), k.muted)),
-                )
-            });
-        let tools = div()
-            .w_full()
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .justify_between()
-            .child(field)
-            .child(reload);
-        let weak = cx.entity().downgrade();
-        mo.schedule(w);
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(21.))
-            .pb(px(28.))
-            .child(mast)
-            .child(tools)
-            .on_children_prepainted(move |b, _, cx| {
-                twilight_ui::audit::record("collection-header".into(), b.clone(), cx);
-                if let (Some(first), Some(last)) = (b.first(), b.last()) {
-                    let _ = weak.update(cx, |v, _| {
-                        v.collection_grid_state.header_height = (last.bottom() - first.top()).as_f32() + 28.
-                    });
-                }
-            })
-            .into_any_element()
-    }
-
-    pub(super) fn empty(&self, narrowed: bool, locale: UiLocale) -> AnyElement {
-        let (icon, label, hint) = if narrowed {
-            (
-                "search",
-                l(locale, "没有匹配的结果", "No matches"),
-                l(locale, "换个文件夹名称试试", "Try another folder name"),
-            )
-        } else {
-            (
-                "headphones",
-                l(locale, "这里还没有音乐", "No music yet"),
-                l(locale, "导入歌曲后就会显示在这里", "Imported tracks will appear here"),
-            )
-        };
-        div()
-            .w_full()
-            .pt(px(24.))
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(px(9.))
-            .child(prime_icon(icon, px(26.), self.stock.ink))
-            .child(hei(18., FontWeight::BOLD).child(label))
-            .child(hei(13., FontWeight::MEDIUM).text_color(self.stock.muted).child(hint))
-            .into_any_element()
-    }
-
-    pub(super) fn card(
-        &self,
-        card: Stateful<Div>,
-        item: Folder,
-        index: usize,
-        g: &css::Geometry,
-        focus: FocusHandle,
-        w: &mut Window,
-        cx: &mut App,
-    ) -> AnyElement {
-        let k = self.stock;
-        let mo = &self.motion;
-        let (state, hv) = hover(format!("folder-hover-{}", item.id), mo, w, cx);
-        let hv = if mo.on { hv } else { 0. };
-        let reveal = if index < 16 {
-            mo.beat(Some(mo.enter)).out(0.08 + index as f32 * 0.026, 0.48)
-        } else {
-            1.
-        };
-        let mut ids = vec![
-            format!("collection-card-Folders-{}", item.id),
-            format!("collection-card-{index}"),
-            format!("sl-folder-card-{index}"),
-            format!("sl-open-folder:{}", item.name),
-        ];
-        if focus.is_focused(w) {
-            ids.push(format!("collection-focused:{}", item.id));
-        }
-        let (a, b, _) = jacket_inks(&item.id, k.dark);
-        let tint = Stock {
-            ink: if k.dark { b } else { mix(a, b, 0.24) },
-            second: a,
-            ..k
-        };
-        let insert = item
-            .cover
-            .as_deref()
-            .map(|url| jacket(&item.name, Some(url), g.cover * 0.48, k.dark));
-        let artwork = folder(tint, g.cover, hv, insert);
-        let locale = ActiveLocaleState::current(cx);
-        let count = format!("{} {}", item.count, l(locale, "首", "tracks"));
-        let meta = div()
-            .w_full()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .mt(px(12.))
-            .items_center()
-            .text_center()
-            .child(
-                div().w_full().flex().items_center().justify_center().child(
-                    hei(16., FontWeight::BOLD)
-                        .min_w_0()
-                        .truncate()
-                        .text_color(mix(k.text, k.ink, hv))
-                        .child(item.name.clone()),
-                ),
-            )
-            .child(
-                hei(12.5, FontWeight::MEDIUM)
-                    .max_w_full()
-                    .truncate()
-                    .text_color(k.muted)
-                    .child(count),
-            );
-        let content = div()
-            .w_full()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .items_center()
-            .pt(px(18.))
-            .child(posed(artwork, 1., 0., -4. * hv))
-            .child(meta);
-        let preview = self.preview.clone();
-        let track = track_hover(&state);
-        let card = card
-            .track_focus(&focus)
-            .on_hover(move |over, w, cx| {
-                track(over, w, cx);
-                preview.update(cx, |slot, _| {
-                    if *over && !w.last_input_was_touch() {
-                        *slot = Some(item.clone());
-                    } else if slot.as_ref().is_some_and(|v| v.id == item.id) {
-                        *slot = None;
-                    }
-                });
-            })
-            .rounded(px(12.))
-            .focus_visible(move |s| s.bg(k.ink.opacity(0.13)))
-            .active(|s| s.opacity(0.74))
-            .child(content);
-        rise(
-            div()
-                .w_full()
-                .min_w_0()
-                .h(px(g.height))
-                .on_children_prepainted(move |b, _, cx| {
-                    for id in &ids {
-                        twilight_ui::audit::record(id.clone(), b.clone(), cx)
-                    }
-                })
-                .child(card),
-            reveal,
-            15.,
-        )
-    }
+/// The folder shelf's stage art: the open folder and its cover over a halftone ramp and a sun.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn stage_art(
+    h: f32,
+    url: Option<&str>,
+    title: &str,
+    progress: f32,
+    hv: f32,
+    mo: &Mo,
+    w: &mut Window,
+    cx: &mut App,
+) -> Div {
+    let k = Stock::new(w, cx).tinted(url, mo, w, cx);
+    print_art(k, h, url, title, fading_sleeve(title, url, mo, w, cx), progress, hv)
 }
 
 /// Distributed tints for covers without artwork, kept stable across sorts and filters.
-fn jacket_inks(title: &str, dark: bool) -> (Hsla, Hsla, Hsla) {
+pub(super) fn jacket_inks(title: &str, dark: bool) -> (Hsla, Hsla, Hsla) {
     let n = title
         .chars()
         .take(48)
@@ -576,7 +320,8 @@ fn jacket_inks(title: &str, dark: bool) -> (Hsla, Hsla, Hsla) {
     (if dark { mix(a, b, 0.07) } else { a }, b, hex(0xfff5dc))
 }
 
-fn jacket(title: &str, url: Option<&str>, side: f32, dark: bool) -> AnyElement {
+/// A cover, or a designed sleeve with the title's initial when there is no artwork.
+pub fn jacket(title: &str, url: Option<&str>, side: f32, dark: bool) -> AnyElement {
     let image = url.filter(|url| !url.is_empty()).map(resolve_image_source);
     let radius = (side * 0.065).min(12.);
     let (a, b, c) = jacket_inks(title, dark);
@@ -790,87 +535,4 @@ fn print_art(
             0.,
             (1. - progress) * 18. - hv * 3.,
         ))
-}
-
-fn banner(
-    k: Stock,
-    total: usize,
-    sample: Option<(&str, Option<&str>)>,
-    current: Option<&Folder>,
-    width: f32,
-    mo: &Mo,
-    locale: UiLocale,
-    w: &mut Window,
-    cx: &mut App,
-) -> AnyElement {
-    let compact = width < 660.;
-    let h: f32 = if compact { 144. } else { 184. };
-    let title = l(locale, "文件夹", "Folders");
-    let unit = l(locale, "个文件夹", "folders");
-    let (name, url) = current
-        .map(|v| (v.name.as_str(), v.cover.as_deref()))
-        .or(sample)
-        .unwrap_or((title, None));
-    let k = k.tinted(url, mo, w, cx);
-    let beat = mo.beat(Some(mo.enter));
-    let (over, hv) = hover("folder-art", mo, w, cx);
-    let art_h = h.min(width * 0.34);
-    let emphasis = glide(
-        "shelf-emphasis",
-        if current.is_some() { 1. } else { 0. },
-        0.28,
-        mo,
-        w,
-        cx,
-    );
-    let art = print_art(
-        k,
-        art_h,
-        url,
-        name,
-        fading_sleeve(name, url, mo, w, cx),
-        beat.out(0.045, 0.72),
-        if mo.on { hv.max(emphasis) } else { 0. },
-    );
-    let copy = div()
-        .flex()
-        .flex_col()
-        .gap(px(12.))
-        .child(
-            hei(if compact { 32. } else { 42. }, FontWeight::EXTRA_BOLD)
-                .line_height(px(if compact { 42. } else { 56. }))
-                .child(title),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(9.))
-                .child(glyph(2, k.ink, 11.))
-                .child(figure(23., FontWeight::SEMIBOLD).child(grouped(total as u64)))
-                .child(hei(14., FontWeight::MEDIUM).text_color(k.muted).child(unit)),
-        );
-    let banner = div()
-        .id("shelf-Folder")
-        .relative()
-        .w_full()
-        .h(px(h))
-        .flex_shrink_0()
-        .rounded(px(if compact { 20. } else { 28. }))
-        .overflow_hidden()
-        .bg(k.paper)
-        .text_color(k.text)
-        .flex()
-        .items_center()
-        .pl(px(if compact { 24. } else { 40. }))
-        .on_hover(track_hover(&over))
-        .child(
-            div()
-                .absolute()
-                .right(px(if compact { -art_h * 0.14 } else { 6. }))
-                .top(px((h - art_h) * 0.5))
-                .child(art),
-        )
-        .child(rise(copy, beat.out(0., 0.5), 12.));
-    banner.into_any_element()
 }

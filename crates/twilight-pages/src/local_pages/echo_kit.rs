@@ -20,8 +20,46 @@ use std::time::Instant;
 use twilight_gpu_fx::color::{oklab_to_gamut_srgb, srgb_to_oklab};
 use twilight_ui::resolve_image_source;
 pub use twilight_shell::echo::*;
+pub use super::folder_echo::jacket;
+pub use super::song_echo::{Kit, solid_wash};
+
+/// What the local pages tell a view they host about the Echo look and what is playing.
+#[derive(Clone, Debug, Default)]
+pub struct EchoHost {
+    /// Entrances and transitions may move.
+    pub motion: bool,
+    /// The artist and album of the song that is current, when the pages know it.
+    pub playing: Option<(String, String)>,
+    /// Music is playing.
+    pub is_playing: bool,
+}
 
 pub const TONE_SECS: f32 = 1.1;
+
+thread_local! {
+    static SHARED_HUES: RefCell<HashMap<String, [[f32; 3]; 3]>> = RefCell::new(HashMap::new());
+}
+
+/// Hues one view printed a page in, for another view on the same page to read: the artist
+/// profile shares the hues of its band so the songs below it take the same tone. Keyed by what
+/// the page shows, so a page never reads another's colours.
+pub fn share_hues(key: &str, hues: [[f32; 3]; 3]) {
+    SHARED_HUES.with(|t| {
+        let mut t = t.borrow_mut();
+        if t.get(key) == Some(&hues) {
+            return;
+        }
+        if t.len() >= 64 {
+            t.clear();
+        }
+        t.insert(key.to_string(), hues);
+    });
+}
+
+/// The hues shared for `key`, when a view has printed them.
+pub fn shared_hues(key: &str) -> Option<[[f32; 3]; 3]> {
+    SHARED_HUES.with(|t| t.borrow().get(key).copied())
+}
 
 // ---------------------------------------------------------------------------------------------
 // Colour

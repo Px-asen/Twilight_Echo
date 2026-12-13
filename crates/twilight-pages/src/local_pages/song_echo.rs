@@ -1,8 +1,9 @@
 //! Echo song list: the default preset's library table, in the language of the Echo home.
 //!
 //! The page opens on a stage of pale, cover-tinted paper: the library's name and figures on
-//! the left, and on the right the current record sliding out of its sleeve over a low sun.
-//! While music plays the record turns, and rings of sound roll away from it. Below sit a quiet
+//! the left, the current cover on the right, and between them the library's other albums
+//! printed as a halftone wall in the cover's ink, thinning out towards the words. While music
+//! plays a slow swell rolls through the wall; resting on an album develops it. Below sit a quiet
 //! search field, the library tools and the songs themselves, drawn flat: no boxes, only a
 //! hairline under the heading, a soft wash under the pointer and the cover's colour on the
 //! song that is playing, with its progress running along the row.
@@ -27,6 +28,7 @@ use gpui::{
     Role, SharedString, Window, anchored, canvas, deferred, div, img, point, px, relative,
 };
 use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
 use std::f32::consts::{PI, TAU};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -36,31 +38,31 @@ use twilight_theme::presets::BuiltInThemePresetId;
 use twilight_ui::{ActiveLocaleState, ActiveThemeState, CoverImg, ThemeIcon, UiLocale, l, resolve_image_source};
 
 /// Entrance choreography length; entrance frames stop being requested after it.
-const ENTER_END: f32 = 2.4;
+pub(super) const ENTER_END: f32 = 2.4;
 /// Painted row height inside the table's 68px stride.
-const ROW_H: f32 = 64.;
+pub(super) const ROW_H: f32 = 64.;
 /// Rows that take part in a staggered reveal; later rows are already in place.
-const REVEAL_ROWS: usize = 28;
+pub(super) const REVEAL_ROWS: usize = 28;
 /// The stage's corner radius, which ripples and the sun keep clear of.
-const STAGE_RADIUS: f32 = 28.;
+pub(super) const STAGE_RADIUS: f32 = 28.;
 
 /// Page colours from the theme.
 #[derive(Clone, Copy)]
-struct Kit {
-    dark: bool,
-    page: Hsla,
-    ink: Hsla,
-    mute: Hsla,
-    soft: Hsla,
-    hair: Hsla,
-    field: Hsla,
+pub struct Kit {
+    pub dark: bool,
+    pub page: Hsla,
+    pub ink: Hsla,
+    pub mute: Hsla,
+    pub soft: Hsla,
+    pub hair: Hsla,
+    pub field: Hsla,
     /// Raised surfaces: menus and the focused search field.
-    lift: Hsla,
-    fallback: [f32; 3],
+    pub lift: Hsla,
+    pub fallback: [f32; 3],
 }
 
 impl Kit {
-    fn new(w: &Window, cx: &App) -> Self {
+    pub fn new(w: &Window, cx: &App) -> Self {
         let theme = ActiveThemeState::for_window(w, cx).unwrap_or_else(|| cx.global::<ActiveThemeState>());
         let dark = theme.palette.is_dark;
         let page = Hsla { a: 1., ..theme.tokens.color("surface.app") };
@@ -87,13 +89,6 @@ struct Clock {
     playing: bool,
 }
 
-/// The record's turn and speed; it spins up when playback starts and coasts to a stop.
-struct Spin {
-    angle: f32,
-    speed: f32,
-    at: Instant,
-}
-
 /// The local rows after the search and letter filters, kept until their inputs change.
 struct Filtered {
     key: (u64, usize, usize, String, Option<char>),
@@ -107,32 +102,200 @@ struct ListRun {
     delay: f32,
 }
 
+/// How far the wall's swell has travelled; it runs only while music plays.
+struct Flow {
+    d: f64,
+    at: Instant,
+}
+
+/// One cover on the stage's wall.
+#[derive(Clone)]
+struct Plate {
+    /// The album to open; covers known only from their tracks narrow the list instead.
+    album: Option<String>,
+    title: String,
+    artist: String,
+    url: String,
+}
+
+/// What the wall was picked from, so it is picked again only when that changes.
+type WallKey = (u64, usize, usize, Option<String>, Option<String>, String, usize);
+
+/// A dot screen to print on the stage.
+struct Print {
+    left: f32,
+    top: f32,
+    /// Dots across.
+    dots: usize,
+    screen: Option<Rc<Screen>>,
+    /// Thins out towards the words.
+    echo: bool,
+    /// The pointer resting on it, which prints it in full.
+    hv: f32,
+    /// How far it has inked in since its cover loaded.
+    k: f32,
+}
+
+/// One of the library's figures on the stage.
+struct Fig {
+    key: &'static str,
+    label: &'static str,
+    value: f64,
+    /// `None` for the playing time, whose unit follows its size.
+    unit: Option<&'static str>,
+    route: Option<&'static str>,
+}
+
+impl Fig {
+    fn parts(&self, shown: f64, en: bool) -> (String, &'static str) {
+        match self.unit {
+            Some(unit) => (grouped(shown.round().max(0.) as u64), unit),
+            None => time_parts(self.value, shown, en),
+        }
+    }
+
+    /// Rough width of the label over the figure and its unit.
+    fn width(&self, size: f32, en: bool) -> f32 {
+        let (num, unit) = self.parts(self.value, en);
+        let label = text_width(self.label, 12.5) + if self.route.is_some() { 20. } else { 0. };
+        label.max(num.chars().count() as f32 * size * 0.6 + 5. + text_width(unit, 13.))
+    }
+}
+
+/// The stage beside its art: the crisp cover on the right and, printed to its left in the
+/// cover's ink, a wall of the library's other albums that thins out towards the words.
+#[derive(Clone, Copy)]
+struct Wall {
+    w: f32,
+    h: f32,
+    /// The cover square: left, top and side.
+    cover: (f32, f32, f32),
+    /// Dots down the cover's side; odd, so two tiles and the gap between them span it.
+    n: usize,
+    /// Right edge of the wall, a dot and a half clear of the cover.
+    right: f32,
+    /// The wall is blank left of `from`, clear of the words, and fully inked right of `full`.
+    from: f32,
+    full: f32,
+    tx: f32,
+    tw: f32,
+    pad: f32,
+}
+
+impl Wall {
+    fn pitch(&self) -> f32 {
+        self.cover.2 / self.n as f32
+    }
+
+    fn tile_dots(&self) -> usize {
+        (self.n - 1) / 2
+    }
+
+    fn tile_side(&self) -> f32 {
+        self.tile_dots() as f32 * self.pitch()
+    }
+
+    /// Top left of tile `i`: columns run leftwards from the cover, top row first.
+    fn tile(&self, i: usize) -> (f32, f32) {
+        let step = self.tile_side() + self.pitch();
+        (self.right - self.tile_side() - (i / 2) as f32 * step, self.cover.1 + (i % 2) as f32 * step)
+    }
+
+    /// Tiles with room for ink.
+    fn tiles(&self) -> usize {
+        (0..32).take_while(|&c| self.tile(c * 2).0 + self.tile_side() > self.from + self.pitch()).count() * 2
+    }
+
+    fn ink_fade(&self, x: f32) -> f32 {
+        let t = ((x - self.from) / (self.full - self.from).max(1.)).clamp(0., 1.);
+        t * t * (3. - 2. * t)
+    }
+}
+
+fn wall_geometry(cw: f32, vh: f32) -> Wall {
+    let h = (vh * 0.4).clamp(296., 340.).round();
+    let m = (h * 0.14).round();
+    let s = h - m * 2.;
+    let n = (s / 9.).round().max(13.) as usize | 1;
+    let cover = (cw - m - s, m, s);
+    let (tx, pad) = (44., 40.);
+    let tw = (cover.0 - tx - 40.).clamp(240., 430.);
+    let p = s / n as f32;
+    let right = cover.0 - p * 1.5;
+    let from = tx + tw + 28.;
+    let tile = ((n - 1) / 2) as f32 * p;
+    let full = (right - tile * 1.4).max(from + (right - from) * 0.5);
+    Wall { w: cw, h, cover, n, right, from, full, tx, tw, pad }
+}
+
+/// Covers for the wall: albums just heard, then just added, then the rest of the library. The
+/// stage's own album and albums without a cover stay off it.
+fn wall_plates(m: &LocalPagesViewModel, skip: &str, want: usize) -> Vec<Plate> {
+    let mut out: Vec<Plate> = Vec::with_capacity(want);
+    let mut seen: HashSet<String> = HashSet::new();
+    if !skip.is_empty() {
+        seen.insert(skip.to_string());
+    }
+    let usable = |u: Option<&str>| u.map(str::trim).filter(|u| !u.is_empty()).map(str::to_string);
+    let mut add = |out: &mut Vec<Plate>, album: Option<String>, title: &str, artist: &str, url: String| {
+        if out.len() < want && !title.is_empty() && seen.insert(title.to_lowercase()) {
+            out.push(Plate { album, title: title.to_string(), artist: artist.trim().to_string(), url });
+        }
+    };
+    for t in m.recent_tracks.iter().chain(&m.added_tracks) {
+        let title = t.album.trim();
+        let album = m.albums.iter().find(|a| a.title.trim() == title);
+        if let Some(url) = usable(t.cover_url.as_deref()).or_else(|| album.and_then(|a| usable(a.cover_url.as_deref()))) {
+            add(&mut out, album.map(|a| a.id.clone()), title, &t.artist, url);
+        }
+    }
+    for a in &m.albums {
+        if out.len() >= want {
+            return out;
+        }
+        if let Some(url) = usable(a.cover_url.as_deref()) {
+            add(&mut out, Some(a.id.clone()), a.title.trim(), &a.artist, url);
+        }
+    }
+    for t in &m.tracks {
+        if out.len() >= want {
+            break;
+        }
+        if let Some(url) = usable(t.cover_url.as_deref()) {
+            add(&mut out, None, t.album.trim(), &t.artist, url);
+        }
+    }
+    out
+}
+
 /// Which table columns fit.
 #[derive(Clone, Copy)]
-struct Cols {
-    album: bool,
-    quality: bool,
-    narrow: bool,
+pub(super) struct Cols {
+    pub(super) album: bool,
+    pub(super) quality: bool,
+    pub(super) narrow: bool,
+    /// The cover beside the title; an album's own page leaves it out.
+    pub(super) cover: bool,
 }
 
 /// Everything a row needs, captured by the virtual list's render callback.
 #[derive(Clone)]
-struct Paint {
-    k: Kit,
-    tn: Tone,
-    locale: UiLocale,
-    on: bool,
-    clock: f32,
-    vh: f32,
-    list_t: f32,
-    list_delay: f32,
-    cols: Cols,
-    selecting: bool,
-    check_k: f32,
-    active: Option<String>,
-    playing: bool,
-    pause_k: f32,
-    progress: f32,
+pub(super) struct Paint {
+    pub(super) k: Kit,
+    pub(super) tn: Tone,
+    pub(super) locale: UiLocale,
+    pub(super) on: bool,
+    pub(super) clock: f32,
+    pub(super) vh: f32,
+    pub(super) list_t: f32,
+    pub(super) list_delay: f32,
+    pub(super) cols: Cols,
+    pub(super) selecting: bool,
+    pub(super) check_k: f32,
+    pub(super) active: Option<String>,
+    pub(super) playing: bool,
+    pub(super) pause_k: f32,
+    pub(super) progress: f32,
 }
 
 fn typed<E: Styled>(e: E, size: f32, weight: FontWeight) -> E {
@@ -140,12 +303,12 @@ fn typed<E: Styled>(e: E, size: f32, weight: FontWeight) -> E {
 }
 
 /// A wash of the accent laid on the page, opaque so it can be blended with other fills.
-fn solid_wash(k: &Kit, tn: &Tone) -> Hsla {
+pub fn solid_wash(k: &Kit, tn: &Tone) -> Hsla {
     mix(k.page, tn.accent, if k.dark { 0.18 } else { 0.11 })
 }
 
 /// The track the stage shows: the one playing, else the most recent one.
-fn hero_track(m: &LocalPagesViewModel) -> Option<LibraryTrackItem> {
+pub(super) fn hero_track(m: &LocalPagesViewModel) -> Option<LibraryTrackItem> {
     let pools = [&m.recent_tracks, &m.added_tracks, &m.tracks];
     m.active_track_id
         .as_deref()
@@ -167,7 +330,7 @@ fn time_parts(total_min: f64, shown_min: f64, en: bool) -> (String, &'static str
 }
 
 /// Strokes a circle, leaving out every part outside `keep`.
-fn ring_clipped(w: &mut Window, o: (f32, f32), c: (f32, f32), r: f32, width: f32, color: Hsla, keep: &dyn Fn(f32, f32) -> bool) {
+pub(super) fn ring_clipped(w: &mut Window, o: (f32, f32), c: (f32, f32), r: f32, width: f32, color: Hsla, keep: &dyn Fn(f32, f32) -> bool) {
     let n = ((r * 0.6) as usize).clamp(64, 320);
     let mut seg: Pts = Vec::new();
     for i in 0..=n {
@@ -190,7 +353,7 @@ fn ring_clipped(w: &mut Window, o: (f32, f32), c: (f32, f32), r: f32, width: f32
 /// A flat record: a deep disc in the cover's colour with fine grooves, a fixed sheen and a
 /// two-tone label whose halves show the turn.
 #[allow(clippy::too_many_arguments)]
-fn paint_disc(w: &mut Window, o: (f32, f32), c: (f32, f32), r: f32, angle: f32, body: Hsla, label: (Hsla, Hsla), hole: Hsla) {
+pub(super) fn paint_disc(w: &mut Window, o: (f32, f32), c: (f32, f32), r: f32, angle: f32, body: Hsla, label: (Hsla, Hsla), hole: Hsla) {
     dot(w, o, c, r, body);
     let groove = hex(0xffffff).opacity(0.07);
     for f in [0.93_f32, 0.86, 0.79, 0.72, 0.65, 0.58, 0.51] {
@@ -214,6 +377,21 @@ fn paint_disc(w: &mut Window, o: (f32, f32), c: (f32, f32), r: f32, angle: f32, 
 }
 
 impl LocalPagesView {
+    /// What a view hosted on the local pages (the artist profile) needs to draw in the Echo
+    /// language: `None` when the pages draw their classic look.
+    pub fn echo_host(&self, w: &Window, cx: &App) -> Option<EchoHost> {
+        if !self.song_echo_on(w, cx) {
+            return None;
+        }
+        let active = self.model.active_track_id.as_deref();
+        let playing = active.and_then(|id| hero_track(&self.model).filter(|t| t.id == id)).map(|t| (t.artist, t.album));
+        Some(EchoHost {
+            motion: self.catalog_motion_ms > 120 && self.home_visual_frame.is_none(),
+            playing,
+            is_playing: self.model.playback.is_playing && active.is_some(),
+        })
+    }
+
     /// Whether the catalog draws as the Echo song list: the default preset, outside previews and
     /// workshop themes, unless `TWILIGHT_GPUI_LEGACY_SONG_LISTS` asks for the old table.
     pub(super) fn song_echo_on(&self, w: &Window, cx: &App) -> bool {
@@ -278,13 +456,13 @@ impl LocalPagesView {
 
         let selecting = self.selection.selected_count() > 0;
         let check_k = glide("sl-echo-check", if selecting { 1. } else { 0. }, 0.4, &mo, w, cx);
-        let cols = Cols { album: cw >= 720., quality: cw >= 980., narrow: cw < 600. };
+        let cols = Cols { album: cw >= 720., quality: cw >= 980., narrow: cw < 600., cover: true };
 
         let scroll = self.table_scroll.0.borrow().base_handle.clone();
         if let Some(panel) = &self.people_search {
             panel.update(cx, |panel, _| panel.host_scroll = scroll.clone());
         }
-        let stage_live = -scroll.offset().y.as_f32() < 76. + 320.;
+        let stage_live = -scroll.offset().y.as_f32() < 76. + 360.;
 
         // The people card is a scoped library component. Built-in themes have
         // no Workshop document, so host it under its own `.song-echo` node
@@ -300,7 +478,7 @@ impl LocalPagesView {
                 .document(super::collection_grid::css::document(&theme))
                 .into_any_element()
         });
-        let stage = self.list_stage(&k, &tn, &mo, cw, hero.as_ref(), playing, pause_k, total, stage_live, locale, w, cx);
+        let stage = self.list_stage(&k, &tn, &mo, cw, hero.as_ref(), playing, pause_k, progress, total, stage_live, locale, w, cx);
         let toolbar = self.list_toolbar(&k, &tn, &mo, cw, search_focus, locale, w, cx);
         let focus_controls = (self.model.curation.legacy_focus_ast.is_some() && self.model.curation.legacy_focus_editable).then(|| {
             self.render_legacy_focus_controls(k.lift.to_rgb(), k.hair.to_rgb(), k.field.to_rgb(), w, cx).into_any_element()
@@ -447,7 +625,7 @@ impl LocalPagesView {
     }
 
     /// The model's rows after search and letter filters, cached across animation frames.
-    fn filtered_tracks(&self, query: &str, w: &mut Window, cx: &mut Context<Self>) -> Arc<Vec<(usize, Arc<LibraryTrackItem>)>> {
+    pub(super) fn filtered_tracks(&self, query: &str, w: &mut Window, cx: &mut Context<Self>) -> Arc<Vec<(usize, Arc<LibraryTrackItem>)>> {
         let m = &self.model;
         let letter = m.curation.active_letter;
         let key = (m.content_revision, m.tracks.len(), m.tracks.as_ptr() as usize, query.to_string(), letter);
@@ -508,7 +686,7 @@ impl LocalPagesView {
     }
 
     /// Playback position between ticks.
-    fn list_position(&self, id: &str, mo: &Mo, w: &mut Window, cx: &mut Context<Self>) -> f64 {
+    pub(super) fn list_position(&self, id: &str, mo: &Mo, w: &mut Window, cx: &mut Context<Self>) -> f64 {
         let reported = self.model.playback.position_sec;
         let playing = self.model.playback.is_playing;
         let duration = self.model.playback.duration_sec;
@@ -529,34 +707,39 @@ impl LocalPagesView {
         })
     }
 
-    /// The record's turn: it spins up when the stage's track plays and coasts down on pause.
-    fn list_spin(&self, target: f32, live: bool, mo: &Mo, w: &mut Window, cx: &mut Context<Self>) -> (f32, f32) {
-        let state = w.use_keyed_state("sl-echo-spin", cx, |_, _| Spin { angle: -0.6, speed: target, at: Instant::now() });
-        let on = mo.on;
-        let (angle, speed) = state.update(cx, |s, _| {
-            let dt = s.at.elapsed().as_secs_f32().min(0.1);
-            s.at = Instant::now();
-            if !on {
-                s.speed = target;
-                return (s.angle, s.speed);
-            }
-            s.speed += (target - s.speed) * (dt * 2.4).min(1.);
-            if (target - s.speed).abs() < 0.002 {
-                s.speed = target;
-            }
-            s.angle = (s.angle + s.speed * 2.3 * dt).rem_euclid(TAU);
-            (s.angle, s.speed)
-        });
-        if on && live && (speed > 0.001 || target > 0.) {
-            mo.want.set(true);
-        }
-        (angle, speed)
-    }
-
     // -----------------------------------------------------------------------------------------
     // Stage
     // -----------------------------------------------------------------------------------------
 
+    /// The covers for the stage's wall, kept until the library or the stage's track changes.
+    fn wall(&self, hero: Option<&LibraryTrackItem>, want: usize, w: &mut Window, cx: &mut Context<Self>) -> Rc<Vec<Plate>> {
+        let m = &self.model;
+        let skip = hero.map(|t| t.album.trim().to_lowercase()).unwrap_or_default();
+        let key: WallKey = (
+            m.content_revision,
+            m.albums.len(),
+            m.tracks.len(),
+            m.recent_tracks.first().map(|t| t.id.clone()),
+            m.added_tracks.first().map(|t| t.id.clone()),
+            skip.clone(),
+            want,
+        );
+        let state = w.use_keyed_state("sl-echo-wall", cx, |_, _| None::<(WallKey, Rc<Vec<Plate>>)>);
+        if let Some((seen, plates)) = state.read(cx).as_ref()
+            && *seen == key
+        {
+            return plates.clone();
+        }
+        let plates = Rc::new(wall_plates(m, &skip, want));
+        state.update(cx, |s, _| *s = Some((key, plates.clone())));
+        plates
+    }
+
+    /// The stage: the library's name and figures on pale paper tinted by the cover, the cover
+    /// itself on the right, and between them the library's other albums printed as a wall of
+    /// dots in the cover's ink, fading out towards the words. The wall prints outwards from the
+    /// cover on entrance; while music plays a slow swell rolls through it. Resting on a tile
+    /// develops it into its cover; clicking it opens the album.
     #[allow(clippy::too_many_arguments)]
     fn list_stage(
         &self,
@@ -567,6 +750,7 @@ impl LocalPagesView {
         hero: Option<&LibraryTrackItem>,
         playing: bool,
         pause_k: f32,
+        progress: f32,
         total: usize,
         live: bool,
         locale: UiLocale,
@@ -576,98 +760,286 @@ impl LocalPagesView {
         let b = mo.beat(Some(mo.enter));
         let m = &self.model;
         let en = locale.is_en();
-        let narrow = cw < 600.;
-        let pad = if cw < 760. { 28. } else { 40. };
-        let s = (cw * 0.15).clamp(148., 188.);
-        let inner = s.max(184.);
-        let stage_h = inner + pad * 2.;
-        // Where the art begins decides how much room the words get.
-        let sleeve_x = cw - pad - s * 1.46 - 6.;
-        let sky_end = sleeve_x - s * 0.2 - 22.;
-        let sky_room = (sky_end - (pad + 440.)).min(440.);
-        let show_sky = !narrow && sky_room >= 140. && !m.tracks.is_empty();
-        let text_w = if narrow {
-            cw - pad * 2.
-        } else if show_sky {
-            420.
-        } else {
-            (sleeve_x - pad - 44.).max(200.)
-        };
+        let narrow = cw < 720.;
+        let g = wall_geometry(cw, mo.vh);
+        let text_w = if narrow { cw - 56. } else { g.tw };
         let is_current = hero.is_some_and(|t| m.active_track_id.as_deref() == Some(t.id.as_str()));
         let hero_playing = is_current && playing;
-        let set = tn.set();
         if live && hero_playing && mo.on {
             mo.want.set(true);
         }
 
-        // Words: the title, the library in figures, what is playing and the two main actions.
+        // ---- the wall
+        let n_tiles = if narrow { 0 } else { g.tiles() };
+        let plates = self.wall(hero, n_tiles, w, cx);
+        let seen = w.use_keyed_state("sl-echo-wall-seen", cx, |_, _| HashMap::<String, Instant>::new());
+        let side = g.tile_side();
+        let mut prints: Vec<Print> = Vec::with_capacity(n_tiles + 2);
+        let mut tiles: Vec<AnyElement> = Vec::new();
+        let mut focus: Option<(f32, usize)> = None;
+        for (i, plate) in plates.iter().enumerate().take(n_tiles) {
+            let (left, top) = g.tile(i);
+            let (state, hv) = hover(format!("sl-echo-hv-wall-{i}"), mo, w, cx);
+            let screen = cover_info(&plate.url, w, cx).ok().and_then(|info| info.screen.clone());
+            // A cover that loads late inks in rather than popping up.
+            let k_in = match &screen {
+                None => 0.,
+                Some(_) if !mo.on => 1.,
+                Some(_) => {
+                    let at = seen.update(cx, |s, _| {
+                        if s.len() > 256 {
+                            s.clear();
+                        }
+                        *s.entry(plate.url.clone()).or_insert_with(Instant::now)
+                    });
+                    let x = at.elapsed().as_secs_f32() / 0.9;
+                    if x < 1. {
+                        mo.want.set(true);
+                    }
+                    expo(x)
+                }
+            };
+            prints.push(Print { left, top, dots: g.tile_dots(), screen, echo: true, hv, k: k_in });
+            // Tiles too faint to read are not offered to the pointer.
+            if g.ink_fade(left + side / 2.) < 0.2 {
+                continue;
+            }
+            if hv > focus.map_or(0.001, |f| f.0) {
+                focus = Some((hv, i));
+            }
+            let develop = cubic_io(((hv - 0.12) / 0.88).clamp(0., 1.));
+            let photo = (develop > 0.002).then(|| {
+                posed(
+                    img(resolve_image_source(&plate.url)).size(px(side)).rounded(px(8.)).object_fit(ObjectFit::Cover).opacity(develop),
+                    0.92 + 0.08 * develop,
+                    0.,
+                    0.,
+                )
+            });
+            let action = match &plate.album {
+                Some(id) => LocalPagesAction::OpenAlbum(id.clone()),
+                None => LocalPagesAction::SetSearchQuery(plate.title.clone()),
+            };
+            let act = self.actions.clone();
+            let label = if plate.artist.is_empty() { plate.title.clone() } else { format!("{} · {}", plate.title, plate.artist) };
+            tiles.push(
+                div()
+                    .absolute()
+                    .left(px(left))
+                    .top(px(top))
+                    .size(px(side))
+                    .children(photo)
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("sl-wall-{i}")))
+                            .absolute()
+                            .inset_0()
+                            .role(Role::Link)
+                            .aria_label(label)
+                            .cursor_pointer()
+                            .on_hover(track_hover(&state))
+                            .on_click(move |_, _, _| act.dispatch(&action)),
+                    )
+                    .into_any_element(),
+            );
+        }
+        // Without covers to hang, the stage's own cover echoes beside itself, as on the home
+        // page; without a track, a soft spot prints in the cover's place too.
+        if !narrow && (hero.is_none() || (n_tiles > 0 && plates.is_empty())) {
+            let screen = match hero.and_then(|t| t.cover_url.as_deref()).filter(|u| !u.trim().is_empty()) {
+                Some(url) => cover_info(url, w, cx).ok().map(|info| info.screen.clone().unwrap_or_else(spot_screen)),
+                None => Some(spot_screen()),
+            };
+            if n_tiles > 0 && plates.is_empty() {
+                prints.push(Print { left: g.right - g.cover.2, top: g.cover.1, dots: g.n, screen: screen.clone(), echo: true, hv: 0., k: 1. });
+            }
+            if hero.is_none() {
+                prints.push(Print { left: g.cover.0, top: g.cover.1, dots: g.n, screen, echo: false, hv: 0., k: 1. });
+            }
+        }
+
+        let play_k = glide("sl-echo-play", if hero_playing { 1. } else { 0. }, 0.7, mo, w, cx);
+        let travelled = {
+            let state = w.use_keyed_state("sl-echo-flow", cx, |_, _| Flow { d: 0., at: Instant::now() });
+            let speed = (34. * play_k) as f64;
+            let on = mo.on;
+            state.update(cx, |f, _| {
+                let dt = f.at.elapsed().as_secs_f64().min(0.1);
+                f.at = Instant::now();
+                if on {
+                    f.d += dt * speed;
+                }
+                f.d
+            })
+        };
+        const WAVE: f32 = 210.;
+        let phase = (travelled % WAVE as f64) as f32;
+        let swell = 0.4 * play_k;
+        let grow = b.lin(0.12, 1.6);
+        let cover_k = b.out(0.18, 1.1);
+        let ink_c = tn.a;
+        let dark = k.dark;
+        let reach = (g.cover.0 - g.from).max(1.);
+        let bar = (is_current && hero.is_some()).then_some((progress, cover_k));
+        let (bar_bg, bar_fg) = (tn.a.opacity(if dark { 0.32 } else { 0.24 }), tn.accent);
+        let art = canvas(
+            |_, _, _| (),
+            move |bounds, _, w, _| {
+                let o = (bounds.origin.x.as_f32(), bounds.origin.y.as_f32());
+                let p = g.pitch();
+                for pr in &prints {
+                    let Some(screen) = &pr.screen else { continue };
+                    let n = pr.dots as f32;
+                    for j in 0..pr.dots {
+                        for i in 0..pr.dots {
+                            let (u, v) = ((i as f32 + 0.5) / n, (j as f32 + 0.5) / n);
+                            let (dx, dy) = (pr.left + (i as f32 + 0.5) * p, pr.top + (j as f32 + 0.5) * p);
+                            let fade = if pr.echo { g.ink_fade(dx) } else { 1. };
+                            let fade = fade + (1. - fade) * pr.hv;
+                            if fade <= 0.002 {
+                                continue;
+                            }
+                            let ink = screen.at(u, v, dark);
+                            if ink <= 0.002 {
+                                continue;
+                            }
+                            // Entrance: the wall prints outwards from the cover.
+                            let away = g.cover.0 - dx;
+                            let e = expo(grow * 1.9 - away.max(0.) / reach * 0.9) * pr.k;
+                            let roll = 1. + swell * (TAU * (away - phase) / WAVE).sin();
+                            let area = ((ink * fade).clamp(0., 1.) * (0.86 + 0.14 * pr.hv) * roll).min(1.) * e;
+                            let r = p * 0.5 * area.sqrt();
+                            if r < 0.45 || !clear_of_corners(dx, dy, r, g.w, g.h, STAGE_RADIUS) {
+                                continue;
+                            }
+                            dot(w, o, (dx, dy), r, ink_c);
+                        }
+                    }
+                }
+                // The playing song's progress, a hairline under its cover.
+                if let Some((ratio, a)) = bar {
+                    let (x, y, s) = g.cover;
+                    let top = y + s + 14.;
+                    let line = |x1: f32| vec![(x, top), (x1, top), (x1, top + 2.), (x, top + 2.)];
+                    fill_polys(w, o, &[line(x + s)], bar_bg.opacity(a));
+                    if ratio > 0.001 {
+                        fill_polys(w, o, &[line(x + s * ratio.min(1.))], bar_fg.opacity(a));
+                    }
+                }
+            },
+        )
+        .absolute()
+        .left_0()
+        .top_0()
+        .w(px(cw))
+        .h(px(g.h));
+
+        // ---- words: the title, the library in figures, what is playing and the main actions
         let lib_total = if m.total_library_tracks > 0 { m.total_library_tracks } else { total };
         let minutes = m.total_library_duration_sec.max(0.) / 60.;
-        let mut figs: Vec<(f64, &'static str, bool)> = vec![(lib_total as f64, l(locale, "首歌曲", "songs"), false)];
+        let mut figs = vec![Fig { key: "songs", label: l(locale, "曲库", "Library"), value: lib_total as f64, unit: Some(l(locale, "首", "songs")), route: None }];
         if !m.albums.is_empty() {
-            figs.push((m.albums.len() as f64, l(locale, "张专辑", "albums"), false));
+            figs.push(Fig { key: "albums", label: l(locale, "专辑", "Albums"), value: m.albums.len() as f64, unit: Some(l(locale, "张", "albums")), route: Some("albums") });
         }
         if !m.artists.is_empty() {
-            figs.push((m.artists.len() as f64, l(locale, "位歌手", "artists"), false));
+            figs.push(Fig { key: "artists", label: l(locale, "艺术家", "Artists"), value: m.artists.len() as f64, unit: Some(l(locale, "位", "artists")), route: Some("artists") });
         }
         if minutes >= 1. {
-            figs.push((minutes, "", true));
+            figs.push(Fig { key: "time", label: l(locale, "总时长", "Length"), value: minutes, unit: None, route: None });
         }
-        // Beside the art the figures keep to one line; the time stays, the rarer counts go first.
+        let fs = if narrow { 24. } else { 26. };
+        let gap = 22.;
+        // Beside the art the figures keep to one line; the rarer counts give way first.
         if !narrow {
-            let width = |(value, unit, is_time): &(f64, &'static str, bool)| {
-                let (num, unit) = if *is_time { time_parts(*value, *value, en) } else { (grouped(value.round() as u64), *unit) };
-                let unit_w: f32 = unit.chars().map(|c| if c.is_ascii() { 7.2 } else { 13. }).sum();
-                9. + 8. + num.chars().count() as f32 * 12.8 + 8. + unit_w
-            };
-            while figs.len() > 1 && figs.iter().map(width).sum::<f32>() + 22. * (figs.len() - 1) as f32 > text_w {
-                let drop = (1..figs.len()).rev().find(|&i| !figs[i].2).unwrap_or(figs.len() - 1);
+            while figs.len() > 1 && figs.iter().map(|f| f.width(fs, en)).sum::<f32>() + gap * 2. * (figs.len() - 1) as f32 > text_w {
+                let drop = ["artists", "albums"].iter().find_map(|key| figs.iter().position(|f| f.key == *key)).unwrap_or(figs.len() - 1);
                 figs.remove(drop);
             }
         }
-        let ts = if narrow { 34. } else { 44. };
-        let head = rise(
-            hei(ts, FontWeight::BOLD).line_height(px((ts * 1.15).round())).text_color(k.ink).child(l(locale, "全部歌曲", "All Songs")),
-            b.out(0.08, 0.9),
-            22.,
-        );
-        let mut fig_row = div().mt(px(14.)).flex().flex_wrap().items_center().gap_x(px(22.)).gap_y(px(8.));
-        for (i, (value, unit, is_time)) in figs.iter().enumerate() {
+        let mut fig_row = div().mt(px(18.)).flex().items_start().when(narrow, |d| d.flex_wrap().gap_x(px(28.)).gap_y(px(14.)));
+        let count = figs.len();
+        for (i, f) in figs.iter().enumerate() {
+            let (state, hv) = hover(format!("sl-echo-hv-fig-{}", f.key), mo, w, cx);
+            let hv = if f.route.is_some() { hv } else { 0. };
             let ck = b.out(0.22 + i as f32 * 0.07, 1.5) as f64;
-            let (num, unit) = if *is_time { time_parts(*value, value * ck, en) } else { (grouped((value * ck).round() as u64), *unit) };
-            let cell = div()
+            let (num, unit) = f.parts(f.value * ck, en);
+            let ruled = !narrow && i > 0;
+            let mut cell = div()
+                .id(SharedString::from(format!("sl-fig-{}", f.key)))
+                .relative()
                 .flex()
-                .items_center()
-                .gap(px(8.))
-                .child(posed(glyph(i, set[i % 3].0, 9.), back(b.lin(0.24 + i as f32 * 0.07, 0.6)).max(0.01), 0., 0.))
-                .child(figure(22., FontWeight::SEMIBOLD).text_color(k.ink).child(num))
-                .child(hei(13., FontWeight::MEDIUM).text_color(k.mute).child(unit));
+                .flex_col()
+                .when(!narrow, |d| d.pl(px(if i == 0 { 0. } else { gap })).pr(px(if i + 1 == count { 0. } else { gap })))
+                .when(ruled, |d| d.child(div().absolute().left_0().top(px(3.)).bottom(px(3.)).w(px(1.)).bg(k.hair)))
+                .child(
+                    div()
+                        .h(px(18.))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(hei(12.5, FontWeight::MEDIUM).line_height(px(18.)).whitespace_nowrap().text_color(mix(k.mute, k.ink, hv)).child(f.label))
+                        .when(f.route.is_some(), |d| d.child(posed(arrow(tn.accent.opacity(hv), 1.4).w(px(13.)).h(px(9.)), 1., -5. + 5. * hv, 0.))),
+                )
+                .child(
+                    div()
+                        .mt(px(6.))
+                        .flex()
+                        .items_end()
+                        .gap(px(5.))
+                        .child(figure(fs, FontWeight::SEMIBOLD).line_height(px(fs.round())).text_color(mix(k.ink, tn.accent, hv)).child(num))
+                        .child(hei(13., FontWeight::MEDIUM).line_height(px(18.)).whitespace_nowrap().text_color(k.mute).child(unit)),
+                );
+            if let Some(route) = f.route {
+                let act = self.actions.clone();
+                cell = cell
+                    .role(Role::Link)
+                    .aria_label(f.label)
+                    .cursor_pointer()
+                    .on_hover(track_hover(&state))
+                    .on_click(move |_, _, _| act.dispatch(&LocalPagesAction::HomeShelfRoute(route)));
+            }
             fig_row = fig_row.child(rise(cell, b.out(0.16 + i as f32 * 0.07, 0.9), 14.));
         }
-        let now_line = hero.map(|t| {
-            let status = if is_current {
+
+        // What is playing; while the pointer rests on the wall, the album under it.
+        let ak = focus.map_or(0., |(hv, _)| cubic_io(hv));
+        let mut now = div().relative().w_full().h(px(20.));
+        if let Some(t) = hero {
+            let word = if is_current {
                 if playing { l(locale, "正在播放", "Now playing") } else { l(locale, "已暂停", "Paused") }
             } else {
                 l(locale, "最近播放", "Recently played")
             };
-            let mark = if is_current {
-                eq_bars(tn.accent, 12., hero_playing, mo).into_any_element()
-            } else {
-                glyph(0, tn.a, 8.).into_any_element()
-            };
-            rise(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .min_w_0()
-                    .child(mark)
-                    .child(hei(13., FontWeight::SEMIBOLD).flex_shrink_0().text_color(tn.accent).child(status))
-                    .child(hei(13., FontWeight::MEDIUM).min_w_0().truncate().text_color(k.mute).child(format!("{} · {}", t.title, t.artist))),
-                b.out(0.34, 0.9),
-                12.,
-            )
-        });
+            let text = if t.artist.trim().is_empty() { t.title.clone() } else { format!("{} · {}", t.title, t.artist) };
+            let layer = div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .child(eq_bars(if is_current { tn.accent } else { tn.a }, 12., hero_playing, mo))
+                .child(hei(13., FontWeight::SEMIBOLD).line_height(px(20.)).flex_shrink_0().text_color(tn.accent).child(word))
+                .child(hei(13., FontWeight::MEDIUM).line_height(px(20.)).min_w_0().truncate().text_color(k.mute).child(text));
+            now = now.child(posed(layer.opacity(1. - ak), 1., 0., -6. * ak));
+        }
+        if let Some((_, i)) = focus
+            && ak > 0.001
+        {
+            let plate = &plates[i];
+            let word = if plate.album.is_some() { l(locale, "打开专辑", "Open album") } else { l(locale, "只看这张专辑", "Show this album") };
+            let text = if plate.artist.is_empty() { plate.title.clone() } else { format!("{} · {}", plate.title, plate.artist) };
+            let layer = div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .child(arrow(tn.accent, 1.5).w(px(14.)).h(px(9.)).flex_shrink_0())
+                .child(hei(13., FontWeight::SEMIBOLD).line_height(px(20.)).flex_shrink_0().text_color(tn.accent).child(word))
+                .child(hei(13., FontWeight::MEDIUM).line_height(px(20.)).min_w_0().truncate().text_color(k.ink.opacity(0.78)).child(text));
+            now = now.child(posed(layer.opacity(ak), 1., 0., 6. * (1. - ak)));
+        }
+
         let enabled = total > 0;
         let pills = rise(
             div()
@@ -680,188 +1052,107 @@ impl LocalPagesView {
             b.out(0.42, 0.9),
             12.,
         );
+        let ts = if narrow { 34. } else { 46. };
+        let head = rise(
+            hei(ts, FontWeight::BOLD).line_height(px((ts * 1.12).round())).text_color(k.ink).child(l(locale, "全部歌曲", "All Songs")),
+            b.out(0.08, 0.9),
+            22.,
+        );
         let words_top = div().flex().flex_col().child(head).child(fig_row);
-        let words_bottom = div().flex().flex_col().min_w_0().when_some(now_line, |d, n| d.child(n)).child(pills);
+        let words_bottom = div()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .when(hero.is_some() || focus.is_some(), |d| d.child(rise(now, b.out(0.34, 0.9), 12.)))
+            .child(pills);
 
         if narrow {
             let panel = div()
                 .w_full()
                 .rounded(px(STAGE_RADIUS))
                 .bg(tn.paper)
-                .p(px(pad))
+                .p(px(28.))
                 .flex()
                 .flex_col()
                 .gap(px(26.))
+                .on_children_prepainted(record("sl-echo-stage"))
                 .child(words_top)
                 .child(words_bottom);
             return rise(panel, b.out(0., 0.8), 18.);
         }
 
-        // The composition: a low sun, the record sliding out of its sleeve, and while it plays,
-        // rings rolling away from it.
-        let sleeve_y = (stage_h - s) / 2.;
-        let (angle, speed) = self.list_spin(if hero_playing { 1. } else { 0. }, live, mo, w, cx);
-        // The library as a skyline at the sun's feet: one bar per song, as tall as it is long,
-        // the playing song in the cover's colour. While music plays the bars sway.
-        let mut skyline: Vec<(f32, f32, bool)> = Vec::new();
-        if show_sky {
-            let pitch = 10.;
-            let n = (sky_room / pitch).floor() as usize;
-            let picked: Vec<_> = m.tracks.iter().take(n).collect();
-            let longest = picked.iter().map(|t| t.duration_sec).fold(1., f64::max) as f32;
-            let x0 = sky_end - picked.len() as f32 * pitch;
-            let tall = stage_h * 0.4;
-            for (i, t) in picked.iter().enumerate() {
-                let rank = (picked.len() - 1 - i) as f32;
-                let grow = b.out(0.3 + rank * 0.016, 0.8);
-                let sway = 1. + 0.09 * speed * (mo.clock * 2.3 - i as f32 * 0.55).sin();
-                let h = (14. + (t.duration_sec as f32 / longest).clamp(0., 1.) * (tall - 14.)) * grow * sway;
-                let current = m.active_track_id.as_deref() == Some(t.id.as_str());
-                skyline.push((x0 + i as f32 * pitch, h, current));
-            }
-        }
-        let (sv_state, sv_hv) = hover("sl-echo-hv-sleeve", mo, w, cx);
-        let slide = glide("sl-echo-slide", if hero_playing { 1. } else { 0. }, 0.9, mo, w, cx).max(sv_hv * 0.75);
-        let disc_k = b.out(0.6, 1.2);
-        let dr = s * 0.46;
-        let dcx = sleeve_x + s / 2. + s * (0.1 + (0.2 + 0.2 * slide) * disc_k);
-        let dcy = sleeve_y + s / 2.;
-        let sun_k = b.out(0.2, 1.4);
-        let sun_r = s * 0.82 * (1. + 0.015 * (mo.clock * 1.3).sin() * speed);
-        let sun_cx = sleeve_x + s * 0.62;
-        let sun_col = mix(tn.paper, tn.c, if k.dark { 0.42 } else { 0.72 });
-        let ripples: Vec<(f32, f32)> = if speed > 0.01 && mo.on {
-            (0..3)
-                .map(|i| {
-                    let ph = (mo.clock * 0.26 + i as f32 / 3.).fract();
-                    (dr + 4. + ph * s * 0.8, (1. - ph).powf(1.6) * 0.5 * speed * disc_k)
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let ring_col = tn.a;
-        let body = mix(tn.b, hex(0x0d0d10), if k.dark { 0.45 } else { 0.55 });
-        let label = (tn.a, mix(tn.a, tn.on_a, 0.32));
-        let hole = tn.paper;
-        let clip_left = sleeve_x - s * 0.2;
-        let sky_col = mix(tn.paper, tn.a, if k.dark { 0.3 } else { 0.24 });
-        let sky_lit = tn.accent;
-        let art = canvas(
-            |_, _, _| (),
-            move |bounds, _, w, _| {
-                let o = (bounds.origin.x.as_f32(), bounds.origin.y.as_f32());
-                for &(x, h, lit) in &skyline {
-                    if h < 0.5 {
-                        continue;
-                    }
-                    let r = 2.5;
-                    let top = stage_h - h;
-                    let mut bar = vec![(x, stage_h + 1.)];
-                    bar.extend(arc_pts(x + r, top + r, r, PI, TAU));
-                    bar.push((x + r * 2., stage_h + 1.));
-                    fill_polys(w, o, &[bar], if lit { sky_lit } else { sky_col });
-                    if lit {
-                        dot(w, o, (x + r, top - 8.), 2.6, sky_lit);
-                    }
-                }
-                if sun_k > 0.001 {
-                    let cy = stage_h + sun_r * 0.1 + (1. - sun_k) * sun_r * 1.05;
-                    let d = cy - stage_h;
-                    if d < sun_r {
-                        let a = (d / sun_r).clamp(-1., 1.).asin();
-                        fill_polys(w, o, &[arc_pts(sun_cx, cy, sun_r, PI + a, TAU - a)], sun_col);
-                    }
-                }
-                let keep = |x: f32, y: f32| {
-                    x >= clip_left && x <= cw && y >= 0. && y <= stage_h && clear_of_corners(x, y, 1., cw, stage_h, STAGE_RADIUS)
-                };
-                for (r, alpha) in &ripples {
-                    ring_clipped(w, o, (dcx, dcy), *r, 1.6, ring_col.opacity(*alpha), &keep);
-                }
-                if disc_k > 0.001 {
-                    paint_disc(w, o, (dcx, dcy), dr, angle, body.opacity(disc_k.min(1.)), label, hole);
-                }
-            },
-        )
-        .absolute()
-        .left_0()
-        .top_0()
-        .w(px(cw))
-        .h(px(stage_h));
-
-        let sleeve_k = back(b.lin(0.14, 0.85));
-        let sleeve_o = b.out(0.12, 0.5);
-        let cover = match hero.and_then(|t| t.cover_url.as_deref()).filter(|u| !u.trim().is_empty()) {
-            Some(url) => img(resolve_image_source(url)).size_full().rounded(px(12.)).object_fit(ObjectFit::Cover).into_any_element(),
-            None => div()
-                .size_full()
-                .rounded(px(12.))
-                .bg(tn.a)
+        // ---- the cover: a flat square proof; clicking it plays or pauses
+        let sleeve = hero.map(|t| {
+            let (x, y, s) = g.cover;
+            let radius = (s * 0.05).clamp(10., 14.).round();
+            let (sv_state, sv_hv) = hover("sl-echo-hv-sleeve", mo, w, cx);
+            let face = match t.cover_url.as_deref().filter(|u| !u.trim().is_empty()) {
+                Some(url) => img(resolve_image_source(url)).absolute().inset_0().size_full().rounded(px(radius)).object_fit(ObjectFit::Cover).into_any_element(),
+                None => div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(hei((s * 0.42).round(), FontWeight::BLACK).line_height(px((s * 0.46).round())).text_color(tn.on_b.opacity(0.85)).child(initial(&t.title)))
+                    .into_any_element(),
+            };
+            let pause = if is_current { pause_k } else { 0. };
+            let button = div()
+                .absolute()
+                .left(px(s / 2. - 30.))
+                .top(px(s / 2. - 30.))
+                .size(px(60.))
+                .rounded_full()
+                .bg(tn.accent)
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(match hero {
-                    Some(t) => hei(s * 0.36, FontWeight::BOLD).line_height(px(s * 0.4)).text_color(tn.on_a).child(initial(&t.title)).into_any_element(),
-                    None => glyph(3, tn.on_a, s * 0.3).into_any_element(),
-                })
-                .into_any_element(),
-        };
-        let button = div()
-            .absolute()
-            .left(px(s / 2. - 30.))
-            .top(px(s / 2. - 30.))
-            .size(px(60.))
-            .rounded_full()
-            .bg(tn.accent)
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(posed(play_pause_mark(tn.on_accent, 20., if is_current { pause_k } else { 0. }), 1., if is_current && pause_k > 0.5 { 0. } else { 2. }, 0.));
-        let mut sleeve = div()
-            .id("sl-echo-sleeve")
-            .relative()
-            .size(px(s))
-            .rounded(px(12.))
-            .bg(tn.b)
-            .child(cover)
-            .child(div().absolute().inset_0().rounded(px(12.)).bg(hex(0x000000).opacity(0.18 * sv_hv)))
-            .child(posed(button.opacity(sv_hv), 0.7 + 0.3 * sv_hv, 0., 0.));
-        if let Some(t) = hero {
+                .child(posed(play_pause_mark(tn.on_accent, 20., pause), 1., if pause > 0.5 { 0. } else { 2. }, 0.));
             let act = self.actions.clone();
             let id = t.id.clone();
             let aria = if hero_playing { l(locale, "暂停", "Pause").to_string() } else { format!("{} {}", l(locale, "播放", "Play"), t.title) };
-            sleeve = sleeve
+            let el = div()
+                .id("sl-echo-sleeve")
                 .role(Role::Button)
                 .aria_label(aria)
                 .cursor_pointer()
+                .relative()
+                .size(px(s))
+                .rounded(px(radius))
+                .overflow_hidden()
+                .bg(tn.b)
                 .on_hover(track_hover(&sv_state))
-                .on_click(move |_, _, _| act.dispatch(&LocalPagesAction::TogglePlayPauseHero(id.clone())));
-        }
-        let sleeve = div()
-            .absolute()
-            .left(px(sleeve_x))
-            .top(px(sleeve_y))
-            .size(px(s))
-            .child(posed(sleeve.opacity(sleeve_o), sleeve_k.max(0.01) * (1. + 0.025 * sv_hv), 0., 18. * (1. - sleeve_o) - 3. * sv_hv));
+                .on_click(move |_, _, _| act.dispatch(&LocalPagesAction::TogglePlayPauseHero(id.clone())))
+                .child(face)
+                .child(div().absolute().inset_0().bg(hex(0x000000).opacity(0.2 * sv_hv)))
+                .child(posed(button.opacity(sv_hv), 0.7 + 0.3 * sv_hv, 0., 0.));
+            div()
+                .absolute()
+                .left(px(x))
+                .top(px(y))
+                .size(px(s))
+                .child(posed(el.opacity(cover_k), (0.94 + 0.06 * cover_k) * (1. + 0.02 * sv_hv), 0., 6. * (1. - cover_k)))
+        });
 
         let panel = div()
             .relative()
             .w_full()
-            .h(px(stage_h))
+            .h(px(g.h))
             .rounded(px(STAGE_RADIUS))
             .bg(tn.paper)
             .overflow_hidden()
             .on_children_prepainted(record("sl-echo-stage"))
             .child(art)
-            .child(sleeve)
+            .children(tiles)
+            .children(sleeve)
             .child(
                 div()
                     .absolute()
-                    .left(px(pad))
-                    .top(px(pad - 4.))
-                    .bottom(px(pad))
-                    .w(px(text_w))
+                    .left(px(g.tx))
+                    .top(px(g.pad - 4.))
+                    .bottom(px(g.pad))
+                    .w(px(g.tw))
                     .flex()
                     .flex_col()
                     .justify_between()
@@ -1096,7 +1387,7 @@ impl LocalPagesView {
                     cx.stop_propagation();
                 }
             })
-            .child(posed(glyph(2, tn.a, 11.), 1. + 0.2 * lit, 0., 0.))
+            .child(faders_mark(mix(k.soft, tn.accent, lit), 16., lit, 1.4))
             .child(hei(13.5, FontWeight::MEDIUM).line_height(px(20.)).text_color(mix(k.ink, tn.accent, lit)).child(l(locale, "库管理", "Library")))
             .when(removed > 0, |d| {
                 d.child(figure(11., FontWeight::SEMIBOLD).px(px(6.)).py(px(2.)).rounded_full().bg(tn.accent).text_color(tn.on_accent).child(removed.to_string()))
@@ -1168,7 +1459,6 @@ impl LocalPagesView {
                     ],
                 ),
             ];
-            let set = tn.set();
             let mut n = 0usize;
             for (g, (head_zh, head_en, entries)) in groups.into_iter().enumerate() {
                 let mut column = div()
@@ -1182,9 +1472,9 @@ impl LocalPagesView {
                             .px(px(12.))
                             .flex()
                             .items_center()
-                            .gap(px(8.))
-                            .child(glyph(g, set[g % 3].0, 10.))
-                            .child(hei(12., FontWeight::SEMIBOLD).text_color(k.mute).child(l(locale, head_zh, head_en))),
+                            .gap(px(10.))
+                            .child(hei(12., FontWeight::SEMIBOLD).whitespace_nowrap().text_color(k.mute).child(l(locale, head_zh, head_en)))
+                            .child(div().flex_1().h(px(1.)).bg(k.hair)),
                         mb.out(0.02 + g as f32 * 0.05, 0.36),
                         6.,
                     ));
@@ -1289,17 +1579,19 @@ impl LocalPagesView {
             });
         let mut right = div().flex().items_center().gap(px(4.)).flex_shrink_0();
         if tools && !self.appearance_preview {
-            let set = tn.set();
             let wash = solid_wash(k, tn);
-            for (i, (id, label, action)) in [
+            for (id, label, action) in [
                 ("sl-reread-tags", l(locale, "重新读取标签", "Reread Tags"), A::RefreshLibrary),
                 ("sl-manage-tags", l(locale, "管理标签", "Manage Tags"), A::SetDetailSection(LibraryDetailSection::MusicTags)),
                 ("sl-open-focus", l(locale, "组合查询", "Combined Query"), A::SetDetailSection(LibraryDetailSection::MusicFocus)),
-            ]
-            .into_iter()
-            .enumerate()
-            {
+            ] {
                 let (state, hv) = hover(format!("sl-echo-hv-{id}"), mo, w, cx);
+                let ink = mix(k.soft, tn.accent, hv);
+                let icon = match id {
+                    "sl-reread-tags" => reload_mark(ink, 15., -0.5 + hv * PI, 1.5),
+                    "sl-manage-tags" => tag_mark(ink, 15., hv, 1.4),
+                    _ => venn_mark(ink, 15., hv, 1.4),
+                };
                 right = right.child(
                     control_raw(id.into(), action, &self.actions)
                         .role(Role::Button)
@@ -1313,8 +1605,8 @@ impl LocalPagesView {
                         .gap(px(8.))
                         .bg(wash.opacity(hv))
                         .focus_visible(move |s| s.bg(wash))
-                        .child(posed(glyph(i, set[i % 3].0, 9.), 1. + 0.3 * hv, 0., 0.))
-                        .child(hei(13., FontWeight::MEDIUM).line_height(px(18.)).text_color(mix(k.soft, tn.accent, hv)).child(label)),
+                        .child(icon)
+                        .child(hei(13., FontWeight::MEDIUM).line_height(px(18.)).text_color(ink).child(label)),
                 );
             }
         }
@@ -1322,7 +1614,7 @@ impl LocalPagesView {
     }
 
     /// The selected songs' actions on a bar in the cover's colour.
-    fn list_selection(&self, k: &Kit, tn: &Tone, mo: &Mo, locale: UiLocale, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn list_selection(&self, k: &Kit, tn: &Tone, mo: &Mo, locale: UiLocale, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         use LocalPagesAction as A;
         let _ = k;
         let at = *w.use_keyed_state("sl-echo-bulk-at", cx, |_, _| Instant::now()).read(cx);
@@ -1403,7 +1695,7 @@ impl LocalPagesView {
     // Column heading
     // -----------------------------------------------------------------------------------------
 
-    fn list_heading(&self, k: &Kit, tn: &Tone, cols: Cols, check_k: f32, total: usize, locale: UiLocale) -> AnyElement {
+    pub(super) fn list_heading(&self, k: &Kit, tn: &Tone, cols: Cols, check_k: f32, total: usize, locale: UiLocale) -> AnyElement {
         let label = |text: &'static str| hei(12., FontWeight::MEDIUM).text_color(k.mute).whitespace_nowrap().child(text);
         let count = self.selection.selected_count();
         let all = count > 0 && count >= total;
@@ -1441,8 +1733,15 @@ impl LocalPagesView {
             .border_color(k.hair)
             .when_some(check, |d, c| d.child(c))
             .child(div().w(px(index_w)).flex_shrink_0().flex().justify_center().child(label("#")))
-            .child(div().w(px(58.)).flex_shrink_0().child(label(l(locale, "标题", "Title"))))
-            .child(div().flex_grow(1.).flex_basis(px(0.)).min_w_0().flex_shrink(1.))
+            .when(cols.cover, |d| d.child(div().w(px(58.)).flex_shrink_0().child(label(l(locale, "标题", "Title")))))
+            .child(
+                div()
+                    .flex_grow(1.)
+                    .flex_basis(px(0.))
+                    .min_w_0()
+                    .flex_shrink(1.)
+                    .when(!cols.cover, |d| d.pl(px(14.)).child(label(l(locale, "标题", "Title")))),
+            )
             .when(cols.album, |d| d.child(div().flex_grow(1.).flex_basis(px(0.)).min_w_0().child(label(l(locale, "专辑", "Album")))))
             .when(cols.quality, |d| d.child(div().w(px(136.)).flex_shrink_0().child(label(l(locale, "音质", "Quality")))))
             .child(div().w(px(76.)).pr(px(22.)).flex_shrink_0().flex().justify_end().child(label(l(locale, "时长", "Time"))))
@@ -1454,9 +1753,8 @@ impl LocalPagesView {
     // -----------------------------------------------------------------------------------------
 
     #[allow(clippy::too_many_arguments)]
-    fn list_empty(&self, k: &Kit, tn: &Tone, mo: &Mo, narrowed: bool, locale: UiLocale, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn list_empty(&self, k: &Kit, tn: &Tone, mo: &Mo, narrowed: bool, locale: UiLocale, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let b = mo.beat(Some(mo.enter));
-        let set = tn.set();
         let (title, body) = if narrowed {
             (l(locale, "没有匹配的歌曲", "No matching tracks"), l(locale, "请更改搜索内容或清除筛选条件。", "Change your search or clear the filters."))
         } else {
@@ -1465,11 +1763,7 @@ impl LocalPagesView {
                 l(locale, "导入一个本地音乐文件夹，歌曲会按顺序排列在这里。", "Import a local music folder and its songs will line up here."),
             )
         };
-        let mut marks = div().h(px(56.)).flex().items_end().gap(px(10.));
-        for (i, (kind, side)) in [(0usize, 30.), (1, 40.), (3, 28.)].into_iter().enumerate() {
-            let pk = back(b.lin(0.3 + i as f32 * 0.09, 0.7));
-            marks = marks.child(posed(glyph(kind, set[i].0, side), pk.max(0.01), 0., 0.));
-        }
+        let marks = spot_print(tn.a, 88., b.lin(0.2, 1.2), k.dark);
         let action = if narrowed {
             (!self.model.search_query.trim().is_empty())
                 .then(|| (l(locale, "清除搜索", "Clear search"), LocalPagesAction::SetSearchQuery(String::new())))
@@ -1523,7 +1817,7 @@ fn tn_accent_line(c: Hsla) -> Hsla {
 // ---------------------------------------------------------------------------------------------
 
 #[allow(clippy::too_many_arguments)]
-fn echo_row(
+pub(super) fn echo_row(
     p: &Paint,
     mo: &Mo,
     t: &LibraryTrackItem,
@@ -1736,7 +2030,9 @@ fn echo_row(
                 .into_any_element()
         }
     };
-    row = row.child(div().w(px(44.)).h(px(44.)).flex_shrink_0().child(posed(cover, 1. + 0.06 * hv, 0., 0.)));
+    if p.cols.cover {
+        row = row.child(div().w(px(44.)).h(px(44.)).flex_shrink_0().child(posed(cover, 1. + 0.06 * hv, 0., 0.)));
+    }
 
     // Title, chip and artists.
     let title_color = mix(k.ink, accent, cur);
@@ -1883,6 +2179,113 @@ fn echo_row(
     wrapper.into_any_element()
 }
 
+// ---------------------------------------------------------------------------------------------
+// Marks drawn for this page
+// ---------------------------------------------------------------------------------------------
+
+/// Three faders; their knobs slide to new settings as `k` goes from 0 to 1.
+fn faders_mark(color: Hsla, side: f32, k: f32, width: f32) -> gpui::Canvas<()> {
+    canvas(
+        |_, _, _| (),
+        move |b, _, w, _| {
+            let o = (b.origin.x.as_f32(), b.origin.y.as_f32());
+            let k = cubic_io(k);
+            let rows = [(0.2, 0.3, 0.7), (0.5, 0.68, 0.32), (0.8, 0.44, 0.78)];
+            let (l, r) = (side * 0.1, side * 0.9);
+            let knob = side * 0.125;
+            for (y, from, to) in rows {
+                let y = side * y;
+                let x = side * (from + (to - from) * k);
+                let gap = knob + width * 1.2;
+                if x - gap > l + 0.5 {
+                    stroke_line(w, o, &[(l, y), (x - gap, y)], false, width, color);
+                }
+                if x + gap < r - 0.5 {
+                    stroke_line(w, o, &[(x + gap, y), (r, y)], false, width, color);
+                }
+                stroke_line(w, o, &circle_pts(x, y, knob, 28), true, width, color);
+            }
+        },
+    )
+    .w(px(side))
+    .h(px(side))
+    .flex_shrink_0()
+}
+
+/// A luggage tag with its hole, swinging a little as `k` goes from 0 to 1.
+fn tag_mark(color: Hsla, side: f32, k: f32, width: f32) -> gpui::Canvas<()> {
+    canvas(
+        |_, _, _| (),
+        move |b, _, w, _| {
+            let o = (b.origin.x.as_f32(), b.origin.y.as_f32());
+            let a = PI / 4. - 0.3 * cubic_io(k);
+            let (sa, ca) = a.sin_cos();
+            let c = side / 2.;
+            let turn = |(x, y): (f32, f32)| {
+                let (dx, dy) = ((x - 0.5) * side * 0.92, (y - 0.5) * side * 0.92);
+                (c + dx * ca + dy * sa, c - dx * sa + dy * ca)
+            };
+            let body: Pts = [(0.08, 0.5), (0.34, 0.26), (0.9, 0.26), (0.9, 0.74), (0.34, 0.74)].into_iter().map(turn).collect();
+            stroke_line(w, o, &body, true, width, color);
+            let (hx, hy) = turn((0.33, 0.5));
+            stroke_line(w, o, &circle_pts(hx, hy, side * 0.07, 16), true, width, color);
+        },
+    )
+    .w(px(side))
+    .h(px(side))
+    .flex_shrink_0()
+}
+
+/// Two overlapping circles with their shared part filled; they draw together as `k` rises.
+fn venn_mark(color: Hsla, side: f32, k: f32, width: f32) -> gpui::Canvas<()> {
+    canvas(
+        |_, _, _| (),
+        move |b, _, w, _| {
+            let o = (b.origin.x.as_f32(), b.origin.y.as_f32());
+            let k = cubic_io(k);
+            let r = side * 0.3;
+            let d = side * (0.17 - 0.06 * k);
+            let (c1, c2, cy) = (side / 2. - d, side / 2. + d, side / 2.);
+            let half = (d / r).clamp(-1., 1.).acos();
+            let mut lens = arc_pts(c1, cy, r, -half, half);
+            lens.extend(arc_pts(c2, cy, r, PI - half, PI + half));
+            fill_polys(w, o, &[lens], color.opacity(0.25 + 0.5 * k));
+            stroke_line(w, o, &circle_pts(c1, cy, r, 40), true, width, color);
+            stroke_line(w, o, &circle_pts(c2, cy, r, 40), true, width, color);
+        },
+    )
+    .w(px(side))
+    .h(px(side))
+    .flex_shrink_0()
+}
+
+/// A soft halftone spot that prints outwards from its centre as `k` goes from 0 to 1.
+fn spot_print(color: Hsla, side: f32, k: f32, dark: bool) -> gpui::Canvas<()> {
+    canvas(
+        |_, _, _| (),
+        move |b, _, w, _| {
+            let o = (b.origin.x.as_f32(), b.origin.y.as_f32());
+            let screen = spot_screen();
+            let n = 12;
+            let p = side / n as f32;
+            for j in 0..n {
+                for i in 0..n {
+                    let (u, v) = ((i as f32 + 0.5) / n as f32, (j as f32 + 0.5) / n as f32);
+                    let away = ((u - 0.56).powi(2) + (v - 0.44).powi(2)).sqrt();
+                    let area = screen.at(u, v, dark) * 0.86 * expo(k * 1.8 - away * 1.4);
+                    let r = p * 0.5 * area.max(0.).sqrt();
+                    if r >= 0.45 {
+                        dot(w, o, ((i as f32 + 0.5) * p, (j as f32 + 0.5) * p), r, color);
+                    }
+                }
+            }
+        },
+    )
+    .w(px(side))
+    .h(px(side))
+    .flex_shrink_0()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1901,5 +2304,61 @@ mod tests {
         assert!(!keep(2., 2.));
         assert!(keep(200., 2.));
         assert!(keep(2., 150.));
+    }
+
+    #[test]
+    fn the_wall_tiles_the_cover_and_keeps_clear_of_the_words() {
+        for (cw, vh) in [(720., 600.), (980., 820.), (1240., 900.), (1360., 1400.)] {
+            let g = wall_geometry(cw, vh);
+            assert_eq!(g.n % 2, 1, "an odd dot count splits into two tiles and a gap");
+            assert!((g.tile_side() * 2. + g.pitch() - g.cover.2).abs() < 0.01);
+            assert!(g.cover.0 + g.cover.2 <= cw);
+            assert!(g.from >= g.tx + g.tw);
+            for i in 0..g.tiles() {
+                let (x, y) = g.tile(i);
+                assert!(x + g.tile_side() <= g.cover.0, "tiles stay left of the cover");
+                assert!(x + g.tile_side() > g.from, "every tile shows some ink");
+                assert!(y >= g.cover.1 && y + g.tile_side() <= g.cover.1 + g.cover.2 + 0.01);
+            }
+            if g.tiles() > 0 {
+                assert!(g.full > g.from);
+                assert_eq!(g.ink_fade(g.from), 0.);
+                assert_eq!(g.ink_fade(g.full + 1.), 1.);
+            }
+        }
+        assert_eq!(wall_geometry(720., 600.).tiles(), 0, "a tight stage shows the cover alone");
+        assert!(wall_geometry(1240., 900.).tiles() >= 8);
+    }
+
+    #[test]
+    fn the_wall_skips_the_stage_album_and_repeats() {
+        let album = |id: &str, title: &str, cover: Option<&str>| AlbumSummaryItem {
+            id: id.into(),
+            title: title.into(),
+            artist: "A".into(),
+            release_date: None,
+            track_count: 1,
+            cover_url: cover.map(str::to_string),
+            genre: None,
+            rating: 0,
+            compilation: false,
+        };
+        let track = |album: &str, cover: Option<&str>| LibraryTrackItem {
+            album: album.into(),
+            cover_url: cover.map(str::to_string),
+            ..Default::default()
+        };
+        let m = LocalPagesViewModel {
+            albums: vec![album("1", "Blue", Some("b.jpg")), album("2", "Red", None), album("3", "Gold", Some("g.jpg")), album("4", "Here", Some("h.jpg"))],
+            recent_tracks: vec![track("Red", Some("r.jpg")), track("Here", Some("h.jpg")), track("Blue", Some("b.jpg"))],
+            tracks: vec![track("Loose", Some("l.jpg")), track("Bare", None)],
+            ..Default::default()
+        };
+        let picked = wall_plates(&m, "here", 8);
+        let titles: Vec<_> = picked.iter().map(|p| p.title.as_str()).collect();
+        assert_eq!(titles, ["Red", "Blue", "Gold", "Loose"]);
+        assert_eq!(picked[0].album.as_deref(), Some("2"));
+        assert_eq!(picked[3].album, None);
+        assert_eq!(wall_plates(&m, "", 2).len(), 2);
     }
 }
