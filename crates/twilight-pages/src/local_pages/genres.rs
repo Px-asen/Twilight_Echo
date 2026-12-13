@@ -13,13 +13,13 @@ mod mosaic;
 use mosaic::Mosaic;
 
 #[derive(Clone)]
-struct Tile {
-    name: String,
-    count: usize,
-    added_at: i64,
-    cover: Option<String>,
-    cover_candidate: bool,
-    custom: bool,
+pub(super) struct Tile {
+    pub(super) name: String,
+    pub(super) count: usize,
+    pub(super) added_at: i64,
+    pub(super) cover: Option<String>,
+    pub(super) cover_candidate: bool,
+    pub(super) custom: bool,
 }
 
 fn assign_covers(items: &mut [Tile], tracks: &[Option<String>], collections: &[String]) {
@@ -73,7 +73,11 @@ mod cover_tests {
 
 impl LocalPagesView {
     fn genre_tiles(&self) -> Vec<Tile> {
-        let query = normalize_search_text(&self.model.search_query);
+        self.genre_tiles_matching(&normalize_search_text(&self.model.search_query))
+    }
+
+    /// The genre tiles whose names contain the normalized `query`, sorted and given covers.
+    pub(super) fn genre_tiles_matching(&self, query: &str) -> Vec<Tile> {
         let mut known = HashSet::new();
         let mut collections = Vec::new();
         let mut collection_keys = HashSet::new();
@@ -89,7 +93,7 @@ impl LocalPagesView {
                 collections.push(cover.clone());
             }
             if known.insert(genre.name.to_lowercase())
-                && normalize_search_text(&genre.name).contains(&query)
+                && normalize_search_text(&genre.name).contains(query)
             {
                 items.push(Tile { name: genre.name.clone(), count: genre.track_count,
                     added_at: genre.added_at, cover: genre.cover_url.clone(),
@@ -97,7 +101,7 @@ impl LocalPagesView {
             }
         }
         for name in &self.custom_genres {
-            if known.insert(name.to_lowercase()) && normalize_search_text(name).contains(&query) {
+            if known.insert(name.to_lowercase()) && normalize_search_text(name).contains(query) {
                 items.push(Tile { name: name.clone(), count: 0, added_at: i64::MAX,
                     cover: None, cover_candidate: false, custom: true });
             }
@@ -175,7 +179,7 @@ impl LocalPagesView {
             .into_any_element()
     }
 
-    fn genre_workspace_panel(&self, dark: bool, border_subtle: Rgba, pill_bg: Rgba, muted: Rgba, locale: UiLocale) -> AnyElement {
+    pub(super) fn genre_workspace_panel(&self, dark: bool, border_subtle: Rgba, pill_bg: Rgba, muted: Rgba, locale: UiLocale) -> AnyElement {
         let curation = &self.model.curation;
         let accent_bg = if dark { rgba(0x2563eb2c) } else { rgba(0x2563eb18) };
         let accent_border = if dark { rgba(0x60a5fa55) } else { rgba(0x2563eb48) };
@@ -403,7 +407,7 @@ fn button(
     css::interactive(control, semantic, focus)
 }
 
-fn genre_sort_label(sort: GenreSort, locale: UiLocale) -> &'static str {
+pub(super) fn genre_sort_label(sort: GenreSort, locale: UiLocale) -> &'static str {
     match sort {
         GenreSort::Count => l(locale, "按歌曲数量", "By Track Count"),
         GenreSort::NameAsc => l(locale, "按名称 A-Z", "Name A–Z"),

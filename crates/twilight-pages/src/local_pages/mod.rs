@@ -29,6 +29,7 @@ pub mod echo_kit;
 mod folder_echo;
 mod shelf_echo;
 mod playlist_echo;
+mod genre_echo;
 mod online_feed;
 mod online_dashboard_view;
 pub use online_dashboard_view::AppearanceDashboard;

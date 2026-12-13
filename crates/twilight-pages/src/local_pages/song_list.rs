@@ -265,6 +265,9 @@ impl LocalPagesView {
             LibraryDetailSection::GenreBrowse | LibraryDetailSection::GenreWorkspace
         ) && self.model.active_genre.is_none()
         {
+            if self.song_echo_on(window, cx) {
+                return self.render_genre_echo(search_focus, window, cx);
+            }
             return self.render_genre_bento(
                 dark,
                 border_subtle,
