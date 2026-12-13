@@ -228,6 +228,45 @@ impl TwilightDesktopApp {
         self.tick_maintenance_domain();
     }
 
+    // Track and transport changes arrive immediately; ordinary progress uses the 250 ms tick.
+    pub(super) fn sync_home_playback(&self, cx: &mut Context<Self>) {
+        let sh = &self.shell.read(cx).model;
+        let play_mode = match sh.playback.play_mode {
+            PlayModeKind::Sequential => PlaybackOrderMode::Sequential,
+            PlayModeKind::ListLoop => PlaybackOrderMode::ListLoop,
+            PlayModeKind::RepeatOne => PlaybackOrderMode::Repeat,
+            PlayModeKind::Shuffle => PlaybackOrderMode::Shuffle,
+            PlayModeKind::Heart => PlaybackOrderMode::Heart,
+        };
+        let has_active_codec = sh.playback.track_id.is_some()
+            && !matches!(sh.hifi.codec.trim(), "" | "—" | "-");
+        let next = twilight_pages::local_pages::HomePlaybackSnapshot {
+            is_playing: sh.playback.is_playing,
+            is_favorite: sh.playback.is_favorite,
+            position_sec: sh.playback.position_sec,
+            duration_sec: sh.playback.duration_sec,
+            volume: f64::from(sh.playback.volume),
+            muted: sh.playback.muted,
+            play_mode,
+            codec: if has_active_codec {
+                sh.hifi.codec.trim().to_string()
+            } else {
+                String::new()
+            },
+            sample_rate_hz: (sh.playback.track_id.is_some() && sh.hifi.sample_rate_hz > 0)
+                .then_some(i64::from(sh.hifi.sample_rate_hz)),
+            bit_depth: (sh.playback.track_id.is_some() && sh.hifi.bit_depth > 0)
+                .then_some(i64::from(sh.hifi.bit_depth)),
+            queue_total: sh.queue.total,
+        };
+        if self.local_pages.read(cx).model.playback != next {
+            self.local_pages.update(cx, |lp, cx| {
+                lp.model.playback = next;
+                cx.notify();
+            });
+        }
+    }
+
     pub(super) fn handle_local_domain_event(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
             Event::RequestAnalyticsRefresh => self.refresh_analytics_async(cx),
@@ -394,43 +433,7 @@ impl TwilightDesktopApp {
                 }
             }
             Event::HomeShelvesRead(s)=>{if self.shell.read(cx).model.active_page_id=="local-home" {self.local_pages.update(cx,|p,cx|{if s.error.is_some() || (s.library_revision>=p.model.home_shelves.library_revision && s.statistics_revision>=p.model.home_shelves.statistics_revision){p.model.home_shelves=s;cx.notify();}});}}
-            Event::SyncHomePlayback => {
-                let sh = &self.shell.read(cx).model;
-                let play_mode = match sh.playback.play_mode {
-                    PlayModeKind::Sequential => PlaybackOrderMode::Sequential,
-                    PlayModeKind::ListLoop => PlaybackOrderMode::ListLoop,
-                    PlayModeKind::RepeatOne => PlaybackOrderMode::Repeat,
-                    PlayModeKind::Shuffle => PlaybackOrderMode::Shuffle,
-                    PlayModeKind::Heart => PlaybackOrderMode::Heart,
-                };
-                let has_active_codec = sh.playback.track_id.is_some()
-                    && !matches!(sh.hifi.codec.trim(), "" | "—" | "-");
-                let next = twilight_pages::local_pages::HomePlaybackSnapshot {
-                    is_playing: sh.playback.is_playing,
-                    is_favorite: sh.playback.is_favorite,
-                    position_sec: sh.playback.position_sec,
-                    duration_sec: sh.playback.duration_sec,
-                    volume: f64::from(sh.playback.volume),
-                    muted: sh.playback.muted,
-                    play_mode,
-                    codec: if has_active_codec {
-                        sh.hifi.codec.trim().to_string()
-                    } else {
-                        String::new()
-                    },
-                    sample_rate_hz: (sh.playback.track_id.is_some() && sh.hifi.sample_rate_hz > 0)
-                        .then_some(i64::from(sh.hifi.sample_rate_hz)),
-                    bit_depth: (sh.playback.track_id.is_some() && sh.hifi.bit_depth > 0)
-                        .then_some(i64::from(sh.hifi.bit_depth)),
-                    queue_total: sh.queue.total,
-                };
-                self.local_pages.update(cx, |lp, cx| {
-                    if lp.model.playback != next {
-                        lp.model.playback = next;
-                        cx.notify();
-                    }
-                });
-            }
+            Event::SyncHomePlayback => self.sync_home_playback(cx),
             Event::MetadataSetupSaved(res) => {
                 self.dialogs_host.update(cx, |dh, cx| {
                     dh.model.metadata_consent.saving = false;

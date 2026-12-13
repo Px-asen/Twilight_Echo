@@ -3204,13 +3204,12 @@ impl TwilightDesktopApp {
             .detach();
         }
         let track_changed = self.shell.read(cx).model.playback.track_id != track_id;
+        let occurrence_changed = track_changed
+            || current.map(|e| &e.entry_id) != self.shell.read(cx).model.queue.selected_entry_id.as_ref();
         // A confirmed play start can change only a recently-played album's order.
         // Read the small revision on transport transitions, not on every presentation tick.
         if state.clock.state == PlaybackTransportState::Playing
-            && (track_changed
-                || !self.shell.read(cx).model.playback.is_playing
-                || current.map(|entry| &entry.entry_id)
-                    != self.shell.read(cx).model.queue.selected_entry_id.as_ref())
+            && (occurrence_changed || !self.shell.read(cx).model.playback.is_playing)
             && self.search_library_target.as_ref().is_some_and(|t| {
                 t.kind == twilight_core::twilight_db::collection_search::Kind::Albums
             })
@@ -3232,10 +3231,7 @@ impl TwilightDesktopApp {
             }
         }
 
-        if current.map(|e| &e.entry_id)
-            != self.shell.read(cx).model.queue.selected_entry_id.as_ref()
-            || track_changed
-        {
+        if occurrence_changed {
             // Use the same provider/file/subtrack identity as search rows, not a possibly shared track id.
             let key = snapshot
                 .as_ref()
@@ -3353,10 +3349,24 @@ impl TwilightDesktopApp {
         } else {
             None
         };
+        let format_badge = track.map(|t| t.codec.as_str()).filter(|s| !s.is_empty())
+            .or_else(|| snapshot.as_ref()?.get("format")?.as_str())
+            .unwrap_or_default().to_ascii_uppercase();
+        let sample_rate_hz = track.and_then(|t| t.sample_rate)
+            .or_else(|| snapshot.as_ref()?.get("sampleRate")?.as_i64());
+        let bit_depth = track.and_then(|t| t.bits_per_sample)
+            .or_else(|| snapshot.as_ref()?.get("bitDepth")?.as_i64());
         self.shell.update(cx, |shell, cx| {
             if track_changed && current.is_none() {
                 shell.model.queue.open = false;
                 shell.model.volume_drawer_open = false;
+            }
+            if occurrence_changed {
+                // Decoder telemetry lags a switch. Seed the badges from the new entry until it arrives.
+                let hifi = &mut shell.model.hifi;
+                hifi.codec.clone_from(&format_badge);
+                hifi.sample_rate_hz = sample_rate_hz.and_then(|n| n.try_into().ok()).unwrap_or_default();
+                hifi.bit_depth = bit_depth.and_then(|n| n.try_into().ok()).unwrap_or_default();
             }
             let playback = &mut shell.model.playback;
             playback.is_live = is_live;
@@ -3428,10 +3438,35 @@ impl TwilightDesktopApp {
         self.sync_queue_workspace(cx);
         self.refresh_palette(cx);
         let playback = self.shell.read(cx).model.playback.clone();
-        if self.local_pages.read(cx).model.active_track_id != track_id {
-            let anchor=track_id.as_deref().and_then(|id|self.library_view.as_ref()?.lock().ok()?.index_of_local_track(id).ok().flatten());
-            self.local_pages.update(cx,|page,cx|{page.model.active_track_id=track_id.clone();page.catalog_anchor=anchor;cx.notify();});
+        // Use the bar's resolved metadata, including snapshot-only queue entries and late artwork.
+        let active_track = track_id.as_ref().map(|id| twilight_pages::local_pages::LibraryTrackItem {
+            local_artist_links: track.map(|t| t.local_artist_links.clone()).unwrap_or_default(),
+            id: id.clone(),
+            title: playback.title.clone(),
+            artist: playback.artist.clone(),
+            album: playback.album.clone(),
+            cover_url: playback.cover_url.clone(),
+            duration_sec: playback.duration_sec,
+            format_badge,
+            sample_rate_hz,
+            bit_depth,
+            ..Default::default()
+        });
+        let local = &self.local_pages.read(cx).model;
+        let id_changed = local.active_track_id != track_id;
+        if id_changed || local.active_track != active_track {
+            self.local_pages.update(cx, |page, cx| {
+                if id_changed {
+                    page.catalog_anchor = track_id.as_deref().and_then(|id| {
+                        self.library_view.as_ref()?.lock().ok()?.index_of_local_track(id).ok().flatten()
+                    });
+                    page.model.active_track_id = track_id;
+                }
+                page.model.active_track = active_track;
+                cx.notify();
+            });
         }
+        self.sync_home_playback(cx);
         let occurrence=current.map(|e|e.entry_id.as_str());
         let technical = if track_changed || self.playing_music.read(cx).instrument_occurrence()!=occurrence {
             let raw=track.and_then(|t| runtime.app().db().read(|c|twilight_core::twilight_db::music_search::track_data(c,t)).ok()).or_else(||snapshot.as_deref().cloned()).unwrap_or_default();
@@ -3565,6 +3600,9 @@ impl TwilightDesktopApp {
                     cx.notify();
                 }
             });
+        }
+        if transport_changed {
+            self.sync_home_playback(cx);
         }
         if controls_changed {
             self.refresh_palette(cx);
@@ -3870,6 +3908,7 @@ impl TwilightDesktopApp {
             shell.model.playback.is_buffering = false;
             cx.notify();
         });
+        self.sync_home_playback(cx);
         self.playing_music.update(cx, |page, cx| {
             if page.model.is_playing && !playing {
                 page.pause_instrument();
@@ -4009,6 +4048,7 @@ impl TwilightDesktopApp {
             shell.model.playback.position_sec = position;
             cx.notify();
         });
+        self.sync_home_playback(cx);
         self.playing_music.update(cx, |page, cx| {
             page.preview_seek(position);
             if immersive {

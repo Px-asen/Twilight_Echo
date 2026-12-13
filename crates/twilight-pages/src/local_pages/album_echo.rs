@@ -22,7 +22,7 @@ use super::catalog_table::{Gesture, control_raw};
 use super::echo_kit::*;
 use super::library_css as css;
 use super::shelf_echo::{menu_panel, plus_mark};
-use super::song_echo::{Cols, ENTER_END, Kit, Paint, REVEAL_ROWS, ROW_H, echo_row, hero_track, solid_wash};
+use super::song_echo::{Cols, ENTER_END, Kit, Paint, REVEAL_ROWS, ROW_H, echo_row, solid_wash};
 use super::types::*;
 use crate::album_rating::{AlbumRatingAction, AlbumRatingIntent, concise_album_with_genres_for, credit_line, duration_label_for};
 use crate::home_text::TrackedText;
@@ -188,7 +188,7 @@ impl LocalPagesView {
         let now = active.as_ref().and_then(|id| bands.iter().position(|b| &b.id == id));
         let ours = now.is_some()
             || active.as_ref().is_some_and(|id| {
-                hero_track(&self.model).is_some_and(|t| &t.id == id && !album.title.is_empty() && t.album == album.title)
+                self.model.featured_track().is_some_and(|t| &t.id == id && !album.title.is_empty() && t.album == album.title)
             });
         let is_playing = self.model.playback.is_playing && active.is_some();
         let pause_k = glide("album-echo-pause", if is_playing { 1. } else { 0. }, 0.36, &mo, w, cx);

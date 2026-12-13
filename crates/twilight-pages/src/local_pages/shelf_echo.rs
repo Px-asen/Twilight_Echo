@@ -19,7 +19,7 @@ use super::catalog_table::control_raw;
 use super::collection_grid::{Kind, css};
 use super::echo_kit::*;
 use super::focus::CurationFolderItem;
-use super::song_echo::{Kit, STAGE_RADIUS, hero_track, paint_disc, ring_clipped, solid_wash};
+use super::song_echo::{Kit, STAGE_RADIUS, paint_disc, ring_clipped, solid_wash};
 use super::song_list::{AZ_INDEX_BUCKETS, az_bucket_audit_id};
 use super::{
     AlbumSummaryItem, ArtistProfileModel, CurationAction, LibraryTrackItem, LocalPagesAction, LocalPagesActions, LocalPagesView, folder_echo,
@@ -291,16 +291,16 @@ impl Shelf {
 
         // What the stage features: the card last pointed at, else the item holding the loaded or
         // most recent track, else the first one.
-        let hero = hero_track(&view.model);
+        let hero = view.model.featured_track();
         let loaded = view.model.active_track_id.as_deref();
-        let current = hero.as_ref().filter(|t| loaded == Some(t.id.as_str()));
+        let current = hero.filter(|t| loaded == Some(t.id.as_str()));
         let held_at = current.and_then(|t| listing.holding(t));
         let held = held_at.map(|i| listing.id(i).to_owned());
         let playing = view.model.playback.is_playing && current.is_some();
         let chosen_at = preview.read(cx).as_ref().and_then(|p| listing.position(&p.id));
         let hero_at = match chosen_at {
             Some(_) => None,
-            None => held_at.or_else(|| hero.as_ref().and_then(|t| listing.holding(t))),
+            None => held_at.or_else(|| hero.and_then(|t| listing.holding(t))),
         };
         let featured_at = chosen_at.or(hero_at).or((total > 0).then_some(0));
         let featured = featured_at.map(|i| listing.pick(i));

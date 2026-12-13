@@ -1,6 +1,6 @@
 //! Echo song list: the default preset's all-songs page on the seeded Echo library, captured at
 //! rest and through hover, playback, selection, the tools menu, search, an empty search and a
-//! scroll. `songs-motion` keeps real-time animation on and samples the entrance.
+//! scroll. `songs-motion` samples the entrance; `songs-sync` changes tracks during a search.
 use super::*;
 use gpui::{PlatformInput, ScrollDelta, ScrollEvent};
 use twilight_pages::local_pages::LocalPagesAction;
@@ -85,6 +85,12 @@ fn centre(state: &Value, id: &str, index: usize) -> Option<(f32, f32)> {
     (y > 40. && y < vp[1].as_f64()? as f32 - 80. && v[2] > 0.).then_some((x, y))
 }
 
+/// The sleeve follows the variable number of wall tiles, just before the text column.
+fn sleeve_centre(state: &Value) -> Option<(f32, f32)> {
+    let stage = state["controls"]["sl-echo-stage"].as_array()?;
+    centre(state, "sl-echo-stage", stage.len().checked_sub(2)?)
+}
+
 /// The left edge of a row, where a click selects rather than plays.
 fn row_edge(state: &Value, display: usize) -> Option<(f32, f32)> {
     let b = state["controls"][format!("sl-row-{display}")].as_array()?.first()?.as_array()?;
@@ -135,6 +141,48 @@ async fn rows_ready(h: H, cx: &mut AsyncApp) -> anyhow::Result<()> {
     anyhow::bail!("song rows never arrived")
 }
 
+async fn playback_sync(h: H, out: &Path, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    send(h, LocalPagesAction::SetSearchQuery("rain".into()), cx)?;
+    frames(h, 8, cx).await?;
+    let mut sleeve = None;
+    for (control, id, playing) in [
+        ("loaded", "a12", false),
+        ("pb-play-pause", "a12", true),
+        ("pb-next", "a1", true),
+        ("sleeve", "a1", false),
+    ] {
+        match control {
+            "loaded" => (),
+            "sleeve" => click_at(h, sleeve.ok_or_else(|| anyhow::anyhow!("missing sleeve"))?, cx)?,
+            _ => super::super::live_route_probe::press(h, control, false, cx).await?,
+        }
+        pointer(h, 6., 360., cx)?;
+        frame(h, cx).await?;
+        let state = shoot(h, out, &format!("sync-{control}"), cx)?;
+        sleeve = sleeve_centre(&state);
+        h.update(cx, |v, _, cx| {
+            let page = v.local_pages.read(cx);
+            let m = &page.model;
+            let bar = &v.shell.read(cx).model.playback;
+            let hero = m.featured_track().ok_or_else(|| anyhow::anyhow!("missing song list track"))?;
+            let results = page.library_rows.as_ref().map(|r| r.total);
+            anyhow::ensure!(m.search_query == "rain" && results == Some(4),
+                "search changed after {control}: {:?}, {results:?} results", m.search_query);
+            anyhow::ensure!(
+                bar.track_id.as_deref() == Some(id) && bar.is_playing == playing,
+                "{control} left the bar on {:?}, playing={}", bar.track_id, bar.is_playing
+            );
+            anyhow::ensure!(
+                hero.id == id && hero.title == bar.title && hero.artist == bar.artist && hero.cover_url == bar.cover_url
+                    && m.active_track_id == bar.track_id && m.playback.is_playing == playing,
+                "song list shows {} after {control}, expected {id}", hero.id
+            );
+            Ok::<_, anyhow::Error>(())
+        })??;
+    }
+    Ok(())
+}
+
 pub(super) fn run(out: PathBuf, stage: &str) -> anyhow::Result<()> {
     // The desktop executable links a 32 MiB main stack; examples get the 1 MiB default, which
     // unoptimised builds of the song list exceed.
@@ -149,6 +197,7 @@ pub(super) fn run(out: PathBuf, stage: &str) -> anyhow::Result<()> {
 fn capture(out: PathBuf, stage: &str) -> anyhow::Result<()> {
     let shelves = stage.starts_with("shelves-");
     let search_only = stage.starts_with("shelves-search-");
+    let sync = stage == "songs-sync";
     let wide = stage == "shelves-search-wide";
     let dark = stage.ends_with("-dark");
     let motion = stage.ends_with("-motion");
@@ -176,6 +225,9 @@ fn capture(out: PathBuf, stage: &str) -> anyhow::Result<()> {
     let tone = if dark { ThemeMode::Dark } else { ThemeMode::Light };
     let rt = super::super::builtins_probe::init(dir.path(), tone, false, &io)?;
     super::echo_probe::seed(&rt)?;
+    if sync {
+        super::echo_probe::seed_playback_sync(&rt, dir.path())?;
+    }
     let tag = stage.trim_start_matches("songs-").to_string();
     let ret = Arc::new(Mutex::new(None));
     let done = ret.clone();
@@ -237,6 +289,9 @@ fn capture(out: PathBuf, stage: &str) -> anyhow::Result<()> {
                 }
                 rows_ready(h, cx).await?;
                 pointer(h, 6., 360., cx)?;
+                if sync {
+                    return playback_sync(h, &out, cx).await;
+                }
                 frames(h, 2, cx).await?;
                 let first = shoot(h, &out, &format!("{tag}-0"), cx)?;
                 for id in ["sl-play-all", "sl-shuffle-all", "catalog-search-input", "catalog-tools-trigger", "sl-row-0"] {
@@ -245,7 +300,7 @@ fn capture(out: PathBuf, stage: &str) -> anyhow::Result<()> {
                 if let Some(at) = centre(&first, "sl-row-1", 0) {
                     hover_shot(h, &out, &format!("{tag}-0-row"), at, cx).await?;
                 }
-                if let Some(at) = centre(&first, "sl-echo-stage", 1) {
+                if let Some(at) = sleeve_centre(&first) {
                     hover_shot(h, &out, &format!("{tag}-0-sleeve"), at, cx).await?;
                 }
                 if let Some(at) = centre(&first, "sl-play-all", 0) {

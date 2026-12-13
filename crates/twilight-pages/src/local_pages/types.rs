@@ -726,10 +726,27 @@ pub struct LocalPagesViewModel {
     pub ncm_toplists_loading: bool,
     #[serde(default)]
     pub active_track_id: Option<String>,
+    /// Current queue metadata is independent of the bounded library previews.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_track: Option<LibraryTrackItem>,
     #[serde(default)]
     pub online_search_enabled: bool,
     #[serde(default)]
     pub sort_label: String,
+}
+
+impl LocalPagesViewModel {
+    /// Home and the library stage follow the queue, even outside the visible search results.
+    pub fn featured_track(&self) -> Option<&LibraryTrackItem> {
+        if let Some(id) = self.active_track_id.as_deref() {
+            // Preview-only models can still resolve the ID, but never show a different song.
+            return self.active_track.as_ref().filter(|t| t.id == id).or_else(|| {
+                self.tracks.iter().chain(&self.recent_tracks).chain(&self.added_tracks)
+                    .find(|t| t.id == id)
+            });
+        }
+        self.recent_tracks.first().or_else(|| self.added_tracks.first()).or_else(|| self.tracks.first())
+    }
 }
 
 impl Default for LocalPagesViewModel {
@@ -793,6 +810,7 @@ impl Default for LocalPagesViewModel {
             ncm_toplists: Vec::new(),
             ncm_toplists_loading: false,
             active_track_id: None,
+            active_track: None,
             online_search_enabled: false,
             sort_label: "名称 A-Z".to_string(),
         }

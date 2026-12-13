@@ -113,6 +113,20 @@ pub(super) fn seed(rt: &TwilightRuntime) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Keep the real queue outside the bounded previews used by Home and All Songs.
+pub(super) fn seed_playback_sync(rt: &Arc<TwilightRuntime>, root: &Path) -> anyhow::Result<()> {
+    let rows = (0..100).map(|i| library::TrackInput {
+        id: format!("preview-{i}"),
+        title: format!("00 Preview {i:03}"),
+        added_at: 1_800_000_000_000 + i,
+        file_path: root.join(format!("preview-{i}.wav")).to_string_lossy().into_owned(),
+        source: "local".into(),
+        ..Default::default()
+    }).collect::<Vec<_>>();
+    library::upsert_tracks(rt.app().db(), &rows)?;
+    super::shelves_probe::pause_a12(rt)
+}
+
 fn shoot(h: H, out: &Path, name: &str, cx: &mut AsyncApp) -> anyhow::Result<Value> {
     cx.update_window(h.into(), |_, window, cx| {
         hidden(window)?;
@@ -205,6 +219,7 @@ async fn settled(h: H, cx: &mut AsyncApp) -> anyhow::Result<()> {
 pub(super) fn run(out: PathBuf, stage: &str) -> anyhow::Result<()> {
     let dark = stage == "echo-dark";
     let motion = stage == "echo-motion";
+    let sync = stage == "echo-sync";
     let size = if stage == "echo-narrow" { (820., 760.) } else { (1264., 727.) };
     fs::create_dir_all(&out)?;
     let dir = tempfile::tempdir_in(&out)?;
@@ -222,6 +237,9 @@ pub(super) fn run(out: PathBuf, stage: &str) -> anyhow::Result<()> {
     let tone = if dark { ThemeMode::Dark } else { ThemeMode::Light };
     let rt = super::super::builtins_probe::init(dir.path(), tone, false, &io)?;
     seed(&rt)?;
+    if sync {
+        seed_playback_sync(&rt, dir.path())?;
+    }
     let tag = stage.trim_start_matches("echo-").to_string();
     let ret = Arc::new(Mutex::new(None));
     let done = ret.clone();
@@ -266,6 +284,59 @@ pub(super) fn run(out: PathBuf, stage: &str) -> anyhow::Result<()> {
                 pointer(h, 6., 360., cx)?;
                 frame(h, cx).await?;
                 let first = shoot(h, &out, &format!("{tag}-0"), cx)?;
+                if sync {
+                    for (control, id, playing) in [
+                        ("pb-play-pause", "a12", true),
+                        ("pb-next", "a1", true),
+                        ("echo-play", "a1", false),
+                    ] {
+                        super::super::live_route_probe::press(h, control, false, cx).await?;
+                        if id == "a12" {
+                            h.update(cx, |v, _, cx| v.seek_seconds(91., cx))?;
+                        }
+                        frame(h, cx).await?;
+                        shoot(h, &out, &format!("sync-{control}"), cx)?;
+                        h.update(cx, |v, _, cx| {
+                            let m = &v.local_pages.read(cx).model;
+                            let bar = &v.shell.read(cx).model.playback;
+                            let hero = m.featured_track().ok_or_else(|| anyhow::anyhow!("missing home track"))?;
+                            anyhow::ensure!(
+                                !m.tracks.iter().chain(&m.added_tracks).chain(&m.recent_tracks).any(|t| t.id == id),
+                                "{id} in preview"
+                            );
+                            anyhow::ensure!(
+                                bar.track_id.as_deref() == Some(id) && bar.is_playing == playing,
+                                "{control} changed playback to {:?}, playing={}", bar.track_id, bar.is_playing
+                            );
+                            anyhow::ensure!(
+                                hero.id == id && hero.title == bar.title && hero.artist == bar.artist
+                                    && hero.album == bar.album && hero.cover_url == bar.cover_url,
+                                "home shows {} after {control}, expected {id}", hero.id
+                            );
+                            anyhow::ensure!(
+                                m.playback.sample_rate_hz == hero.sample_rate_hz && m.playback.bit_depth == hero.bit_depth,
+                                "stale audio format after {control}"
+                            );
+                            anyhow::ensure!(
+                                m.active_track_id == bar.track_id && m.playback.is_playing == playing
+                                    && m.playback.duration_sec == bar.duration_sec
+                                    && (id != "a12" || bar.position_sec >= 90.)
+                                    && (m.playback.position_sec - bar.position_sec).abs() < 1.,
+                                "home transport disagrees after {control}"
+                            );
+                            Ok::<_, anyhow::Error>(())
+                        })??;
+                    }
+                    rt.app().playback().clear_queue()?;
+                    frame(h, cx).await?;
+                    h.update(cx, |v, _, cx| {
+                        let m = &v.local_pages.read(cx).model;
+                        anyhow::ensure!(m.active_track.is_none() && m.active_track_id.is_none());
+                        anyhow::ensure!(m.featured_track() == m.added_tracks.first());
+                        Ok::<_, anyhow::Error>(())
+                    })??;
+                    return Ok(());
+                }
                 for id in ["echo-play", "echo-shuffle-all", "echo-stage"] {
                     anyhow::ensure!(first["controls"].get(id).is_some(), "missing {id}: {first}");
                 }

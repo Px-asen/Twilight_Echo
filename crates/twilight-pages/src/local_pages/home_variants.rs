@@ -239,19 +239,7 @@ impl LocalPagesView {
             )
         };
 
-        let hero_track = m
-            .active_track_id
-            .as_deref()
-            .and_then(|aid| {
-                m.tracks
-                    .iter()
-                    .find(|t| t.id == aid)
-                    .or_else(|| m.recent_tracks.iter().find(|t| t.id == aid))
-                    .or_else(|| m.added_tracks.iter().find(|t| t.id == aid))
-            })
-            .or_else(|| m.recent_tracks.first())
-            .or_else(|| m.added_tracks.first())
-            .or_else(|| m.tracks.first());
+        let hero_track = m.featured_track();
         let act_shuffle = self.actions.clone();
         let act_play = self.actions.clone();
         let act_songs = self.actions.clone();

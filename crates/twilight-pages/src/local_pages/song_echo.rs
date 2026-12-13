@@ -307,16 +307,6 @@ pub fn solid_wash(k: &Kit, tn: &Tone) -> Hsla {
     mix(k.page, tn.accent, if k.dark { 0.18 } else { 0.11 })
 }
 
-/// The track the stage shows: the one playing, else the most recent one.
-pub(super) fn hero_track(m: &LocalPagesViewModel) -> Option<LibraryTrackItem> {
-    let pools = [&m.recent_tracks, &m.added_tracks, &m.tracks];
-    m.active_track_id
-        .as_deref()
-        .and_then(|id| pools.iter().find_map(|p| p.iter().find(|t| t.id == id)))
-        .or_else(|| pools.iter().find_map(|p| p.first()))
-        .cloned()
-}
-
 /// The figure and unit for a duration, with the unit fixed by the final value so a count-up
 /// never switches units halfway.
 fn time_parts(total_min: f64, shown_min: f64, en: bool) -> (String, &'static str) {
@@ -384,7 +374,8 @@ impl LocalPagesView {
             return None;
         }
         let active = self.model.active_track_id.as_deref();
-        let playing = active.and_then(|id| hero_track(&self.model).filter(|t| t.id == id)).map(|t| (t.artist, t.album));
+        let playing = self.model.featured_track().filter(|t| active == Some(t.id.as_str()))
+            .map(|t| (t.artist.clone(), t.album.clone()));
         Some(EchoHost {
             motion: self.catalog_motion_ms > 120 && self.home_visual_frame.is_none(),
             playing,
@@ -413,8 +404,8 @@ impl LocalPagesView {
         if on && enter < ENTER_END {
             mo.want.set(true);
         }
-        let hero = hero_track(&self.model);
-        let tn = self.list_tone(hero.as_ref(), &k, &mo, w, cx);
+        let hero = self.model.featured_track();
+        let tn = self.list_tone(hero, &k, &mo, w, cx);
 
         let width_state = w.use_keyed_state("library-content-width", cx, |_, _| None::<f32>);
         let host_w = (width_state.read(cx).unwrap_or(w.viewport_size().width.as_f32()) - 10.).max(0.);
@@ -478,7 +469,7 @@ impl LocalPagesView {
                 .document(super::collection_grid::css::document(&theme))
                 .into_any_element()
         });
-        let stage = self.list_stage(&k, &tn, &mo, cw, hero.as_ref(), playing, pause_k, progress, total, stage_live, locale, w, cx);
+        let stage = self.list_stage(&k, &tn, &mo, cw, hero, playing, pause_k, progress, total, stage_live, locale, w, cx);
         let toolbar = self.list_toolbar(&k, &tn, &mo, cw, search_focus, locale, w, cx);
         let focus_controls = (self.model.curation.legacy_focus_ast.is_some() && self.model.curation.legacy_focus_editable).then(|| {
             self.render_legacy_focus_controls(k.lift.to_rgb(), k.hair.to_rgb(), k.field.to_rgb(), w, cx).into_any_element()
