@@ -141,8 +141,9 @@ fn month_days(h: &HomeRenderCtx<'_>) -> Month {
     Month { first, today: today.day(), secs }
 }
 
-/// Stage layout: the cover on the right with its echo to its left, a cover-sized halftone square
-/// on the same baseline. Wide: the words on the left. Stacked: the pair on top, the words below.
+/// Stage layout: the cover on the right over its echo, a cover-sized halftone square on the same
+/// baseline slid partly under the cover. Wide: the words on the left. Stacked: the pair on top,
+/// the words below.
 #[derive(Clone, Copy)]
 struct Stage {
     w: f32,
@@ -152,9 +153,10 @@ struct Stage {
     cover: (f32, f32, f32),
     /// Dots across the echo; each dot prints one cell of the cover.
     n: usize,
-    /// Left edge of the echo.
+    /// Left edge of the echo; its right part lies under the cover.
     echo: f32,
-    /// The echo is blank left of `from`, clear of the words, and fully inked over its last fifth.
+    /// The echo is blank left of `from`, clear of the words, and fully inked over the last
+    /// stretch before it slips under the cover.
     from: f32,
     stacked: bool,
     tx: f32,
@@ -168,17 +170,31 @@ impl Stage {
         self.cover.2 / self.n as f32
     }
 
+    fn cover_r(&self) -> f32 {
+        (self.cover.2 * 0.05).clamp(10., 14.).round()
+    }
+
     fn ink_fade(&self, x: f32) -> f32 {
-        let full = self.echo + self.cover.2 * 0.8;
+        let full = self.from + (self.cover.0 - self.from) * 0.7;
         let t = ((x - self.from) / (full - self.from).max(1.)).clamp(0., 1.);
         t * t * (3. - 2. * t)
     }
+
+    /// Whether a dot of radius `r` lies wholly out of sight under the cover, rounded corners
+    /// included: dots the corners uncover still print.
+    fn under_cover(&self, x: f32, y: f32, r: f32) -> bool {
+        let (cx, cy, s) = self.cover;
+        x - r >= cx && x + r <= cx + s && y - r >= cy && y + r <= cy + s && clear_of_corners(x - cx, y - cy, r, s, s, self.cover_r())
+    }
 }
 
-/// The echo sits one dot apart from the cover, at roughly 9px a dot.
+/// The echo slides under the cover with about three fifths in view, at roughly 9px a dot. The
+/// cover's edge cuts a column of dots short of its middle, so the echo reads as running on
+/// beneath it rather than stopping beside it.
 fn echo_grid(cover_x: f32, s: f32) -> (usize, f32) {
     let n = (s / 9.).round().max(12.) as usize;
-    (n, cover_x - s - (s / n as f32) * 1.5)
+    let shown = (n as f32 * 0.6).round();
+    (n, cover_x - (shown + 0.6) * (s / n as f32))
 }
 
 fn stage_geometry(cw: f32, vh: f32) -> Stage {
@@ -422,9 +438,10 @@ impl LocalPagesView {
         // ---- the echo
         // The cover again, as a square dot screen in the cover's mid colour: one dot per cell,
         // its area following the cell's tone. Dots never quite touch, so the grid always shows.
-        // The echo thins out towards the words. While music plays a slow swell rolls through
-        // the dots away from the cover. Without a track the placeholder spot prints twice, in
-        // the cover's place and as its echo.
+        // The echo thins out towards the words and runs on under the cover, which hides its
+        // densest part. While music plays a slow swell rolls through the dots away from the
+        // cover. Without a track the placeholder spot prints twice, in the cover's place and
+        // as its echo, which then stops short of the spot.
         let (from, to, morph) = self.echo_screen(t, mo, w, cx);
         let travelled = {
             let state = w.use_keyed_state("echo-flow", cx, |_, _| Flow { d: 0., at: Instant::now() });
@@ -446,7 +463,8 @@ impl LocalPagesView {
         let card_k = b.out(0., 0.7);
         let ink_c = tn.a;
         let dark = k.dark;
-        let copies: &'static [bool] = if t.is_some() { &[true] } else { &[true, false] };
+        let spot = t.is_none();
+        let copies: &'static [bool] = if spot { &[true, false] } else { &[true] };
         let paint = canvas(
             |_, _, _| (),
             move |bounds, _, w, _| {
@@ -460,6 +478,9 @@ impl LocalPagesView {
                         for i in 0..n {
                             let (u, v) = ((i as f32 + 0.5) / n as f32, (j as f32 + 0.5) / n as f32);
                             let (dx, dy) = (left + u * s, cy0 + v * s);
+                            if echo && (g.under_cover(dx, dy, p * 0.5) || spot && dx + p * 0.5 > cx0) {
+                                continue;
+                            }
                             let fade = if echo { g.ink_fade(dx) } else { 1. };
                             if fade <= 0.002 {
                                 continue;
@@ -562,7 +583,7 @@ impl LocalPagesView {
     /// The cover as a flat square proof. Clicking it opens the lyrics.
     fn echo_cover(&self, h: &HomeRenderCtx<'_>, tn: &Tone, mo: &Mo, g: &Stage, t: &LibraryTrackItem, k: f32, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let (x, y, s) = g.cover;
-        let radius = (s * 0.05).clamp(10., 14.).round();
+        let radius = g.cover_r();
         let (state, hv) = hover("echo-hv-cover", mo, w, cx);
         let act = self.actions.clone();
         let cover = div()
@@ -1717,11 +1738,14 @@ mod tests {
     }
 
     #[test]
-    fn the_echo_sits_beside_the_cover_and_clear_of_the_words() {
+    fn the_echo_runs_under_the_cover_and_clear_of_the_words() {
         for (cw, vh) in [(380., 700.), (560., 760.), (719., 900.), (720., 600.), (900., 727.), (1141., 727.), (1700., 1200.)] {
             let g = stage_geometry(cw, vh);
             let (x, y, s) = g.cover;
-            assert!(g.echo + s < x - g.pitch(), "{cw}: echo stays a dot apart from the cover");
+            let shown = (x - g.echo) / s;
+            assert!((0.55..=0.72).contains(&shown), "{cw}: {shown} of the echo in view");
+            let cut = ((x - g.echo) / g.pitch()).fract();
+            assert!((0.3..=0.8).contains(&cut), "{cw}: the cover's edge cuts through a column, at {cut}");
             assert!(x + s <= cw && y + s <= g.h, "{cw}: cover inside the card");
             assert!((7.5..=10.5).contains(&g.pitch()), "{cw}: pitch {}", g.pitch());
             if g.stacked {
@@ -1732,6 +1756,17 @@ mod tests {
             }
             assert!(g.ink_fade(g.from) < 0.01);
         }
+    }
+
+    #[test]
+    fn only_dots_wholly_under_the_cover_are_skipped() {
+        let g = stage_geometry(1141., 727.);
+        let (x, y, s) = g.cover;
+        assert!(g.under_cover(x + s * 0.5, y + s * 0.5, 4.));
+        // Straddling the cover's edge: half of it shows.
+        assert!(!g.under_cover(x, y + s * 0.5, 4.));
+        // Inside the square but out past the rounded corner.
+        assert!(!g.under_cover(x + 4., y + 4., 3.));
     }
 
     #[test]

@@ -1226,7 +1226,7 @@ pub struct PlaybackCoordinator {
     volume: RwLock<f64>,
     last_audible_volume: RwLock<f64>,
     settings_volume: RwLock<f64>,
-    volume_store: OnceLock<std::sync::Weak<crate::settings::SettingsStore>>,
+    settings_store: OnceLock<std::sync::Weak<crate::settings::SettingsStore>>,
     volume_save: Mutex<Option<(f64,Option<std::time::Instant>)>>,
     volume_ceiling: RwLock<f64>,
     sleep_fade_gain: RwLock<f64>,
@@ -1530,7 +1530,8 @@ impl PlaybackCoordinator {
             volume: RwLock::new(initial_volume),
             last_audible_volume: RwLock::new(if initial_volume > 0.0 { initial_volume } else { crate::DEFAULT_SOFTWARE_VOLUME }),
             settings_volume: RwLock::new(settings.software_volume),
-            volume_store:OnceLock::new(),volume_save:Mutex::new(None),
+            settings_store: OnceLock::new(),
+            volume_save: Mutex::new(None),
             volume_ceiling: RwLock::new(settings.audio_device_profiles.volume_ceiling),
             sleep_fade_gain: RwLock::new(1.0),
             companion_mutes: Mutex::new(0),
@@ -1596,7 +1597,14 @@ impl PlaybackCoordinator {
         Ok(())
     }
 
-    /// Synchronizes coordinator preferences (`play_mode`, `volume_ceiling`, `previous_button_action`).
+    pub(crate) fn attach_settings(&self, store: &Arc<crate::settings::SettingsStore>) {
+        let _ = self.settings_store.set(Arc::downgrade(store));
+        self.bpm.attach_settings(store);
+        self.loudnorm.attach_settings(store);
+        self.provider_slots.attach_settings(store);
+    }
+
+    /// Apply live preferences without resetting the active queue's order.
     pub fn apply_settings(&self, settings: &AppSettings) {
         let _transport = self.transport_serial.lock();
         *self.volume_ceiling.write() = settings.audio_device_profiles.volume_ceiling;
@@ -1652,7 +1660,7 @@ impl PlaybackCoordinator {
             source_kind,
             None,
         )?;
-        self.bind_queue(&q_snap.id, play_mode, auto_play, 0.0)
+        self.bind_new_list(&q_snap.id, play_mode, auto_play)
     }
 
     /// Stage the selected stream and route its native acknowledgment to its owner.
@@ -1893,7 +1901,7 @@ impl PlaybackCoordinator {
             to_queue_play_mode(play_mode),
             start_index,
         )?;
-        self.bind_queue(&queue.id, play_mode, true, 0.)
+        self.bind_new_list(&queue.id, play_mode, true)
     }
 
     pub fn play_search_item(
@@ -1993,7 +2001,7 @@ impl PlaybackCoordinator {
         self.stop_output_test();
         self.check_search_transport(expected, cancel)?;
         let q = create(&self.db)?;
-        self.bind_queue(&q.id, mode, true, 0.)
+        self.bind_new_list(&q.id, mode, true)
     }
 
     pub(crate) fn play_local_search_query(
@@ -2070,7 +2078,7 @@ impl PlaybackCoordinator {
         self.check_search_transport(expected,cancel)?;
         let order=if mode==PlaybackOrderMode::Shuffle{QueueOrder::Shuffle}else{QueueOrder::Original};
         let queue=twilight_db::queue::create_fenced_view_queue(&self.db,view.query_window(),&view.query_fence(),selected,order,to_queue_play_mode(mode),source,cancel)?;
-        self.bind_queue(&queue.id,mode,true,0.)
+        self.bind_new_list(&queue.id, mode, true)
     }
     fn check_search_transport(
         &self,
@@ -2110,6 +2118,22 @@ impl PlaybackCoordinator {
             ));
         }
         Ok(current)
+    }
+
+    // Shuffle All creates an already shuffled queue instead of calling set_play_mode.
+    // Binding an existing session or starting a source with a fixed order isn't a mode choice.
+    fn bind_new_list(
+        &self,
+        queue_id: &str,
+        mode: PlaybackOrderMode,
+        auto_play: bool,
+    ) -> CoreResult<PlaybackCoordinatorState> {
+        let shuffle_all = mode == PlaybackOrderMode::Shuffle && *self.play_mode.read() != mode;
+        let state = self.bind_queue(queue_id, mode, auto_play, 0.)?;
+        if shuffle_all {
+            self.remember_play_mode(mode)?;
+        }
+        Ok(state)
     }
 
     /// Binds an existing SQLite queue ID and synchronizes the 2-slot active+next window.
@@ -2675,7 +2699,17 @@ impl PlaybackCoordinator {
         };
         *self.play_mode.write() = mode;
         self.poll_native(now_epoch_ms())?;
+        self.remember_play_mode(mode)?;
         Ok(self.state_with_window(win))
+    }
+
+    fn remember_play_mode(&self, mode: PlaybackOrderMode) -> CoreResult<()> {
+        if let Some(store) = self.settings_store.get().and_then(std::sync::Weak::upgrade)
+            && store.shared_snapshot().play_mode != mode
+        {
+            store.update(|s| s.play_mode = mode)?;
+        }
+        Ok(())
     }
 
     /// Sets user master volume clamped `[0.0, volume_ceiling]`.
@@ -3194,7 +3228,7 @@ impl PlaybackCoordinator {
     pub fn bpm_cache_size(&self)->CoreResult<u64>{self.bpm.size()}
     pub fn clear_bpm_cache(&self)->CoreResult<()>{self.bpm.clear()}
     pub fn resolved_locale(&self) -> crate::i18n::AppLocale {
-        self.volume_store
+        self.settings_store
             .get()
             .and_then(std::sync::Weak::upgrade)
             .map(|s| s.resolved_locale())
@@ -4412,7 +4446,10 @@ impl PlaybackCoordinator {
             )?;
             (previous, maintainer.rebind_window(&self.db)?.clone())
         };
-        if let Some(mode) = window.queue.play_mode {
+        let previous_mode = *self.play_mode.read();
+        if let Some(mode) = window.queue.play_mode
+            && mode != to_queue_play_mode(previous_mode)
+        {
             *self.play_mode.write() = match mode {
                 QueuePlayMode::Sequential => PlaybackOrderMode::Sequential,
                 QueuePlayMode::Loop => PlaybackOrderMode::ListLoop,
@@ -4420,7 +4457,11 @@ impl PlaybackCoordinator {
                 QueuePlayMode::Shuffle => PlaybackOrderMode::Shuffle,
             };
         }
-        self.adopt_queue_edit(previous.as_deref(), window)
+        let state = self.adopt_queue_edit(previous.as_deref(), window)?;
+        if state.play_mode != previous_mode {
+            self.remember_play_mode(state.play_mode)?;
+        }
+        Ok(state)
     }
 
     fn adopt_queue_edit(

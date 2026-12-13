@@ -2,6 +2,91 @@ use twilight_core::twilight_db::queue::{QueueInsertItem, read_queue_page};
 use twilight_core::{AppCore, AppCorePaths, PlaybackOrderMode};
 
 #[test]
+fn play_mode_survives_restart_without_a_queue_or_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppCorePaths::isolated(dir.path());
+    let mut core = AppCore::bootstrap(paths.clone(), None, false).unwrap();
+    for mode in [
+        PlaybackOrderMode::Shuffle,
+        PlaybackOrderMode::Repeat,
+        PlaybackOrderMode::ListLoop,
+        PlaybackOrderMode::Heart,
+        PlaybackOrderMode::Sequential,
+    ] {
+        core.playback().set_play_mode(mode).unwrap();
+        assert_eq!(core.settings().snapshot().play_mode, mode);
+        core.shutdown().unwrap();
+        drop(core);
+        assert!(!paths.playback_session_path.exists());
+        core = AppCore::bootstrap(paths.clone(), None, false).unwrap();
+        let state = core.playback().snapshot();
+        assert_eq!(state.play_mode, mode);
+        assert!(state.window.is_none());
+    }
+    core.shutdown().unwrap();
+}
+
+#[test]
+fn shuffle_all_is_remembered_but_fixed_order_queues_do_not_replace_the_preference() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppCorePaths::isolated(dir.path());
+    let core = AppCore::bootstrap(paths.clone(), None, false).unwrap();
+    let items = [QueueInsertItem {
+        track_id: "track".into(),
+        snapshot_json: None,
+    }];
+    let pb = core.playback();
+    pb.load_tracks(&items, 0, PlaybackOrderMode::Shuffle, "recent", true)
+        .unwrap();
+    assert_eq!(core.settings().snapshot().play_mode, PlaybackOrderMode::Shuffle);
+    pb.load_tracks(&items, 0, PlaybackOrderMode::Sequential, "test", false)
+        .unwrap();
+    core.shutdown().unwrap();
+    drop(core);
+
+    let core = AppCore::bootstrap(paths, None, false).unwrap();
+    let restored = core.playback().snapshot();
+    assert_eq!(restored.play_mode, PlaybackOrderMode::Shuffle);
+    assert!(restored.window.is_none());
+    core.shutdown().unwrap();
+}
+
+#[test]
+fn shuffle_survives_restart_without_reshuffling_the_restored_queue() {
+    use twilight_core::PlaybackResumeMode;
+    use twilight_core::twilight_db::queue::QueueOrder;
+
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppCorePaths::isolated(dir.path());
+    let core = AppCore::bootstrap(paths.clone(), None, false).unwrap();
+    core.update_settings(|s| s.playback_resume_mode = PlaybackResumeMode::Track)
+        .unwrap();
+    let items: Vec<_> = (0..5)
+        .map(|i| QueueInsertItem {
+            track_id: format!("track-{i}"),
+            snapshot_json: None,
+        })
+        .collect();
+    let pb = core.playback();
+    pb.load_tracks(&items, 2, PlaybackOrderMode::Sequential, "test", false)
+        .unwrap();
+    let state = pb.set_play_mode(PlaybackOrderMode::Shuffle).unwrap();
+    let queue = state.window.unwrap().queue;
+    assert_eq!(queue.ordering, QueueOrder::Shuffle);
+    let rows = read_queue_page(core.db(), &queue.id, 0, items.len()).unwrap().items;
+    core.shutdown().unwrap();
+    drop(core);
+
+    let core = AppCore::bootstrap(paths, None, false).unwrap();
+    let restored = core.playback().snapshot();
+    assert_eq!(core.settings().snapshot().play_mode, PlaybackOrderMode::Shuffle);
+    assert_eq!(restored.play_mode, PlaybackOrderMode::Shuffle);
+    assert_eq!(restored.window.unwrap().queue, queue);
+    assert_eq!(read_queue_page(core.db(), &queue.id, 0, items.len()).unwrap().items, rows);
+    core.shutdown().unwrap();
+}
+
+#[test]
 fn seek_targets_the_occurrence_instead_of_an_equal_track_id() {
     let dir = tempfile::tempdir().unwrap();
     let core = AppCore::bootstrap(AppCorePaths::isolated(dir.path()), None, false).unwrap();
@@ -135,6 +220,7 @@ fn undo_fences_revision_rolls_back_failure_and_restores_paused_queue_after_resta
     let revision = core.playback().snapshot().window.unwrap().queue.revision;
     let previous_mode = core.playback().undo_queue(&queue.id, revision).unwrap();
     assert_eq!(previous_mode.play_mode, PlaybackOrderMode::ListLoop);
+    assert_eq!(core.settings().snapshot().play_mode, PlaybackOrderMode::ListLoop);
     assert!(!previous_mode.window.unwrap().queue.can_undo);
     core.playback().clear_queue().unwrap();
     core.shutdown().unwrap();

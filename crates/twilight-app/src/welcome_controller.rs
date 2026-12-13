@@ -1,5 +1,5 @@
 //! Owns the welcome screen: decides when it shows, previews the interface being chosen behind
-//! the glass, and saves the choice.
+//! the glass, saves the choice, and carries the setup chapters that follow it.
 use super::*;
 use gpui::{Focusable as _, Subscription};
 use twilight_core::{FrontendEdition, WELCOME_REVISION};
@@ -10,8 +10,8 @@ pub(super) struct State {
     view: Option<Entity<WelcomeView>>,
     /// The interface shown while choosing, before it is saved.
     preview: Option<Edition>,
-    /// A fresh install continues into the setup wizard once a choice is made.
-    then_onboarding: bool,
+    /// Whether the welcome on screen carries the setup chapters.
+    setup: bool,
     events: Option<Subscription>,
 }
 
@@ -29,13 +29,18 @@ fn stored(edition: Edition) -> FrontendEdition {
     }
 }
 
-/// `TWILIGHT_GPUI_WELCOME=1` always shows the welcome, `0` never does.
+/// `TWILIGHT_GPUI_WELCOME=1` always shows the welcome, `0` never does, and `setup` shows it
+/// with the setup chapters even on an install that finished setup long ago.
 fn forced() -> Option<bool> {
     match std::env::var("TWILIGHT_GPUI_WELCOME").ok()?.trim() {
-        "1" => Some(true),
+        "1" | "setup" => Some(true),
         "0" => Some(false),
         _ => None,
     }
+}
+
+fn forced_setup() -> bool {
+    std::env::var("TWILIGHT_GPUI_WELCOME").is_ok_and(|v| v.trim() == "setup")
 }
 
 impl TwilightDesktopApp {
@@ -47,13 +52,18 @@ impl TwilightDesktopApp {
         };
         let due = rt.app().settings().snapshot().welcome_revision < WELCOME_REVISION;
         // Visual probes build their own runtimes and expect the page they asked for.
-        let show = forced().unwrap_or(due && !cfg!(feature = "visual-tests"));
+        let show = forced().unwrap_or((due || first_run) && !cfg!(feature = "visual-tests"));
         if !show {
             return false;
         }
-        let reason = if first_run { WelcomeReason::FirstRun } else { WelcomeReason::Upgrade };
+        let reason = if first_run {
+            WelcomeReason::FirstRun
+        } else if forced_setup() {
+            WelcomeReason::Replay
+        } else {
+            WelcomeReason::Upgrade
+        };
         self.open_welcome(reason, window, cx);
-        self.welcome.then_onboarding = first_run;
         true
     }
 
@@ -65,12 +75,28 @@ impl TwilightDesktopApp {
             .runtime
             .as_ref()
             .map_or(Edition::Nova, |rt| edition(rt.app().settings().snapshot().frontend_edition));
-        let view = cx.new(|cx| WelcomeView::new(reason, current, cx));
+        // A fresh install and a replay walk through setup after the interface; an upgrade only
+        // asks about the interface.
+        let setup = match reason {
+            WelcomeReason::Upgrade => None,
+            _ => self.new_wizard(cx),
+        };
+        if setup.is_some() {
+            self.end_wizard_tone();
+            self.dialogs_host.update(cx, |d, cx| {
+                if d.model.active_dialog == Some(DialogKind::OnboardingWizard) {
+                    d.model.active_dialog = None;
+                }
+                d.model.onboarding = None;
+                cx.notify()
+            });
+        }
+        self.welcome.setup = setup.is_some();
+        let view = cx.new(|cx| WelcomeView::new(reason, current, setup, cx));
         self.welcome.events = Some(cx.subscribe_in(&view, window, |app, _, event, window, cx| {
-            app.welcome_event(*event, window, cx)
+            app.welcome_event(event.clone(), window, cx)
         }));
         self.welcome.preview = Some(view.read(cx).selected());
-        self.welcome.then_onboarding = false;
         self.welcome.view = Some(view);
         self.sync_frontend_edition(cx);
         self.focus_welcome(window, cx);
@@ -87,13 +113,23 @@ impl TwilightDesktopApp {
         self.welcome.view.clone().map(|v| v.into_any_element())
     }
 
+    /// Whether the welcome covers the window.
+    pub(super) fn welcome_active(&self) -> bool {
+        self.welcome.view.is_some()
+    }
+
+    /// The welcome, when it is the one carrying setup.
+    pub(super) fn welcome_setup(&self) -> Option<Entity<WelcomeView>> {
+        self.welcome.view.clone().filter(|_| self.welcome.setup)
+    }
+
     fn welcome_event(&mut self, event: WelcomeEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             WelcomeEvent::Preview(choice) => {
                 self.welcome.preview = Some(choice);
                 self.sync_frontend_edition(cx);
             }
-            WelcomeEvent::Confirm(choice) => {
+            WelcomeEvent::Choose(choice) => {
                 if let Some(rt) = self.runtime.clone() {
                     let saved = rt.app().update_settings(|s| {
                         s.frontend_edition = stored(choice);
@@ -106,16 +142,16 @@ impl TwilightDesktopApp {
                 }
                 self.welcome.preview = Some(choice);
                 self.sync_frontend_edition(cx);
-                // Open the wizard now so it is already there as the glass clears.
-                if std::mem::take(&mut self.welcome.then_onboarding) {
-                    self.open_onboarding(cx);
-                }
             }
+            WelcomeEvent::Setup(serial, action) => self.onboarding_action(serial, action, window, cx),
             WelcomeEvent::Finished => {
                 let Some(view) = self.welcome.view.take() else {
                     return;
                 };
                 let held_focus = view.read(cx).focus_handle(cx).contains_focused(window, cx);
+                if std::mem::take(&mut self.welcome.setup) {
+                    self.end_wizard_tone();
+                }
                 self.welcome.events = None;
                 self.welcome.preview = None;
                 self.sync_frontend_edition(cx);

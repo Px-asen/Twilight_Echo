@@ -18,21 +18,21 @@ pub(super) struct Sketch<'a> {
     pub pastel: &'a [[f32; 4]; 12],
 }
 
-fn rect(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
+pub(super) fn rect(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
     Bounds::new(point(px(x), px(y)), size(px(w.max(0.)), px(h.max(0.))))
 }
 
-fn block(w: &mut Window, b: Bounds<Pixels>, r: f32, c: impl Into<Background>) {
+pub(super) fn block(w: &mut Window, b: Bounds<Pixels>, r: f32, c: impl Into<Background>) {
     w.paint_quad(fill(b, c).corner_radii(px(r)));
 }
 
-fn disc(w: &mut Window, x: f32, y: f32, r: f32, c: impl Into<Background>) {
+pub(super) fn disc(w: &mut Window, x: f32, y: f32, r: f32, c: impl Into<Background>) {
     if r > 0.05 {
         block(w, rect(x - r, y - r, r * 2., r * 2.), r, c);
     }
 }
 
-fn ring(w: &mut Window, x: f32, y: f32, r: f32, width: f32, c: Hsla) {
+pub(super) fn ring(w: &mut Window, x: f32, y: f32, r: f32, width: f32, c: Hsla) {
     w.paint_quad(
         fill(rect(x - r, y - r, r * 2., r * 2.), gpui::transparent_black())
             .corner_radii(px(r))
@@ -41,7 +41,7 @@ fn ring(w: &mut Window, x: f32, y: f32, r: f32, width: f32, c: Hsla) {
     );
 }
 
-fn hsla(c: Rgba) -> Hsla {
+pub(super) fn hsla(c: Rgba) -> Hsla {
     c.into()
 }
 
@@ -50,7 +50,7 @@ pub(super) fn mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
     Rgba { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t, a: a.a + (b.a - a.a) * t }
 }
 
-fn smooth(t: f32) -> f32 {
+pub(super) fn smooth(t: f32) -> f32 {
     let t = t.clamp(0., 1.);
     t * t * (3. - 2. * t)
 }

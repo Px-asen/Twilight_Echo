@@ -1263,7 +1263,7 @@ impl TwilightDesktopApp {
         if self.sdk_collection.is_some() && self.shared.lock().is_ok_and(|s|s.active_tool.is_none()){return;}
         if self.lyric_editor.is_some(){return}
 
-        if self.dialogs_host.read(cx).model.active_dialog==Some(DialogKind::OnboardingWizard){return}
+        if self.dialogs_host.read(cx).model.active_dialog==Some(DialogKind::OnboardingWizard)||self.welcome_active(){return}
         let key = ev.keystroke.key.as_str();
         let ctrl = ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform;
         if ctrl && key.eq_ignore_ascii_case("k") {

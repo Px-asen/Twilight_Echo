@@ -96,7 +96,7 @@ impl Flow {
             visited: vec![Scene::Welcome],
             serial: 0,
             backward: false,
-            draft: json!({"usage":null,"audioExclusiveMode":s.audio_exclusive_mode,"closeWindowBehavior":s.close_window_behavior,"launchAtLogin":s.launch_at_login,"playerBar":bar,"miniPlayer":mini,"openMiniPlayerOnFinish":false,"taskbarThumbarButtonsEnabled":s.taskbar_thumbar_buttons_enabled,"watchLibrary":s.watch_library,"autoAnalyzeBpm":s.auto_analyze_bpm,"onlineLyricsFallback":s.online_lyrics_fallback,"cachePolicy":s.cache_policy,"globalShortcuts":s.global_shortcuts,"smtcEnabled":s.smtc_enabled,"discordRpcEnabled":s.discord_rpc_enabled,"ncmPlaybackQuality":s.ncm_playback_quality,"playbackResumeMode":s.playback_resume_mode,"wantsStreamingLogin":false,"wantsPluginMarket":false}),
+            draft: json!({"usage":null,"audioExclusiveMode":s.audio_exclusive_mode,"closeWindowBehavior":s.close_window_behavior,"launchAtLogin":s.launch_at_login,"playerBar":bar,"miniPlayer":mini,"openMiniPlayerOnFinish":false,"taskbarThumbarButtonsEnabled":s.taskbar_thumbar_buttons_enabled,"watchLibrary":s.watch_library,"autoAnalyzeBpm":s.auto_analyze_bpm,"onlineLyricsFallback":s.online_lyrics_fallback,"cachePolicy":s.cache_policy,"globalShortcuts":s.global_shortcuts,"smtcEnabled":s.smtc_enabled,"discordRpcEnabled":s.discord_rpc_enabled,"ncmPlaybackQuality":s.ncm_playback_quality,"playbackResumeMode":s.playback_resume_mode,"wantsStreamingLogin":false,"wantsPluginMarket":false,"nowPlayingBackground":s.now_playing_background,"autoMixMode":s.auto_mix_mode,"trackActivationMode":s.track_activation_mode,"ncmListeningSyncEnabled":s.ncm_listening_sync_enabled}),
         }
     }
     pub fn steps(&self) -> Vec<Scene> {
@@ -162,6 +162,9 @@ impl Flow {
                 Some("auto" | "standard" | "exhigh" | "lossless" | "hires")
             ),
             "cachePolicy.streamingAudio" => matches!(value.as_str(), Some("provider" | "off")),
+            "nowPlayingBackground" => matches!(value.as_str(), Some("fluid" | "blur" | "solid")),
+            "autoMixMode" => matches!(value.as_str(), Some("off" | "natural" | "dj")),
+            "trackActivationMode" => matches!(value.as_str(), Some("singleClick" | "doubleClick")),
             "playerBar.mode" | "playerBar.playingPageMode" => {
                 matches!(value.as_str(), Some("standard" | "mini" | "compact"))
             }
@@ -180,6 +183,7 @@ impl Flow {
             | "discordRpcEnabled"
             | "wantsStreamingLogin"
             | "wantsPluginMarket"
+            | "ncmListeningSyncEnabled"
             | "miniPlayer.showInTaskbar"
             | "miniPlayer.alwaysOnTop" => value.is_boolean(),
             _ => false,
@@ -231,8 +235,17 @@ impl Flow {
                     local,
                     &["watchLibrary", "autoAnalyzeBpm", "onlineLyricsFallback"][..],
                 ),
-                (stream, &["ncmPlaybackQuality", "cachePolicy"]),
-                (has(Player), &["miniPlayer", "playerBar"]),
+                (stream, &["ncmPlaybackQuality", "cachePolicy", "ncmListeningSyncEnabled"]),
+                (
+                    has(Player),
+                    &[
+                        "miniPlayer",
+                        "playerBar",
+                        "nowPlayingBackground",
+                        "autoMixMode",
+                        "trackActivationMode",
+                    ],
+                ),
                 (
                     has(System),
                     &[

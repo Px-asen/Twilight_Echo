@@ -1720,7 +1720,7 @@ impl TwilightDesktopApp {
     ) {
         match event {
             AppEvent::AudioRouteSaved(r)=>{self.wizard.route_pending=false;if let Err(e)=r{self.report_error(e,cx)}self.refresh_settings_projection();},
-            AppEvent::OnboardingOpen=>self.open_onboarding(cx),
+            AppEvent::OnboardingOpen=>self.open_welcome(twilight_pages::welcome::WelcomeReason::Replay,window,cx),
             AppEvent::OnboardingResult(reply)=>self.onboarding_result(reply,window,cx),
             AppEvent::SettingsTarget(section, anchor) => {
                 let clear_fallback_notice =

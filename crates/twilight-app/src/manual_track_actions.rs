@@ -79,7 +79,7 @@ impl TwilightDesktopApp {
                     .iter()
                     .position(|id| *id == row.item.entry_id)
                 {
-                    self.play_library_index(index, PlaybackOrderMode::Sequential, cx);
+                    self.play_library_index(index, self.current_library_mode(), cx);
                 } else {
                     self.movie.close();
                     self.manual_notice("歌曲已不在当前列表，请重新选择".into(), cx);

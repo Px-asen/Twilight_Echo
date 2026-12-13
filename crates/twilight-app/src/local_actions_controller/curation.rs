@@ -3172,7 +3172,7 @@ impl TwilightDesktopApp {
                 match rt.app().playback().load_tracks(
                     &items,
                     0,
-                    PlaybackOrderMode::Sequential,
+                    self.current_library_mode(),
                     "focus",
                     true,
                 ) {
@@ -3575,7 +3575,7 @@ impl TwilightDesktopApp {
                 match rt.app().playback().load_tracks(
                     &items,
                     0,
-                    PlaybackOrderMode::Sequential,
+                    self.current_library_mode(),
                     "tag",
                     true,
                 ) {
@@ -3731,7 +3731,7 @@ impl TwilightDesktopApp {
                 match rt.app().playback().load_tracks(
                     &items,
                     0,
-                    PlaybackOrderMode::Sequential,
+                    self.current_library_mode(),
                     "favorites",
                     true,
                 ) {

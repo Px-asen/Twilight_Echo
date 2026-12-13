@@ -2013,6 +2013,7 @@ mod eq_preset_menu;
 #[path="eq_parameter_knob.rs"] mod eq_parameter_knob;
 #[path="eq_parameter_edit.rs"] mod eq_parameter_edit;
 #[path="eq_spectrum.rs"] mod eq_spectrum;
+#[path="dsp_nova/mod.rs"] mod dsp_nova;
 #[path="console_eq.rs"] mod console_eq;
 #[path="console_rack.rs"] mod console_rack;
 
@@ -12443,7 +12444,10 @@ impl RenderOnce for AudioWorkspaceView {
                 .child(placeholder);
             use gpui::Refineable as _;
             root.style().refine(&self.style);
-            return root;
+            return root.into_any_element();
+        }
+        if !self.embedded_console && dsp_nova::on(cx) {
+            return self.nova_render(pal, locale, window, cx);
         }
 
         let header = self.render_header(&pal, locale);
@@ -12472,6 +12476,7 @@ impl RenderOnce for AudioWorkspaceView {
             .when(!self.embedded_console, |d| d.child(header.flex_shrink_0()))
             .child(body.when(self.embedded_console && self.model.active_tab == AudioWorkspaceTab::Equalizer && self.model.eq_mode == EqMode::Graphic,
                 |d| d.flex_1().min_h_0()).when(!(self.embedded_console && self.model.active_tab == AudioWorkspaceTab::Equalizer && self.model.eq_mode == EqMode::Graphic),|d|d.flex_shrink_0()))
+            .into_any_element()
     }
 }
 

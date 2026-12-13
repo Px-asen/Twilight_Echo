@@ -3234,7 +3234,7 @@ impl TwilightDesktopApp {
 
             // F11 Recent Playback
             MaintenanceAction::RecentPlayAll { track_ids } => {
-                self.play_recent_tracks(&track_ids, None, PlaybackOrderMode::ListLoop, cx);
+                self.play_recent_tracks(&track_ids, None, self.current_library_mode(), cx);
             }
             MaintenanceAction::RecentShuffle { track_ids } => {
                 self.play_recent_tracks(&track_ids, None, PlaybackOrderMode::Shuffle, cx);
@@ -3246,7 +3246,7 @@ impl TwilightDesktopApp {
                 self.play_recent_tracks(
                     &track_ids,
                     Some(&track_id),
-                    PlaybackOrderMode::Sequential,
+                    self.current_library_mode(),
                     cx,
                 );
             }

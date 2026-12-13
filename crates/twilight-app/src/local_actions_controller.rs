@@ -981,15 +981,16 @@ impl TwilightDesktopApp {
                         if playback.track_id.as_deref()==Some(&id){if !playback.is_playing{self.toggle_play_pause(cx);}}
                         else if let Some((snapshot,index))=&context.playlist_play_row {
                             let (view,index)=(snapshot.clone(),*index);let rt=runtime.clone();let q=self.event_queue.clone();
+                            let mode = self.current_library_mode();
                             cx.background_executor().spawn(async move{
-                                let result=rt.app().playback().load_playlist(&view,index,PlaybackOrderMode::Sequential).map(|_|()).map_err(|e|e.to_string());
+                                let result=rt.app().playback().load_playlist(&view,index,mode).map(|_|()).map_err(|e|e.to_string());
                                 push_event(&q,AppEvent::PlaylistPlaybackFinished(result));
                             }).detach();
                         }else if self.library_view.is_some(){self.handle_local_action(LocalPagesAction::PlayTrack(id),cx);}
                         else{
                             let items=self.local_pages.read(cx).model.tracks.iter().map(|t|QueueInsertItem{track_id:t.id.clone(),snapshot_json:None}).collect::<Vec<_>>();
                             let Some(i)=items.iter().position(|t|t.track_id==id)else{self.movie.close();self.report_error("歌曲已不在当前列表，请重新选择".into(),cx);return;};
-                            match runtime.app().playback().load_tracks(&items,i,PlaybackOrderMode::Sequential,"library",true){Ok(st)=>self.project_playback(&runtime,&st,cx),Err(e)=>{self.movie.close();self.report_error(e.to_string(),cx);return;}}
+                            match runtime.app().playback().load_tracks(&items,i,self.current_library_mode(),"library",true){Ok(st)=>self.project_playback(&runtime,&st,cx),Err(e)=>{self.movie.close();self.report_error(e.to_string(),cx);return;}}
                         }
                         self.set_playing_page_open(true,cx);
                     }
@@ -1259,21 +1260,9 @@ impl TwilightDesktopApp {
             }
             LocalPagesAction::PlayAllTracks => {
                 if self.online_play(None,false,cx){return;}
-                if self.library_view.is_some() && self.playlist_view.is_none(){
-                    self.play_library_index(0,self.current_library_mode(),cx);return;
-                }
-                if self.playlist_view.is_some() {
-                    self.play_library_index(0, PlaybackOrderMode::ListLoop, cx);
+                if self.library_view.is_some() || self.playlist_view.is_some() {
+                    self.play_library_index(0, self.current_library_mode(), cx);
                     return;
-                }
-                self.shell.update(cx, |sh, _| {
-                    sh.model.playback.play_mode = PlayModeKind::ListLoop;
-                });
-                if let Some(rt) = &self.runtime {
-                    let _ = rt
-                        .app()
-                        .playback()
-                        .set_play_mode(PlaybackOrderMode::ListLoop);
                 }
                 self.activate_track_index(0, cx);
             }
@@ -1371,9 +1360,11 @@ impl TwilightDesktopApp {
                             cx.notify(); play
                         });
                         if play {
-                            if in_playlist { self.play_library_index(index, PlaybackOrderMode::Sequential, cx); }
-                            else if self.library_view.is_some() && self.online_catalog.page.is_none(){self.play_library_index(index,self.current_library_mode(),cx);}
-                            else { self.handle_local_action(LocalPagesAction::PlayTrack(id),cx); }
+                            if in_playlist || (self.library_view.is_some() && self.online_catalog.page.is_none()) {
+                                self.play_library_index(index, self.current_library_mode(), cx);
+                            } else {
+                                self.handle_local_action(LocalPagesAction::PlayTrack(id), cx);
+                            }
                         }
                     }
                 }
@@ -1431,7 +1422,7 @@ impl TwilightDesktopApp {
                 {
                     if in_playlist {
                         if let Some(index) = index {
-                            self.play_library_index(index, PlaybackOrderMode::Sequential, cx);
+                            self.play_library_index(index, self.current_library_mode(), cx);
                         }
                     } else {
                         self.handle_local_action(LocalPagesAction::PlayTrack(track_id), cx);
@@ -1538,7 +1529,7 @@ impl TwilightDesktopApp {
                 }
             }
             LocalPagesAction::PlayAggregateAll=>{
-                if let Some(i)=self.playlist_view.as_ref().and_then(|v|v.aggregate.as_ref()?.rows.iter().position(|r|!r.preference_unavailable)){self.play_library_index(i,PlaybackOrderMode::Sequential,cx);}
+                if let Some(i)=self.playlist_view.as_ref().and_then(|v|v.aggregate.as_ref()?.rows.iter().position(|r|!r.preference_unavailable)){self.play_library_index(i,self.current_library_mode(),cx);}
             }
             LocalPagesAction::EditAggregate(cmd)=>{
                 let Some((rt,view))=self.runtime.as_ref().zip(self.playlist_view.as_ref())else{return};
