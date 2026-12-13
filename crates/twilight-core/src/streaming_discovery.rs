@@ -5,7 +5,10 @@ use super::{
 };
 use crate::{CoreError, CoreResult};
 use serde_json::{Value, json};
-use std::sync::{Arc, atomic::AtomicBool};
+use std::{
+    sync::{Arc, atomic::{AtomicBool, Ordering}},
+    time::{Duration, Instant},
+};
 use twilight_plugins::types::{
     ProviderStreamingSection as Section, TwilightMediaProviderCapability as Cap,
     TwilightMediaProviderRegistration as Provider,
@@ -69,6 +72,15 @@ pub struct DiscoveryListing {
     pub has_more: bool,
     pub before: i64,
 }
+pub(super) struct DiscoveryLanding {
+    stamp: String,
+    provider: String,
+    fetched_at: Instant,
+    listing: DiscoveryListing,
+}
+
+const DISCOVERY_LANDING_TTL: Duration = Duration::from_secs(60);
+
 impl DiscoveryListing {
     pub fn append(&mut self, next: Self) {
         let mut ids: std::collections::HashSet<String> =
@@ -190,25 +202,7 @@ impl TwilightRuntime {
     ) -> CoreResult<Value> {
         let locale = self.app.resolved_locale();
         let p = ctx.provider_for(locale)?;
-        let check = || async {
-            if !self
-                .plugin_manager
-                .browse_identity(&p.id)
-                .await?
-                .is_some_and(|(reg, s)| s == ctx.stamp && reg.plugin_id == p.plugin_id)
-            {
-                return Err(CoreError::Conflict(
-                    crate::i18n::pick(
-                        locale,
-                        "账号或音源已变化，请重新打开页面",
-                        "Account or audio source changed; please reopen the page",
-                    )
-                    .into(),
-                ));
-            }
-            Ok::<_, CoreError>(())
-        };
-        check().await?;
+        self.check_discovery_identity(ctx, p).await?;
         // A section's UI descriptor may choose a read method, not elevate a provider's
         // declared capabilities or dispatch a write while opening the home page.
         let need = match method {
@@ -236,9 +230,29 @@ impl TwilightRuntime {
             }));
         }
         let v = tokio::select! {biased;_=cancellation(cancel)=>return Err(CoreError::Conflict(crate::i18n::pick(locale, "浏览操作已取消", "Browse operation cancelled").into())),res=self.plugin_manager.invoke_provider(&p.plugin_id,&p.id,method,args,None)=>res?};
-        check().await?;
+        self.check_discovery_identity(ctx, p).await?;
         Ok(v)
     }
+
+    async fn check_discovery_identity(&self, ctx: &DiscoveryContext, p: &Provider) -> CoreResult<()> {
+        if self
+            .plugin_manager
+            .browse_identity(&p.id)
+            .await?
+            .is_some_and(|(reg, stamp)| stamp == ctx.stamp && reg.plugin_id == p.plugin_id)
+        {
+            return Ok(());
+        }
+        Err(CoreError::Conflict(
+            crate::i18n::pick(
+                self.app.resolved_locale(),
+                "账号或音源已变化，请重新打开页面",
+                "Account or audio source changed; please reopen the page",
+            )
+            .into(),
+        ))
+    }
+
     pub async fn discovery_catalogue(
         &self,
         ctx: &DiscoveryContext,
@@ -251,6 +265,47 @@ impl TwilightRuntime {
             Ok(json!({"hotTags":[],"groups":[]}))
         }
     }
+    /// Read the Discover tab's default first page. Explicit refresh always fetches a new page.
+    pub async fn discovery_landing(
+        &self,
+        ctx: &DiscoveryContext,
+        force: bool,
+        cancel: &AtomicBool,
+    ) -> CoreResult<DiscoveryListing> {
+        let locale = self.app.resolved_locale();
+        let provider = ctx.provider_for(locale)?;
+        self.check_discovery_identity(ctx, provider).await?;
+        if cancel.load(Ordering::Acquire) {
+            return Err(CoreError::Conflict(
+                crate::i18n::pick(locale, "浏览操作已取消", "Browse operation cancelled").into(),
+            ));
+        }
+        if !force {
+            let cached = self.discovery_landing.lock();
+            if let Some(entry) = cached.as_ref().filter(|entry| {
+                entry.provider == provider.id
+                    && entry.stamp == ctx.stamp
+                    && entry.fetched_at.elapsed() < DISCOVERY_LANDING_TTL
+            }) {
+                return Ok(entry.listing.clone());
+            }
+        }
+        let fetched_at = Instant::now();
+        let listing = self.discovery_page(ctx, "全部", false, false, 0, cancel).await?;
+        if !cancel.load(Ordering::Acquire) {
+            let mut cached = self.discovery_landing.lock();
+            if cached.as_ref().is_none_or(|entry| entry.fetched_at <= fetched_at) {
+                *cached = Some(DiscoveryLanding {
+                    stamp: ctx.stamp.clone(),
+                    provider: provider.id.clone(),
+                    fetched_at,
+                    listing: listing.clone(),
+                });
+            }
+        }
+        Ok(listing)
+    }
+
     pub async fn discovery_page(
         &self,
         ctx: &DiscoveryContext,

@@ -311,7 +311,7 @@ impl Pages {
                                 s.load_home(force, cx)
                             } else {
                                 s.load_catalogue(cx);
-                                s.list_page(0, false, cx)
+                                s.load_discovery_landing(force, cx)
                             }
                         } else {
                             s.loading = false
@@ -450,7 +450,21 @@ impl Pages {
         })
         .detach()
     }
+    fn load_discovery_landing(&mut self, force: bool, cx: &mut Context<Self>) {
+        self.load_list_page(0, false, Some(force), cx);
+    }
+
     fn list_page(&mut self, cursor: usize, append: bool, cx: &mut Context<Self>) {
+        self.load_list_page(cursor, append, None, cx);
+    }
+
+    fn load_list_page(
+        &mut self,
+        cursor: usize,
+        append: bool,
+        landing: Option<bool>,
+        cx: &mut Context<Self>,
+    ) {
         let (Some(rt), Some(scope)) = (self.rt.clone(), self.scope.clone()) else {
             return;
         };
@@ -468,8 +482,11 @@ impl Pages {
         self.more = append;
         self.error.clear();
         let job = gpui_tokio::Tokio::spawn(cx, async move {
-            rt.discovery_page(&scope, &tag, newest, hq, cursor, &c)
-                .await
+            if let Some(force) = landing {
+                rt.discovery_landing(&scope, force, &c).await
+            } else {
+                rt.discovery_page(&scope, &tag, newest, hq, cursor, &c).await
+            }
         });
         cx.spawn(async move |this, cx| {
             let res = job.await;
