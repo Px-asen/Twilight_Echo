@@ -8,6 +8,7 @@ use twilight_ui::{ActiveThemeState, BohrPalette, icons::prime_icon};
 mod charts;
 mod discover;
 mod echo;
+mod echo_discover;
 mod echo_hero;
 mod echo_stations;
 mod home;

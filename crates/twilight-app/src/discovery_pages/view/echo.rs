@@ -308,11 +308,13 @@ pub(super) fn pill(
 }
 
 impl Pages {
-    /// The default preset paints its own streaming home, unless a workshop theme restyles the
-    /// page or the provider brings its own home presentation.
+    /// The default preset paints its own streaming home and playlist discovery, unless a
+    /// workshop theme restyles the page or the provider brings its own home presentation.
     pub(super) fn echo_on(&self, cx: &App) -> bool {
-        if self.kind != Some(DiscoveryKind::Home)
+        let discover = self.kind == Some(DiscoveryKind::Discover);
+        if !(discover || self.kind == Some(DiscoveryKind::Home))
             || std::env::var_os("TWILIGHT_GPUI_LEGACY_STREAMING_HOME").is_some()
+            || (discover && std::env::var_os("TWILIGHT_GPUI_LEGACY_STREAMING_DISCOVER").is_some())
             || twilight_ui::classic_frontend(cx)
         {
             return false;
@@ -326,7 +328,8 @@ impl Pages {
         if shell.read(cx).model.preset_id != BuiltInThemePresetId::TwilightEchoDefault {
             return false;
         }
-        !self
+        discover
+            || !self
             .scope
             .as_ref()
             .and_then(|s| s.active.as_ref())
@@ -336,6 +339,9 @@ impl Pages {
 
     /// What the page is showing, so the entrance replays when it changes.
     fn echo_phase(&self) -> String {
+        if self.kind == Some(DiscoveryKind::Discover) {
+            return self.discover_phase();
+        }
         let scope = self.scope.as_ref();
         let provider = scope.and_then(|s| s.active.as_ref()).map(|p| p.id.as_str()).unwrap_or("");
         let phase = if scope.is_none_or(|s| s.active.is_none()) {
@@ -366,6 +372,17 @@ impl Pages {
     }
 
     fn echo_items(&self, main: usize) -> Vec<Item> {
+        if self.kind == Some(DiscoveryKind::Discover) {
+            // The page's playlists; the first is the featured one and colours the page.
+            return self
+                .list
+                .items
+                .iter()
+                .enumerate()
+                .filter_map(|(ix, v)| Some(Item { ix, url: display_cover(self, v)?, title: string(v, "name"), artist: string(v, "creatorName") }))
+                .take(40)
+                .collect();
+        }
         let Some(sec) = self.home.sections.get(main) else {
             return Vec::new();
         };
@@ -396,8 +413,10 @@ impl Pages {
         let frame = visual_frame();
         let on = policy > 120 && !cx.reduce_motion() && frame.is_none();
         let phase = self.echo_phase();
+        let discover = self.kind == Some(DiscoveryKind::Discover);
+        let pre = if discover { "sd" } else { "se" };
         let started = w
-            .use_keyed_state("se-enter", cx, |_, _| (String::new(), Instant::now()))
+            .use_keyed_state(format!("{pre}-enter"), cx, |_, _| (String::new(), Instant::now()))
             .update(cx, |s, _| {
                 if s.0 != phase {
                     s.0 = phase;
@@ -405,7 +424,7 @@ impl Pages {
                 }
                 s.1
             });
-        let page_at = *w.use_keyed_state("se-page", cx, |_, _| Instant::now()).read(cx);
+        let page_at = *w.use_keyed_state(format!("{pre}-page"), cx, |_, _| Instant::now()).read(cx);
         let enter = if on { started.elapsed().as_secs_f32() } else { 100. };
         let page = if on { page_at.elapsed().as_secs_f32() } else { 100. };
         let clock = frame.unwrap_or_else(|| page_at.elapsed().as_secs_f32());
@@ -415,7 +434,15 @@ impl Pages {
         }
         let main = self.echo_main();
         let items = self.echo_items(main);
-        let front = if items.is_empty() { 0 } else { (self.collage / 3) % items.len() };
+        // Discovery's field follows the playlist in its spotlight.
+        let front = if items.is_empty() {
+            0
+        } else if discover {
+            let sel = self.discover_spot(w, cx).read(cx).sel;
+            items.iter().position(|it| it.ix == sel).unwrap_or(0)
+        } else {
+            (self.collage / 3) % items.len()
+        };
 
         // The field's hues follow the front cover and crossfade as the stack turns.
         let fallback = self.provider_hue(cx);
@@ -424,7 +451,7 @@ impl Pages {
             Some(item) => cover_info(&item.url, w, cx).ok().map(|info| (item.url.clone(), hue_set(&info.hues, fallback))),
             None => Some((String::new(), plain)),
         };
-        let state = w.use_keyed_state("se-tone", cx, |_, _| ToneFade { key: None, from: plain, to: plain, at: Instant::now() });
+        let state = w.use_keyed_state(format!("{pre}-tone"), cx, |_, _| ToneFade { key: None, from: plain, to: plain, at: Instant::now() });
         let (hues, moving) = state.update(cx, |s, _| {
             let sample = |s: &ToneFade| blend_hues(s.from, s.to, cubic_io(s.at.elapsed().as_secs_f32() / TONE_SECS));
             if let Some((key, base)) = target
@@ -460,8 +487,11 @@ impl Pages {
         let side = (bw * 0.042).clamp(24., 64.);
         let cw = (bw - 2. * side).max(280.);
         let e = self.echo_frame(w, cx);
-        let mast = self.echo_mast(&e, cw, &p, w, cx);
-        let panel = self.echo_panel(&e, cw, w, cx);
+        let (mast, panel) = if self.kind == Some(DiscoveryKind::Discover) {
+            (self.discover_mast(&e, cw, &p, w, cx), self.discover_panel(&e, cw, w, cx))
+        } else {
+            (self.echo_mast(&e, cw, &p, w, cx), self.echo_panel(&e, cw, w, cx))
+        };
         let body = col()
             .w_full()
             .max_w(px(1440.))
@@ -592,7 +622,7 @@ impl Pages {
     }
 
     /// A flat notice in place of the page: what went wrong and how to try again.
-    fn echo_notice(&self, e: &Echo, title: &str, msg: &str, retry: Option<(&str, &str, Listener)>, w: &mut Window, cx: &mut App) -> AnyElement {
+    pub(super) fn echo_notice(&self, e: &Echo, title: &str, msg: &str, retry: Option<(&str, &str, Listener)>, w: &mut Window, cx: &mut App) -> AnyElement {
         let k = &e.k;
         let b = e.enter_beat();
         let mut body = col()
@@ -826,7 +856,7 @@ impl Pages {
 
     /// A playlist as a cover on a plate in its own colour. On hover the cover lifts off the
     /// plate up and to the left, like a print lifted from its block.
-    fn echo_playlist(&self, e: &Echo, v: &Value, side: f32, k_in: f32, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn echo_playlist(&self, e: &Echo, v: &Value, side: f32, k_in: f32, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let k = &e.k;
         let tn = &e.tn;
         let key = format!("disc-card-{}", id(v));
