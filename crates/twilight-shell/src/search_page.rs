@@ -186,12 +186,12 @@ pub(super) fn render(
         (viewport * 0.02).clamp(18., 22.)
     };
     let auditing=cx.try_global::<twilight_ui::audit::NativeUiAudit>().is_some();
-    let (header, nova_tabs) = if paper.nova {
+    let (header, nova_tabs, horizon) = if paper.nova {
         let picker = (!editing_detail).then(|| {
             let controls = ink::controls(window, cx);
             source_picker(model, actions, window, cx, pal, paper, &controls)
         });
-        echo::header(input, search, model, actions, paper, content_width, picker, window, cx)
+        echo::header(input, search, model, actions, paper, content_width, picker, player_rect.map(|r| r.y), window, cx)
     } else {(div()
         .when(auditing,|d|d.on_children_prepainted(|children,_,cx|{
             if let Some(bounds)=children.last() {twilight_ui::audit::record("native-search-input".into(),vec![*bounds],cx);}
@@ -258,7 +258,7 @@ pub(super) fn render(
             )
         })
         .when(editing_detail, |s| s.justify_end())
-        .child(input.prefix_prime_icon("search", 13.)), None)};
+        .child(input.prefix_prime_icon("search", 13.)), None, None)};
     let mut page = div()
         .size_full()
         .min_h_0()
@@ -354,7 +354,11 @@ pub(super) fn render(
         );
     }
     if let Some(detail) = &status.detail {
-        body = body.child(detail_header(locale, detail, model, viewport, paper));
+        body = if paper.nova {
+            body.child(echo::stage(locale, detail, model, actions, viewport, paper, window, cx))
+        } else {
+            body.child(detail_header(locale, detail, model, viewport, paper))
+        };
     }
     let songs = editing_detail || model.search_kind == StreamingSearchKind::Songs;
     let count = if songs {
@@ -363,7 +367,32 @@ pub(super) fn render(
         status.collections.len()
     };
     let pending = model.search_loading || status.busy;
-    body = if let Some(error) = &model.search_error {
+    body = if let Some(error) = model.search_error.as_ref().filter(|_| paper.nova) {
+        let tint = echo::page_tone(model, paper).accent;
+        let retry = echo::button(
+            "search-retry",
+            twilight_ui::l(locale, "重试", "Retry"),
+            true,
+            true,
+            StreamingAction::RetrySearch,
+            Some(echo::Mark::Retry),
+            tint,
+            paper,
+            actions,
+            window,
+            cx,
+        );
+        body.child(echo::blank(
+            twilight_ui::l(locale, "搜索失败", "Search failed"),
+            error,
+            true,
+            Some(retry),
+            model,
+            paper,
+            window,
+            cx,
+        ))
+    } else if let Some(error) = &model.search_error {
         body.child(
             placeholder(
                 "exclamation-triangle",
@@ -391,7 +420,7 @@ pub(super) fn render(
             ),
         )
     } else if query.is_empty() && paper.nova {
-        body
+        body.children(horizon)
     } else if query.is_empty() {
         body.child(placeholder(
             "search",
@@ -410,7 +439,9 @@ pub(super) fn render(
             paper,
         ))
     } else {
-        if pending {
+        if pending && paper.nova {
+            body = body.child(echo::pending(locale, status.busy, model, actions, paper, window, cx));
+        } else if pending {
             body = body.child(
                 div()
                     .flex()
@@ -432,7 +463,18 @@ pub(super) fn render(
                     ),
             );
         }
-        if count == 0 && !pending {
+        if count == 0 && !pending && paper.nova {
+            body.child(echo::blank(
+                twilight_ui::l(locale, "无搜索结果", "No results"),
+                twilight_ui::l(locale, "换个关键词，或换一个音源试试", "Try another keyword or source"),
+                false,
+                None,
+                model,
+                paper,
+                window,
+                cx,
+            ))
+        } else if count == 0 && !pending {
             body.child(placeholder(
                 "search",
                 twilight_ui::l(locale, "无搜索结果", "No results"),
@@ -459,7 +501,9 @@ pub(super) fn render(
                     paper,
                 ));
             }
-            if status.offset > 0 || model.search_has_more {
+            if (status.offset > 0 || model.search_has_more) && paper.nova {
+                body = body.child(echo::pager(locale, model, actions, paper, window, cx));
+            } else if status.offset > 0 || model.search_has_more {
                 body = body.child(pager(locale, model, actions, pal));
             }
             body
@@ -975,11 +1019,9 @@ fn source_picker(
             .text_size(px(13.))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(fg);
-    let (trigger,tint)=if p.nova {
-        let accent = if is_open { p.selected } else { p.soft };
-        (trigger.rounded_full().h(px(38.)).bg(Hsla::transparent_black()).border_color(Hsla::transparent_black())
-            .shadow(vec![]).text_color(accent).hover(move |s| s.bg(p.selected.opacity(0.08))), accent)
-    } else {ink::paint(trigger,&dropdown,ink::node("button",&["search-source-trigger"]),"search-source-trigger",true,window,cx)};
+    let (trigger,tint,flip)=if p.nova {
+        echo::source_trigger(trigger,is_open,model,p,window,cx)
+    } else {let (trigger,tint)=ink::paint(trigger,&dropdown,ink::node("button",&["search-source-trigger"]),"search-source-trigger",true,window,cx);(trigger,tint,0.)};
     let mut root = div()
         .on_children_prepainted(move |b,_,_|observe.set(b.first().copied()))
         .id("search-source-group")
@@ -1013,7 +1055,7 @@ fn source_picker(
         .child(trigger
             .child(prime_icon(source_icon(&status.source_icons,selected), px(13.), tint))
             .child(label)
-            .child(prime_icon("chevron-down", px(10.), tint)),
+            .child(if p.nova {echo::chevron(tint,flip)} else {prime_icon("chevron-down", px(10.), tint)}),
         );
     if status.source_open {
         let dismiss=actions.clone();
@@ -1033,6 +1075,8 @@ fn source_picker(
             .bg(pal.card_bg)
             .shadow(if p.dark {shadow(Hsla::black().opacity(0.24),14.,34.)}
                 else {shadow(gpui::rgb(0x222a44).opacity(0.14).into(),16.,40.)});
+        if p.nova {menu=echo::source_menu(menu,p);}
+        let mut rows:Vec<AnyElement>=Vec::new();
         for (i, (id, name)) in status.sources.iter().enumerate() {
             let selected = id == selected;
             let key=format!("search-source-opt-{i}");let enabled=!status.unavailable_sources.contains(id);
@@ -1056,15 +1100,26 @@ fn source_picker(
                 .text_size(px(13.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(if selected { pal.primary } else { fg });
+            if p.nova {
+                let (option,tint)=echo::source_option(option,selected,model,p);
+                let check=selected.then(||echo::tick(tint,window,cx));
+                let option=option.child(prime_icon(source_icon(&status.source_icons,id), px(14.), tint))
+                    .child(div().flex_1().whitespace_nowrap().child(name.clone()))
+                    .children(check);
+                rows.push(echo::option_rise(option,i,window,cx));
+                continue;
+            }
             let mut classes=vec!["search-source-option"];if selected{classes.push("active");}if !enabled{classes.push("disabled");}
             let (option,tint)=ink::paint(option,&options,ink::node("div",&classes),&key,enabled,window,cx);
-            menu=menu.child(option.child(prime_icon(source_icon(&status.source_icons,id), px(13.), tint))
+            rows.push(option.child(prime_icon(source_icon(&status.source_icons,id), px(13.), tint))
                 .child(div().flex_1().child(name.clone()))
                 .when(selected, |s| {
                     s.child(prime_icon("check", px(12.), tint))
-                }),
+                }).into_any_element(),
             );
         }
+        let menu=menu.children(rows);
+        let menu=if p.nova {echo::menu_pose(menu,window,cx)} else {menu.into_any_element()};
         root = root.child(
             div().size_0().child(
                 deferred(
@@ -1089,12 +1144,6 @@ fn placeholder(
     pal: &HubPalette,
     p: Paper,
 ) -> Div {
-    if p.nova {
-        return div().w_full().py(px(38.)).flex().flex_col().gap(px(12.)).items_center()
-            .child(prime_icon(icon,px(29.),if icon=="search"{p.selected}else{pal.danger}))
-            .child(div().font_weight(FontWeight::BOLD).text_size(px(20.)).text_color(p.ink).child(title.to_owned()))
-            .child(div().text_size(px(14.)).text_color(p.soft).text_center().child(hint.to_owned()));
-    }
     let muted = if p.dark {
         rgba(0x94a3b8c7)
     } else {
@@ -1223,7 +1272,7 @@ fn detail_header(
     } else {
         168.
     });
-    let radius = if p.nova && item.kind==StreamingSearchKind::Artists {edge/2.} else {px(14.)};
+    let radius = px(14.);
     let title = (viewport * 0.036).clamp(28., 42.);
     let soft = rgb(if p.dark { 0xa8a29e } else { 0x57534e });
     let faint = rgb(if p.dark { 0x78716c } else { 0xa8a29e });
@@ -1278,13 +1327,6 @@ fn detail_header(
         } else {
             format!("共 {n} 首歌曲")
         });
-    }
-    if p.nova {
-        return div().w_full().min_w_0().flex().items_center().gap(px(22.)).flex_shrink_0().px(px(22.)).py(px(18.)).rounded(px(22.)).bg(crate::echo::mix(p.page,p.selected,0.085))
-            .child(art).child(div().min_w_0().flex_1().flex().flex_col().gap(px(8.))
-                .child(div().text_size(px(13.)).text_color(p.selected).child(label))
-                .child(div().text_size(px(if small {23.} else {32.})).font_weight(FontWeight::EXTRA_BOLD).truncate().child(item.title.clone()))
-                .child(div().text_size(px(13.)).text_color(p.soft).truncate().child(meta.join("  ·  "))));
     }
     div()
         .flex()
@@ -1553,11 +1595,14 @@ fn song_table(
                 .text_size(px(12.))
                 .child(twilight_ui::l(locale, "时长", "Duration")),
         );
+    let head = if p.nova {echo::song_head(locale, album_width, duration_width, p)} else {head};
+    let motion = p.nova.then(|| echo::rows(model, p, window, cx));
+    let mute = crate::echo::mix(p.ink, p.page, 0.42);
     let playing_bounds=doc_controls::playing_row(window,cx);
     let page_scroll=document_scroll.clone();
     let positions=std::rc::Rc::new(std::cell::RefCell::new(vec![None::<gpui::Bounds<Pixels>>;count]));
     let rows = move |range:std::ops::Range<usize>, window:&mut Window, cx:&mut App| -> Vec<AnyElement> {
-        range
+        let out = range
             .map(|i| {
                 let track = &tracks[i];
                 let key = track.id.clone();
@@ -1688,7 +1733,75 @@ fn song_table(
                             w.focus(focus,cx);
                         }
                         w.prevent_default();cx.stop_propagation();
-                    })
+                    });
+                let artists={
+                    let mut line=div().min_w_0().max_w_full().flex().items_center()
+                        .text_size(px(12.)).line_height(px(16.8))
+                        .text_color(row_motion::color(&artist_css,"color",artist_color)).when(p.nova,|d| d.text_size(px(12.5)).line_height(px(18.)).text_color(mute));
+                    if let Some(links)=metadata_links.get(&key).filter(|links|!links.artists.is_empty()) {
+                        for (n,artist) in links.artists.iter().enumerate() {
+                            if n>0 {line=line.child(div().flex_shrink_0().child(" / "));}
+                            let clickable=!busy&&artist.enabled;
+                            let id=if n==0 {format!("search-artist-{i}")} else {format!("search-artist-{i}-{n}")};
+                            let focus=make_focus_handle(&id,window,cx).tab_stop(clickable);
+                            let (bus,track_id,artist_id,artist_name)=(bus.clone(),key.clone(),artist.id.clone(),artist.name.clone());
+                            let link=audited(id.clone()).min_w_0().max_w_full()
+                                .text_ellipsis().when(clickable,|d| d.track_focus(&focus).tab_stop(true).role(gpui::Role::Button).cursor_pointer()
+                                    .on_key_down(|event,_,cx|{if matches!(event.keystroke.key.as_str(),"enter"|"space"){cx.stop_propagation();}})
+                                    .on_click(move |_,_,cx|{bus.emit(&StreamingAction::OpenTrackArtist{track_id:track_id.clone(),artist_id:artist_id.clone(),artist_name:artist_name.clone()});cx.stop_propagation();}))
+                                .child(artist.name.clone());
+                            line=line.child(row_motion::metadata(link,&id,&focus,clickable,&row_css,false,window,cx));
+                        }
+                    } else {line=line.child(div().text_ellipsis().child(track.artist.clone()));}
+                    line
+                };
+                let album={
+                    let clickable = !busy && metadata_links.get(&key).is_some_and(|links|links.album);
+                    let id=format!("search-album-{i}");
+                    let focus=make_focus_handle(&id,window,cx).tab_stop(clickable);
+                    let link=audited(id.clone())
+                        .when(clickable, |d| d.track_focus(&focus).tab_stop(true))
+                        .max_w_full()
+                        .min_w_0()
+                        .text_size(px(13.))
+                        .text_color(row_motion::color(&album_css,"color",muted))
+                        .when(p.nova, |d| d.text_color(mute))
+                        .text_ellipsis()
+                        .when(clickable, |d| {
+                            d.role(gpui::Role::Button).cursor_pointer()
+                                .on_key_down(|event,_,cx| {if matches!(event.keystroke.key.as_str(),"enter"|"space"){cx.stop_propagation();}})
+                                .on_click(move |_, _, cx| {
+                                    album_bus.emit(&StreamingAction::OpenTrackAlbum {
+                                        track_id: album_track_id.clone(),
+                                        album_id: album_id.clone(),
+                                        album_name: album_name.clone(),
+                                    });
+                                    cx.stop_propagation();
+                                })
+                        })
+                        .child(track.album.clone());
+                    row_motion::metadata(link,&id,&focus,clickable,&row_css,true,window,cx)
+                };
+                let hit=format!("{row_id}-hit");
+                let measured=positions.clone();
+                let live=playing_bounds.clone();let live_key=track.id.clone();
+                let row=if let Some(motion)=&motion {
+                    let cells=echo::Cells {
+                        i,
+                        number: offset + i + 1,
+                        title: track.title.clone(),
+                        cover: track.cover_url.clone(),
+                        duration: format_duration_mmss(track.duration_sec),
+                        active,
+                        selected,
+                        liked: track.liked,
+                        last: i + 1 == count,
+                        busy,
+                        play,
+                    };
+                    echo::song_row(row,cells,artists,favorite,album.into_any_element(),&focus,(album_width,duration_width),motion,p,&bus,window,cx)
+                } else {
+                    let row=row
                     .child(div().w(px(60.)).flex_shrink_0().pl(px(12.)).child(cover))
                     .child(index)
                     .child(
@@ -1705,31 +1818,10 @@ fn song_table(
                                     .line_height(px(19.6))
                                     .font_weight(if active { FontWeight::BLACK } else { FontWeight::EXTRA_BOLD })
                                     .text_color(row_motion::color(&title_css,"color",if active { playing_title } else { palette.fg }))
-                                    .when(p.nova,|d| d.text_size(px(15.)).font_weight(FontWeight::BOLD).text_color(if active {p.selected} else {p.ink}))
                                     .text_ellipsis()
                                     .child(track.title.clone()),
                             )
-                            .child({
-                                let mut line=div().min_w_0().max_w_full().flex().items_center()
-                                    .text_size(px(12.)).line_height(px(16.8))
-                                    .text_color(row_motion::color(&artist_css,"color",artist_color)).when(p.nova,|d| d.text_size(px(13.)).text_color(p.soft));
-                                if let Some(links)=metadata_links.get(&key).filter(|links|!links.artists.is_empty()) {
-                                    for (n,artist) in links.artists.iter().enumerate() {
-                                        if n>0 {line=line.child(div().flex_shrink_0().child(" / "));}
-                                        let clickable=!busy&&artist.enabled;
-                                        let id=if n==0 {format!("search-artist-{i}")} else {format!("search-artist-{i}-{n}")};
-                                        let focus=make_focus_handle(&id,window,cx).tab_stop(clickable);
-                                        let (bus,track_id,artist_id,artist_name)=(bus.clone(),key.clone(),artist.id.clone(),artist.name.clone());
-                                        let link=audited(id.clone()).min_w_0().max_w_full()
-                                            .text_ellipsis().when(clickable,|d| d.track_focus(&focus).tab_stop(true).role(gpui::Role::Button).cursor_pointer()
-                                                .on_key_down(|event,_,cx|{if matches!(event.keystroke.key.as_str(),"enter"|"space"){cx.stop_propagation();}})
-                                                .on_click(move |_,_,cx|{bus.emit(&StreamingAction::OpenTrackArtist{track_id:track_id.clone(),artist_id:artist_id.clone(),artist_name:artist_name.clone()});cx.stop_propagation();}))
-                                            .child(artist.name.clone());
-                                        line=line.child(row_motion::metadata(link,&id,&focus,clickable,&row_css,false,window,cx));
-                                    }
-                                } else {line=line.child(div().text_ellipsis().child(track.artist.clone()));}
-                                line
-                            }),
+                            .child(artists),
                     )
                     .child(div().w(px(56.)).flex().justify_center().child(favorite))
                     .child(
@@ -1740,32 +1832,7 @@ fn song_table(
                             .items_center()
                             .pl(px(12.))
                             .pr(px(12.))
-                            .child({
-                                let clickable = !busy && metadata_links.get(&key).is_some_and(|links|links.album);
-                                let id=format!("search-album-{i}");
-                                let focus=make_focus_handle(&id,window,cx).tab_stop(clickable);
-                                let link=audited(id.clone())
-                                    .when(clickable, |d| d.track_focus(&focus).tab_stop(true))
-                                    .max_w_full()
-                                    .min_w_0()
-                                    .text_size(px(13.))
-                                    .text_color(row_motion::color(&album_css,"color",muted))
-                                    .text_ellipsis()
-                                    .when(clickable, |d| {
-                                        d.role(gpui::Role::Button).cursor_pointer()
-                                            .on_key_down(|event,_,cx| {if matches!(event.keystroke.key.as_str(),"enter"|"space"){cx.stop_propagation();}})
-                                            .on_click(move |_, _, cx| {
-                                                album_bus.emit(&StreamingAction::OpenTrackAlbum {
-                                                    track_id: album_track_id.clone(),
-                                                    album_id: album_id.clone(),
-                                                    album_name: album_name.clone(),
-                                                });
-                                                cx.stop_propagation();
-                                            })
-                                    })
-                                    .child(track.album.clone());
-                                row_motion::metadata(link,&id,&focus,clickable,&row_css,true,window,cx)
-                            }),
+                            .child(album),
                     )
                     .child(
                         div()
@@ -1775,31 +1842,21 @@ fn song_table(
                             .text_color(muted)
                             .child(format_duration_mmss(track.duration_sec)),
                     );
-                let hit=format!("{row_id}-hit");
-                let measured=positions.clone();
-                let live=playing_bounds.clone();let live_key=track.id.clone();
-                let row=if p.nova {
-                    let mo=crate::echo::Mo::entrance("echo-search-table",crate::control_transition::animation_enabled(window,cx),window,cx);
-                    let (over,hv)=crate::echo::hover(format!("echo-row-{i}"),&mo,window,cx);
-                    let m=if selected {0.155} else if active {0.08} else {0.};
-                    let row=row.relative().on_hover(crate::echo::track_hover(&over)).rounded(px(14.))
-                        .bg(p.selected.opacity(m+hv*0.064)).focus_visible(move|d|d.border_1().border_color(p.selected))
-                        .when(selected,|d|d.child(div().absolute().left_0().top(px((row_height-26.)/2.)).h(px(26.)).w(px(3.)).rounded_full().bg(p.selected)));
-                    let progress=mo.beat(Some(mo.enter)).out(i.min(9) as f32*0.018,0.34);
-                    mo.schedule(window);
-                    twilight_ui::css_motion::translated_target(row,point(px(0.),px(9.*(1.-progress))),progress).into_any_element()
-                } else {row_motion::row(row,&row_id,&row_css,&focus,window,cx).into_any_element()};
-                div().w_full().flex_shrink_0().on_children_prepainted(move |b,_,cx|{measured.borrow_mut()[i]=b.first().copied();if active{*live.borrow_mut()=b.first().copied().map(|r|(live_key.clone(),r));}twilight_ui::audit::record(hit.clone(),b,cx)})
+                    row_motion::row(row,&row_id,&row_css,&focus,window,cx).into_any_element()
+                };
+                div().w_full().flex_shrink_0().when(p.nova,|d|d.py(px(2.))).on_children_prepainted(move |b,_,cx|{measured.borrow_mut()[i]=b.first().copied();if active{*live.borrow_mut()=b.first().copied().map(|r|(live_key.clone(),r));}twilight_ui::audit::record(hit.clone(),b,cx)})
                     .child(row).into_any_element()
             })
-            .collect()
+            .collect();
+        if let Some(motion)=&motion {motion.mo.schedule(window);}
+        out
     };
     let bounded=document_scroll.is_some();
     let list=if bounded{div().w_full().flex().flex_col().children(rows(0..count,window,cx)).into_any_element()}else{VirtualTable::new("native-search-results",count,rows).scroll_handle(scroll).into_any_element()};
     let surface=div()
         .flex_1()
         .min_h_0()
-        .when(!bounded,|d|d.max_h(px(36. + 2. * p.border.as_f32() + row_height * count as f32)))
+        .when(!bounded,|d|d.max_h(px(if p.nova {40.} else {36. + 2. * p.border.as_f32()} + row_height * count as f32)))
         .when(bounded,|d|d.flex_none().w_full().h_auto())
         .flex()
         .flex_col()
@@ -1842,6 +1899,8 @@ fn collection_grid(
         pal.fg_muted
     };
     let cards = model.search_status.collections.clone();
+    // A new query, kind or page lets the cards rise again.
+    let sig = echo::signature((model.search_kind, model.search_status.offset, cards.first().map(|c| c.key.clone()), cards.len()));
     let bus = actions.clone();
     let palette = *pal;
     let grid = VirtualGrid::new(
@@ -1858,6 +1917,10 @@ fn collection_grid(
                 StreamingSearchKind::Artists => StreamingAction::OpenArtist(item.key.clone()),
                 _ => StreamingAction::OpenPlaylist(item.key.clone()),
             };
+            if p.nova {
+                let card = control(format!("search-collection-{i}"), true, action, &bus, window, cx);
+                return echo::card(card, item, i, art, sig, p, window, cx);
+            }
             let radius = if artist { px(art / 2.) } else { px(8.) };
             let image = if item.cover.is_some() {
                 cover_image(item.cover.as_deref(), px(art), radius, p.dark)
@@ -1977,17 +2040,7 @@ fn collection_grid(
                         s.child(div().min_w_0().text_ellipsis().child(item.provider.clone()))
                     }),
             );
-            if p.nova {
-                let mo=crate::echo::Mo::entrance("echo-search-shelf",crate::control_transition::animation_enabled(window,cx),window,cx);
-                let (over,hv)=crate::echo::hover(format!("search-jacket-{i}"),&mo,window,cx);
-                let reveal=mo.beat(Some(mo.enter)).out(i.min(9) as f32*0.026,0.4);
-                mo.schedule(window);
-                let card=card.on_hover(crate::echo::track_hover(&over)).border_0().shadow(vec![]).bg(gpui::transparent_black())
-                    .text_color(crate::echo::mix(p.ink,p.selected,hv)).p(px(6.)).focus_visible(move|d| d.bg(p.selected.opacity(0.1)));
-                let hit=format!("search-collection-{i}-hit");
-                div().w_full().on_children_prepainted(move |bounds,_,cx|twilight_ui::audit::record(hit.clone(),bounds,cx))
-                    .child(twilight_ui::css_motion::translated_target(card,point(px(0.),px((1.-reveal)*14.-if mo.on {hv*4.} else {0.})),reveal)).into_any_element()
-            } else {card_motion::present(card, &format!("search-collection-{i}"), artist, album, window, cx)}
+            card_motion::present(card, &format!("search-collection-{i}"), artist, album, window, cx)
         },
     )
     .gaps(px(gap), px(row_gap))
