@@ -28,6 +28,7 @@ mod home_shelves_css;
 pub mod echo_kit;
 mod folder_echo;
 mod shelf_echo;
+mod playlist_echo;
 mod online_feed;
 mod online_dashboard_view;
 pub use online_dashboard_view::AppearanceDashboard;
@@ -263,6 +264,7 @@ impl Render for LocalPagesView {
                 self.render_maintenance_page(dark, window, cx)
             }
             LocalPageRoute::SongList => self.render_song_list(dark, window, cx),
+            LocalPageRoute::Playlists if self.song_echo_on(window, cx) => self.render_playlists_echo(window, cx),
             LocalPageRoute::Playlists => self.render_playlists(window, cx),
             LocalPageRoute::RecentPlayback => self.render_recent(dark, cx),
             LocalPageRoute::ListeningAnalytics => self.render_analytics(dark, window, cx),
