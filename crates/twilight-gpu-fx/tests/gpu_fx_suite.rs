@@ -228,6 +228,90 @@ fn neutral_backdrop_blur_respects_clip_and_preserves_colour_and_alpha() -> anyho
 }
 
 #[test]
+fn player_bar_backdrop_blur_smooths_cover_edges_and_fine_detail() -> anyhow::Result<()> {
+    use twilight_gpu_fx::backdrop_blur::{BackdropBlurCache, BackdropBlurSurface};
+
+    let dx = Dx11Context::new_headless()?;
+    let (w, h) = (513, 385);
+    let (cx, cy) = (w / 2, h / 2);
+    // Separate X/Y edges and a fine stripe pattern in the three colour channels.
+    let pixels = image::RgbaImage::from_fn(w, h, |x, y| {
+        image::Rgba([
+            if x >= cx { 255 } else { 0 },
+            if y >= cy { 255 } else { 0 },
+            if x % 6 < 3 { 255 } else { 0 },
+            255,
+        ])
+    });
+    let (_texture, source) = create_rgba_texture(&dx.device, w, h, &pixels)?;
+    let mut slot = None;
+    let output = OffscreenTarget::ensure(&mut slot, &dx.device, w, h, DXGI_FORMAT_B8G8R8A8_UNORM)?;
+    let ctx = make_ctx(&dx, &output.rtv, Some(&source), w, h, 0.);
+    let cache = BackdropBlurCache::default();
+    // Standard bar at 100% and 150% DPI.
+    for sigma in [24u32, 36] {
+        BackdropBlurSurface::new(sigma as f32, cache.clone()).paint_dx11(&ctx)?;
+        let img = dx.readback_rgba(&output.texture)?;
+        for (axis, center) in [cx, cy].into_iter().enumerate() {
+            let edge = |p| match axis {
+                0 => img.get_pixel(p, cy)[0],
+                _ => img.get_pixel(cx, p)[1],
+            };
+            let jump = (center - 2 * sigma..center + 2 * sigma)
+                .map(|p| edge(p).abs_diff(edge(p + 1)))
+                .max()
+                .unwrap();
+            assert!(jump <= 6, "sigma {sigma}, axis {axis}: edge jumps by {jump}");
+            // A Gaussian step reaches 16% and 84% at one sigma on either side.
+            assert!(edge(center - sigma).abs_diff(40) <= 5);
+            assert!(edge(center + sigma).abs_diff(215) <= 5);
+        }
+        for x in cx - 2 * sigma..=cx + 2 * sigma {
+            let b = img.get_pixel(x, cy)[2];
+            assert!(
+                b.abs_diff(128) <= 3,
+                "sigma {sigma}: residual stripe at {x}: {b}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn backdrop_blur_only_extends_row_edges_when_requested() -> anyhow::Result<()> {
+    use twilight_gpu_fx::backdrop_blur::{BackdropBlurCache, BackdropBlurSurface};
+
+    let dx = Dx11Context::new_headless()?;
+    let (w, h) = (151, 109);
+    let row = [20, 40, 60, 160];
+    let pixels = image::RgbaImage::from_fn(w, h, |x, y| {
+        image::Rgba(if (13..138).contains(&x) && (43..66).contains(&y) {
+            row
+        } else {
+            [220, 240, 250, 255]
+        })
+    });
+    let (_texture, source) = create_rgba_texture(&dx.device, w, h, &pixels)?;
+    let mut slot = None;
+    let output = OffscreenTarget::ensure(&mut slot, &dx.device, w, h, DXGI_FORMAT_B8G8R8A8_UNORM)?;
+    let mut ctx = make_ctx(&dx, &output.rtv, Some(&source), w, h, 0.);
+    ctx.bounds.origin = Point::new(ScaledPixels(13.), ScaledPixels(43.));
+    ctx.bounds.size = Size::new(ScaledPixels(125.), ScaledPixels(23.));
+    let cache = BackdropBlurCache::default();
+    BackdropBlurSurface::new(18., cache.clone()).paint_dx11(&ctx)?;
+    let glass = dx.readback_rgba(&output.texture)?;
+    assert!(glass.get_pixel(75, 54)[0] > 100);
+    BackdropBlurSurface::new(18., cache)
+        .clamp_to_bounds(true)
+        .paint_dx11(&ctx)?;
+    let isolated = dx.readback_rgba(&output.texture)?;
+    for (x, y) in [(13, 43), (75, 54), (137, 65)] {
+        assert_eq!(isolated.get_pixel(x, y).0, row);
+    }
+    Ok(())
+}
+
+#[test]
 fn rounded_backdrop_filter_keeps_corners_clear_and_saturates_even_with_zero_blur()
 -> anyhow::Result<()> {
     use twilight_gpu_fx::backdrop_blur::{BackdropBlurCache, BackdropBlurSurface};
