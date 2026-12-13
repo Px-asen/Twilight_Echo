@@ -2,7 +2,7 @@
 //! preselected. No online recent-play feed is queried.
 use super::*;
 use crate::provider_library::view::{audit, button, col, ink, row};
-use gpui::{Div, SharedString, Window, rgba};
+use gpui::{BoxShadow, Div, Hsla, SharedString, Window, point, rgba};
 use twilight_ui::{BohrInput, BohrPalette, icons::prime_icon};
 impl Library {
     pub(in crate::provider_library) fn find_recent_anchor(&mut self, cx: &mut Context<Self>) {
@@ -55,7 +55,7 @@ impl Library {
         self.fetch(i, false, cx);
         cx.notify();
     }
-    fn reopen_recent(&mut self, keep_menu: bool, cx: &mut Context<Self>) {
+    pub(in crate::provider_library) fn reopen_recent(&mut self, keep_menu: bool, cx: &mut Context<Self>) {
         let Some(kind @ NcmSongs::Recent(_)) = self.sections.songs.clone() else {
             return;
         };
@@ -70,9 +70,18 @@ impl Library {
             self.menu = Menu::RecentFilters
         }
     }
-    fn recent_filter_panel(&self, p: &BohrPalette, cx: &mut Context<Self>) -> gpui::AnyElement {
+    /// The history's filters. `look` carries the Echo page's colours (surface, hairline, ink,
+    /// muted ink, accent, ink on accent, dark) when the panel opens from the Echo page; the panel
+    /// then draws in its language and leaves closing to the Echo menu around it.
+    pub(in crate::provider_library) fn recent_filter_panel(
+        &self,
+        p: &BohrPalette,
+        look: Option<(Hsla, Hsla, Hsla, Hsla, Hsla, Hsla, bool)>,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         use twilight_ui::{BohrSelect, SelectOption};
         let opt = &self.sections.recent;
+        let muted = look.map_or(p.fg_muted, |l| l.3);
         let choose =
             |field: &'static str, title: &'static str, current: &str, opts: &[(&str, &str)]| {
                 let a = cx.entity();
@@ -107,7 +116,7 @@ impl Library {
                 col()
                     .w(px(160.))
                     .gap(px(4.))
-                    .child(ink(title, 12., p.fg_muted, false))
+                    .child(ink(title, 12., muted, false))
                     .child(audit(&format!("recent-filter-{field}"), menu))
             };
         let sorts = choose(
@@ -139,6 +148,46 @@ impl Library {
         );
         let check = |field: &'static str, title: &'static str, on: bool| {
             let id = format!("ncm-recent-{field}");
+            let toggle = cx.listener(move |s, _, _, cx| {
+                if field == "dsd" {
+                    s.sections.recent.dsd = !on
+                } else {
+                    s.sections.recent.lossless = !on
+                };
+                s.reopen_recent(true, cx);
+            });
+            if let Some((_, hair, fg, mute, accent, on_accent, dark)) = look {
+                let rest = fg.opacity(if dark { 0.06 } else { 0.045 });
+                return audit(
+                    &id,
+                    row()
+                        .id(SharedString::from(id.clone()))
+                        .role(gpui::Role::CheckBox)
+                        .aria_toggled(on.into())
+                        .aria_label(title)
+                        .w(px(163.))
+                        .h(px(38.))
+                        .px(px(14.))
+                        .gap(px(10.))
+                        .rounded_full()
+                        .bg(if on { accent } else { rest })
+                        .border_1()
+                        .border_color(if on { accent } else { hair })
+                        .cursor_pointer()
+                        .hover(move |v| v.bg(if on { accent.opacity(0.86) } else { accent.opacity(0.12) }))
+                        .child(
+                            row()
+                                .size(px(16.))
+                                .rounded_full()
+                                .justify_center()
+                                .border(px(1.5))
+                                .border_color(if on { on_accent } else { mute })
+                                .when(on, |v| v.bg(on_accent).child(gpui::div().size(px(6.)).rounded_full().bg(accent))),
+                        )
+                        .child(ink(title, 13., if on { on_accent } else { fg }, true))
+                        .on_click(toggle),
+                );
+            }
             audit(
                 &id,
                 row()
@@ -164,14 +213,7 @@ impl Library {
                             }),
                     )
                     .child(ink(title, 12., p.fg, false))
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        if field == "dsd" {
-                            s.sections.recent.dsd = !on
-                        } else {
-                            s.sections.recent.lossless = !on
-                        };
-                        s.reopen_recent(true, cx);
-                    })),
+                    .on_click(toggle),
             )
         };
         let field = |key: &'static str, name: &'static str, value: &str| {
@@ -195,41 +237,64 @@ impl Library {
             col()
                 .w(px(160.))
                 .gap(px(4.))
-                .child(ink(name, 12., p.fg_muted, false))
+                .child(ink(name, 12., muted, false))
                 .child(audit(&format!("recent-field-{key}"), input))
         };
-        col()
-            .id("history-filter-panel")
-            .occlude()
-            .w(px(360.))
-            .p(px(12.))
-            .gap(px(8.))
-            .rounded(px(14.))
-            .bg(p.card_bg)
-            .border_1()
-            .border_color(p.card_border)
-            .shadow_lg()
-            .on_mouse_down_out(cx.listener(|s, _, _, cx| {
-                if s.recent_select.is_none() {
-                    s.menu = Menu::None;
-                    cx.notify();
-                }
-            }))
+        let panel = col().id("history-filter-panel").occlude();
+        let (panel, heading, reset_bg, reset_fg) = match look {
+            Some((lift, hair, fg, mute, accent, _, dark)) => (
+                panel
+                    .w(px(380.))
+                    .p(px(18.))
+                    .gap(px(14.))
+                    .rounded(px(24.))
+                    .bg(lift)
+                    .border_1()
+                    .border_color(hair)
+                    .shadow(vec![BoxShadow {
+                        color: gpui::hsla(0., 0., 0., if dark { 0.42 } else { 0.12 }),
+                        offset: point(px(0.), px(18.)),
+                        blur_radius: px(44.),
+                        spread_radius: px(-10.),
+                        inset: false,
+                    }]),
+                ink("筛选", 15., fg, true),
+                if opt.filter_count() == 0 { rgba(0).into() } else { accent.opacity(if dark { 0.2 } else { 0.12 }) },
+                if opt.filter_count() == 0 { mute.opacity(0.6) } else { accent },
+            ),
+            None => (
+                panel
+                    .w(px(360.))
+                    .p(px(12.))
+                    .gap(px(8.))
+                    .rounded(px(14.))
+                    .bg(p.card_bg)
+                    .border_1()
+                    .border_color(p.card_border)
+                    .shadow_lg()
+                    .on_mouse_down_out(cx.listener(|s, _, _, cx| {
+                        if s.recent_select.is_none() {
+                            s.menu = Menu::None;
+                            cx.notify();
+                        }
+                    })),
+                ink("筛选器", 13., p.fg, true),
+                rgba(0).into(),
+                if opt.filter_count() == 0 { p.fg_muted.opacity(0.5) } else { p.primary },
+            ),
+        };
+        panel
             .child(
                 row()
                     .justify_between()
-                    .child(ink("筛选器", 13., p.fg, true))
+                    .child(heading)
                     .child(button(
                         "ncm-recent-reset",
                         "",
                         "重置",
-                        26.,
-                        rgba(0).into(),
-                        if opt.filter_count() == 0 {
-                            p.fg_muted.opacity(0.5)
-                        } else {
-                            p.primary
-                        },
+                        if look.is_some() { 30. } else { 26. },
+                        reset_bg,
+                        reset_fg,
                         rgba(0).into(),
                         cx.listener(|s, _, _, cx| {
                             if s.sections.recent.filter_count() > 0 {
@@ -442,7 +507,7 @@ impl Library {
                     }),
                 ));
                 if self.menu == Menu::RecentFilters {
-                    let panel = self.recent_filter_panel(p, cx);
+                    let panel = self.recent_filter_panel(p, None, cx);
                     let placement = gpui::div().absolute().top(px(44.));
                     // In the stacked header the trigger is near the left edge; keep the whole panel on screen.
                     let placement = if small {

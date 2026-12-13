@@ -195,7 +195,65 @@ impl SettingsPageView {
                         .flex()
                         .flex_col()
                         .css_scope("section", &["glass-card","preview-section"]).css_id("general")
-                        .child(section_heading(crate::l(locale, "操作习惯", "Behavior")))
+                        .child(section_heading(crate::l(locale, "界面", "Interface")))
+                        .child(row_item(
+                            "frontend-edition",
+                            crate::l(locale, "界面风格", "Interface style"),
+                            crate::l(
+                                locale,
+                                "新版以封面色彩和海报式排版组织页面；经典版保留原来的卡片布局。切换立即生效。",
+                                "The new interface builds pages from cover colour and poster type; Classic keeps the original card layouts. Changes apply immediately.",
+                            ),
+                            segment()
+                                .child(seg_pill(
+                                    "settings-edition-nova",
+                                    GeneralSettingsCommand::FrontendEdition("nova".into()),
+                                    "sparkles",
+                                    crate::l(locale, "新版", "New"),
+                                    m.frontend_edition != "classic",
+                                ))
+                                .child(seg_pill(
+                                    "settings-edition-classic",
+                                    GeneralSettingsCommand::FrontendEdition("classic".into()),
+                                    "objects-column",
+                                    crate::l(locale, "经典版", "Classic"),
+                                    m.frontend_edition == "classic",
+                                ))
+                                .into_any_element(),
+                            true,
+                        ))
+                        .child(row_item(
+                            "welcome-screen",
+                            crate::l(locale, "欢迎页", "Welcome screen"),
+                            crate::l(
+                                locale,
+                                "再看一次开场动画，并重新选择界面风格。",
+                                "Watch the opening again and choose an interface style.",
+                            ),
+                            self.target("replay-welcome",div().id("replay-welcome").focusable().tab_stop(true).focus_visible(move |style|style.border_color(focus_ring)).role(gpui::Role::Button).aria_label(crate::l(locale, "重新观看欢迎页", "Replay welcome screen")).cursor_pointer()
+                            .on_click({let cb=self.actions.on_general.clone();move|_,w,a|if let Some(cb)=&cb{cb(GeneralSettingsCommand::ReplayWelcome,w,a)}})
+                                .px(px(14.0))
+                                .h(px(34.0))
+                                .rounded_full()
+                                .bg(if dark { rgb(0x282827) } else { rgb(0xeef0f3) })
+                                .border(border_width)
+                                .border_color(border_c)
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.0))
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(ink)
+                                .child(ui_svg_icon(ui_svgs::SPARKLES, px(12.5), ink))
+                                .child(crate::l(locale, "重新观看", "Replay"))
+                                .css_scope("button", &["soft-button"])
+                                .style_states(move |button, css| button.hover(move |style| {
+                                    css.hover(style.bg(if dark { rgb(0x323230) } else { rgb(0xe2e5ea) }))
+                                }))).into_any_element(),
+                            false,
+                        ))
+                        .child(div().mt(px(24.)).child(section_heading(crate::l(locale, "操作习惯", "Behavior"))))
                         .child(row_item(
                             "track-activation",
                             crate::l(locale, "歌曲列表播放方式", "Track list playback"),

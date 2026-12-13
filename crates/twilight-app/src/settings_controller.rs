@@ -2304,6 +2304,9 @@ impl TwilightDesktopApp {
                     state.settings_workspace.language_ui.open = open;
                 }
             }
+            AppEvent::GeneralSettings(GeneralSettingsCommand::ReplayWelcome) => {
+                self.open_welcome(twilight_pages::welcome::WelcomeReason::Replay, window, cx);
+            }
             AppEvent::GeneralSettings(command) => {
                 if let Some(runtime) = self.runtime.clone() {
                     let language_changed = matches!(&command, GeneralSettingsCommand::Language(_));
@@ -2312,6 +2315,13 @@ impl TwilightDesktopApp {
                             Ok(crate::localization::save_preference(runtime.app(), &value)?)
                         }
                         GeneralSettingsCommand::LanguageMenu(_) => unreachable!("handled above"),
+                        GeneralSettingsCommand::ReplayWelcome => unreachable!("handled above"),
+                        GeneralSettingsCommand::FrontendEdition(value) => {
+                            let edition = serde_json::from_value(serde_json::Value::String(value))?;
+                            Ok(runtime
+                                .app()
+                                .update_settings(|settings| settings.frontend_edition = edition)?)
+                        }
                         GeneralSettingsCommand::TrackActivation(value) => {
                             let mode = serde_json::from_value(serde_json::Value::String(value))?;
                             Ok(runtime.app().update_settings(|settings| {
@@ -2338,6 +2348,7 @@ impl TwilightDesktopApp {
                                 view.model.home_page_mode = settings.home_page_mode;
                                 cx.notify();
                             });
+                            self.apply_frontend_edition(settings.frontend_edition, cx);
                             self.refresh_settings_projection();
                             if language_changed {
                                 self.sync_account_badge(cx);
@@ -2763,6 +2774,11 @@ pub(super) fn project_settings(runtime: &TwilightRuntime, model: &mut SettingsPa
         .unwrap()
         .into();
     model.home_page_mode = serde_json::to_value(settings.home_page_mode)
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .into();
+    model.frontend_edition = serde_json::to_value(settings.frontend_edition)
         .unwrap()
         .as_str()
         .unwrap()

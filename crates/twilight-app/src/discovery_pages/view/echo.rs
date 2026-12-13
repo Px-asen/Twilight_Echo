@@ -311,7 +311,10 @@ impl Pages {
     /// The default preset paints its own streaming home, unless a workshop theme restyles the
     /// page or the provider brings its own home presentation.
     pub(super) fn echo_on(&self, cx: &App) -> bool {
-        if self.kind != Some(DiscoveryKind::Home) || std::env::var_os("TWILIGHT_GPUI_LEGACY_STREAMING_HOME").is_some() {
+        if self.kind != Some(DiscoveryKind::Home)
+            || std::env::var_os("TWILIGHT_GPUI_LEGACY_STREAMING_HOME").is_some()
+            || twilight_ui::classic_frontend(cx)
+        {
             return false;
         }
         if cx.global::<ActiveThemeState>().workshop_runtime.is_some() {

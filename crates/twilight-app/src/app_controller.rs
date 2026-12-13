@@ -74,6 +74,7 @@ mod metadata_consent_controller;
 #[cfg(feature="visual-tests")] #[path="manual_members_probe.rs"] pub mod manual_members_probe;
 #[path="onboarding_controller.rs"]
 mod onboarding_controller;
+#[path="welcome_controller.rs"] mod welcome_controller;
 pub(crate) use onboarding_controller::reduced_motion;
 #[path="background_assets.rs"]mod background_assets;
 #[path="mini_preferences.rs"] pub(crate) mod mini_preferences;
@@ -641,6 +642,7 @@ pub struct TwilightDesktopApp {
     pub(in crate::app_controller) archive: task_archive_controller::State,
     pub(in crate::app_controller) consent: metadata_consent_controller::State,
     pub(in crate::app_controller) wizard:onboarding_controller::State,
+    pub(in crate::app_controller) welcome:welcome_controller::State,
     pub(crate) playlist_create_tracks: Vec<twilight_core::twilight_db::library::TrackRecord>,
     pub(crate) playlist_edit_target: Option<String>,
     pub(crate) playlist_create_request: u64,
@@ -1034,6 +1036,7 @@ impl TwilightDesktopApp {
             archive: Default::default(),
             consent: Default::default(),
             wizard:Default::default(),
+            welcome:Default::default(),
             playlist_create_tracks: Vec::new(),
             playlist_edit_target: None,
             playlist_create_request: 0,
@@ -1126,7 +1129,11 @@ impl TwilightDesktopApp {
                 }
             }).detach();
             app.refresh_library_view(cx);
-            if app.runtime.as_ref().is_some_and(|rt|{let s=rt.app().settings().snapshot();!s.onboarding_completed&&s.library_folders.is_empty()}){app.open_onboarding(cx);}
+            let first_run=app.runtime.as_ref().is_some_and(|rt|{let s=rt.app().settings().snapshot();!s.onboarding_completed&&s.library_folders.is_empty()});
+            app.sync_frontend_edition(cx);
+            // The welcome comes first on a fresh install and hands over to the wizard itself.
+            let welcome=app.startup_welcome(first_run,window,cx);
+            if first_run{if !welcome{app.open_onboarding(cx);}}
             else if app.runtime.as_ref().is_some_and(|rt|matches!(rt.app().settings().snapshot().startup_home_page,twilight_core::settings::StartupHomePage::Streaming)){app.navigate_to_page("streaming-home",cx);}
             if context.as_ref().is_some_and(|s|s.claim_startup_experience()) {
                 app.plugins_domain.startup=app.runtime.as_ref().and_then(|rt|{
@@ -1151,6 +1158,7 @@ impl TwilightDesktopApp {
             app.spawn_screenshot_tour(out_dir, scenes, window, cx);
         } else {
             window.focus(&app.focus_handle, cx);
+            app.focus_welcome(window, cx);
         }
         app
     }
@@ -1834,6 +1842,7 @@ impl TwilightDesktopApp {
             && !self.history_forward.is_empty();
 
         let settings = self.runtime.as_ref().map(|r| r.app().settings().snapshot());
+        if let Some(s) = &settings { self.apply_frontend_edition(s.frontend_edition, cx); }
         let page = if playing_open {
             twilight_theme::AppBackgroundPage::Player
         } else if active_tool == Some(TitleBarTool::Settings) {
@@ -5536,6 +5545,7 @@ impl Render for TwilightDesktopApp {
         if let Some(overlay)=self.removal_overlay(window,cx){root=root.child(overlay);}
         if !notices_below_modal {root=root.child(self.render_shell_overlay_host(cx));}
         root=root.child(playback_overlay.painter());
+        if let Some(welcome)=self.welcome_overlay(){root=root.child(welcome);}
 
         let _ = &self.tour_covers;
         root

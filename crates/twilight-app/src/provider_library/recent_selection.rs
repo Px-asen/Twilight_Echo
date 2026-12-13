@@ -10,7 +10,7 @@ pub enum RecentLocalAction { Loudness, Tags, Remove, Trash }
 #[derive(Clone, Debug, PartialEq)]
 pub struct RecentTicket { scope: String, version: u64 }
 #[derive(Clone, Copy)]
-enum Action { All, Append, Favorite, Local(RecentLocalAction), Cancel }
+pub(super) enum Action { All, Append, Favorite, Local(RecentLocalAction), Cancel }
 enum Outcome { Appended(usize), Favorite(bool,usize), Local(RecentLocalAction,i64,Vec<twilight_core::twilight_db::library::TrackRecord>) }
 
 impl Library {
@@ -37,7 +37,7 @@ impl Library {
             if let Some((_,f))=self.commands.recent_job.take(){f.store(true,Ordering::Release);}
         }
     }
-    fn selection_action(&mut self,action:Action,cx:&mut Context<Self>){
+    pub(super) fn selection_action(&mut self,action:Action,cx:&mut Context<Self>){
         if let Some(d)=&mut self.detail {
             match action {
                 Action::All=>{d.selection.all(d.total);cx.notify();return}

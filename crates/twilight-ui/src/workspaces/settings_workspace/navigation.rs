@@ -5,6 +5,8 @@ use crate::controls::{BohrSelect, SelectOption};
 #[derive(Clone, Copy)]
 pub(super) struct NavigationLayout {
     pub compact: bool,
+    /// The default preset's rail: no card behind it and shorter rows.
+    pub echo: bool,
     wide: bool,
     width: f32,
     height: f32,
@@ -14,6 +16,7 @@ impl NavigationLayout {
         let width = viewport.width.as_f32();
         Self {
             compact: width <= 900.,
+            echo: false,
             wide: width > 1360.,
             width,
             height: viewport.height.as_f32(),
@@ -22,14 +25,15 @@ impl NavigationLayout {
     fn padding(self) -> f32 {
         if self.compact {
             8.
-        } else if self.wide {
+        } else if self.wide || self.echo {
             0.
         } else {
             12.
         }
     }
     fn strip_height(self) -> f32 {
-        (self.height - 176.).clamp(0., ALL_SETTINGS_SECTIONS.len() as f32 * 50. - 6.)
+        let (pitch, gap) = if self.echo { (super::echo::ROW + super::echo::ROW_GAP, super::echo::ROW_GAP) } else { (50., 6.) };
+        (self.height - 176.).clamp(0., ALL_SETTINGS_SECTIONS.len() as f32 * pitch - gap)
     }
     pub(super) fn left(self) -> f32 {
         ((self.width - 1120.) / 4. + 16.).max(32.)
@@ -330,6 +334,9 @@ impl SettingsPageView {
                 .map(|_| cx.focus_handle())
                 .collect::<Vec<_>>()
         });
+        if let Some(f) = &self.echo {
+            return sidebar.child(self.echo_strip(f, pal, layout.strip_height(), scroll, &focus, window, cx));
+        }
         let mut categories = div()
             .id("settings-category-strip")
             .track_scroll(&scroll.read(cx).category_handle)
@@ -475,6 +482,8 @@ fn localized_search_title(item: &SettingsSearchItem, locale: crate::UiLocale) ->
         "remote-control" => "LAN Remote Control",
         "remote-pairing" => "Pairing PIN / Access URL",
         "track-activation" => "Track List Activation",
+        "frontend-edition" => "Interface Style",
+        "welcome-screen" => "Welcome Screen",
         "home-page-mode" => "Home Page Content Mode",
         "launch-at-login" => "Launch at Startup",
         "close-window" => "When Closing Main Window",

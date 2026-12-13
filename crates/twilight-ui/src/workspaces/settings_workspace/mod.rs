@@ -36,6 +36,7 @@ mod library;
 mod metadata_soft_button;
 mod lyrics;
 mod desktop_lyrics;
+mod echo;
 mod navigation;
 use navigation::NavigationLayout;
 mod overview;
@@ -190,6 +191,8 @@ pub struct SettingsPageView {
     embedded_console: bool,
     scroll_state: Option<gpui::Entity<SettingsScrollState>>,
     anchors: Option<SettingsAnchors>,
+    /// This render's motion when the default preset's look is on.
+    echo: Option<echo::Frame>,
 }
 
 impl SettingsPageView {
@@ -209,6 +212,7 @@ impl SettingsPageView {
             embedded_console: false,
             scroll_state: None,
             anchors: None,
+            echo: None,
         }
     }
 
@@ -266,7 +270,12 @@ impl SettingsPageView {
         let muted = if dark { rgb(0x8e98ab) } else { rgb(0x64748b) };
         let sc = SectionColors { dark, border_c, card_bg, inner_bg, ink, muted };
 
-        let mut pane = div().flex().flex_col().gap(px(20.0)).child(
+        let echo = self.echo.clone();
+        let mut pane = div().flex().flex_col().gap(px(20.0));
+        pane = if let Some(f) = &echo {
+            let compact = window.viewport_size().width <= px(900.);
+            pane.child(self.echo_hero(f, dark, compact, window, cx))
+        } else { pane.child(
             div()
                 .pt(px(8.0))
                 .px(px(4.0))
@@ -291,7 +300,7 @@ impl SettingsPageView {
                         .css_scope("p", &["settings-page-description"])
                         .observe_bounds(|b,_,c|crate::audit::record("settings-page-description".into(),vec![b],c)),
                 ).css_scope("header", &["settings-page-header"]),
-        );
+        ) };
 
         if !m.onboarding_completed && m.library_folders.is_empty() {
             let qs_open_state = window.use_keyed_state("settings-quick-setup-open", cx, |_, _| m.quick_setup.open);
@@ -430,7 +439,16 @@ impl SettingsPageView {
             SettingsSectionKey::System => self.render_system(section, pal, &sc, window, cx),
             SettingsSectionKey::Updates => self.render_updates(section, pal, &sc, window, cx),
         };
-        pane.child(self.target(search_target::SECTION, section))
+        let body = self.target(search_target::SECTION, section);
+        match &echo {
+            // The section settles in under its hero; a search jump only fades so the
+            // anchor it scrolls to is measured where it ends up.
+            Some(f) => {
+                let travel = if m.active_anchor.is_some() { 0. } else { f.travel(26.) };
+                pane.child(echo::rise(body, f.out(0.16, 0.75), travel))
+            }
+            None => pane.child(body),
+        }
     }
 }
 
@@ -446,11 +464,13 @@ impl RenderOnce for SettingsPageView {
         let scroll = window.use_keyed_state("settings-scroll-state", cx, |_, _| {
             SettingsScrollState::default()
         });
+        let echo_on = echo::on(self.embedded_console, cx);
         scroll.update(cx, |state, cx| {
             if state.section != self.model.active_section {
                 state.section = self.model.active_section;
                 if let Some(index) = ALL_SETTINGS_SECTIONS.iter().position(|s| s.key == state.section) {
-                    state.category_handle.scroll_to_item(index);
+                    // The default preset's rail draws its gliding plate as the strip's first child.
+                    state.category_handle.scroll_to_item(index + usize::from(echo_on));
                 }
                 state.handle.set_offset(gpui::point(px(0.), px(0.)));
                 state.targets.clear();
@@ -486,6 +506,9 @@ impl RenderOnce for SettingsPageView {
         // The original categories stylesheet is keyed to the confirmed document
         // theme, independently of the experience's day/night wrapper palette.
         let pal = if self.embedded_console { workspace_palette(cx) } else { workspace_palette_for_window(window, cx) };
+        if echo_on {
+            self.echo = Some(echo::frame(self.model.active_section, self.tier(), pal.is_dark, window, cx));
+        }
         let anchors = SettingsAnchors { flow:self.disclosure_flow.clone(),tier:self.tier(),state: scroll.clone(), markers: scroll.read(cx).markers.clone(), flash: scroll.read(cx).flash.clone(), primary: pal.primary };
         self.anchors = Some(anchors.clone());
         if self.model.active_section == SettingsSectionKey::Interface {
@@ -496,9 +519,13 @@ impl RenderOnce for SettingsPageView {
                 bind(anchors, cx);
             }
         }
-        let layout = NavigationLayout::new(window.viewport_size());
+        let mut layout = NavigationLayout::new(window.viewport_size());
+        layout.echo = self.echo.is_some();
         let sidebar = self.render_navigation(layout, &pal, &scroll, window, cx);
         let active_pane = self.render_active_section(&pal, window, cx);
+        if let Some(f) = &self.echo {
+            echo::settle(f, window);
+        }
         let on_search_fallback = self.actions.on_search_fallback.clone();
         window.on_next_frame(move |w,cx| search_target::after_frame(scroll,layout.compact,on_search_fallback,w,cx));
         if self.embedded_console {

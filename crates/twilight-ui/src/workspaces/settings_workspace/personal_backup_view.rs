@@ -1,4 +1,5 @@
 use crate::{ActiveThemeState, BohrButton, BohrButtonSize, BohrButtonVariant};
+use crate::presence_motion::{disclosure_chevron, inline_disclosure};
 use gpui::{AnyElement, App, FontWeight, Window, div, prelude::*, px};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -157,6 +158,7 @@ fn disclosure(
     id: &'static str,
     label: &'static str,
     expanded: bool,
+    fraction: f32,
     cmd: Command,
     busy: bool,
     send: &Send,
@@ -176,7 +178,9 @@ fn disclosure(
         .aria_label(label)
         .aria_expanded(expanded)
         .text_size(px(14.))
-        .child(format!("{} {label}", if expanded { "▼" } else { "▶" }));
+        .flex().items_center().gap(px(5.))
+        .child(disclosure_chevron(fraction, px(12.), palette.fg, true))
+        .child(label);
     if !busy {
         let click = send.clone();
         let key = send.clone();
@@ -268,6 +272,10 @@ fn check(
         .into_any_element()
 }
 pub fn panel(m: &Model, send: Send, w: &mut Window, cx: &mut App) -> gpui::Div {
+    panel_with_motion(m, send, 280, w, cx)
+}
+
+pub(super) fn panel_with_motion(m: &Model, send: Send, tier: u32, w: &mut Window, cx: &mut App) -> gpui::Div {
     let locale = crate::ActiveLocaleState::current(cx);
     let p = cx.global::<ActiveThemeState>().palette.clone();
     let ready = !m.busy && !m.staged;
@@ -279,9 +287,8 @@ pub fn panel(m: &Model, send: Send, w: &mut Window, cx: &mut App) -> gpui::Div {
     };
     let mut root=div().w_full().flex().flex_col().gap(px(4.)).px(px(16.)).py(px(14.)).border_t_1().border_color(p.card_border)
    .child(div().font_weight(FontWeight::MEDIUM).text_size(px(15.)).child(crate::l(locale, "个人数据备份与迁移", "Personal Data Backup & Migration")))
-   .child(text(crate::l(locale, "将收藏、评分、标签、资料关联与其他个人数据迁到新电脑。音频文件、账号登录和插件不随备份迁移；设置可单独导出。", "Migrate favorites, ratings, tags, metadata links, and other personal data to a new PC. Audio files, account logins, and plugins are not included; settings can be exported separately.")))
-   .child(disclosure("backup-export-options",crate::l(locale, "选择导出项目（默认全部）", "Choose items to export (all by default)"),m.expanded,Command::Expand,m.busy,&send,w,cx));
-    if m.expanded {
+   .child(text(crate::l(locale, "将收藏、评分、标签、资料关联与其他个人数据迁到新电脑。音频文件、账号登录和插件不随备份迁移；设置可单独导出。", "Migrate favorites, ratings, tags, metadata links, and other personal data to a new PC. Audio files, account logins, and plugins are not included; settings can be exported separately.")));
+    let options = m.expanded.then(|| {
         let mut grid = div().flex().flex_wrap().gap(px(8.));
         for k in DOMAINS {
             grid = grid.child(div().w(px(196.)).child(check(
@@ -295,14 +302,20 @@ pub fn panel(m: &Model, send: Send, w: &mut Window, cx: &mut App) -> gpui::Div {
                 cx,
             )));
         }
-        root = root
+        div().flex().flex_col().gap(px(4.))
             .child(grid)
             .child(text(crate::l(
                 locale,
                 "总容量上限 180 MiB。超限时可减少导出项目，再次导出。",
                 "Maximum total size is 180 MiB. Deselect items and export again if exceeded.",
-            )));
-    }
+            ))).into_any_element()
+    });
+    let (fraction, options) = inline_disclosure("backup-export", options, tier, 4., w, cx);
+    root = root.child(disclosure(
+        "backup-export-options",
+        crate::l(locale, "选择导出项目（默认全部）", "Choose items to export (all by default)"),
+        m.expanded, fraction, Command::Expand, m.busy, &send, w, cx,
+    )).children(options);
     root = root
         .child(text(
             crate::l(
@@ -318,17 +331,8 @@ pub fn panel(m: &Model, send: Send, w: &mut Window, cx: &mut App) -> gpui::Div {
                 "Manual images are backed up with Music Organization; legacy descriptions without confirmed provenance are excluded. Keep the original snapshot when migrating.",
             ),
         ));
-    root = root.child(div().mt(px(10.)).child(disclosure(
-        "backup-provenance",
-        crate::l(locale, "复核旧正文出处", "Review Legacy Description Provenance"),
-        m.provenance_open,
-        Command::Provenance,
-        m.busy,
-        &send,
-        w,
-        cx,
-    )));
-    if m.provenance_open {
+    let provenance = m.provenance_open.then(|| {
+        let mut root = div().flex().flex_col().gap(px(4.));
         root=root.child(text(crate::l(locale, "旧正文可能沿用平台来源标记。仅将自己撰写或有权迁移的正文标为可迁移；平台受限正文应排除。当前正文与历史版本分别确认，原文不会被修改。", "Legacy descriptions may retain platform provenance markers. Only mark descriptions you wrote or have rights to migrate as portable; platform-restricted text should be excluded. Current and historical versions are reviewed separately without altering original text.")))
             .child(button("backup-provenance-load".into(),crate::l(locale, "读取旧正文清单", "Load Legacy Descriptions"),Command::Load,ready,false,&send));
         if !m.legacy_notice.is_empty() {
@@ -489,7 +493,14 @@ pub fn panel(m: &Model, send: Send, w: &mut Window, cx: &mut App) -> gpui::Div {
                     )),
             );
         }
-    }
+        root.into_any_element()
+    });
+    let (fraction, provenance) = inline_disclosure("backup-provenance", provenance, tier, 4., w, cx);
+    root = root.child(div().mt(px(10.)).child(disclosure(
+        "backup-provenance",
+        crate::l(locale, "复核旧正文出处", "Review Legacy Description Provenance"),
+        m.provenance_open, fraction, Command::Provenance, m.busy, &send, w, cx,
+    ))).children(provenance);
     let mut controls = div()
         .flex()
         .flex_wrap()

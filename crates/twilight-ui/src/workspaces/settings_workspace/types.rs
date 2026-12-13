@@ -574,6 +574,8 @@ pub struct SettingsPageModel {
     pub track_activation_mode: String,
     #[serde(default)]
     pub home_page_mode: String,
+    /// `nova` or `classic`.
+    pub frontend_edition: String,
     #[serde(default)]
     pub window_lifecycle: WindowLifecycleModel,
     #[serde(default)]
@@ -719,6 +721,7 @@ impl Default for SettingsPageModel {
             close_to_tray: true,
             track_activation_mode: "singleClick".into(),
             home_page_mode: "auto".into(),
+            frontend_edition: "nova".into(),
             window_lifecycle: WindowLifecycleModel::default(),
             appearance: AppearanceSettingsModel::default(),
             use_cover_theme: false,
@@ -1142,6 +1145,10 @@ pub enum GeneralSettingsCommand {
     Language(String),
     TrackActivation(String),
     HomeMode(String),
+    /// `nova` or `classic`.
+    FrontendEdition(String),
+    /// Plays the welcome screen again over the app.
+    ReplayWelcome,
 }
 
 #[derive(Debug,Clone,PartialEq,Serialize,Deserialize)]

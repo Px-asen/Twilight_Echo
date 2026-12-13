@@ -65,6 +65,20 @@ pub enum StartupHomePage {
     Streaming,
 }
 
+/// Which generation of the interface the user runs (`nova | classic`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FrontendEdition {
+    /// The Echo interface: flat colour fields, poster typography, artwork-led pages.
+    #[default]
+    Nova,
+    /// The card-based interface that shipped before Nova.
+    Classic,
+}
+
+/// Welcome screen revision shipped with this build; lower stored values replay it once.
+pub const WELCOME_REVISION: u32 = 1;
+
 /// Effective home page routing mode (`auto | local | streaming`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -501,6 +515,10 @@ pub struct AppSettings {
     pub unload_hidden_main_window: bool,
     /// Whether welcome wizard completed.
     pub onboarding_completed: bool,
+    /// Interface generation chosen on the welcome screen or in settings.
+    pub frontend_edition: FrontendEdition,
+    /// Last welcome screen revision the user confirmed (`0` = never seen).
+    pub welcome_revision: u32,
     /// Enables unpacked plugin / developer diagnostics UI.
     pub developer_mode: bool,
     /// Default home tab when opening the app.
@@ -703,6 +721,8 @@ impl Default for AppSettings {
             onboarding_completed: false,
             developer_mode: false,
             startup_home_page: StartupHomePage::Local,
+            frontend_edition: FrontendEdition::Nova,
+            welcome_revision: 0,
             home_page_mode: HomePageMode::Auto,
             startup_experience: None,
             navigation_pages: NavigationPagePreferences {

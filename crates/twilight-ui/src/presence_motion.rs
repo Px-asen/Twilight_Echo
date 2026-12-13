@@ -5,6 +5,7 @@ use std::{cell::RefCell, collections::BTreeMap, rc::Rc, time::Instant};
 #[derive(Clone, Copy, PartialEq)]
 pub enum Effect {
     Disclosure,
+    Inline,
     Popover,
     Record,
     NetworkForm,
@@ -62,7 +63,7 @@ impl Timing {
         Self {
             tier,
             enter: duration("--te-motion-surface-enter", 200.),
-            exit: if effect == Effect::Popover {
+            exit: if matches!(effect, Effect::Popover | Effect::Inline) {
                 reflow_exit
             } else {
                 duration("--te-motion-disclosure-exit", 100.)
@@ -143,6 +144,7 @@ struct Mark {
 }
 #[derive(Default)]
 struct State {
+    fraction: f32,
     open: Option<bool>,
     tier: u32,
     flight: Option<Flight<3>>,
@@ -202,6 +204,7 @@ impl Presence {
             } else {
                 match effect {
                     Effect::Disclosure => [0., if enter { 6. } else { 4. }, 1.],
+                    Effect::Inline => [0., 0., 1.],
                     Effect::Popover => [0., 0., 0.97],
                     Effect::Record => [0., if enter { -8. } else { 0. }, 1.],
                     Effect::NetworkForm => [0., -4., 1.],
@@ -240,7 +243,11 @@ impl Presence {
             }
             let ms = if open { t.enter } else { t.exit };
             let target = if open { REST } else { collapsed(false) };
-            s.flight = if matches!(effect, Effect::Record | Effect::NetworkForm) {
+            s.flight = if effect == Effect::Inline {
+                // Reverse from the current fraction, not from the previous endpoint.
+                let remaining = (initial.value[0] - target[0]).abs();
+                Flight::css(ms * remaining, initial, target, open, false)
+            } else if matches!(effect, Effect::Record | Effect::NetworkForm) {
                 Flight::css(ms, initial, target, open, effect == Effect::Record)
             } else {
                 Flight::new(ms, initial, target)
@@ -265,6 +272,7 @@ impl Presence {
             w.request_animation_frame();
         }
         let pose = s.flight.as_ref().map_or(REST, |f| f.sample().value);
+        s.fraction = pose[0].clamp(0., 1.);
         let focus = s
             .body_focus
             .get_or_insert_with(|| cx.focus_handle().tab_stop(false))
@@ -274,6 +282,7 @@ impl Presence {
                 .id(format!("surface-body-focus-{key}"))
                 .track_focus(&focus)
                 .w_full()
+                .when(effect == Effect::Inline, |d| d.flex_shrink_0())
                 .child(body)
                 .into_any_element()
         } else {
@@ -298,6 +307,46 @@ impl Presence {
         )
     }
 }
+/// Keep the body at its natural height and clip only the visible fraction. Siblings,
+/// hit targets and the header's chevron all follow the same moving edge.
+/// `gap` is the parent column's gap, removed gradually with the last row.
+pub fn inline_disclosure(
+    key: &str,
+    body: Option<AnyElement>,
+    tier: u32,
+    gap: f32,
+    w: &mut Window,
+    cx: &mut App,
+) -> (f32, Option<AnyElement>) {
+    let presence = Presence::keyed(key, w, cx);
+    let timing = Timing::new(tier, Effect::Inline, w, cx);
+    let open = body.is_some();
+    let Some(surface) = presence.render(key, body, Effect::Inline, timing, None, None, w, cx) else {
+        return (0., None);
+    };
+    let state = presence.0.borrow();
+    let mut slot = div().w_full().flex_none().flex().flex_col().child(surface);
+    if timing.tier <= 120 || state.flight.is_none() {
+        return (if open { 1. } else { 0. }, Some(slot.into_any_element()));
+    }
+    let fraction = state.fraction;
+    // On first open the clip is shut. Surface::paint records the unconstrained
+    // child height, including theme overrides and wrapped labels, for the next frame.
+    let height = state.mark.map_or(px(0.), |mark| mark.b.size.height);
+    slot = slot.overflow_hidden().h(height * fraction).mt(px(gap * (fraction - 1.)));
+    (fraction, Some(slot.into_any_element()))
+}
+
+// PrimeIcons chevron-down, resources/font/PrimeIcons-LICENSE.
+const DISCLOSURE_CHEVRON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024"><path transform="translate(0 960) scale(1 -1)" fill="white" d="M512 185.734c-0.084 0-0.183 0-0.282 0-16.621 0-31.655 6.79-42.481 17.748l-403.49 403.49c-6.608 9.557-10.557 21.395-10.557 34.153 0 33.426 27.098 60.522 60.522 60.522 13.37 0 25.728-4.335 35.742-11.677l-0.17 0.119 360.715-358.295 360.715 358.295c9.294 6.106 20.686 9.741 32.927 9.741 33.426 0 60.522-27.098 60.522-60.522 0-11.002-2.935-21.318-8.065-30.207l0.155 0.294-403.485-403.485c-10.561-11.928-25.717-19.583-42.668-20.171l-0.102-0.002z"/></svg>"#;
+
+/// Tree headers turn from right to down; detail buttons turn from down to up.
+pub fn disclosure_chevron(fraction: f32, size: Pixels, color: Hsla, tree: bool) -> impl IntoElement {
+    let angle = if tree { (fraction - 1.) * std::f32::consts::FRAC_PI_2 } else { fraction * std::f32::consts::PI };
+    svg().data(DISCLOSURE_CHEVRON).size(size).flex_shrink_0().text_color(color)
+        .with_transformation(Transformation::rotate(radians(angle)))
+}
+
 struct Surface {
     key: String,
     state: Presence,

@@ -519,6 +519,15 @@ fn section_tone_colors(key: SettingsSectionKey, dark: bool, primary: Hsla) -> (H
 }
 
 impl SettingsPageView {
+    /// The tile colours for a section: the default preset's own section colour, else the original tone.
+    fn section_tone(&self, key: SettingsSectionKey, dark: bool, primary: Hsla) -> (Hsla, Hsla) {
+        if self.echo.is_none() {
+            return section_tone_colors(key, dark, primary);
+        }
+        let fg = super::echo::ink_of(key, dark);
+        (fg.opacity(if dark { 0.16 } else { 0.1 }), fg)
+    }
+
     pub(super) fn render_overview(
         &self,
         mut pane: gpui::Div,
@@ -550,7 +559,7 @@ impl SettingsPageView {
                             on_nav: Option<
             Rc<dyn Fn(SettingsSectionKey, Option<String>, &mut Window, &mut App)>,
         >| {
-            let (tint_bg, tint_fg) = section_tone_colors(sec_key, dark, pal.primary);
+            let (tint_bg, tint_fg) = self.section_tone(sec_key, dark, pal.primary);
             div()
                 .id(ElementId::Name(SharedString::from(id)))
                 .flex_1()
@@ -803,7 +812,7 @@ impl SettingsPageView {
                 for sec in pair {
                     let key = sec.key;
                     let on_sel = self.actions.on_select_section.clone();
-                    let (tint_bg, tint_fg) = section_tone_colors(key, dark, pal.primary);
+                    let (tint_bg, tint_fg) = self.section_tone(key, dark, pal.primary);
                     let dir_audit_id = format!("{}-ov-dir-{}", self.id, sec.id_str);
                     row = row.child(
                         div()

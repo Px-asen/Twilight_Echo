@@ -1817,9 +1817,9 @@ impl SettingsPageView {
         }
 
         let cb=on_sys.clone();
-        let personal_box=super::personal_backup_view::panel(&sys.personal,std::rc::Rc::new(move|cmd,w,cx|{
+        let personal_box=super::personal_backup_view::panel_with_motion(&sys.personal,std::rc::Rc::new(move|cmd,w,cx|{
             if let Some(cb)=&cb{cb(SystemSettingsCommand::PersonalBackup(cmd),w,cx);}
-        }),window,cx);
+        }),self.tier(),window,cx);
         let mut backup_card = div()
             .w_full()
             .p(px(22.0))

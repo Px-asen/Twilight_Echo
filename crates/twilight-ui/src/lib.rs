@@ -36,6 +36,8 @@ pub mod theme_assets;
 mod window_theme;
 pub mod virtual_list;
 pub mod workspaces;
+pub mod edition;
+pub use edition::{ClassicFrontend, classic_frontend};
 
 pub use twilight_gpu_fx::LiquidGlassProfile;
 pub use twilight_theme::{ThemeMode, ThemeTokenOverrides};

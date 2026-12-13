@@ -10,10 +10,12 @@ use crate::view_model::{NavigationPageEntry, ShellAction, ShellActions, ShellVie
 use gpui::prelude::*;
 use gpui::{AnyElement, App, FontWeight, Hsla, MouseButton, Window, div, px, rgb, rgba};
 use serde::{Deserialize, Serialize};
+use std::{cell::RefCell, rc::Rc};
 use std::sync::Arc;
 use twilight_theme::presets::BuiltInThemePresetId;
 use twilight_theme::{ThemeIconSlot, ThemeMode};
-use twilight_ui::{ActiveThemeState, ThemeIcon, icons::prime_icon, ui_svg_icon};
+use twilight_ui::{ActiveThemeState, ui_svg_icon};
+use twilight_ui::presence_motion::{disclosure_chevron, inline_disclosure};
 use crate::shell_css::{self, NAV};
 use twilight_ui::native_style_scope::NativeStyleElement as _;
 
@@ -223,16 +225,12 @@ pub fn compute_side_menu_clearance(
         && player_rect.bottom() > side_menu_natural_rect.y;
 
     let overlaps_tool_content = if !is_custom_shell_layout {
-        tool_content_rects.iter().any(|content_rect| {
-            content_rect.is_non_empty()
-                && player_rect.x < content_rect.right() + SIDE_MENU_OVERLAP_GAP_PX
-                && player_rect.right() > content_rect.x - SIDE_MENU_OVERLAP_GAP_PX
-        })
+        covers_tools(player_rect, tool_content_rects)
     } else {
         overlaps_horizontally
     };
 
-    let side_menu_tools_clearance = if overlaps_tool_content
+    let side_menu_tools_clearance = if overlaps_tool_content && overlaps_vertically
         && player_rect.height > 0.0
         && player_rect.y < viewport_height
         && player_rect.bottom() > side_menu_natural_rect.y
@@ -257,6 +255,36 @@ pub fn compute_side_menu_clearance(
         player_bottom_clearance,
         side_menu_bottom_offset,
         side_menu_tools_clearance,
+    }
+}
+
+// Compare horizontal ink only. Using the already shifted Y coordinates here would
+// alternate between clearing the bar and falling back underneath it every frame.
+fn covers_tools(bar: ShellRect, tools: &[ShellRect]) -> bool {
+    bar.is_non_empty() && tools.iter().any(|r| r.is_non_empty() && bar.x < r.right() && bar.right() > r.x)
+}
+
+#[derive(Clone, Default)]
+struct ToolInk(Rc<RefCell<Vec<ShellRect>>>);
+
+impl ToolInk {
+    fn record(&self, b: gpui::Bounds<gpui::Pixels>) {
+        self.0.borrow_mut().push(ShellRect::new(
+            b.left().as_f32(), b.top().as_f32(), b.size.width.as_f32(), b.size.height.as_f32(),
+        ));
+    }
+
+    fn label(&self, element: gpui::Div, title: &str) -> gpui::Div {
+        let ink = self.clone();
+        let title = gpui::SharedString::from(title.to_owned());
+        element.on_children_prepainted(move |bounds, w, _| {
+            let Some(mut b) = bounds.first().copied() else { return };
+            let style = w.text_style();
+            let size = style.font_size.to_pixels(w.rem_size());
+            let line = w.text_system().shape_line(title.clone(), size, &[style.to_run(title.len())], None);
+            b.size.width = b.size.width.min(line.width);
+            ink.record(b);
+        })
     }
 }
 
@@ -346,7 +374,15 @@ pub(crate) fn resolve_side_menu_geometry_at_font(model:&ShellViewModel, player_b
     };
     let natural_rect = ShellRect::new(left, top, width, (vh - top - natural_bottom_inset).max(0.0));
 
-    let sample_tool_content = ShellRect::new(left + 12.0, vh - 80.0, (width - 24.0).max(0.0), 40.0);
+    // First layout without a text system. The live menu refines this estimate with
+    // the shaped labels and themed icon positions before the frame is painted.
+    let tool = if style == SideMenuStyle::Rail {
+        ShellRect::new(left + (width - 22.) / 2., vh - 80., 22., 40.)
+    } else {
+        let label_em = if model.locale == twilight_core::AppLocale::EnUs { 6.5 } else { 4. };
+        let size = body * if style == SideMenuStyle::Compact { 12. / 14. } else { 13. / 14. };
+        ShellRect::new(left + 24., vh - 80., (32. + label_em * size).min(width - 48.), 40.)
+    };
     let clearance = compute_side_menu_clearance(
         vh,
         model.menu_open && !model.window.immersive,
@@ -355,7 +391,7 @@ pub(crate) fn resolve_side_menu_geometry_at_font(model:&ShellViewModel, player_b
         is_custom,
         natural_rect,
         player_bar_surface_rect,
-        &[sample_tool_content],
+        &[tool],
     );
 
     let final_bottom = natural_bottom_inset.max(clearance.side_menu_bottom_offset);
@@ -508,6 +544,7 @@ fn neon_tile_surface(active:bool,accent:Hsla,foreground:Hsla)->impl IntoElement 
 }
 fn render_nav_row(
     marker: Option<&crate::navigation_marker::RowBounds>,
+    tools: Option<&ToolInk>,
     keys:Option<&crate::sidebar_focus::Keys>,
     preset:BuiltInThemePresetId,
     id: impl Into<gpui::ElementId>,
@@ -596,7 +633,8 @@ fn render_nav_row(
                 .h(px((icon_px + 4.0).max(22.0)))
                 .flex_shrink_0()
                 .child(custom_icon.map(|class|twilight_ui::icons::contribution_icon(class,px(icon_px),fg)).unwrap_or_else(||shell_css::NavigationIcon(icon_slot,icon_px,active).into_any_element()))
-                .css_scope("span", &["item-icon"]).css_attribute(NAV, ""),
+                .css_scope("span", &["item-icon"]).css_attribute(NAV, "")
+                .when_some(tools.cloned(), |d, ink| d.observe_bounds(move |b, _, _| ink.record(b))),
         );
     }
 
@@ -612,6 +650,7 @@ fn render_nav_row(
                 .line_height(px(if is_child { 21.45 } else { 23.1 }))
                 .when_some(label_style, |d,(size,color)| d.text_size(px(size)).line_height(px(size*1.65)).when_some(color, |d,c|d.text_color(c)))
                 .font_weight(FontWeight::MEDIUM)
+                .when_some(tools, |d, ink| ink.label(d, title))
                 .child(super::sidebar_motion::label(title, label_alpha)).css_scope("span", &["item-label"]).css_attribute(NAV, ""),
         );
     }
@@ -643,6 +682,7 @@ fn render_group_header_row(
     title: &str,
     group_id: &str,
     is_expanded: bool,
+    fraction: f32,
     active: bool,
     rail: bool,
     row_height: f32,
@@ -661,11 +701,6 @@ fn render_group_header_row(
         ThemeIconSlot::NavigationNetwork
     } else {
         ThemeIconSlot::NavigationSongs
-    };
-    let chevron = if is_expanded {
-        "angle-down"
-    } else {
-        "angle-right"
     };
     let fg=if preset==BuiltInThemePresetId::TwilightEchoDefault&&active&&!is_expanded{accent}else{text_color};
     let id = id.into();
@@ -693,7 +728,8 @@ fn render_group_header_row(
         .text_color(fg)
         .cursor_pointer();
 
-    row=crate::sidebar_focus::button(row,keys,key,title,actions,ShellAction::ToggleGroup(group_id.to_string()));
+    row=crate::sidebar_focus::button(row,keys,key,title,actions,ShellAction::ToggleGroup(group_id.to_string()))
+        .aria_expanded(is_expanded);
     let tile=preset==BuiltInThemePresetId::NeonGradient && !rail;
     let rack=preset==BuiltInThemePresetId::StudioSplit && !rail;
     if tile {
@@ -731,11 +767,7 @@ fn render_group_header_row(
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(super::sidebar_motion::label(title, label_alpha)).css_scope("span", &["item-label"]).css_attribute(NAV, ""),
             )
-            .when(!tile,|d|d.child(twilight_ui::icons::prime_icon(
-                chevron,
-                px(14.),
-                fg.opacity(0.7),
-            )));
+            .when(!tile, |d| d.child(disclosure_chevron(fraction, px(12.), fg.opacity(0.7), true)));
     }
 
     let mut classes = vec!["menu-item", "menu-group-toggle"];
@@ -744,7 +776,7 @@ fn render_group_header_row(
         (!active && preset != BuiltInThemePresetId::NeonGradient).then_some(hover_bg),
         keys.map(|_| (2., accent)))
         .css_attribute("aria-expanded", if is_expanded {"true"} else {"false"});
-    if let Some(target) = marker.filter(|_| active && !is_expanded).cloned() {
+    if let Some(target) = marker.filter(|_| active).cloned() {
         row = row.observe_bounds(move |b, _, _| target.set(Some(b)));
     }
     row.into_any_element()
@@ -820,6 +852,7 @@ impl gpui::Global for SidebarWidgetsState {}
 #[derive(IntoElement)]
 struct SidebarWidgetsView {
     explicit_state: Option<SidebarWidgetsState>,
+    tier: u32,
     rail: bool,
     text_color: Hsla,
     hover_bg: Hsla,
@@ -926,7 +959,34 @@ impl RenderOnce for SidebarWidgetsView {
             let expanded = !*collapsed_state.read(cx);
             let toggle_state = collapsed_state.clone();
 
-            let mut card = div()
+            let mut header = div()
+                .on_children_prepainted({let id=toggle_id.to_string();move|b,_,cx|twilight_ui::audit::record(id.clone(),b,cx)})
+                .id(toggle_id).focusable().tab_stop(true)
+                .role(gpui::Role::Button)
+                .aria_label(entry.title.clone())
+                .aria_expanded(expanded)
+                .w_full()
+                .min_h(px(36.0))
+                .px(px(10.0))
+                .py(px(6.0))
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .rounded(card_radius)
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .focus_visible(move |s| s.border_2().border_color(focus))
+                .on_click(move |_, win, cx| {
+                    cx.stop_propagation();
+                    toggle_state.update(cx, |c, _| *c = !*c);
+                    win.refresh();
+                })
+                .child(ui_svg_icon(WIDGET_GRID, px(18.0), icon_color))
+                .child(
+                    div().flex_1().min_w(px(0.0)).truncate().text_size(px(12.0))
+                        .font_weight(FontWeight::SEMIBOLD).child(entry.title.clone()),
+                );
+            let card = div()
                 .id(gpui::SharedString::from(format!("sidebar-widget-{idx}")))
                 .min_w(px(0.0))
                 .overflow_hidden()
@@ -934,52 +994,9 @@ impl RenderOnce for SidebarWidgetsView {
                 .border_color(border)
                 .rounded(card_radius)
                 .bg(card_bg)
-                .text_color(self.text_color)
-                .child(
-                    div()
-                        .on_children_prepainted({let id=toggle_id.to_string();move|b,_,cx|twilight_ui::audit::record(id.clone(),b,cx)})
-                                .id(toggle_id).focusable().tab_stop(true)
-                        .role(gpui::Role::Button)
-                        .aria_label(entry.title.clone())
-                        .aria_expanded(expanded)
-                        .w_full()
-                        .min_h(px(36.0))
-                        .px(px(10.0))
-                        .py(px(6.0))
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .rounded(card_radius)
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(hover))
-                        .focus_visible(move |s| s.border_2().border_color(focus))
-                        .on_click(move |_, win, cx| {
-                            cx.stop_propagation();
-                            toggle_state.update(cx, |c, _| *c = !*c);
-                            win.refresh();
-                        })
-                        .child(ui_svg_icon(WIDGET_GRID, px(18.0), icon_color))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .truncate()
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(entry.title.clone()),
-                        )
-                        .child(prime_icon(
-                            if expanded {
-                                "angle-down"
-                            } else {
-                                "angle-right"
-                            },
-                            px(12.0),
-                            icon_color,
-                        )),
-                );
+                .text_color(self.text_color);
 
-            if expanded {
+            let body = expanded.then(|| {
                 let body_h = entry.clamped_height_px();
                 let body_el: AnyElement = match &entry.body {
                     SidebarWidgetKind::Declarative(schema_json) => {
@@ -1058,19 +1075,20 @@ impl RenderOnce for SidebarWidgetsView {
                     ).into_any_element(),
                 };
 
-                card = card.child(
-                    div()
+                div()
                         .id(gpui::SharedString::from(format!("sidebar-widget-body-{idx}")))
                         .w_full()
                         .h(px(body_h))
                         .max_h(px(SIDEBAR_WIDGET_MAX_HEIGHT_PX))
                         .overflow_y_scroll()
                         .when(!matches!(entry.body,SidebarWidgetKind::SdkBattery|SidebarWidgetKind::HtmlPlaceholder{..}),|d|d.px(px(10.)).pb(px(10.)))
-                        .child(body_el),
-                );
-            }
-
-            stack = stack.child(card);
+                        .child(body_el).into_any_element()
+            });
+            let (fraction, body) = inline_disclosure(
+                &format!("sidebar-widget-{key}"), body, self.tier, 0., window, cx,
+            );
+            header = header.child(disclosure_chevron(fraction, px(11.), icon_color, true));
+            stack = stack.child(card.child(header).children(body));
         }
 
         stack.into_any_element()
@@ -1085,7 +1103,7 @@ pub fn render_side_menu_with_theme(
     theme: Option<&twilight_ui::ActiveThemeState>,
     nav_glass: Option<&std::sync::Arc<twilight_gpu_fx::LiquidGlassSurface>>,
 ) -> AnyElement {
-    render_menu_controls_with_widgets(model, geometry, actions, theme, nav_glass, None, None, None)
+    render_menu_controls_with_widgets(model, geometry, actions, theme, nav_glass, None, None, None, None)
 }
 
 pub(crate) fn render_menu_controls_with_widgets(
@@ -1097,6 +1115,7 @@ pub(crate) fn render_menu_controls_with_widgets(
     keys: Option<&crate::sidebar_focus::Keys>,
     widgets: Option<SidebarWidgetsState>,
     label_alpha: Option<f32>,
+    mut live: Option<(&mut Window, &mut App, Option<ShellRect>)>,
 ) -> AnyElement {
     let profile = resolve_preset_shell_profile(model.preset_id);
     let (mut bg, mut text_color, mut active_bg, hover_bg, mut accent, hairline) = nav_palette(model);
@@ -1177,6 +1196,7 @@ pub(crate) fn render_menu_controls_with_widgets(
         (body * scale, (model.theme_mode == ThemeMode::Dark).then(|| Hsla::from(rgba(0xe2e8f0e6))))
     });
     let target = crate::navigation_marker::RowBounds::default();
+    let mut active_group = None;
     let mut items = Vec::new();
     let nav_list = div()
         .relative()
@@ -1203,26 +1223,7 @@ pub(crate) fn render_menu_controls_with_widgets(
                 .collect();
             let contains_active = group_children.iter().any(|p| p.id == model.active_page_id);
 
-            let group_btn = render_group_header_row(Some(&target),keys,
-                model.preset_id,
-                gpui::SharedString::from(format!("nav-group-{group_id}")),
-                group_title,
-                group_id,
-                is_expanded,
-                contains_active,
-                rail,
-                row_height,
-                profile.navigation.item_radius_px,
-                label(false), label_alpha,
-                text_color,
-                active_bg,
-                hover_bg,
-                accent,
-                actions.clone(),
-            );
-
-            let mut group_wrap = div().flex().flex_col().flex_shrink_0().child(group_btn);
-            if is_expanded {
+            let body = is_expanded.then(|| {
                 let mut children_col = div()
                     .relative()
                     .flex()
@@ -1233,7 +1234,7 @@ pub(crate) fn render_menu_controls_with_widgets(
                     .pl(px(geometry.child_indent_px));
 
                 for child in group_children {
-                    children_col = children_col.child(render_nav_row(Some(&target),keys,
+                    children_col = children_col.child(render_nav_row(Some(&target),None,keys,
             model.preset_id,
                         gpui::SharedString::from(format!("nav-child-{}", child.id)),
                         &child.title,
@@ -1254,12 +1255,29 @@ pub(crate) fn render_menu_controls_with_widgets(
                         actions.clone(),
                     ));
                 }
-                group_wrap = group_wrap.child(shell_css::surface(children_col, "div", &["menu-children"], NAV)
-                    .css_id(&format!("sidebar-group-{group_id}")));
+                shell_css::surface(children_col, "div", &["menu-children"], NAV)
+                    .css_id(&format!("sidebar-group-{group_id}")).into_any_element()
+            });
+            let (fraction, body) = if let Some((window, cx, _)) = live.as_mut() {
+                inline_disclosure(&format!("sidebar-group-{group_id}"), body, model.bar_motion_ms, 0., window, cx)
+            } else {
+                (if is_expanded { 1. } else { 0. }, body)
+            };
+            let header = crate::navigation_marker::RowBounds::default();
+            let group_btn = render_group_header_row(Some(&header), keys,
+                model.preset_id,
+                gpui::SharedString::from(format!("nav-group-{group_id}")),
+                group_title, group_id, is_expanded, fraction, contains_active, rail,
+                row_height, profile.navigation.item_radius_px, label(false), label_alpha,
+                text_color, active_bg, hover_bg, accent, actions.clone(),
+            );
+            if contains_active {
+                active_group = Some((header, fraction));
             }
+            let group_wrap = div().flex().flex_col().flex_shrink_0().child(group_btn).children(body);
             items.push(shell_css::surface(group_wrap, "div", &["menu-group"], NAV).into_any_element());
         } else {
-            items.push(render_nav_row(Some(&target),keys,
+            items.push(render_nav_row(Some(&target),None,keys,
             model.preset_id,
                 gpui::SharedString::from(format!("nav-item-{}", entry.id)),
                 &entry.title,
@@ -1284,7 +1302,7 @@ pub(crate) fn render_menu_controls_with_widgets(
 
     let is_en = model.locale == twilight_core::AppLocale::EnUs;
     if !model.pages.iter().any(|page| page.visible) {
-        items.push(render_nav_row(None,keys,
+        items.push(render_nav_row(None,None,keys,
             model.preset_id,
             "nav-empty-edit",
             if is_en { "Add Pages" } else { "添加常用页面" },
@@ -1309,6 +1327,7 @@ pub(crate) fn render_menu_controls_with_widgets(
     let populated_widgets = widgets.as_ref().is_some_and(|s| !s.entries.is_empty());
     items.push(SidebarWidgetsView {
         explicit_state: widgets,
+        tier: model.bar_motion_ms,
         rail,
         text_color,
         hover_bg,
@@ -1320,10 +1339,22 @@ pub(crate) fn render_menu_controls_with_widgets(
     let count = items.len();
     let nav_list = nav_list.with_dynamic_prepaint_order(move |_, _| (1..=count).chain([0]).collect())
         .id("side-menu-nav").child(crate::navigation_marker::NavigationMarker {
-            row: target, page: model.active_page_id.clone(), full_motion: model.bar_motion_ms > 120,
+            row: target, group: active_group, page: model.active_page_id.clone(), full_motion: model.bar_motion_ms > 120,
             fill: active_bg, radius: profile.navigation.item_radius_px,
         }).children(items);
-    let bottom_pad = 12.0f32.max(geometry.clearance.side_menu_tools_clearance);
+    let mut bottom_pad = 12.0f32.max(geometry.clearance.side_menu_tools_clearance);
+    let mut measure = None;
+    if let Some((w, cx, bar)) = live && model.custom_layout.is_none() {
+        let covered = w.use_keyed_state("sidebar-tools-covered", cx, |_, _| bottom_pad > 12.);
+        let bar = bar.filter(|b| b.y < geometry.bounds.bottom() && b.bottom() > geometry.bounds.y);
+        bottom_pad = bar.filter(|_| *covered.read(cx)).map_or(12., |b| {
+            (geometry.bounds.bottom() - b.y + SIDE_MENU_OVERLAP_GAP_PX).round().max(12.)
+        });
+        if let Some(bar) = bar {
+            measure = Some((ToolInk::default(), bar, covered));
+        }
+    }
+    let ink = measure.as_ref().map(|(ink, _, _)| ink);
     let mut bottom_box = div()
         .flex()
         .flex_col()
@@ -1338,7 +1369,7 @@ pub(crate) fn render_menu_controls_with_widgets(
                 .my(px(12.0))
                 .bg(hairline),
         )
-        .child(render_nav_row(None,keys,
+        .child(render_nav_row(None,ink,keys,
             model.preset_id,
             "nav-tool-import",
             if is_en { "Import Music" } else { "导入歌曲" },
@@ -1359,7 +1390,7 @@ pub(crate) fn render_menu_controls_with_widgets(
             actions.clone(),
         ))
         .child(div().h(px(2.)).flex_shrink_0())
-        .child(render_nav_row(None,keys,
+        .child(render_nav_row(None,ink,keys,
             model.preset_id,
             "nav-tool-edit-pages",
             if is_en { "Edit Pages" } else { "编辑页面" },
@@ -1388,8 +1419,19 @@ pub(crate) fn render_menu_controls_with_widgets(
                 .py(px(6.0))
                 .text_size(px(12.0))
                 .text_color(text_color.opacity(0.65))
+                .when_some(ink, |d, ink| ink.label(d, scan))
                 .child(scan.clone()),
         );
+    }
+
+    if let Some((ink, bar, covered)) = measure {
+        bottom_box = bottom_box.on_children_prepainted(move |_, w, cx| {
+            let overlaps = covers_tools(bar, &ink.0.borrow());
+            if *covered.read(cx) != overlaps {
+                covered.update(cx, |value, _| *value = overlaps);
+                w.request_layout_retry();
+            }
+        });
     }
 
     let mut container = div()
@@ -1479,6 +1521,35 @@ pub(crate) fn render_menu_controls_with_widgets(
 mod tests {
     use super::*;
     use twilight_theme::ThemeNavigationStyle;
+
+    #[test]
+    fn footer_only_moves_for_content_not_the_unused_row_width() {
+        let mut model = ShellViewModel::default();
+        model.menu_open = true;
+        model.window.height = 720.;
+        model.window.has_player_bar = true;
+        model.locale = twilight_core::AppLocale::ZhCn;
+        for (width, style, expected) in [
+            (1496., SideMenuStyle::Expanded, false),
+            (1496., SideMenuStyle::Compact, false),
+            (1360., SideMenuStyle::Expanded, true),
+            (1360., SideMenuStyle::Rail, false),
+            (1040., SideMenuStyle::Rail, true),
+        ] {
+            model.window.width = width;
+            model.side_menu_style = style;
+            let bar = ShellRect::new((width - 1180.).max(36.) / 2., 634., 1180., 72.);
+            let menu = resolve_side_menu_geometry(&model, Some(bar));
+            assert_eq!(menu.clearance.side_menu_tools_clearance > 0., expected, "{width} {style:?}");
+        }
+    }
+
+    #[test]
+    fn touching_label_edge_is_not_an_overlap() {
+        let labels = [ShellRect::new(60., 645., 52., 22.), ShellRect::new(60., 687., 66., 22.)];
+        assert!(!covers_tools(ShellRect::new(126., 634., 1180., 72.), &labels));
+        assert!(covers_tools(ShellRect::new(125., 634., 1180., 72.), &labels));
+    }
 
     #[test]
     fn theme_navigation_style_override_updates_side_menu_width() {
