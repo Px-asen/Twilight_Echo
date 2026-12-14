@@ -499,8 +499,10 @@ impl WindowsWindow {
                 .unwrap_or(""),
         );
 
-        let (mut dwexstyle, dwstyle) = if params.kind == WindowKind::PopUp {
-            (WS_EX_TOOLWINDOW | WS_EX_TOPMOST, WINDOW_STYLE(0x0))
+        let is_popup = params.kind == WindowKind::PopUp;
+        let (mut dwexstyle, dwstyle) = if is_popup {
+            // Style 0 is WS_OVERLAPPED: Windows adds a caption frame even without a titlebar.
+            (WS_EX_TOOLWINDOW | WS_EX_TOPMOST, WS_POPUP)
         } else {
             let mut dwstyle = WS_SYSMENU;
 
@@ -532,6 +534,25 @@ impl WindowsWindow {
         }
         .or_else(WindowsDisplay::primary_monitor)
         .context("failed to find any monitor")?;
+        // Use the target monitor's DPI even if Windows initially picks another monitor.
+        let bounds = if display.check_given_bounds(params.bounds) {
+            params.bounds
+        } else {
+            display.default_bounds()
+        }
+        .to_device_pixels(display.scale_factor());
+        // CW_USEDEFAULT creates a zero-sized WS_POPUP until placement, which can be
+        // deferred for hidden windows. Start with the actual frameless client bounds.
+        let (x, y, width, height) = if is_popup {
+            (
+                bounds.left().0,
+                bounds.top().0,
+                bounds.size.width.0,
+                bounds.size.height.0,
+            )
+        } else {
+            (CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT)
+        };
         let appearance = system_appearance().unwrap_or_default();
         let mut context = WindowCreateContext {
             inner: None,
@@ -562,10 +583,10 @@ impl WindowsWindow {
                 WINDOW_CLASS_NAME,
                 &window_name,
                 dwstyle,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
+                x,
+                y,
+                width,
+                height,
                 parent_hwnd,
                 None,
                 Some(hinstance.into()),
@@ -582,12 +603,11 @@ impl WindowsWindow {
         register_drag_drop(&this)?;
         set_non_rude_hwnd(hwnd, true);
         configure_dwm_dark_mode(hwnd, appearance);
-        if params.kind == WindowKind::PopUp {
+        if is_popup {
             hide_dwm_border(hwnd, windows_build_number);
         }
         this.state.border_offset.update(hwnd)?;
-        let placement =
-            retrieve_window_placement(hwnd, display, params.bounds, &this.state.border_offset)?;
+        let placement = retrieve_window_placement(hwnd, bounds, &this.state.border_offset)?;
         if params.show {
             let mut placement = placement;
             if !params.focus {
@@ -1616,8 +1636,7 @@ fn calculate_client_rect(
 
 fn retrieve_window_placement(
     hwnd: HWND,
-    display: WindowsDisplay,
-    initial_bounds: Bounds<Pixels>,
+    bounds: Bounds<DevicePixels>,
     border_offset: &WindowBorderOffset,
 ) -> Result<WINDOWPLACEMENT> {
     let mut placement = WINDOWPLACEMENT {
@@ -1625,20 +1644,6 @@ fn retrieve_window_placement(
         ..Default::default()
     };
     unsafe { GetWindowPlacement(hwnd, &mut placement)? };
-    // the bounds may be not inside the display
-    let bounds = if display.check_given_bounds(initial_bounds) {
-        initial_bounds
-    } else {
-        display.default_bounds()
-    };
-    // `bounds` is expressed in logical pixels for `display`, so it must be converted
-    // to device pixels using that display's own scale factor. The window's current
-    // scale factor can't be used here: `CreateWindowExW` was called with
-    // `CW_USEDEFAULT`, so at this point the window may still be sitting on whichever
-    // monitor Windows picked by default, which can have a different DPI than `display`
-    // and would otherwise throw off the physical position (e.g. leaving the window
-    // partially off-screen when moved to a monitor with a different scale factor).
-    let bounds = bounds.to_device_pixels(display.scale_factor());
     placement.rcNormalPosition = calculate_window_rect(bounds, border_offset);
     Ok(placement)
 }
@@ -1664,7 +1669,7 @@ fn dwm_set_window_composition_attribute(hwnd: HWND, windows_build_number: u32, b
     }
 }
 
-/// Pop-ups are created as overlapped windows, which Windows 11 outlines with its window border.
+/// Suppress the Windows 11 compositor outline independently of the Win32 frame.
 fn hide_dwm_border(hwnd: HWND, windows_build_number: u32) {
     // DWMWA_BORDER_COLOR is available only on Windows 11 (build 22000) or later
     if windows_build_number < 22000 {

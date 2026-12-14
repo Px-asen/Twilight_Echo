@@ -1144,7 +1144,8 @@ impl RenderOnce for ThemedScrubBar {
 
         if !self.disabled {
             if let Some(focus) = &self.focus {
-                wrap = wrap.track_focus(focus);
+                // GPUI uses the tracked handle's tab stop instead of the div's.
+                wrap = wrap.track_focus(&focus.clone().tab_stop(true));
             }
             let on_key = self.on_scrub.clone();
             let value = self.keyboard_value.unwrap_or(self.percent);

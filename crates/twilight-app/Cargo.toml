@@ -11,6 +11,10 @@ description = "Twilight Echo native Windows desktop binary powered by GPUI"
 name = "gpui_dispatch_rollback"
 required-features = ["visual-tests"]
 
+[[test]]
+name = "companion_native_frame"
+required-features = ["visual-tests"]
+
 [[example]]
 name = "notice_motion"
 required-features = ["visual-tests"]
