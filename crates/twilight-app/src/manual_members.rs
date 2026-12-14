@@ -26,7 +26,8 @@ struct Captured {
     aggregates: Vec<(String, String)>,
     lease: u64,
 }
-fn entries(c: &Captured, local: Option<&crate::library_context::TrackContext>) -> Vec<Entry> {
+fn entries(c: &Captured, local: Option<&crate::library_context::TrackContext>, locale: twilight_ui::UiLocale) -> Vec<Entry> {
+    use twilight_ui::l;
     let n = c.members.tracks.len();
     let suf = if n > 1 {
         format!(" ({n})")
@@ -35,24 +36,24 @@ fn entries(c: &Captured, local: Option<&crate::library_context::TrackContext>) -
     };
     let command =
         |id: &str, label: &str| Entry::action(format!("manual:{id}"), format!("{label}{suf}"));
-    let mut out = vec![command("append", "添加到播放队列")];
+    let mut out = vec![command("append", l(locale, "添加到播放队列", "Add to Queue"))];
     if n == 1 {
-        out.push(command("next", "下一首播放"));
+        out.push(command("next", l(locale, "下一首播放", "Play Next")));
         if local.is_none() {
-            out.push(command("movie", "播放 MV").disabled(matches!(
+            out.push(command("movie", l(locale, "播放 MV", "Play Music Video")).disabled(matches!(
                 c.members.tracks[0].item.source.as_str(),
                 "radio" | "podcast"
             )));
         }
     }
-    out.push(command("copy", "复制歌曲名-作者"));
+    out.push(command("copy", l(locale, "复制歌曲名-作者", "Copy Title and Artist")));
     if n == 1 && local.is_none() {
-        out.push(command("artist", "查看歌手"));
-        out.push(command("album", "查看专辑"));
-        out.push(command("info", "歌曲信息"));
+        out.push(command("artist", l(locale, "查看歌手", "View Artist")));
+        out.push(command("album", l(locale, "查看专辑", "View Album")));
+        out.push(command("info", l(locale, "歌曲信息", "Track Info")));
     }
     if let Some(local) = local {
-        for e in local.entries() {
+        for e in local.entries_for(locale) {
             match &e {
                 Entry::Action { id, .. }
                     if !matches!(
@@ -76,27 +77,27 @@ fn entries(c: &Captured, local: Option<&crate::library_context::TrackContext>) -
     out.push(command(
         "favorite",
         if c.favorite {
-            "移出应用收藏"
+            l(locale, "移出应用收藏", "Remove from Favorites")
         } else {
-            "加入应用收藏"
+            l(locale, "加入应用收藏", "Add to Favorites")
         },
     ));
     if n == 1 {
-        out.push(command("source", "选择播放来源"));
+        out.push(command("source", l(locale, "选择播放来源", "Choose Playback Source")));
         if c.members.tracks[0].item.source == "local" {
-            out.push(command("metadata-rematch", "重新匹配流媒体元数据"));
+            out.push(command("metadata-rematch", l(locale, "重新匹配流媒体元数据", "Rematch Streaming Metadata")));
             if c.members
                 .snapshots()
                 .is_ok_and(|v| v[0]["metadataMatch"].is_object())
             {
-                out.push(command("metadata-clear", "取消流媒体匹配"));
+                out.push(command("metadata-clear", l(locale, "取消流媒体匹配", "Remove Streaming Match")));
             }
         } else {
-            out.push(command("rematch", "重新匹配音源"));
+            out.push(command("rematch", l(locale, "重新匹配音源", "Rematch Source")));
         }
     }
-    for (key, title) in [("add", "加入到歌单")] {
-        let mut items = vec![Entry::action("manual:create", "创建新歌单")];
+    for (key, title) in [("add", l(locale, "加入到歌单", "Add to Playlist"))] {
+        let mut items = vec![Entry::action("manual:create", l(locale, "创建新歌单", "New Playlist…"))];
         for (id, name) in &c.targets {
             items.push(Entry::action(format!("manual:{key}:{id}"), name.clone()));
         }
@@ -108,22 +109,22 @@ fn entries(c: &Captured, local: Option<&crate::library_context::TrackContext>) -
             });
         }
     }
-    let mut aggregate = vec![Entry::action("manual:aggregate-create", "新建聚合歌单…")];
+    let mut aggregate = vec![Entry::action("manual:aggregate-create", l(locale, "新建聚合歌单…", "New Combined Playlist…"))];
     aggregate.extend(
         c.aggregates
             .iter()
             .map(|(id, name)| Entry::action(format!("manual:aggregate:{id}"), name.clone())),
     );
     if c.aggregates.is_empty() {
-        aggregate.push(Entry::action("manual:aggregate-empty", "暂无聚合歌单").disabled(true));
+        aggregate.push(Entry::action("manual:aggregate-empty", l(locale, "暂无聚合歌单", "No combined playlists")).disabled(true));
     }
     out.push(Entry::Submenu {
         id: "manual:targets:aggregate".into(),
-        label: format!("添加到聚合歌单{suf}").into(),
+        label: format!("{}{suf}", l(locale, "添加到聚合歌单", "Add to Combined Playlist")).into(),
         entries: aggregate,
     });
-    out.push(command("remove", "从当前歌单移除"));
-    out.push(Entry::action("manual:appearance", "定制此区域外观"));
+    out.push(command("remove", l(locale, "从当前歌单移除", "Remove from This Playlist")));
+    out.push(Entry::action("manual:appearance", l(locale, "定制此区域外观", "Customize Appearance")));
     out
 }
 impl TwilightDesktopApp {
@@ -386,7 +387,7 @@ impl TwilightDesktopApp {
                 }
                 match res {
                     Ok((c, local)) => {
-                        let menu = entries(&c, local.as_ref());
+                        let menu = entries(&c, local.as_ref(), twilight_ui::ActiveLocaleState::current(cx));
                         s.track_context = local.map(Arc::new);
                         s.manual_members.held = Some(c.clone());
                         if let Some(op) = after

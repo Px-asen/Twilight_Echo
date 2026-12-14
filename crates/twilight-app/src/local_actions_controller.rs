@@ -1849,7 +1849,7 @@ impl TwilightDesktopApp {
                 if request == self.track_context_request {
                     match result {
                         Ok(context) => {
-                            let entries = context.entries();
+                            let entries = context.entries_for(twilight_ui::ActiveLocaleState::current(cx));
                             self.track_context = Some(context);
                             self.local_pages.update(cx, |view, cx| {
                                 view.context_menu = Some((gpui::point(px(x), px(y)), entries));

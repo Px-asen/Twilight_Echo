@@ -37,6 +37,28 @@ fn context_preserves_selection_and_operates_on_all_selected_rows_with_rollback()
     let single = TrackContext::capture(&core, Some(&view), "track-0001", &ranges).unwrap();
     assert!(!single.uses_selection);
     assert_eq!(single.tracks.len(), 1);
+    use twilight_ui::{ContextMenuEntry as Entry, UiLocale};
+    fn compare_actions(zh: &[Entry], en: &[Entry]) {
+        assert_eq!(zh.len(), en.len());
+        for (left, right) in zh.iter().zip(en) {
+            match (left, right) {
+                (Entry::Action { id, disabled, danger, .. }, Entry::Action { id: key, disabled: off, danger: warn, .. }) => {
+                    assert_eq!((id, disabled, danger), (key, off, warn));
+                }
+                (Entry::Submenu { id, entries, .. }, Entry::Submenu { id: key, entries: items, .. }) => {
+                    assert_eq!(id, key);
+                    compare_actions(entries, items);
+                }
+                _ => panic!("unexpected track menu entry"),
+            }
+        }
+    }
+    let en = single.entries_for(UiLocale::EnUs);
+    compare_actions(&single.entries(), &en);
+    assert!(matches!(&en[1], Entry::Action { label, .. } if label.as_ref() == "Play Next"));
+    let en_batch = batch.entries_for(UiLocale::EnUs);
+    compare_actions(&batch.entries(), &en_batch);
+    assert!(matches!(&en_batch[0], Entry::Action { label, .. } if label.as_ref() == "Add to Queue (508)"));
     batch.run(&core, "append").unwrap();
     let before = core.playback().snapshot();
     let queue = before.window.as_ref().unwrap().queue.id.clone();
