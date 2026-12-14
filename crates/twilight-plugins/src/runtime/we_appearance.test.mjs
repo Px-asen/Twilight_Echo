@@ -2,6 +2,30 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { registerWallpaperAppearance } from './we_appearance.mjs'
 
+test('reopening, filtering and applying do not reuse the previous Steam account', async () => {
+  const commands = new Map()
+  let active = 'first'
+  let cached = []
+  registerWallpaperAppearance({
+    register: (key, fn) => commands.set(key, fn),
+    state: () => ({}),
+    items: (refresh) => {
+      if (refresh) cached = [{ id: active, title: active, type: 'video' }]
+      return cached
+    },
+    filter: (items) => items,
+    props: () => ({ props: [] })
+  })
+  const selected = (key) => commands.get('we.appearance.' + key)().fields.find((f) => f.key === 'wallpaper').value
+  assert.equal(selected('open'), 'first')
+  active = 'second'
+  assert.equal(selected('open'), 'second')
+  active = 'third'
+  assert.equal(selected('filtering'), 'third')
+  active = 'first'
+  await assert.rejects(commands.get('we.appearance.apply')({ wallpaper: 'third' }), /壁纸不存在/)
+})
+
 test('wallpaper properties retain types, conditions, defaults and per-project overrides', async () => {
   const commands = new Map()
   const state = {selected:'web',userProps:{},quality:'original',fit:'cover',scrim:'20'}
