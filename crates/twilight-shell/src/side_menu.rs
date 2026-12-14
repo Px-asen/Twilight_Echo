@@ -260,15 +260,15 @@ pub fn compute_side_menu_clearance(
 
 // Compare horizontal ink only. Using the already shifted Y coordinates here would
 // alternate between clearing the bar and falling back underneath it every frame.
-fn covers_tools(bar: ShellRect, tools: &[ShellRect]) -> bool {
+pub(crate) fn covers_tools(bar: ShellRect, tools: &[ShellRect]) -> bool {
     bar.is_non_empty() && tools.iter().any(|r| r.is_non_empty() && bar.x < r.right() && bar.right() > r.x)
 }
 
 #[derive(Clone, Default)]
-struct ToolInk(Rc<RefCell<Vec<ShellRect>>>);
+pub(crate) struct ToolInk(pub(crate) Rc<RefCell<Vec<ShellRect>>>);
 
 impl ToolInk {
-    fn record(&self, b: gpui::Bounds<gpui::Pixels>) {
+    pub(crate) fn record(&self, b: gpui::Bounds<gpui::Pixels>) {
         self.0.borrow_mut().push(ShellRect::new(
             b.left().as_f32(), b.top().as_f32(), b.size.width.as_f32(), b.size.height.as_f32(),
         ));
@@ -469,7 +469,7 @@ fn nav_palette(model: &ShellViewModel) -> (Hsla, Hsla, Hsla, Hsla, Hsla, Hsla) {
     (bg, text, active_bg, hover_bg, accent, hairline)
 }
 
-fn slot_for_nav_entry(icon: &str, id: &str) -> ThemeIconSlot {
+pub(crate) fn slot_for_nav_entry(icon: &str, id: &str) -> ThemeIconSlot {
     let icon_lower = icon.trim().to_ascii_lowercase();
     match icon_lower.as_str() {
         "navigation.home" => return ThemeIconSlot::NavigationHome,
@@ -859,6 +859,39 @@ struct SidebarWidgetsView {
     accent: Hsla,
     hairline: Hsla,
     actions: ShellActions,
+    nova: Option<NovaWidgetInk>,
+}
+
+/// Flat inks for plugin widgets inside the Nova sidebar: borderless rounded fields instead of
+/// outlined cards.
+#[derive(Clone, Copy)]
+pub(crate) struct NovaWidgetInk {
+    pub field: Hsla,
+    pub hover: Hsla,
+    pub accent: Hsla,
+    pub hair: Hsla,
+}
+
+pub(crate) fn nova_widgets(
+    state: Option<SidebarWidgetsState>,
+    tier: u32,
+    rail: bool,
+    text: Hsla,
+    ink: NovaWidgetInk,
+    actions: ShellActions,
+) -> AnyElement {
+    SidebarWidgetsView {
+        explicit_state: state,
+        tier,
+        rail,
+        text_color: text,
+        hover_bg: ink.hover,
+        accent: ink.accent,
+        hairline: ink.hair,
+        actions,
+        nova: Some(ink),
+    }
+    .into_any_element()
 }
 
 impl RenderOnce for SidebarWidgetsView {
@@ -894,6 +927,10 @@ impl RenderOnce for SidebarWidgetsView {
         let muted = theme
             .map(|t| t.palette.fg_muted)
             .unwrap_or_else(|| self.text_color.opacity(0.62));
+        let (border, hover, focus, card_bg, card_radius) = match self.nova {
+            Some(n) => (gpui::transparent_black(), n.hover, n.accent, n.field, px(20.0)),
+            None => (border, hover, focus, card_bg, card_radius),
+        };
 
         let mut stack = div()
             .on_children_prepainted(|bounds,_,cx|twilight_ui::audit::record("sidebar-widgets-installed".into(),bounds,cx))
@@ -1334,6 +1371,7 @@ pub(crate) fn render_menu_controls_with_widgets(
         accent,
         hairline,
         actions: actions.clone(),
+        nova: None,
     }.into_any_element());
     // Measure every button before positioning the surface, but paint the surface behind them.
     let count = items.len();

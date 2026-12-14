@@ -94,6 +94,7 @@ pub struct ResolvedShellGeometry {
 }
 
 mod sidebar_focus;
+mod side_menu_nova;
 mod sidebar_motion;
 mod navigation_marker;
 mod shell_css;
@@ -774,6 +775,20 @@ impl Render for AppShellView {
             twilight_ui::CubicBezier {x1:0.25,y1:0.1,x2:0.25,y2:1.});
         let label_alpha=self.sidebar_motion.labels.position;
         if sliding || fading { window.request_animation_frame(); }
+        // Nova keeps the floating player beside the sidebar, never under it, so the sidebar's
+        // dock stays on its own baseline. The bar follows the sidebar as it slides.
+        let docked = ordinary_navigation
+            && !geom.frame.breakpoints.below_900_navigation_drawer
+            && echo::nova(window, cx);
+        let inset = if docked {
+            (geom.side_menu.bounds.x + geom.side_menu.bounds.width) * self.sidebar_motion.slide.position
+        } else {
+            0.
+        };
+        if (self.model.window.player_inset_left - inset).abs() > 0.01 {
+            self.model.window.player_inset_left = inset;
+            geom = self.resolve_geometry_with_theme(active_theme.as_ref());
+        }
         if ordinary_navigation && !geom.frame.breakpoints.below_900_navigation_drawer {
             geom.frame.content_left_padding = self.sidebar_motion.slide.position * geom.side_menu.bounds.width;
         }
@@ -1102,6 +1117,33 @@ impl Render for AppShellView {
                 let sidebar_widgets = if self.preview_layer.is_some() { Some(side_menu::SidebarWidgetsState::default()) } else { cx.try_global::<side_menu::SidebarWidgetsState>().cloned() };
                 let mut sm = geom.side_menu;
                 sm.bounds = nav_rect;
+                let menu = if echo::nova(window, cx) {
+                    side_menu_nova::render(
+                        &self.model,
+                        &sm,
+                        &self.actions,
+                        active_theme.as_ref(),
+                        Some(&self.nav_liquid_surface),
+                        Some(&sidebar_keys),
+                        sidebar_widgets,
+                        fade_labels.then_some(label_alpha),
+                        window,
+                        cx,
+                        bar_region,
+                    )
+                } else {
+                    side_menu::render_menu_controls_with_widgets(
+                        &self.model,
+                        &sm,
+                        &self.actions,
+                        active_theme.as_ref(),
+                        Some(&self.nav_liquid_surface),
+                        Some(&sidebar_keys),
+                        sidebar_widgets,
+                        fade_labels.then_some(label_alpha),
+                        Some((window, cx, bar_region)),
+                    )
+                };
                 root = root.child(
                     div()
                         .absolute()
@@ -1110,16 +1152,7 @@ impl Render for AppShellView {
                         .w(px(nav_rect.width))
                         .h(px(nav_rect.height))
                         .child(sidebar_motion::SidebarMotion::mark(self.sidebar_motion.first.clone()))
-                        .child(side_menu::render_menu_controls_with_widgets(
-                            &self.model,
-                            &sm,
-                            &self.actions,
-                            active_theme.as_ref(),
-                            Some(&self.nav_liquid_surface),
-                            Some(&sidebar_keys),
-                            sidebar_widgets,fade_labels.then_some(label_alpha),
-                            Some((window, cx, bar_region)),
-                        ))
+                        .child(menu)
                         .child(sidebar_motion::SidebarMotion::mark(self.sidebar_motion.last.clone())),
                 );
             } else if let Some(paint) = self.sidebar_motion.leaving.clone() {

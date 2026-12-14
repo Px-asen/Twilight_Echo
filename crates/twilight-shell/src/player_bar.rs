@@ -475,6 +475,13 @@ pub struct PlayerBarGeometry {
 }
 
 /// Resolves exact pixel coordinates and column metrics for `Standard`, `Mini`, and `Compact` bars.
+/// The part of the window a docked sidebar takes from the floating bars. They centre in the
+/// space to its right instead of sliding underneath it.
+fn docked_inset(model: &ShellViewModel, vw: f32) -> f32 {
+    let inset = model.window.player_inset_left;
+    if inset.is_finite() { inset.clamp(0.0, vw) } else { 0.0 }
+}
+
 pub fn resolve_player_bar_geometry(model: &ShellViewModel) -> PlayerBarGeometry {
     let vw = model.window.width.max(1.0);
     let vh = model.window.height.max(1.0);
@@ -511,13 +518,16 @@ pub fn resolve_player_bar_geometry(model: &ShellViewModel) -> PlayerBarGeometry 
             let height =
                 compute_standard_bar_height_px(14.0, STANDARD_PLAY_BUTTON_BASE_PX, control_size);
             let narrow = vw <= BREAKPOINT_NAVIGATION_DRAWER_PX;
-            let shell_avail =
-                (vw - STANDARD_PLAYER_SIDE_MARGIN_PX * if narrow { 1. } else { 2. }).max(0.0);
+            let inset = if narrow { 0.0 } else { docked_inset(model, vw) };
+            let shell_avail = (vw
+                - STANDARD_PLAYER_SIDE_MARGIN_PX * if narrow { 1. } else { 2. }
+                - inset)
+                .max(0.0);
             let bar_width = shell_avail.min(STANDARD_PLAYER_MAX_WIDTH_PX);
             let x = if narrow {
                 0.
             } else {
-                ((vw - bar_width) * 0.5).max(STANDARD_PLAYER_SIDE_MARGIN_PX)
+                STANDARD_PLAYER_SIDE_MARGIN_PX + inset + (shell_avail - bar_width) * 0.5
             };
             let y = (vh - STANDARD_PLAYER_BOTTOM_PX - height).max(0.0);
             let padding_x = 10.0;
@@ -541,10 +551,11 @@ pub fn resolve_player_bar_geometry(model: &ShellViewModel) -> PlayerBarGeometry 
         }
         PlayerBarMode::Mini => {
             let height = MINI_PLAYER_HEIGHT_PX;
-            let shell_avail = (vw - STANDARD_PLAYER_SIDE_MARGIN_PX * 2.0).max(0.0);
+            let inset = docked_inset(model, vw);
+            let shell_avail = (vw - STANDARD_PLAYER_SIDE_MARGIN_PX * 2.0 - inset).max(0.0);
             let inner_avail = (shell_avail - MINI_PLAYER_WIDTH_INSET_PX).max(0.0);
             let bar_width = inner_avail.min(MINI_PLAYER_MAX_WIDTH_PX);
-            let x = ((vw - bar_width) * 0.5).max(0.0);
+            let x = (STANDARD_PLAYER_SIDE_MARGIN_PX + inset + (shell_avail - bar_width) * 0.5).max(0.0);
             let y = (vh - STANDARD_PLAYER_BOTTOM_PX - height).max(0.0);
             let hidden_tucked = presentation.auto_hide && !model.auto_hide_revealed;
             PlayerBarGeometry {

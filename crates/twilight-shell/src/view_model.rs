@@ -68,6 +68,10 @@ pub struct ShellWindowState {
     pub mv_cinema_revealed: bool,
     pub has_player_bar: bool,
     pub player_bar_hidden_flag: bool,
+    /// Right edge of a docked sidebar the floating player bar keeps clear of, in px. Zero
+    /// centres the bar in the whole window. The shell writes it every frame.
+    #[serde(default)]
+    pub player_inset_left: f32,
 }
 
 impl Default for ShellWindowState {
@@ -85,6 +89,7 @@ impl Default for ShellWindowState {
             mv_cinema_revealed: true,
             has_player_bar: true,
             player_bar_hidden_flag: false,
+            player_inset_left: 0.0,
         }
     }
 }
