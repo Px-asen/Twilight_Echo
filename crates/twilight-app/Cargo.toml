@@ -60,6 +60,14 @@ name = "navigation_motion"
 required-features = ["visual-tests"]
 
 [[example]]
+name = "rhine_native"
+required-features = ["visual-tests"]
+
+[[example]]
+name = "rhine_runtime"
+required-features = ["visual-tests"]
+
+[[example]]
 name="rhine_services"
 required-features=["official-provider-tests"]
 
