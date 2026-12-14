@@ -247,7 +247,9 @@ function describeApiError(code, data) {
   if (code === 502) return '网易云二维码状态检查失败，已尝试无 Cookie 模式，请刷新二维码后重试。'
   if (code === 503) return '网易云登录接口触发高频/风控限制，请等待几分钟后再试。'
   if (code === 460) return '网易云限制了当前网络环境，请切换到国内网络或稍后重试。'
-  return normalizeApiMessage(data, 'NetEase API request failed')
+  return rawMessage || (Number.isSafeInteger(code)
+    ? `网易云接口请求失败（错误码：${code}）`
+    : 'NetEase API request failed')
 }
 
 function requireNonEmptyString(value, fieldName) {

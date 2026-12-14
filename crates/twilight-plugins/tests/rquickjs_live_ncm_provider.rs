@@ -180,6 +180,8 @@ async fn live_ncm_provider_mjs_activates_and_executes_all_core_flows() {
                     })
                     .to_string()
                     .into_bytes()
+                } else if path_line.contains("/weapi/cloudsearch/get/web") {
+                    json!({"code": 50000005}).to_string().into_bytes()
                 } else if path_line.contains("/weapi/toplist/detail") {
                     json!({
                         "code": 200,
@@ -509,6 +511,30 @@ async fn live_ncm_provider_mjs_activates_and_executes_all_core_flows() {
         "unexpected midnight TZ album response: {album_tz}"
     );
 
+    // Rejected public searches must back off without locking the account or audio.
+    let search_args = [json!("Song Artist"), json!(10), json!(0)];
+    let search = || {
+        manager.invoke_metadata_provider(
+            INTERNAL_NCM_PLUGIN_ID,
+            "ncm",
+            "searchRecordingIdentities",
+            &search_args,
+        )
+    };
+    for _ in 0..3 {
+        let error = search().await.unwrap_err();
+        assert!(error.to_string().contains("50000005"), "{error}");
+    }
+    assert!(matches!(
+        search().await,
+        Err(twilight_plugins::PluginError::CircuitOpen(_))
+    ));
+    let login = manager
+        .invoke_provider(INTERNAL_NCM_PLUGIN_ID, "ncm", "checkLogin", &[], None)
+        .await
+        .unwrap();
+    assert_eq!(login["loggedIn"], true);
+
     // 4. Playback URL over EAPI
     let play_url = manager
         .invoke_provider(
@@ -525,6 +551,10 @@ async fn live_ncm_provider_mjs_activates_and_executes_all_core_flows() {
         .unwrap();
     assert_eq!(play_url["streamUrl"], "https://m7.example/3001.flac");
     assert_eq!(play_url["providerSource"]["actualQuality"], "lossless");
+    assert!(matches!(
+        search().await,
+        Err(twilight_plugins::PluginError::CircuitOpen(_))
+    ));
 
     // 5. Listening report -> NCBL v3 sequential uploads
     let report = manager
