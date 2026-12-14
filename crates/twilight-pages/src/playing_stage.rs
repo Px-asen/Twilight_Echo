@@ -473,7 +473,7 @@ impl PlayingMusicView {
         let r = m.appearance.cover_radius as f32;
         let (title, artist, album) = match self.stage.page_background_ink {
             Some((text, muted)) => (text, muted, muted),
-            None => match twilight_ui::ActiveThemeState::try_global(cx) {
+            None => match twilight_ui::ActiveThemeState::try_global(cx).map(|t| t.playback_theme()) {
                 Some(t) => (
                     t.tokens.color("playback.track.title"),
                     t.tokens.color("playback.track.artist"),

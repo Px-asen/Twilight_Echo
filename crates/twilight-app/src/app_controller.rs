@@ -1969,9 +1969,7 @@ impl TwilightDesktopApp {
             sh.background_bitmap = bitmap;
             sh.background_effect = effect;
             sh.model.custom_layout = custom_layout;
-            if let Some(nav_style) = nav_style_override {
-                sh.model.side_menu_style = nav_style;
-            }
+            sh.model.side_menu_style = nav_style_override.unwrap_or_default();
             sh.model.liquid_glass_chrome = liquid_glass_chrome;
             sh.model.appearance_live_window = appearance_live_window;
             sh.model.secondary_page = secondary_page;
@@ -2007,6 +2005,9 @@ impl TwilightDesktopApp {
         self.preset_id = preset;
         self.theme_mode = mode;
         ActiveThemeState::update_global(cx, |theme| {
+            if theme.selection != selection {
+                theme.clear_workshop();
+            }
             theme.selection = selection.clone();
             theme.user_profile = user_profile;
             theme.mode = mode;

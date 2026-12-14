@@ -44,7 +44,7 @@ pub(super) struct Viewport {
 }
 impl Viewport {
     pub fn refresh_style(&mut self, cx: &App) {
-        let theme = twilight_ui::ActiveThemeState::try_global(cx);
+        let theme = twilight_ui::ActiveThemeState::try_global(cx).map(|t| t.playback_theme());
         let sheet = theme.and_then(|v| v.workshop_runtime.as_ref()).map(|v| v.native_stylesheet.clone());
         let values = theme.map(|v| format!("{:?}:{:?}", v.runtime.data_attributes, v.runtime.css_variables));
         let same_sheet = match (&self.stylesheet, &sheet) {

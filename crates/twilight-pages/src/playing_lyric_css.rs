@@ -124,7 +124,7 @@ pub(super) fn row_surface(element: Stateful<Div>, node: Element, audit: String, 
                 } else {
                     // The native default has no Workshop stylesheet scope. It
                     // still uses base.css's shared keyboard outline and token.
-                    let theme = twilight_ui::ActiveThemeState::for_window(window, cx);
+                    let theme = twilight_ui::ActiveThemeState::for_window(window, cx).map(|t| t.playback_theme());
                     let color = theme.and_then(|t| t.tokens.color_opt("--te-navigation-indicator"))
                         .or_else(|| theme.and_then(|t| t.tokens.color_opt("--te-primary-500")))
                         .unwrap_or_else(|| gpui::rgb(0x3b82f6).into());

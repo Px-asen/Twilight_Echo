@@ -196,6 +196,7 @@ impl RenderOnce for WorkshopDecoration {
         let Some(theme) = crate::ActiveThemeState::for_window(window, cx) else {
             return div().into_any_element();
         };
+        let theme = if self.surface == WorkshopSurface::Player { theme.playback_theme() } else { theme };
         let layers = theme.workshop_layers_for(self.surface);
         let Some(runtime) = theme.workshop_runtime.as_ref() else {
             return div().into_any_element();

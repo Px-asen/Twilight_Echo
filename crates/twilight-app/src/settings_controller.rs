@@ -2308,7 +2308,7 @@ impl TwilightDesktopApp {
             }
             AppEvent::GeneralSettings(command) => {
                 if let Some(runtime) = self.runtime.clone() {
-                    let language_changed = matches!(&command, GeneralSettingsCommand::Language(_));
+                    let chrome_changed = matches!(&command, GeneralSettingsCommand::Language(_) | GeneralSettingsCommand::FrontendEdition(_));
                     let result: anyhow::Result<_> = (|| match command {
                         GeneralSettingsCommand::Language(value) => {
                             Ok(crate::localization::save_preference(runtime.app(), &value)?)
@@ -2349,7 +2349,7 @@ impl TwilightDesktopApp {
                             });
                             self.apply_frontend_edition(settings.frontend_edition, cx);
                             self.refresh_settings_projection();
-                            if language_changed {
+                            if chrome_changed {
                                 self.sync_shell_chrome(cx);
                             }
                         }

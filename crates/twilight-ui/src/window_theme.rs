@@ -164,7 +164,7 @@ impl ActiveThemeState {
             cx.try_global::<crate::native_style_scope::NativeMediaPreferences>().is_some_and(|p|p.reduced_motion),
             source.is_some_and(|t|t.palette.is_dark));
         let Some(source) = source.filter(|source| {
-            source
+            source.playback_theme()
                 .workshop_runtime
                 .as_ref()
                 .is_some_and(|workshop| workshop.native_stylesheet.has_authored_media_rules())

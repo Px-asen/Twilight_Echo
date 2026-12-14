@@ -1435,7 +1435,7 @@ impl PlayingMusicView {
         // The HUD is drawn over the same custom page as the credits, except
         // when video or the visualizer supplies its own dark instrument surface.
         let custom=self.stage.page_background_ink.filter(|_|!m.visualizer_open&&!m.mv_enabled);
-        let token=|key:&str,fallback:Hsla|twilight_ui::ActiveThemeState::try_global(cx).map_or(fallback,|theme|theme.tokens.color(key));
+        let token=|key:&str,fallback:Hsla|twilight_ui::ActiveThemeState::try_global(cx).map_or(fallback,|theme|theme.playback_theme().tokens.color(key));
         let label=custom.map_or_else(||token("playback.control.text",Hsla::white().opacity(0.7)),|(text,_)|text);
         let surface=custom.map_or_else(||token("playback.control.surface",Hsla::white().opacity(0.08)),|(text,_)|text.opacity(0.08));
         let border=custom.map_or_else(||token("playback.control.border",Hsla::white().opacity(0.1)),|(text,_)|text.opacity(0.1));
@@ -1518,7 +1518,10 @@ impl Render for PlayingMusicView {
         });
         if self.model.mv_enabled&&self.movie_animating&&!self.model.visualizer_open {window.request_animation_frame();}
         let hud=self.stage_hud(w,cx);
-        if self.switch.displayed {return css::surface(self.instrument_page(window,cx).children(fx).child(hud),"div",&["playing-music", "bg-fluid"]).into_any_element()}
+        if self.switch.displayed {
+            return css::surface(self.instrument_page(window,cx).children(fx).child(hud),"div",&["playing-music", "bg-fluid"])
+                .playback_document(twilight_ui::ActiveThemeState::for_window(window, cx)).into_any_element();
+        }
         let pending = self.pending_label_for(twilight_ui::ActiveLocaleState::current(cx));
         let g = stage::StageGeometry::resolve(
             w,
@@ -1623,7 +1626,7 @@ impl Render for PlayingMusicView {
             twilight_core::NowPlayingBackground::Fluid=>"bg-fluid",
             twilight_core::NowPlayingBackground::Blur=>"bg-blur",
             twilight_core::NowPlayingBackground::Solid=>"bg-solid",
-        }]).into_any_element()
+        }]).playback_document(twilight_ui::ActiveThemeState::for_window(window, cx)).into_any_element()
     }
 }
 

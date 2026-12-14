@@ -500,6 +500,11 @@ pub(crate) fn build_workshop_runtime_state(
     WorkshopRuntimeState::from_project(project,is_preview)
 }
 
+pub(crate) fn load_selected_workshop(data: &Path, active: &ThemeSelection) -> Option<WorkshopRuntimeState> {
+    let snapshot = workshop_install::selected_snapshot(data, active)?;
+    workshop_install::selected_runtime(Some(&snapshot), active)
+}
+
 fn sanitize_id(raw: &str) -> String {
     let cleaned: String = raw
         .chars()
@@ -1556,6 +1561,7 @@ impl TwilightDesktopApp {
                     rt.app().paths().cache_dir.clone(),
                     rt.app().paths().legacy_userdata_dir.clone(),
                 )));
+            theme.clear_workshop();
             theme.selection = active_selection.clone();
             theme.user_profile = active_user_profile.clone();
             theme.mode = settings.theme;
@@ -1632,7 +1638,9 @@ impl TwilightDesktopApp {
                     _ => None,
                 });
             load_profile_into_workspace(profile_ref, m);
-            if let Some(first_ws) = self.appearance_domain.workshop_projects.first().cloned() {
+            let projects = &self.appearance_domain.workshop_projects;
+            if let Some(first_ws) = projects.iter().find(|p| workshop_install::selection(&p.id) == active_selection)
+                .or_else(|| projects.first()).cloned() {
                 m.workshop.project = first_ws;
                 m.workshop.recompute_diagnostics();
             }
@@ -1755,6 +1763,7 @@ impl TwilightDesktopApp {
             current_timed_tone_override(&m.studio_modes, Some(m.studio_tone_schedule));
 
         ActiveThemeState::update_global(cx, |theme| {
+            theme.clear_workshop();
             theme.selection = sel.clone();
             theme.user_profile = prof.clone();
             theme.timed_tone_override = timed_override;
@@ -1929,19 +1938,28 @@ impl TwilightDesktopApp {
                                 .get(&AppearanceLayerScope::PlayerBar)
                                 .cloned();
                             s.active_theme = sel.clone();
-                            s.use_cover_theme = m.cover_accent_enabled;
-                            s.app_background = m.draft.app_background.clone();
-                            s.appearance_layers = m.layers.clone();
-                            s.card_appearance = m.card_appearance.clone();
-                            s.surface_material = m.surface_material;
-                            s.liquid_glass = m.draft.liquid_glass;
-                            s.font_family = m.font_family.clone();
-                            s.font_rendering = m.font_rendering;
-                            s.ui_density = match m.ui_density.as_str() {
-                                "compact" => twilight_core::UiDensity::Compact,
-                                "comfortable" => twilight_core::UiDensity::Comfortable,
-                                _ => twilight_core::UiDensity::Standard,
-                            };
+                            if workshop {
+                                // Other skins live in the applied project, not in shared preferences.
+                                let scope = AppearanceLayerScope::PlayerBar;
+                                if let Some(bar) = m.layers.scopes.get(&scope) {
+                                    s.appearance_layers.scopes.insert(scope, bar.clone());
+                                }
+                            } else {
+                                s.use_cover_theme = m.cover_accent_enabled;
+                                s.app_background = m.draft.app_background.clone();
+                                s.appearance_layers = m.layers.clone();
+                                s.card_appearance = m.card_appearance.clone();
+                                s.surface_material = m.surface_material;
+                                s.liquid_glass = m.draft.liquid_glass;
+                                s.font_family = m.font_family.clone();
+                                s.font_rendering = m.font_rendering;
+                                s.ui_density = match m.ui_density.as_str() {
+                                    "compact" => twilight_core::UiDensity::Compact,
+                                    "comfortable" => twilight_core::UiDensity::Comfortable,
+                                    _ => twilight_core::UiDensity::Standard,
+                                };
+                                s.theme_window_inheritance = m.studio_window_inheritance;
+                            }
                             s.now_playing_background = match m.now_playing_background.as_str() {
                                 "fluid" => twilight_core::NowPlayingBackground::Fluid,
                                 "solid" => twilight_core::NowPlayingBackground::Solid,
@@ -1949,7 +1967,6 @@ impl TwilightDesktopApp {
                             };
                             s.now_playing_fluid.speed = m.now_playing_fluid_speed;
                             s.now_playing_fluid.audio_reactive = m.now_playing_audio_reactive;
-                            s.theme_window_inheritance = m.studio_window_inheritance;
                             if bar_value.materials != bar_base.materials
                                 && let Some(merged) = merged_bar
                             {
@@ -2016,11 +2033,18 @@ impl TwilightDesktopApp {
                 cx.notify();
             });
             g.bar_preview = g.draft_bar.read(cx).value.clone();
-            g.appearance_workspace.layers = saved.appearance_layers.clone();
+            if !workshop {
+                g.appearance_workspace.layers = saved.appearance_layers.clone();
+            }
         }
         self.accept_appearance_baseline();
         self.refresh_settings_projection();
-        self.apply_workspace_theme(cx);
+        if workshop {
+            // The open editor keeps all project layers, including Classic-only skins.
+            self.hydrate_appearance_from_runtime(cx);
+        } else {
+            self.apply_workspace_theme(cx);
+        }
     }
 
     pub(super) fn handle_appearance_domain_event(&mut self, event: Event, cx: &mut Context<Self>) {

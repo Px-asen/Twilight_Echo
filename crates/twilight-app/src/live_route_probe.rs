@@ -364,6 +364,94 @@ async fn check_nova_layouts(h: H, rt: &TwilightRuntime, out: &Path, cx: &mut Asy
             anyhow::ensure!(bounds(cx, marker).is_some() == (edition == FrontendEdition::Nova),
                 "{label}: unexpected layout on {page} ({marker})");
         }
+        press(h, "tb-appearance", false, cx).await?;
+        frame(h, cx).await?;
+        snap(h, out, &format!("{label}-appearance"), cx)?;
+        anyhow::ensure!(bounds(cx, "appearance-page-title").is_some());
+        anyhow::ensure!(bounds(cx, "appearance-nova-scope").is_some() == (edition == FrontendEdition::Nova),
+            "{label}: incorrect Workshop notice");
+    }
+    check_workshop_scope(h, rt, out, cx).await
+}
+
+async fn check_workshop_scope(h: H, rt: &TwilightRuntime, out: &Path, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    use appearance_controller::Event;
+    use twilight_core::FrontendEdition;
+    use twilight_core::twilight_media::lyrics::{LyricSourcePreference, LyricTrackOverride};
+    use twilight_ui::native_style_scope::NativeStyleAudit;
+
+    rt.app().update_settings(|s| s.frontend_edition = FrontendEdition::Nova)?;
+    rt.app().lyrics().set_track_override("catalog-local-1", LyricTrackOverride {
+        source: LyricSourcePreference::Manual,
+        original: Some("[00:00.00]黎明前的天空\n[00:00.40]远山渐渐亮起来\n[00:00.80]又是新的一天".into()),
+        ..Default::default()
+    })?;
+    let mut project = twilight_theme::WorkshopProject::new("ws-scope", "Scope", None);
+    project.css = ":root { --te-app-bg: #cff0d0 !important; }
+        .app-shell .playing-music { --scope-test: playing; }
+        .playing-music .lyric-row { --scope-test: lyric; }
+        .player-bar-shell { --scope-test: bar; }".into();
+    h.update(cx, |v, _, cx| {
+        cx.set_global(NativeStyleAudit::default());
+        v.sync_shell_chrome(cx);
+        v.handle_appearance_domain_event(Event::WorkshopImported(Ok(project)), cx);
+    })?;
+    frame(h, cx).await?;
+    snap(h, out, "nova-workshop", cx)?;
+    anyhow::ensure!(bounds(cx, "appearance-nova-scope").is_some());
+    h.update(cx, |v, _, cx| v.handle_appearance_domain_event(Event::WorkshopApply, cx))?;
+    for _ in 0..40 {
+        frame(h, cx).await?;
+        if !h.update(cx, |v, _, _| v.workshop_package_pending())? { break; }
+    }
+    let error = h.update(cx, |v, _, _| v.shared.lock().unwrap().appearance_workspace.source_error.clone())?;
+    let installed = rt.app().settings().snapshot().active_theme;
+    anyhow::ensure!(appearance_controller::load_selected_workshop(&rt.app().paths().data_dir, &installed).is_some(),
+        "Workshop application failed: {error} ({installed:?})");
+    anyhow::ensure!(cx.update(|cx| {
+        let theme = ActiveThemeState::global(cx);
+        theme.selection == installed && theme.supports_nova_layout() && theme.playback_theme().workshop_runtime.is_some()
+    }), "Workshop scope incorrect immediately after Apply");
+    h.update(cx, |v, _, cx| {
+        v.set_active_tool(None, cx);
+        v.hydrate_appearance_from_runtime(cx);
+        let current = rt.app().playback().snapshot().window.and_then(|w| w.current);
+        v.sync_live_lyrics(current.as_ref(), cx);
+        cx.global::<NativeStyleAudit>().0.lock().clear();
+    })?;
+    frame(h, cx).await?;
+    sidebar(h, "search", cx).await?;
+    frame(h, cx).await?;
+    snap(h, out, "workshop-search", cx)?;
+    anyhow::ensure!(bounds(cx, "search-echo-submit").is_some(), "Workshop replaced Nova Search");
+    let bar = h.update(cx, |_, w, cx| cx.global::<NativeStyleAudit>().for_window(w, "player-bar-shell"))?;
+    anyhow::ensure!(bar.as_ref().and_then(|s| s.variables.get("--scope-test")).is_some_and(|v| v.trim() == "bar"), "missing shared bar CSS");
+    press(h, "pb-cover", false, cx).await?;
+    frame(h, cx).await?;
+    snap(h, out, "workshop-playing", cx)?;
+    for (selector, expected) in [("playing-music.", "playing"), ("lyric-row", "lyric")] {
+        anyhow::ensure!(cx.update(|cx| cx.global::<NativeStyleAudit>().0.lock().iter().any(|(key, style)| {
+            key.starts_with(selector) && style.variables.get("--scope-test").is_some_and(|v| v.trim() == expected)
+        })), "missing shared {expected} CSS");
+    }
+    h.update(cx, |v, _, cx| v.set_playing_page_open(false, cx))?;
+    for (edition, name) in [(FrontendEdition::Classic, "classic"), (FrontendEdition::Nova, "nova")] {
+        rt.app().update_settings(|s| s.frontend_edition = edition)?;
+        h.update(cx, |v, _, cx| v.sync_shell_chrome(cx))?;
+        frame(h, cx).await?;
+        let classic = edition == FrontendEdition::Classic;
+        anyhow::ensure!(cx.update(|cx| {
+            let t = ActiveThemeState::global(cx);
+            t.selection == installed && t.workshop_runtime.is_some() == classic
+                && t.playback_theme().workshop_runtime.is_some()
+                && (t.runtime.tokens["surface.app"] == "#cff0d0") == classic
+        }), "{name}: wrong workshop scope after edition switch");
+        press(h, "tb-dsp", false, cx).await?;
+        frame(h, cx).await?;
+        snap(h, out, &format!("workshop-{name}-dsp"), cx)?;
+        anyhow::ensure!(bounds(cx, "dsp-workspace-nova-hero").is_some() != classic, "{name}: wrong DSP layout");
+        h.update(cx, |v, _, cx| v.set_active_tool(None, cx))?;
+        frame(h, cx).await?;
     }
     Ok(())
 }

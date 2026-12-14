@@ -164,7 +164,7 @@ pub(super) fn render(
         .unwrap_or("complete");
     let scrim_on = mode != "canvas";
     let accent_on = mode == "complete";
-    let theme = twilight_ui::ActiveThemeState::try_global(cx);
+    let theme = twilight_ui::ActiveThemeState::try_global(cx).map(|t| t.playback_theme());
     let page_color = theme
         .map(|theme| {
             let page =
