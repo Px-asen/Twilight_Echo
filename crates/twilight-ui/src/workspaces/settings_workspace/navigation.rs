@@ -65,7 +65,7 @@ impl SettingsPageView {
         let mut sidebar = div()
             .relative()
             .when(layout.compact, |e| e.w_full())
-            .when(!layout.compact, |e| e.w(px(192.)))
+            .when(!layout.compact, |e| e.w(px(if locale.is_en() { 220. } else { 192. })))
             .p(px(layout.padding()))
             .when(layout.padding() > 0., |e| {
                 e.rounded(px(if layout.compact { 20. } else { 16. }))
@@ -451,7 +451,7 @@ impl SettingsPageView {
     }
 }
 
-fn localized_search_title(item: &SettingsSearchItem, locale: crate::UiLocale) -> &'static str {
+pub fn localized_search_title(item: &SettingsSearchItem, locale: crate::UiLocale) -> &'static str {
     if !locale.is_en() {
         return item.title;
     }
@@ -483,16 +483,20 @@ fn localized_search_title(item: &SettingsSearchItem, locale: crate::UiLocale) ->
         "remote-pairing" => "Pairing PIN / Access URL",
         "track-activation" => "Track List Activation",
         "frontend-edition" => "Interface Style",
-        "welcome-screen" => "Welcome Screen",
         "home-page-mode" => "Home Page Content Mode",
         "launch-at-login" => "Launch at Startup",
         "close-window" => "When Closing Main Window",
         "mini-taskbar" => "Show Mini Player in Taskbar",
-        "onboarding" => "Welcome Guide",
+        "onboarding" => "Welcome Tour",
         "settings-backup" => "Settings Backup",
         "reset-settings" => "Reset Defaults by Group",
         "plugin-settings" => "Plugin Settings",
         "developer-mode" => "Developer Mode",
+        "telemetry-enabled" => "Anonymous Telemetry",
+        "afterglow" => "Afterglow Mode",
+        "unload-hidden-main-window" => "Release Hidden Window Memory",
+        "diagnostics" => "Logs & Troubleshooting",
+        "local-font" => "Local Font Name",
         "proxy-mode" => "Proxy Mode",
         "proxy-host" => "Proxy Host",
         "proxy-port" => "Proxy Port",

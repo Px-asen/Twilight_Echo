@@ -81,43 +81,9 @@ impl SettingsPageView {
         control: impl IntoElement,
         sc: &SectionColors,
     ) -> gpui::Div {
-        self.target(
-            id,
-            div()
-                .w_full()
-                .px(px(16.))
-                .py(px(14.))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(24.))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.))
-                        .child(
-                            div()
-                                .text_size(px(15.))
-                                .line_height(px(21.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(sc.ink)
-                                .child(title.to_owned()),
-                        )
-                        .when(!sub.is_empty(), |d| {
-                            d.child(
-                                div()
-                                    .text_size(px(12.))
-                                    .line_height(px(19.8))
-                                    .text_color(sc.muted)
-                                    .child(sub.to_owned()),
-                            )
-                        }),
-                )
-                .child(div().flex_shrink_0().child(control)),
-        )
+        self.target(id, super::helpers::settings_row(
+            super::helpers::row_copy(title, sub, sc.ink, sc.muted), control,
+        ))
     }
     fn lyric_choices(
         &self,
@@ -232,14 +198,7 @@ impl SettingsPageView {
         let m = &self.model;
         let prefs = &m.playing_lyrics;
         let rule = || div().h(px(1.)).w_full().bg(sc.border_c);
-        let heading = |text: &str| {
-            div()
-                .text_size(px(14.))
-                .line_height(px(21.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(sc.ink)
-                .child(text.to_owned())
-        };
+        let heading = |text: &str| super::helpers::group_heading(text, sc.ink);
         let toggle = self.actions.on_toggle_bool.clone();
         let font_menu = self.actions.on_playing_lyrics.clone();
         let font_select = self.actions.on_playing_lyrics.clone();

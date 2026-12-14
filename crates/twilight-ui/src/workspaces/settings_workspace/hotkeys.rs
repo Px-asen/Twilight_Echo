@@ -588,6 +588,7 @@ impl SettingsPageView {
             let on_hk = self.actions.on_hotkeys.clone();
             local_rows = local_rows.child(
                 metrics.row()
+                    .pr(px(super::helpers::ROW_INSET))
                         .child(div().size(px(7.0)).rounded_full().bg(dot_color(
                         if enabled {
                             HotkeyStatusTone::Ok
@@ -645,6 +646,7 @@ impl SettingsPageView {
                         .flex()
                         .flex_row()
                         .items_baseline()
+                        .px(px(super::helpers::ROW_INSET))
                         .flex_wrap()
                         .gap(px(10.0))
                         .child(
@@ -668,6 +670,7 @@ impl SettingsPageView {
                 .child(local_rows)
                 .child(
                     div()
+                        .px(px(super::helpers::ROW_INSET))
                         .text_size(px(11.5))
                         .line_height(px(18.0))
                         .text_color(muted)

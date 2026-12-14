@@ -69,35 +69,9 @@ impl SettingsPageView {
             }
         };
 
-        let row_item = |title: &'static str, sub: &'static str, right: AnyElement, has_border: bool| {
-            div()
-                .w_full()
-                .py(px(14.0))
-                .when(has_border, |this| this.border_b_1().border_color(border_c))
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(18.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.0))
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .text_size(px(13.0))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(ink)
-                                .child(title),
-                        )
-                        .when(!sub.is_empty(), |d| {
-                            d.child(div().text_size(px(11.5)).text_color(muted).child(sub))
-                        }),
-                )
-                .child(right)
+        let row_item = |title: &str, sub: &str, right: AnyElement, has_border: bool| {
+            super::helpers::settings_row(super::helpers::row_copy(title, sub, ink, muted), right)
+                .when(has_border, |d| d.border_b_1().border_color(border_c))
         };
 
         // 1. Open Theme Studio button
@@ -302,7 +276,7 @@ impl SettingsPageView {
             exp_options,
         )
         .open(app.experience_menu_open)
-        .w(px(210.0))
+        .w(px(220.0))
         .on_toggle(move |open, w, a| {
             if let Some(cb) = &cb_exp_tog {
                 cb(AppearanceSettingsCommand::ToggleExperienceMenu(open), w, a);
@@ -334,7 +308,7 @@ impl SettingsPageView {
             motion_options,
         )
         .open(app.motion_menu_open)
-        .w(px(196.0))
+        .w(px(220.0))
         .on_toggle(move |open, w, a| {
             if let Some(cb) = &cb_mot_tog {
                 cb(AppearanceSettingsCommand::ToggleMotionMenu(open), w, a);
@@ -639,7 +613,7 @@ impl SettingsPageView {
             .child(
                 div()
                     .w_full()
-                    .p(px(22.0))
+                    .p(px(super::helpers::CARD_INSET))
                     .rounded(px(18.0))
                     .bg(card_bg)
                     .border_1()
@@ -647,6 +621,31 @@ impl SettingsPageView {
                     .flex()
                     .flex_col()
                     .gap(px(8.0))
+                    .child(super::helpers::group_heading(l(locale, "主题与配色", "Theme & Palette"), ink))
+                    .child(self.target(
+                        "color-mode",
+                        row_item(l(locale, "深浅色", "Color Mode"), "", tone_seg, true),
+                    ))
+                    .child(self.target(
+                        "cover-theme",
+                        row_item(
+                            l(locale, "封面主题色", "Cover Theme Accent"),
+                            l(
+                                locale,
+                                "播放页和底栏使用当前专辑封面提取的主题色。",
+                                "Use accent colors extracted from the current album artwork on Player & Bar.",
+                            ),
+                            BohrSwitch::new(format!("{}-app-cover", self.id), m.use_cover_theme)
+                                .settings_style().size(BohrSwitchSize::Md)
+                                .on_toggle(move |v, w, a| {
+                                    if let Some(cb) = &on_tog_cov {
+                                        cb("useCoverTheme", v, w, a);
+                                    }
+                                })
+                                .into_any_element(),
+                            true,
+                        ),
+                    ))
                     .child(self.target(
                         "appearance-workspace",
                         row_item(
@@ -659,35 +658,6 @@ impl SettingsPageView {
                             open_btn,
                             false,
                         ),
-                    ))
-                    .child(
-                        div()
-                            .pt(px(6.0))
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(ink)
-                            .child(l(locale, "主题与配色", "Theme & Palette")),
-                    )
-                    .child(self.target(
-                        "color-mode",
-                        row_item(l(locale, "深浅色", "Color Mode"), "", tone_seg, true),
-                    ))
-                    .child(self.target(
-                        "startup-experience",
-                        row_item(
-                            l(locale, "完整界面", "Full Experience"),
-                            l(
-                                locale,
-                                "选择内置默认界面或插件提供的完整界面启动体验。",
-                                "Choose the default interface or a plugin-provided startup experience.",
-                            ),
-                            exp_select,
-                            true,
-                        ),
-                    ))
-                    .child(self.target(
-                        "motion",
-                        row_item(l(locale, "界面动画", "Motion"), "", motion_select, false),
                     ))
                     .child(self.target(
                         "theme-studio",
@@ -842,15 +812,26 @@ impl SettingsPageView {
                                 )
                             .into_any_element() }))),
                     ))
-                    .when_some(m.plugin_forms.iter().find(|f|f.is_wallpaper_picker()), |parent,form|parent.child(self.target("we-wallpaper",self.wallpaper_picker(form,pal))))
-                    .child(
-                        div()
-                            .pt(px(14.0))
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(ink)
-                            .child(l(locale, "背景与材质", "Background & Materials")),
-                    )
+                    .child(super::helpers::group_heading(l(locale, "界面与动效", "Interface & Motion"), ink).mt(px(16.)))
+                    .child(self.target(
+                        "startup-experience",
+                        row_item(
+                            l(locale, "完整界面", "Full Experience"),
+                            l(
+                                locale,
+                                "选择内置默认界面或插件提供的完整界面启动体验。",
+                                "Choose the default interface or a plugin-provided startup experience.",
+                            ),
+                            exp_select,
+                            true,
+                        ),
+                    ))
+                    .child(self.target(
+                        "motion",
+                        row_item(l(locale, "界面动画", "Motion"), "", motion_select, false),
+                    ))
+                    .child(super::helpers::group_heading(l(locale, "背景与材质", "Background & Materials"), ink).mt(px(16.)))
+                    .when_some(m.plugin_forms.iter().find(|f|f.is_wallpaper_picker()), |parent,form|parent.child(self.target("we-wallpaper",self.wallpaper_picker(form,pal,locale))))
                     .child(self.target(
                         "background-editor",
                         row_item(
@@ -887,26 +868,6 @@ impl SettingsPageView {
                                 "Tune refraction, blur, and highlights for navigation, player bar, and controls.",
                             ),
                             glass_link_btn,
-                            true,
-                        ),
-                    ))
-                    .child(self.target(
-                        "cover-theme",
-                        row_item(
-                            l(locale, "封面主题色", "Cover Theme Accent"),
-                            l(
-                                locale,
-                                "播放页和底栏使用当前专辑封面提取的主题色。",
-                                "Use accent colors extracted from the current album artwork on Player & Bar.",
-                            ),
-                            BohrSwitch::new(format!("{}-app-cover", self.id), m.use_cover_theme)
-                                .settings_style().size(BohrSwitchSize::Md)
-                                .on_toggle(move |v, w, a| {
-                                    if let Some(cb) = &on_tog_cov {
-                                        cb("useCoverTheme", v, w, a);
-                                    }
-                                })
-                                .into_any_element(),
                             false,
                         ),
                     ))
@@ -1104,7 +1065,7 @@ impl SettingsPageView {
             .child(
                 div()
                     .w_full()
-                    .p(px(22.0))
+                    .p(px(super::helpers::CARD_INSET))
                     .rounded(px(18.0))
                     .bg(card_bg)
                     .border_1()
@@ -1112,13 +1073,7 @@ impl SettingsPageView {
                     .flex()
                     .flex_col()
                     .gap(px(8.0))
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(ink)
-                            .child(l(locale, "文字与排版", "Typography & Density")),
-                    )
+                    .child(super::helpers::group_heading(l(locale, "文字与排版", "Typography & Density"), ink))
                     .child(self.target(
                         "global-font",
                         row_item(
@@ -1153,7 +1108,7 @@ impl SettingsPageView {
                             true,
                         ),
                     ))
-                    .child(row_item(
+                    .child(self.target("local-font", row_item(
                         l(locale, "本机字体名称", "Local Font Name"),
                         l(
                             locale,
@@ -1177,7 +1132,7 @@ impl SettingsPageView {
                             .w(px(220.0))
                             .into_any_element(),
                         true,
-                    ))
+                    )))
                     .child(self.target(
                         "font-rendering",
                         row_item(
@@ -1193,7 +1148,7 @@ impl SettingsPageView {
                                 rend_options,
                             )
                             .open(app.rendering_menu_open)
-                            .w(px(196.0))
+                            .w(px(220.0))
                             .on_toggle(move |open, w, a| {
                                 if let Some(cb) = &cb_rend_tog {
                                     cb(AppearanceSettingsCommand::ToggleRenderingMenu(open), w, a);
@@ -1227,7 +1182,7 @@ impl SettingsPageView {
                                 dens_options,
                             )
                             .open(app.density_menu_open)
-                            .w(px(196.0))
+                            .w(px(220.0))
                             .on_toggle(move |open, w, a| {
                                 if let Some(cb) = &cb_dens_tog {
                                     cb(AppearanceSettingsCommand::ToggleDensityMenu(open), w, a);

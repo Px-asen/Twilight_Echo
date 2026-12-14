@@ -17,7 +17,9 @@ impl SettingsPageView {
         &self,
         f: &PluginSettingsFormModel,
         p: &WorkspacePalette,
+        locale: crate::UiLocale,
     ) -> AnyElement {
+        use crate::l;
         let field = |name: &str| f.fields.iter().find(|x| x.key == name);
         let ui = self.actions.plugin_forms.clone();
         let owner = f.owner();
@@ -98,7 +100,7 @@ impl SettingsPageView {
         let cb = ui.on_change_field.clone();
         let filter = BohrInput::new("we-picker-filter", input)
             .w(px(110.))
-            .placeholder("筛选…")
+            .placeholder(l(locale, "筛选…", "Filter…"))
             .on_change(move |v, w, c| {
                 if let Some(cb) = &cb {
                     cb(o.clone(), "filter".into(), v, w, c)
@@ -147,18 +149,18 @@ impl SettingsPageView {
             .border_color(p.card_border)
             .pt(px(9.));
         for (k, label, cmd) in [
-            ("$submit", "应用".to_owned(), f.submit.clone()),
+            ("$submit", l(locale, "应用", "Apply").to_owned(), f.submit.clone()),
             (
                 "pause",
-                field("pause").map_or_else(|| "暂停".into(), |v| v.label.clone()),
+                field("pause").map_or_else(|| l(locale, "暂停", "Pause").into(), |v| v.label.clone()),
                 Some("we.appearance.pause".into()),
             ),
             (
                 "interact",
-                field("interact").map_or_else(|| "交互".into(), |v| v.label.clone()),
+                field("interact").map_or_else(|| l(locale, "交互", "Interact").into(), |v| v.label.clone()),
                 field("interact").map(|f| f.command.clone()),
             ),
-            ("stop", "关闭".into(), Some("we.appearance.stop".into())),
+            ("stop", l(locale, "关闭", "Stop").into(), Some("we.appearance.stop".into())),
         ] {
             let Some(cmd) = cmd else { continue };
             let cb = ui.on_button_action.clone();
@@ -207,10 +209,10 @@ impl SettingsPageView {
                     div()
                         .text_size(px(13.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child("壁纸属性"),
+                        .child(l(locale, "壁纸属性", "Wallpaper properties")),
                 )
                 .child(
-                    BohrButton::new("we-picker-resetProperties", "恢复默认")
+                    BohrButton::new("we-picker-resetProperties", l(locale, "恢复默认", "Reset to defaults"))
                         .size(BohrButtonSize::Sm)
                         .variant(BohrButtonVariant::Secondary)
                         .disabled(f.busy)
@@ -435,13 +437,13 @@ impl SettingsPageView {
                                 div()
                                     .text_size(px(14.))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child("动态壁纸"),
+                                    .child(l(locale, "动态壁纸", "Live wallpaper")),
                             )
                             .child(
                                 div()
                                     .text_size(px(12.))
                                     .text_color(p.fg_muted)
-                                    .child("Wallpaper Engine · 自动静音"),
+                                    .child(l(locale, "Wallpaper Engine · 自动静音", "Wallpaper Engine · Auto-mute")),
                             ),
                     )
                     .child(
@@ -452,7 +454,7 @@ impl SettingsPageView {
                     ),
             )
             .child(row(
-                "壁纸",
+                l(locale, "壁纸", "Wallpaper"),
                 div()
                     .flex()
                     .gap(px(6.))
@@ -460,11 +462,11 @@ impl SettingsPageView {
                     .child(slot(select("wallpaper")))
                     .into_any_element(),
             ))
-            .child(row("画质", select("quality")))
-            .child(row("迷你播放器", coverage("miniCover")))
-            .child(row("播放页", coverage("playbackBg")))
+            .child(row(l(locale, "画质", "Quality"), select("quality")))
+            .child(row(l(locale, "迷你播放器", "Mini player"), coverage("miniCover")))
+            .child(row(l(locale, "播放页", "Now playing"), coverage("playbackBg")))
             .child(row(
-                "填充 / 暗化",
+                l(locale, "填充 / 暗化", "Fit / Dimming"),
                 div()
                     .flex()
                     .gap(px(6.))
@@ -473,14 +475,14 @@ impl SettingsPageView {
                     .into_any_element(),
             ))
             .child(row(
-                "位置 X / Y / Z",
+                l(locale, "位置 X / Y / Z", "Position X / Y / Z"),
                 div()
                     .flex()
                     .gap(px(8.))
                     .children(["offsetX", "offsetY", "offsetZ"].map(|k| slot(slider(k))))
                     .into_any_element(),
             ))
-            .child(row("缩放", slider("zoom")))
+            .child(row(l(locale, "缩放", "Zoom"), slider("zoom")))
             .children(has_props.then_some(properties))
             .child(footer)
             .into_any_element()

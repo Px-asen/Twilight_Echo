@@ -110,17 +110,6 @@ pub(super) fn ink_of(key: SettingsSectionKey, dark: bool) -> Hsla {
     }
 }
 
-pub(super) fn group_word(group: SettingsSectionGroup, locale: UiLocale) -> &'static str {
-    match group {
-        SettingsSectionGroup::Start => l(locale, "常规", "General"),
-        SettingsSectionGroup::Interface => l(locale, "界面", "Interface"),
-        SettingsSectionGroup::Sound => l(locale, "声音", "Sound"),
-        SettingsSectionGroup::Library => l(locale, "音乐库", "Library"),
-        SettingsSectionGroup::Connect => l(locale, "连接", "Connections"),
-        SettingsSectionGroup::System => l(locale, "系统", "System"),
-    }
-}
-
 // ---------------------------------------------------------------------------------------------
 // Time
 // ---------------------------------------------------------------------------------------------
@@ -825,7 +814,7 @@ impl SettingsPageView {
             .child(div().size(px(9.)).rounded_full().border_2().border_color(ink.spark))
             .child(div().font_weight(FontWeight::SEMIBOLD).text_color(wh.opacity(0.92)).child(l(locale, "设置", "Settings")))
             .child(div().child("·"))
-            .child(div().child(group_word(info.group, locale)));
+            .child(div().child(info.group.localized_label(locale)));
         let title = div()
             .text_size(px(if compact { 34. } else { 42. }))
             .line_height(px(if compact { 42. } else { 52. }))
@@ -841,7 +830,8 @@ impl SettingsPageView {
             .child(info.localized_description(locale))
             .css_scope("p", &["settings-page-description"])
             .observe_bounds(|b, _, c| crate::audit::record("settings-page-description".into(), vec![b], c));
-        let mut facts = div().flex().flex_wrap().gap(px(8.));
+        // Reserve one line even without status chips so headings stay on the same baseline.
+        let mut facts = div().h(px(28.)).flex().gap(px(8.));
         for (i, fact) in self.echo_facts(locale).into_iter().enumerate() {
             let kf = f.out(0.26 + i as f32 * 0.06, 0.7);
             facts = facts.child(rise(
@@ -861,7 +851,7 @@ impl SettingsPageView {
                     .child(div().min_w_0().truncate().child(fact)),
                 kf,
                 f.travel(10.),
-            ));
+            ).min_w_0());
         }
         let words = div()
             .relative()
@@ -869,9 +859,9 @@ impl SettingsPageView {
             .flex()
             .flex_col()
             .justify_between()
-            .px(px(if compact { 26. } else { 38. }))
+            .px(px(helpers::CARD_INSET + helpers::ROW_INSET + 1.))
             .py(px(if compact { 24. } else { 30. }))
-            .max_w(gpui::relative(if compact { 0.86 } else { 0.58 }))
+            .max_w(gpui::relative(if compact { 0.65 } else { 0.58 }))
             .child(rise(kicker, f.out(0.04, 0.7), travel))
             .child(
                 div()

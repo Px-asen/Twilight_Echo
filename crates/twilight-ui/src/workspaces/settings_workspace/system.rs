@@ -953,7 +953,7 @@ impl SettingsPageView {
             .child(
                 div()
                     .w_full()
-                    .p(px(22.0))
+                    .p(px(super::helpers::CARD_INSET))
                     .rounded(px(20.0))
                     .bg(card_bg)
                     .border(border_width)
@@ -962,13 +962,7 @@ impl SettingsPageView {
                     .flex()
                     .flex_col()
                     .gap(px(8.0))
-                    .child(
-                        div()
-                            .text_size(px(14.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(ink)
-                            .child(crate::l(locale, "运行与性能", "Runtime & Performance")),
-                    )
+                    .child(super::helpers::group_heading(crate::l(locale, "运行与性能", "Runtime & Performance"), ink))
                     .child(self.target(
                         "setting-hardware-acceleration",
                         self.bool_toggle(
@@ -985,21 +979,20 @@ impl SettingsPageView {
                                 "Use GPU acceleration for UI rendering, animations, and blur; falls back to low-power compositing when off.",
                             ),
                             m.hardware_acceleration,
-                        ),
+                        ).border_b_1().border_color(border_c),
                     ))
                     .child(self.target(
                         "telemetry-enabled",
-                        labeled_switch_row(
-                            format!("{}-b-telemetryEnabled", self.id),
-                            crate::l(locale, "匿名使用统计", "Anonymous Telemetry"),
-                            crate::l(
+                        super::helpers::settings_row(
+                            super::helpers::row_copy(crate::l(locale, "匿名使用统计", "Anonymous Telemetry"), crate::l(
                                 locale,
                                 "仅在应用启动与播放会话结束时发送匿名版本与累计听歌时长，不包含曲目信息、本地路径或账号数据。",
                                 "Sends only anonymous version and cumulative listening time at launch and session end; no track info, paths, or account data.",
-                            ),
-                            telemetry_enabled,
-                            false,
-                            move |v, w, a| {
+                            ), pal.fg, pal.fg_muted),
+                            crate::controls::BohrSwitch::new(format!("{}-b-telemetryEnabled", self.id), telemetry_enabled)
+                            .size(crate::controls::BohrSwitchSize::Md)
+                            .accessible_name(crate::l(locale, "匿名使用统计", "Anonymous Telemetry"))
+                            .on_toggle(move |v, w, a| {
                                 ui_for_tel.update(a, |st, _| {
                                     st.diag_snapshot.telemetry_enabled = v;
                                     st.diag_loaded_at = None;
@@ -1008,15 +1001,16 @@ impl SettingsPageView {
                                     cb("telemetryEnabled", v, w, a);
                                 }
                                 w.refresh();
-                            },
-                            pal,
+                            }),
                         ),
                     )),
             )
-            .child(
+            .child(self.target("afterglow",
                 workspace_card("settings-afterglow", pal)
+                    .p(px(super::helpers::CARD_INSET))
                     .child(
                         div()
+                            .px(px(super::helpers::ROW_INSET))
                             .flex()
                             .items_center()
                             .gap(px(24.0))
@@ -1061,6 +1055,7 @@ impl SettingsPageView {
                             .justify_between()
                             .gap(px(24.0))
                             .py(px(16.0))
+                            .px(px(super::helpers::ROW_INSET))
                             .child(
                                 div()
                                     .flex_1()
@@ -1135,7 +1130,7 @@ impl SettingsPageView {
                         ),
                         m.window_lifecycle.unload_hidden,
                     )),
-            );
+            ));
 
         // 2. 日志与问题排查 (`DiagnosticsSettingsSection`)
         let act_open_logs = emit_sys(SystemSettingsCommand::OpenLogsDir);
@@ -2225,9 +2220,9 @@ impl SettingsPageView {
         }else{dev_card=dev_card.child(self.disclosure("developer-options",None));}
 
         pane = pane
-            .child(diag_card)
             .child(backup_card)
             .child(self.target("plugin-settings", plugin_card))
+            .child(self.target("diagnostics", diag_card))
             .child(self.disclosure_flow.wrap("developer-options-card",dev_card));
         pane
     }

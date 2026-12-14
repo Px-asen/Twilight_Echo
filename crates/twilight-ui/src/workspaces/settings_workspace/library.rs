@@ -387,14 +387,7 @@ impl SettingsPageView {
                         .flex_col()
                         .text_color(ink)
                         .css_scope("section", &["glass-card","preview-section"]).css_id("library")
-                        .child(
-                            div()
-                                .text_size(px(14.0))
-                                .line_height(px(21.0))
-                                .mb(px(8.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(crate::l(locale, "本地媒体库", "Local Library")),
-                        )
+                        .child(super::helpers::group_heading(crate::l(locale, "本地媒体库", "Local Library"), ink).mb(px(8.)))
                         .child(self.target("library-folders",
                             div()
                                 .flex()

@@ -1720,7 +1720,9 @@ impl TwilightDesktopApp {
     ) {
         match event {
             AppEvent::AudioRouteSaved(r)=>{self.wizard.route_pending=false;if let Err(e)=r{self.report_error(e,cx)}self.refresh_settings_projection();},
-            AppEvent::OnboardingOpen=>self.open_welcome(twilight_pages::welcome::WelcomeReason::Replay,window,cx),
+            AppEvent::OnboardingOpen | AppEvent::GeneralSettings(GeneralSettingsCommand::ReplayWelcome) => {
+                self.open_welcome(twilight_pages::welcome::WelcomeReason::Replay, window, cx);
+            }
             AppEvent::OnboardingResult(reply)=>self.onboarding_result(reply,window,cx),
             AppEvent::SettingsTarget(section, anchor) => {
                 let clear_fallback_notice =
@@ -2303,9 +2305,6 @@ impl TwilightDesktopApp {
                 if let Ok(mut state) = self.shared.lock() {
                     state.settings_workspace.language_ui.open = open;
                 }
-            }
-            AppEvent::GeneralSettings(GeneralSettingsCommand::ReplayWelcome) => {
-                self.open_welcome(twilight_pages::welcome::WelcomeReason::Replay, window, cx);
             }
             AppEvent::GeneralSettings(command) => {
                 if let Some(runtime) = self.runtime.clone() {

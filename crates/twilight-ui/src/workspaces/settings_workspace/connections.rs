@@ -543,56 +543,22 @@ impl SettingsPageView {
                            substatus: Option<(String, bool)>,
                            right: AnyElement,
                            has_border: bool| {
-            div()
-                .w_full()
-                .py(px(12.0))
+            let copy = super::helpers::row_copy(title, desc, ink, muted)
+                .when_some(substatus, |d, (text, is_err)| {
+                    d.child(div().text_size(px(11.5)).text_color(if is_err {
+                        pal.danger
+                    } else {
+                        Hsla::from(muted)
+                    }).child(text))
+                });
+            super::helpers::settings_row(copy, right)
                 .when(has_border, |d| d.border_b_1().border_color(border_c))
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(20.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.0))
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .text_size(px(14.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(ink)
-                                .child(title),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .line_height(px(18.5))
-                                .text_color(muted)
-                                .child(desc),
-                        )
-                        .when_some(substatus, |d, (text, is_err)| {
-                            d.child(
-                                div()
-                                    .text_size(px(11.5))
-                                    .text_color(if is_err {
-                                        pal.danger
-                                    } else {
-                                        Hsla::from(muted)
-                                    })
-                                    .child(text),
-                            )
-                        }),
-                )
-                .child(div().flex_shrink_0().child(right))
         };
 
         // 1. 播放控制 (SMTC + Taskbar Thumbar)
         let playback_card = div()
             .w_full()
-            .p(px(22.0))
+            .p(px(super::helpers::CARD_INSET))
             .rounded(px(20.0))
             .bg(card_bg)
             .border(border_width)
@@ -601,19 +567,11 @@ impl SettingsPageView {
             .flex()
             .flex_col()
             .gap(px(4.0))
-            .child(
-                div()
-                    .text_size(px(14.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(ink)
-                    .mb(px(4.0))
-                    .child(crate::l(locale, "播放控制", "Playback Controls")),
-            )
+            .child(super::helpers::group_heading(crate::l(locale, "系统媒体控制", "System Media Controls"), ink).mb(px(4.)))
             .child(self.target(
                 "system-media",
                 div()
                     .w_full()
-                    .pb(px(10.0))
                     .border_b_1()
                     .border_color(border_c)
                     .child(self.bool_toggle(
@@ -630,7 +588,7 @@ impl SettingsPageView {
             ))
             .child(self.target(
                 "taskbar-controls",
-                div().w_full().pt(px(4.0)).child(self.bool_toggle(
+                self.bool_toggle(
                     pal,
                     "taskbarThumbarButtonsEnabled",
                     crate::l(locale, "任务栏缩略图按钮", "Taskbar Thumbnail Controls"),
@@ -640,7 +598,7 @@ impl SettingsPageView {
                         "Hover over the Windows taskbar icon to skip, play/pause, or favorite tracks.",
                     ),
                     c.taskbar_thumbar_buttons_enabled,
-                )),
+                ),
             ));
 
         // 2. 账号状态 & 听歌记录
@@ -648,7 +606,7 @@ impl SettingsPageView {
         let ncm_disabled = !c.ncm_sync_available && !c.ncm_sync_enabled;
         let account_card = div()
             .w_full()
-            .p(px(22.0))
+            .p(px(super::helpers::CARD_INSET))
             .rounded(px(20.0))
             .bg(card_bg)
             .border(border_width)
@@ -657,23 +615,11 @@ impl SettingsPageView {
             .flex()
             .flex_col()
             .gap(px(4.0))
-            .child(
-                div()
-                    .text_size(px(14.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(ink)
-                    .mb(px(4.0))
-                    .child(crate::l(
-                        locale,
-                        "账号状态与听歌记录",
-                        "Account Status & Scrobbling",
-                    )),
-            )
+            .child(super::helpers::group_heading(crate::l(locale, "网易云账号与听歌记录", "NetEase Account & Scrobbling"), ink).mb(px(4.)))
             .child(self.target(
                 "check-login",
                 div()
                     .w_full()
-                    .pb(px(10.0))
                     .border_b_1()
                     .border_color(border_c)
                     .child(self.bool_toggle(

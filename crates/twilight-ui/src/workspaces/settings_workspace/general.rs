@@ -44,68 +44,25 @@ impl SettingsPageView {
         let close_value = self.actions.on_window_lifecycle.clone();
         let language_menu = self.actions.on_general.clone();
         let language_value = self.actions.on_general.clone();
-        let row_item =
-            |id: &'static str, title: &str, sub: &str, right: AnyElement, has_border: bool| {
-                let focused = self
-                    .anchors
-                    .as_ref()
-                    .and_then(|a| a.markers.get(id))
-                    .is_some_and(|f| f.contains_focused(window, cx));
-                self.target(
-                    id,
-                    div()
-                        .w_full()
-                        .child(
-                            div()
-                                .w_full()
-                                .px(px(16.))
-                                .py(px(14.))
-                                .rounded(px(12.))
-                                .when(focused, |d| {
-                                    d.bg(row_focus_bg).shadow(vec![gpui::BoxShadow {
-                                        color: focus_ring.opacity(0.54),
-                                        offset: gpui::point(px(2.), px(0.)),
-                                        blur_radius: px(0.),
-                                        spread_radius: px(0.),
-                                        inset: true,
-                                    }])
-                                })
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(24.0))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(4.0))
-                                        .flex_1()
-                                        .min_w_0()
-                                        .child(
-                                            div()
-                                                .text_size(px(15.0))
-                                                .line_height(px(21.))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(ink)
-                                                .child(title.to_owned()),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(12.0))
-                                                .line_height(px(19.8))
-                                                .font_weight(FontWeight::NORMAL)
-                                                .text_color(muted)
-                                                .child(sub.to_owned()),
-                                        ),
-                                )
-                                .child(div().flex_shrink_0().child(right)),
-                        )
-                        .when(has_border, |this| {
-                            this.child(div().h(px(1.)).w_full().bg(border_c))
-                        }),
-                )
-            };
+        let row_item = |id: &'static str, title: &str, sub: &str, right: AnyElement, has_border: bool| {
+            let focused = self.anchors.as_ref()
+                .and_then(|a| a.markers.get(id))
+                .is_some_and(|f| f.contains_focused(window, cx));
+            let row = super::helpers::settings_row(super::helpers::row_copy(title, sub, ink, muted), right)
+                .rounded(px(12.))
+                .when(focused, |d| {
+                    d.bg(row_focus_bg).shadow(vec![gpui::BoxShadow {
+                        color: focus_ring.opacity(0.54),
+                        offset: gpui::point(px(2.), px(0.)),
+                        blur_radius: px(0.),
+                        spread_radius: px(0.),
+                        inset: true,
+                    }])
+                });
+            self.target(id, div().w_full().child(row).when(has_border, |d| {
+                d.child(div().h(px(1.)).w_full().bg(border_c))
+            }))
+        };
         let seg_pill = |id: &'static str,
                         command: GeneralSettingsCommand,
                         icon: &'static str,
@@ -163,15 +120,7 @@ impl SettingsPageView {
                 .gap(px(4.))
                 .flex_shrink_0()
         };
-        let section_heading = |title: &'static str| {
-            div()
-                .text_size(px(14.))
-                .line_height(px(21.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(ink)
-                .mb(px(8.))
-                .child(title)
-        };
+        let section_heading = |title: &str| super::helpers::group_heading(title, ink).mb(px(8.));
         pane = pane.child(
                     div()
                         // Let the focused control handle Enter/Space; Space must not also reach
@@ -195,14 +144,28 @@ impl SettingsPageView {
                         .flex()
                         .flex_col()
                         .css_scope("section", &["glass-card","preview-section"]).css_id("general")
-                        .child(section_heading(crate::l(locale, "界面", "Interface")))
+                        .child(section_heading(crate::l(locale, "语言与界面", "Language & Interface")))
+                        .child(row_item(
+                            "language",
+                            &m.language_ui.title,
+                            &m.language_ui.description,
+                            BohrSelect::new("settings-language", m.language.clone(), vec![
+                                SelectOption::new("system", m.language_ui.system_label.clone()),
+                                SelectOption::new("zh-CN", m.language_ui.chinese_label.clone()),
+                                SelectOption::new("en-US", m.language_ui.english_label.clone())])
+                                .settings_style().css_classes(&["preview-select"]).w(px(216.)).open(m.language_ui.open)
+                                .on_toggle(move |open, w, cx| { if let Some(callback) = &language_menu { callback(GeneralSettingsCommand::LanguageMenu(open), w, cx); } })
+                                .on_select(move |value, w, cx| { if let Some(callback) = &language_value { callback(GeneralSettingsCommand::Language(value.to_string()), w, cx); } })
+                                .into_any_element(),
+                            true,
+                        ))
                         .child(row_item(
                             "frontend-edition",
                             crate::l(locale, "界面风格", "Interface style"),
                             crate::l(
                                 locale,
                                 "新版以封面色彩和海报式排版组织页面；经典版保留原来的卡片布局。切换立即生效。",
-                                "The new interface builds pages from cover colour and poster type; Classic keeps the original card layouts. Changes apply immediately.",
+                                "New uses cover colors and bold typography. Classic keeps the original cards. Changes apply immediately.",
                             ),
                             segment()
                                 .child(seg_pill(
@@ -220,47 +183,16 @@ impl SettingsPageView {
                                     m.frontend_edition == "classic",
                                 ))
                                 .into_any_element(),
-                            true,
-                        ))
-                        .child(row_item(
-                            "welcome-screen",
-                            crate::l(locale, "欢迎页", "Welcome screen"),
-                            crate::l(
-                                locale,
-                                "再看一次开场动画，并重新选择界面风格。",
-                                "Watch the opening again and choose an interface style.",
-                            ),
-                            self.target("replay-welcome",div().id("replay-welcome").focusable().tab_stop(true).focus_visible(move |style|style.border_color(focus_ring)).role(gpui::Role::Button).aria_label(crate::l(locale, "重新观看欢迎页", "Replay welcome screen")).cursor_pointer()
-                            .on_click({let cb=self.actions.on_general.clone();move|_,w,a|if let Some(cb)=&cb{cb(GeneralSettingsCommand::ReplayWelcome,w,a)}})
-                                .px(px(14.0))
-                                .h(px(34.0))
-                                .rounded_full()
-                                .bg(if dark { rgb(0x282827) } else { rgb(0xeef0f3) })
-                                .border(border_width)
-                                .border_color(border_c)
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(6.0))
-                                .text_size(px(13.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(ink)
-                                .child(ui_svg_icon(ui_svgs::SPARKLES, px(12.5), ink))
-                                .child(crate::l(locale, "重新观看", "Replay"))
-                                .css_scope("button", &["soft-button"])
-                                .style_states(move |button, css| button.hover(move |style| {
-                                    css.hover(style.bg(if dark { rgb(0x323230) } else { rgb(0xe2e5ea) }))
-                                }))).into_any_element(),
                             false,
                         ))
-                        .child(div().mt(px(24.)).child(section_heading(crate::l(locale, "操作习惯", "Behavior"))))
+                        .child(div().mt(px(24.)).child(section_heading(crate::l(locale, "列表与首页", "Track List & Home"))))
                         .child(row_item(
                             "track-activation",
                             crate::l(locale, "歌曲列表播放方式", "Track list playback"),
                             crate::l(
                                 locale,
                                 "选择普通左键单击还是双击播放；右键始终只打开菜单，不改变选中状态。",
-                                "Choose single-click or double-click to play; right-click always opens the context menu without changing selection.",
+                                "Choose how to play a track. Right-click opens the menu without changing your selection.",
                             ),
                             segment()
                                 .child(seg_pill(
@@ -278,16 +210,15 @@ impl SettingsPageView {
                                     m.track_activation_mode == "doubleClick",
                                 ))
                                 .into_any_element(),
-                            false,
+                            true,
                         ))
-                        .child(div().mt(px(24.)).child(section_heading(crate::l(locale, "启动与窗口", "Startup & Window"))))
                         .child(row_item(
                             "home-page-mode",
                             crate::l(locale, "首页内容模式", "Home page mode"),
                             crate::l(
                                 locale,
-                                "选择首页展示本地音乐为主还是流媒体为主的内容；自动模式下无本地音乐时显示流媒体首页。",
-                                "Choose whether Home prioritizes local music or streaming; Auto shows Streaming Home when no local music is present.",
+                                "自动模式优先显示本地音乐，曲库为空时显示流媒体。",
+                                "Auto shows local music unless your library is empty.",
                             ),
                             segment()
                                 .child(seg_pill(
@@ -312,8 +243,9 @@ impl SettingsPageView {
                                     m.home_page_mode == "streaming",
                                 ))
                                 .into_any_element(),
-                            true,
+                            false,
                         ))
+                        .child(div().mt(px(24.)).child(section_heading(crate::l(locale, "启动与窗口", "Startup & Window"))))
                         .child(row_item(
                             "launch-at-login",
                             crate::l(locale, "开机自动启动", "Launch at startup"),
@@ -326,20 +258,6 @@ impl SettingsPageView {
                                         cb("launchAtLogin", v, w, a);
                                     }
                                 })
-                                .into_any_element(),
-                            true,
-                        ))
-                        .child(row_item(
-                            "language",
-                            &m.language_ui.title,
-                            &m.language_ui.description,
-                            BohrSelect::new("settings-language", m.language.clone(), vec![
-                                SelectOption::new("system", m.language_ui.system_label.clone()),
-                                SelectOption::new("zh-CN", m.language_ui.chinese_label.clone()),
-                                SelectOption::new("en-US", m.language_ui.english_label.clone())])
-                                .settings_style().css_classes(&["preview-select"]).w(px(200.)).open(m.language_ui.open)
-                                .on_toggle(move |open, w, cx| { if let Some(callback) = &language_menu { callback(GeneralSettingsCommand::LanguageMenu(open), w, cx); } })
-                                .on_select(move |value, w, cx| { if let Some(callback) = &language_value { callback(GeneralSettingsCommand::Language(value.to_string()), w, cx); } })
                                 .into_any_element(),
                             true,
                         ))
@@ -363,11 +281,21 @@ impl SettingsPageView {
                             crate::l(locale, "欢迎向导", "Welcome Tour"),
                             crate::l(
                                 locale,
-                                "重新走一遍首次使用引导：外观、听歌偏好、曲库与声音设置。",
-                                "Walk through first-time setup again: appearance, listening preferences, library, and audio settings.",
+                                "重看开场动画，选择界面风格。也可以继续设置听歌偏好、曲库和声音。",
+                                "Replay the opening and choose an interface style. You can also continue setting up your listening preferences, library, and audio.",
                             ),
                             self.target("reopen-onboarding",div().id("reopen-onboarding").focusable().tab_stop(true).focus_visible(move |style|style.border_color(focus_ring)).role(gpui::Role::Button).aria_label(crate::l(locale, "重新打开欢迎向导", "Reopen Welcome Tour")).cursor_pointer()
-                            .on_click({let cb=self.actions.on_reopen_onboarding.clone();move|_,w,a|if let Some(cb)=&cb{cb(w,a)}})
+                                .on_click({
+                                    let reopen = self.actions.on_reopen_onboarding.clone();
+                                    let general = self.actions.on_general.clone();
+                                    move |_, window, cx| {
+                                        if let Some(cb) = &reopen {
+                                            cb(window, cx);
+                                        } else if let Some(cb) = &general {
+                                            cb(GeneralSettingsCommand::ReplayWelcome, window, cx);
+                                        }
+                                    }
+                                })
                                 .px(px(14.0))
                                 .h(px(34.0))
                                 .rounded_full()

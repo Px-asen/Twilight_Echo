@@ -466,32 +466,12 @@ pub(crate) fn overview_system_meta_for(m: &SettingsPageModel, locale: UiLocale) 
     }
 }
 
-pub(crate) fn overview_directory_groups()
--> Vec<(&'static str, Vec<&'static SettingsSectionInfo>)> {
-    overview_directory_groups_for(UiLocale::ZhCn)
-}
-
-pub(crate) fn overview_directory_groups_for(
+fn overview_directory_groups_for(
     locale: UiLocale,
-) -> Vec<(&'static str, Vec<&'static SettingsSectionInfo>)> {
-    let groups = [
-        (SettingsSectionGroup::Start, l(locale, "常规", "General")),
-        (SettingsSectionGroup::Interface, l(locale, "界面", "Interface")),
-        (SettingsSectionGroup::Sound, l(locale, "声音", "Sound")),
-        (SettingsSectionGroup::Library, l(locale, "音乐库", "Library")),
-        (SettingsSectionGroup::Connect, l(locale, "连接", "Connections")),
-        (SettingsSectionGroup::System, l(locale, "系统", "System")),
-    ];
-    groups
-        .into_iter()
-        .filter_map(|(group, label)| {
-            let items: Vec<&'static SettingsSectionInfo> = ALL_SETTINGS_SECTIONS
-                .iter()
-                .filter(|sec| sec.group == group && sec.key != SettingsSectionKey::Overview)
-                .collect();
-            (!items.is_empty()).then_some((label, items))
-        })
-        .collect()
+) -> impl Iterator<Item = (&'static str, &'static [SettingsSectionInfo])> {
+    ALL_SETTINGS_SECTIONS[1..]
+        .chunk_by(|a, b| a.group == b.group)
+        .map(move |items| (items[0].group.localized_label(locale), items))
 }
 
 fn section_tone_colors(key: SettingsSectionKey, dark: bool, primary: Hsla) -> (Hsla, Hsla) {
@@ -658,35 +638,10 @@ impl SettingsPageView {
             overview_density_label_for(m, locale)
         );
 
-        let control_row =
-            |title: &'static str, sub: &'static str, right: AnyElement, has_border: bool| {
-                div()
-                    .w_full()
-                    .py(px(15.0))
-                    .when(has_border, |this| this.border_b_1().border_color(border_c))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(16.0))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(3.0))
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .text_size(px(13.5))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(ink)
-                                    .child(title),
-                            )
-                            .child(div().text_size(px(12.0)).text_color(muted).child(sub)),
-                    )
-                    .child(div().flex_shrink_0().child(right))
-            };
+        let control_row = |title: &str, sub: &str, right: AnyElement, has_border: bool| {
+            super::helpers::settings_row(super::helpers::row_copy(title, sub, ink, muted), right).px(px(0.)).py(px(15.))
+                .when(has_border, |d| d.border_b_1().border_color(border_c))
+        };
 
         let mut color_pills = div()
             .flex()
@@ -899,9 +854,6 @@ impl SettingsPageView {
                             ),
                     );
                 }
-                if pair.len() == 1 {
-                    row = row.child(div().flex_1().min_w_0());
-                }
                 grid = grid.child(row);
             }
             directory_groups_col = directory_groups_col.child(
@@ -1079,7 +1031,7 @@ impl SettingsPageView {
                         )),
                 )
                 // 全部设置
-                .child(
+                .child(self.target("settings-directory",
                     div()
                         .flex()
                         .flex_col()
@@ -1092,7 +1044,7 @@ impl SettingsPageView {
                                 .child(l(locale, "全部设置", "All Settings")),
                         )
                         .child(directory_groups_col),
-                ),
+                )),
         );
         pane
     }
@@ -1147,15 +1099,21 @@ mod tests {
     }
 
     #[test]
-    fn overview_directory_lists_all_11_non_overview_categories_across_6_groups() {
-        let groups = overview_directory_groups();
-        assert_eq!(groups.len(), 6);
-        let total: usize = groups.iter().map(|(_, items)| items.len()).sum();
-        assert_eq!(total, 11);
-        assert_eq!(groups[0].0, "常规");
-        assert_eq!(groups[0].1[0].key, SettingsSectionKey::General);
-        assert_eq!(groups[5].0, "系统");
-        assert_eq!(groups[5].1[1].key, SettingsSectionKey::Updates);
+    fn directory_follows_navigation_order_in_both_languages() {
+        use SettingsSectionKey::*;
+        assert_eq!(ALL_SETTINGS_SECTIONS[0].key, Overview);
+        for locale in [UiLocale::ZhCn, UiLocale::EnUs] {
+            let groups: Vec<_> = overview_directory_groups_for(locale)
+                .map(|(label, items)| {
+                    assert!(items.iter().all(|s| s.group.localized_label(locale) == label));
+                    items.iter().map(|s| s.key).collect::<Vec<_>>()
+                })
+                .collect();
+            assert_eq!(groups, [
+                vec![General, Hotkeys], vec![Playback, Lyrics], vec![Appearance, Interface],
+                vec![Library, Storage], vec![Connections, System, Updates],
+            ]);
+        }
     }
 
     #[test]

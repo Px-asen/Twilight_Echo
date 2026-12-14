@@ -55,6 +55,7 @@ mod updates;
 
 pub use connections::{BridgeOutputActions, BridgeOutputModel, BridgeOutputPanel};
 pub use hotkeys::validate_binding_candidate as hotkeys_validate_binding;
+pub use navigation::localized_search_title;
 pub use overview::{SettingsQuickSetup, SettingsQuickSetupActions, SettingsQuickSetupModel};
 pub use system::{
     PluginFieldKind, PluginSettingsField, PluginSettingsFormActions, PluginSettingsFormModel,
@@ -479,12 +480,17 @@ impl RenderOnce for SettingsPageView {
             }
             if state.revision != self.model.anchor_revision {
                 state.revision = self.model.anchor_revision;
+                let anchor = self.model.active_anchor.as_deref().map(|id| match id {
+                    "welcome-screen" => "onboarding",
+                    "replay-welcome" => "reopen-onboarding",
+                    _ => id,
+                });
                 state.markers = if self.model.search_anchor_revision == Some(state.revision) {
-                    search_target::markers(self.model.active_anchor.as_deref().unwrap_or(search_target::SECTION), cx)
+                    search_target::markers(anchor.unwrap_or(search_target::SECTION), cx)
                 } else { Rc::default() };
                 state.flash = None;
                 state.targets.clear();
-                state.pending = self.model.active_anchor.clone();
+                state.pending = anchor.map(str::to_owned);
                 if state.pending.is_none() {
                     state.handle.set_offset(gpui::point(px(0.), px(0.)));
                 }

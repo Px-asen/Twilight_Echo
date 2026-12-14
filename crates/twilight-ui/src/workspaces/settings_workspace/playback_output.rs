@@ -14,40 +14,9 @@ impl SettingsPageView {
         control: impl IntoElement,
         sc: &SectionColors,
     ) -> gpui::Div {
-        self.target(
-            id,
-            div()
-                .w_full()
-                .px(px(16.))
-                .py(px(14.))
-                .flex()
-                .items_center()
-                .gap(px(24.))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.))
-                        .child(
-                            div()
-                                .text_size(px(15.))
-                                .line_height(px(21.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(sc.ink)
-                                .child(label.to_owned()),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .line_height(px(19.8))
-                                .text_color(sc.muted)
-                                .child(help.to_owned()),
-                        ),
-                )
-                .child(div().flex_shrink_0().child(control)),
-        )
+        self.target(id, super::helpers::settings_row(
+            super::helpers::row_copy(label, help, sc.ink, sc.muted), control,
+        ))
     }
     fn output_select(
         &self,
@@ -144,12 +113,7 @@ impl SettingsPageView {
             .flex()
             .flex_col()
             .text_color(sc.ink)
-            .child(
-                div()
-                    .text_size(px(14.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(crate::l(locale, "声音输出", "Audio Output")),
-            )
+            .child(super::helpers::group_heading(crate::l(locale, "声音输出", "Audio Output"), sc.ink).mb(px(8.)))
             .child(
                 self.output_row(
                     "audio-device",
