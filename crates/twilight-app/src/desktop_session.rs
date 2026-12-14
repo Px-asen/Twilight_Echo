@@ -194,6 +194,9 @@ impl SessionContext {
         self.publish(cx)
     }
     pub(crate) fn publish(&self,cx:&mut App){
+        if let Some(rt) = &self.runtime {
+            crate::localization::apply_locale(rt.app().resolved_locale(), cx);
+        }
         if let Some(rt)=&self.runtime{let art=rt.artwork().clone();cx.set_global(twilight_ui::PublicCoverDisplay(Arc::new(move|id,edge|art.observe(id,if edge<=64.{twilight_core::ArtworkSize::Row}else if edge<=256.{twilight_core::ArtworkSize::Grid}else if edge<=500.{twilight_core::ArtworkSize::Full}else{twilight_core::ArtworkSize::Scene}))))}
         cx.set_global(self.clone())
     }
@@ -573,7 +576,10 @@ impl DesktopSession {
     ) -> Self {
         let tray = SystemTrayHost::new();
         if !initial_files.is_empty(){context.claim_startup_experience();}
-        let startup = tray.start(None, TrayMenuState::default());
+        let startup = tray.start(None, TrayMenuState {
+            locale: twilight_win32::locale::active_locale(),
+            ..Default::default()
+        });
         let mut error = context.startup_error.clone();
         if let Err(failure) = startup {
             error = Some(format!("托盘启动失败：{failure}"));

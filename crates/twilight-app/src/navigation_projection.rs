@@ -1,5 +1,5 @@
 //! Shared sidebar/editor projection of the persisted original navigation contract.
-use twilight_core::AppCore;
+use twilight_core::{AppCore, AppLocale};
 use twilight_core::navigation::{
     NavigationCatalog, NavigationPageDefinition, NavigationPagePreferences, SidebarEntry, SidebarGroupId,
     build_sidebar_entries, is_navigation_page_visible,
@@ -8,16 +8,19 @@ use twilight_core::navigation::{
 use twilight_shell::view_model::NavigationPageEntry;
 
 pub fn group(id: &str) -> Option<(&'static str, &'static str)> {
-    if matches!(
-        id,
-        "personal-ratings" | "personal-preferences" | "music-versions"
-    ) {
-        return Some(("local-library", "音乐库"));
-    }
-    match sidebar_group_id(id)? {
-        SidebarGroupId::LocalLibrary => Some(("local-library", "音乐库")),
-        SidebarGroupId::Streaming => Some(("streaming", "流媒体音乐")),
-    }
+    group_for(id, AppLocale::ZhCn)
+}
+
+fn group_for(id: &str, locale: AppLocale) -> Option<(&'static str, &'static str)> {
+    let group = match id {
+        "personal-ratings" | "personal-preferences" | "music-versions" => SidebarGroupId::LocalLibrary,
+        _ => sidebar_group_id(id)?,
+    };
+    let key = match group {
+        SidebarGroupId::LocalLibrary => "local-library",
+        SidebarGroupId::Streaming => "streaming",
+    };
+    Some((key, group.label(locale)))
 }
 
 pub fn icon(id: &str) -> &'static str {
@@ -58,9 +61,9 @@ pub fn project_catalog(preferences:&NavigationPagePreferences,catalog:&Navigatio
     let mut result = Vec::new();
     for entry in build_sidebar_entries(&visible) {
         match entry {
-            SidebarEntry::Page(page) => result.push(entry_for(&page, true, catalog)),
+            SidebarEntry::Page(page) => result.push(entry_for(&page, true, catalog, locale)),
             SidebarEntry::Group { pages, .. } => {
-                result.extend(pages.iter().map(|page| entry_for(page, true, catalog)));
+                result.extend(pages.iter().map(|page| entry_for(page, true, catalog, locale)));
             }
         }
     }
@@ -68,13 +71,13 @@ pub fn project_catalog(preferences:&NavigationPagePreferences,catalog:&Navigatio
         ordered
             .iter()
             .filter(|page| !is_navigation_page_visible(page, preferences))
-            .map(|page| entry_for(page, false, catalog)),
+            .map(|page| entry_for(page, false, catalog, locale)),
     );
     result
 }
 
-fn entry_for(page: &NavigationPageDefinition, visible: bool, catalog:&NavigationCatalog) -> NavigationPageEntry {
-    let group = group(&page.id);
+fn entry_for(page: &NavigationPageDefinition, visible: bool, catalog: &NavigationCatalog, locale: AppLocale) -> NavigationPageEntry {
+    let group = group_for(&page.id, locale);
     NavigationPageEntry {
         id: page.id.strip_prefix("plugin:").map(|key|format!("plugin-page:{key}")).unwrap_or_else(||page.id.clone()),
         title: page.title.clone(),

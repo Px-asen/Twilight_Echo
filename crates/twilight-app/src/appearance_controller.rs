@@ -1357,7 +1357,8 @@ fn apply_select_source(key: &str, m: &mut AppearanceWorkspaceModel, dom: &Domain
     }
 }
 
-pub(super) fn page_dock(m: &AppearanceWorkspaceModel) -> Vec<PageDockActionItem> {
+pub(super) fn page_dock(m: &AppearanceWorkspaceModel, locale: twilight_core::AppLocale) -> Vec<PageDockActionItem> {
+    use twilight_core::pick;
     use twilight_theme::ThemeIconSlot::*;
     let blocked = m.pending_leave || m.pending_builtin_source.is_some() || m.workshop_delete.is_some() || !m.source_prompt.is_empty();
     let item = |id: &str, title: &str, icon, active, disabled| PageDockActionItem {
@@ -1366,17 +1367,17 @@ pub(super) fn page_dock(m: &AppearanceWorkspaceModel) -> Vec<PageDockActionItem>
     let dark = m.tone != ThemeTone::PureWhite;
     let layered = m.camera.exploded_3d;
     let mut items = vec![
-        item("toggle-preview-tone", if dark { "深色预览" } else { "浅色预览" }, if dark { NavigationNight } else { NavigationDay }, dark, false),
-        item("toggle-3d-preview", if layered { "2D 预览" } else { "3D 预览" }, NavigationLayers, layered, false),
+        item("toggle-preview-tone", if dark { pick(locale, "深色预览", "Dark preview") } else { pick(locale, "浅色预览", "Light preview") }, if dark { NavigationNight } else { NavigationDay }, dark, false),
+        item("toggle-3d-preview", if layered { pick(locale, "2D 预览", "2D preview") } else { pick(locale, "3D 预览", "3D preview") }, NavigationLayers, layered, false),
     ];
     if m.active_tab == AppearanceWorkspaceTab::Adjust {
-        items.push(item("reset-preview", "重置预览", NavigationHome, false, false));
+        items.push(item("reset-preview", pick(locale, "重置预览", "Reset preview"), NavigationHome, false, false));
     } else {
         let valid = m.active_tab != AppearanceWorkspaceTab::Workshop || m.workshop.can_finish();
         items.extend([
-            item("theme-undo", "撤销主题", NavigationBack, false, !m.can_undo),
-            item("theme-redo", "重做主题", NavigationExpand, false, !m.can_redo),
-            item("theme-apply", "应用主题", LibrarySelected, false, !valid),
+            item("theme-undo", pick(locale, "撤销主题", "Undo"), NavigationBack, false, !m.can_undo),
+            item("theme-redo", pick(locale, "重做主题", "Redo"), NavigationExpand, false, !m.can_redo),
+            item("theme-apply", pick(locale, "应用主题", "Apply theme"), LibrarySelected, false, !valid),
         ]);
     }
     items

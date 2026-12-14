@@ -52,9 +52,20 @@ async fn shot(h: H, name: &str, out: &Path, cx: &mut AsyncApp) -> anyhow::Result
     h.update(cx,|v,w,cx|{
         hidden(w)?;w.render_to_image()?.save(out.join(format!("{name}.png")))?;
         let model=&v.shell.read(cx).model;
+        let locale = model.locale;
+        anyhow::ensure!(v.runtime.as_ref().unwrap().app().resolved_locale() == locale, "{name}: shell language mismatch");
+        let ui = twilight_ui::ActiveLocaleState::current(cx);
+        anyhow::ensure!(ui.code() == locale.tag(), "{name}: GPUI language did not follow the shell");
+        anyhow::ensure!(twilight_win32::locale::active_locale().code() == locale.tag(), "{name}: Windows language mismatch");
+        let songs = model.pages.iter().find(|p| p.id == "allSongs").unwrap();
+        anyhow::ensure!(songs.title == twilight_ui::l(ui, "所有歌曲", "All Songs"));
+        anyhow::ensure!(songs.group_title.as_deref() == Some(twilight_ui::l(ui, "音乐库", "Music Library")));
+        let host = v.dialogs_host.read(cx);
+        anyhow::ensure!(host.palette_context.translator.map(|t| t.locale) == Some(locale));
+        anyhow::ensure!(host.palette_pages.iter().any(|p| p.id == "allSongs" && p.title == songs.title));
         let a=&cx.global::<twilight_ui::audit::NativeUiAudit>().elements;
         fs::write(out.join(format!("{name}.json")),serde_json::to_vec_pretty(&json!({
-            "locale":model.locale,"menuOpen":model.menu_open,"width":w.viewport_size().width.as_f32(),
+            "locale":model.locale,"uiLocale":ui.code(),"menuOpen":model.menu_open,"width":w.viewport_size().width.as_f32(),
             "dock":model.title_center_pills,"settings":v.shared.lock().unwrap().settings_workspace.language_ui,
             "dockBounds":a.iter().filter(|(k,_)|k.starts_with("tb-cpill-")).collect::<std::collections::BTreeMap<_,_>>()
         }))?)?;
@@ -250,6 +261,17 @@ pub fn run(out: PathBuf, mode: Option<&str>) -> anyhow::Result<()> {
                         .timer(Duration::from_millis(900))
                         .await;
                     shot(h, "07-reopen-en", &out, cx).await?;
+                    click(h, "settings-language-trigger", cx)?;
+                    frame(h, cx).await?;
+                    click(h, "settings-language-opt-1", cx)?;
+                    frame(h, cx).await?;
+                    anyhow::ensure!(rt.app().resolved_locale() == twilight_core::AppLocale::ZhCn);
+                    shot(h, "09-back-zh", &out, cx).await?;
+                    click(h, "settings-language-trigger", cx)?;
+                    frame(h, cx).await?;
+                    click(h, "settings-language-opt-2", cx)?;
+                    frame(h, cx).await?;
+                    anyhow::ensure!(rt.app().resolved_locale() == twilight_core::AppLocale::EnUs);
                 } else {
                     pointer(h, "tb-settings", false, cx)?;
                     cx.background_executor()
@@ -270,6 +292,26 @@ pub fn run(out: PathBuf, mode: Option<&str>) -> anyhow::Result<()> {
                         .timer(Duration::from_millis(900))
                         .await;
                     shot(h, "02-en", &out, cx).await?;
+                    h.update(cx, |v, _, cx| {
+                        v.dialogs_host.update(cx, |host, _| {
+                            host.model.active_dialog = Some(DialogKind::CommandPalette);
+                            host.model.command_query = ">".into();
+                        });
+                        v.refresh_palette(cx);
+                        let rows = &v.dialogs_host.read(cx).model.command_palette.rows;
+                        anyhow::ensure!(rows.iter().any(|r| r.title == "Open All Songs"));
+                        anyhow::ensure!(rows.iter().any(|r| r.title == "Open Zones"));
+                        Ok::<_, anyhow::Error>(())
+                    })??;
+                    shot(h, "02-palette-en", &out, cx).await?;
+                    h.update(cx, |v, _, cx| {
+                        v.dialogs_host.update(cx, |host, cx| {
+                            host.model.active_dialog = None;
+                            host.model.command_query.clear();
+                            cx.notify();
+                        });
+                    })?;
+                    frame(h, cx).await?;
                     pointer(h, "tb-appearance", true, cx)?;
                     frame(h, cx).await?;
                     shot(h, "03-dock-wide", &out, cx).await?;

@@ -274,7 +274,7 @@ use crate::screenshot_tour::{
     EXTRA_TOUR_SCENES, TOUR_SCENES, TourCaptureTarget, TourSceneId, TourSceneSpec,
 };
 use crate::seed::{
-    SeededStateBundle, TourCoverAssets, build_palette_pages, build_production_state_bundle,
+    SeededStateBundle, TourCoverAssets, build_palette_pages_for, build_production_state_bundle,
     build_seeded_state_bundle,
 };
 
@@ -792,6 +792,7 @@ impl TwilightDesktopApp {
             .then(|| cx.try_global::<SessionContext>().cloned())
             .flatten();
         let runtime = context.as_ref().and_then(|context| context.runtime.clone());
+        let locale = runtime.as_ref().map(|rt| rt.app().resolved_locale()).unwrap_or_default();
         let event_queue = context
             .as_ref()
             .map(|context| context.events.clone())
@@ -846,8 +847,11 @@ impl TwilightDesktopApp {
         let dialogs_host = {
             let q = event_queue.clone();
             let model = bundle.dialogs.clone();
-            let palette_pages = build_palette_pages();
-            let palette_ctx = CommandPaletteContext::default();
+            let palette_pages = build_palette_pages_for(locale);
+            let palette_ctx = CommandPaletteContext {
+                translator: Some(twilight_core::Translator::new(locale)),
+                ..Default::default()
+            };
             cx.new(|_| {
                 DialogsHostView::new(
                     model,
@@ -932,13 +936,16 @@ impl TwilightDesktopApp {
             cx.global::<ActiveThemeState>().liquid_glass.playbar_enabled;
         shell_model.menu_open = false;
         shell_model.active_page_id = "local-home".into();
-        shell_model.active_route_title = "主页".into();
-        shell_model.pages = crate::navigation_projection::project(
+        shell_model.locale = locale;
+        shell_model.pages = crate::navigation_projection::project_catalog(
             &runtime
                 .as_ref()
                 .map(|runtime| runtime.app().settings().snapshot().navigation_pages)
                 .unwrap_or_default(),
+            &Default::default(),
+            locale,
         );
+        shell_model.active_route_title = page_title_for_id("local-home", &shell_model).into();
         shell_model.expanded_groups = Vec::new();
         for page in shell_model.pages.iter().filter(|page| {
             page.visible && matches!(page.id.as_str(), "analytics" | "radio" | "network")
@@ -1746,6 +1753,27 @@ impl TwilightDesktopApp {
     }
 
     pub(crate) fn sync_shell_chrome(&mut self, cx: &mut Context<Self>) {
+        let locale = self.runtime.as_ref().map(|r| r.app().resolved_locale()).unwrap_or_default();
+        if self.shell.read(cx).model.locale != locale {
+            crate::localization::apply_locale(locale, cx);
+            let prefs = self.runtime.as_ref().map(|rt| rt.app().settings().snapshot().navigation_pages).unwrap_or_default();
+            let pages = crate::navigation_projection::project_catalog(
+                &prefs, &self.dialogs_host.read(cx).model.navigation_editor.catalog, locale,
+            );
+            self.shell.update(cx, |sh, cx| {
+                sh.model.locale = locale;
+                sh.model.pages = pages;
+                sh.model.active_route_title = page_title_for_id(&sh.model.active_page_id, &sh.model).into();
+                cx.notify();
+            });
+            self.dialogs_host.update(cx, |host, cx| {
+                host.palette_context.translator = Some(twilight_core::Translator::new(locale));
+                host.palette_pages = build_palette_pages_for(locale);
+                cx.notify();
+            });
+            self.sync_account_badge(cx);
+            self.refresh_palette(cx);
+        }
         self.sync_search_playlist_capability(cx);
         let (active_page_id, active_tool, playing_open, imported_detail, network_browse, center_pills) = self
             .shared
@@ -1757,7 +1785,7 @@ impl TwilightDesktopApp {
                     !g.accounts_open && g.playing_page_open,
                     g.imported_id.is_some(),
                     g.network_sources.browsing_profile_id.is_some(),
-                    if !g.accounts_open && g.active_tool == Some(TitleBarTool::Appearance) { appearance_controller::page_dock(&g.appearance_workspace) } else { vec![] },
+                    if !g.accounts_open && g.active_tool == Some(TitleBarTool::Appearance) { appearance_controller::page_dock(&g.appearance_workspace, locale) } else { vec![] },
                 )
             })
             .unwrap_or((
@@ -1942,9 +1970,7 @@ impl TwilightDesktopApp {
             .as_ref()
             .and_then(|n| n.style)
             .map(twilight_shell::side_menu::side_menu_style_from_theme);
-        let locale = self.runtime.as_ref().map(|r| r.app().resolved_locale()).unwrap_or_default();
         self.shell.update(cx, |sh, _| {
-            sh.model.locale = locale;
             sh.default_home_ambient_allowed=default_home_ambient_allowed;
             sh.background_color = color;
             sh.background_image = picture;
@@ -2205,11 +2231,10 @@ impl TwilightDesktopApp {
                 _ => {}
             }
         });
-        let title = page_title_for_id(page_id);
         self.shell.update(cx, |sh, _| {
             sh.model.active_page_id = page_id.into();
             sh.model.active_tool = None;
-            sh.model.active_route_title = title.into();
+            sh.model.active_route_title = page_title_for_id(page_id, &sh.model).into();
             sh.model.window.immersive = false;
             if let Some((group, _)) = crate::navigation_projection::group(page_id)
                 && !sh.model.expanded_groups.iter().any(|id| id == group)
@@ -5707,7 +5732,23 @@ pub(crate) fn wrap_hub_scrollable(el: AnyElement, geom: &ResolvedShellGeometry) 
         .into_any_element()
 }
 
-pub(crate) fn page_title_for_id(page_id: &str) -> &'static str {
+fn page_title_for_id<'a>(page_id: &str, model: &'a ShellViewModel) -> &'a str {
+    if model.locale == twilight_core::AppLocale::EnUs {
+        if let Some(page) = model.pages.iter().find(|p| p.id == page_id) {
+            return &page.title;
+        }
+        return match page_id {
+            "local-home" | "home" => "Home",
+            "personal-ratings" => "My Ratings",
+            "personal-preferences" => "My Preferences",
+            "music-versions" => "Track and Album Versions",
+            "zones" => "Audio Zones",
+            "plugins" => "Extensions",
+            "login" => "Accounts",
+            "rhine-archive" => "Rhine Lab Archives",
+            _ => "Twilight Echo",
+        };
+    }
     match page_id {
         "local-home" | "home" => "主页",
         "allSongs" => "所有歌曲",

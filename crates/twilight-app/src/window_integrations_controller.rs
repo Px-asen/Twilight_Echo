@@ -346,6 +346,7 @@ impl TwilightDesktopApp {
             return;
         }
         let shell = &self.shell.read(cx).model;
+        let locale = shell.locale;
         let context = CommandPaletteContext {
             has_current_track: shell.playback.track_id.is_some(),
             current_track_title: shell
@@ -359,13 +360,14 @@ impl TwilightDesktopApp {
             queue_len: shell.queue.total,
             can_undo_queue: shell.queue.can_undo,
             undo_label: shell.queue.undo_label.clone(),
-            translator: None,
+            translator: Some(twilight_core::Translator::new(shell.locale)),
         };
         self.dialogs_host.update(cx, |host, cx| {
             let old = host.model.command_palette.rows.clone();
             host.model.command_palette.navigation =
-                twilight_pages::command_palette::navigation_actions(
-                    &twilight_core::builtin_navigation_pages(),
+                twilight_pages::command_palette::navigation_actions_for(
+                    &twilight_core::builtin_navigation_pages_for(locale),
+                    twilight_ui::ActiveLocaleState::current(cx),
                 );
             let selected = host.model.command_palette.selected;
             twilight_pages::command_palette::rebuild(
@@ -387,8 +389,9 @@ impl TwilightDesktopApp {
         let request = self.palette_playlists_request;
         let events = self.event_queue.clone();
         let db = runtime.app().db().clone();
+        let locale = runtime.app().resolved_locale();
         gpui_tokio::Tokio::spawn(cx, async move {
-            let result = tokio::task::spawn_blocking(move || crate::command_palette::local_playlists(&db))
+            let result = tokio::task::spawn_blocking(move || crate::command_palette::local_playlists_for(&db, locale))
                 .await.map_err(|e|e.to_string()).and_then(|r|r.map_err(|e|e.to_string()));
             push_event(&events, AppEvent::PalettePlaylistsFinished(request, result));
         }).detach();

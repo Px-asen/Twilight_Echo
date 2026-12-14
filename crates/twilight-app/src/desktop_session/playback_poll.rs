@@ -191,6 +191,7 @@ impl PlaybackPoll {
         dark: bool,
     ) -> &ThumbbarState {
         let bar = &mut self.thumbbar;
+        bar.locale = twilight_win32::locale::active_locale();
         bar.enabled = enabled;
         bar.is_playing = playing;
         bar.favorite_available = favorite.available;
@@ -210,6 +211,7 @@ impl PlaybackPoll {
         send: impl FnOnce(TrayMenuState) -> bool,
     ) {
         let tray = &mut self.tray;
+        let locale = twilight_win32::locale::active_locale();
         let playing = state.clock.state == PlaybackTransportState::Playing;
         let mode = match state.play_mode {
             PlaybackOrderMode::Sequential => TrayPlayMode::Sequential,
@@ -221,7 +223,7 @@ impl PlaybackPoll {
         let lyrics = settings.desktop_lyrics.as_ref();
         let enabled = lyrics.is_some_and(|s| s["enabled"] == true);
         let locked = lyrics.is_some_and(|s| s["locked"] == true);
-        if !self.tray_dirty && tray.is_playing == playing && tray.play_mode == mode
+        if !self.tray_dirty && tray.locale == locale && tray.is_playing == playing && tray.play_mode == mode
             && tray.favorite_available == favorite.available && tray.favorite_liked == favorite.liked
             && tray.favorite_loading == favorite.loading && tray.desktop_lyrics_enabled == enabled
             && tray.desktop_lyrics_locked == locked && tray.afterglow_active == afterglow
@@ -229,6 +231,7 @@ impl PlaybackPoll {
         {
             return;
         }
+        tray.locale = locale;
         tray.is_playing = playing;
         tray.play_mode = mode;
         tray.favorite_available = favorite.available;

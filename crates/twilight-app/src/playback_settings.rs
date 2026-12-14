@@ -1,6 +1,6 @@
 //! Native settings use the same acknowledged output route and DSP transactions as the HiFi drawer.
 use twilight_core::{
-    AppCore, CoreError, CoreResult, playback::OutputChange, tae::types::OutputBackend,
+    AppCore, AppLocale, CoreError, CoreResult, pick, playback::OutputChange, tae::types::OutputBackend,
 };
 use twilight_ui::workspaces::settings_workspace::{
     PlaybackSettingsCommand as Command, PlaybackSettingsModel as Model,
@@ -223,60 +223,69 @@ pub fn read(app: &AppCore) -> CoreResult<Model> {
 }
 
 pub fn project_runtime(info: &twilight_core::tae::PlaybackInfo, m: &mut Model) {
+    let locale = match m.recovery.copy.get("diag.locale").map(String::as_str) {
+        Some("en-US") => AppLocale::EnUs,
+        _ => AppLocale::ZhCn,
+    };
     m.output_released = info.output_info.output_released;
     dsd::project_runtime(info,&mut m.dsd);
     dsp_settings::telemetry(info,&mut m.dsp);
     let t = &mut m.transitions;
     let reason = match info.crossfade_blocked_reason.as_str() {
-        "disabled" => "未开启",
-        "dsd_path" => "DSD 不参与交叉淡化",
-        "playback_rate" => "变速播放时暂停交叉淡化",
-        "no_preload" => "等待兼容的下一首",
-        "buffering" => "下一首正在缓冲",
-        "cue" => "CUE 保留原始曲间边界和 pregap",
-        "live" => "现场内容保留原始曲间边界",
-        "unknown_duration" => "时长未知，不进行交叉淡化",
-        "album" => "同专辑保留原始曲间边界",
-        "short_track" => "短曲保留原始曲间边界",
+        "disabled" => pick(locale, "未开启", "Off"),
+        "dsd_path" => pick(locale, "DSD 不参与交叉淡化", "Crossfade is unavailable for DSD"),
+        "playback_rate" => pick(locale, "变速播放时暂停交叉淡化", "Crossfade pauses at nonstandard playback speeds"),
+        "no_preload" => pick(locale, "等待兼容的下一首", "Waiting for a compatible track"),
+        "buffering" => pick(locale, "下一首正在缓冲", "Buffering the next track"),
+        "cue" => pick(locale, "CUE 保留原始曲间边界和 pregap", "CUE playback preserves track boundaries and pregaps"),
+        "live" => pick(locale, "现场内容保留原始曲间边界", "Live recordings preserve track boundaries"),
+        "unknown_duration" => pick(locale, "时长未知，不进行交叉淡化", "Crossfade requires a known track duration"),
+        "album" => pick(locale, "同专辑保留原始曲间边界", "Tracks on the same album play without crossfade"),
+        "short_track" => pick(locale, "短曲保留原始曲间边界", "Short tracks play without crossfade"),
         v => v,
     };
     t.crossfade_status = if t.crossfade_seconds > 0. {
-        format!(
-            "{} · {} · 可用重叠 {} 秒。{}",
-            if info.crossfade_curve == "equal-power" {
-                "等功率"
-            } else {
-                "线性"
-            },
-            if info.crossfade_mix_active {
-                "正在混合"
-            } else {
-                "等待交接"
-            },
-            info.crossfade_effective_seconds,
-            reason
-        )
+        let curve = if info.crossfade_curve == "equal-power" {
+            pick(locale, "等功率", "Equal power")
+        } else {
+            pick(locale, "线性", "Linear")
+        };
+        let state = if info.crossfade_mix_active {
+            pick(locale, "正在混合", "Mixing")
+        } else {
+            pick(locale, "等待交接", "Waiting for transition")
+        };
+        let seconds = info.crossfade_effective_seconds;
+        match locale {
+            AppLocale::EnUs => format!("{curve} · {state} · Available overlap: {seconds} s. {reason}").trim_end().into(),
+            AppLocale::ZhCn => format!("{curve} · {state} · 可用重叠 {seconds} 秒。{reason}"),
+        }
     } else {
         String::new()
     };
-    let gapless = if !t.gapless {
-        "Gapless 已关闭".into()
+    let gapless: String = if !t.gapless || info.gapless_blocked_reason == "disabled" {
+        pick(locale, "Gapless 已关闭", "Gapless playback is off").into()
     } else {
         match info.gapless_blocked_reason.as_str() {
-            "disabled" => "Gapless 已关闭".into(),
-            "dsd_path" => "DSD / DoP 路径不支持 gapless preload".into(),
-            "typed_passthrough" => "Typed PCM passthrough 路径关闭 gapless".into(),
-            "crossfade" => "Crossfade 关闭 true gapless".into(),
-            "format_mismatch" => "相邻曲目格式不匹配，无法 promote".into(),
+            "dsd_path" => pick(locale, "DSD / DoP 路径不支持 gapless preload", "DSD / DoP does not support gapless preloading").into(),
+            "typed_passthrough" => pick(locale, "Typed PCM passthrough 路径关闭 gapless", "Typed PCM passthrough disables gapless playback").into(),
+            "crossfade" => pick(locale, "Crossfade 关闭 true gapless", "Crossfade disables true gapless playback").into(),
+            "format_mismatch" => pick(locale, "相邻曲目格式不匹配，无法 promote", "Gapless playback requires matching track formats").into(),
             "" if info.gapless_active && info.preload_ready => {
-                "Preload Ready：下一首已预解码".into()
+                pick(locale, "Preload Ready：下一首已预解码", "Preload ready: next track decoded").into()
             }
-            "" if info.gapless_active => "Gapless Active：预加载路径已就绪".into(),
-            "" => "Gapless 意图已开启".into(),
-            v => format!("Gapless Blocked：{v}"),
+            "" if info.gapless_active => pick(locale, "Gapless Active：预加载路径已就绪", "Gapless active: ready to preload").into(),
+            "" => pick(locale, "Gapless 意图已开启", "Gapless playback enabled").into(),
+            v => format!("{}{v}", pick(locale, "Gapless Blocked：", "Gapless blocked: ")),
         }
     };
-    t.continuity_status = if !info.source.is_empty() {
+    t.continuity_status = if info.source.is_empty() {
+        String::new()
+    } else if locale == AppLocale::EnUs {
+        format!("Source: {} Hz / {} bit / {} ch · Output: {} Hz / {} bit / {} ch. {gapless}",
+            info.source_sample_rate, info.source_bit_depth, info.source_channels,
+            info.actual_sample_rate, info.actual_bit_depth, info.actual_channels)
+    } else {
         format!(
             "来源：{} Hz / {} bit / {} 声道；实际：{} Hz / {} bit / {} 声道。{}",
             info.source_sample_rate,
@@ -287,8 +296,6 @@ pub fn project_runtime(info: &twilight_core::tae::PlaybackInfo, m: &mut Model) {
             info.actual_channels,
             gapless
         )
-    } else {
-        String::new()
     };
     if let Some(raw) = m.recovery.copy.get("automix.snapshot").cloned()
         && let Ok(mut snap) =
@@ -345,16 +352,11 @@ pub fn project_runtime(info: &twilight_core::tae::PlaybackInfo, m: &mut Model) {
             .copy
             .insert("automix.statusText".into(), parts.join(" · "));
     }
-    project_output_diagnostics(info, m);
+    project_output_diagnostics(info, m, locale);
 }
 
-fn project_output_diagnostics(info: &twilight_core::tae::PlaybackInfo, m: &mut Model) {
-    use twilight_core::i18n::{AppLocale, has_message, translate, translate_with};
-
-    let locale = match m.recovery.copy.get("diag.locale").map(String::as_str) {
-        Some("en-US") => AppLocale::EnUs,
-        _ => AppLocale::ZhCn,
-    };
+fn project_output_diagnostics(info: &twilight_core::tae::PlaybackInfo, m: &mut Model, locale: AppLocale) {
+    use twilight_core::i18n::{has_message, translate, translate_with};
     let o = &info.output_info;
     fn first<'a>(a: &'a str, b: &'a str) -> &'a str {
         if !a.trim().is_empty() { a.trim() } else { b.trim() }
@@ -390,13 +392,14 @@ fn project_output_diagnostics(info: &twilight_core::tae::PlaybackInfo, m: &mut M
 
     let perfect = o.source_exact && o.output_perfect;
     let reason_label = if perfect {
-        "已达成 Source Exact 与 Output Perfect 直通".to_string()
+        pick(locale, "已达成 Source Exact 与 Output Perfect 直通", "Source Exact and Output Perfect passthrough active").to_string()
     } else {
         let lbl = msg("label");
         first(&lbl, first(&o.capability_reason, raw)).to_string()
     };
     let reason_explain = if perfect {
-        "输入音频未经重采样与混音器改写，以原生格式送达音频设备。".to_string()
+        pick(locale, "输入音频未经重采样与混音器改写，以原生格式送达音频设备。",
+            "Audio reaches your device in its original format without resampling or mixer changes.").to_string()
     } else {
         let exp = msg("explain");
         first(&exp, &o.capability_reason).to_string()
@@ -410,17 +413,19 @@ fn project_output_diagnostics(info: &twilight_core::tae::PlaybackInfo, m: &mut M
     let active = !info.source.is_empty();
     let chain = if active {
         format!(
-            "输入 {} Hz / {} bit / {} ch → 输出 {} Hz / {} bit / {} ch{}",
+            "{} {} Hz / {} bit / {} ch → {} {} Hz / {} bit / {} ch{}",
+            pick(locale, "输入", "Input"),
             info.source_sample_rate,
             info.source_bit_depth,
             info.source_channels,
+            pick(locale, "输出", "Output"),
             info.actual_sample_rate,
             info.actual_bit_depth,
             info.actual_channels,
-            if info.dsp_active { "（DSP 处理中）" } else { "" }
+            if info.dsp_active { pick(locale, "（DSP 处理中）", " (DSP active)") } else { "" }
         )
     } else {
-        "暂无活动播放会话，开始播放后显示实时信号链裁决。".to_string()
+        pick(locale, "暂无活动播放会话，开始播放后显示实时信号链裁决。", "Start playback to see the live signal path.").to_string()
     };
     let buf_frames = if o.buffer_size_frames > 0 {
         o.buffer_size_frames
@@ -432,21 +437,31 @@ fn project_output_diagnostics(info: &twilight_core::tae::PlaybackInfo, m: &mut M
     } else {
         info.latency_ms
     };
-    let latency = format!("缓冲 {} 帧 · 输出延迟 {:.1} ms", buf_frames, latency_ms);
+    let latency = match locale {
+        AppLocale::ZhCn => format!("缓冲 {buf_frames} 帧 · 输出延迟 {latency_ms:.1} ms"),
+        AppLocale::EnUs => format!("Buffer: {buf_frames} frames · Output latency: {latency_ms:.1} ms"),
+    };
     let diag = &o.diagnostics;
-    let underrun = format!(
+    let underrun = if locale == AppLocale::EnUs {
+        format!("Underruns: {} this session / {} total · Drops: {} · XRuns: {} · Recoveries: {}",
+            diag.session_underrun_count, diag.lifetime_underrun_count, diag.session_buffer_drop_count,
+            diag.driver_xrun_count, diag.session_recovery_count)
+    } else { format!(
         "Underrun：本会话 {} / 累计 {} · 丢帧：{} · XRun：{} · 恢复：{}",
         diag.session_underrun_count,
         diag.lifetime_underrun_count,
         diag.session_buffer_drop_count,
         diag.driver_xrun_count,
         diag.session_recovery_count,
-    );
+    ) };
     let perf = &o.render_performance;
-    let telemetry = format!(
+    let telemetry = if locale == AppLocale::EnUs {
+        format!("Callbacks: {} · Deadline load: {:.1}% · Missed deadlines: {}",
+            perf.callback_count, perf.callback_deadline_load_percent, perf.deadline_miss_count)
+    } else { format!(
         "回调 {} 次 · 截止负载 {:.1}% · 超时 {} 次",
         perf.callback_count, perf.callback_deadline_load_percent, perf.deadline_miss_count
-    );
+    ) };
     let backend = first(&o.actual_backend, first(&o.backend, &info.actual_backend));
     let device = first(
         &o.actual_device_name,
@@ -458,14 +473,17 @@ fn project_output_diagnostics(info: &twilight_core::tae::PlaybackInfo, m: &mut M
         o.access_mode.as_str()
     };
     let provider = format!(
-        "后端 {} · 访问 {} · 设备 {}{}",
+        "{} {} · {} {} · {} {}{}",
+        pick(locale, "后端", "Backend:"),
         if backend.is_empty() { "auto" } else { backend },
+        pick(locale, "访问", "Access:"),
         access,
-        if device.is_empty() { "默认设备" } else { device },
+        pick(locale, "设备", "Device:"),
+        if device.is_empty() { pick(locale, "默认设备", "Default device") } else { device },
         if o.provider_implementation.is_empty() {
             String::new()
         } else {
-            format!(" · 实现 {}", o.provider_implementation)
+            format!(" · {} {}", pick(locale, "实现", "Implementation:"), o.provider_implementation)
         }
     );
 
@@ -692,6 +710,15 @@ mod diagnostic_tests {
         assert_eq!(model.recovery.copy.get("diag.perfect").map(String::as_str), Some("true"));
         assert!(model.recovery.copy.get("diag.chainText").is_some_and(|s| s.contains("96000 Hz")));
         assert!(model.recovery.copy.get("diag.latencyText").is_some_and(|s| s.contains("512 帧")));
+
+        model.recovery.copy.insert("diag.locale".into(), "en-US".into());
+        model.transitions.crossfade_seconds = 2.;
+        info.crossfade_blocked_reason = "buffering".into();
+        project_runtime(&info, &mut model);
+        assert_eq!(model.recovery.copy["diag.latencyText"], "Buffer: 512 frames · Output latency: 5.3 ms");
+        assert!(model.recovery.copy["diag.chainText"].contains("Input 96000 Hz"));
+        assert!(model.transitions.crossfade_status.contains("Buffering the next track"));
+        assert!(model.transitions.continuity_status.contains("Output: 96000 Hz"));
 
         info.output_info.output_perfect = false;
         info.output_info.perfect_reason_code = "dsp_node_equalizer".into();

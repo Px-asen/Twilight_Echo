@@ -13,7 +13,7 @@ use twilight_core::{
 };
 use twilight_ui::{
     ActiveLocaleState, ActiveThemeState, SearchField, UiLocale, VirtualTable, l,
-    workspaces::{SettingsSectionKey, settings_workspace::DEFAULT_SETTINGS_SEARCH_ITEMS},
+    workspaces::{SettingsSectionKey, settings_workspace::{DEFAULT_SETTINGS_SEARCH_ITEMS, localized_search_title}},
 };
 
 struct PressMotion {
@@ -152,18 +152,6 @@ fn en_settings_index() -> &'static HashMap<String, (String, String)> {
             .map(|e| (e.id, (e.title, e.terms)))
             .collect()
     })
-}
-
-fn en_setting_title_fallback(id: &str, zh_title: &str) -> String {
-    if let Some((title, _)) = en_settings_index().get(id) {
-        return title.clone();
-    }
-    match id {
-        "autoMixStemMode" => "Stem enhancement".into(),
-        "autoMixStemDevice" => "Stem compute device".into(),
-        "autoMixStemCacheMiB" => "Stem cache capacity".into(),
-        _ => zh_title.to_owned(),
-    }
 }
 
 pub fn actions(ctx: &CommandPaletteContext) -> Vec<Row> {
@@ -377,19 +365,12 @@ pub fn actions_for(ctx: &CommandPaletteContext, locale: UiLocale) -> Vec<Row> {
             .iter()
             .enumerate()
             .map(|(i, item)| {
-                let (title, terms) = if locale.is_en() {
-                    let en_title = en_setting_title_fallback(item.id, item.title);
-                    let extra_terms = en_map
-                        .get(item.id)
-                        .map(|(_, t)| t.as_str())
-                        .unwrap_or(item.keywords);
-                    (
-                        en_title.clone(),
-                        format!("{en_title} {} {extra_terms}", item.keywords),
-                    )
-                } else {
-                    (item.title.into(), item.keywords.into())
-                };
+                let title = localized_search_title(item, locale).to_owned();
+                let english = localized_search_title(item, UiLocale::EnUs);
+                let mut terms = format!("{} {english} {}", item.title, item.keywords);
+                if let Some((alias, extra)) = en_map.get(item.id) {
+                    terms.push_str(&format!(" {alias} {extra}"));
+                }
                 Row {
                     id: format!("setting:{i}"),
                     title,
@@ -861,8 +842,9 @@ pub fn render(
                                 })
                                 .child(
                                     div()
-                                        .w(px(if locale.is_en() { 58. } else { 32. }))
+                                        .w(px(if locale.is_en() { 72. } else { 32. }))
                                         .flex_shrink_0()
+                                        .whitespace_nowrap()
                                         .text_size(px(11.))
                                         .text_color(p.fg_muted)
                                         .child(group_label.to_owned()),
