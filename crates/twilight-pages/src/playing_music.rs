@@ -941,7 +941,7 @@ pub struct MovieControls {
     pub provider_id:String,pub preferred_quality:String,pub quality_badge:String,pub offset:f64,
 }
 impl Default for MovieControls{
-    fn default()->Self{Self{available:false,enabled:true,active_track:false,preferred_source:"bili".into(),provider_id:String::new(),preferred_quality:"auto".into(),quality_badge:String::new(),offset:0.}}
+    fn default()->Self{Self{available:false,enabled:false,active_track:false,preferred_source:"bili".into(),provider_id:String::new(),preferred_quality:"auto".into(),quality_badge:String::new(),offset:0.}}
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlayingMusicViewModel {

@@ -738,10 +738,10 @@ impl PlayingMusicView {
                             52.
                         } else {
                             let m = &self.model.movie;
-                            if !m.active_track || (!m.available && m.preferred_source != "ncm") {
+                            if !m.active_track {
                                 96.
                             } else if !m.available {
-                                140.
+                                212.
                             } else if !m.enabled {
                                 252.
                             } else if m.offset != 0. {
@@ -803,8 +803,8 @@ impl PlayingMusicView {
                 Some(PlayingMusicAction::OpenPlayerAppearance),
             ));
             let m = &self.model.movie;
-            if m.active_track && (m.available || m.preferred_source == "ncm") {
-                if m.available {
+            if m.active_track {
+                if !m.enabled || m.available {
                     let cinema = self.model.mv_mode == twilight_gpu_fx::MvDisplayMode::Cinema;
                     items.push((
                         "pm-mv-cinema",
@@ -820,6 +820,8 @@ impl PlayingMusicView {
                             twilight_gpu_fx::MvDisplayMode::Cinema
                         })),
                     ));
+                }
+                if m.available {
                     items.push((
                         "pm-mv-audio",
                         if self.model.mv_original_audio {
@@ -830,17 +832,17 @@ impl PlayingMusicView {
                         .into(),
                         Some(PlayingMusicAction::ToggleMvOriginalAudio),
                     ));
-                    items.push((
-                        "pm-mv-enable",
-                        if m.enabled {
-                            twilight_ui::l(locale, "关闭背景 MV", "Disable Background MV")
-                        } else {
-                            twilight_ui::l(locale, "开启背景 MV", "Enable Background MV")
-                        }
-                        .into(),
-                        Some(PlayingMusicAction::ToggleMovieEnabled),
-                    ));
                 }
+                items.push((
+                    "pm-mv-enable",
+                    if m.enabled {
+                        twilight_ui::l(locale, "关闭背景 MV", "Disable Background MV")
+                    } else {
+                        twilight_ui::l(locale, "开启背景 MV", "Enable Background MV")
+                    }
+                    .into(),
+                    Some(PlayingMusicAction::ToggleMovieEnabled),
+                ));
                 let source = if m.preferred_source == "ncm" {
                     if m.provider_id == "bili" {
                         twilight_ui::l(
@@ -928,7 +930,7 @@ impl PlayingMusicView {
                 _ => '\u{e1ca}',
             };
 
-            if id == "pm-mv-cinema" || (id == "pm-mv-source" && !self.model.movie.available) {
+            if id == "pm-mv-cinema" || (id == "pm-mv-enable" && self.model.movie.enabled && !self.model.movie.available) {
                 menu = menu.child(div().mx(px(6.)).my(px(4.)).h(px(1.)).bg(border));
             }
             let copy = text.clone();
