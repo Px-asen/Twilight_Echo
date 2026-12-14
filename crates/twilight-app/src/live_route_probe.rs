@@ -312,7 +312,71 @@ fn snap(h: H, out: &Path, id: &str, cx: &mut AsyncApp) -> anyhow::Result<()> {
         Ok::<_, anyhow::Error>(())
     })?
 }
+/// `live_route_survey <dir> --nova-layouts`: exercise the actual saved-profile and edition paths.
+async fn check_nova_layouts(h: H, rt: &TwilightRuntime, out: &Path, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    use twilight_core::FrontendEdition;
+    use twilight_theme::{ThemeLibraryDocument, ThemeSelection, ThemeProfileSource};
+
+    let preset = BuiltInThemePresetId::TwilightEchoDefault;
+    let mut profile = twilight_theme::get_built_in_theme_preset(preset.as_str()).unwrap().clone();
+    profile.id = "user-nova-layout".into();
+    profile.source = Some(ThemeProfileSource { kind: "builtin-preset".into(), preset_id: preset });
+    profile.overrides.pure_white.insert("color.primary.500".into(), "#10765c".into());
+    let user = ThemeSelection::User { id: profile.id.clone() };
+    let mut library = ThemeLibraryDocument { profiles: vec![profile], ..Default::default() };
+    for (label, selection, edition) in [
+        ("default", ThemeSelection::default(), FrontendEdition::Nova),
+        ("custom", user.clone(), FrontendEdition::Nova),
+        ("classic", user, FrontendEdition::Classic),
+    ] {
+        library.active_theme = selection.clone();
+        twilight_core::settings_backup::save_theme_document(&rt.app().paths().data_dir, &library)?;
+        rt.app().update_settings(|s| {
+            s.active_theme = selection.clone();
+            s.frontend_edition = edition;
+        })?;
+        h.update(cx, |v, _, cx| {
+            v.set_active_tool(None, cx);
+            v.hydrate_appearance_from_runtime(cx);
+            v.sync_frontend_edition(cx);
+            v.sync_shell_chrome(cx);
+        })?;
+        frame(h, cx).await?;
+        anyhow::ensure!(cx.update(|cx| ActiveThemeState::global(cx).selection == selection));
+        sidebar(h, "search", cx).await?;
+        for (page, marker) in [
+            ("search", "search-echo-submit"),
+            ("tb-dsp", "dsp-workspace-nova-hero"),
+            ("tb-settings", "settings-echo-hero"),
+        ] {
+            if page != "search" {
+                press(h, page, false, cx).await?;
+            }
+            frame(h, cx).await?;
+            snap(h, out, &format!("{label}-{page}"), cx)?;
+            let state = observation(h, cx)?;
+            let opened = match page {
+                "tb-dsp" => state["tool"] == "Some(Dsp)",
+                "tb-settings" => state["tool"] == "Some(Settings)",
+                _ => state["page"] == "search" && state["tool"] == "None",
+            };
+            anyhow::ensure!(opened, "{label}: failed to open {page}");
+            anyhow::ensure!(bounds(cx, marker).is_some() == (edition == FrontendEdition::Nova),
+                "{label}: unexpected layout on {page} ({marker})");
+        }
+    }
+    Ok(())
+}
+
+pub fn run_nova_layouts(out: PathBuf) -> anyhow::Result<()> {
+    survey(out, true)
+}
+
 pub fn run(out: PathBuf) -> anyhow::Result<()> {
+    survey(out, false)
+}
+
+fn survey(out: PathBuf, nova_layouts: bool) -> anyhow::Result<()> {
     fs::create_dir_all(&out)?;
     let tmp = tempfile::tempdir()?;
     unsafe {
@@ -330,7 +394,11 @@ pub fn run(out: PathBuf) -> anyhow::Result<()> {
         gpui_tokio::init(cx);cx.set_quit_mode(gpui::QuitMode::Explicit);crate::fonts::register_bundled_fonts(cx).unwrap();cx.set_global(twilight_ui::audit::NativeUiAudit::default());SessionContext::new(Some(rt.clone()),None,Default::default()).publish_initialized_registry(cx);
         cx.spawn(async move|cx|{let done=async{
             let h=cx.update(|cx|{let mut o=main_window_options(cx);o.show=false;o.focus=false;o.window_bounds=Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(gpui::point(px(0.),px(0.)),gpui::size(px(1264.),px(727.)))));cx.open_window_sync(o,|w,cx|cx.new(|cx|TwilightDesktopApp::new(None,w,cx)))})?;
-            frame(h,cx).await?;let mut observations=Vec::new();
+            frame(h,cx).await?;
+            if nova_layouts {
+                return check_nova_layouts(h, &rt, &out, cx).await;
+            }
+            let mut observations=Vec::new();
             for id in ["local-home","albums","artists","playlists","genres","recent","search","streaming-home","discover","library","cloud","radio","network","pb-queue","pb-hifi","tb-zones","pb-cover","tb-dsp","tb-appearance","tb-plugins","tb-settings","tb-notifications"] {
                 let nav=if id.starts_with("tb-") || id.starts_with("pb-"){
                     match press(h,id,false,cx).await{Ok(())=>Ok(vec![id.into()]),Err(e)=>Err(e)}

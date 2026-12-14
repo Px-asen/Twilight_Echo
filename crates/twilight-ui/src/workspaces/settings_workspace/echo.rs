@@ -10,7 +10,6 @@ use gpui::{AnyElement, Bounds, Hsla, MouseMoveEvent, PathBuilder, Rgba, canvas, 
 use std::cell::Cell;
 use std::f32::consts::{PI, TAU};
 use std::time::Instant;
-use twilight_theme::{BuiltInThemePresetId, ThemeSelection};
 
 pub(super) const HEI: &str = "MiSans";
 /// Rail rows and the gap between them.
@@ -23,10 +22,7 @@ pub(super) fn on(embedded: bool, cx: &App) -> bool {
     if embedded || std::env::var_os("TWILIGHT_GPUI_LEGACY_SETTINGS").is_some() || crate::classic_frontend(cx) {
         return false;
     }
-    crate::ActiveThemeState::try_global(cx).is_some_and(|t| {
-        t.workshop_runtime.is_none()
-            && matches!(t.selection, ThemeSelection::Builtin { id: BuiltInThemePresetId::TwilightEchoDefault })
-    })
+    crate::ActiveThemeState::try_global(cx).is_some_and(crate::ActiveThemeState::supports_nova_layout)
 }
 
 /// A fixed point in time for deterministic captures.

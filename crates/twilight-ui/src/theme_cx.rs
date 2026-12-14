@@ -639,6 +639,25 @@ impl ActiveThemeState {
         cx.try_global::<Self>()
     }
 
+    /// Saving edits forks the default preset into a user profile without changing its layout.
+    pub fn supports_nova_layout(&self) -> bool {
+        if self.workshop_runtime.is_some() {
+            return false;
+        }
+        let default = BuiltInThemePresetId::TwilightEchoDefault;
+        match &self.selection {
+            ThemeSelection::Builtin { id } => *id == default,
+            ThemeSelection::User { id } => self.user_profile.as_ref().is_some_and(|profile| {
+                &profile.id == id
+                    && match &profile.source {
+                        Some(source) => source.preset_id == default,
+                        None => profile.base_theme_id == default.as_str(),
+                    }
+            }),
+            ThemeSelection::Plugin { .. } => false,
+        }
+    }
+
     /// Mutates the global [`ActiveThemeState`] in place and keeps derived tokens & palette synchronized.
     pub fn update_global(cx: &mut App, update: impl FnOnce(&mut Self)) {
         if cx.try_global::<Self>().is_none() {
@@ -1755,6 +1774,64 @@ fn contrast_on_accent(accent: Hsla) -> Hsla {
 mod theme_cx_m4_tests {
     use super::*;
     use twilight_theme::{compile_workshop_theme, create_workshop_template};
+
+    #[test]
+    fn nova_layout_follows_the_selected_preset_not_the_profile_name() {
+        use BuiltInThemePresetId::{PaperLight, TwilightEchoDefault};
+        let mut state = ActiveThemeState::default();
+        assert!(state.supports_nova_layout());
+        state.set_preset(PaperLight);
+        assert!(!state.supports_nova_layout());
+
+        let mut profile = twilight_theme::get_built_in_theme_preset(TwilightEchoDefault.as_str())
+            .unwrap()
+            .clone();
+        profile.id = "user-edited".into();
+        profile.name = "My colours".into();
+        profile.source = Some(twilight_theme::ThemeProfileSource {
+            kind: "builtin-preset".into(),
+            preset_id: TwilightEchoDefault,
+        });
+        let selection = ThemeSelection::User { id: profile.id.clone() };
+        state.set_profile(selection.clone(), None);
+        assert!(!state.supports_nova_layout());
+        state.set_profile(selection.clone(), Some(profile.clone()));
+        assert!(state.supports_nova_layout());
+
+        // An explicit source wins even when the base still has the default ID.
+        profile.source.as_mut().unwrap().preset_id = PaperLight;
+        state.set_profile(selection.clone(), Some(profile.clone()));
+        assert!(!state.supports_nova_layout());
+        profile.source = None;
+        state.set_profile(selection.clone(), Some(profile.clone()));
+        assert!(state.supports_nova_layout());
+        profile.base_theme_id = PaperLight.as_str().into();
+        state.set_profile(selection, Some(profile));
+        assert!(!state.supports_nova_layout());
+    }
+
+    #[test]
+    fn nova_layout_excludes_stale_profiles_plugins_and_workshop_overlays() {
+        let mut state = ActiveThemeState::default();
+        let project = create_workshop_template("ws-nova", "glass").unwrap();
+        for preview in [true, false] {
+            let overlay = WorkshopRuntimeState::from_project(&project, preview).unwrap();
+            state.set_workshop_runtime(Some(overlay));
+            assert!(!state.supports_nova_layout());
+        }
+        state.set_workshop_runtime(None);
+        assert!(state.supports_nova_layout());
+        let profile = twilight_theme::get_built_in_theme_preset(twilight_theme::TWILIGHT_DEFAULT_THEME_ID)
+            .unwrap()
+            .clone();
+        state.set_profile(ThemeSelection::User { id: "another".into() }, Some(profile.clone()));
+        assert!(!state.supports_nova_layout());
+        state.set_profile(ThemeSelection::Plugin {
+            plugin_id: "example".into(),
+            theme_id: "custom".into(),
+        }, Some(profile));
+        assert!(!state.supports_nova_layout());
+    }
 
     #[test]
     fn player_artwork_takes_precedence_over_inherited_colors_only() {

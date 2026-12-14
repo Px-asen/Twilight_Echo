@@ -14,7 +14,6 @@ use gpui::{AnyElement, BoxShadow, Div, Hsla, Rgba, Stateful};
 use std::cell::Cell;
 use std::f32::consts::{PI, TAU};
 use std::time::Instant;
-use twilight_theme::{BuiltInThemePresetId, ThemeSelection};
 
 mod library;
 mod motif;
@@ -35,10 +34,7 @@ pub(super) fn on(cx: &App) -> bool {
     if std::env::var_os("TWILIGHT_GPUI_LEGACY_DSP").is_some() || crate::classic_frontend(cx) {
         return false;
     }
-    crate::ActiveThemeState::try_global(cx).is_some_and(|t| {
-        t.workshop_runtime.is_none()
-            && matches!(t.selection, ThemeSelection::Builtin { id: BuiltInThemePresetId::TwilightEchoDefault })
-    })
+    crate::ActiveThemeState::try_global(cx).is_some_and(crate::ActiveThemeState::supports_nova_layout)
 }
 
 /// A fixed point in time for deterministic captures.

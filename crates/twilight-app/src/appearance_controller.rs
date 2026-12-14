@@ -4212,6 +4212,9 @@ mod tests {
             .iter()
             .find(|p| p.id == forked.id)
             .expect("reloaded forked profile");
+        let mut theme = ActiveThemeState::default();
+        theme.set_profile(reloaded.active_theme.clone(), Some(stored.clone()));
+        assert!(theme.supports_nova_layout());
         assert_eq!(
             stored
                 .overrides

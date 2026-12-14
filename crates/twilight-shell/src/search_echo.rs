@@ -16,19 +16,6 @@ const DESK_WIDTH: f32 = 704.;
 /// How long one sonar ring travels before it is gone.
 const PING_SECS: f32 = 1.5;
 
-pub(super) fn enabled(window: &Window, cx: &App) -> bool {
-    !twilight_ui::classic_frontend(cx)
-        && ActiveThemeState::for_window(window, cx).is_some_and(|theme| {
-            theme.workshop_runtime.is_none()
-                && matches!(
-                    theme.selection,
-                    twilight_theme::ThemeSelection::Builtin {
-                        id: twilight_theme::BuiltInThemePresetId::TwilightEchoDefault
-                    }
-                )
-        })
-}
-
 fn motion_on(w: &Window, cx: &App) -> bool {
     crate::control_transition::animation_enabled(w, cx)
 }
