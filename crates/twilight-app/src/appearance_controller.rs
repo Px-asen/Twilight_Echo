@@ -1943,9 +1943,9 @@ impl TwilightDesktopApp {
                                 _ => twilight_core::UiDensity::Standard,
                             };
                             s.now_playing_background = match m.now_playing_background.as_str() {
-                                "blur" => twilight_core::NowPlayingBackground::Blur,
+                                "fluid" => twilight_core::NowPlayingBackground::Fluid,
                                 "solid" => twilight_core::NowPlayingBackground::Solid,
-                                _ => twilight_core::NowPlayingBackground::Fluid,
+                                _ => twilight_core::NowPlayingBackground::default(),
                             };
                             s.now_playing_fluid.speed = m.now_playing_fluid_speed;
                             s.now_playing_fluid.audio_reactive = m.now_playing_audio_reactive;

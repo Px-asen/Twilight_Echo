@@ -1882,15 +1882,7 @@ impl TwilightDesktopApp {
         };
         let theme_snapshot = cx.global::<ActiveThemeState>().clone();
         let dark = theme_snapshot.tone == ThemeTone::Dark;
-        let backdrop = Some(twilight_theme::resolve_background_appearance(
-            &theme_snapshot.app_background,
-            Some(page),
-            if dark {
-                twilight_theme::AppearanceLayerTone::Dark
-            } else {
-                twilight_theme::AppearanceLayerTone::Light
-            },
-        ));
+        let backdrop = Some(theme_snapshot.resolved_page_background(Some(page)));
         let default_home_ambient_allowed=!backdrop.as_ref().is_some_and(|b|b.custom_background) && !settings.as_ref().is_some_and(|s|s.window_transparency);
         let effect = backdrop.as_ref().map(|b| b.effect).unwrap_or_default();
         let picture = backdrop
@@ -1941,10 +1933,10 @@ impl TwilightDesktopApp {
         }
 
         self.dialogs_host.update(cx,|h,_|{h.motion_tier=motion_ms;h.motion_focus_fallback=Some(self.focus_handle.clone());});
-        let live_np_backdrop = match theme_snapshot.now_playing_background.as_str() {
-            "blur" => twilight_core::NowPlayingBackground::Blur,
-            "solid" => twilight_core::NowPlayingBackground::Solid,
-            _ => twilight_core::NowPlayingBackground::Fluid,
+        let live_np_backdrop = match theme_snapshot.player_backdrop() {
+            twilight_theme::ThemePlayerBackdrop::Fluid => twilight_core::NowPlayingBackground::Fluid,
+            twilight_theme::ThemePlayerBackdrop::Image | twilight_theme::ThemePlayerBackdrop::Solid => twilight_core::NowPlayingBackground::Solid,
+            _ => twilight_core::NowPlayingBackground::Blur,
         };
         let live_np_fluid = twilight_core::NowPlayingFluidSettings {
             speed: theme_snapshot.now_playing_fluid_speed.clamp(0.25, 2.5),

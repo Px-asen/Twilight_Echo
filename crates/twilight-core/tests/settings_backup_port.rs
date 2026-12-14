@@ -11,6 +11,21 @@ fn setup() -> (tempfile::TempDir, SettingsStore) {
     (d, store)
 }
 #[test]
+fn backup_keeps_valid_player_backgrounds_and_defaults_unknown_values_to_blur() {
+    use twilight_core::NowPlayingBackground::{Blur, Fluid, Solid};
+    let (_dir, store) = setup();
+    for (patch, expected) in [
+        (r#"{"nowPlayingBackground":"fluid"}"#, Fluid),
+        (r#"{"theme":"dark"}"#, Fluid),
+        (r#"{"nowPlayingBackground":"solid"}"#, Solid),
+        (r#"{"nowPlayingBackground":"invalid"}"#, Blur),
+    ] {
+        let prepared = store.prepare_portable(patch, &PluginThemes::new()).unwrap();
+        store.commit_portable(prepared).unwrap();
+        assert_eq!(store.snapshot().now_playing_background, expected);
+    }
+}
+#[test]
 fn electron_v2_with_themes_and_flat_patches_round_trip_after_restart() {
     let (d, s) = setup();
     let mut original: Value =

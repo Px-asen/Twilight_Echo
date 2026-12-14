@@ -13,7 +13,7 @@ use twilight_theme::{
     BuiltInThemePresetId, CardAppearanceSettings, CardAppearanceTheme, ComponentMaterialMode,
     LayerPlacement, LiquidGlassCoverage, LiquidGlassSettings, ResolvedBackgroundAppearance,
     ResolvedThemeRuntime, SkinFitMode, SkinFrameInsets, SurfaceMaterial, THEME_TOKEN_DEFINITIONS,
-    ThemeIconFamily, ThemeIconSlot, ThemeMode, ThemeProfileV2, ThemeSelection, ThemeShellLayout,
+    ThemeIconFamily, ThemeIconSlot, ThemeMode, ThemePlayerBackdrop, ThemeProfileV2, ThemeSelection, ThemeShellLayout,
     ThemeTokenDefinition, ThemeTokenKind, ThemeTone, ThemeWindowInheritance, WorkshopCompiledTheme,
     WorkshopLayer, WorkshopSurface, app_font_css_variables, app_font_rendering_css_variables,
     card_css_variables, default_appearance_layers, normalize_app_font_family, parse_theme_rgb,
@@ -586,7 +586,7 @@ impl ActiveThemeState {
             appearance_layers,
             card_appearance: CardAppearanceSettings::default(),
             app_background: AppBackgroundSettings::default(),
-            now_playing_background: String::from("fluid"),
+            now_playing_background: String::from("blur"),
             now_playing_fluid_speed: 1.0,
             now_playing_audio_reactive: true,
             window_transparency: WindowTransparencyFx::default(),
@@ -752,6 +752,19 @@ impl ActiveThemeState {
         })
     }
 
+    /// Use the listener's setting unless the current theme specifies a player backdrop.
+    pub fn player_backdrop(&self) -> ThemePlayerBackdrop {
+        let mode = self.runtime.modes.player.as_ref().and_then(|p| p.backdrop);
+        match mode.unwrap_or_default() {
+            ThemePlayerBackdrop::Follow => match self.now_playing_background.as_str() {
+                "fluid" => ThemePlayerBackdrop::Fluid,
+                "solid" => ThemePlayerBackdrop::Solid,
+                _ => ThemePlayerBackdrop::CoverBlur,
+            },
+            backdrop => backdrop,
+        }
+    }
+
     /// Resolves background appearance (`kind`, `color`, `image`, `effect`, `palette`) for `page`.
     pub fn resolved_page_background(
         &self,
@@ -761,7 +774,21 @@ impl ActiveThemeState {
             ThemeTone::PureWhite => AppearanceLayerTone::Light,
             ThemeTone::Dark => AppearanceLayerTone::Dark,
         };
-        resolve_background_appearance(&self.app_background, page, layer_tone)
+        let mut resolved = resolve_background_appearance(&self.app_background, page, layer_tone);
+        // A global tint (including the onboarding swatches) is not a replacement
+        // for the album artwork. Keep dedicated player overrides and wallpapers.
+        if page == Some(AppBackgroundPage::Player)
+            && matches!(self.player_backdrop(), ThemePlayerBackdrop::Fluid | ThemePlayerBackdrop::CoverBlur)
+            && resolved.color_override
+            && !resolved.has_image
+            && self.app_background.pages.get(&AppBackgroundPage::Player).is_none_or(|p| p.inherit)
+        {
+            resolved.custom_background = false;
+            resolved.color_override = false;
+            resolved.image_override = false;
+            resolved.effect = Default::default();
+        }
+        resolved
     }
 
     /// Returns active Theme Workshop shell layout override if set.
@@ -1728,6 +1755,34 @@ fn contrast_on_accent(accent: Hsla) -> Hsla {
 mod theme_cx_m4_tests {
     use super::*;
     use twilight_theme::{compile_workshop_theme, create_workshop_template};
+
+    #[test]
+    fn player_artwork_takes_precedence_over_inherited_colors_only() {
+        let mut state = ActiveThemeState::default();
+        assert_eq!(state.now_playing_background, "blur");
+        state.app_background.global.light = "#f5f3ff".into();
+        state.app_background.global.customized = Some(true);
+        let player = Some(AppBackgroundPage::Player);
+        for tone in [ThemeTone::PureWhite, ThemeTone::Dark] {
+            state.tone = tone;
+            for mode in ["fluid", "blur"] {
+                state.now_playing_background = mode.into();
+                let bg = state.resolved_page_background(player);
+                assert!(!bg.custom_background && !bg.color_override && !bg.image_override);
+                assert!(state.resolved_page_background(Some(AppBackgroundPage::Local)).custom_background);
+            }
+            state.now_playing_background = "solid".into();
+            assert!(state.resolved_page_background(player).custom_background);
+        }
+        state.runtime.modes.player.get_or_insert_with(Default::default).backdrop = Some(ThemePlayerBackdrop::Fluid);
+        assert_eq!(state.player_backdrop(), ThemePlayerBackdrop::Fluid);
+        assert!(!state.resolved_page_background(player).custom_background);
+        state.app_background.global.kind = twilight_theme::AppBackgroundKind::Image;
+        state.app_background.global.image = "background://cover.jpg".into();
+        assert!(state.resolved_page_background(player).has_image);
+        state.app_background.pages.get_mut(&AppBackgroundPage::Player).unwrap().inherit = false;
+        assert!(state.resolved_page_background(player).color_override);
+    }
 
     #[test]
     fn active_theme_state_honors_app_font_stack_and_card_overrides() {

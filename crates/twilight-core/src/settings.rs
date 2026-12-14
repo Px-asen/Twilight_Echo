@@ -152,9 +152,9 @@ pub enum UiDensity {
 #[serde(rename_all = "camelCase")]
 pub enum NowPlayingBackground {
     /// Multi-pass GPU OkLab fluid artwork canvas.
-    #[default]
     Fluid,
     /// Static blurred cover backdrop.
+    #[default]
     Blur,
     /// Solid tinted surface.
     Solid,
@@ -765,7 +765,7 @@ impl Default for AppSettings {
             appearance_layers: default_appearance_layers(),
             surface_material: SurfaceMaterial::Standard,
             liquid_glass: LiquidGlassSettings::default(),
-            now_playing_background: NowPlayingBackground::Fluid,
+            now_playing_background: NowPlayingBackground::default(),
             now_playing_fluid: NowPlayingFluidSettings::default(),
             playback_resume_mode: PlaybackResumeMode::Off,
             previous_button_action: PreviousButtonAction::Restart,

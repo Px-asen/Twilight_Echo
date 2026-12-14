@@ -99,7 +99,7 @@ impl Default for PlayingStage {
             lyrics: Default::default(),
             is_ttml: false,
             lyric_editor_resume: None,
-            backdrop: NowPlayingBackground::Fluid,
+            backdrop: NowPlayingBackground::default(),
             fluid: Default::default(),
             fallback_color: 0x1a73e8,
             full_motion: true,
