@@ -358,6 +358,26 @@ fn run_mode(out: PathBuf, search_only: bool) -> anyhow::Result<()> {
                         .await?;
 
                     frame(h, cx).await?;
+                    if std::env::var_os("TWILIGHT_SETTINGS_LAYOUT").is_some() {
+                        for section in twilight_ui::workspaces::ALL_SETTINGS_SECTIONS {
+                            h.update(cx, |v, _, cx| {
+                                let mut s = v.shared.lock().unwrap();
+                                let page = &mut s.settings_workspace;
+                                page.active_section = section.key;
+                                page.active_anchor = None;
+                                page.anchor_revision += 1;
+                                cx.notify();
+                            })?;
+                            frame(h, cx).await?;
+                            snap(h, &format!("{name}-{}", section.id_str), &out, section.key, cx)?;
+                            if section.key == SettingsSectionKey::Overview {
+                                super::lyrics_settings_probe::anchor(h, "settings-directory", cx).await?;
+                                snap(h, &format!("{name}-directory"), &out, section.key, cx)?;
+                            }
+                        }
+                        h.update(cx, |_, w, _| w.remove_window())?;
+                        continue;
+                    }
                     if general { general_capture::run(h,&rt,&out,cx).await?; h.update(cx,|_,w,_|w.remove_window())?; break; }
                     if search_only {
                         search_capture::capture(h, name, &out, cx).await?;

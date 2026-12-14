@@ -28,27 +28,36 @@ impl CompanionWindows {
         if self.mini.is_none() && self.island.is_none() && self.lyrics.is_none() {
             return;
         }
-        let playback = runtime.app().playback().snapshot();
+        let Some(playback) = runtime.app().playback().try_shared_snapshot() else {
+            return;
+        };
         let now = now_epoch_ms().max(0) as u64;
         let snap = (self.mini.is_some() || self.island.is_some())
             .then(|| mini_snapshot_from_state(runtime, &playback, now));
         if let (Some(handle), Some(snap)) = (self.mini, snap.as_ref()) {
             let _ = handle.update(cx, |view, _, cx| {
-                view.set_motion_preference(runtime.app().settings().snapshot().motion_preference, reduced_motion());
-                view.set_state(snap.clone(), now);
-                cx.notify();
+                let motion_changed = view.set_motion_preference(runtime.app().settings().snapshot().motion_preference, reduced_motion());
+                if view.state.needs_repaint(snap) {
+                    view.set_state(snap.clone(), now);
+                    cx.notify();
+                } else if motion_changed {
+                    cx.notify();
+                }
             });
         }
         if let (Some(handle), Some(snap)) = (self.island, snap) {
             let _ = handle.update(cx, |view, _, cx| {
-                view.set_state(snap, now);
-                cx.notify();
+                if view.state.needs_repaint(&snap) {
+                    view.set_state(snap, now);
+                    cx.notify();
+                }
             });
         }
         if let Some(handle) = self.lyrics {
             let _ = handle.update(cx, |view, _, cx| {
-                view.push_clock(crate::desktop_lyrics_preferences::clock(&playback.clock, now));
-                cx.notify();
+                if view.push_clock(crate::desktop_lyrics_preferences::clock(&playback.clock, now)) {
+                    cx.notify();
+                }
             });
         }
     }
@@ -61,7 +70,12 @@ pub(crate) fn live_mini_snapshot(runtime: &TwilightRuntime) -> MiniPlayerStateSn
         now_epoch_ms().max(0) as u64,
     )
 }
-fn mini_snapshot_from_state(
+pub(crate) fn try_live_mini_snapshot(runtime: &TwilightRuntime) -> Option<MiniPlayerStateSnapshot> {
+    let playback = runtime.app().playback().try_shared_snapshot()?;
+    Some(mini_snapshot_from_state(runtime, &playback, now_epoch_ms().max(0) as u64))
+}
+
+pub(crate) fn mini_snapshot_from_state(
     runtime: &TwilightRuntime,
     playback: &twilight_core::playback::PlaybackCoordinatorState,
     now: u64,
@@ -72,21 +86,8 @@ fn mini_snapshot_from_state(
         .as_ref()
         .and_then(|window| window.current.as_ref());
     // Local files can have a complete decoder probe before their catalog row has been enriched.
-    let audio = entry
-        .and_then(|_| {
-            runtime
-                .app()
-                .playback()
-                .native_playback_info()
-                .ok()
-                .flatten()
-        })
-        .filter(|info| {
-            playback
-                .window
-                .as_ref()
-                .is_some_and(|w| w.queue.index == info.queue_index as i64)
-        });
+    let audio = entry.and_then(|entry| runtime.app().playback()
+        .observed_native_playback_info(Some(&entry.entry_id)));
     let favorite=runtime.observe_favorite(entry);
     let snapshot = entry.and_then(|e| {
         e.snapshot_json
@@ -247,9 +248,9 @@ impl TwilightDesktopApp {
         self.dynamic_island_win = companions.island;
     }
 
-    pub(crate) fn unload_presentation(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn unload_presentation(&mut self, cx: &mut Context<Self>) -> Vec<tokio::task::JoinHandle<()>> {
         self.close_all_companion_windows(cx);
-        self._vis_lease.take();
+        self.suspend_audio_presentation()
     }
 
     pub(crate) fn restore_presentation(
@@ -345,6 +346,7 @@ impl TwilightDesktopApp {
             return;
         }
         let shell = &self.shell.read(cx).model;
+        let locale = shell.locale;
         let context = CommandPaletteContext {
             has_current_track: shell.playback.track_id.is_some(),
             current_track_title: shell
@@ -358,13 +360,14 @@ impl TwilightDesktopApp {
             queue_len: shell.queue.total,
             can_undo_queue: shell.queue.can_undo,
             undo_label: shell.queue.undo_label.clone(),
-            translator: None,
+            translator: Some(twilight_core::Translator::new(shell.locale)),
         };
         self.dialogs_host.update(cx, |host, cx| {
             let old = host.model.command_palette.rows.clone();
             host.model.command_palette.navigation =
-                twilight_pages::command_palette::navigation_actions(
-                    &twilight_core::builtin_navigation_pages(),
+                twilight_pages::command_palette::navigation_actions_for(
+                    &twilight_core::builtin_navigation_pages_for(locale),
+                    twilight_ui::ActiveLocaleState::current(cx),
                 );
             let selected = host.model.command_palette.selected;
             twilight_pages::command_palette::rebuild(
@@ -386,8 +389,9 @@ impl TwilightDesktopApp {
         let request = self.palette_playlists_request;
         let events = self.event_queue.clone();
         let db = runtime.app().db().clone();
+        let locale = runtime.app().resolved_locale();
         gpui_tokio::Tokio::spawn(cx, async move {
-            let result = tokio::task::spawn_blocking(move || crate::command_palette::local_playlists(&db))
+            let result = tokio::task::spawn_blocking(move || crate::command_palette::local_playlists_for(&db, locale))
                 .await.map_err(|e|e.to_string()).and_then(|r|r.map_err(|e|e.to_string()));
             push_event(&events, AppEvent::PalettePlaylistsFinished(request, result));
         }).detach();
@@ -1140,24 +1144,48 @@ impl TwilightDesktopApp {
     }
 
     pub(super) fn sync_secondary_windows(&self, cx: &mut Context<Self>) {
+        let show_mini = self.mini_player_win.is_some() || self.dynamic_island_win.is_some();
+        if !show_mini && self.desktop_lyrics_win.is_none() {
+            return;
+        }
         let now_ms = now_epoch_ms().max(0) as u64;
-        let snap = (self.mini_player_win.is_some() || self.dynamic_island_win.is_some())
-            .then(|| self.current_mini_snapshot(cx));
+        let playback = self.runtime.as_ref().and_then(|r| r.app().playback().try_shared_snapshot());
+        let snap = if show_mini {
+            match (&self.runtime, &playback) {
+                (Some(rt), Some(state)) => {
+                    let mut snap = mini_snapshot_from_state(rt, state, now_ms);
+                    if let Some(color) = self.shell.read(cx).model.hifi.cover_color {
+                        snap.dominant_color = format!("#{color:06x}");
+                    }
+                    Some(snap)
+                }
+                (None, _) => Some(self.current_mini_snapshot(cx)),
+                _ => None,
+            }
+        } else {
+            None
+        };
         if let (Some(handle), Some(snap)) = (&self.mini_player_win, snap.as_ref()) {
             let s = snap.clone();
             let motion = self.runtime.as_ref().map(|rt|rt.app().settings().snapshot().motion_preference).unwrap_or_default();
             let _ = handle.update(cx, |w, _, cx| {
-                w.set_motion_preference(motion, reduced_motion());
-                w.set_state(s, now_ms);
-                cx.notify();
+                let motion_changed = w.set_motion_preference(motion, reduced_motion());
+                if w.state.needs_repaint(&s) {
+                    w.set_state(s, now_ms);
+                    cx.notify();
+                } else if motion_changed {
+                    cx.notify();
+                }
             });
         }
-        if let Some(handle) = &self.desktop_lyrics_win {
-            let clock = self.runtime.as_ref().map(|r| crate::desktop_lyrics_preferences::clock(
-                &r.app().playback().snapshot().clock, now_ms)).unwrap_or(self.seed_bundle.desktop_lyrics_clock);
+        if let Some(handle) = &self.desktop_lyrics_win
+            && let Some(clock) = playback.as_ref().map(|s| crate::desktop_lyrics_preferences::clock(
+                &s.clock, now_ms)).or_else(|| self.runtime.is_none().then_some(self.seed_bundle.desktop_lyrics_clock))
+        {
             let _ = handle.update(cx, |w, _, cx| {
-                w.push_clock(clock);
-                cx.notify();
+                if w.push_clock(clock) {
+                    cx.notify();
+                }
             });
         }
         if let (Some(handle), Some(snap)) = (&self.dynamic_island_win, snap) {
@@ -1173,9 +1201,13 @@ impl TwilightDesktopApp {
                 .collect();
             let s = snap;
             let _ = handle.update(cx, |w, _, cx| {
-                w.set_state(s, now_ms);
-                w.set_visualizer_bars(&vis_bars);
-                cx.notify();
+                let changed = w.state.needs_repaint(&s);
+                if changed {
+                    w.set_state(s, now_ms);
+                }
+                if w.set_visualizer_bars(&vis_bars) || changed {
+                    cx.notify();
+                }
             });
         }
     }
@@ -1234,7 +1266,7 @@ impl TwilightDesktopApp {
         if self.sdk_collection.is_some() && self.shared.lock().is_ok_and(|s|s.active_tool.is_none()){return;}
         if self.lyric_editor.is_some(){return}
 
-        if self.dialogs_host.read(cx).model.active_dialog==Some(DialogKind::OnboardingWizard){return}
+        if self.dialogs_host.read(cx).model.active_dialog==Some(DialogKind::OnboardingWizard)||self.welcome_active(){return}
         let key = ev.keystroke.key.as_str();
         let ctrl = ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform;
         if ctrl && key.eq_ignore_ascii_case("k") {
@@ -1478,8 +1510,10 @@ impl TwilightDesktopApp {
                 self.sync_queue_workspace(cx);
             }
             AppEvent::QueueRowEdited { queue_id, result } => {
-                if let Some(runtime)=self.runtime.clone() {
-                    self.project_playback(&runtime,&runtime.app().playback().snapshot(),cx);
+                if let Some(runtime) = self.runtime.clone()
+                    && let Some(state) = runtime.app().playback().try_snapshot()
+                {
+                    self.project_playback_clock(&runtime, &state, false, None, cx);
                 }
                 self.shell.update(cx,|shell,cx| {
                     shell.model.queue.busy=false;
@@ -1502,11 +1536,22 @@ impl TwilightDesktopApp {
                     self.publish_live_lyrics(Some(&id),result.as_deref().ok(),status,cx);
                 }
             }
-            AppEvent::CoverColorReady(url, color) => self.shell.update(cx, |sh, _| {
-                if sh.model.playback.cover_url.as_ref() == Some(&url) {
-                    sh.model.hifi.cover_color = color;
+            AppEvent::CoverColorReady(url, color) => {
+                let m = &self.shell.read(cx).model;
+                if m.playback.cover_url.as_ref() == Some(&url) {
+                    let use_cover_theme = m.hifi.use_cover_theme;
+                    self.shell.update(cx, |sh, cx| {
+                        sh.model.hifi.cover_color = color;
+                        cx.notify();
+                    });
+                    if use_cover_theme {
+                        self.playing_music.update(cx, |page, cx| {
+                            page.stage.fallback_color = color.unwrap_or(0x1a73e8);
+                            cx.notify();
+                        });
+                    }
                 }
-            }),
+            }
             AppEvent::Playing(action) => self.handle_playing_action(action, cx),
             AppEvent::LyricEditor(crate::lyric_editor::Signal::Close)=>self.close_lyric_editor(cx),
             AppEvent::LyricDeck(crate::lyric_deck::Signal::Desktop)=>self.handle_shell_action(ShellAction::ToggleDesktopLyrics,window,cx),

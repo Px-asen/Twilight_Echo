@@ -179,15 +179,11 @@ impl SettingsPageView {
             .mt(px(24.))
             .text_color(sc.ink)
             .child(
-                div()
-                    .mb(px(8.))
-                    .text_size(px(14.))
-                    .line_height(px(21.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(t("title")),
+                super::helpers::group_heading(&t("title"), sc.ink).mb(px(8.)),
             )
             .child(
                 div()
+                    .px(px(super::helpers::ROW_INSET))
                     .mb(px(12.))
                     .text_size(px(13.))
                     .line_height(px(21.45))

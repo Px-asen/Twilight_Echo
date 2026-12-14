@@ -93,6 +93,8 @@ fn cargo_profile_dir(out_dir: &Path) -> io::Result<&Path> {
         })
 }
 
+// The runtime-staging integration test includes this file to exercise the helpers.
+#[cfg(not(test))]
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=../../resources/audio-engine");

@@ -11,7 +11,7 @@ use twilight_core::twilight_db::{
     personal::{PreferenceState, build_target_key, toggle_track_favorites},
 };
 use twilight_core::{AppCore, library_view::LibraryView};
-use twilight_ui::ContextMenuEntry;
+use twilight_ui::{ContextMenuEntry, UiLocale, l};
 
 fn now_epoch_ms() -> i64 {
     SystemTime::now()
@@ -219,6 +219,10 @@ impl TrackContext {
     }
 
     pub fn entries(&self) -> Vec<ContextMenuEntry> {
+        self.entries_for(UiLocale::ZhCn)
+    }
+
+    pub fn entries_for(&self, locale: UiLocale) -> Vec<ContextMenuEntry> {
         let count = self.tracks.len();
         let suffix = if count > 1 {
             format!(" ({count})")
@@ -229,11 +233,11 @@ impl TrackContext {
         // Indices 0..=6 (single) and 0..=2 (multi) are locked by E2E contracts (`F07-T1-03`, `T3-03`).
         let mut entries = vec![ContextMenuEntry::action(
             "append",
-            format!("添加到播放队列{suffix}"),
+            format!("{}{suffix}", l(locale, "添加到播放队列", "Add to Queue")),
         )];
         if count == 1 {
-            entries.push(ContextMenuEntry::action("next", "下一首播放"));
-            let mv_entry = ContextMenuEntry::action("play-movie", "播放 MV");
+            entries.push(ContextMenuEntry::action("next", l(locale, "下一首播放", "Play Next")));
+            let mv_entry = ContextMenuEntry::action("play-movie", l(locale, "播放 MV", "Play Music Video"));
             entries.push(
                 if matches!(self.clicked.source.as_str(), "radio" | "podcast") {
                     mv_entry.disabled(true)
@@ -244,15 +248,17 @@ impl TrackContext {
         }
         entries.push(ContextMenuEntry::action(
             "copy",
-            format!("复制歌曲名-作者{suffix}"),
+            format!("{}{suffix}", l(locale, "复制歌曲名-作者", "Copy Title and Artist")),
         ));
         if count == 1 {
+            let artist_label = l(locale, "查看歌手", "View Artist");
+            let album_label = l(locale, "查看专辑", "View Album");
             if let [(id, _)] = self.artists.as_slice() {
-                entries.push(ContextMenuEntry::action(format!("artist:{id}"), "查看歌手"));
+                entries.push(ContextMenuEntry::action(format!("artist:{id}"), artist_label));
             } else if self.artists.len() > 1 {
                 entries.push(ContextMenuEntry::Submenu {
                     id: "artists".into(),
-                    label: "查看歌手".into(),
+                    label: artist_label.into(),
                     entries: self
                         .artists
                         .iter()
@@ -262,21 +268,21 @@ impl TrackContext {
                         .collect(),
                 });
             } else {
-                entries.push(ContextMenuEntry::action("artist:", "查看歌手").disabled(true));
+                entries.push(ContextMenuEntry::action("artist:", artist_label).disabled(true));
             }
             if !self.clicked.album.trim().is_empty() {
-                entries.push(ContextMenuEntry::action("album", "查看专辑"));
+                entries.push(ContextMenuEntry::action("album", album_label));
             } else {
-                entries.push(ContextMenuEntry::action("album-empty", "查看专辑").disabled(true));
+                entries.push(ContextMenuEntry::action("album-empty", album_label).disabled(true));
             }
         }
 
         let favorite = if self.uses_selection {
-            "切换应用收藏"
+            l(locale, "切换应用收藏", "Toggle Favorite")
         } else if self.all_favorite {
-            "移出应用收藏"
+            l(locale, "移出应用收藏", "Remove from Favorites")
         } else {
-            "加入应用收藏"
+            l(locale, "加入应用收藏", "Add to Favorites")
         };
         entries.push(ContextMenuEntry::action(
             "favorite",
@@ -287,27 +293,28 @@ impl TrackContext {
             // Index 7 (single): ban toggle.
             entries.push(ContextMenuEntry::action(
                 "ban",
-                if self.all_banned { "取消禁播" } else { "禁播" },
+                if self.all_banned { l(locale, "取消禁播", "Unblock Track") } else { l(locale, "禁播", "Block Track") },
             ));
             // Index 8 (single): exact fallback index for `F06-T1-05` & `F06-T2-04`.
-            entries.push(ContextMenuEntry::action("track-info", "歌曲信息"));
+            entries.push(ContextMenuEntry::action("track-info", l(locale, "歌曲信息", "Track Info")));
             // Index 9 (single): versions manager.
-            entries.push(ContextMenuEntry::action("versions", "歌曲与专辑版本"));
+            entries.push(ContextMenuEntry::action("versions", l(locale, "歌曲与专辑版本", "Track and Album Versions")));
             if self.source_count > 1 {
-                entries.push(ContextMenuEntry::action("source-picker", "切换播放来源…"));
+                entries.push(ContextMenuEntry::action("source-picker", l(locale, "切换播放来源…", "Switch Playback Source…")));
             }
             if self.clicked.source == "local" {
-                entries.push(ContextMenuEntry::action("reveal", "打开文件所在位置"));
+                entries.push(ContextMenuEntry::action("reveal", l(locale, "打开文件所在位置", "Show in Folder")));
             }
             if self.clicked.source == "local" && !self.clicked.portable_path.is_empty() {
-                entries.push(ContextMenuEntry::action("remove-from-library", "从音乐库移除"));
-                entries.push(ContextMenuEntry::action("move-to-trash", "移到回收站").danger(true));
+                entries.push(ContextMenuEntry::action("remove-from-library", l(locale, "从音乐库移除", "Remove from Library")));
+                entries.push(ContextMenuEntry::action("move-to-trash", l(locale, "移到回收站", "Move to Recycle Bin")).danger(true));
             }
-            entries.push(ContextMenuEntry::action("genre-evidence","查看流派证据与人工覆写"));
+            entries.push(ContextMenuEntry::action("genre-evidence", l(locale, "查看流派证据与人工覆写", "Genre Sources and Overrides")));
 
             let mut rate_entries = Vec::with_capacity(11);
             for step in (1u8..=10).rev() {
-                let text = format!("{:.1} 星", f32::from(step) / 2.0);
+                let unit = l(locale, "星", if step == 2 { "star" } else { "stars" });
+                let text = format!("{:.1} {unit}", f32::from(step) / 2.0);
                 let label = if self.current_rating_steps == Some(step) {
                     format!("✓ {text}")
                 } else {
@@ -315,10 +322,10 @@ impl TrackContext {
                 };
                 rate_entries.push(ContextMenuEntry::action(format!("rate:{step}"), label));
             }
-            rate_entries.push(ContextMenuEntry::action("rate:clear", "清除评分"));
+            rate_entries.push(ContextMenuEntry::action("rate:clear", l(locale, "清除评分", "Clear Rating")));
             entries.push(ContextMenuEntry::Submenu {
                 id: "rate".into(),
-                label: "个人评分".into(),
+                label: l(locale, "个人评分", "My Rating").into(),
                 entries: rate_entries,
             });
 
@@ -336,10 +343,10 @@ impl TrackContext {
                     )
                 })
                 .collect();
-            tag_entries.push(ContextMenuEntry::action("tags:manage", "管理标签…"));
+            tag_entries.push(ContextMenuEntry::action("tags:manage", l(locale, "管理标签…", "Manage Tags…")));
             entries.push(ContextMenuEntry::Submenu {
                 id: "tags".into(),
-                label: "个人标签".into(),
+                label: l(locale, "个人标签", "My Tags").into(),
                 entries: tag_entries,
             });
         } else {
@@ -347,17 +354,17 @@ impl TrackContext {
             entries.push(ContextMenuEntry::action(
                 "ban",
                 if self.all_banned {
-                    format!("批量取消禁播{suffix}")
+                    format!("{}{suffix}", l(locale, "批量取消禁播", "Unblock Tracks"))
                 } else {
-                    format!("批量禁播{suffix}")
+                    format!("{}{suffix}", l(locale, "批量禁播", "Block Tracks"))
                 },
             ));
             let local=self.tracks.iter().filter(|t|t.source=="local" && !t.portable_path.is_empty()).count();
             if local>0 {
                 let suffix=if local>1{format!(" ({local})")}else{String::new()};
-                entries.push(ContextMenuEntry::action("remove-from-library", format!("从音乐库移除{suffix}")));
+                entries.push(ContextMenuEntry::action("remove-from-library", format!("{}{suffix}", l(locale, "从音乐库移除", "Remove from Library"))));
                 entries.push(
-                    ContextMenuEntry::action("move-to-trash", format!("移到回收站{suffix}"))
+                    ContextMenuEntry::action("move-to-trash", format!("{}{suffix}", l(locale, "移到回收站", "Move to Recycle Bin")))
                         .danger(true),
                 );
             }
@@ -369,39 +376,39 @@ impl TrackContext {
                     ContextMenuEntry::action(format!("tags:toggle:{id}"), name.clone())
                 })
                 .collect();
-            tag_entries.push(ContextMenuEntry::action("tags:manage", "管理标签…"));
+            tag_entries.push(ContextMenuEntry::action("tags:manage", l(locale, "管理标签…", "Manage Tags…")));
             entries.push(ContextMenuEntry::Submenu {
                 id: "tags".into(),
-                label: "批量标签".into(),
+                label: l(locale, "批量标签", "Tag Selected Tracks").into(),
                 entries: tag_entries,
             });
         }
 
         if let Some(library)=&self.library{
             if count==1&&self.clicked.source=="local"{
-                entries.push(ContextMenuEntry::action("library:rematch","重新匹配流媒体元数据"));
-                if library.matched{entries.push(ContextMenuEntry::action("library:clear-match","取消流媒体匹配"));}
+                entries.push(ContextMenuEntry::action("library:rematch", l(locale, "重新匹配流媒体元数据", "Rematch Streaming Metadata")));
+                if library.matched{entries.push(ContextMenuEntry::action("library:clear-match", l(locale, "取消流媒体匹配", "Remove Streaming Match")));}
             }
-            if library.bookmark.is_some(){entries.push(ContextMenuEntry::action("library:bookmark","从书签继续"));}
-            let mut targets=vec![ContextMenuEntry::action("library:aggregate-create","新建聚合歌单…")];
+            if library.bookmark.is_some(){entries.push(ContextMenuEntry::action("library:bookmark", l(locale, "从书签继续", "Resume from Bookmark")));}
+            let mut targets=vec![ContextMenuEntry::action("library:aggregate-create", l(locale, "新建聚合歌单…", "New Combined Playlist…"))];
             targets.extend(library.aggregates.iter().map(|(id,name)|ContextMenuEntry::action(format!("library:aggregate:{id}"),name.clone())));
-            if library.aggregates.is_empty(){targets.push(ContextMenuEntry::action("library:aggregate-empty","暂无聚合歌单").disabled(true));}
-            entries.push(ContextMenuEntry::Submenu{id:"library:aggregate-targets".into(),label:format!("添加到聚合歌单{suffix}").into(),entries:targets});
+            if library.aggregates.is_empty(){targets.push(ContextMenuEntry::action("library:aggregate-empty", l(locale, "暂无聚合歌单", "No combined playlists")).disabled(true));}
+            entries.push(ContextMenuEntry::Submenu{id:"library:aggregate-targets".into(),label:format!("{}{suffix}", l(locale, "添加到聚合歌单", "Add to Combined Playlist")).into(),entries:targets});
         }
         // `playlists` MUST remain the LAST submenu (locked by `addRowToPlaylistViaContext`).
-        let mut playlists = vec![ContextMenuEntry::action("playlist-create", "创建新歌单...")];
+        let mut playlists = vec![ContextMenuEntry::action("playlist-create", l(locale, "创建新歌单...", "New Playlist…"))];
         playlists.extend(self.playlists.iter().map(|(id, name)| {
             ContextMenuEntry::action(format!("playlist-add:{id}"), name.clone())
         }));
         entries.push(ContextMenuEntry::Submenu {
             id: "playlists".into(),
-            label: format!("加入到歌单{suffix}").into(),
+            label: format!("{}{suffix}", l(locale, "加入到歌单", "Add to Playlist")).into(),
             entries: playlists,
         });
         if self.playlist_id.is_some() {
             entries.push(ContextMenuEntry::action(
                 "playlist-remove",
-                format!("从当前歌单移除{suffix}"),
+                format!("{}{suffix}", l(locale, "从当前歌单移除", "Remove from This Playlist")),
             ));
         }
         entries
@@ -591,7 +598,10 @@ mod tests {
         assert!(entries.iter().all(|e| action_id(e) != Some("source-picker")));
 
         let submenus: Vec<&str> = entries.iter().filter_map(submenu_id).collect();
-        assert_eq!(submenus, vec!["rate", "tags", "playlists"]);
+        assert_eq!(
+            submenus,
+            vec!["rate", "tags", "library:aggregate-targets", "playlists"]
+        );
 
         // Multi-source track exposes `source-picker`.
         let mut multi_source = single.clone();
@@ -612,7 +622,7 @@ mod tests {
         assert_eq!(action_id(&batch_entries[3]), Some("ban"));
         assert_eq!(action_id(&batch_entries[4]), Some("remove-from-library"));
         let batch_submenus: Vec<&str> = batch_entries.iter().filter_map(submenu_id).collect();
-        assert_eq!(batch_submenus, vec!["tags", "playlists"]);
+        assert_eq!(batch_submenus, vec!["tags", "library:aggregate-targets", "playlists"]);
 
         // Execute Ban toggle (None -> Ban -> None).
         single.run(&core, "ban").unwrap();
@@ -629,7 +639,8 @@ mod tests {
         );
 
         // Execute half-star rating & clear.
-        single.run(&core, "rate:7").unwrap();
+        let unrated = TrackContext::capture(&core, None, "t1", &[]).unwrap();
+        unrated.run(&core, "rate:7").unwrap();
         let rated = TrackContext::capture(&core, None, "t1", &[]).unwrap();
         assert_eq!(rated.current_rating_steps, Some(7));
         rated.run(&core, "rate:clear").unwrap();
@@ -638,7 +649,7 @@ mod tests {
 
         // Execute tag assign & unassign.
         let toggle_cmd = format!("tags:toggle:{}", tag.id);
-        single.run(&core, &toggle_cmd).unwrap();
+        cleared.run(&core, &toggle_cmd).unwrap();
         let tagged = TrackContext::capture(&core, None, "t1", &[]).unwrap();
         assert!(
             tagged
@@ -656,8 +667,8 @@ mod tests {
         );
 
         // Context-menu commands cannot bypass the confirmation and file-identity lease.
-        assert!(single.run(&core, "remove-from-library").is_err());
-        assert!(single.run(&core, "move-to-trash").is_err());
+        assert!(untagged.run(&core, "remove-from-library").is_err());
+        assert!(untagged.run(&core, "move-to-trash").is_err());
         assert!(get_track_by_id(core.db(), "t1").unwrap().is_some());
         assert!(list_exclusions(core.db()).unwrap().is_empty());
 

@@ -226,7 +226,9 @@ fn appearance_studio_11_parts_camera_bounds_and_workshop_7x8_4x4() {
 #[test]
 fn settings_search_preserves_source_ranking_disclosures_and_relocations() {
     use twilight_ui::workspaces::settings_workspace::DEFAULT_SETTINGS_SEARCH_ITEMS;
-    assert_eq!(DEFAULT_SETTINGS_SEARCH_ITEMS.len(), 182);
+    let ids: std::collections::HashSet<_> = DEFAULT_SETTINGS_SEARCH_ITEMS.iter().map(|s| s.id).collect();
+    assert_eq!(ids.len(), DEFAULT_SETTINGS_SEARCH_ITEMS.len(), "duplicate settings target");
+    assert_eq!(ids.len(), 188);
     assert!(search_settings_items("   ").is_empty());
     let genre = search_settings_items("  流派分隔符  ");
     assert_eq!(genre[0].id, "genre-separators");
@@ -249,6 +251,44 @@ fn settings_search_preserves_source_ranking_disclosures_and_relocations() {
         SettingsSectionKey::General
     );
     assert!(search_settings_items("NoSuchSetting_451").is_empty());
+}
+
+#[test]
+fn settings_welcome_search_resolves_to_one_tour() {
+    for query in [
+        "欢迎页", "欢迎向导", "重新观看欢迎页", "重新打开欢迎向导",
+        "Welcome Screen", "Welcome Tour", "Welcome Guide",
+    ] {
+        let hits = search_settings_items(query);
+        assert_eq!(hits.len(), 1, "{query}");
+        assert_eq!((hits[0].section, hits[0].id), (SettingsSectionKey::General, "onboarding"), "{query}");
+    }
+}
+
+#[test]
+fn settings_search_follows_groups_and_keeps_related_targets_together() {
+    use SettingsSectionKey::*;
+    for section in ALL_SETTINGS_SECTIONS {
+        for locale in [twilight_ui::UiLocale::ZhCn, twilight_ui::UiLocale::EnUs] {
+            let results = search_settings_items(section.localized_label(locale));
+            assert_eq!((results[0].id, results[0].section), ("", section.key));
+        }
+    }
+    for (query, expected) in [
+        ("日常操作", vec![General, Hotkeys]),
+        ("Listening", vec![Playback, Lyrics]),
+        ("系统与服务", vec![Connections, System, Updates]),
+    ] {
+        let sections: Vec<_> = search_settings_items(query).into_iter()
+            .filter(|item| item.id.is_empty()).map(|item| item.section).collect();
+        assert_eq!(sections, expected);
+    }
+    for (query, excluded) in [("快捷键", Connections), ("代理", Hotkeys), ("备份", Updates), ("缓存", Library)] {
+        assert!(!search_settings_items(query).iter().any(|item| item.section == excluded));
+    }
+    for (query, target) in [("本机字体", "local-font"), ("余晖", "afterglow"), ("日志", "diagnostics"), ("previous", "previous-action")] {
+        assert_eq!(search_settings_items(query)[0].id, target);
+    }
 }
 
 #[test]

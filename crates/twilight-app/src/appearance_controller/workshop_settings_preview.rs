@@ -7,7 +7,7 @@ use twilight_ui::controls::{
 use twilight_ui::native_style_scope::NativeStyleElement as _;
 pub(super) struct Controls {
     pub checked: bool,
-    text: String,
+    text: Option<String>,
     value: f64,
     menu: bool,
 }
@@ -15,7 +15,7 @@ impl Default for Controls {
     fn default() -> Self {
         Self {
             checked: true,
-            text: "我的主题".into(),
+            text: None,
             value: 65.,
             menu: false,
         }
@@ -23,6 +23,9 @@ impl Default for Controls {
 }
 impl Render for Controls {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use twilight_ui::l;
+        let locale = twilight_ui::ActiveLocaleState::current(cx);
+        let text = self.text.clone().unwrap_or_else(|| l(locale, "我的主题", "My theme").into());
         let theme = ActiveThemeState::for_window(w, cx).unwrap();
         let ink = theme.palette.fg;
         let card = theme.palette.card_bg;
@@ -40,25 +43,25 @@ impl Render for Controls {
                 div()
                     .text_size(px(21.))
                     .font_weight(FontWeight::BOLD)
-                    .child("外观与控件预览"),
+                    .child(l(locale, "外观与控件预览", "Appearance and controls")),
             )
             .child(
                 div()
                     .flex()
                     .items_center()
                     .text_size(px(14.))
-                    .child("输入框")
+                    .child(l(locale, "输入框", "Text field"))
                     .child(div().w(px(198.)).child(
-                        BohrInput::new("workshop-demo-text", self.text.clone()).on_change(
+                        BohrInput::new("workshop-demo-text", text).on_change(
                             move |v, _, cx| {
                                 edit.update(cx, |s, cx| {
-                                    s.text = v;
+                                    s.text = Some(v);
                                     cx.notify();
                                 })
                             },
                         ),
                     ))
-                    .child("开关")
+                    .child(l(locale, "开关", "Switch"))
                     .child(
                         div()
                             .id("workshop-demo-check")
@@ -94,7 +97,7 @@ impl Render for Controls {
                                 .size_full(),
                             ),
                     )
-                    .child("滑块")
+                    .child(l(locale, "滑块", "Slider"))
                     .child(
                         div().w(px(126.)).child(
                             BohrSlider::new("workshop-demo-slider", self.value, 0., 100.)
@@ -108,16 +111,16 @@ impl Render for Controls {
                         ),
                     )
                     .child(
-                        BohrButton::new("workshop-demo-primary", "主要按钮")
+                        BohrButton::new("workshop-demo-primary", l(locale, "主要按钮", "Primary"))
                             .size(BohrButtonSize::Sm)
                             .variant(BohrButtonVariant::Primary),
                     )
                     .child(
-                        BohrButton::new("workshop-demo-ordinary", "普通按钮")
+                        BohrButton::new("workshop-demo-ordinary", l(locale, "普通按钮", "Default"))
                             .size(BohrButtonSize::Sm),
                     )
                     .child(
-                        BohrButton::new("workshop-demo-disabled", "禁用按钮")
+                        BohrButton::new("workshop-demo-disabled", l(locale, "禁用按钮", "Disabled"))
                             .size(BohrButtonSize::Sm)
                             .disabled(true),
                     )
@@ -125,7 +128,7 @@ impl Render for Controls {
                         BohrSelect::new(
                             "workshop-demo-select",
                             "menu",
-                            vec![SelectOption::new("menu", "下拉菜单")],
+                            vec![SelectOption::new("menu", l(locale, "下拉菜单", "Dropdown"))],
                         )
                         .open(self.menu)
                         .on_toggle(move |v, _, cx| {

@@ -565,7 +565,7 @@ pub fn detail(
             .child(div().w_full().flex().flex_col()
                 .child(div().w_full().flex_shrink_0().child(catalog_table::heading(selected > 0, dark, cx))
                     .manual("thead", &[], "manual-thead"))
-                .child(div().w_full().flex_shrink_0().child(css::rows(p, total, dark))
+                .child(div().w_full().flex_shrink_0().child(css::rows(p, total, dark, cx))
                     .manual("tbody", &[], "manual-tbody"))
                 .manual("table", &["track-table"], "manual-table"))
             .manual("div", &["track-table-wrapper"], "manual-table-wrapper").into_any_element()

@@ -200,6 +200,10 @@ impl LocalPagesView {
         }
         let artist_page = matches!(self.model.detail_section, LibraryDetailSection::ArtistDetail | LibraryDetailSection::ArtistIdentity)
             && self.artist_profile_panel.is_some();
+        if artist_page && self.song_echo_on(window, cx) {
+            let search_focus = window.use_keyed_state("sl-search-focus", cx, |_, app| app.focus_handle()).read(cx).clone();
+            return self.render_artist_echo(search_focus, window, cx);
+        }
         if artist_page && !self.artist_track_section {
             let scroll = self.table_scroll.0.borrow().base_handle.clone();
             let contents = css::surface(div().w_full().min_w_0().flex().flex_col()
@@ -265,6 +269,9 @@ impl LocalPagesView {
             LibraryDetailSection::GenreBrowse | LibraryDetailSection::GenreWorkspace
         ) && self.model.active_genre.is_none()
         {
+            if self.song_echo_on(window, cx) {
+                return self.render_genre_echo(search_focus, window, cx);
+            }
             return self.render_genre_bento(
                 dark,
                 border_subtle,
@@ -275,6 +282,15 @@ impl LocalPagesView {
                 window,
                 cx,
             );
+        }
+        // One genre's own page, in the Echo language.
+        if matches!(
+            self.model.detail_section,
+            LibraryDetailSection::GenreBrowse | LibraryDetailSection::GenreWorkspace
+        ) && self.model.active_genre.is_some()
+            && self.song_echo_on(window, cx)
+        {
+            return self.render_genre_detail_echo(search_focus, window, cx);
         }
 
         let catalog = self.model.song_display_mode == SongListDisplayMode::Table
@@ -297,6 +313,16 @@ impl LocalPagesView {
                 _ => None,
             };
             if let Some(kind) = kind { return self.classification_page(kind, search_focus.clone(), window, cx); }
+        }
+        if catalog && self.song_echo_on(window, cx) {
+            return self.render_song_echo(search_focus.clone(), window, cx);
+        }
+        if self.model.detail_section == LibraryDetailSection::AlbumDetail
+            && self.model.song_display_mode == SongListDisplayMode::Table
+            && let Some(album) = self.model.selected_album.clone()
+            && self.song_echo_on(window, cx)
+        {
+            return self.render_album_echo(&album, search_focus.clone(), window, cx);
         }
         let tracks = self.model.tracks.clone();
         let selected_ranges = self.selection.selected_ranges.clone();
@@ -1538,6 +1564,8 @@ impl LocalPagesView {
 
                 let items_arc = Arc::new(filtered);
                 let library_rows = self.library_rows.clone();
+                let row_cache = self.row_cache.clone();
+                let row_owner = cx.entity_id();
                 let ranges_arc = Arc::new(selected_ranges);
                 let active_id_arc = Arc::new(active_track_id);
 
@@ -1620,36 +1648,21 @@ impl LocalPagesView {
                     super::catalog_table::heading_height(selected_cnt > 0, dark,if self.appearance_preview{34.}else{39.4375}, cx).into_any_element()
                 } else { col_head.into_any_element() };
                 let render_rows = move |range: std::ops::Range<usize>, _w: &mut Window, _cx: &mut gpui::App| {
-                        let rows: Vec<(usize, (usize, LibraryTrackItem))> = if let Some(source) =
-                            &library_rows
-                        {
-                            let prior_sample=source.sample.as_ref().and_then(|s|s.lock().ok().map(|s|s.range.clone()));
-                            match (source.read)(range.clone()) {
-                                Ok(rows) => {
-                                    let next_sample=source.sample.as_ref().and_then(|s|s.lock().ok().map(|s|s.range.clone()));
-                                    if next_sample!=prior_sample {_w.refresh();}
-                                    rows.into_iter().map(|pair| (pair.0, pair)).collect()
-                                },
+                        let rows = if let Some(source) = &library_rows {
+                            match row_cache.get(source, range.clone(), row_owner, &actions_row, _w, _cx) {
+                                Ok(rows) => rows.into_iter().map(|row| row.map(|pair| (pair.0, pair))).collect::<Vec<_>>(),
                                 Err(error) => {
                                     let message = match error {
-                                        RowsReadError::Stale => {
-                                            actions_row
-                                                .dispatch(&LocalPagesAction::RefreshStaleRows);
-                                            l(locale, "正在刷新歌曲列表…", "Refreshing track list…")
-                                                .to_string()
-                                        }
-                                        RowsReadError::Failed(message) => {
-                                            actions_row.dispatch(&LocalPagesAction::ReportError(
-                                                message.clone(),
-                                            ));
-                                            message
-                                        }
+                                        RowsReadError::Stale =>
+                                            l(locale, "正在刷新歌曲列表…", "Refreshing track list…").to_string(),
+                                        RowsReadError::Failed(message) => message,
                                     };
                                     return range
-                                        .map(|_| {
+                                        .enumerate()
+                                        .map(|(offset, _)| {
                                             div()
                                                 .h(px(SONG_LIST_ROW_HEIGHT_PX as f32))
-                                                .child(message.clone())
+                                                .when(offset == 0, |d| d.child(message.clone()))
                                                 .into_any_element()
                                         })
                                         .collect();
@@ -1657,13 +1670,16 @@ impl LocalPagesView {
                             }
                         } else {
                             range
-                                .filter_map(|idx| {
-                                    items_arc.get(idx).cloned().map(|pair| (idx, pair))
+                                .map(|idx| {
+                                    items_arc.get(idx).map(|(original, track)| (idx, (*original, Arc::new(track.clone()))))
                                 })
                                 .collect()
                         };
                         rows.iter()
-                            .map(|(idx, (orig_idx, track))| {
+                            .map(|row| {
+                                let Some((idx, (orig_idx, track))) = row else {
+                                    return div().w_full().h(px(SONG_LIST_ROW_HEIGHT_PX as f32)).into_any_element();
+                                };
                                 let is_sel = ranges_arc
                                     .iter()
                                     .any(|&(s, e)| *orig_idx >= s && *orig_idx < e);
@@ -1808,11 +1824,10 @@ impl LocalPagesView {
                                                         .into_any_element()
                                                 }),
                                         )
-                                        .child(CoverImg::new(
-                                            track.cover_url.clone(),
-                                            px(40.0),
-                                            px(8.0),
-                                        ))
+                                        .child(
+                                            CoverImg::new(track.cover_url.clone(), px(40.0), px(8.0))
+                                                .cached_thumbnail(),
+                                        )
                                         .child(
                                             div()
                                                 .flex()

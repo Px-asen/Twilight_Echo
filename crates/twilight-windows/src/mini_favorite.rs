@@ -190,7 +190,12 @@ impl MiniPlayerWindow {
         } else {
             pal.muted
         };
-        let label = if liked { "取消收藏" } else { "收藏" };
+        let locale = twilight_ui::ActiveLocaleState::current(cx);
+        let label = if liked {
+            twilight_ui::l(locale, "取消收藏", "Remove from favorites")
+        } else {
+            twilight_ui::l(locale, "收藏", "Add to favorites")
+        };
         #[cfg(feature = "visual-tests")]
         if cx
             .try_global::<twilight_ui::audit::NativeUiAudit>()

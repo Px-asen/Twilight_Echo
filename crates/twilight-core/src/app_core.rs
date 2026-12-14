@@ -226,7 +226,7 @@ impl AppCore {
             persistence,
             &current_settings,
         )?);
-        playback.attach_volume_preferences(&settings);
+        playback.attach_settings(&settings);
         let _ = playback.restore_playback_session(current_settings.playback_resume_mode);
 
         let lyrics = Arc::new(LyricsSessionController::load_or_default(

@@ -9,7 +9,7 @@ use anyhow::Context;
 use image::{ImageBuffer, Rgba};
 use twilight_core::{
     HomePageMode, NavigationPageDefinition, PlaybackOrderMode, RecentScope,
-    builtin_navigation_pages,
+    AppLocale, builtin_navigation_pages_for, pick,
 };
 use twilight_gpu_fx::MvDisplayMode;
 use twilight_pages::dialogs::{DialogsViewModel, NoticeTaskItem, TrackTagEditorModel};
@@ -372,12 +372,17 @@ pub fn build_navigation_entries() -> Vec<NavigationPageEntry> {
 
 /// Returns canonical `NavigationPageDefinition` list extended with Zones.
 pub fn build_palette_pages() -> Vec<NavigationPageDefinition> {
-    let mut pages = builtin_navigation_pages();
+    build_palette_pages_for(AppLocale::ZhCn)
+}
+
+pub fn build_palette_pages_for(locale: AppLocale) -> Vec<NavigationPageDefinition> {
+    let mut pages = builtin_navigation_pages_for(locale);
     pages.push(NavigationPageDefinition {
         id: "zones".into(),
         kind: twilight_core::NavigationPageKind::Builtin,
-        title: "音频区域与多房间同步".into(),
-        description: "Audio Bridge、多房间 SyncGroup、DLNA/Chromecast 投送与手机遥控".into(),
+        title: pick(locale, "音频区域与多房间同步", "Audio Zones & Multiroom Sync").into(),
+        description: pick(locale, "Audio Bridge、多房间 SyncGroup、DLNA/Chromecast 投送与手机遥控",
+            "Audio Bridge, multiroom sync groups, DLNA and Chromecast casting, and mobile control").into(),
         default_visible: true,
         unavailable_reason: None,
         target: twilight_core::NavigationPageTarget::Zones,

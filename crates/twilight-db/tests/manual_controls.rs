@@ -229,6 +229,7 @@ fn missing_local_refs_remain_in_storage_and_resolved_rows_target_actual_library_
         album: "Recovered master".into(),
         codec: "flac".into(),
         duration: 180.,
+        source_payload_json: Some(json!({"metadataMatch": {"providerId": "restored"}}).to_string()),
         ..Default::default()
     };
     // The earlier indexed copy must not win the source-order tie: Electron uses
@@ -271,6 +272,15 @@ fn missing_local_refs_remain_in_storage_and_resolved_rows_target_actual_library_
             .track_id,
         "new-recording"
     );
+    let rows = twilight_db::playlist_view::read_playlist_rows_with_payload(&db, &v, 0..2)?;
+    let (_, restored, payload) = &rows[0];
+    assert_eq!(restored.item.track_id, "old-disc");
+    assert_eq!(restored.track.as_ref().unwrap().id, "new-recording");
+    assert_eq!(
+        serde_json::from_str::<Value>(payload.as_deref().unwrap())?["metadataMatch"]["providerId"],
+        "restored"
+    );
+    assert!(rows[1].2.is_none());
     let search = PlaylistQuery {
         search: "Recovered master".into(),
         ..Default::default()

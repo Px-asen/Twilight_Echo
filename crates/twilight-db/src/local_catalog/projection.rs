@@ -129,6 +129,9 @@ fn snapshot(track: &Value, artists: &[Value]) -> Value {
     if !artists.is_empty() {
         value["artists"] = json!(artists);
     }
+    if track["identityTags"]["version"] == 1 {
+        value["identityTags"] = track["identityTags"].clone();
+    }
     value
 }
 
@@ -169,7 +172,7 @@ pub(super) fn publish(tx: &Transaction<'_>, track: &Value, key: &str, now: i64) 
         .optional()?;
     if let Some(old) = old_payload {
         let old: Value = serde_json::from_str(&old)?;
-        if old.get("identityTags").is_some() {
+        if view.get("identityTags").is_none() && old.get("identityTags").is_some() {
             view["identityTags"] = old["identityTags"].clone();
         }
         if view==old && tx.query_row("SELECT EXISTS(SELECT 1 FROM catalog_sources s

@@ -3,7 +3,7 @@ use gpui::{FocusHandle, Role};
 use twilight_pages::local_pages::artist_style as css;
 use twilight_ui::native_style_scope::current;
 
-fn tab_signal(index: usize) -> Signal {
+pub(super) fn tab_signal(index: usize) -> Signal {
     match index {
         0 => Signal::Overview,
         1 => Signal::Albums,
@@ -14,7 +14,7 @@ fn tab_signal(index: usize) -> Signal {
 }
 
 // The view uses CSS white-space: pre-line; the editors keep the exact input.
-fn pre_line(text: &str) -> String {
+pub(super) fn pre_line(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n").split('\n').map(|line| {
         line.split(|c| matches!(c, ' ' | '\t' | '\x0c'))
             .filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ")
@@ -86,6 +86,9 @@ impl Render for Profile {
         if self.artist.is_none() { return div().into_any_element(); }
         self.restore_editor_focus(w, cx);
         self.ensure_participation(cx);
+        if let Some(host) = self.pages.as_ref().and_then(|p| p.upgrade()).and_then(|p| p.read(cx).echo_host(w, cx)) {
+            return self.echo_view(host, w, cx);
+        }
         let a = self.artist.as_ref().expect("active artist");
         let p = cx.global::<ActiveThemeState>().palette.clone();
         let data = self.doc.as_ref().map(|v| &v.data).unwrap_or(&Value::Null);

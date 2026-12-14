@@ -4,6 +4,10 @@ use std::{cell::RefCell, time::Instant};
 #[derive(Clone, Default, serde::Serialize)]
 pub struct StyleProfile {
     pub computations: u64,
+    /// Requested nodes already cached, excluding recursive ancestor lookups.
+    pub cache_hits: u64,
+    /// Whole computed styles copied by native scopes, including audit snapshots.
+    pub deep_clones: u64,
     pub compute_ms: f64,
     pub context_clones: u64,
     pub context_clone_ms: f64,
@@ -19,8 +23,15 @@ pub fn begin() {
 pub fn finish() -> Option<StyleProfile> {
     PROFILE.with(|profile| profile.borrow_mut().take())
 }
+pub(super) fn deep_clone() {
+    PROFILE.with(|profile| {
+        if let Some(profile) = profile.borrow_mut().as_mut() {
+            profile.deep_clones += 1;
+        }
+    });
+}
 pub(super) enum Phase {
-    Compute,
+    Compute { cache_hit: bool },
     ContextClone,
 }
 pub(super) struct Measurement(Option<(Instant, Phase)>);
@@ -38,8 +49,9 @@ impl Drop for Measurement {
                 if let Some(profile) = profile.borrow_mut().as_mut() {
                     let ms = start.elapsed().as_secs_f64() * 1000.;
                     match phase {
-                        Phase::Compute => {
+                        Phase::Compute { cache_hit } => {
                             profile.computations += 1;
+                            profile.cache_hits += u64::from(*cache_hit);
                             profile.compute_ms += ms;
                         }
                         Phase::ContextClone => {

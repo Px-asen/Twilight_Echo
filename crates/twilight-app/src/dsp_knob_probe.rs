@@ -446,6 +446,48 @@ pub(super) fn start(
     }
     cx.spawn(async move|c|{
 let result=async{
+    if let Ok(path) = std::env::var("TWILIGHT_GPUI_METER_WAV") {
+        rt.app().update_settings(|s| {
+            s.audio_device = "48000/2".into();
+            s.audio_processing.direct_mode = false;
+            s.audio_processing.dsp_enabled = true;
+            s.audio_processing.fft_enabled = true;
+            s.software_volume = 1.;
+        })?;
+        let engine = Arc::new(twilight_core::tae::Engine::new()?);
+        rt.app().attach_native_engine(engine.clone())?;
+        rt.app().playback().apply_output_config(twilight_core::tae::OutputConfig {
+            output: twilight_core::tae::OutputBackend::from_wire("bridge-pcm"),
+            device_id: "48000/2".into(), ..Default::default()
+        })?;
+        h.update(c, |a, w, cx| {
+            a.reload_rack(cx);
+            a.set_active_tool(Some(TitleBarTool::Dsp), cx);
+            a.shared.lock().unwrap().dsp_workspace.active_tab = twilight_ui::workspaces::AudioWorkspaceTab::Overview;
+            crate::capture::present_motion_fixture(w, 1440., 1040.)
+        })??;
+        crate::app_controller::navigation_motion_probe::resize(h, 1440., 1040., c).await?;
+        settle(h, c).await?;
+        engine.set_volume(1.)?;
+        engine.play(&path, 0.)?;
+        rt.app().playback().tick(now_epoch_ms())?;
+        for _ in 0..24 {
+            for _ in 0..5 { engine.pull_bridge_pcm_timeline(2048, 2, 16384)?; }
+            draw(h,c)?;
+            c.background_executor().timer(Duration::from_millis(60)).await;
+        }
+        settle(h, c).await?;
+        shot(h, c, &out, "overview")?;
+        let ov = h.update(c, |a, _, _| a.shared.lock().unwrap().dsp_workspace.overview.clone())?;
+        fs::write(out.join("meter.json"), serde_json::to_vec_pretty(&ov)?)?;
+        anyhow::ensure!(ov.lufs_short_term.is_some() && ov.lufs_integrated.is_some() && ov.true_peak_db.is_some(), "no live overview: {:?}", engine.dsp_graph_status()?);
+        engine.stop()?;
+        rt.app().playback().tick(now_epoch_ms())?;
+        settle(h, c).await?;
+        shot(h, c, &out, "stopped")?;
+        anyhow::ensure!(h.update(c, |a, _, _| a.shared.lock().unwrap().dsp_workspace.overview.lufs_integrated.is_none())?);
+        return Ok(());
+    }
     rt.app().update_settings(|s|{s.audio_output=twilight_core::tae::OutputBackend::from_wire("bridge-pcm");s.audio_device="48000/2".into();s.audio_processing.eq_mode="parametric".into();s.audio_processing.eq_enabled=true;s.audio_processing.dsp_enabled=false;s.audio_processing.eq_bands=vec![serde_json::from_value(json!({"frequency":1000.,"gain":0.,"q":1.,"enabled":true,"filterType":"peak"})).unwrap(),serde_json::from_value(json!({"frequency":2000.,"gain":0.,"q":1.,"enabled":true,"filterType":"peak"})).unwrap()];})?;
     rt.app().attach_native_engine(Arc::new(twilight_core::tae::Engine::new()?))?;
     rt.app().playback().edit_output_parameter(rt.app().settings(),twilight_core::playback::OutputChange::BufferFrames(0))?;

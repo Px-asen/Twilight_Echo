@@ -1094,10 +1094,12 @@ impl Drop for VisualizationLease {
 struct VisualizationTapInner {
     engine: Engine,
     demand_count: AtomicUsize,
+    demand_transition: Mutex<()>,
 }
 
 impl VisualizationTapInner {
     fn acquire(&self) -> TaeResult<()> {
+        let _transition = self.demand_transition.lock();
         let prev = self.demand_count.fetch_add(1, Ordering::AcqRel);
         if prev == 0 {
             if let Err(err) = self.engine.set_visualization_demand(true) {
@@ -1109,6 +1111,7 @@ impl VisualizationTapInner {
     }
 
     fn release(&self) {
+        let _transition = self.demand_transition.lock();
         let prev = self.demand_count.fetch_sub(1, Ordering::AcqRel);
         if prev == 1 {
             let _ = self.engine.set_visualization_demand(false);
@@ -1130,6 +1133,7 @@ impl VisualizationTap {
             inner: Arc::new(VisualizationTapInner {
                 engine,
                 demand_count: AtomicUsize::new(0),
+                demand_transition: Mutex::new(()),
             }),
         }
     }

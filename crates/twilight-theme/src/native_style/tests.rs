@@ -2,6 +2,102 @@ use super::*;
 use serde_json::Value;
 
 #[test]
+fn shared_cache_returns_the_same_leaf_and_ancestors_as_the_owned_cascade() {
+    use std::sync::Arc;
+    let sheet = NativeStylesheet::parse(
+        ".panel { --ink: #123456; container-type: inline-size }\
+         .panel:has(.chosen) { --ink: #654321 }\
+         @container (min-width: 300px) { .chosen { color: var(--ink) } }\
+         .chosen::before { content: 'a'; color: inherit }",
+    )
+    .unwrap();
+    let mut tree = ElementTree::default();
+    let panel = tree.push(Element::new("div", &["panel"]).content_size(400., 100.), None);
+    let chosen = tree.push(Element::new("span", &["chosen"]), Some(panel));
+    let pseudo = tree.push(Element::pseudo(PseudoElement::Before), Some(chosen));
+    let defaults = IndexMap::from([("--base".into(), "1px".into())]);
+    let env = Some(MediaEnvironment::viewport(1280., 720.));
+    let mut cache = ComputedStyleCache::new();
+    let first = sheet.compute_shared_with_cache(&tree, chosen, &defaults, env, &mut cache);
+    assert!(Arc::ptr_eq(&first, &cache[&chosen]));
+    assert_eq!(first.patch.color, Color::parse("#654321"));
+    let parent = cache[&panel].clone();
+    let generated = sheet.compute_shared_with_cache(&tree, pseudo, &defaults, env, &mut cache);
+    assert_eq!(generated.patch.color, first.patch.color);
+    for (node, expected) in [(panel, parent), (chosen, first), (pseudo, generated)] {
+        let hit = sheet.compute_shared_with_cache(&tree, node, &defaults, env, &mut cache);
+        assert!(Arc::ptr_eq(&hit, &expected));
+        assert_eq!(*hit, sheet.compute_with_environment(&tree, node, &defaults, env));
+        let mut owned = sheet.compute_with_cache(&tree, node, &defaults, env, &mut cache);
+        assert_eq!(owned, *hit);
+        owned.variables.clear();
+        assert_eq!(cache[&node].variables["--base"], "1px");
+    }
+}
+
+#[test]
+fn rule_candidates_keep_every_matching_arm_in_source_order() {
+    let sheet = NativeStylesheet::parse(
+        r#"
+        * { --any: yes }
+        div { --tag: yes }
+        .stack > #anchor, .chip, .tag { --group: win }
+        .chip.tag { --group: lose }
+        .chip, [data-free] { --fallback: yes }
+        :is(.chip, .tag):not(.muted) { --is: yes }
+        .stack:has(> .chip) { --has: yes }
+        .chip + div { --adjacent: yes }
+        .tag::before { content: "" }
+        .chip { --order: old }
+        .chip { --order: new }
+        "#,
+    )
+    .unwrap();
+    let mut tree = ElementTree::default();
+    let parent = tree.push(Element::new("section", &["stack"]), None);
+    let mut anchor = Element::new("DIV", &["chip", "tag"]);
+    anchor.id = "anchor".into();
+    let anchor = tree.push(anchor, Some(parent));
+    tree.push(Element::new("div", &[]).attribute("data-free", ""), Some(parent));
+    tree.push(Element::pseudo(PseudoElement::Before), Some(anchor));
+    tree.index_observed_tree();
+
+    for (node, element) in tree.nodes.iter().enumerate() {
+        let candidates = sheet.rule_index.candidates(element);
+        assert!(candidates.windows(2).all(|pair| pair[0] < pair[1]));
+        for (rule_id, rule) in sheet.rules.iter().enumerate() {
+            if rule.selectors.iter().any(|s| s.matches(&tree, node)) {
+                assert!(candidates.binary_search(&rule_id).is_ok(), "rule {rule_id}, node {node}");
+            }
+        }
+    }
+    let style = sheet.compute(&tree, anchor, &IndexMap::new());
+    assert_eq!(style.variables["--group"], "win");
+    assert_eq!(style.variables["--order"], "new");
+    assert_eq!(style.variables["--tag"], "yes");
+}
+
+#[test]
+fn appending_any_streaming_marker_invalidates_an_inactive_baseline() {
+    let sheet = NativeStylesheet::parse("").unwrap();
+    let mut before = ElementTree::default();
+    let root = before.push(Element::new("html", &[]), None);
+    for marker in [
+        "data-v-te-streaming-home",
+        "data-v-te-streaming-loading-stage",
+        "data-v-te-streaming-search",
+        "data-v-te-streaming-page",
+    ] {
+        let mut after = before.clone();
+        after.push(Element::new("div", &[]).attribute(marker, ""), Some(root));
+        assert!(!sheet.preserves_computed_prefix(&before, &after), "{marker}");
+        let mut appended = after.clone();
+        appended.push(Element::new("div", &[]).attribute(marker, ""), Some(root));
+        assert!(sheet.preserves_computed_prefix(&after, &appended), "{marker}");
+    }
+}
+
+#[test]
 fn radial_backgrounds_keep_origin_shape_repetition_and_all_stops() {
     let patch = StylePatch::background("radial-gradient(at 84% 30%, #3f5d9e, transparent 75%), repeating-radial-gradient(circle, #18202a 0px 3px, #364552 4px 5px)").unwrap();
     let layers = patch.background_layers.unwrap();

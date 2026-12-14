@@ -157,7 +157,7 @@ async fn preview_playing(
     eprintln!("camera check: painted full");
     anyhow::ensure!(snap(h, cx)?.full_window_preview);
     anyhow::ensure!(
-        h.update(cx, |a, _, cx| a.shell.read(cx).appearance_live_window
+        h.update(cx, |a, _, cx| a.shell.read(cx).model.appearance_live_window
             && a.shell.read(cx).model.window.has_player_bar)?
     );
     shot(h, &out, "08-full-window", cx)?;

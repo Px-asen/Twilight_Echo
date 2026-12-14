@@ -1,10 +1,28 @@
+use std::time::Duration;
 use twilight_core::{
     PlaybackOrderMode, TwilightRuntime, TwilightRuntimeConfig,
     twilight_db::{
         library::{TrackInput, upsert_tracks},
-        queue::QueueInsertItem,
+        queue::{QueueEntryView, QueueInsertItem},
     },
 };
+
+async fn wait_for_favorite(rt: &TwilightRuntime, entry: &QueueEntryView, liked: bool) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let favorite = rt.observe_favorite(Some(entry));
+            if !favorite.loading && favorite.liked == liked {
+                assert!(favorite.available);
+                assert_eq!(favorite.occurrence.as_deref(), Some(entry.entry_id.as_str()));
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("favorite for {} did not become {liked}", entry.entry_id));
+}
+
 #[tokio::test]
 async fn the_same_local_recording_cannot_consume_a_previous_occurrences_favorite_click() {
     let tmp = tempfile::tempdir().unwrap();
@@ -66,10 +84,12 @@ async fn the_same_local_recording_cannot_consume_a_previous_occurrences_favorite
         .unwrap();
     assert_eq!(a.track_id, b.track_id);
     assert_ne!(a.entry_id, b.entry_id);
-    assert!(rt.observe_favorite(Some(&b)).available);
+    let second = rt.observe_favorite(Some(&b));
+    assert!(second.available && second.loading);
+    assert_eq!(second.occurrence.as_deref(), Some(b.entry_id.as_str()));
     let denied = rt.toggle_playing_favorite(a.entry_id).await.unwrap_err();
     assert!(denied.to_string().contains("播放条目已变化"), "{denied}");
-    assert!(rt.observe_favorite(Some(&b)).liked);
+    wait_for_favorite(&rt, &b, true).await;
 }
 
 #[tokio::test]
@@ -121,15 +141,13 @@ async fn player_hearts_share_library_recording_preferences_and_preserve_queue_sn
     let entry = rt.app().playback().load_tracks(&[
         QueueInsertItem { track_id: "file-b".into(), snapshot_json: Some(json!({"customAlbumVersion":"deluxe","cueRange":{"startSeconds":42.0,"endSeconds":88.0}}).to_string()) }
     ], 0, PlaybackOrderMode::Sequential, "favorite contract", false).unwrap().window.unwrap().current.unwrap();
-    assert!(
-        rt.observe_favorite(Some(&entry)).liked,
-        "a copy of the same recording inherits the library favorite"
-    );
+    // A copy of the same recording inherits the library favorite.
+    wait_for_favorite(&rt, &entry, true).await;
     assert!(rt.app().playback().current_favorite().unwrap());
     music_search::set_favorites(db, std::slice::from_ref(&wire), revision, &stamp, false, &AtomicBool::new(false)).unwrap();
-    assert!(!rt.observe_favorite(Some(&entry)).liked, "an edit in the library invalidates the current heart");
+    wait_for_favorite(&rt, &entry, false).await;
     music_search::set_favorites(db, std::slice::from_ref(&wire), revision, &stamp, true, &AtomicBool::new(false)).unwrap();
-    assert!(rt.observe_favorite(Some(&entry)).liked);
+    wait_for_favorite(&rt, &entry, true).await;
     assert!(
         !rt.toggle_playing_favorite(entry.entry_id.clone())
             .await

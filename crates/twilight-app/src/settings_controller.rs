@@ -1594,7 +1594,7 @@ impl TwilightDesktopApp {
             if launch_setting {
                 let _ = twilight_win32::hotkeys::apply_auto_launch(previous.launch_at_login, None);
             }
-            self.report_error(format!("保存设置失败：{error}"), cx);
+            self.report_error(crate::localization::settings_save_error(runtime.app().resolved_locale(), error), cx);
             return;
         }
         self.refresh_settings_projection();
@@ -1683,7 +1683,7 @@ impl TwilightDesktopApp {
                 .get_or_init(|| runtime.app().settings().snapshot());
             project_settings(runtime, &mut state.settings_workspace);
             let live = runtime.app().settings().snapshot();
-            state.settings_workspace.restart_reasons = compute_restart_reasons(&live, launch);
+            state.settings_workspace.restart_reasons = compute_restart_reasons_for(&live, launch, runtime.app().resolved_locale());
             state.settings_workspace.cache_bytes =
                 self.settings_domain.cache_bytes.load(Ordering::Relaxed);
             state.settings_workspace.loudness_cache_bytes = self
@@ -1720,7 +1720,9 @@ impl TwilightDesktopApp {
     ) {
         match event {
             AppEvent::AudioRouteSaved(r)=>{self.wizard.route_pending=false;if let Err(e)=r{self.report_error(e,cx)}self.refresh_settings_projection();},
-            AppEvent::OnboardingOpen=>self.open_onboarding(cx),
+            AppEvent::OnboardingOpen | AppEvent::GeneralSettings(GeneralSettingsCommand::ReplayWelcome) => {
+                self.open_welcome(twilight_pages::welcome::WelcomeReason::Replay, window, cx);
+            }
             AppEvent::OnboardingResult(reply)=>self.onboarding_result(reply,window,cx),
             AppEvent::SettingsTarget(section, anchor) => {
                 let clear_fallback_notice =
@@ -2312,6 +2314,13 @@ impl TwilightDesktopApp {
                             Ok(crate::localization::save_preference(runtime.app(), &value)?)
                         }
                         GeneralSettingsCommand::LanguageMenu(_) => unreachable!("handled above"),
+                        GeneralSettingsCommand::ReplayWelcome => unreachable!("handled above"),
+                        GeneralSettingsCommand::FrontendEdition(value) => {
+                            let edition = serde_json::from_value(serde_json::Value::String(value))?;
+                            Ok(runtime
+                                .app()
+                                .update_settings(|settings| settings.frontend_edition = edition)?)
+                        }
                         GeneralSettingsCommand::TrackActivation(value) => {
                             let mode = serde_json::from_value(serde_json::Value::String(value))?;
                             Ok(runtime.app().update_settings(|settings| {
@@ -2330,7 +2339,7 @@ impl TwilightDesktopApp {
                             if self
                                 .runtime_error
                                 .as_deref()
-                                .is_some_and(|error| error.starts_with("保存设置失败："))
+                                .is_some_and(crate::localization::is_settings_save_error)
                             {
                                 self.runtime_error = None;
                             }
@@ -2338,13 +2347,13 @@ impl TwilightDesktopApp {
                                 view.model.home_page_mode = settings.home_page_mode;
                                 cx.notify();
                             });
+                            self.apply_frontend_edition(settings.frontend_edition, cx);
                             self.refresh_settings_projection();
                             if language_changed {
-                                self.sync_account_badge(cx);
                                 self.sync_shell_chrome(cx);
                             }
                         }
-                        Err(error) => self.report_error(format!("保存设置失败：{error}"), cx),
+                        Err(error) => self.report_error(crate::localization::settings_save_error(runtime.app().resolved_locale(), error), cx),
                     }
                 }
             }
@@ -2713,7 +2722,13 @@ fn render_settings_view(
 }
 
 pub(super) fn project_settings(runtime: &TwilightRuntime, model: &mut SettingsPageModel) {
+    use twilight_core::pick;
+    let locale = runtime.app().resolved_locale();
+    let language_changed = model.language_ui.locale != locale.tag();
     crate::localization::project(runtime.app(), model);
+    if language_changed {
+        project_scan(&runtime.app().scan_service().snapshot(), model);
+    }
     let settings = runtime.app().settings().snapshot();
     crate::playback_settings::project(runtime.app(),&mut model.playback);
     model.online_lyrics_fallback = settings.online_lyrics_fallback;
@@ -2767,6 +2782,11 @@ pub(super) fn project_settings(runtime: &TwilightRuntime, model: &mut SettingsPa
         .as_str()
         .unwrap()
         .into();
+    model.frontend_edition = serde_json::to_value(settings.frontend_edition)
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .into();
     model.window_lifecycle.close_behavior = serde_json::to_value(settings.close_window_behavior)
         .ok()
         .and_then(|v| v.as_str().map(str::to_owned))
@@ -2781,9 +2801,9 @@ pub(super) fn project_settings(runtime: &TwilightRuntime, model: &mut SettingsPa
     model.compact_density = settings.ui_density == twilight_core::UiDensity::Compact;
     model.onboarding_completed = settings.onboarding_completed;
     model.ui_density_label = match settings.ui_density {
-        twilight_core::UiDensity::Compact => "紧凑密度",
-        twilight_core::UiDensity::Standard => "标准密度",
-        twilight_core::UiDensity::Comfortable => "宽松密度",
+        twilight_core::UiDensity::Compact => pick(locale, "紧凑密度", "Compact"),
+        twilight_core::UiDensity::Standard => pick(locale, "标准密度", "Standard"),
+        twilight_core::UiDensity::Comfortable => pick(locale, "宽松密度", "Comfortable"),
     }
     .into();
     model.global_shortcuts = settings.global_shortcuts;
@@ -2806,22 +2826,22 @@ pub(super) fn project_settings(runtime: &TwilightRuntime, model: &mut SettingsPa
     } else {
         String::new()
     };
-    model.quick_setup.device_name = resolve_device_display_name(&model.playback);
+    model.quick_setup.device_name = resolve_device_display_name(&model.playback, locale);
     let theme_base_name = match &settings.active_theme {
         twilight_theme::ThemeSelection::Builtin { id } => {
             twilight_theme::get_built_in_theme_preset(id.as_str())
                 .map(|p| p.name.clone())
                 .unwrap_or_else(|| id.as_str().to_string())
         }
-        twilight_theme::ThemeSelection::User { id } => format!("自定义主题 ({id})"),
+        twilight_theme::ThemeSelection::User { id } => format!("{} ({id})", pick(locale, "自定义主题", "Custom theme")),
         twilight_theme::ThemeSelection::Plugin { theme_id, .. } => {
-            format!("插件主题 ({theme_id})")
+            format!("{} ({theme_id})", pick(locale, "插件主题", "Plugin theme"))
         }
     };
     let mode_label = match settings.theme {
-        twilight_theme::ThemeMode::Light => "浅色",
-        twilight_theme::ThemeMode::Dark => "深色",
-        twilight_theme::ThemeMode::System => "跟随系统",
+        twilight_theme::ThemeMode::Light => pick(locale, "浅色", "Light"),
+        twilight_theme::ThemeMode::Dark => pick(locale, "深色", "Dark"),
+        twilight_theme::ThemeMode::System => pick(locale, "跟随系统", "Follow system"),
     };
     model.quick_setup.theme_name = format!("{theme_base_name} · {mode_label}");
     {
@@ -2862,17 +2882,18 @@ pub(super) fn project_settings(runtime: &TwilightRuntime, model: &mut SettingsPa
             bg_tone,
         );
         if resolved_bg.has_image {
-            app.background_summary = "自定义背景图片".into();
+            app.background_summary = pick(locale, "自定义背景图片", "Custom background image").into();
             app.background_subtitle = settings.app_background.global.image.clone();
         } else if resolved_bg.color_override {
-            app.background_summary = "自定义纯色背景".into();
+            app.background_summary = pick(locale, "自定义纯色背景", "Custom solid color").into();
             app.background_subtitle = format!(
-                "浅色 {} · 深色 {}",
-                settings.app_background.global.light, settings.app_background.global.dark
+                "{} {} · {} {}",
+                pick(locale, "浅色", "Light"), settings.app_background.global.light,
+                pick(locale, "深色", "Dark"), settings.app_background.global.dark
             );
         } else {
-            app.background_summary = "跟随主题预设".into();
-            app.background_subtitle = "使用当前主题的背景与表面材质".into();
+            app.background_summary = pick(locale, "跟随主题预设", "Use theme preset").into();
+            app.background_subtitle = pick(locale, "使用当前主题的背景与表面材质", "Use the current theme’s background and surfaces").into();
         }
         app.startup_experience_id = settings
             .startup_experience
@@ -2880,7 +2901,7 @@ pub(super) fn project_settings(runtime: &TwilightRuntime, model: &mut SettingsPa
             .map(|se| format!("{}:{}", se.plugin_id, se.experience_id))
             .unwrap_or_default();
         app.startup_experience_label = if app.startup_experience_id.is_empty() {
-            "默认启动体验".into()
+            pick(locale, "默认启动体验", "Default startup experience").into()
         } else {
             app.startup_experience_id.clone()
         };
@@ -2959,10 +2980,11 @@ fn apply_model_to_bindings(
 
 fn resolve_device_display_name(
     playback: &twilight_ui::workspaces::settings_workspace::PlaybackSettingsModel,
+    locale: twilight_core::AppLocale,
 ) -> String {
     let dev = playback.device.trim();
     if dev.is_empty() || dev == "auto" {
-        return "跟随系统默认设备".into();
+        return twilight_core::pick(locale, "跟随系统默认设备", "System default device").into();
     }
     for d in &playback.devices {
         if d["id"].as_str() == Some(dev)
@@ -3059,32 +3081,42 @@ pub(crate) fn norm_cache_path(raw: &str) -> String {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn compute_restart_reasons(
     settings: &twilight_core::AppSettings,
     launch: &twilight_core::AppSettings,
 ) -> Vec<String> {
+    compute_restart_reasons_for(settings, launch, twilight_core::AppLocale::ZhCn)
+}
+
+fn compute_restart_reasons_for(
+    settings: &twilight_core::AppSettings,
+    launch: &twilight_core::AppSettings,
+    locale: twilight_core::AppLocale,
+) -> Vec<String> {
+    use twilight_core::pick;
     let mut reasons = Vec::new();
     if settings.startup_experience != launch.startup_experience {
-        reasons.push("完整界面".into());
+        reasons.push(pick(locale, "完整界面", "Full interface").into());
     }
     if settings.hardware_acceleration != launch.hardware_acceleration {
-        reasons.push("GPU 加速".into());
+        reasons.push(pick(locale, "GPU 加速", "GPU acceleration").into());
     }
     if settings.window_transparency != launch.window_transparency {
-        reasons.push("窗口透明".into());
+        reasons.push(pick(locale, "窗口透明", "Window transparency").into());
     }
     if !settings.cache_path.trim().is_empty()
         && !launch.cache_path.trim().is_empty()
         && norm_cache_path(&settings.cache_path) != norm_cache_path(&launch.cache_path)
     {
-        reasons.push("缓存位置".into());
+        reasons.push(pick(locale, "缓存位置", "Cache location").into());
     }
     if settings.proxy_mode != launch.proxy_mode
         || settings.proxy_host != launch.proxy_host
         || settings.proxy_port != launch.proxy_port
         || settings.proxy_allow_direct_fallback != launch.proxy_allow_direct_fallback
     {
-        reasons.push("插件代理".into());
+        reasons.push(pick(locale, "插件代理", "Plugin proxy").into());
     }
     reasons
 }

@@ -51,9 +51,14 @@ pub(crate) fn reduced_motion() -> bool {
 }
 impl TwilightDesktopApp {
     pub(super) fn open_onboarding(&mut self, cx: &mut Context<Self>) {
-        let Some(rt) = self.runtime.clone() else {
-            return;
-        };
+        if let Some(model) = self.new_wizard(cx) {
+            self.publish_wizard(model, cx);
+        }
+    }
+    /// Starts a fresh setup session. The welcome carries it when it opens for setup; the
+    /// standalone wizard is the fallback.
+    pub(super) fn new_wizard(&mut self, cx: &mut Context<Self>) -> Option<Model> {
+        let rt = self.runtime.clone()?;
         self.set_active_tool(None, cx);
         self.wizard.session += 1;
         let mut flow = Flow::new(&rt.app().settings().snapshot());
@@ -71,7 +76,7 @@ impl TwilightDesktopApp {
             discover: false,
             audio_error: String::new(),
         };
-        self.publish_wizard(model, cx);
+        Some(model)
     }
     fn wizard_live(&self, rt: &TwilightRuntime, cx: &Context<Self>) -> Value {
         let tracks = self
@@ -83,6 +88,11 @@ impl TwilightDesktopApp {
         live(rt, tracks, self.desktop_lyrics_win.is_some())
     }
     fn publish_wizard(&mut self, m: Model, cx: &mut Context<Self>) {
+        if let Some(view) = self.welcome_setup() {
+            view.update(cx, |v, cx| v.set_setup(m, cx));
+            cx.notify();
+            return;
+        }
         self.dialogs_host.update(cx, |d, cx| {
             d.model.active_dialog = Some(DialogKind::OnboardingWizard);
             d.model.onboarding = Some(m);
@@ -91,6 +101,9 @@ impl TwilightDesktopApp {
         cx.notify()
     }
     fn current_wizard(&self, cx: &Context<Self>) -> Option<Model> {
+        if let Some(view) = self.welcome_setup() {
+            return view.read(cx).setup().cloned();
+        }
         let d = &self.dialogs_host.read(cx).model;
         if d.active_dialog != Some(DialogKind::OnboardingWizard) {
             return None;
@@ -126,7 +139,7 @@ impl TwilightDesktopApp {
         })
         .detach()
     }
-    fn end_wizard_tone(&mut self) {
+    pub(super) fn end_wizard_tone(&mut self) {
         if let Some(cancel) = self.wizard.cancel.take() {
             cancel.store(true, Ordering::Release)
         }
@@ -439,11 +452,16 @@ impl TwilightDesktopApp {
                 if let Err(e) = r {
                     m.message = format!("保存失败，请重试：{e}")
                 } else {
-                    self.dialogs_host.update(cx, |d, cx| {
-                        d.model.active_dialog = None;
-                        d.model.onboarding = None;
-                        cx.notify()
-                    });
+                    // The welcome melts away over the page it lands on.
+                    if let Some(view) = self.welcome_setup() {
+                        view.update(cx, |v, cx| v.depart(cx));
+                    } else {
+                        self.dialogs_host.update(cx, |d, cx| {
+                            d.model.active_dialog = None;
+                            d.model.onboarding = None;
+                            cx.notify()
+                        });
+                    }
                     self.refresh_settings_projection();
                     if let Some(prefs) = f.preferences.get("miniPlayer")
                         && let Some(handle) = self.mini_player_win
@@ -484,8 +502,18 @@ impl TwilightDesktopApp {
     }
 }
 fn commit(rt: &TwilightRuntime, f: &Finish) -> CoreResult<()> {
+    use twilight_core::tae::types::AutoMixMode;
     let app = rt.app();
     let s = app.settings().snapshot();
+    let mix = f.preferences["autoMixMode"]
+        .as_str()
+        .and_then(|v| serde_json::from_value::<AutoMixMode>(json!(v)).ok())
+        .filter(|m| *m != s.auto_mix_mode);
+    if let Some(mode) = mix
+        && let Some(n) = app.playback().native()
+    {
+        n.engine.set_automix_mode(mode.as_wire())?;
+    }
     if let Some(ex) = f.exclusive {
         app.playback().confirm_exclusive(app.settings(), ex)?;
     }
@@ -500,7 +528,18 @@ fn commit(rt: &TwilightRuntime, f: &Finish) -> CoreResult<()> {
             twilight_win32::hotkeys::apply_auto_launch(s.launch_at_login, None)
                 .map_err(CoreError::invalid_arg)?;
         }
+        if mix.is_some()
+            && let Some(n) = app.playback().native()
+        {
+            let _ = n.engine.set_automix_mode(s.auto_mix_mode.as_wire());
+        }
         return Err(e);
+    }
+    if let Some(on) = f.preferences["ncmListeningSyncEnabled"]
+        .as_bool()
+        .filter(|v| *v != s.ncm_listening_sync_enabled)
+    {
+        rt.set_ncm_listening_sync_enabled(on)?;
     }
     Ok(())
 }

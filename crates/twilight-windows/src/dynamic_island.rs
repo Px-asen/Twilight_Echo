@@ -641,18 +641,22 @@ impl DynamicIslandWindow {
             .set_target(pct, self.state.is_playing);
     }
 
-    pub fn set_visualizer_bars(&mut self, raw_bars: &[f32]) {
+    pub fn set_visualizer_bars(&mut self, raw_bars: &[f32]) -> bool {
+        let mut changed = false;
         for (dst, src) in self
             .bars
             .iter_mut()
             .zip(raw_bars.iter().copied().chain(std::iter::repeat(0.0)))
         {
-            *dst = if src.is_finite() {
+            let next = if src.is_finite() {
                 src.clamp(0.0, 1.0)
             } else {
                 0.0
             };
+            changed |= *dst != next;
+            *dst = next;
         }
+        changed
     }
 
     pub fn set_expanded(&mut self, next: bool, now: Instant) {
@@ -881,6 +885,8 @@ impl DynamicIslandWindow {
 
 impl Render for DynamicIslandWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use twilight_ui::l;
+        let locale = twilight_ui::ActiveLocaleState::current(cx);
         let keyboard_focus = self
             .keyboard_focus
             .get_or_insert_with(|| cx.focus_handle())
@@ -985,7 +991,7 @@ impl Render for DynamicIslandWindow {
             .track
             .as_ref()
             .map(|t| t.title.clone())
-            .unwrap_or_else(|| "暂无播放".into());
+            .unwrap_or_else(|| l(locale, "暂无播放", "Nothing playing").into());
         let artist = self
             .state
             .track
@@ -1047,7 +1053,7 @@ impl Render for DynamicIslandWindow {
         let mut surface = div()
             .id("dynamic-island-surface")
             .role(gpui::Role::Group)
-            .aria_label("灵动岛")
+            .aria_label(l(locale, "灵动岛", "Dynamic Island"))
             .absolute()
             .left(px(card_x))
             .top(px(0.0))
@@ -1115,7 +1121,7 @@ impl Render for DynamicIslandWindow {
                     ))
                     .opacity(pose.summary_alpha)
                     .role(gpui::Role::Button)
-                    .aria_label("展开灵动岛")
+                    .aria_label(l(locale, "展开灵动岛", "Expand Dynamic Island"))
                     .focusable()
                     .tab_stop(true)
                     .focus_visible(move |s| s.border_2().border_color(accent_col))
@@ -1353,7 +1359,7 @@ impl Render for DynamicIslandWindow {
                             0.0
                         })
                         .keyboard(
-                            "播放进度",
+                            l(locale, "播放进度", "Playback position"),
                             if duration > 0.0 { 10.0 / duration } else { 1.0 },
                         )
                         .disabled(timeline_disabled)
@@ -1432,10 +1438,10 @@ impl Render for DynamicIslandWindow {
                     .id(id)
                     .role(gpui::Role::Button)
                     .aria_label(match id {
-                        "island-fav" => "收藏",
-                        "island-prev" => "上一首",
-                        "island-next" => "下一首",
-                        "island-vol" => "音量",
+                        "island-fav" => l(locale, "收藏", "Favorite"),
+                        "island-prev" => l(locale, "上一首", "Previous track"),
+                        "island-next" => l(locale, "下一首", "Next track"),
+                        "island-vol" => l(locale, "音量", "Volume"),
                         _ => id,
                     })
                     .when(!disabled, |el| {
@@ -1537,9 +1543,9 @@ impl Render for DynamicIslandWindow {
                 .id("island-play")
                 .role(gpui::Role::Button)
                 .aria_label(if self.state.is_playing {
-                    "暂停"
+                    l(locale, "暂停", "Pause")
                 } else {
-                    "播放"
+                    l(locale, "播放", "Play")
                 })
                 .when(!play_disabled, |el| {
                     el.focusable()
@@ -1705,9 +1711,9 @@ impl Render for DynamicIslandWindow {
                                 .id("island-mute")
                                 .role(gpui::Role::Button)
                                 .aria_label(if self.state.volume <= 0.001 {
-                                    "取消静音"
+                                    l(locale, "取消静音", "Unmute")
                                 } else {
-                                    "静音"
+                                    l(locale, "静音", "Mute")
                                 })
                                 .focusable()
                                 .tab_stop(true)
@@ -1767,7 +1773,7 @@ impl Render for DynamicIslandWindow {
                                     .thumb(text_col, 11.)
                                     .persistent_thumb()
                                     .track_focus(&volume_focus)
-                                    .keyboard("播放器音量", 1.0)
+                                    .keyboard(l(locale, "播放器音量", "Player volume"), 1.0)
                                     .on_scrub(
                                         move |pct, committed, _, app| {
                                             let _ = weak_island_vol.update(app, |this, cx| {

@@ -1,7 +1,7 @@
 //! Standard PlayerSeekProgress: track, waveform and loop are independent paint layers.
 use super::{
     HifiToolsBridge, ShellAction, ShellActions, ShellInteractionState, format_mm_ss,
-    seek_pointer_ratio,
+    played_waveform_bars, seek_pointer_ratio,
 };
 use gpui::{prelude::*, *};
 use std::time::Instant;
@@ -178,8 +178,9 @@ impl RenderOnce for StandardSeek {
         let dragging = self.interaction.progress_preview.lock().unwrap().is_some();
         let ratio = self.ratio;
         let count = self.peaks.len();
+        let played_bars = played_waveform_bars(count, ratio);
         let played = |i: usize| {
-            if (i as f32) / (count.max(1) as f32) <= ratio {
+            if i < played_bars {
                 0.82
             } else {
                 0.24

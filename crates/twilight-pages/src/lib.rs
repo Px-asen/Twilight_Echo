@@ -75,6 +75,7 @@ pub fn build_default_shell(runtime: &CoreRuntimeInfo) -> AppShellView {
 }
 
 pub mod version_manager;
+pub mod welcome;
 
 mod aggregate_detail;
 

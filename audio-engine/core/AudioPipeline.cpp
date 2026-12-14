@@ -280,7 +280,7 @@ void resetDitherState(
   error.fill(0.0f);
 }
 
-void applyOutputDither(
+size_t applyOutputDither(
     float* samples,
     size_t frameCount,
     int channels,
@@ -289,7 +289,8 @@ void applyOutputDither(
     std::array<uint32_t, 8>& random,
     std::array<float, 8>& previousNoise,
     std::array<float, 8>& error) {
-  if (!samples || frameCount == 0 || mode == DspDitherMode::Off || !outputUsesIntegerPcm(outputFormat)) return;
+  if (!samples || frameCount == 0 || mode == DspDitherMode::Off || !outputUsesIntegerPcm(outputFormat)) return 0;
+  size_t clips = 0;
   const int bitDepth = std::clamp(effectivePcmBitDepth(outputFormat), 2, 32);
   const double scale = std::ldexp(1.0, bitDepth - 1);
   const double lsb = 1.0 / scale;
@@ -308,6 +309,7 @@ void applyOutputDither(
       double value = std::isfinite(samples[index]) ? static_cast<double>(samples[index]) : 0.0;
       if (mode == DspDitherMode::NoiseShaped) value += static_cast<double>(error[channelIndex]) * 0.85;
       value += noise;
+      clips += std::abs(value) > 1.;
       value = std::clamp(value, -1.0, 1.0 - lsb);
       if (mode == DspDitherMode::NoiseShaped) {
         const double quantized = std::round(value * scale) / scale;
@@ -316,6 +318,7 @@ void applyOutputDither(
       samples[index] = static_cast<float>(value);
     }
   }
+  return clips;
 }
 
 bool sampleFormatCanCarryDop(AudioSampleFormat format) {
@@ -3538,6 +3541,7 @@ TAE_Result AudioPipeline::playInternal(
     recomputeDspActiveLocked(requestedPlaybackVolume);
     spectrum_.prepare(decodeFormat_, visualizationFftResolutionForConfig(dspConfig_.fftResolution));
     spectrum_.setEnabled(dspConfig_.fftEnabled && visualizationDemand_);
+    outputMeter_.prepare(pcmToDsdPath ? decodeFormat_ : outputFormat_);
     gaplessEnabled_ = gaplessEnabled && !dopPath && !nativeDsdPath && !pcmToDsdPath;
     dopPathActive_ = dopPath;
     nativeDsdPathActive_ = nativeDsdPath;
@@ -4121,6 +4125,7 @@ TAE_Result AudioPipeline::stopUnlocked() {
     ta_am_handoff_cancel(&renderAutoMixHandoff_);
     autoMixProcessing_.store(false);
     spectrum_.resetCapture();
+    outputMeter_.discontinuity();
     publishStatusLocked();
   }
   return TAE_RESULT_OK;
@@ -4167,6 +4172,7 @@ TAE_Result AudioPipeline::seek(double seconds, std::string* error) {
     // A preparation started while the decoder was seeking must not outlive
     // the completed transport change, even through a direct C ABI caller.
     cancelAutoMixLocked("seek");
+    outputMeter_.discontinuity();
     const double seekFrames = boundedSeconds * static_cast<double>(positionSampleRateForStream(stream_, outputFormat_));
     renderedFrames_ = active->precisePcmSeek ? static_cast<uint64_t>(std::llround(seekFrames)) :
         static_cast<uint64_t>(seekFrames);
@@ -4583,7 +4589,19 @@ bool AudioPipeline::applyDspState(
 
 std::string AudioPipeline::dspGraphStatusJson() const {
   std::lock_guard lock(mutex_);
-  return appliedDspGraphStatusJsonLocked();
+  auto json = appliedDspGraphStatusJsonLocked();
+  // Keep the acknowledged configuration intact. Only sample render telemetry
+  // here, never during graph publication or internal latency queries.
+  if (const auto start = json_utils::topLevelFieldValueStart(json, "meter")) {
+    if (const auto end = json_utils::matchingContainerEnd(json, *start)) {
+      const bool stopped = renderState_.load(std::memory_order_acquire) == PipelineState::Stopped;
+      json.replace(*start, *end - *start, stopped ? "null" : outputMeter_.readJson());
+    }
+  }
+  if (const auto* graph = renderActiveDspGraph_.load(std::memory_order_acquire)) {
+    graph->updateTimingsJson(json);
+  }
+  return json;
 }
 
 size_t AudioPipeline::renderDspGraphGenerationCountForTests() const {
@@ -5713,6 +5731,7 @@ size_t AudioPipeline::getSpectrumData(float* buffer, size_t pointCount) const {
 void AudioPipeline::setVisualizationDemand(bool enabled) {
   std::lock_guard lock(mutex_);
   visualizationDemand_ = enabled;
+  outputMeter_.setEnabled(enabled);
   spectrum_.setEnabled(dspConfig_.fftEnabled && visualizationDemand_);
 }
 
@@ -6273,13 +6292,14 @@ size_t AudioPipeline::renderTyped(PcmBlock& output) {
 
     float* floatScratch = pcmToDsdFloatScratch_.data();
     size_t filled = 0;
+    size_t clips = 0;
     while (filled < pcmFramesWanted) {
       const size_t want = pcmFramesWanted - filled;
       float* segment = floatScratch + filled * static_cast<size_t>(channels);
       size_t read = active->readFloat(segment, want);
       if (read > 0) {
         DspChain* activeDsp = renderActiveDspGraph_.load(std::memory_order_acquire);
-        if (activeDsp) activeDsp->process(segment, read);
+        if (activeDsp) clips += activeDsp->processAndCountClips(segment, read);
         auditionTransition_.process(segment, read, decodeFormat.channelCount,
             decodeFormat.sampleRate, activeDsp, activeDsp && activeDsp->auditionTransition());
         const double volume = loadAtomicDouble(appliedVolumeBits_, std::memory_order_acquire);
@@ -6305,6 +6325,7 @@ size_t AudioPipeline::renderTyped(PcmBlock& output) {
     }
 
     pauseFade_.process(floatScratch, filled, channels);
+    outputMeter_.capture(floatScratch, filled, channels, clips);
     spectrum_.capture(floatScratch, filled, channels);
     const size_t bytesPerChannel = pcmToDsdModulator_.outputBytesPerChannel(filled);
     const size_t written = pcmToDsdModulator_.process(
@@ -6357,6 +6378,7 @@ size_t AudioPipeline::renderTyped(PcmBlock& output) {
   }
 
   size_t read = 0;
+  size_t meterOffset = 0;
   if (dsdTransportActive) {
     read = active->read(output);
     renderedFrames_ += dsdRenderedFrameUnits(read, output.format);
@@ -6392,6 +6414,8 @@ size_t AudioPipeline::renderTyped(PcmBlock& output) {
       renderActiveDspGraph_.store(renderPreloadDspGraph_.load(std::memory_order_acquire), std::memory_order_release);
       renderPreloadDspGraph_.store(nullptr, std::memory_order_release);
       // Publish ownership/context before the clock can observe the track change.
+      outputMeter_.discontinuity();
+      meterOffset = read;
       renderPromotionPending_.store(true, std::memory_order_release);
       trackStarted_.store(true, std::memory_order_release);
     }
@@ -6416,6 +6440,9 @@ size_t AudioPipeline::renderTyped(PcmBlock& output) {
         captured.frames = read;
         captured.byteSize = read * audioFormatBytesPerFrame(output.format);
         typedPcmToFloat(captured, typedVisualizationScratch_.data(), read);
+        if (!dsdTransportActive) {
+          outputMeter_.capture(typedVisualizationScratch_.data() + meterOffset * channels, read - meterOffset, channels);
+        }
         spectrum_.capture(typedVisualizationScratch_.data(), read, channels);
       } else {
         spectrum_.tryResetCapture();
@@ -6532,6 +6559,8 @@ size_t AudioPipeline::render(float* output, size_t frameCount) {
   std::array<size_t, 2> virtualSilenceSpanFrames{};
   size_t virtualSilenceSpanCount = 0;
 
+  size_t meterOffset = 0;
+  size_t clips = 0;
   // Shared pull of decoded/DSP/routed PCM frames into dest (output-channel interleaved).
   // Advances positionRead by source frames consumed. Handles gapless preload promote.
   const auto pullProcessedFrames = [&](float* dest, size_t requestedFrames) -> size_t {
@@ -6616,10 +6645,10 @@ size_t AudioPipeline::render(float* output, size_t frameCount) {
           std::memcpy(preloadRoutingScratch_.data(), span.lane[1], samples * sizeof(float));
         }
         const size_t samples = span.frames * static_cast<size_t>(decodeChannels);
-        if (activeDspChain) activeDspChain->process(routingScratch_.data(), span.frames);
+        if (activeDspChain) clips += activeDspChain->processAndCountClips(routingScratch_.data(), span.frames);
         auditionTransition_.process(routingScratch_.data(), span.frames, decodeChannels,
             decodeFormat.sampleRate, activeDspChain, activeDspChain && activeDspChain->auditionTransition());
-        if (preloadDspChain) preloadDspChain->process(preloadRoutingScratch_.data(), span.frames);
+        if (preloadDspChain) clips += preloadDspChain->processAndCountClips(preloadRoutingScratch_.data(), span.frames);
         float* segment = dest + filled * static_cast<size_t>(channels);
         if (routingRequired) {
           auto* currentRouter = activeUsesPreloadDspChain ? &preloadChannelRouter_ : &channelRouter_;
@@ -6658,6 +6687,9 @@ size_t AudioPipeline::render(float* output, size_t frameCount) {
             // The coordinator observes the source/audible boundary, normalized
             // for the post-DSP drain. Physical capture still counts every frame.
             recordBridgePromotion(totalRead + filled, delay);
+            outputMeter_.discontinuity();
+            meterOffset = rateActive ? frameCount : totalRead + filled;
+            clips = 0;
             active = mix->continuation.get(); preload = nullptr;
             renderActiveStream_.store(active, std::memory_order_release);
             renderPreloadStream_.store(nullptr, std::memory_order_release);
@@ -6715,7 +6747,7 @@ size_t AudioPipeline::render(float* output, size_t frameCount) {
 
       const size_t read = active->readFloat(readBuffer, want);
       if (read > 0 && !dopPathActive && !nativeDsdPathActive) {
-        if (activeDspChain) activeDspChain->process(readBuffer, read);
+        if (activeDspChain) clips += activeDspChain->processAndCountClips(readBuffer, read);
         auditionTransition_.process(readBuffer, read, decodeFormat.channelCount,
             decodeFormat.sampleRate, activeDspChain, activeDspChain && activeDspChain->auditionTransition());
         if (routingRequired) {
@@ -6773,7 +6805,7 @@ size_t AudioPipeline::render(float* output, size_t frameCount) {
                 crossfadeTotalFrames > crossfadeFramesProcessed ? crossfadeTotalFrames - crossfadeFramesProcessed : 0));
             const size_t mixedFrames = preload->readFloat(preloadReadBuffer, overlapFrames);
             if (mixedFrames > 0 && !dopPathActive) {
-              if (preloadDspChain) preloadDspChain->process(preloadReadBuffer, mixedFrames);
+              if (preloadDspChain) clips += preloadDspChain->processAndCountClips(preloadReadBuffer, mixedFrames);
               if (routingRequired) {
                 auto& router = activeUsesPreloadDspChain ? channelRouter_ : preloadChannelRouter_;
                 router.beginSource(preload->routingSourceToken.load(std::memory_order_acquire));
@@ -6827,7 +6859,7 @@ size_t AudioPipeline::render(float* output, size_t frameCount) {
             float* tailInput = routingRequired ? routingScratch_.data() : tailSegment;
             const size_t span = routingRequired ? std::min(tail, routingScratch_.size()/decodeChannels) : tail;
             std::fill_n(tailInput, span * static_cast<size_t>(decodeChannels), 0.0f);
-            activeDspChain->process(tailInput, span);
+            clips += activeDspChain->processAndCountClips(tailInput, span);
             auditionTransition_.process(tailInput, span, decodeChannels, decodeFormat.sampleRate,
                 activeDspChain, activeDspChain->auditionTransition());
             if (routingRequired) {
@@ -6847,6 +6879,9 @@ size_t AudioPipeline::render(float* output, size_t frameCount) {
         break;
       }
       recordBridgePromotion(totalRead + filled);
+      outputMeter_.discontinuity();
+      meterOffset = rateActive ? frameCount : totalRead + filled;
+      clips = 0;
       if (groupOwned) bridgeGroupAdvance_.store(false, std::memory_order_release);
       active = preload;
       preload = nullptr;
@@ -6912,7 +6947,7 @@ size_t AudioPipeline::render(float* output, size_t frameCount) {
       // on underrun); gain only applies to real samples.
       const size_t volumeFrames = std::min(totalRead > 0 ? totalRead : frameCount, frameCount);
       if (std::abs(volume - from) <= 0.0005) {
-        render::applyVolumeToRenderedFrames(output, volumeFrames, frameCount, channels, volume);
+        clips += render::applyVolumeToRenderedFrames(output, volumeFrames, frameCount, channels, volume);
       } else if (volumeFrames > 0) {
         // Block-step gain changes zipper on every slider move; ramp linearly
         // from the last applied gain to the new target across this block.
@@ -6921,8 +6956,9 @@ size_t AudioPipeline::render(float* output, size_t frameCount) {
         for (size_t frame = 0; frame < volumeFrames; ++frame) {
           for (int channel = 0; channel < channels; ++channel) {
             const size_t index = frame * static_cast<size_t>(channels) + static_cast<size_t>(channel);
-            output[index] = static_cast<float>(
-                std::clamp(static_cast<double>(output[index]) * gain, -1.0, 1.0));
+            const double value = static_cast<double>(output[index]) * gain;
+            clips += std::abs(value) > 1.;
+            output[index] = static_cast<float>(std::clamp(value, -1.0, 1.0));
           }
           gain += step;
         }
@@ -6931,7 +6967,7 @@ size_t AudioPipeline::render(float* output, size_t frameCount) {
   }
   if (!dopPathActive && !nativeDsdPathActive) {
     const auto mode = static_cast<DspDitherMode>(renderDitherMode_.load(std::memory_order_acquire));
-    applyOutputDither(
+    clips += applyOutputDither(
         output,
         totalRead > 0 ? totalRead : frameCount,
         channels,
@@ -6944,7 +6980,7 @@ size_t AudioPipeline::render(float* output, size_t frameCount) {
     // only runs when volume != 1.0, and dither returns early for float32 output,
     // so without this a unity-volume EQ boost reached the driver unclamped.
     // Mirrors the dither guard: DSD transports are never touched here.
-    render::clampRenderedFramesToFullScale(output, totalRead > 0 ? totalRead : frameCount, channels);
+    clips += render::clampRenderedFramesToFullScale(output, totalRead > 0 ? totalRead : frameCount, channels);
   }
   // ReplayGain, routing, and integer-output dither must never turn a virtual pregap into noise.
   for (size_t span = 0; span < virtualSilenceSpanCount; ++span) {
@@ -6963,6 +6999,9 @@ size_t AudioPipeline::render(float* output, size_t frameCount) {
   outputProducedFrames_.fetch_add(totalRead, std::memory_order_relaxed);
   zeroFilledFrames_.fetch_add(frameCount - std::min(frameCount, totalRead), std::memory_order_relaxed);
   if (totalRead > 0) {
+    if (!dopPathActive && !nativeDsdPathActive && totalRead > meterOffset) {
+      outputMeter_.capture(output + meterOffset * channels, totalRead - meterOffset, channels, clips);
+    }
     spectrum_.capture(output, totalRead, channels);
   } else if (active->drained() && (!rateActive || totalRead == 0)) {
     eofOutputCount_.fetch_add(1, std::memory_order_relaxed);

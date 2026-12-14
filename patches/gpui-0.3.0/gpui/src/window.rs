@@ -1108,6 +1108,7 @@ pub(crate) struct PrepaintStateIndex {
 #[derive(Clone, Default)]
 pub(crate) struct PaintIndex {
     scene_index: usize,
+    window_control_index: usize,
     #[cfg(any(test, feature = "test-support"))]
     debug_bounds_index: usize,
     mouse_listeners_index: usize,
@@ -2395,7 +2396,7 @@ impl Window {
                 }
 
                 let should_draw = invalidator.is_dirty() || force_render;
-                let needs_present = request_frame_options.require_presentation
+                let should_present = request_frame_options.require_presentation
                     || needs_present.get()
                     || scene_animation_interval.get().is_some()
                     || high_rate_input;
@@ -2425,7 +2426,7 @@ impl Window {
                             })
                             .log_err();
                     })
-                } else if needs_present {
+                } else if should_present {
                     handle
                         .update(&mut cx, |_, window, cx| {
                             window.advance_scene_animations(cx);
@@ -2440,6 +2441,7 @@ impl Window {
                 handle
                     .update(&mut cx, |_, window, _| {
                         if window.invalidator.is_dirty()
+                            || window.needs_present.get()
                             || !window.next_frame_callbacks.borrow().is_empty()
                             || window.scene_animation_interval.get().is_some()
                         {
@@ -2460,6 +2462,7 @@ impl Window {
                 // animations scheduled next-frame callbacks), re-arm the frame
                 // source explicitly.
                 if invalidator.is_dirty()
+                    || needs_present.get()
                     || !next_frame_callbacks.borrow().is_empty()
                     || scene_animation_interval.get().is_some()
                 {
@@ -2634,13 +2637,17 @@ impl Window {
                     .unwrap_or(DispatchEventResult::default())
             })
         });
-        platform_window.on_hit_test_window_control({
+        platform_window.on_hit_test_window_control_at({
             let mut cx = cx.to_async();
-            Box::new(move || {
+            Box::new(move |position| {
                 handle
                     .update(&mut cx, |_, window, _cx| {
                         for (area, hitbox) in &window.rendered_frame.window_control_hitboxes {
-                            if window.mouse_hit_test.ids.contains(&hitbox.id) {
+                            let hit = match position {
+                                Some(p) => hitbox.bounds.contains(&p) && hitbox.is_hovered_at(p, window),
+                                None => window.mouse_hit_test.ids.contains(&hitbox.id),
+                            };
+                            if hit {
                                 return Some(*area);
                             }
                         }
@@ -4458,6 +4465,12 @@ impl Window {
                 || self.scene_animation_interval.get().is_some(),
             self.scene_animation_interval.get().is_some(),
         );
+        #[cfg(target_os = "windows")]
+        self.needs_present.set(self.rendered_frame.scene.surfaces.iter().any(|surface| {
+            matches!(&surface.source, crate::WindowsSurfaceSource::Custom(custom)
+                if custom.needs_follow_up_frame())
+        }));
+        #[cfg(not(target_os = "windows"))]
         self.needs_present.set(false);
         profiling::finish_frame!();
     }
@@ -4976,6 +4989,7 @@ impl Window {
     pub(crate) fn paint_index(&self) -> PaintIndex {
         PaintIndex {
             scene_index: self.next_frame.scene.len(),
+            window_control_index: self.next_frame.window_control_hitboxes.len(),
             #[cfg(any(test, feature = "test-support"))]
             debug_bounds_index: self.next_frame.debug_bounds_records.len(),
             mouse_listeners_index: self.next_frame.mouse_listeners.len(),
@@ -4990,6 +5004,12 @@ impl Window {
     }
 
     pub(crate) fn reuse_paint(&mut self, range: Range<PaintIndex>) {
+        // Platform caption hit tests use this separate list, not the ordinary
+        // hitboxes restored by reuse_prepaint. Preserve their IDs and order.
+        self.next_frame.window_control_hitboxes.extend_from_slice(
+            &self.rendered_frame.window_control_hitboxes
+                [range.start.window_control_index..range.end.window_control_index],
+        );
         // Cached elements still exist in the frame even when their paint methods don't run.
         #[cfg(any(test, feature = "test-support"))]
         for (selector, bounds) in &self.rendered_frame.debug_bounds_records
@@ -6306,6 +6326,16 @@ impl Window {
             return Ok(());
         }
 
+        let painted_bounds = if snap_image {
+            self.snap_bounds(visible_bounds)
+        } else {
+            visible_bounds.scale(self.scale_factor())
+        };
+        let content_mask = self.snapped_content_mask();
+        if !self.next_frame.scene.image_is_visible(painted_bounds, content_mask) {
+            return Ok(());
+        }
+
         let params = RenderImageParams {
             image_id: data.id,
             frame_index,
@@ -6340,12 +6370,6 @@ impl Window {
         self.image_atlas_cache
             .record_painted(&data, frame_index, tile.texture_id, frame_bytes);
 
-        let painted_bounds = if snap_image {
-            self.snap_bounds(visible_bounds)
-        } else {
-            visible_bounds.scale(self.scale_factor())
-        };
-
         // Cropping is a continuous image-space operation. Rounding a sub-tile to
         // whole source pixels changes cover/position at every magnification,
         // especially for small CSS background images.
@@ -6360,7 +6384,6 @@ impl Window {
             ),
         );
 
-        let content_mask = self.snapped_content_mask();
         let corner_radii = corner_radii
             .clamp_radii_for_quad_size(bounds.size)
             .scale(self.scale_factor());
@@ -6806,6 +6829,12 @@ impl Window {
         self.rendered_frame.hitboxes.len()
     }
 
+    /// Caption controls retained from the accepted frame, in platform hit-test order.
+    #[cfg(feature = "test-support")]
+    pub fn test_window_controls(&self) -> Vec<WindowControlArea> {
+        self.rendered_frame.window_control_hitboxes.iter().map(|(area, _)| *area).collect()
+    }
+
     /// Count actually emitted solid quads for isolated CSS visibility acceptance.
     #[cfg(feature="test-support")]
     pub fn test_solid_quad_count(&self, color:crate::Hsla)->usize {
@@ -6882,6 +6911,12 @@ impl Window {
     pub fn set_view_id(&mut self, view_id: EntityId) {
         self.invalidator.debug_assert_prepaint();
         self.next_frame.dispatch_tree.set_view_id(view_id);
+    }
+
+    /// Whether this view was mounted in the last completed frame, including
+    /// reused subtrees. This tests membership, not occlusion or keyboard focus.
+    pub fn was_view_rendered(&self, view: EntityId) -> bool {
+        self.rendered_frame.dispatch_tree.view_path_reversed(view).next().is_some()
     }
 
     /// Get the entity ID for the currently rendering view

@@ -352,14 +352,6 @@ const char* targetSampleRateModeName(DspTargetSampleRateMode mode) {
   }
 }
 
-void writeFiniteJsonNumber(std::ostringstream& json, double value) {
-  if (std::isfinite(value)) {
-    json << value;
-  } else {
-    json << "null";
-  }
-}
-
 }  // namespace
 
 DspChain::DspChain() {
@@ -780,9 +772,24 @@ void DspChain::setTrackContext(const DspTrackContext& context) {
   refreshStatusLocked();
 }
 
+void DspChain::ProcessTiming::record(Clock::time_point start) noexcept {
+  const uint64_t ns = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
+  // Only the render thread writes these counters.
+  lastNs.store(ns, std::memory_order_relaxed);
+  maxNs.store(std::max(ns, maxNs.load(std::memory_order_relaxed)), std::memory_order_relaxed);
+  totalNs.store(totalNs.load(std::memory_order_relaxed) + ns, std::memory_order_relaxed);
+  calls.store(calls.load(std::memory_order_relaxed) + 1, std::memory_order_release);
+}
+
+double DspChain::ProcessTiming::averageMs() const noexcept {
+  const auto count = calls.load(std::memory_order_acquire);
+  return count ? totalNs.load(std::memory_order_relaxed) / (count * 1.0e6) : 0.0;
+}
+
 void DspChain::process(float* samples, size_t frameCount) {
   if (!processingRequired_.load(std::memory_order_relaxed)) return;
   if (!samples || frameCount == 0) return;
+  const auto start = ProcessTiming::Clock::now();
   const size_t totalSamples = frameCount * static_cast<size_t>(std::max(1, format_.channelCount));
   if (status_.headroomActive) {
     const double headroomLinear = std::pow(10.0, config_.headroomGainDb / 20.0);
@@ -792,12 +799,15 @@ void DspChain::process(float* samples, size_t frameCount) {
   }
   // AudioPipeline publishes fully prepared graph instances to the callback;
   // this instance is therefore mutated only by the render thread.
-  for (IAudioProcessor* processor : activeProcessors_) {
+  for (auto [processor, index] : activeProcessors_) {
+    const auto before = ProcessTiming::Clock::now();
     processor->process(samples, frameCount);
+    if (index != SIZE_MAX) graphNodes_[index].timing->record(before);
   }
   if (config_.clipGuard && config_.outputSafetyClamp && status_.dspActive) {
     clampOutput(samples, frameCount);
   }
+  processingTime_.record(start);
 }
 
 bool DspChain::canContinueTrackFrom(const DspChain& next) const {
@@ -818,12 +828,12 @@ bool DspChain::continueTrackFrom(const DspChain& next) {
   // other processor remains the live instance, preserving delay and tails.
   replayGain_->adoptPreparedGain(*next.replayGain_);
   activeProcessors_.clear();
-  for (auto* processor : next.activeProcessors_) {
+  for (auto [processor, index] : next.activeProcessors_) {
     IAudioProcessor* live = nullptr;
     for (size_t i = 0; i < processors_.size(); ++i) if (processor == next.processors_[i].get()) live = processors_[i].get();
     for (size_t i = 0; i < graphPluginNodes_.size(); ++i) if (processor == next.graphPluginNodes_[i].get()) live = graphPluginNodes_[i].get();
     for (size_t i = 0; i < graphVst3Nodes_.size(); ++i) if (processor == next.graphVst3Nodes_[i].get()) live = graphVst3Nodes_[i].get();
-    if (live) activeProcessors_.push_back(live);
+    if (live) activeProcessors_.push_back({live, index});
   }
   status_.replayGainActive = next.status_.replayGainActive;
   status_.loudnormActive = next.status_.loudnormActive;
@@ -836,6 +846,7 @@ bool DspChain::continueTrackFrom(const DspChain& next) {
 void DspChain::processDouble(double* samples, size_t frameCount) {
   if (!processingRequired_.load(std::memory_order_relaxed)) return;
   if (!samples || frameCount == 0) return;
+  const auto start = ProcessTiming::Clock::now();
   const size_t totalSamples = frameCount * static_cast<size_t>(std::max(1, format_.channelCount));
   if (status_.headroomActive) {
     const double headroomLinear = std::pow(10.0, config_.headroomGainDb / 20.0);
@@ -843,14 +854,17 @@ void DspChain::processDouble(double* samples, size_t frameCount) {
       samples[i] *= headroomLinear;
     }
   }
-  for (IAudioProcessor* processor : activeProcessors_) {
+  for (auto [processor, index] : activeProcessors_) {
+    const auto before = ProcessTiming::Clock::now();
     processor->processDouble(samples, frameCount);
+    if (index != SIZE_MAX) graphNodes_[index].timing->record(before);
   }
   if (config_.clipGuard && config_.outputSafetyClamp && status_.dspActive) {
     for (size_t i = 0; i < totalSamples; ++i) {
       samples[i] = std::clamp(samples[i], -1.0, 1.0);
     }
   }
+  processingTime_.record(start);
 }
 
 void DspChain::reset() {
@@ -1022,6 +1036,41 @@ DspChain::GraphTiming DspChain::graphTimingLocked(const ConvolverInfo& convolver
   return timing;
 }
 
+// The published graph's configuration is immutable, but its processors are
+// render-owned. Read only their separately published atomic counters here.
+void DspChain::updateTimingsJson(std::string& status) const {
+  if (json_utils::fieldNumber(status, "revision") != graphRevision_) return;
+  if (processingTime_.calls.load(std::memory_order_acquire)) {
+    status.insert(1, "\"averageProcessMs\":" + json_utils::number(processingTime_.averageMs()) + ",");
+  }
+  if (graphNodes_.empty()) return;
+  const auto start = json_utils::topLevelFieldValueStart(status, "nodes");
+  if (!start) return;
+  const auto end = json_utils::matchingContainerEnd(status, *start);
+  if (!end) return;
+  auto nodes = json_utils::splitTopLevelObjects(status.substr(*start, *end - *start));
+  if (nodes.size() != graphNodes_.size()) return;
+  std::string result = "[";
+  for (size_t i = 0; i < nodes.size(); ++i) {
+    auto& node = nodes[i];
+    const auto& timing = *graphNodes_[i].timing;
+    if (const auto calls = timing.calls.load(std::memory_order_acquire)) {
+      const auto replace = [&](const char* key, const std::string& value) {
+        if (const auto pos = json_utils::topLevelFieldValueStart(node, key)) {
+          node.replace(*pos, node.find_first_of(",}", *pos) - *pos, value);
+        }
+      };
+      replace("processCalls", std::to_string(calls));
+      replace("lastProcessMs", json_utils::number(timing.lastNs.load(std::memory_order_relaxed) / 1.0e6));
+      replace("maxProcessMs", json_utils::number(timing.maxNs.load(std::memory_order_relaxed) / 1.0e6));
+      replace("averageProcessMs", json_utils::number(timing.averageMs()));
+    }
+    if (i) result += ',';
+    result += node;
+  }
+  status.replace(*start, *end - *start, result + "]");
+}
+
 std::string DspChain::graphStatusJson() const {
   std::lock_guard lock(mutex_);
   std::ostringstream json;
@@ -1071,7 +1120,7 @@ std::string DspChain::graphStatusJson() const {
              node.vst3Bridge ? node.vst3Bridge->lastProcessMs() : 0.0)
          << ",\"maxProcessMs\":" << (node.type == "convolver" ? convolverInfo.maxProcessMs :
              node.vst3Bridge ? node.vst3Bridge->maxProcessMs() : 0.0)
-         << ",\"averageProcessMs\":0,\"overrunCount\":" << overrunCount << ",\"clipCount\":"
+         << ",\"averageProcessMs\":" << node.timing->averageMs() << ",\"overrunCount\":" << overrunCount << ",\"clipCount\":"
          << clipCount;
     if (bass) json << ",\"lfeChannelIndex\":" << bass->lfeChannelIndex()
                    << ",\"channelLayoutSource\":\""
@@ -1089,19 +1138,8 @@ std::string DspChain::graphStatusJson() const {
   if (soxrFallback) {
     outputReason += "; SoX resampler unavailable in this FFmpeg build, using swr ultra fallback";
   }
-  json << "],\"compileState\":\"ready\",\"meter\":{\"momentaryLufs\":";
-  writeFiniteJsonNumber(json, meter_ ? meter_->momentaryLufs() : -std::numeric_limits<double>::infinity());
-  json << ",\"shortTermLufs\":";
-  writeFiniteJsonNumber(json, meter_ ? meter_->shortTermLufs() : -std::numeric_limits<double>::infinity());
-  json << ",\"integratedLufs\":";
-  writeFiniteJsonNumber(json, meter_ ? meter_->integratedLufs() : -std::numeric_limits<double>::infinity());
-  json << ",\"loudnessRangeLu\":";
-  writeFiniteJsonNumber(json, meter_ ? meter_->loudnessRangeLu() : -std::numeric_limits<double>::infinity());
-  json << ",\"truePeakDb\":";
-  writeFiniteJsonNumber(json, meter_ ? meter_->truePeakDb() : -std::numeric_limits<double>::infinity());
-  json << ",\"correlation\":" << (meter_ ? meter_->correlation() : 0.0)
-       << ",\"clipCount\":" << (meter_ ? meter_->clipCount() : 0)
-       << ",\"updatedAt\":0},\"outputStage\":{\"targetSampleRate\":";
+  json << "],\"compileState\":\"ready\",\"meter\":" << meter_->snapshotJson(0)
+       << ",\"outputStage\":{\"targetSampleRate\":";
   if (outputTargetRequested) {
     json << config_.outputTargetSampleRate;
   } else {
@@ -1243,15 +1281,16 @@ void DspChain::refreshStatusLocked() {
   // ReplayGain. A later track may enable it without resetting any DSP history.
   activeProcessors_.reserve(processors_.size()+graphPluginNodes_.size()+graphVst3Nodes_.size());
   if (graphConfigured_) {
-    for (const GraphNodeRuntime& node : graphNodes_) {
+    for (size_t index = 0; index < graphNodes_.size(); ++index) {
+      const auto& node = graphNodes_[index];
       if (node.enabled && node.bypassReason.empty() && node.processor && node.processor->isActive()) {
-        activeProcessors_.push_back(node.processor);
+        activeProcessors_.push_back({node.processor, index});
       }
     }
     // ABI v1 plugins remain fixed after every built-in graph node and before the terminal clamp.
-    if (nativePlugins_ && nativePlugins_->isActive()) activeProcessors_.push_back(nativePlugins_);
+    if (nativePlugins_ && nativePlugins_->isActive()) activeProcessors_.push_back({nativePlugins_});
   } else {
-    for (const auto& processor : processors_) if (processor->isActive()) activeProcessors_.push_back(processor.get());
+    for (const auto& processor : processors_) if (processor->isActive()) activeProcessors_.push_back({processor.get()});
   }
   processingRequired_.store(!activeProcessors_.empty() || status_.headroomActive, std::memory_order_relaxed);
   const auto limiterLatency = truePeakLimiter_ && truePeakLimiter_->isActive()
@@ -1261,9 +1300,12 @@ void DspChain::refreshStatusLocked() {
 
 void DspChain::clampOutput(float* samples, size_t frameCount) {
   const size_t sampleCount = frameCount * static_cast<size_t>(std::max(1, format_.channelCount));
+  size_t clipped = 0;
   for (size_t i = 0; i < sampleCount; ++i) {
+    clipped += std::abs(samples[i]) > 1.0f;
     samples[i] = static_cast<float>(std::clamp(static_cast<double>(samples[i]), -1.0, 1.0));
   }
+  blockClips_ = clipped;
 }
 
 }  // namespace twilight::audio

@@ -39,6 +39,7 @@ struct LiquidEnvironmentKey {
 }
 struct WindowLiquidTheme {
     key: LiquidEnvironmentKey,
+    generation: u64,
     resolved: ActiveThemeState,
     _bitmap_bytes: Option<std::sync::Arc<[u8]>>,
 }
@@ -47,6 +48,12 @@ struct WindowLiquidThemes(HashMap<WindowId, WindowLiquidTheme>);
 impl Global for WindowLiquidThemes {}
 
 impl ActiveThemeState {
+    /// Changes when the window resolves a new theme, including backdrop-only changes.
+    pub fn window_theme_generation(window: &Window, cx: &App) -> Option<u64> {
+        cx.try_global::<WindowLiquidThemes>()?
+            .0.get(&window.window_handle().window_id()).map(|theme| theme.generation)
+    }
+
     pub fn for_window<'a>(window: &Window, cx: &'a App) -> Option<&'a Self> {
         Self::liquid_theme_for_window(window, cx)
             .or_else(|| Self::media_theme_for_window(window, cx))
@@ -115,10 +122,12 @@ impl ActiveThemeState {
         if cx.try_global::<WindowLiquidThemes>().is_none() {
             cx.set_global(WindowLiquidThemes::default());
         }
+        static NEXT_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         cx.global_mut::<WindowLiquidThemes>().0.insert(
             id,
             WindowLiquidTheme {
                 key,
+                generation: NEXT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
                 resolved,
                 _bitmap_bytes: bitmap.map(|b| b.rgba_pixels.clone()),
             },
@@ -189,20 +198,33 @@ impl ActiveThemeState {
     }
 
     fn clear_media_theme(id: WindowId, cx: &mut App) {
-        if cx.try_global::<WindowMediaThemes>().is_some() {
+        if cx
+            .try_global::<WindowMediaThemes>()
+            .is_some_and(|themes| themes.0.contains_key(&id))
+        {
             cx.global_mut::<WindowMediaThemes>().0.remove(&id);
         }
+    }
+
+    fn clear_derived_themes(id: WindowId, cx: &mut App) {
+        if cx
+            .try_global::<WindowLiquidThemes>()
+            .is_some_and(|themes| themes.0.contains_key(&id))
+        {
+            cx.global_mut::<WindowLiquidThemes>().0.remove(&id);
+        }
+        Self::clear_media_theme(id, cx);
     }
 
     /// The experience's CSS palette is local to its host window. An active Studio
     /// preview takes precedence, and removing either scope leaves the other intact.
     pub fn set_console_theme(id: WindowId, night: Option<bool>, cx: &mut App) {
         let Some(night) = night else {
-            if cx.try_global::<WindowLiquidThemes>().is_some() {
-                cx.global_mut::<WindowLiquidThemes>().0.remove(&id);
-            }
-            Self::clear_media_theme(id, cx);
-            if cx.try_global::<ConsoleThemes>().is_some() {
+            if cx
+                .try_global::<ConsoleThemes>()
+                .is_some_and(|themes| themes.0.contains_key(&id))
+            {
+                Self::clear_derived_themes(id, cx);
                 cx.update_global::<ConsoleThemes, _>(|themes, _| {
                     themes.0.remove(&id);
                 });
@@ -289,7 +311,7 @@ impl ActiveThemeState {
         if cx.try_global::<ConsoleThemes>().is_none() {
             cx.set_global(ConsoleThemes::default());
         }
-        Self::clear_media_theme(id, cx);
+        Self::clear_derived_themes(id, cx);
         cx.update_global::<ConsoleThemes, _>(|themes, _| {
             themes.0.insert(
                 id,
@@ -303,10 +325,7 @@ impl ActiveThemeState {
     }
 
     pub fn set_window_theme(id: WindowId, theme: Self, cx: &mut App) {
-        if cx.try_global::<WindowLiquidThemes>().is_some() {
-            cx.global_mut::<WindowLiquidThemes>().0.remove(&id);
-        }
-        Self::clear_media_theme(id, cx);
+        Self::clear_derived_themes(id, cx);
         if cx.try_global::<WindowThemes>().is_none() {
             cx.set_global(WindowThemes::default());
         }
@@ -316,10 +335,7 @@ impl ActiveThemeState {
     }
 
     pub fn remove_window_theme(id: WindowId, cx: &mut App) {
-        if cx.try_global::<WindowLiquidThemes>().is_some() {
-            cx.global_mut::<WindowLiquidThemes>().0.remove(&id);
-        }
-        Self::clear_media_theme(id, cx);
+        Self::clear_derived_themes(id, cx);
         if cx.try_global::<WindowThemes>().is_some() {
             cx.update_global::<WindowThemes, _>(|themes, _| {
                 themes.0.remove(&id);

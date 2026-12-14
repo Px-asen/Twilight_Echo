@@ -9,12 +9,16 @@ use gpui::{
     App, AppContext, Context, Entity, Global, WindowHandle,
 };
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use twilight_core::tae::Engine;
+use twilight_core::{
+    hub::provider_downloads::CoreDownloadTask,
+    settings::GlobalShortcutSettings,
+    tae::Engine,
+};
 use twilight_core::{
     AfterglowAutoEntry, CloseWindowBehavior, PlaybackOrderMode, PlaybackTransportState,
     ScanJobState, TwilightRuntime, TwilightRuntimeConfig,
@@ -38,7 +42,7 @@ use twilight_win32::{
     smtc::{SmtcButton, SmtcEvent, SmtcRepeatMode, SmtcUpdate, WindowsSmtcService},
     taskbar::{
         TaskbarEvent, TaskbarProgressState, TaskbarThumbbar, TaskbarWindowHook, ThumbbarCommand,
-        ThumbbarState, is_system_integrated_ui_dark,
+        is_system_integrated_ui_dark,
     },
     tray::{SystemTrayHost, TrayEvent, TrayMenuState, TrayPlayMode},
     updater::{
@@ -63,6 +67,8 @@ use windows::Win32::{
 
 #[path = "detached_lyrics.rs"]
 mod detached_lyrics;
+mod playback_poll;
+use playback_poll::{PlaybackPoll, Presence};
 
 #[derive(Debug, Clone)]
 pub enum SessionCommand {
@@ -114,6 +120,7 @@ pub struct SessionContext {
     startup_claimed: Arc<std::sync::atomic::AtomicBool>,
     pub runtime: Option<Arc<TwilightRuntime>>,
     pub events: SharedEventQueue,
+    pub(crate) audio_lane: Arc<crate::app_controller::audio_commands::AudioLane>,
     commands: Arc<Mutex<Vec<SessionCommand>>>,
     pub startup_error: Option<String>,
     discord_status: Arc<Mutex<DiscordRpcStatus>>,
@@ -164,7 +171,8 @@ impl SessionContext {
             ready: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             startup_claimed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             runtime,
-            events: Arc::new(Mutex::new(Vec::new())),
+            events: Arc::default(),
+            audio_lane: Arc::default(),
             commands: Arc::new(Mutex::new(Vec::new())),
             startup_error,
             discord_status: Arc::new(Mutex::new(DiscordRpcStatus {
@@ -186,9 +194,16 @@ impl SessionContext {
         self.publish(cx)
     }
     pub(crate) fn publish(&self,cx:&mut App){
+        if let Some(rt) = &self.runtime {
+            crate::localization::apply_locale(rt.app().resolved_locale(), cx);
+        }
         if let Some(rt)=&self.runtime{let art=rt.artwork().clone();cx.set_global(twilight_ui::PublicCoverDisplay(Arc::new(move|id,edge|art.observe(id,if edge<=64.{twilight_core::ArtworkSize::Row}else if edge<=256.{twilight_core::ArtworkSize::Grid}else if edge<=500.{twilight_core::ArtworkSize::Full}else{twilight_core::ArtworkSize::Scene}))))}
         cx.set_global(self.clone())
     }
+    pub(crate) fn audio_command_errors(&self) -> Arc<Mutex<Vec<SessionCommand>>> {
+        self.commands.clone()
+    }
+
     pub fn send(&self, command: SessionCommand) {
         self.commands
             .lock()
@@ -515,7 +530,7 @@ struct DesktopSession {
     hotkeys: GlobalHotkeyManager,
     media_hotkeys: GlobalHotkeyManager,
     media_fallback: bool,
-    hotkey_settings: String,
+    hotkey_settings: Option<(bool, GlobalShortcutSettings, BTreeMap<String, bool>)>,
     tray_player: Option<WindowHandle<TrayPlayerWindow>>,
     tray_hidden_since: Option<Instant>,
     display_scale: f32,
@@ -524,20 +539,20 @@ struct DesktopSession {
     tray: SystemTrayHost,
     smtc: WindowsSmtcService,
     smtc_enabled: bool,
+    playback_poll: PlaybackPoll,
     hidden_since: Option<Instant>,
     was_minimized: bool,
     quitting: bool,
     shutdown_complete: bool,
     ready: bool,
     initialization: Option<tokio::task::JoinHandle<()>>,
+    playback_tick: Option<tokio::task::JoinHandle<()>>,
+    retiring_audio_presentation: Vec<tokio::task::JoinHandle<()>>,
     detached_lyrics: detached_lyrics::Pending,
     last_error: Option<String>,
     audit_path: Option<PathBuf>,
     discord: Arc<DiscordRpcClient>,
     discord_enabled: bool,
-    discord_last_meta_key: String,
-    discord_last_start_sec: Option<i64>,
-    discord_last_active: bool,
     updater: Option<Arc<AppUpdateManager>>,
     update_auto_task: Option<tokio::task::JoinHandle<()>>,
     debug_evidence_task: Option<tokio::task::JoinHandle<()>>,
@@ -547,6 +562,8 @@ struct DesktopSession {
     loudness_progress: Option<(usize, usize)>,
     last_scan_state: Option<(u64, ScanJobState)>,
     seen_download_terminals: HashSet<String>,
+    download_revision: Option<u64>,
+    download_progress: Option<TaskbarProgress>,
     last_update_notice_id: Option<String>,
 }
 
@@ -559,7 +576,10 @@ impl DesktopSession {
     ) -> Self {
         let tray = SystemTrayHost::new();
         if !initial_files.is_empty(){context.claim_startup_experience();}
-        let startup = tray.start(None, TrayMenuState::default());
+        let startup = tray.start(None, TrayMenuState {
+            locale: twilight_win32::locale::active_locale(),
+            ..Default::default()
+        });
         let mut error = context.startup_error.clone();
         if let Err(failure) = startup {
             error = Some(format!("托盘启动失败：{failure}"));
@@ -604,7 +624,7 @@ impl DesktopSession {
             hotkeys: GlobalHotkeyManager::new(),
             media_hotkeys: GlobalHotkeyManager::new(),
             media_fallback: false,
-            hotkey_settings: String::new(),
+            hotkey_settings: None,
             tray_player: None,
             tray_hidden_since: None,
             display_scale: 1.,
@@ -613,12 +633,15 @@ impl DesktopSession {
             tray,
             smtc: WindowsSmtcService::with_default_identity(),
             smtc_enabled: false,
+            playback_poll: PlaybackPoll::default(),
             hidden_since: None,
             was_minimized: false,
             quitting: false,
             shutdown_complete: false,
             ready: false,
             initialization: None,
+            playback_tick: None,
+            retiring_audio_presentation: Vec::new(),
             detached_lyrics: Default::default(),
             last_error: error,
             audit_path: std::env::var_os("TWILIGHT_GPUI_AUDIT_STATE")
@@ -626,9 +649,6 @@ impl DesktopSession {
                 .map(|path| PathBuf::from(path).with_extension("session.json")),
             discord: Arc::new(DiscordRpcClient::with_default_client()),
             discord_enabled: false,
-            discord_last_meta_key: String::new(),
-            discord_last_start_sec: None,
-            discord_last_active: false,
             updater,
             update_auto_task: None,
             debug_evidence_task: None,
@@ -638,6 +658,8 @@ impl DesktopSession {
             loudness_progress: None,
             last_scan_state: None,
             seen_download_terminals: HashSet::new(),
+            download_revision: None,
+            download_progress: None,
             last_update_notice_id: None,
         }
     }
@@ -802,6 +824,9 @@ impl DesktopSession {
                 .then(|| session.context.runtime.clone())
                 .flatten();
             let initialization = session.initialization.take();
+            let playback_tick = session.playback_tick.take();
+            let mut audio_presentation = session.suspend_audio_presentation(cx);
+            audio_presentation.extend(session.context.audio_lane.stop());
             if let Some(task) = &initialization {
                 task.abort();
             }
@@ -822,6 +847,12 @@ impl DesktopSession {
             let debug_session = session.context.debug_session.clone();
             let task = gpui_tokio::Tokio::spawn(cx, async move {
                 if let Some(task) = initialization {
+                    let _ = task.await;
+                }
+                if let Some(task) = playback_tick {
+                    let _ = task.await;
+                }
+                for task in audio_presentation {
                     let _ = task.await;
                 }
                 let _ = telemetry.end_session().await;
@@ -850,6 +881,8 @@ impl DesktopSession {
     }
 
     fn initialize(&mut self, runtime: Arc<TwilightRuntime>, cx: &App) {
+        self.download_revision = None;
+        self.download_progress = None;
         if self
             .initialization
             .as_ref()
@@ -966,16 +999,19 @@ impl DesktopSession {
             .context
             .runtime
             .as_ref()
-            .is_some_and(|r| r.app().settings().snapshot().smtc_enabled);
+            .is_some_and(|r| r.app().settings().shared_snapshot().smtc_enabled);
         let hwnd = self
             .anchor
             .as_ref()
             .and_then(|a| a.hwnd())
             .or_else(|| self.main_hwnd.map(|h| HWND(h as _)));
+        self.playback_poll.reset_smtc();
         if enabled {
             self.smtc.rebind_hwnd(hwnd)?;
         } else {
             self.smtc.stop();
+            // start() replays the last update. Never replay a track from before disable.
+            self.smtc.update(SmtcUpdate { enabled: false, ..Default::default() });
         }
         self.smtc_enabled = enabled;
         Ok(())
@@ -1026,10 +1062,12 @@ impl DesktopSession {
             }
             self.taskbar_hook.take();
             if let Some(main) = self.main {
-                main.update(cx, |view, window, cx| {
-                    view.unload_presentation(cx);
+                let retiring = main.update(cx, |view, window, cx| {
+                    let retiring = view.unload_presentation(cx);
                     window.remove_window();
+                    retiring
                 })?;
+                self.track_retiring_audio_presentation(retiring);
                 self.main = None;
             }
             self.main_hwnd = None;
@@ -1135,6 +1173,9 @@ impl DesktopSession {
         }
         self.quitting = true;
         let initialization = self.initialization.take();
+        let playback_tick = self.playback_tick.take();
+        let mut audio_presentation = self.suspend_audio_presentation(cx);
+        audio_presentation.extend(self.context.audio_lane.stop());
         if let Some(task) = &initialization {
             task.abort();
         }
@@ -1156,6 +1197,12 @@ impl DesktopSession {
             if let Some(task) = initialization {
                 let _ = task.await;
             }
+            if let Some(task) = playback_tick {
+                let _ = task.await;
+            }
+            for task in audio_presentation {
+                let _ = task.await;
+            }
             let _ = context.telemetry.end_session().await;
             context.debug_session.flush_on_shutdown();
             discord.disconnect().await;
@@ -1167,6 +1214,20 @@ impl DesktopSession {
             context.send(SessionCommand::QuitFinished(result));
         })
         .detach();
+    }
+
+    fn track_retiring_audio_presentation(&mut self, retiring: Vec<tokio::task::JoinHandle<()>>) {
+        self.retiring_audio_presentation.retain(|task| !task.is_finished());
+        self.retiring_audio_presentation.extend(retiring);
+    }
+
+    fn suspend_audio_presentation(&mut self, cx: &mut App) -> Vec<tokio::task::JoinHandle<()>> {
+        if let Some(main) = self.main
+            && let Ok(retiring) = main.update(cx, |view, _, _| view.suspend_audio_presentation())
+        {
+            self.track_retiring_audio_presentation(retiring);
+        }
+        std::mem::take(&mut self.retiring_audio_presentation)
     }
 
     fn retry_runtime(&mut self, cx: &mut Context<Self>) -> anyhow::Result<()> {
@@ -1189,10 +1250,12 @@ impl DesktopSession {
             self.context.publish(cx);
             self.save_checkpoint(cx)?;
             if let Some(main) = self.main {
-                main.update(cx, |view, window, cx| {
-                    view.unload_presentation(cx);
+                let retiring = main.update(cx, |view, window, cx| {
+                    let retiring = view.unload_presentation(cx);
                     window.remove_window();
+                    retiring
                 })?;
+                self.track_retiring_audio_presentation(retiring);
                 self.main = None;
             }
             self.main_hwnd = None;
@@ -1221,6 +1284,21 @@ impl DesktopSession {
                 }
             }
         }
+    }
+
+    fn schedule_playback_tick(&mut self, runtime: &Arc<TwilightRuntime>, cx: &App) {
+        if self.initialization.as_ref().is_some_and(|task| !task.is_finished())
+            || self.playback_tick.as_ref().is_some_and(|task| !task.is_finished())
+        {
+            return;
+        }
+        let runtime = Arc::clone(runtime);
+        let context = self.context.clone();
+        self.playback_tick = Some(gpui_tokio::Tokio::handle(cx).spawn_blocking(move || {
+            if let Err(error) = runtime.app().playback().tick_shared(now_epoch_ms()) {
+                context.send(SessionCommand::Error(error.to_string()));
+            }
+        }));
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) {
@@ -1332,9 +1410,7 @@ impl DesktopSession {
                         self.fail(err.to_string());
                     }
                     self.discord_enabled = enabled;
-                    self.discord_last_meta_key.clear();
-                    self.discord_last_start_sec = None;
-                    self.discord_last_active = false;
+                    self.playback_poll.reset_discord();
                     let discord = self.discord.clone();
                     let ctx = self.context.clone();
                     gpui_tokio::Tokio::spawn(cx, async move {
@@ -1445,6 +1521,10 @@ impl DesktopSession {
                         }
                         Err(error) => {
                             self.quitting = false;
+                            self.context.audio_lane.resume();
+                            if let Some(main) = self.main {
+                                let _ = main.update(cx, |view, _, _| view.resume_audio_presentation());
+                            }
                             let _ = self.restore(cx);
                             self.fail(format!("退出保存失败：{error}"));
                         }
@@ -1471,9 +1551,6 @@ impl DesktopSession {
             }
         }
         if let Some(runtime) = self.context.runtime.clone() {
-            if let Err(error) = runtime.app().playback().tick(now_epoch_ms()) {
-                self.fail(error.to_string());
-            }
             self.poll_platform(&runtime, cx);
             if self
                 .tray_hidden_since
@@ -1481,15 +1558,19 @@ impl DesktopSession {
             {
                 self.close_tray(cx);
             }
-            if let Some(tray) = self.tray_player {
-                let snap = crate::app_controller::live_mini_snapshot(&runtime);
+            if let Some(tray) = self.tray_player
+                && self.tray_hidden_since.is_none()
+                && let Some(snap) = crate::app_controller::window_integrations_controller::try_live_mini_snapshot(&runtime)
+            {
                 let _ = tray.update(cx, |view, _, cx| {
-                    view.set_state(snap, now_epoch_ms().max(0) as u64);
-                    cx.notify();
+                    if view.state.needs_repaint(&snap) {
+                        view.set_state(snap, now_epoch_ms().max(0) as u64);
+                        cx.notify();
+                    }
                 });
             }
             if self.main.is_none() {
-                self.poll_companion_commands(&runtime);
+                self.poll_companion_commands(cx);
                 self.sync_detached_lyrics(&runtime, cx);
                 if !self.quitting && self.phase==AfterglowModePhase::Inactive && (self.companions.island.is_some() || runtime.experience_host().overlay_visible()) {
                     let ctx=self.context.clone();
@@ -1500,7 +1581,7 @@ impl DesktopSession {
             } else {
                 self.detached_lyrics.cancel();
             }
-            let settings = runtime.app().settings().snapshot();
+            let settings = runtime.app().settings().shared_snapshot();
             if let Some(raw) = self.main_hwnd {
                 let hwnd = HWND(raw as _);
                 let minimized = unsafe { IsIconic(hwnd).as_bool() };
@@ -1549,6 +1630,9 @@ impl DesktopSession {
             }
         }
         self.write_audit(cx);
+        if let Some(runtime) = self.context.runtime.clone() {
+            self.schedule_playback_tick(&runtime, cx);
+        }
     }
 
     fn unload_hidden(&mut self, cx: &mut Context<Self>) -> anyhow::Result<()> {
@@ -1559,12 +1643,14 @@ impl DesktopSession {
         let anchor = AfterglowAnchorWindow::spawn(false)?;
         self.taskbar_hook.take();
         if let Some(main) = self.main {
-            self.companions = main.update(cx, |view, window, cx| {
+            let (companions, retiring) = main.update(cx, |view, window, cx| {
                 let companions = view.take_companions();
-                view.unload_presentation(cx);
+                let retiring = view.unload_presentation(cx);
                 window.remove_window();
-                companions
+                (companions, retiring)
             })?;
+            self.companions = companions;
+            self.track_retiring_audio_presentation(retiring);
             self.main = None;
         }
         self.main_hwnd = None;
@@ -1578,7 +1664,7 @@ impl DesktopSession {
         Ok(())
     }
 
-    fn poll_companion_commands(&mut self, runtime: &TwilightRuntime) {
+    fn poll_companion_commands(&mut self, cx: &App) {
         use twilight_windows::common::MiniPlayerCommand as M;
         use twilight_windows::desktop_lyrics::DesktopLyricsTransportAction as L;
         let events = std::mem::take(
@@ -1601,9 +1687,7 @@ impl DesktopSession {
                     M::Seek { value } => {
                         value.is_finite().then_some(Transport::Seek(value.max(0.)))
                     }
-                    M::SetVolume { value } => Some(Transport::VolumeBy(
-                        value - runtime.app().playback().snapshot().volume,
-                    )),
+                    M::SetVolume { value } => Some(Transport::Volume(value)),
                     M::CyclePlayMode => Some(Transport::CycleMode),
                     M::SetPlayMode { value } => Some(Transport::Mode(match value {
                         twilight_windows::common::MiniPlayerPlayMode::Sequential => {
@@ -1634,7 +1718,7 @@ impl DesktopSession {
                 }
             };
             if let Some(transport) = transport {
-                self.transport(runtime, transport);
+                self.transport(cx, transport);
             }
         }
         self.context
@@ -1701,7 +1785,7 @@ impl DesktopSession {
         for event in events {
             self.taskbar_event(event, cx);
         }
-        let settings = runtime.app().settings().snapshot();
+        let settings = runtime.app().settings().shared_snapshot();
         if settings.smtc_enabled != self.smtc_enabled
             && let Err(error) = self.bind_smtc()
         {
@@ -1745,13 +1829,14 @@ impl DesktopSession {
                 Err(error) => self.fail(error.to_string()),
             }
         }
-        let signature = serde_json::to_string(&(
-            settings.global_shortcuts,
-            &settings.global_shortcut_bindings,
-            &settings.shortcut_enabled,
-        ))
-        .unwrap_or_default();
-        if signature != self.hotkey_settings {
+        let hotkeys_unchanged = self.hotkey_settings.as_ref().is_some_and(
+            |(enabled, bindings, overrides)| {
+                *enabled == settings.global_shortcuts
+                    && bindings == &settings.global_shortcut_bindings
+                    && overrides == &settings.shortcut_enabled
+            },
+        );
+        if !hotkeys_unchanged {
             let bindings: GlobalShortcutBindings = serde_json::from_value(
                 serde_json::to_value(&settings.global_shortcut_bindings).unwrap(),
             )
@@ -1773,7 +1858,11 @@ impl DesktopSession {
                     self.fail(error.to_string());
                 }
             }
-            self.hotkey_settings = signature;
+            self.hotkey_settings = Some((
+                settings.global_shortcuts,
+                settings.global_shortcut_bindings.clone(),
+                settings.shortcut_enabled.clone(),
+            ));
         }
         let events: Vec<_> = self.tray.events().try_iter().collect();
         for event in events {
@@ -1813,13 +1902,13 @@ impl DesktopSession {
                 ),
                 TrayEvent::OpenMiniPlayer => self.show_ui(Some(AppEvent::ShowMiniPlayer(true)), cx),
                 TrayEvent::ToggleDesktopLyrics => self.toggle_desktop_lyrics(runtime,cx),
-                TrayEvent::ToggleFavorite => self.transport(runtime, Transport::Favorite),
+                TrayEvent::ToggleFavorite => self.transport(cx, Transport::Favorite),
                 TrayEvent::ToggleDesktopLyricsLock => self.toggle_desktop_lyrics_lock(runtime, cx),
-                TrayEvent::TogglePlay => self.transport(runtime, Transport::Toggle),
-                TrayEvent::Previous => self.transport(runtime, Transport::Previous),
-                TrayEvent::Next => self.transport(runtime, Transport::Next),
+                TrayEvent::TogglePlay => self.transport(cx, Transport::Toggle),
+                TrayEvent::Previous => self.transport(cx, Transport::Previous),
+                TrayEvent::Next => self.transport(cx, Transport::Next),
                 TrayEvent::SetPlayMode(mode) => self.transport(
-                    runtime,
+                    cx,
                     Transport::Mode(match mode {
                         TrayPlayMode::Sequential => PlaybackOrderMode::Sequential,
                         TrayPlayMode::ListLoop => PlaybackOrderMode::ListLoop,
@@ -1832,11 +1921,8 @@ impl DesktopSession {
         }
         let events: Vec<_> = self.smtc.events().try_iter().collect();
         for event in events {
-            if let SmtcEvent::Button{button}=&event{
-                let ctx=self.context.clone();if submit_receiver_media_button(runtime,button,move|r|if let Err(e)=r{ctx.commands.lock().unwrap_or_else(|e|e.into_inner()).push(SessionCommand::Error(e.to_string()));}){continue}
-            }
             self.transport(
-                runtime,
+                cx,
                 match event {
                     SmtcEvent::Button { button } => match button {
                         SmtcButton::Play => Transport::Play,
@@ -1876,16 +1962,16 @@ impl DesktopSession {
                 PlayerShortcutAction::ToggleDesktopLyrics => self.toggle_desktop_lyrics(runtime,cx),
                 PlayerShortcutAction::ToggleDesktopLyricsLock => self.toggle_desktop_lyrics_lock(runtime, cx),
                 PlayerShortcutAction::VolumeUp => {
-                    self.transport(runtime, Transport::VolumeBy(0.05))
+                    self.transport(cx, Transport::VolumeBy(0.05))
                 }
                 PlayerShortcutAction::VolumeDown => {
-                    self.transport(runtime, Transport::VolumeBy(-0.05))
+                    self.transport(cx, Transport::VolumeBy(-0.05))
                 }
-                PlayerShortcutAction::Previous => self.transport(runtime, Transport::Previous),
-                PlayerShortcutAction::Next => self.transport(runtime, Transport::Next),
-                PlayerShortcutAction::PlayPause => self.transport(runtime, Transport::Toggle),
-                PlayerShortcutAction::Pause => self.transport(runtime, Transport::Pause),
-                PlayerShortcutAction::Custom(0xb2) => self.transport(runtime, Transport::Stop),
+                PlayerShortcutAction::Previous => self.transport(cx, Transport::Previous),
+                PlayerShortcutAction::Next => self.transport(cx, Transport::Next),
+                PlayerShortcutAction::PlayPause => self.transport(cx, Transport::Toggle),
+                PlayerShortcutAction::Pause => self.transport(cx, Transport::Pause),
+                PlayerShortcutAction::Custom(0xb2) => self.transport(cx, Transport::Stop),
                 PlayerShortcutAction::Custom(_) => {}
             }
         }
@@ -1895,10 +1981,19 @@ impl DesktopSession {
             snap
         });
         let scan_snap = runtime.app().scan_service().snapshot();
-        let download_tasks = runtime.downloads().list();
-        let (tb_state, tb_completed, tb_total) = compute_taskbar_progress(
+        let downloads = runtime.downloads();
+        let revision = downloads.revision();
+        let download_tasks = if self.download_revision == Some(revision) {
+            Vec::new()
+        } else {
+            let tasks = downloads.list();
+            self.download_progress = download_taskbar_progress(&tasks);
+            self.download_revision = Some(revision);
+            tasks
+        };
+        let (tb_state, tb_completed, tb_total) = taskbar_progress(
             update_snap.as_ref(),
-            &download_tasks,
+            self.download_progress,
             &scan_snap,
             self.loudness_progress,
         );
@@ -1913,111 +2008,42 @@ impl DesktopSession {
             &scan_snap,
         );
 
-        let Some(state) = runtime.app().playback().try_snapshot() else {
+        let Some(state) = runtime.app().playback().try_shared_snapshot() else {
             self.context.set_discord_status(self.discord.status());
             return;
         };
         let current = state.window.as_ref().and_then(|w| w.current.as_ref());
-        let track = current.and_then(|entry| entry.track.as_ref());
-        let snapshot: Option<serde_json::Value> = current
-            .and_then(|e| e.snapshot_json.as_deref())
-            .and_then(|s| serde_json::from_str(s).ok());
-        let text = |key: &str| {
-            snapshot
-                .as_ref()
-                .and_then(|v| v.get(key))
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_owned()
-        };
-        let title = track
-            .map(|t| t.title.clone())
-            .unwrap_or_else(|| text("title"));
-        let artist = track
-            .map(|t| t.artist.clone())
-            .unwrap_or_else(|| text("artist"));
-        let album = track
-            .map(|t| t.album.clone())
-            .unwrap_or_else(|| text("album"));
-        let favorite=runtime.observe_favorite(current);
+        let favorite = runtime.observe_favorite(current);
         let playing = state.clock.state == PlaybackTransportState::Playing;
         self.context.telemetry.observe_playback(playing);
-        let can_navigate =
-            current.is_some() && state.window.as_ref().is_some_and(|w| w.queue.total > 1);
-        self.sync_discord_presence(
-            settings.discord_rpc_enabled,
-            current.is_some(),
-            &title,
-            &artist,
-            &album,
-            playing,
-            state.clock.position,
-            state.clock.duration,
-            cx,
+        self.playback_poll.observe(&state);
+        self.sync_discord_presence(settings.discord_rpc_enabled, &state, cx);
+        self.playback_poll.publish_smtc(
+            &state,
+            settings.smtc_enabled && self.smtc_enabled,
+            runtime.artwork().revision(),
+            Instant::now(),
+            |track, snapshot| crate::library_projection::CoverResolver::new(runtime)
+                .playback_cover(track, snapshot, twilight_core::ArtworkSize::Grid),
+            |update| self.smtc.update(update),
         );
-        self.smtc.update(SmtcUpdate {
-            enabled: settings.smtc_enabled,
-            has_track: current.is_some(),
-            is_playing: playing,
-            is_loading: state.clock.state == PlaybackTransportState::Loading,
-            can_next: can_navigate,
-            can_previous: can_navigate,
-            shuffle: state.play_mode == PlaybackOrderMode::Shuffle,
-            auto_repeat_mode: match state.play_mode {
-                PlaybackOrderMode::Repeat => SmtcRepeatMode::Track,
-                PlaybackOrderMode::ListLoop => SmtcRepeatMode::List,
-                _ => SmtcRepeatMode::None,
-            },
-            position_seconds: state.clock.position,
-            duration_seconds: state.clock.duration,
-            playback_rate: state.clock.rate,
-            title: title.clone(),
-            artist: artist.clone(),
-            album,
-            album_artist: track.map(|t| t.album_artist.clone()).unwrap_or_default(),
-            track_number: track.and_then(|t| t.track_number).unwrap_or(0).max(0) as u32,
-            cover_uri: crate::library_projection::CoverResolver::new(runtime)
-                .playback_cover(track,snapshot.as_ref(),twilight_core::ArtworkSize::Grid)
-                .unwrap_or_default(),
-        });
         if let (Some(bar), Some(hwnd)) = (&mut self.taskbar, taskbar_hwnd) {
-            let _ = bar.refresh(
-                hwnd,
-                &ThumbbarState {
-                    enabled: settings.taskbar_thumbar_buttons_enabled,
-                    track_id: current.map(|c| c.track_id.clone()),
-                    is_playing: playing,
-                    favorite_available: favorite.available,
-                    favorite_liked: favorite.liked,
-                    dark_system_ui: is_system_integrated_ui_dark(),
-                    ..Default::default()
-                },
-                false,
+            let buttons = self.playback_poll.thumbbar(
+                settings.taskbar_thumbar_buttons_enabled,
+                playing,
+                &favorite,
+                is_system_integrated_ui_dark(),
             );
+            let _ = bar.refresh(hwnd, buttons, false);
         }
-        self.tray.update(TrayMenuState {
-            track_id: current.map(|e| e.track_id.clone()),
-            track_title: current.map(|_| title),
-            track_artist: current.map(|_| artist),
-            is_playing: playing,
-            play_mode: match state.play_mode {
-                PlaybackOrderMode::Sequential => TrayPlayMode::Sequential,
-                PlaybackOrderMode::ListLoop => TrayPlayMode::ListLoop,
-                PlaybackOrderMode::Repeat => TrayPlayMode::Repeat,
-                PlaybackOrderMode::Shuffle => TrayPlayMode::Shuffle,
-                PlaybackOrderMode::Heart => TrayPlayMode::Heart,
-            },
-            favorite_available: favorite.available,
-            favorite_liked: favorite.liked,
-            desktop_lyrics_enabled: settings.desktop_lyrics.as_ref().is_some_and(|s| s["enabled"] == true),
-            desktop_lyrics_locked: settings.desktop_lyrics.as_ref().is_some_and(|s| s["locked"] == true),
-            afterglow_active: self.phase != AfterglowModePhase::Inactive,
-            afterglow_restore_accelerator: self
-                .restore_accelerator
-                .clone()
-                .unwrap_or_else(|| AFTERGLOW_RESTORE_ACCELERATORS[0].into()),
-            ..Default::default()
-        });
+        self.playback_poll.publish_tray(
+            &state,
+            &settings,
+            &favorite,
+            self.phase != AfterglowModePhase::Inactive,
+            self.restore_accelerator.as_deref().unwrap_or(AFTERGLOW_RESTORE_ACCELERATORS[0]),
+            |menu| self.tray.update(menu),
+        );
     }
 
     fn show_tray(
@@ -2127,65 +2153,28 @@ impl DesktopSession {
                 }
             }
             TaskbarEvent::Command(command) => {
-                if let Some(runtime) = self.context.runtime.clone() {
-                    match command {
-                        ThumbbarCommand::TogglePlay => self.transport(&runtime, Transport::Toggle),
-                        ThumbbarCommand::Previous => self.transport(&runtime, Transport::Previous),
-                        ThumbbarCommand::Next => self.transport(&runtime, Transport::Next),
-                        ThumbbarCommand::ToggleFavorite => {
-                            self.transport(&runtime, Transport::Favorite)
-                        }
-                    }
-                }
+                self.transport(cx, match command {
+                    ThumbbarCommand::TogglePlay => Transport::Toggle,
+                    ThumbbarCommand::Previous => Transport::Previous,
+                    ThumbbarCommand::Next => Transport::Next,
+                    ThumbbarCommand::ToggleFavorite => Transport::Favorite,
+                });
             }
         }
     }
 
-    fn transport(&mut self, runtime: &TwilightRuntime, command: Transport) {
-        let playback = runtime.app().playback();
-        let state = playback.snapshot();
-        if playback.is_managed_cast(){
-            use twilight_core::hub::CastTransportCommand as C;
-            let mapped=match command{Transport::Play=>Some(C::Play),Transport::Pause=>Some(C::Pause),Transport::Toggle=>Some(C::Toggle),Transport::Stop=>Some(C::End),Transport::Next=>Some(C::Next(true)),Transport::Previous=>Some(C::Previous(true)),Transport::Seek(p)=>Some(C::Seek(p)),Transport::SeekBy(d)=>Some(C::Seek((state.clock.position+d).max(0.))),_=>None};
-            if let Some(c)=mapped{let client=self.context.clone();if runtime.submit_managed_cast(c,move|r|if let Err(e)=r{client.commands.lock().unwrap_or_else(|e|e.into_inner()).push(SessionCommand::Error(e.to_string()))}){return}}
+    fn transport(&self, cx: &App, command: Transport) {
+        if self.quitting {
+            return;
         }
-
-        let result = match command {
-            Transport::Favorite => {
-                if let Some(entry)=state.window.and_then(|w|w.current){
-                    let client=self.context.clone();
-                    runtime.submit_playing_favorite(entry.entry_id,move|result|{if let Err(e)=result{client.commands.lock().unwrap_or_else(|e|e.into_inner()).push(SessionCommand::Error(e.to_string()));}});
-                }
-                return;
-            }
-            Transport::Play => playback.play(),
-            Transport::Pause => playback.pause(),
-            Transport::Stop => playback.stop(),
-            Transport::Toggle => {
-                if state.clock.state == PlaybackTransportState::Playing {
-                    playback.pause()
-                } else {
-                    playback.play()
-                }
-            }
-            Transport::Next => playback.next(true),
-            Transport::Previous => playback.previous(true),
-            Transport::Seek(position) => playback.seek(position),
-            Transport::SeekBy(delta) => playback.seek((state.clock.position + delta).max(0.)),
-            Transport::Mode(mode) => playback.set_play_mode(mode),
-            Transport::CycleMode => playback.set_play_mode(match state.play_mode {
-                PlaybackOrderMode::Sequential => PlaybackOrderMode::ListLoop,
-                PlaybackOrderMode::ListLoop => PlaybackOrderMode::Repeat,
-                PlaybackOrderMode::Repeat => PlaybackOrderMode::Shuffle,
-                PlaybackOrderMode::Shuffle => PlaybackOrderMode::Heart,
-                PlaybackOrderMode::Heart => PlaybackOrderMode::Sequential,
-            }),
-            Transport::VolumeBy(delta) => playback
-                .set_volume(state.volume + delta)
-                .map(|_| playback.snapshot()),
-        };
-        if let Err(error) = result {
-            self.fail(format!("播放控制失败：{error}"));
+        if let Some(runtime) = self.context.runtime.clone() {
+            self.context.audio_lane.submit_system(
+                runtime,
+                self.context.events.clone(),
+                self.context.audio_command_errors(),
+                cx,
+                command,
+            );
         }
     }
 
@@ -2197,7 +2186,7 @@ impl DesktopSession {
             .context
             .runtime
             .as_ref()
-            .and_then(|r| r.app().playback().try_snapshot());
+            .and_then(|r| r.app().playback().try_shared_snapshot());
         if self.context.runtime.is_some() && playback.is_none() {
             return;
         }
@@ -2216,14 +2205,11 @@ impl DesktopSession {
                 .as_ref()
                 .and_then(|w| w.current.as_ref())
                 .is_some_and(|e| {
-                    let snap = e
-                        .snapshot_json
-                        .as_deref()
-                        .and_then(|v| serde_json::from_str::<serde_json::Value>(v).ok());
+                    let snap = self.playback_poll.audit_snapshot(e);
                     crate::app_controller::compact_bar_controller::live_stream(
                         &e.track_id,
                         e.track.is_some(),
-                        snap.as_ref(),
+                        snap.as_deref(),
                         p.clock.duration,
                     )
                 })
@@ -2234,8 +2220,8 @@ impl DesktopSession {
             .unwrap_or("");
         let data = serde_json::json!({"pid":std::process::id(), "phase":self.phase, "mainHwnd":self.main_hwnd,
             "hiddenUnloaded":self.hidden_unloaded, "anchorHwnd":self.anchor.as_ref().and_then(|a| a.hwnd()).map(|h| h.0 as isize), "restoreAccelerator":self.restore_accelerator,
-            "favorite":self.context.runtime.as_ref().map(|r|r.observe_favorite(r.app().playback().snapshot().window.as_ref().and_then(|w|w.current.as_ref())).liked), "smtc":self.smtc.status(), "ready":self.ready, "quitting":self.quitting, "error":self.last_error, "runtimeIdentity":self.context.runtime.as_ref().map(|r| Arc::as_ptr(r) as usize),
-            "native":self.context.runtime.as_ref().and_then(|r| r.app().playback().native_playback_info().ok().flatten()).map(|p| serde_json::json!({"state":p.state,"position":p.position,"volume":p.volume,"actualBackend":p.actual_backend,"rate":p.actual_sample_rate,"sourceChannels":p.source_channels,"replayGainDb":p.replay_gain_db,"loudnorm":p.loudnorm_active,"queueIndex":p.queue_index,"queueRevision":p.queue_revision,"source":p.source,"streamTitle":cached_stream_title,"boundaries":p.natural_boundaries})),
+            "favorite":self.context.runtime.as_ref().map(|r|r.observe_favorite(playback.as_ref().and_then(|s|s.window.as_ref()?.current.as_ref())).liked), "smtc":self.smtc.status(), "ready":self.ready, "quitting":self.quitting, "error":self.last_error, "runtimeIdentity":self.context.runtime.as_ref().map(|r| Arc::as_ptr(r) as usize),
+            "native":self.context.runtime.as_ref().and_then(|r| r.app().playback().observed_native_playback_info(None)).map(|p| serde_json::json!({"state":p.state,"position":p.position,"volume":p.volume,"actualBackend":p.actual_backend,"rate":p.actual_sample_rate,"sourceChannels":p.source_channels,"replayGainDb":p.replay_gain_db,"loudnorm":p.loudnorm_active,"queueIndex":p.queue_index,"queueRevision":p.queue_revision,"source":p.source,"streamTitle":cached_stream_title,"boundaries":p.natural_boundaries})),
             "track":playback.as_ref().and_then(|p| p.window.as_ref()?.current.as_ref()?.track.as_ref()).map(|t| serde_json::json!({"title":t.title,"artist":t.artist,"album":t.album,"cover":t.cover_ref,"sampleRate":t.sample_rate,"bitDepth":t.bits_per_sample})),
             "volume":playback.as_ref().map(|p|p.volume), "playMode":playback.as_ref().map(|p|p.play_mode),
             "miniPlayerState":{"showRemaining":mini_show_remaining,"isLive":mini_is_live},
@@ -2331,24 +2317,15 @@ impl DesktopSession {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn sync_discord_presence(
         &mut self,
         enabled: bool,
-        has_track: bool,
-        title: &str,
-        artist: &str,
-        album: &str,
-        playing: bool,
-        position_sec: f64,
-        duration_sec: f64,
+        state: &twilight_core::PlaybackCoordinatorState,
         cx: &Context<Self>,
     ) {
         if enabled != self.discord_enabled {
             self.discord_enabled = enabled;
-            self.discord_last_meta_key.clear();
-            self.discord_last_start_sec = None;
-            self.discord_last_active = false;
+            self.playback_poll.reset_discord();
             let discord = self.discord.clone();
             let ctx = self.context.clone();
             gpui_tokio::Tokio::spawn(cx, async move {
@@ -2361,64 +2338,29 @@ impl DesktopSession {
         if !enabled {
             return;
         }
-        let next_activity = if has_track && playing {
-            compute_discord_activity(
-                title,
-                artist,
-                (!album.trim().is_empty()).then_some(album),
-                playing,
-                position_sec,
-                duration_sec,
-                now_epoch_ms(),
-            )
-        } else {
-            None
+        let activity = match self.playback_poll.presence(state, now_epoch_ms()) {
+            Presence::Set(activity) => Some(activity),
+            Presence::Clear => None,
+            Presence::Unchanged => return,
         };
-
-        if let Some(act) = next_activity {
-            let meta_key = format!(
-                "{}\0{}\0{}\0{}",
-                act.title,
-                act.artist,
-                act.album.as_deref().unwrap_or(""),
-                act.playing
-            );
-            let start_sec = act.start_time_ms.unwrap_or(0) / 1000;
-            let meta_changed = !self.discord_last_active || meta_key != self.discord_last_meta_key;
-            let seek_shifted = self
-                .discord_last_start_sec
-                .is_none_or(|prev| (prev - start_sec).abs() >= 2);
-            if meta_changed || seek_shifted {
-                self.discord_last_active = true;
-                self.discord_last_meta_key = meta_key;
-                self.discord_last_start_sec = Some(start_sec);
-                let discord = self.discord.clone();
-                let ctx = self.context.clone();
-                gpui_tokio::Tokio::spawn(cx, async move {
-                    let _ = discord.update_activity(act).await;
-                    ctx.set_discord_status(discord.status());
-                })
-                .detach();
-            }
-        } else if self.discord_last_active {
-            self.discord_last_active = false;
-            self.discord_last_meta_key.clear();
-            self.discord_last_start_sec = None;
-            let discord = self.discord.clone();
-            let ctx = self.context.clone();
-            gpui_tokio::Tokio::spawn(cx, async move {
+        let discord = self.discord.clone();
+        let ctx = self.context.clone();
+        gpui_tokio::Tokio::spawn(cx, async move {
+            if let Some(activity) = activity {
+                let _ = discord.update_activity(activity).await;
+            } else {
                 let _ = discord.clear_activity().await;
-                ctx.set_discord_status(discord.status());
-            })
-            .detach();
-        }
+            }
+            ctx.set_discord_status(discord.status());
+        })
+        .detach();
     }
 
     fn poll_background_toasts(
         &mut self,
         runtime: &TwilightRuntime,
         update_snap: Option<&AppUpdateSnapshot>,
-        downloads: &[twilight_core::hub::provider_downloads::CoreDownloadTask],
+        downloads: &[CoreDownloadTask],
         scan: &twilight_core::ScanJobSnapshot,
     ) {
         let mut pending_toasts: Vec<(&'static str, String)> = Vec::new();
@@ -2534,11 +2476,26 @@ pub fn compute_discord_activity(
     if !playing {
         return None;
     }
+    let (start_ms, _, end_ms) = discord_times(position_sec, duration_sec, now_ms);
+    Some(discord_activity(title, artist, album, start_ms, end_ms))
+}
+
+fn discord_times(position_sec: f64, duration_sec: f64, now_ms: i64) -> (i64, i64, Option<i64>) {
     let pos_ms = (position_sec.max(0.0) * 1000.0).round() as i64;
     let dur_ms = (duration_sec.max(0.0) * 1000.0).round() as i64;
     let start_ms = (now_ms - pos_ms).max(1_000);
     let end_ms = (dur_ms > pos_ms).then_some(now_ms + (dur_ms - pos_ms));
-    Some(DiscordActivityData {
+    (start_ms, dur_ms, end_ms)
+}
+
+fn discord_activity(
+    title: &str,
+    artist: &str,
+    album: Option<&str>,
+    start_ms: i64,
+    end_ms: Option<i64>,
+) -> DiscordActivityData {
+    DiscordActivityData {
         title: title.to_string(),
         artist: artist.to_string(),
         album: album
@@ -2548,16 +2505,43 @@ pub fn compute_discord_activity(
         playing: true,
         start_time_ms: Some(start_ms),
         end_time_ms: end_ms,
-    })
+    }
 }
 
 /// Aggregates Windows taskbar progress across AppUpdate > Provider downloads > Library scan / Loudness.
+type TaskbarProgress = (TaskbarProgressState, u64, u64);
+
 pub fn compute_taskbar_progress(
     update_snap: Option<&AppUpdateSnapshot>,
-    downloads: &[twilight_core::hub::provider_downloads::CoreDownloadTask],
+    downloads: &[CoreDownloadTask],
     scan: &twilight_core::ScanJobSnapshot,
     loudness_progress: Option<(usize, usize)>,
-) -> (TaskbarProgressState, u64, u64) {
+) -> TaskbarProgress {
+    taskbar_progress(update_snap, download_taskbar_progress(downloads), scan, loudness_progress)
+}
+
+fn download_taskbar_progress(downloads: &[CoreDownloadTask]) -> Option<TaskbarProgress> {
+    let (mut total, mut completed, mut any_downloading) = (0_u64, 0_u64, false);
+    for task in downloads.iter().filter(|task| !task.status.is_terminal()) {
+        total = total.saturating_add(1000);
+        completed = completed.saturating_add((task.progress.clamp(0.0, 1.0) * 1000.0).round() as u64);
+        any_downloading |= task.status == ProviderDownloadStatus::Downloading;
+    }
+    if any_downloading {
+        Some((TaskbarProgressState::Normal, completed.min(total), total))
+    } else if total > 0 {
+        Some((TaskbarProgressState::Indeterminate, 0, 0))
+    } else {
+        None
+    }
+}
+
+fn taskbar_progress(
+    update_snap: Option<&AppUpdateSnapshot>,
+    downloads: Option<TaskbarProgress>,
+    scan: &twilight_core::ScanJobSnapshot,
+    loudness_progress: Option<(usize, usize)>,
+) -> TaskbarProgress {
     if let Some(snap) = update_snap {
         let p = &snap.progress;
         match p.phase {
@@ -2594,23 +2578,8 @@ pub fn compute_taskbar_progress(
         }
     }
 
-    let active_downloads: Vec<_> = downloads
-        .iter()
-        .filter(|t| !t.status.is_terminal())
-        .collect();
-    if !active_downloads.is_empty() {
-        let any_downloading = active_downloads
-            .iter()
-            .any(|t| t.status == ProviderDownloadStatus::Downloading);
-        if any_downloading {
-            let total = (active_downloads.len() as u64).saturating_mul(1000);
-            let completed: u64 = active_downloads
-                .iter()
-                .map(|t| (t.progress.clamp(0.0, 1.0) * 1000.0).round() as u64)
-                .sum();
-            return (TaskbarProgressState::Normal, completed.min(total), total);
-        }
-        return (TaskbarProgressState::Indeterminate, 0, 0);
+    if let Some(progress) = downloads {
+        return progress;
     }
 
     if scan.state.is_active() {
@@ -2643,7 +2612,7 @@ pub fn compute_taskbar_progress(
     (TaskbarProgressState::NoProgress, 0, 0)
 }
 
-enum Transport {
+pub(crate) enum Transport {
     CycleMode,
     Favorite,
     Play,
@@ -2654,6 +2623,7 @@ enum Transport {
     Previous,
     Seek(f64),
     SeekBy(f64),
+    Volume(f64),
     VolumeBy(f64),
     Mode(PlaybackOrderMode),
 }
@@ -2799,6 +2769,7 @@ mod tests {
     }
 }
 
+#[cfg(feature = "visual-tests")]
 pub(crate) fn submit_receiver_media_button(rt:&TwilightRuntime,key:&SmtcButton,done:impl FnOnce(twilight_core::CoreResult<()>)+Send+'static)->bool{
     use twilight_core::hub::CastTransportCommand as C;
     if !rt.app().playback().is_managed_cast(){return false}

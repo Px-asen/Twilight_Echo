@@ -57,16 +57,24 @@ async fn focus_card(h: H, id: &str, cx: &mut AsyncApp) -> anyhow::Result<()> {
     anyhow::bail!("Tab did not reach collection {id}")
 }
 async fn ready(h: H, kind: Kind, total: usize, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    let read_grid = |cx: &mut AsyncApp| {
+        h.update(cx, |v, _, cx| {
+            v.local_pages.read(cx).model.collection_grid.as_ref().map(|grid| {
+                let count = match grid.kind {
+                    Kind::Albums => grid.albums.len(),
+                    Kind::Artists => grid.artists.len(),
+                };
+                (grid.kind, count, grid.loading, grid.error.clone(), grid.state.clone())
+            })
+        })
+    };
     for _ in 0..35 {
         frame(h, cx).await?;
-        let s = state(h, cx)?;
-        if s["grid"]["loading"] == false {
-            anyhow::ensure!(s["grid"]["error"].is_null(), "{}", s["grid"]["error"]);
-            if s["grid"]["kind"] == kind.key()
-                && s["grid"][kind.key()]
-                    .as_array()
-                    .is_some_and(|a| a.len() == total)
-            {
+        if let Some((actual, count, false, error, _)) = read_grid(cx)?
+            && actual == kind
+        {
+            anyhow::ensure!(error.is_none(), "collection query failed: {error:?}");
+            if count == total {
                 // Data may settle after the last draw. Let the following frames
                 // consume layout measurements and asynchronous image readiness.
                 frame(h, cx).await?;
@@ -74,7 +82,10 @@ async fn ready(h: H, kind: Kind, total: usize, cx: &mut AsyncApp) -> anyhow::Res
             }
         }
     }
-    anyhow::bail!("collection did not settle: {}", state(h, cx)?)
+    anyhow::bail!(
+        "expected {total} {kind:?}; got {:?} (kind, count, loading, error, filters)",
+        read_grid(cx)?
+    )
 }
 fn snapshot(h: H, out: &Path, name: &str, cx: &mut AsyncApp) -> anyhow::Result<()> {
     let s = state(h, cx)?;
@@ -171,6 +182,7 @@ async fn exercise(
         .unwrap()
         .to_owned();
     focus_card(h, &album, cx).await?;
+    let before_enter = state(h, cx)?["scroll"].as_f64().unwrap();
     key(h, "enter", cx)?;
     frame(h, cx).await?;
     anyhow::ensure!(
@@ -181,6 +193,11 @@ async fn exercise(
     snapshot(h, out, "album-enter", cx)?;
     h.update(cx, |v, _, cx| v.navigate_to_page("albums", cx))?;
     ready(h, Kind::Albums, 416, cx).await?;
+    let restored = state(h, cx)?["scroll"].as_f64().unwrap();
+    anyhow::ensure!((before_enter - restored).abs() <= 2., "album grid offset changed from {before_enter} to {restored}");
+    history::scroll(h, -restored as f32 + 1., cx)?;
+    frame(h, cx).await?;
+    anyhow::ensure!(state(h, cx)?["scroll"].as_f64().unwrap().abs() <= 2.);
     click(h, "collection-genre-input", cx)?;
     for c in ["j", "a", "z", "z"] {
         key(h, c, cx)?;

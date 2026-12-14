@@ -118,13 +118,14 @@ pub fn query(
         })?;
         // Search and genre may match different members of one album. Keep its original
         // member count and latest-added value when the collection itself qualifies.
+        // Guard the genre function inside MAX so an empty filter skips it for every member.
         let select = match kind {
             Kind::Albums => "SELECT a.album_key,a.title,a.album_artist,a.track_count,1,a.total_duration,a.cover_ref,a.index_letter,MAX(t.added_at),a.release_date,
                 MAX(CASE WHEN ?1='' THEN 1 ELSE instr(t.search_norm_text,?1)>0 OR instr(te_folder_search_key(t.portable_path),?1)>0 END),
-                MAX(te_collection_genre(t.genre,?2,?3)) FROM albums a JOIN tracks t ON t.album_key=a.album_key GROUP BY a.album_key ORDER BY a.sort_title_blob,a.album_key",
+                MAX(CASE WHEN ?2='' THEN 1 ELSE te_collection_genre(t.genre,?2,?3) END) FROM albums a JOIN tracks t ON t.album_key=a.album_key GROUP BY a.album_key ORDER BY a.sort_title_blob,a.album_key",
             Kind::Artists => "SELECT a.artist_key,a.name,'',a.track_count,a.album_count,COALESCE(SUM(t.duration),0),a.cover_ref,a.index_letter,MAX(t.added_at),NULL,
                 MAX(CASE WHEN ?1='' THEN 1 ELSE instr(t.search_norm_text,?1)>0 OR instr(te_folder_search_key(t.portable_path),?1)>0 END),
-                MAX(te_collection_genre(t.genre,?2,?3)) FROM artists a JOIN (SELECT DISTINCT track_id,artist_key FROM track_artist_credits) r ON r.artist_key=a.artist_key JOIN tracks t ON t.id=r.track_id GROUP BY a.artist_key ORDER BY a.sort_name_blob,a.artist_key",
+                MAX(CASE WHEN ?2='' THEN 1 ELSE te_collection_genre(t.genre,?2,?3) END) FROM artists a JOIN (SELECT DISTINCT track_id,artist_key FROM track_artist_credits) r ON r.artist_key=a.artist_key JOIN tracks t ON t.id=r.track_id GROUP BY a.artist_key ORDER BY a.sort_name_blob,a.artist_key",
         };
         let mut stmt = c.prepare_cached(select)?;
         let rows = stmt.query_map(params![q, genre, separators], |r| Ok((Item {

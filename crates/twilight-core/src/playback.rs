@@ -32,6 +32,7 @@ use tae::vst3::Vst3CatalogService;
 use tae::{Engine, InputProvider};
 use twilight_db::TwilightDb;
 use twilight_db::identity::get_logical_track_key;
+use twilight_db::pool::ReadVersion;
 use twilight_db::queue::{
     LibraryNativeQueueMaintainer, LibraryQueueEdit, QueueEntryView, QueueInsertItem, QueueOrder,
     QueuePlayMode, QueuePlaybackWindow, clone_library_queue, create_library_queue,
@@ -1104,6 +1105,30 @@ pub struct PlaybackCoordinatorState {
     pub stream_title: Option<String>,
 }
 
+struct SharedPlaybackSnapshot {
+    source: Option<Arc<QueuePlaybackWindow>>,
+    state: Arc<PlaybackCoordinatorState>,
+}
+
+impl SharedPlaybackSnapshot {
+    fn matches(&self, source: &Option<Arc<QueuePlaybackWindow>>) -> bool {
+        match (&self.source, source) {
+            (Some(previous), Some(current)) => Arc::ptr_eq(previous, current),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+}
+
+fn active_stream_title<'a>(
+    window: &Option<QueuePlaybackWindow>,
+    title: &'a Option<(String, String)>,
+) -> Option<&'a str> {
+    let current = window.as_ref()?.current.as_ref()?;
+    let (id, title) = title.as_ref()?;
+    (current.entry_id == *id).then_some(title.as_str())
+}
+
 /// Optional native `tae` subsystems bound into [`PlaybackCoordinator`].
 pub struct NativeAudioStack {
     /// Shared native engine instance.
@@ -1179,6 +1204,7 @@ pub struct PlaybackCoordinator {
     automix: playback_automix::Observer,
     hotplug: Mutex<HotplugPollState>,
     last_engine_generation: AtomicU64,
+    observed_native: Mutex<Option<NativePlaybackObservation>>,
     engine_events: Mutex<EngineEventInbox>,
     pub(crate) provider_slots:Arc<crate::hub::provider_audio::Slots>,
     native: OnceLock<NativeAudioStack>,
@@ -1186,6 +1212,7 @@ pub struct PlaybackCoordinator {
     recovery:Mutex<AudioRecoveryState>,
     persistence: PlaybackWorkspacePersistence,
     maintainer: Mutex<Option<LibraryNativeQueueMaintainer>>,
+    shared_snapshot: Mutex<Option<SharedPlaybackSnapshot>>,
     /// A rejected radio load stays selected for explicit retry, but cannot replace
     /// the last confirmed on-disk resume queue (CorePlaybackSession::uncertain).
     unconfirmed_radio_queue: Mutex<Option<String>>,
@@ -1199,7 +1226,7 @@ pub struct PlaybackCoordinator {
     volume: RwLock<f64>,
     last_audible_volume: RwLock<f64>,
     settings_volume: RwLock<f64>,
-    volume_store: OnceLock<std::sync::Weak<crate::settings::SettingsStore>>,
+    settings_store: OnceLock<std::sync::Weak<crate::settings::SettingsStore>>,
     volume_save: Mutex<Option<(f64,Option<std::time::Instant>)>>,
     volume_ceiling: RwLock<f64>,
     sleep_fade_gain: RwLock<f64>,
@@ -1323,8 +1350,16 @@ struct HotplugPollState {
     last_diag_signature: String,
 }
 
+struct NativePlaybackObservation {
+    generation: u64,
+    entry_id: Option<String>,
+    info: Arc<PlaybackInfo>,
+}
+
 struct NativeWindowCursor {
     items: Vec<TaeQueueItem>,
+    base_items: NativeBaseItems,
+    stream_kind: Option<NativeStreamKind>,
     revision: u64,
     track_serial: u64,
     queue_serial: u64,
@@ -1332,6 +1367,59 @@ struct NativeWindowCursor {
     failed: bool,
     terminal_boundary: bool,
     preferences_rev: (i64, i64, i64),
+}
+
+struct NativeStreamKind {
+    window: Arc<QueuePlaybackWindow>,
+    known_duration: bool,
+    live: bool,
+}
+
+impl NativeStreamKind {
+    fn is_live(cache: &mut Option<Self>, window: &Arc<QueuePlaybackWindow>, duration: f64) -> bool {
+        // URL-only snapshots are live until the decoder reports a finite duration.
+        let known_duration = duration.is_finite() && duration > 0.;
+        if let Some(kind) = cache.as_ref()
+            && Arc::ptr_eq(window, &kind.window) && kind.known_duration == known_duration
+        {
+            return kind.live;
+        }
+        let live = window.current.as_ref()
+            .is_some_and(|e| playback_ab_loop::is_live_stream_entry(e, duration));
+        *cache = Some(Self { window: Arc::clone(window), known_duration, live });
+        live
+    }
+}
+
+/// Keep at most the two hydrated items needed for the acknowledged window.
+/// Provider bindings, measured loudness, and queue-end markers are applied separately.
+#[derive(Default)]
+struct NativeBaseItems {
+    version: Option<ReadVersion>,
+    slots: [Option<(QueueEntryView, TaeQueueItem)>; 2],
+}
+
+impl NativeBaseItems {
+    fn refresh(&mut self, db: &TwilightDb) {
+        let version = db.read_version().ok();
+        if version != self.version {
+            self.slots = [None, None];
+            self.version = version;
+        }
+    }
+
+    fn item(&mut self, slot: usize, db: &TwilightDb, entry: &QueueEntryView) -> TaeQueueItem {
+        if let Some((cached_entry, item)) = &self.slots[slot]
+            && cached_entry == entry
+        {
+            return item.clone();
+        }
+        let (ext, hydrated) = load_queue_ext(db, entry);
+        let item = build_tae_queue_item_from_ext(entry, ext);
+        self.slots[slot] = (hydrated && self.version.is_some())
+            .then(|| (entry.clone(), item.clone()));
+        item
+    }
 }
 
 #[path="settings_restore_audio.rs"] mod settings_restore_audio;
@@ -1420,6 +1508,7 @@ impl PlaybackCoordinator {
             automix,
             hotplug: Mutex::new(HotplugPollState::default()),
             last_engine_generation: AtomicU64::new(last_gen),
+            observed_native: Mutex::new(None),
             engine_events: Mutex::new(EngineEventInbox::from_rx(engine_events)),
             db,
             native: native.map(OnceLock::from).unwrap_or_default(),
@@ -1429,6 +1518,7 @@ impl PlaybackCoordinator {
             cast_route:Default::default(),
             podcast_progress: OnceLock::new(),
             maintainer: Mutex::new(None),
+            shared_snapshot: Mutex::new(None),
             unconfirmed_radio_queue: Mutex::new(None),
             play_mode: RwLock::new(settings.play_mode),
             clock: Mutex::new(PlaybackSessionClock::new(now)),
@@ -1440,7 +1530,8 @@ impl PlaybackCoordinator {
             volume: RwLock::new(initial_volume),
             last_audible_volume: RwLock::new(if initial_volume > 0.0 { initial_volume } else { crate::DEFAULT_SOFTWARE_VOLUME }),
             settings_volume: RwLock::new(settings.software_volume),
-            volume_store:OnceLock::new(),volume_save:Mutex::new(None),
+            settings_store: OnceLock::new(),
+            volume_save: Mutex::new(None),
             volume_ceiling: RwLock::new(settings.audio_device_profiles.volume_ceiling),
             sleep_fade_gain: RwLock::new(1.0),
             companion_mutes: Mutex::new(0),
@@ -1506,7 +1597,14 @@ impl PlaybackCoordinator {
         Ok(())
     }
 
-    /// Synchronizes coordinator preferences (`play_mode`, `volume_ceiling`, `previous_button_action`).
+    pub(crate) fn attach_settings(&self, store: &Arc<crate::settings::SettingsStore>) {
+        let _ = self.settings_store.set(Arc::downgrade(store));
+        self.bpm.attach_settings(store);
+        self.loudnorm.attach_settings(store);
+        self.provider_slots.attach_settings(store);
+    }
+
+    /// Apply live preferences without resetting the active queue's order.
     pub fn apply_settings(&self, settings: &AppSettings) {
         let _transport = self.transport_serial.lock();
         *self.volume_ceiling.write() = settings.audio_device_profiles.volume_ceiling;
@@ -1562,7 +1660,7 @@ impl PlaybackCoordinator {
             source_kind,
             None,
         )?;
-        self.bind_queue(&q_snap.id, play_mode, auto_play, 0.0)
+        self.bind_new_list(&q_snap.id, play_mode, auto_play)
     }
 
     /// Stage the selected stream and route its native acknowledgment to its owner.
@@ -1803,7 +1901,7 @@ impl PlaybackCoordinator {
             to_queue_play_mode(play_mode),
             start_index,
         )?;
-        self.bind_queue(&queue.id, play_mode, true, 0.)
+        self.bind_new_list(&queue.id, play_mode, true)
     }
 
     pub fn play_search_item(
@@ -1903,7 +2001,7 @@ impl PlaybackCoordinator {
         self.stop_output_test();
         self.check_search_transport(expected, cancel)?;
         let q = create(&self.db)?;
-        self.bind_queue(&q.id, mode, true, 0.)
+        self.bind_new_list(&q.id, mode, true)
     }
 
     pub(crate) fn play_local_search_query(
@@ -1980,7 +2078,7 @@ impl PlaybackCoordinator {
         self.check_search_transport(expected,cancel)?;
         let order=if mode==PlaybackOrderMode::Shuffle{QueueOrder::Shuffle}else{QueueOrder::Original};
         let queue=twilight_db::queue::create_fenced_view_queue(&self.db,view.query_window(),&view.query_fence(),selected,order,to_queue_play_mode(mode),source,cancel)?;
-        self.bind_queue(&queue.id,mode,true,0.)
+        self.bind_new_list(&queue.id, mode, true)
     }
     fn check_search_transport(
         &self,
@@ -2020,6 +2118,22 @@ impl PlaybackCoordinator {
             ));
         }
         Ok(current)
+    }
+
+    // Shuffle All creates an already shuffled queue instead of calling set_play_mode.
+    // Binding an existing session or starting a source with a fixed order isn't a mode choice.
+    fn bind_new_list(
+        &self,
+        queue_id: &str,
+        mode: PlaybackOrderMode,
+        auto_play: bool,
+    ) -> CoreResult<PlaybackCoordinatorState> {
+        let shuffle_all = mode == PlaybackOrderMode::Shuffle && *self.play_mode.read() != mode;
+        let state = self.bind_queue(queue_id, mode, auto_play, 0.)?;
+        if shuffle_all {
+            self.remember_play_mode(mode)?;
+        }
+        Ok(state)
     }
 
     /// Binds an existing SQLite queue ID and synchronizes the 2-slot active+next window.
@@ -2265,20 +2379,39 @@ impl PlaybackCoordinator {
 
     /// A displayed lyric/timeline may outlive its queue occurrence.
     pub fn seek_occurrence(&self,entry_id:&str,position_sec:f64)->CoreResult<PlaybackCoordinatorState> {
-        let _transport=self.transport_serial.lock();
-        self.poll_native(now_epoch_ms())?;
-        if self.snapshot().window.and_then(|w|w.current).is_none_or(|e|e.entry_id!=entry_id){
-            return Err(CoreError::Conflict(
+        self.seek_occurrence_if_current(entry_id, position_sec)?.ok_or_else(|| {
+            CoreError::Conflict(
                 crate::i18n::pick(
                     self.resolved_locale(),
                     "播放项目已变化",
                     "Playback item has changed",
                 )
                 .into(),
-            ));
+            )
+        })
+    }
+
+    /// Seek from a desktop gesture. If playback advanced while the gesture was queued,
+    /// skip it rather than applying it to the next occurrence of the same track.
+    pub fn seek_occurrence_if_current(
+        &self,
+        entry_id: &str,
+        position_sec: f64,
+    ) -> CoreResult<Option<PlaybackCoordinatorState>> {
+        let transport = self.transport_serial.lock();
+        self.poll_native(now_epoch_ms())?;
+        let matches = self.maintainer.lock().as_ref()
+            .and_then(|maintainer| maintainer.current_window())
+            .and_then(|window| window.current.as_ref())
+            .is_some_and(|entry| entry.entry_id == entry_id);
+        if !matches {
+            return Ok(None);
         }
-        if self.is_managed_cast(){drop(_transport);return self.seek_on_receiver(entry_id,position_sec)}
-        self.seek_internal(position_sec,false)
+        if self.is_managed_cast() {
+            drop(transport);
+            return self.seek_on_receiver(entry_id, position_sec).map(Some);
+        }
+        self.seek_internal(position_sec, false).map(Some)
     }
 
     fn seek_internal(
@@ -2566,7 +2699,17 @@ impl PlaybackCoordinator {
         };
         *self.play_mode.write() = mode;
         self.poll_native(now_epoch_ms())?;
+        self.remember_play_mode(mode)?;
         Ok(self.state_with_window(win))
+    }
+
+    fn remember_play_mode(&self, mode: PlaybackOrderMode) -> CoreResult<()> {
+        if let Some(store) = self.settings_store.get().and_then(std::sync::Weak::upgrade)
+            && store.shared_snapshot().play_mode != mode
+        {
+            store.update(|s| s.play_mode = mode)?;
+        }
+        Ok(())
     }
 
     /// Sets user master volume clamped `[0.0, volume_ceiling]`.
@@ -2765,6 +2908,20 @@ impl PlaybackCoordinator {
 
     /// Advances sleep timer & presentation clock on periodic UI/host tick (`~250ms–1s`).
     pub fn tick(&self, now_ms: i64) -> CoreResult<PlaybackCoordinatorState> {
+        self.tick_with(now_ms, Self::snapshot)
+    }
+
+    /// Advances the same transport and observers as [`Self::tick`] without copying
+    /// the hydrated queue on every desktop heartbeat.
+    pub fn tick_shared(&self, now_ms: i64) -> CoreResult<Arc<PlaybackCoordinatorState>> {
+        self.tick_with(now_ms, Self::shared_snapshot)
+    }
+
+    fn tick_with<T: From<PlaybackCoordinatorState>>(
+        &self,
+        now_ms: i64,
+        snapshot: impl FnOnce(&Self) -> T,
+    ) -> CoreResult<T> {
         self.flush_volume_preference(false)?;
         let _transport = self.transport_serial.lock();
         self.poll_native(now_ms)?;
@@ -2818,7 +2975,7 @@ impl PlaybackCoordinator {
             }
             SleepTimerAction::PauseNow => {
                 self.apply_sleep_fade_gain(1.0)?;
-                return self.pause();
+                return self.pause().map(T::from);
             }
             SleepTimerAction::ArmWaitTrackEnd => {
                 if let Some(stack) = self.native.get() {
@@ -2828,7 +2985,7 @@ impl PlaybackCoordinator {
             SleepTimerAction::None => {}
         }
         self.persist_fired_timer()?;
-        Ok(self.snapshot())
+        Ok(snapshot(self))
     }
 
     /// Saves current playback state & SQLite queue reference according to `PlaybackResumeMode`.
@@ -3071,7 +3228,7 @@ impl PlaybackCoordinator {
     pub fn bpm_cache_size(&self)->CoreResult<u64>{self.bpm.size()}
     pub fn clear_bpm_cache(&self)->CoreResult<()>{self.bpm.clear()}
     pub fn resolved_locale(&self) -> crate::i18n::AppLocale {
-        self.volume_store
+        self.settings_store
             .get()
             .and_then(std::sync::Weak::upgrade)
             .map(|s| s.resolved_locale())
@@ -3258,6 +3415,9 @@ impl PlaybackCoordinator {
 
     /// Cheap change detector for views; reading the catalog itself goes through SQLite.
     pub fn bookmarks_revision(&self) -> u64 { self.bookmarks.revision() }
+
+    /// Observe edits from other controllers without reloading bookmarks or the queue.
+    pub fn ab_loop_revision(&self) -> u64 { self.ab_loop.lock().current().revision }
 
     /// Runs a UI command against the displayed revision. Keep the check and the operation
     /// under the same transport lock, including when the same track occurs twice in the queue.
@@ -3822,6 +3982,42 @@ impl PlaybackCoordinator {
         Some(self.state_with_window(win))
     }
 
+    /// Nonblocking UI read. The clock (including cast state), ICY title and controls
+    /// are sampled on every read. Drop the returned Arc after projection so the next
+    /// poll can reuse its owned window; a retained snapshot stays immutable.
+    pub fn try_shared_snapshot(&self) -> Option<Arc<PlaybackCoordinatorState>> {
+        let _transport = self.transport_serial.try_lock()?;
+        Some(self.shared_snapshot())
+    }
+
+    // Caller holds transport_serial, so hydration and the clock belong to the same commit.
+    fn shared_snapshot(&self) -> Arc<PlaybackCoordinatorState> {
+        let source = self.maintainer.lock().as_ref().map(|m| m.shared_window());
+        let mut cached = self.shared_snapshot.lock();
+        if let Some(previous) = cached.as_mut().filter(|p| p.matches(&source)) {
+            if let Some(state) = Arc::get_mut(&mut previous.state) {
+                *state = self.project_state(state.window.take(), state.stream_title.take());
+                return Arc::clone(&previous.state);
+            }
+            // A companion can read during the same frame as the main window.
+            // Don't copy either queue slot when both readers see the same sample.
+            let state = &previous.state;
+            if state.clock == self.cast_projection(&state.window)
+                && state.play_mode == *self.play_mode.read()
+                && state.volume == *self.volume.read()
+                && state.sleep_fade_gain == *self.sleep_fade_gain.read()
+                && state.sleep_timer.as_ref() == self.sleep_timer.lock().state()
+                && state.stream_title.as_deref()
+                    == active_stream_title(&state.window, &self.stream_title.lock())
+            {
+                return Arc::clone(state);
+            }
+        }
+        let state = Arc::new(self.state_with_window(source.as_deref().cloned()));
+        *cached = Some(SharedPlaybackSnapshot { source, state: Arc::clone(&state) });
+        state
+    }
+
     /// Exposes the attached [`NativeAudioStack`] when connected to `tae::Engine`.
     pub fn native(&self) -> Option<&NativeAudioStack> {
         self.native.get()
@@ -4250,7 +4446,10 @@ impl PlaybackCoordinator {
             )?;
             (previous, maintainer.rebind_window(&self.db)?.clone())
         };
-        if let Some(mode) = window.queue.play_mode {
+        let previous_mode = *self.play_mode.read();
+        if let Some(mode) = window.queue.play_mode
+            && mode != to_queue_play_mode(previous_mode)
+        {
             *self.play_mode.write() = match mode {
                 QueuePlayMode::Sequential => PlaybackOrderMode::Sequential,
                 QueuePlayMode::Loop => PlaybackOrderMode::ListLoop,
@@ -4258,7 +4457,11 @@ impl PlaybackCoordinator {
                 QueuePlayMode::Shuffle => PlaybackOrderMode::Shuffle,
             };
         }
-        self.adopt_queue_edit(previous.as_deref(), window)
+        let state = self.adopt_queue_edit(previous.as_deref(), window)?;
+        if state.play_mode != previous_mode {
+            self.remember_play_mode(state.play_mode)?;
+        }
+        Ok(state)
     }
 
     fn adopt_queue_edit(
@@ -4409,6 +4612,23 @@ impl PlaybackCoordinator {
             return Ok(None);
         };
         stack.engine.playback_info().map(Some).map_err(Into::into)
+    }
+
+    /// Reuses the coordinator's last host poll for presentation. Queue metadata
+    /// only consumes decoder facts from the same acknowledged occurrence.
+    pub fn observed_native_playback_info(
+        &self,
+        entry_id: Option<&str>,
+    ) -> Option<Arc<PlaybackInfo>> {
+        let stack = self.native.get()?;
+        let cached = self.observed_native.lock();
+        let cached = cached.as_ref()?;
+        if cached.generation != stack.engine.generation()
+            || entry_id.is_some() && cached.entry_id.as_deref() != entry_id
+        {
+            return None;
+        }
+        Some(Arc::clone(&cached.info))
     }
 
     fn is_automatic_queue(&self, queue_id: &str) -> bool {
@@ -4736,7 +4956,8 @@ impl PlaybackCoordinator {
         self.automix.invalidate(Some(stack), "new_preparation");
         *self.native_window.lock() = None;
         *self.stream_title.lock() = None;
-        let items = self.native_items(win, mode);
+        let mut base_items = NativeBaseItems::default();
+        let items = self.native_items(win, mode, &mut base_items);
         if items.is_empty() {
             return Ok(());
         }
@@ -4770,6 +4991,8 @@ impl PlaybackCoordinator {
         let pref_rev = self.preferences_revision();
         *self.native_window.lock() = Some(NativeWindowCursor {
             items,
+            base_items,
+            stream_kind: None,
             revision: info.queue_revision,
             mode: native_mode.into(),
             failed: false,
@@ -4789,30 +5012,55 @@ impl PlaybackCoordinator {
     }
 
     fn native_record_item(&self,entry:&QueueEntryView)->TaeQueueItem{
-        let mut item=build_tae_queue_item(&self.db,entry);
-        if let Some(u)=self.provider_slots.original_source(entry){item.source=u;item.sub_track=None;}
+        let mut item = build_tae_queue_item(&self.db, entry);
+        self.apply_original_source(entry, &mut item);
         item
     }
+
+    fn apply_original_source(&self, entry: &QueueEntryView, item: &mut TaeQueueItem) {
+        if let Some(source) = self.provider_slots.original_source(entry) {
+            item.source = source;
+            item.sub_track = None;
+        }
+    }
+
     fn native_items(
         &self,
         win: &QueuePlaybackWindow,
         mode: PlaybackOrderMode,
+        base_items: &mut NativeBaseItems,
+    ) -> Vec<TaeQueueItem> {
+        let is_auto = win.queue.source_kind == "streaming" && self.is_automatic_queue(&win.queue.id);
+        self.native_items_for_queue(win, mode, is_auto, base_items)
+    }
+
+    fn native_items_for_queue(
+        &self,
+        win: &QueuePlaybackWindow,
+        mode: PlaybackOrderMode,
+        is_auto: bool,
+        base_items: &mut NativeBaseItems,
     ) -> Vec<TaeQueueItem> {
         self.provider_slots.bind(win);
+        base_items.refresh(&self.db);
         let mut items = Vec::with_capacity(2);
-        let is_auto = self.is_automatic_queue(&win.queue.id);
+        let mut add_item = |entry: &QueueEntryView, logical_end: bool| {
+            let mut item = base_items.item(items.len(), &self.db, entry);
+            self.apply_original_source(entry, &mut item);
+            self.loudnorm.overlay(&mut item);
+            item.logical_queue_end = Some(logical_end);
+            items.push(item);
+        };
         if !is_auto {
             for entry in win.current.iter().chain(win.next.iter().filter(|next| {
                 win.current
                     .as_ref()
                     .is_none_or(|c| c.entry_id != next.entry_id)
             })) {
-                let mut item = self.native_record_item(entry);
-                self.loudnorm.overlay(&mut item);
-                item.logical_queue_end = Some(
+                add_item(
+                    entry,
                     mode != PlaybackOrderMode::Repeat && entry.position + 1 == win.queue.total,
                 );
-                items.push(item);
             }
             return items;
         }
@@ -4838,20 +5086,17 @@ impl PlaybackCoordinator {
         };
 
         if let Some(current) = &win.current {
-            let mut item = self.native_record_item(current);
-            self.loudnorm.overlay(&mut item);
-            item.logical_queue_end = Some(
+            add_item(
+                current,
                 mode != PlaybackOrderMode::Repeat
                     && (current.position + 1 == win.queue.total || next_eligible.is_none() && !wrap),
             );
-            items.push(item);
         }
-        if let Some(next) = next_eligible {
-            let mut item = self.native_record_item(&next);
-            self.loudnorm.overlay(&mut item);
-            item.logical_queue_end =
-                Some(mode != PlaybackOrderMode::Repeat && next.position + 1 == win.queue.total);
-            items.push(item);
+        if let Some(next) = &next_eligible {
+            add_item(
+                next,
+                mode != PlaybackOrderMode::Repeat && next.position + 1 == win.queue.total,
+            );
         }
         items
     }
@@ -4959,7 +5204,10 @@ impl PlaybackCoordinator {
     /// Adopts native progress and natural advancement. An acknowledged rebind replaces only
     /// lookahead; it never calls load/play/seek on a stream already owned by the engine.
     fn poll_native(&self, now_ms: i64) -> CoreResult<()> {
-        if self.is_managed_cast(){return Ok(())}
+        if self.is_managed_cast() {
+            *self.observed_native.lock() = None;
+            return Ok(());
+        }
         let Some(stack) = self.native.get() else {
             return Ok(());
         };
@@ -4972,8 +5220,9 @@ impl PlaybackCoordinator {
         }
         let epoch = self.clock.lock().snapshot().epoch;
         let info = match stack.engine.playback_info() {
-            Ok(info) => info,
+            Ok(info) => Arc::new(info),
             Err(err) => {
+                *self.observed_native.lock() = None;
                 let gen_after = stack.engine.generation();
                 let post_crash = self.drain_host_crash_events(expected_gen);
                 if post_crash
@@ -4997,6 +5246,17 @@ impl PlaybackCoordinator {
         self.sync_auto_dsp_scene_if_changed(stack, &info);
         self.poll_hotplug_if_due(stack, &info, now_ms);
         let mut cursor_guard = self.native_window.lock();
+        let entry_id = cursor_guard
+            .as_ref()
+            .filter(|cursor| !cursor.failed && cursor.revision == info.queue_revision)
+            .and_then(|cursor| cursor.items.get(usize::try_from(info.queue_index).ok()?))
+            .filter(|item| item.source == info.source)
+            .map(|item| item.id.clone());
+        *self.observed_native.lock() = Some(NativePlaybackObservation {
+            generation: gen_now,
+            entry_id,
+            info: Arc::clone(&info),
+        });
         let Some(cursor) = cursor_guard.as_mut() else {
             return Ok(());
         };
@@ -5009,7 +5269,6 @@ impl PlaybackCoordinator {
         let Some(item) = usize::try_from(info.queue_index)
             .ok()
             .and_then(|i| cursor.items.get(i))
-            .cloned()
         else {
             return Ok(());
         };
@@ -5022,11 +5281,8 @@ impl PlaybackCoordinator {
             let Some(maintainer) = guard.as_mut() else {
                 return Ok(());
             };
-            let win = maintainer
-                .current_window()
-                .cloned()
-                .ok_or_else(|| CoreError::Conflict("native queue has no SQLite window".into()))?;
-            let is_auto = self.is_automatic_queue(&win.queue.id);
+            let win = maintainer.shared_window();
+            let is_auto = win.queue.source_kind == "streaming" && self.is_automatic_queue(&win.queue.id);
             let advanced = win.current.as_ref().is_none_or(|c| c.entry_id != item.id);
             if advanced {
                 let expected_next = win
@@ -5047,7 +5303,8 @@ impl PlaybackCoordinator {
                         entry_id: item.id.clone(),
                     },
                 )?;
-                (maintainer.rebind_window(&self.db)?.clone(), true, is_auto)
+                maintainer.rebind_window(&self.db)?;
+                (maintainer.shared_window(), true, is_auto)
             } else {
                 (win, false, is_auto)
             }
@@ -5056,14 +5313,17 @@ impl PlaybackCoordinator {
             *self.stream_title.lock() = None;
             return Ok(());
         };
-        let trimmed_stream_title = info.stream_title.trim();
-        *self.stream_title.lock() = if !trimmed_stream_title.is_empty()
-            && playback_ab_loop::is_live_stream_entry(current, info.duration)
         {
-            Some((current.entry_id.clone(), trimmed_stream_title.to_string()))
-        } else {
-            None
-        };
+            let title = info.stream_title.trim();
+            let live = !title.is_empty()
+                && NativeStreamKind::is_live(&mut cursor.stream_kind, &win, info.duration);
+            let mut cached = self.stream_title.lock();
+            if !live {
+                *cached = None;
+            } else if cached.as_ref().is_none_or(|(id, text)| *id != current.entry_id || text != title) {
+                *cached = Some((current.entry_id.clone(), title.to_owned()));
+            }
+        }
         let boundary = info.natural_boundaries.track_serial > cursor.track_serial;
         if is_auto
             && (advanced || (boundary && mode == PlaybackOrderMode::Repeat))
@@ -5074,7 +5334,7 @@ impl PlaybackCoordinator {
             return Ok(());
         }
         self.bpm.observe(current,&info.source,info.state==PlaybackState::Playing,&stack.analysis_pool);
-        if let Some(settings)=stack.dsp.try_loudnorm_settings(){self.loudnorm.observe(&item,settings,&info,&stack.analysis_pool);}
+        if let Some(settings)=stack.dsp.try_loudnorm_settings(){self.loudnorm.observe(item,settings,&info,&stack.analysis_pool);}
         // Native emits this only for the acknowledged logical end marker.
         let queue_end = info.natural_boundaries.queue_serial > cursor.queue_serial;
         if boundary && !advanced && win.next.is_none() && mode != PlaybackOrderMode::Repeat {
@@ -5173,7 +5433,7 @@ impl PlaybackCoordinator {
         } else {
             cursor.preferences_rev
         };
-        let items = self.native_items(&win, mode);
+        let items = self.native_items_for_queue(&win, mode, is_auto, &mut cursor.base_items);
         let native_mode = to_native_play_mode_str(mode);
         let mut rebound_items = false;
         if cursor.items != items || cursor.mode != native_mode || cursor.preferences_rev != pref_rev {
@@ -5181,7 +5441,7 @@ impl PlaybackCoordinator {
             cursor.failed = true;
             if !stack
                 .engine
-                .rebind_queue(&items, 0, native_mode, Some(&item), info.queue_index)?
+                .rebind_queue(&items, 0, native_mode, Some(item), info.queue_index)?
             {
                 return Err(CoreError::Conflict(
                     crate::i18n::pick(
@@ -5656,21 +5916,25 @@ impl PlaybackCoordinator {
     }
 
     fn state_with_window(&self, window: Option<QueuePlaybackWindow>) -> PlaybackCoordinatorState {
+        self.project_state(window, None)
+    }
+
+    fn project_state(
+        &self,
+        window: Option<QueuePlaybackWindow>,
+        mut stream_title: Option<String>,
+    ) -> PlaybackCoordinatorState {
         let clock=self.cast_projection(&window);
         if let Some(observer) = self.podcast_progress.get() {
             observer.observe(window.as_ref().and_then(|w| w.current.as_ref()), &clock, now_epoch_ms());
         }
-        let active_entry_id = window
-            .as_ref()
-            .and_then(|w| w.current.as_ref())
-            .map(|e| e.entry_id.as_str());
-        let stream_title = self
-            .stream_title
-            .lock()
-            .as_ref()
-            .and_then(|(entry_id, title)| {
-                (active_entry_id == Some(entry_id.as_str())).then(|| title.clone())
-            });
+        {
+            let titles = self.stream_title.lock();
+            let title = active_stream_title(&window, &titles);
+            if stream_title.as_deref() != title {
+                stream_title = title.map(str::to_owned);
+            }
+        }
         PlaybackCoordinatorState {
             window,
             play_mode: *self.play_mode.read(),
@@ -5839,7 +6103,12 @@ fn parse_replay_gain_from_value(
     }
 }
 
-fn load_queue_ext(db: &TwilightDb, entry: &QueueEntryView) -> HydratedQueueExt {
+#[cfg(test)]
+thread_local! {
+    static QUEUE_EXT_QUERIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn load_queue_ext(db: &TwilightDb, entry: &QueueEntryView) -> (HydratedQueueExt, bool) {
     let mut ext = HydratedQueueExt::default();
     let mut rg = TaeReplayGainTags::default();
     let mut has_rg = false;
@@ -5852,33 +6121,39 @@ fn load_queue_ext(db: &TwilightDb, entry: &QueueEntryView) -> HydratedQueueExt {
         .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
         .is_some_and(|value| value["playlistSourceSnapshot"] == true);
 
-    if let Ok((rg_json, src_json, pf_rg)) = db.read(|conn| {
-        let te: Option<(Option<String>, Option<String>)> = if snapshot_only {None}else{conn
-            .query_row(
+    let rows = db.read(|conn| {
+        let te: Option<(Option<String>, Option<String>)> = if snapshot_only {
+            None
+        } else {
+            #[cfg(test)]
+            QUEUE_EXT_QUERIES.set(QUEUE_EXT_QUERIES.get() + 1);
+            conn.prepare_cached(
                 "SELECT replaygain_json, source_payload_json FROM track_ext WHERE track_id = ?1",
+            )?.query_row(
                 params![track_id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
-            .optional()?};
+            .optional()?
+        };
 
-        let pf: Option<(Option<f64>, Option<f64>, Option<f64>, Option<f64>)> = if let Some(fk) =
-            file_key
-        {
-            conn.query_row(
-                "SELECT replaygain_track_db, replaygain_album_db, lufs_integrated, true_peak_db FROM physical_files WHERE file_key = ?1",
+        let pf: Option<(Option<f64>, Option<f64>, Option<f64>)> = if let Some(fk) = file_key {
+            #[cfg(test)]
+            QUEUE_EXT_QUERIES.set(QUEUE_EXT_QUERIES.get() + 1);
+            conn.prepare_cached(
+                "SELECT replaygain_track_db, replaygain_album_db, lufs_integrated FROM physical_files WHERE file_key = ?1",
+            )?.query_row(
                 params![fk],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?
         } else {
             None
         };
-        Ok((
-            te.as_ref().and_then(|x| x.0.clone()),
-            te.and_then(|x| x.1),
-            pf,
-        ))
-    }) {
+        let (replay_gain, source) = te.unwrap_or_default();
+        Ok((replay_gain, source, pf))
+    });
+    let hydrated = rows.is_ok();
+    if let Ok((rg_json, src_json, pf_rg)) = rows {
         if let Some(raw_rg) = rg_json
             && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw_rg)
         {
@@ -5897,7 +6172,7 @@ fn load_queue_ext(db: &TwilightDb, entry: &QueueEntryView) -> HydratedQueueExt {
                 ext.sacd_source = Some(s.to_string());
             }
         }
-        if let Some((t_db, a_db, lufs, _peak_db)) = pf_rg {
+        if let Some((t_db, a_db, lufs)) = pf_rg {
             if rg.track_gain_db.is_none()
                 && let Some(v) = t_db
             {
@@ -5936,13 +6211,16 @@ fn load_queue_ext(db: &TwilightDb, entry: &QueueEntryView) -> HydratedQueueExt {
     if has_rg {
         ext.replay_gain = Some(rg);
     }
-    ext
+    (ext, hydrated)
 }
 
 /// Converts a SQLite [`QueueEntryView`] (hydrating `track_ext` ReplayGain & SACD sub-track URIs)
 /// into a native [`TaeQueueItem`] matching `QueueManager.cpp` expectations.
 pub fn build_tae_queue_item(db: &TwilightDb, entry: &QueueEntryView) -> TaeQueueItem {
-    let mut ext = load_queue_ext(db, entry);
+    build_tae_queue_item_from_ext(entry, load_queue_ext(db, entry).0)
+}
+
+fn build_tae_queue_item_from_ext(entry: &QueueEntryView, mut ext: HydratedQueueExt) -> TaeQueueItem {
     let base_source = resolve_entry_source(entry);
     let granted=base_source.starts_with("twilight-provider://audio/");
     if granted{ext.sacd_source=None;ext.sub_track=None;}
@@ -6096,6 +6374,101 @@ mod listening_stats_tests {
     use super::*;
     use twilight_db::library::{TrackInput, upsert_tracks};
 
+    #[test]
+    fn native_lookahead_reuses_hydration_and_refreshes_after_external_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.sqlite");
+        let db = TwilightDb::open(&path).unwrap();
+        let external = TwilightDb::open(&path).unwrap();
+        let tracks = ["first", "next"].map(|id| TrackInput {
+            id: id.into(),
+            title: id.into(),
+            source: "local".into(),
+            file_key: id.into(),
+            file_path: dir
+                .path()
+                .join(format!("{id}.flac"))
+                .to_string_lossy()
+                .into_owned(),
+            duration: 100.0,
+            ..Default::default()
+        });
+        let files = tracks.each_ref().map(|track| twilight_db::PhysicalFileInput {
+            file_key: track.file_key.clone(),
+            abs_path: track.file_path.clone(),
+            ..Default::default()
+        });
+        twilight_db::library::upsert_physical_files(&db, &files).unwrap();
+        upsert_tracks(&db, &tracks).unwrap();
+        let persistence = PlaybackWorkspacePersistence::new(
+            dir.path().join("playback-session.json"),
+            dir.path().join("queue-workspace.json"),
+        );
+        let coord =
+            PlaybackCoordinator::new(db, None, persistence, &AppSettings::default()).unwrap();
+        let entries = tracks.map(|track| QueueInsertItem {
+            track_id: track.id,
+            snapshot_json: None,
+        });
+        let win = coord
+            .load_tracks(&entries, 0, PlaybackOrderMode::Sequential, "test", false)
+            .unwrap()
+            .window
+            .unwrap();
+        let current = win.current.as_ref().unwrap();
+        let next = win.next.as_ref().unwrap();
+
+        QUEUE_EXT_QUERIES.set(0);
+        for _ in 0..20 {
+            build_tae_queue_item(&coord.db, current);
+            build_tae_queue_item(&coord.db, next);
+        }
+        let uncached = QUEUE_EXT_QUERIES.replace(0);
+        assert_eq!(uncached, 80);
+        let mut cache = NativeBaseItems::default();
+        let first = coord.native_items(&win, PlaybackOrderMode::Sequential, &mut cache);
+        assert_eq!(QUEUE_EXT_QUERIES.replace(0), 4);
+        for _ in 0..20 {
+            assert_eq!(
+                coord.native_items(&win, PlaybackOrderMode::Sequential, &mut cache),
+                first
+            );
+        }
+        let cached = QUEUE_EXT_QUERIES.replace(0);
+        assert_eq!(cached, 0);
+        eprintln!("20 stable refreshes: {uncached} -> {cached} supplemental metadata queries");
+
+        external.write(|tx| {
+            assert_eq!(tx.execute(
+                "UPDATE physical_files SET replaygain_track_db = -3 WHERE file_key = ?1",
+                [&current.track.as_ref().unwrap().file_key],
+            )?, 1);
+            tx.execute(
+                "INSERT INTO track_ext (track_id, replaygain_json) VALUES (?1, '{\"trackGainDb\":-6}')
+                 ON CONFLICT(track_id) DO UPDATE SET replaygain_json = excluded.replaygain_json",
+                [&next.track_id],
+            )?;
+            Ok(())
+        }).unwrap();
+        let updated = coord.native_items(&win, PlaybackOrderMode::Sequential, &mut cache);
+        assert_eq!(updated[0].replay_gain_track_db, Some(-3.0));
+        assert_eq!(updated[1].replay_gain_track_db, Some(-6.0));
+        assert_eq!(QUEUE_EXT_QUERIES.replace(0), 4);
+        assert_eq!(updated[0].logical_queue_end, Some(false));
+        assert_eq!(updated[1].logical_queue_end, Some(true));
+
+        // Queue semantics update independently of the hydrated metadata.
+        let mut terminal = win.clone();
+        terminal.queue.total = 1;
+        terminal.next = None;
+        let items = coord.native_items(&terminal, PlaybackOrderMode::Sequential, &mut cache);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].logical_queue_end, Some(true));
+        let items = coord.native_items(&terminal, PlaybackOrderMode::Repeat, &mut cache);
+        assert_eq!(items[0].logical_queue_end, Some(false));
+        assert_eq!(QUEUE_EXT_QUERIES.replace(0), 0);
+    }
+
     fn make_coordinator(dir: &Path) -> (TwilightDb, PlaybackCoordinator) {
         let db = TwilightDb::open_in_memory().unwrap();
         upsert_tracks(
@@ -6133,6 +6506,128 @@ mod listening_stats_tests {
         let settings = AppSettings::default();
         let coord = PlaybackCoordinator::new(db.clone(), None, persistence, &settings).unwrap();
         (db, coord)
+    }
+
+    #[test]
+    fn shared_snapshot_reuses_both_slots_but_samples_every_clock_tick() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, coord) = make_coordinator(dir.path());
+        assert!(coord.try_shared_snapshot().unwrap().window.is_none());
+        let items = ["trk-1", "trk-2"].map(|id| QueueInsertItem {
+            track_id: id.into(),
+            snapshot_json: None,
+        });
+        let loaded = coord.load_tracks(&items, 0, PlaybackOrderMode::Sequential, "test", true).unwrap();
+        let pointers = |s: &PlaybackCoordinatorState| {
+            let w = s.window.as_ref().unwrap();
+            [&w.current, &w.next].map(|entry| {
+                entry.as_ref().unwrap().track.as_ref().unwrap().title.as_ptr()
+            })
+        };
+        let original = pointers(&coord.try_shared_snapshot().unwrap());
+        for step in 1..=20 {
+            let at = loaded.clock.sampled_at_ms + step * 50;
+            let tick = coord.tick_shared(at).unwrap();
+            assert_eq!(pointers(&tick), original);
+            assert_eq!(tick.clock.sampled_at_ms, at);
+            assert!((tick.clock.position - step as f64 * 0.05).abs() < 1e-6);
+            drop(tick);
+            let view = coord.try_shared_snapshot().unwrap();
+            assert_eq!(pointers(&view), original);
+            assert_eq!(view.clock, coord.try_snapshot().unwrap().clock);
+        }
+
+        let retained = coord.try_shared_snapshot().unwrap();
+        assert!(Arc::ptr_eq(&retained, &coord.try_shared_snapshot().unwrap()));
+        coord.set_volume(0.35).unwrap();
+        assert_eq!(coord.try_shared_snapshot().unwrap().volume, 0.35);
+        let seek = coord.seek(30.).unwrap();
+        let after = coord.try_shared_snapshot().unwrap();
+        assert_eq!(after.clock, seek.clock);
+        assert_eq!(after.volume, 0.35);
+        assert!((retained.clock.position - 1.).abs() < 1e-6);
+        assert_ne!(retained.clock.epoch, after.clock.epoch);
+    }
+
+    #[test]
+    fn shared_snapshot_follows_rehydration_duplicate_occurrences_and_cast() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, coord) = make_coordinator(dir.path());
+        let items = ["trk-1", "trk-1"].map(|id| QueueInsertItem {
+            track_id: id.into(),
+            snapshot_json: None,
+        });
+        let loaded = coord.load_tracks(&items, 0, PlaybackOrderMode::Sequential, "test", false).unwrap();
+        let window = loaded.window.unwrap();
+        let first = window.current.unwrap().entry_id;
+        let second = window.next.unwrap().entry_id;
+        *coord.stream_title.lock() = Some((first.clone(), "First".into()));
+        assert_eq!(coord.try_shared_snapshot().unwrap().stream_title.as_deref(), Some("First"));
+        *coord.stream_title.lock() = Some((first.clone(), "Updated".into()));
+        assert_eq!(coord.try_shared_snapshot().unwrap().stream_title.as_deref(), Some("Updated"));
+
+        db.write(|tx| {
+            assert_eq!(tx.execute("UPDATE tracks SET title='Edited' WHERE id='trk-1'", [])?, 1);
+            Ok(())
+        }).unwrap();
+        coord.maintainer.lock().as_mut().unwrap().rebind_window(&db).unwrap();
+        {
+            let refreshed = coord.try_shared_snapshot().unwrap();
+            let w = refreshed.window.as_ref().unwrap();
+            assert_eq!(w.queue.revision, window.queue.revision);
+            assert_eq!(w.current.as_ref().unwrap().entry_id, first);
+            for entry in [&w.current, &w.next] {
+                assert_eq!(entry.as_ref().unwrap().track.as_ref().unwrap().title, "Edited");
+            }
+        }
+        coord.next(false).unwrap();
+        let advanced = coord.try_shared_snapshot().unwrap();
+        assert_eq!(advanced.window.as_ref().unwrap().current.as_ref().unwrap().entry_id, second);
+        assert!(advanced.stream_title.is_none());
+        drop(advanced);
+
+        coord.cast_claim(&first);
+        assert_eq!(coord.try_shared_snapshot().unwrap().clock.state, PlaybackTransportState::Loading);
+        assert!(coord.accept_cast(&second, &crate::hub::cast_transport::Sample {
+            position: 17., duration: 93., state: PlaybackTransportState::Paused, ended: false,
+        }));
+        let confirmed = coord.try_shared_snapshot().unwrap();
+        assert_eq!(confirmed.clock.source, PlaybackSampleSource::Receiver);
+        assert_eq!(confirmed.clock.position, 17.);
+        assert_eq!(confirmed.clock, coord.snapshot().clock);
+        coord.cast_release();
+    }
+
+    #[test]
+    fn shared_snapshot_stream_kind_tracks_duration_and_new_hydration() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, coord) = make_coordinator(dir.path());
+        let item = QueueInsertItem {
+            track_id: "stream:station".into(),
+            snapshot_json: Some(serde_json::json!({"streamUrl":"https://example.invalid/audio"}).to_string()),
+        };
+        let state = coord.load_tracks(&[item], 0, PlaybackOrderMode::Sequential, "test", false).unwrap();
+        let mut window = Arc::new(state.window.unwrap());
+        let mut cache = None;
+        assert!(NativeStreamKind::is_live(&mut cache, &window, 0.));
+        assert!(NativeStreamKind::is_live(&mut cache, &window, 0.));
+        assert!(!NativeStreamKind::is_live(&mut cache, &window, 15.));
+        Arc::make_mut(&mut window).current.as_mut().unwrap().snapshot_json =
+            Some(serde_json::json!({"isLive":true}).to_string());
+        assert!(NativeStreamKind::is_live(&mut cache, &window, 15.));
+    }
+
+    #[test]
+    fn shared_snapshot_skips_in_flight_transport_even_with_a_cached_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, coord) = make_coordinator(dir.path());
+        assert!(coord.try_shared_snapshot().is_some());
+        std::thread::scope(|scope| {
+            let _transport = coord.transport_serial.lock();
+            let read = scope.spawn(|| coord.try_shared_snapshot().is_none());
+            assert!(read.join().unwrap());
+        });
+        assert!(coord.try_shared_snapshot().is_some());
     }
 
     #[test]
@@ -8315,7 +8810,11 @@ mod automix_and_host_recovery_tests {
         .unwrap();
 
         let win = coord.snapshot().window.unwrap();
-        let native = coord.native_items(&win, PlaybackOrderMode::Sequential);
+        let native = coord.native_items(
+            &win,
+            PlaybackOrderMode::Sequential,
+            &mut NativeBaseItems::default(),
+        );
         assert_eq!(native.len(), 2);
         assert_eq!(native[1].source, "https://example.com/3.mp3");
 

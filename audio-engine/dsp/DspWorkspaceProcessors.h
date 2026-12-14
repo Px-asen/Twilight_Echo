@@ -317,6 +317,7 @@ class LoudnessMeterProcessor final : public IAudioProcessor {
   double truePeakDb() const;
   double correlation() const;
   uint64_t clipCount() const;
+  std::string snapshotJson(uint64_t updatedAt, uint64_t upstreamClips = 0) const;
 
  private:
   DspConfig config_;

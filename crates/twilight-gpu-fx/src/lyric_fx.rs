@@ -157,6 +157,8 @@ impl<'a> LyricLayoutOptions<'a> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LyricLineTarget {
     pub index: usize,
+    /// Outside the playing focus window. Kept for spring continuity, not mounted.
+    pub focus_hidden: bool,
     pub top: f64,
     pub scale: f64,
     pub opacity: f64,
@@ -302,7 +304,7 @@ pub fn compute_lyric_layout(options: &LyricLayoutOptions<'_>) -> LyricLayoutResu
             }) * dim
         };
 
-        let blur = if options.enable_blur && !focused {
+        let blur = if options.enable_blur && !focused && !focus_hidden {
             let distance = if line_index < scroll_to_index {
                 scroll_to_index.abs_diff(line_index) + 1
             } else {
@@ -327,6 +329,7 @@ pub fn compute_lyric_layout(options: &LyricLayoutOptions<'_>) -> LyricLayoutResu
 
         results.push(LyricLineTarget {
             index: line_index,
+            focus_hidden,
             top: cur_pos,
             scale,
             opacity,

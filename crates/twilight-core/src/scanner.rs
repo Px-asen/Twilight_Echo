@@ -29,13 +29,15 @@ use twilight_media::cue::{
     CueBaseTrackMetadata, ParsedCueSheet, decode_and_parse_cue, resolve_cue_audio_path,
     resolve_cue_tracks,
 };
-use twilight_media::tags::{AudioMetadata, ReplayGainTags, read_audio_metadata};
+use twilight_media::tags::{AudioMetadata, ReplayGainTags, TrackIdentityTags, read_audio_metadata};
 use walkdir::WalkDir;
 
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::{AppLocale, pick};
 use crate::settings::SettingsStore;
-use crate::watcher::LibraryWatcherService;
+use crate::watcher::{LibraryWatchChange, LibraryWatcherService};
+
+mod watch_paths;
 
 /// Audio file extensions indexed by the local library scanner (`src/shared/audioFormats.ts`).
 pub const SUPPORTED_AUDIO_EXTENSIONS: [&str; 20] = [
@@ -432,6 +434,24 @@ impl LibraryScanner {
         options: &ScanOptions,
         observer: &dyn ScanObserver,
     ) -> CoreResult<ScanSummary> {
+        self.scan_pass(options, None, observer)
+    }
+
+    pub(crate) fn scan_watched(
+        &self,
+        options: &ScanOptions,
+        changes: &[LibraryWatchChange],
+        observer: &dyn ScanObserver,
+    ) -> CoreResult<ScanSummary> {
+        self.scan_pass(options, Some(changes), observer)
+    }
+
+    fn scan_pass(
+        &self,
+        options: &ScanOptions,
+        changes: Option<&[LibraryWatchChange]>,
+        observer: &dyn ScanObserver,
+    ) -> CoreResult<ScanSummary> {
         let locale = self.resolved_locale();
         let epoch = self.reset_epoch()?;
         let _scan_guard = self.scan_lock.lock();
@@ -463,15 +483,33 @@ impl LibraryScanner {
             fs::create_dir_all(cover_dir)?;
         }
 
-        let known = self.load_known_state()?;
+        let mut watched = None;
+        if let Some(changes) = changes {
+            watched = watch_paths::discover(changes, observer);
+            checkpoint!();
+        }
+        let scoped = match &watched {
+            Some(input) => self.db.read(|conn| KnownState::read_watched(conn, input))?,
+            None => None,
+        };
+        let known = match scoped {
+            Some(known) => known,
+            None => {
+                watched = None;
+                self.load_known_state()?
+            }
+        };
         let exclusions = &known.exclusions;
 
-        let mut discovered_audio: Vec<DiscoveredFile> = Vec::new();
+        let (watched_paths, mut discovered_audio) = match watched {
+            Some(input) => (Some(input.paths), input.audio),
+            None => (None, Vec::new()),
+        };
         let mut discovered_cues: Vec<DiscoveredFile> = Vec::new();
         let mut normalized_roots: Vec<String> = Vec::with_capacity(options.roots.len());
         let mut readable_roots = 0;
 
-        for root in &options.roots {
+        for root in options.roots.iter().filter(|_| watched_paths.is_none()) {
             checkpoint!();
             if !root.is_dir() {
                 summary
@@ -510,6 +548,19 @@ impl LibraryScanner {
                     continue;
                 }
                 let path = entry.path();
+                let is_cue = is_cue_sheet_path(path);
+                let is_audio = !is_cue && is_supported_audio_path(path);
+                if !is_cue && !is_audio && exclusions.is_empty() {
+                    continue;
+                }
+                let portable = scan_path(&path.to_string_lossy());
+                if is_path_excluded(&portable, exclusions) {
+                    summary.skipped_excluded += 1;
+                    continue;
+                }
+                if !is_cue && !is_audio {
+                    continue;
+                }
                 let meta = match entry.metadata() {
                     Ok(meta) => meta,
                     Err(error) => {
@@ -518,34 +569,11 @@ impl LibraryScanner {
                         continue;
                     }
                 };
-                let size = meta.len() as i64;
-                let mtime_ms = meta
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                    .map(|d| d.as_millis() as i64)
-                    .unwrap_or(0);
-                let portable = scan_path(&path.to_string_lossy());
-
-                if is_path_excluded(&portable, exclusions) {
-                    summary.skipped_excluded += 1;
-                    continue;
-                }
-
-                if is_cue_sheet_path(path) {
-                    discovered_cues.push(DiscoveredFile {
-                        abs_path: path.to_path_buf(),
-                        portable_path: portable,
-                        size,
-                        mtime_ms,
-                    });
-                } else if is_supported_audio_path(path) {
-                    discovered_audio.push(DiscoveredFile {
-                        abs_path: path.to_path_buf(),
-                        portable_path: portable,
-                        size,
-                        mtime_ms,
-                    });
+                let file = DiscoveredFile::new(path.to_path_buf(), portable, &meta);
+                if is_cue {
+                    discovered_cues.push(file);
+                } else {
+                    discovered_audio.push(file);
                     progress.total_files = discovered_audio.len();
                     progress.current_path = path.to_string_lossy().into_owned();
                     observer.progress(progress.clone());
@@ -564,7 +592,7 @@ impl LibraryScanner {
         discovered_cues.dedup_by(|a, b| a.portable_path == b.portable_path);
         summary.discovered_files = discovered_audio.len();
         progress.total_files = discovered_audio.len();
-        if !options.roots.is_empty() && readable_roots == 0 {
+        if watched_paths.is_none() && !options.roots.is_empty() && readable_roots == 0 {
             return Err(crate::error::CoreError::NotFound(summary.errors.join("；")));
         }
 
@@ -663,6 +691,7 @@ impl LibraryScanner {
                             && !t.backing_end.is_some_and(|d| d.is_finite() && d > 0.0));
                     !ts.is_empty()
                         && !missing_ogg_duration
+                        && ts.iter().all(|t| t.has_identity_tags || !matches!(t.slot, Slot::Whole | Slot::Cue(..)))
                         && match choice {
                             SheetMatch::Unique(c) => {
                                 known.sheets_by_path.get(&c.path).is_some_and(|saved| {
@@ -768,7 +797,8 @@ impl LibraryScanner {
         let mut missing_track_ids = Vec::new();
         if options.reconcile_removals {
             for (path, file) in &known.files {
-                if under_scanned_root(path)
+                if (under_scanned_root(path)
+                    || watched_paths.as_ref().is_some_and(|paths| paths.contains(path)))
                     && !active.contains(path.as_str())
                     && let Some(prior) = known.tracks.get(&file.file_key)
                 {
@@ -795,14 +825,16 @@ impl LibraryScanner {
         progress.phase = ScanPhase::Writing;
         observer.progress(progress.clone());
         checkpoint!();
-        let (_, replaced) = commit_scanned_library_replacing(
-            &self.db,
-            &physical_batch,
-            &cue_sheets_batch,
-            &combined_tracks,
-            &stale_track_ids,
-        )?;
-        summary.tracks_removed = replaced;
+        if watched_paths.is_none() || !physical_batch.is_empty() {
+            let (_, replaced) = commit_scanned_library_replacing(
+                &self.db,
+                &physical_batch,
+                &cue_sheets_batch,
+                &combined_tracks,
+                &stale_track_ids,
+            )?;
+            summary.tracks_removed = replaced;
+        }
         summary.tracks_upserted = combined_tracks.len();
         progress.parsed_files = progress.metadata_attempts;
         progress.persisted_tracks = summary.tracks_upserted;
@@ -854,7 +886,7 @@ impl LibraryScanner {
     }
 
     fn load_known_state(&self) -> CoreResult<KnownState> {
-        self.db.read(KnownState::read).map_err(Into::into)
+        self.db.read(|conn| KnownState::read(conn, None)).map_err(Into::into)
     }
 
     fn record_removal_journal(&self, removed_track_ids: &[String]) -> CoreResult<()> {
@@ -892,6 +924,23 @@ struct DiscoveredFile {
     mtime_ms: i64,
 }
 
+impl DiscoveredFile {
+    fn new(abs_path: PathBuf, portable_path: String, metadata: &fs::Metadata) -> Self {
+        let mtime_ms = metadata
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        Self {
+            abs_path,
+            portable_path,
+            size: metadata.len() as i64,
+            mtime_ms,
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq, Hash)]
 enum Slot {
     Whole,
@@ -905,6 +954,7 @@ struct KnownTrack {
     slot: Slot,
     sidecar: Option<String>,
     complete_range: bool,
+    has_identity_tags: bool,
     backing_end: Option<f64>,
 }
 struct KnownSheet {
@@ -918,7 +968,25 @@ struct KnownState {
     sheets_by_path: HashMap<String, KnownSheet>,
 }
 impl KnownState {
-    fn read(conn: &rusqlite::Connection) -> twilight_db::DbResult<Self> {
+    fn read_watched(
+        conn: &rusqlite::Connection,
+        input: &watch_paths::WatchedFiles,
+    ) -> twilight_db::DbResult<Option<Self>> {
+        let scoped = Self::read(conn, Some(&input.paths))?;
+        // The full pass reconciles sidecars and prunes excluded tracks across the library.
+        if !scoped.exclusions.is_empty()
+            || scoped.tracks.values().flatten().any(|t| t.sidecar.is_some())
+            || input.has_indexed_descendants(conn)?
+        {
+            return Ok(None);
+        }
+        Ok(Some(scoped))
+    }
+
+    fn read(
+        conn: &rusqlite::Connection,
+        paths: Option<&HashSet<String>>,
+    ) -> twilight_db::DbResult<Self> {
         let exclusions = conn
             .prepare_cached("SELECT path FROM library_exclusions")?
             .query_map([], |r| r.get::<_, String>(0))?
@@ -931,10 +999,28 @@ impl KnownState {
             exclusions,
             ..Default::default()
         };
-        let mut files = conn.prepare_cached(
-            "SELECT portable_path, file_key, size, mtime_ms, root_id FROM physical_files",
-        )?;
-        for row in files.query_map([], |r| {
+        // The input list drives indexed probes. Paths are already in the catalog's portable form.
+        let (file_sql, file_args) = if let Some(paths) = paths {
+            (
+                if cfg!(windows) {
+                    "SELECT f.portable_path, f.file_key, f.size, f.mtime_ms, f.root_id
+                     FROM json_each(?1) AS p CROSS JOIN physical_files f
+                     ON f.portable_path = p.value COLLATE NOCASE"
+                } else {
+                    "SELECT f.portable_path, f.file_key, f.size, f.mtime_ms, f.root_id
+                     FROM json_each(?1) AS p CROSS JOIN physical_files f
+                     ON f.portable_path = p.value"
+                },
+                vec![serde_json::to_string(paths)?],
+            )
+        } else {
+            (
+                "SELECT portable_path, file_key, size, mtime_ms, root_id FROM physical_files",
+                Vec::new(),
+            )
+        };
+        let mut files = conn.prepare_cached(file_sql)?;
+        for row in files.query_map(rusqlite::params_from_iter(&file_args), |r| {
             Ok((
                 scan_path(&r.get::<_, String>(0)?),
                 KnownFileInfo {
@@ -949,18 +1035,30 @@ impl KnownState {
             state.files.insert(path, file);
         }
 
-        let mut sheets = conn.prepare_cached("SELECT cue_path, cue_hash FROM cue_sheets")?;
-        for row in sheets.query_map([], |r| {
-            Ok((
-                scan_path(&r.get::<_, String>(0)?),
-                KnownSheet { hash: r.get(1)? },
-            ))
-        })? {
-            let (path, sheet) = row?;
-            state.sheets_by_path.insert(path, sheet);
+        if paths.is_none() {
+            let mut sheets = conn.prepare_cached("SELECT cue_path, cue_hash FROM cue_sheets")?;
+            for row in sheets.query_map([], |r| {
+                Ok((
+                    scan_path(&r.get::<_, String>(0)?),
+                    KnownSheet { hash: r.get(1)? },
+                ))
+            })? {
+                let (path, sheet) = row?;
+                state.sheets_by_path.insert(path, sheet);
+            }
         }
         // Only fetch the discriminator, not entire raw tags/covers for every local track.
-        let mut tracks=conn.prepare_cached("SELECT t.file_key,t.id,t.cue_sheet_key,t.cue_track_no,t.sacd_iso_track,
+        let (sources, track_args) = if paths.is_some() {
+            (
+                "json_each(?1) AS f CROSS JOIN tracks t ON t.file_key = f.value",
+                vec![serde_json::to_string(
+                    &state.files.values().map(|f| &f.file_key).collect::<Vec<_>>(),
+                )?],
+            )
+        } else {
+            ("tracks t", Vec::new())
+        };
+        let sql = format!("SELECT t.file_key,t.id,t.cue_sheet_key,t.cue_track_no,t.sacd_iso_track,
             COALESCE(json_extract(e.source_payload_json,'$.sacdSource'),json_extract(e.source_payload_json,'$.subTrack')),
             COALESCE(c.cue_path,json_extract(e.source_payload_json,'$.cueSheetPath')),
             json_type(e.source_payload_json,'$.cueRange.startSeconds') IN ('real','integer') AND
@@ -968,10 +1066,12 @@ impl KnownState {
             json_type(e.source_payload_json,'$.cueRange.pregapSeconds') IN ('real','integer') AND
             json_type(e.source_payload_json,'$.cueRange.virtualPregapSeconds') IN ('real','integer') AND
             json_type(e.source_payload_json,'$.cueRange.sourcePregapSeconds') IN ('real','integer'),
-            t.portable_path,t.cue_start_sec,t.track_number,t.duration,t.cue_end_sec
-            FROM tracks t LEFT JOIN cue_sheets c ON c.cue_key=t.cue_sheet_key
-            LEFT JOIN track_ext e ON e.track_id=t.id WHERE t.source='local'")?;
-        for row in tracks.query_map([], |r| {
+            t.portable_path,t.cue_start_sec,t.track_number,t.duration,t.cue_end_sec,
+            json_extract(e.source_payload_json,'$.identityTags.version') IS 1
+            FROM {sources} LEFT JOIN cue_sheets c ON c.cue_key=t.cue_sheet_key
+            LEFT JOIN track_ext e ON e.track_id=t.id WHERE t.source='local'");
+        let mut tracks = conn.prepare_cached(&sql)?;
+        for row in tracks.query_map(rusqlite::params_from_iter(&track_args), |r| {
             let key: Option<String> = r.get(2)?;
             let number: Option<i64> = r.get(3)?;
             let program: Option<String> = r.get(5)?;
@@ -1008,6 +1108,7 @@ impl KnownState {
                 slot,
                 sidecar: sheet.filter(|_| !embedded),
                 complete_range: r.get::<_, Option<bool>>(7)?.unwrap_or(false),
+                has_identity_tags: r.get(13)?,
             };
             Ok((r.get::<_, String>(0)?, track))
         })? {
@@ -1392,7 +1493,10 @@ fn extract_audio(
             is_lossless,
             is_hi_res,
             file_path: abs_str,
-            source_payload_json: Some(serde_json::json!({"nativeFileArtistNames": meta.artists}).to_string()),
+            source_payload_json: Some(serde_json::json!({
+                "nativeFileArtistNames": meta.artists,
+                "identityTags": catalog_tags(&meta.identity_tags),
+            }).to_string()),
             cover_ref: cover_ref.clone(),
             replaygain_json: rg_json,
             ..Default::default()
@@ -1427,6 +1531,28 @@ fn extract_audio(
         cue: None,
         stale_ids: Vec::new(),
     })
+}
+
+// The matcher consumes native IDs as strings and durations in seconds. Never
+// promote an incomplete file credit to an explicit identity.
+fn catalog_tags(tags: &TrackIdentityTags) -> serde_json::Value {
+    use serde_json::json;
+    let mut value = json!(tags);
+    if let Some(n) = &tags.ncm {
+        value.as_object_mut().unwrap().remove("ncm");
+        let artists: Option<Vec<_>> = n.artists.iter().map(|a| {
+            Some(json!({"id": a.id?.to_string(), "name": a.name}))
+        }).collect();
+        if let (Some(release), Some(title), Some(album), Some(ms), Some(artists)) =
+            (n.album_id, &n.music_name, &n.album, n.duration_ms, artists)
+            && !artists.is_empty()
+        {
+            value["ncm"] = json!({"recordingId": n.music_id.to_string(),
+                "releaseId": release.to_string(), "title": title, "album": album,
+                "durationSeconds": ms as f64 / 1000., "artists": artists});
+        }
+    }
+    value
 }
 
 fn store_cached_cover(cache_dir: &Path, mime_type: &str, bytes: &[u8]) -> CoreResult<String> {
@@ -1572,8 +1698,8 @@ fn validate_ranges(sheet: &ParsedCueSheet, duration: f64) -> Result<(), String> 
 
 // Source scan results always carry all five properties, including measured zero gaps.
 // Property order is part of the original JS catalog/queue key.
-fn range_payload(sheet_path: &Path, range: &twilight_media::cue::CueRange) -> String {
-    serde_json::json!({"cueSheetPath":sheet_path.to_string_lossy(),"cueRange":{
+fn range_payload(sheet_path: &Path, range: &twilight_media::cue::CueRange, tags: &TrackIdentityTags) -> String {
+    serde_json::json!({"identityTags":catalog_tags(tags),"cueSheetPath":sheet_path.to_string_lossy(),"cueRange":{
         "startSeconds":range.start_seconds, "endSeconds":range.end_seconds,
         "pregapSeconds":range.pregap_seconds,"virtualPregapSeconds":range.virtual_pregap_seconds,
         "sourcePregapSeconds":range.source_pregap_seconds
@@ -1668,7 +1794,7 @@ fn render_sidecar(
                 is_hi_res: meta.is_hi_res,
                 cue_sheet_key: Some(cue_key.clone()),
                 cue_track_no: Some(i64::from(seg.track_number)),
-                source_payload_json: Some(range_payload(&cue.abs_path, &seg.cue_range)),
+                source_payload_json: Some(range_payload(&cue.abs_path, &seg.cue_range, &seg.identity_tags)),
                 cue_start_sec: Some(seg.cue_range.start_seconds),
                 cue_end_sec: seg.cue_range.end_seconds,
                 file_path: audio_path.to_string_lossy().into_owned(),
@@ -1751,7 +1877,7 @@ fn build_cue_segment_tracks(
                 is_hi_res,
                 cue_sheet_key: Some(cue_key.to_string()),
                 cue_track_no: Some(i64::from(seg.track_number)),
-                source_payload_json: Some(range_payload(cue_or_container_path, &seg.cue_range)),
+                source_payload_json: Some(range_payload(cue_or_container_path, &seg.cue_range, &seg.identity_tags)),
                 cue_start_sec: Some(seg.cue_range.start_seconds),
                 cue_end_sec: seg.cue_range.end_seconds,
                 file_path: audio_path.to_string_lossy().into_owned(),

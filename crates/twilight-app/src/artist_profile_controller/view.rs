@@ -5,6 +5,7 @@ mod layout;
 mod manager;
 mod editors;
 mod portrait;
+mod echo;
 use credits::credit;
 use super::*;
 use gpui::{

@@ -157,6 +157,9 @@ pub fn compute_title_bar_layout(width: f32, model: &ShellViewModel) -> TitleBarL
             (TitleBarItemKind::Menu, model.menu_open),
             (TitleBarItemKind::Login, false),
         ] {
+            if kind == TitleBarItemKind::Menu && !model.allows_primary_navigation() {
+                continue;
+            }
             let hitbox = ShellRect::new(
                 left_cursor,
                 0.0,
@@ -294,8 +297,8 @@ pub fn compute_title_bar_layout(width: f32, model: &ShellViewModel) -> TitleBarL
     }
 }
 
-fn titlebar_colors(model: &ShellViewModel) -> (Hsla, Hsla, Hsla, Hsla, Hsla, Hsla) {
-    let dark = model.theme_mode == ThemeMode::Dark || model.window.immersive;
+fn titlebar_colors(model: &ShellViewModel, mode: ThemeMode) -> (Hsla, Hsla, Hsla, Hsla, Hsla, Hsla) {
+    let dark = mode == ThemeMode::Dark || model.window.immersive;
     let bg = if model.window.immersive || model.window.close_only {
         rgba(0x00000000).into()
     } else if model.preset_id == twilight_theme::presets::BuiltInThemePresetId::NeonGradient {
@@ -592,7 +595,10 @@ fn render_win32_caption_button(
             .aria_label(copy.name)
             .aria_disabled(true)
     } else {
+        // Keep the native hit target for Snap Layouts, but don't also run
+        // the Win32 caption fallback after queuing the shell action.
         caption_button(button, copy, ink, action, actions)
+            .on_click(|_, _, cx| cx.stop_propagation())
     };
     let mut node = button_semantic(id, false);
     node.state.disabled = disabled;
@@ -675,24 +681,108 @@ pub fn render_title_bar(model: &ShellViewModel, actions: &ShellActions) -> AnyEl
     render_title_bar_with_theme(model, actions, None)
 }
 
+// Only chrome inputs belong here. In particular, retaining a ShellViewModel
+// would keep the entire queue, spectrum, and playback state alive for a caption.
+#[derive(PartialEq)]
+struct CaptionInputs {
+    window: crate::view_model::ShellWindowState,
+    scale: f32,
+    theme: u64,
+    locale: twilight_core::AppLocale,
+    preset: twilight_theme::presets::BuiltInThemePresetId,
+    surface: TitleSurfaceKind,
+    tool: Option<TitleBarTool>,
+    navigation: bool,
+    menu: bool,
+    back: bool,
+    back_hint: Option<String>,
+    account: (Option<String>, Option<String>, String),
+    notices: (usize, usize, bool, bool),
+    dock: Vec<crate::view_model::PageDockActionItem>,
+    center: Vec<crate::view_model::PageDockActionItem>,
+    plugins: Vec<crate::view_model::PluginTitleButton>,
+    motion: (u32, bool),
+    keyboard: bool,
+}
+
+impl CaptionInputs {
+    fn new(m: &ShellViewModel, theme: u64, scale: f32, keyboard: bool) -> Self {
+        Self {
+            window: m.window.clone(), scale, theme, locale: m.locale, preset: m.preset_id,
+            surface: m.title_surface, tool: m.active_tool, navigation: m.allows_primary_navigation(),
+            menu: m.menu_open, back: m.can_go_back, back_hint: m.back_hint.clone(),
+            account: (m.logged_in_label.clone(), m.logged_in_avatar.clone(), m.login_button_hint.clone()),
+            notices: (m.unread_notices, m.active_tasks, m.do_not_disturb, m.notifications_open),
+            dock: m.page_dock_actions.clone(), center: m.title_center_pills.clone(),
+            plugins: m.plugin_title_buttons.clone(), motion: (m.bar_motion_ms, m.system_reduced_motion),
+            keyboard,
+        }
+    }
+}
+
+struct Caption {
+    shell: gpui::WeakEntity<crate::AppShellView>,
+    inputs: Option<CaptionInputs>,
+    actions: ShellActions,
+}
+
+impl Render for Caption {
+    fn render(&mut self, window: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        let Some(shell) = self.shell.upgrade() else { return div().into_any_element() };
+        let shell = shell.read(cx);
+        render_title_bar_with_theme(
+            &shell.model, &shell.actions, twilight_ui::ActiveThemeState::for_window(window, cx),
+        )
+    }
+}
+
+pub(super) fn shell_caption(
+    shell: &crate::AppShellView,
+    theme: Option<&twilight_ui::ActiveThemeState>,
+    w: &mut gpui::Window,
+    cx: &mut gpui::Context<crate::AppShellView>,
+) -> AnyElement {
+    let model = &shell.model;
+    let generation = twilight_ui::ActiveThemeState::window_theme_generation(w, cx);
+    let Some(generation) = generation.filter(|_| {
+        !w.is_a11y_active() && shell.preview_layer.is_none() && shell.theme_override.is_none()
+            && !model.titlebar_preview && !model.appearance_reference_preview
+            && theme.is_some_and(|t| t.workshop_runtime.is_none())
+    }) else {
+        return render_title_bar_with_theme(model, &shell.actions, theme);
+    };
+    let owner = cx.weak_entity();
+    let caption = w.use_keyed_state("shell-caption", cx, |_, _| Caption {
+        shell: owner, inputs: None, actions: shell.actions.clone(),
+    });
+    let inputs = CaptionInputs::new(model, generation, w.scale_factor(), w.last_input_was_keyboard());
+    let previous = caption.read(cx);
+    let same_handler = match (&previous.actions.on_action, &shell.actions.on_action) {
+        (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+        (None, None) => true,
+        _ => false,
+    };
+    if !same_handler || previous.inputs.as_ref() != Some(&inputs) {
+        caption.update(cx, |caption, _| {
+            caption.inputs = Some(inputs);
+            caption.actions = shell.actions.clone();
+        });
+        // A notification during layout would only invalidate the *next* frame.
+        // Render the changed caption immediately, keeping the same entity ID.
+        return caption.into_any_element();
+    }
+    caption.cached(gpui::StyleRefinement::default().size_full()).into_any_element()
+}
+
 /// Renders the exact 40px TitleBar element tree honoring `ActiveThemeState` (`Material` scope).
 pub fn render_title_bar_with_theme(
     model: &ShellViewModel,
     actions: &ShellActions,
     theme: Option<&twilight_ui::ActiveThemeState>,
 ) -> AnyElement {
-    let themed_model = theme.map(|theme| {
-        let mut model = model.clone();
-        model.theme_mode = if theme.tone == twilight_theme::ThemeTone::Dark {
-            ThemeMode::Dark
-        } else {
-            ThemeMode::Light
-        };
-        model
-    });
-    let model = themed_model.as_ref().unwrap_or(model);
+    let mode = crate::presented_window_mode(theme, model.theme_mode);
     let (mut bg, mut ink, mut hover_pill, mut active_pill, mut accent, rule_color) =
-        titlebar_colors(model);
+        titlebar_colors(model, mode);
     let mut mat_shadow = None;
     let mut mat_skin = None;
     if let Some(th) = theme {
@@ -806,8 +896,9 @@ pub fn render_title_bar_with_theme(
                 &["title-bar-back", "no-drag"],
             ));
         }
-        let mut start = div().h_full().flex().flex_shrink_0().child(
-            render_slot_pill_button(
+        let mut start = div().h_full().flex().flex_shrink_0();
+        if model.allows_primary_navigation() {
+            start = start.child(render_slot_pill_button(
                 "tb-menu",
                 ThemeIconSlot::NavigationMenu,
                 caption_copy(model, TitleBarItemKind::Menu),
@@ -825,8 +916,8 @@ pub fn render_title_bar_with_theme(
             .css_attribute(
                 "aria-expanded",
                 if model.menu_open { "true" } else { "false" },
-            ),
-        );
+            ));
+        }
         let person = move || {
             css::Icon(ThemeIconSlot::NavigationPerson, TITLEBAR_TOOL_ICON_SIZE_PX)
                 .into_any_element()
@@ -1231,6 +1322,23 @@ pub fn render_title_bar_with_theme(
 #[cfg(test)]
 mod caption_tests {
     use super::*;
+
+    #[test]
+    fn caption_inputs_ignore_playback_but_follow_window_and_controls() {
+        let mut m = ShellViewModel::default();
+        let key = |m: &ShellViewModel| CaptionInputs::new(m, 1, 1.5, false);
+        let initial = key(&m);
+        m.playback.position_sec = 59.;
+        m.playback.spectrum = vec![0.8; 256];
+        m.queue.total = 10000;
+        assert!(key(&m) == initial);
+        assert!(CaptionInputs::new(&m, 2, 1.5, false) != initial);
+        m.window.maximized = !m.window.maximized;
+        assert!(key(&m) != initial);
+        m.window.maximized = !m.window.maximized;
+        m.logged_in_label = Some("user".into());
+        assert!(key(&m) != initial);
+    }
     use twilight_core::AppLocale;
     #[test]
     fn menu_and_caption_actions_use_live_state_and_language() {

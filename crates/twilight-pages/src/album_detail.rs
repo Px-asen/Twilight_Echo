@@ -90,8 +90,11 @@ fn album_genres(view:&LocalPagesView, album:&AlbumSummaryItem)->Vec<String> {
         album.genre.as_deref().map(twilight_core::twilight_db::identity::split_genre_values)
             .unwrap_or_default().into_iter().filter(|g|g!="未知").take(6).collect())
 }
-fn album_sample(view:&LocalPagesView)->Option<std::sync::MutexGuard<'_,LibrarySampleWindow>> {
-    view.library_rows.as_ref()?.sample.as_ref()?.lock().ok().filter(|s|!s.range.is_empty())
+fn album_sample(view: &LocalPagesView) -> Option<LibrarySampleWindow> {
+    view.row_cache.sample().or_else(|| {
+        let sample = view.library_rows.as_ref()?.sample.as_ref()?.try_lock().ok()?;
+        (!sample.range.is_empty()).then(|| sample.clone())
+    })
 }
 
 #[derive(Default)]
@@ -103,6 +106,16 @@ struct PanelState {
 }
 pub(crate) fn catalog_filters(view:&LocalPagesView, dark:bool, window:&mut Window, cx:&mut Context<LocalPagesView>)->AnyElement {
     view_filters(view,None,Colors::new(dark,cx),window,cx)
+}
+/// The album's filter menu, for the Echo album page.
+pub(super) fn echo_filters(view:&LocalPagesView, album:&str, dark:bool, window:&mut Window, cx:&mut Context<LocalPagesView>)->AnyElement {
+    view_filters(view,Some(album),Colors::new(dark,cx),window,cx)
+}
+pub(super) fn genres_of(view:&LocalPagesView, album:&AlbumSummaryItem)->Vec<String> {
+    album_genres(view,album)
+}
+pub(super) fn sample_of(view:&LocalPagesView)->Option<LibrarySampleWindow> {
+    album_sample(view)
 }
 fn album_sort_label(
     sort: twilight_core::twilight_db::album_view::AlbumSort,

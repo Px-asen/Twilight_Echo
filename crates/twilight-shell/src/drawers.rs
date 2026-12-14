@@ -11,12 +11,13 @@ use gpui::{
     AnyElement, App, FontWeight, Hsla, MouseButton, UniformListScrollHandle, div, px, rgb, rgba,
 };
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use twilight_theme::{ThemeIconSlot, ThemeMode};
 use twilight_ui::{PlayingBarsIndicator, ThemeIcon, VirtualTable, ui_svg_icon};
 
 #[derive(Clone)]
 pub struct QueueRowsSource {
-    pub read: std::sync::Arc<
+    pub read: Arc<
         dyn Fn(std::ops::Range<usize>, bool) -> Result<Vec<QueueRowViewModel>, String> + Send + Sync,
     >,
 }
@@ -256,9 +257,18 @@ pub fn render_volume_drawer_interactive(
     crate::volume_dial::drawer(model, actions, interaction)
 }
 
+#[path = "queue_cache.rs"]
+mod queue_cache;
 #[path = "queue_row.rs"]
 mod queue_row;
-use queue_row::render_queue_row;
+use queue_cache::QueueCache;
+use queue_row::{QueueRows, render_queue_row};
+
+#[derive(Clone)]
+struct QueueControls {
+    actions: ShellActions,
+    cache: Option<gpui::Entity<QueueCache>>,
+}
 
 fn queue_pill_button(
     id: &'static str,
@@ -268,7 +278,7 @@ fn queue_pill_button(
     soft: Hsla,
     disabled: bool,
     action: ShellAction,
-    actions: ShellActions,
+    controls: QueueControls,
 ) -> AnyElement {
     div()
         .on_children_prepainted(move |bounds, _, cx| {
@@ -292,7 +302,18 @@ fn queue_pill_button(
         .when(!disabled,|d|d.cursor_pointer())
         .on_click(move |_ev, _w, cx| {
             cx.stop_propagation();
-            if !disabled {actions.dispatch(&action);}
+            if disabled {
+                return;
+            }
+            if matches!(action, ShellAction::QueueRefresh)
+                && let Some(cache) = &controls.cache
+            {
+                cache.update(cx, |cache, cx| {
+                    cache.invalidate();
+                    cx.notify();
+                });
+            }
+            controls.actions.dispatch(&action);
         })
         .child(label)
         .into_any_element()
@@ -347,15 +368,101 @@ pub(crate) fn render_library_queue_drawer_themed(
             bars.gradient(t.tokens.color("color.primary.400"), t.tokens.color("color.primary.500"))
         }
     } else { bars.color(accent) };
-    let q: &QueueDrawerState = &model.queue;
-    let body_height = (bounds.height - 76.0).max(120.0);
-    let scroll_top = q
-        .current_index
-        .map(|idx| playback_queue_scroll_top_for_index(idx, q.total, f64::from(body_height)))
-        .unwrap_or(0.0);
-    let geom = library_queue_scroll_geometry(q.total, f64::from(body_height), scroll_top);
+    let q = &model.queue;
+    // The source-backed drawer never needs the (potentially large) preview rows.
+    let rows = if source.is_none() {
+        let height = f64::from((bounds.height - 76.0).max(120.0));
+        let top = q
+            .current_index
+            .map(|idx| playback_queue_scroll_top_for_index(idx, q.total, height))
+            .unwrap_or(0.0);
+        let range = library_queue_scroll_geometry(q.total, height, top).window;
+        q.rows
+            .iter()
+            .filter(|r| r.index >= range.start && r.index < range.end)
+            .take(32)
+            .cloned()
+            .collect()
+    } else {
+        Vec::new()
+    };
+    QueuePanel {
+        queue: QueueDrawerState {
+            queue_id: q.queue_id.clone(),
+            revision: q.revision,
+            total: q.total,
+            current_index: q.current_index,
+            selected_entry_id: q.selected_entry_id.clone(),
+            busy: q.busy,
+            error: q.error.clone(),
+            rows,
+            ..Default::default()
+        },
+        locale: model.locale,
+        bounds,
+        colors: [bg, border, ink, muted, accent, soft],
+        bars,
+        source,
+        scroll,
+        actions: actions.clone(),
+        dismiss_outside,
+    }
+    .into_any_element()
+}
 
-    let locale = model.locale;
+#[derive(IntoElement)]
+struct QueuePanel {
+    queue: QueueDrawerState,
+    locale: twilight_core::AppLocale,
+    bounds: ShellRect,
+    colors: [Hsla; 6],
+    bars: PlayingBarsIndicator,
+    source: Option<QueueRowsSource>,
+    scroll: UniformListScrollHandle,
+    actions: ShellActions,
+    dismiss_outside: Option<Box<dyn Fn(&gpui::MouseDownEvent, &mut gpui::Window, &mut App)>>,
+}
+
+impl RenderOnce for QueuePanel {
+    fn render(self, window: &mut gpui::Window, cx: &mut App) -> impl IntoElement {
+        let focus = window
+            .use_keyed_state("queue-list-focus", cx, |_, cx| {
+                cx.focus_handle().tab_stop(false)
+            })
+            .read(cx)
+            .clone();
+        let cache = self.source.as_ref().map(|source| {
+            let cache = window.use_keyed_state("queue-pages", cx, |_, _| {
+                QueueCache::new(&self.queue, source)
+            });
+            let focused = focus.contains_focused(window, cx);
+            cache.update(cx, |cache, _| cache.bind(&self.queue, source, focused));
+            cache
+        });
+        queue_panel(self, cache, focus)
+    }
+}
+
+fn queue_panel(
+    drawer: QueuePanel,
+    cache: Option<gpui::Entity<QueueCache>>,
+    focus: gpui::FocusHandle,
+) -> AnyElement {
+    let QueuePanel {
+        queue: mut q,
+        locale,
+        bounds,
+        colors: [bg, border, ink, muted, accent, soft],
+        bars,
+        scroll,
+        actions,
+        dismiss_outside,
+        ..
+    } = drawer;
+    let controls = QueueControls {
+        actions: actions.clone(),
+        cache: cache.clone(),
+    };
     let is_en = locale == twilight_core::AppLocale::EnUs;
     let subtitle_text = q
         .current_index
@@ -477,7 +584,7 @@ pub(crate) fn render_library_queue_drawer_themed(
                         soft,
                         q.total==0,
                         ShellAction::QueueSavePlaylist,
-                        actions.clone(),
+                        controls.clone(),
                     ))
                     .child(queue_pill_button(
                         "q-sessions-btn",
@@ -487,7 +594,7 @@ pub(crate) fn render_library_queue_drawer_themed(
                         soft,
                         false,
                         ShellAction::QueueOpenSessions,
-                        actions.clone(),
+                        controls.clone(),
                     ))
                     .child(queue_pill_button(
                         "q-refresh-btn",
@@ -497,7 +604,7 @@ pub(crate) fn render_library_queue_drawer_themed(
                         soft,
                         q.busy,
                         ShellAction::QueueRefresh,
-                        actions.clone(),
+                        controls.clone(),
                     ))
                     .child(queue_pill_button(
                         "q-locate-btn",
@@ -507,7 +614,7 @@ pub(crate) fn render_library_queue_drawer_themed(
                         soft,
                         q.selected_entry_id.is_none(),
                         ShellAction::QueueLocateCurrent,
-                        actions.clone(),
+                        controls.clone(),
                     ))
                     .child(queue_pill_button(
                         "q-clear-btn",
@@ -517,7 +624,7 @@ pub(crate) fn render_library_queue_drawer_themed(
                         soft,
                         q.busy||q.total==0,
                         ShellAction::QueueClear,
-                        actions.clone(),
+                        controls.clone(),
                     )),
             ),
     );
@@ -537,54 +644,25 @@ pub(crate) fn render_library_queue_drawer_themed(
     if let Some(err) = &q.error {
         panel = panel.child(div().flex().items_center().justify_between().gap(px(8.)).px(px(20.)).py(px(8.))
             .text_size(px(14.)).text_color(rgb(0xdc2626)).child(err.clone())
-            .child(queue_pill_button("q-retry-btn",if is_en { "Retry" } else { "重试" },border,ink,soft,q.busy,ShellAction::QueueRefresh,actions.clone())));
+            .child(queue_pill_button("q-retry-btn",if is_en { "Retry" } else { "重试" },border,ink,soft,q.busy,ShellAction::QueueRefresh,controls)));
     }
     if q.total==0 && !q.busy && q.error.is_none() {
         list_box = list_box.child(div().flex().flex_col().items_center().gap(px(4.)).px(px(24.)).pt(px(34.)).pb(px(40.))
             .child(div().text_size(px(14.)).font_weight(FontWeight::BOLD).text_color(ink).child(if is_en { "Queue is empty" } else { "队列还是空的" }))
             .child(div().text_size(px(12.)).text_color(muted).child(if is_en { "Play any song to line it up here" } else { "播放任意歌曲后，会在这里排队等候" })));
-    } else if let Some(source) = source {
-        let current = q.selected_entry_id.clone();
-        let current_index = q.current_index;
-
-        let row_queue = q.clone();
-        let actions = actions.clone();
-        list_box = list_box.child(
-            VirtualTable::new(
-                "queue-virtual-rows",
-                q.total,
-                move |range, _, _| match (source.read)(range.clone(), row_queue.busy) {
-                    Ok(rows) => rows
-                        .iter()
-                        .map(|row| {
-                            render_queue_row(
-                                locale,
-                                row,
-                                current_index == Some(row.index)
-                                    || current.as_deref() == Some(row.queue_entry_id.as_str()),
-                                bars.clone(),
-                                ink,
-                                muted,
-                                accent,
-                                soft,
-                                &actions,
-                                &row_queue,
-                            )
-                        })
-                        .collect(),
-                    Err(error) => range
-                        .map(|_| {
-                            div()
-                                .h(px(PLAYBACK_QUEUE_ROW_HEIGHT_PX))
-                                .text_color(rgb(0xf87171))
-                                .child(error.clone())
-                                .into_any_element()
-                        })
-                        .collect(),
-                },
-            )
-            .scroll_handle(scroll),
-        );
+    } else if let Some(cache) = cache {
+        let rows = QueueRows {
+            cache,
+            queue: q,
+            locale,
+            bars,
+            colors: [ink, muted, accent, soft],
+            actions,
+        };
+        list_box = list_box
+            .track_focus(&focus)
+            .tab_stop(false)
+            .child(rows.table(scroll));
     } else if q.rows.is_empty() {
         list_box = list_box.child(
             div()
@@ -597,25 +675,21 @@ pub(crate) fn render_library_queue_drawer_themed(
                 .child(if is_en { "Queue is empty" } else { "当前播放列表为空" }),
         );
     } else {
-        for row in q
-            .rows
-            .iter()
-            .filter(|r| r.index >= geom.window.start && r.index < geom.window.end)
-            .take(32)
-        {
+        for row in std::mem::take(&mut q.rows) {
             let is_current = q.current_index == Some(row.index)
                 || q.selected_entry_id.as_deref() == Some(row.queue_entry_id.as_str());
             list_box = list_box.child(render_queue_row(
                 locale,
-                row,
+                Arc::new(row),
                 is_current,
                 bars.clone(),
                 ink,
                 muted,
                 accent,
                 soft,
-                actions,
-                q,
+                &actions,
+                &q,
+                false,
             ));
         }
     }

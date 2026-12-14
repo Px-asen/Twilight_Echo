@@ -433,8 +433,15 @@ pub(crate) fn grid(element: Div, initial_width: f32) -> NativeStyleScope<Div> {
     })
 }
 
-pub(crate) fn rows(p: &LocalPagesView, total: usize, dark: bool) -> impl IntoElement {
+pub(crate) fn rows(
+    p: &LocalPagesView,
+    total: usize,
+    dark: bool,
+    cx: &gpui::Context<LocalPagesView>,
+) -> impl IntoElement {
     let source = p.library_rows.clone();
+    let cache = p.row_cache.clone();
+    let owner = cx.entity_id();
     let tracks = p.model.tracks.clone();
     let ranges = p.selection.selected_ranges.clone();
     let selecting = p.selection.selected_count() > 0;
@@ -448,15 +455,18 @@ pub(crate) fn rows(p: &LocalPagesView, total: usize, dark: bool) -> impl IntoEle
                 || {
                     Ok(range
                         .clone()
-                        .map(|index| (index, tracks[index].clone()))
+                        .map(|index| tracks.get(index).cloned().map(|track| (index, std::sync::Arc::new(track))))
                         .collect())
                 },
-                |source| (source.read)(range.clone()),
+                |source| cache.get(source, range.clone(), owner, &actions, window, cx),
             );
             match rows {
                 Ok(rows) => rows
                     .into_iter()
-                    .map(|(index, track)| {
+                    .map(|row| {
+                        let Some((index, track)) = row else {
+                            return div().w_full().into_any_element();
+                        };
                         let selected = ranges
                             .iter()
                             .any(|&(start, end)| start <= index && index < end);
@@ -483,13 +493,12 @@ pub(crate) fn rows(p: &LocalPagesView, total: usize, dark: bool) -> impl IntoEle
                     .collect(),
                 Err(error) => {
                     let message = match error {
-                        super::RowsReadError::Stale => {
-                            actions.dispatch(&super::LocalPagesAction::RefreshStaleRows);
-                            "正在刷新歌曲列表…".into()
-                        }
+                        super::RowsReadError::Stale => "正在刷新歌曲列表…".into(),
                         super::RowsReadError::Failed(message) => message,
                     };
-                    vec![div().p(px(20.)).child(message).into_any_element()]
+                    range.enumerate()
+                        .map(|(offset, _)| div().w_full().when(offset == 0, |d| d.child(message.clone())).into_any_element())
+                        .collect()
                 }
             }
         },

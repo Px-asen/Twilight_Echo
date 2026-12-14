@@ -1198,7 +1198,7 @@ pub struct DspOutputStageModel {
     pub safety_clamp: bool,
     pub actual_sample_rate_hz: Option<u32>,
     pub source_sample_rate_hz: Option<u32>,
-    pub clip_count: u64,
+    pub clip_count: Option<u64>,
     #[serde(default)]
     pub actual_buffer_frames: Option<u32>,
     #[serde(default)]
@@ -1222,7 +1222,7 @@ impl Default for DspOutputStageModel {
             safety_clamp: true,
             actual_sample_rate_hz: None,
             source_sample_rate_hz: None,
-            clip_count: 0,
+            clip_count: None,
             actual_buffer_frames: None,
             output_latency_ms: None,
             requested_buffer_frames: 0,
@@ -1643,13 +1643,23 @@ pub struct DspOverviewTelemetry {
     pub lufs_short_term: Option<f64>,
     pub true_peak_db: Option<f64>,
     pub lra_lu: Option<f64>,
-    pub clip_count: u64,
-    pub correlation: f64,
+    pub clip_count: Option<u64>,
+    pub correlation: Option<f64>,
     pub process_ms: Option<f64>,
     pub latency_ms: Option<f64>,
     pub show_quick_tuning: bool,
     pub show_diagnostics: bool,
-    pub node_timings: Vec<(String, f64, bool)>,
+    pub node_timings: Vec<(String, Option<f64>, bool)>,
+}
+
+impl DspOverviewTelemetry {
+    pub fn process_ms_label(&self) -> String {
+        match self.process_ms {
+            Some(ms) if ms > 0. && ms < 0.01 => "<0.01".into(),
+            Some(ms) if ms > 0. => format!("{ms:.2}"),
+            _ => "—".into(),
+        }
+    }
 }
 
 impl Default for DspOverviewTelemetry {
@@ -1669,8 +1679,8 @@ impl Default for DspOverviewTelemetry {
             lufs_short_term: None,
             true_peak_db: None,
             lra_lu: None,
-            clip_count: 0,
-            correlation: 0.0,
+            clip_count: None,
+            correlation: None,
             process_ms: None,
             latency_ms: None,
             show_quick_tuning: false,
@@ -2013,6 +2023,7 @@ mod eq_preset_menu;
 #[path="eq_parameter_knob.rs"] mod eq_parameter_knob;
 #[path="eq_parameter_edit.rs"] mod eq_parameter_edit;
 #[path="eq_spectrum.rs"] mod eq_spectrum;
+#[path="dsp_nova/mod.rs"] mod dsp_nova;
 #[path="console_eq.rs"] mod console_eq;
 #[path="console_rack.rs"] mod console_rack;
 
@@ -8233,28 +8244,26 @@ impl AudioWorkspaceView {
                                     .child(if locale.is_en() {
                                         format!(
                                             "Process  {} ms",
-                                            ov.process_ms.map(|v| format!("{v:.2}")).unwrap_or_else(|| "—".into())
+                                            ov.process_ms_label()
                                         )
                                     } else {
                                         format!(
                                             "处理耗时  {} ms",
-                                            ov.process_ms.map(|v| format!("{v:.2}")).unwrap_or_else(|| "—".into())
+                                            ov.process_ms_label()
                                         )
                                     })
                                     .child(div().text_color(muted.opacity(0.35)).child("|"))
                                     .child(if locale.is_en() {
                                         format!(
                                             "Output latency  {} ms",
-                                            ov.latency_ms
-                                                .or(model.output_stage.output_latency_ms)
+                                            model.output_stage.output_latency_ms
                                                 .map(|v| format!("{v:.1}"))
                                                 .unwrap_or_else(|| "—".into())
                                         )
                                     } else {
                                         format!(
                                             "输出延迟  {} ms",
-                                            ov.latency_ms
-                                                .or(model.output_stage.output_latency_ms)
+                                            model.output_stage.output_latency_ms
                                                 .map(|v| format!("{v:.1}"))
                                                 .unwrap_or_else(|| "—".into())
                                         )
@@ -8682,10 +8691,7 @@ impl AudioWorkspaceView {
                                                             .text_size(px(13.0))
                                                             .font_weight(FontWeight::BOLD)
                                                             .text_color(ink)
-                                                            .child(format!(
-                                                                "{:.1} LU",
-                                                                ov.lra_lu.unwrap_or(0.0)
-                                                            )),
+                                                            .child(ov.lra_lu.map(|v| format!("{v:.1} LU")).unwrap_or_else(|| "—".into())),
                                                     ),
                                             )
                                             .child(
@@ -8704,12 +8710,12 @@ impl AudioWorkspaceView {
                                                         div()
                                                             .text_size(px(13.0))
                                                             .font_weight(FontWeight::BOLD)
-                                                            .text_color(if ov.clip_count > 0 {
+                                                            .text_color(if ov.clip_count.is_some_and(|v| v > 0) {
                                                                 rgb(0xef4444)
                                                             } else {
                                                                 ink
                                                             })
-                                                            .child(ov.clip_count.to_string()),
+                                                            .child(ov.clip_count.map(|v| v.to_string()).unwrap_or_else(|| "—".into())),
                                                     ),
                                             ),
                                     )
@@ -8734,7 +8740,7 @@ impl AudioWorkspaceView {
                                                             .text_size(px(11.5))
                                                             .font_weight(FontWeight::BOLD)
                                                             .text_color(ink)
-                                                            .child(format!("{:.2}", ov.correlation)),
+                                                            .child(ov.correlation.map(|v| format!("{v:.2}")).unwrap_or_else(|| "—".into())),
                                                     ),
                                             )
                                             .child(
@@ -8755,7 +8761,7 @@ impl AudioWorkspaceView {
                                                         div()
                                                             .absolute()
                                                             .left(gpui::relative(
-                                                                ((ov.correlation.clamp(-1.0, 1.0) + 1.0) * 0.5) as f32,
+                                                                ((ov.correlation.unwrap_or_default().clamp(-1.0, 1.0) + 1.0) * 0.5) as f32,
                                                             ))
                                                             .ml(px(-1.5))
                                                             .w(px(3.0))
@@ -8978,8 +8984,8 @@ impl AudioWorkspaceView {
                             });
                         for (name, ms, active) in &ov.node_timings {
                             box_el = box_el.child(format!(
-                                "• {name}: {:.3} ms ({})",
-                                ms,
+                                "• {name}: {} ({})",
+                                ms.map(|v| format!("{v:.3} ms")).unwrap_or_else(|| "—".into()),
                                 if *active {
                                     crate::l(locale, "活跃", "active")
                                 } else {
@@ -12443,7 +12449,10 @@ impl RenderOnce for AudioWorkspaceView {
                 .child(placeholder);
             use gpui::Refineable as _;
             root.style().refine(&self.style);
-            return root;
+            return root.into_any_element();
+        }
+        if !self.embedded_console && dsp_nova::on(cx) {
+            return self.nova_render(pal, locale, window, cx);
         }
 
         let header = self.render_header(&pal, locale);
@@ -12472,6 +12481,7 @@ impl RenderOnce for AudioWorkspaceView {
             .when(!self.embedded_console, |d| d.child(header.flex_shrink_0()))
             .child(body.when(self.embedded_console && self.model.active_tab == AudioWorkspaceTab::Equalizer && self.model.eq_mode == EqMode::Graphic,
                 |d| d.flex_1().min_h_0()).when(!(self.embedded_console && self.model.active_tab == AudioWorkspaceTab::Equalizer && self.model.eq_mode == EqMode::Graphic),|d|d.flex_shrink_0()))
+            .into_any_element()
     }
 }
 

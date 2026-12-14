@@ -2876,7 +2876,8 @@ async function fetchArtistMetadata(artistId, requestContext) {
   const parts = [brief, ...sections.flatMap(section => typeof section?.txt === 'string' && section.txt.trim()
     ? [typeof section.ti === 'string' && section.ti.trim() ? `${section.ti.trim()}\n${section.txt.trim()}` : section.txt.trim()] : [])]
   // Only artist-owned portrait fields. Never use a song/album cover as a person.
-  const portrait = [artist.avatar, artist.cover, artist.picUrl].map(nativeMetadataImage).find(Boolean)
+  const portrait = [artist.avatar, artist.img1v1Url, artist.cover, artist.picUrl]
+    .map(nativeMetadataImage).find(url => url && !url.endsWith('/18686200114669622.jpg'))
   return nativeTextMetadata('artist', id, artist.name, [...new Set(parts.filter(Boolean))].join('\n\n'), portrait)
 }
 
@@ -2965,10 +2966,25 @@ async function fetchAlbumTracks(albumId, requestContext) {
 // Identity data retains original precision and actual ordinals. Display Track[]
 // intentionally remains unchanged; its rounded duration/order cannot prove identity.
 async function searchRecordingIdentities(query, limit = 10, offset = 0, requestContext) {
-  const data = await requestPublicMetadata(`/cloudsearch?keywords=${encodeURIComponent(query)}&type=1&limit=${Math.min(10, limit)}&offset=${offset}`, requestContext)
-  if (data.code != null && Number(data.code) !== 200) throw new Error(describeApiError(Number(data.code), data))
-  const result = data.result ?? data.data?.result
-  if (!result || !Array.isArray(result.songs) && result.songCount !== 0) throw new Error('无效的歌曲身份搜索')
+  const search = async keywords => {
+    const data = await requestPublicMetadata(`/cloudsearch?keywords=${encodeURIComponent(keywords)}&type=1&limit=${Math.min(10, limit)}&offset=${offset}`, requestContext)
+    if (data.code != null && Number(data.code) !== 200) throw new Error(describeApiError(Number(data.code), data))
+    const result = data.result ?? data.data?.result
+    if (!result || !Array.isArray(result.songs) && result.songCount !== 0) throw new Error('无效的歌曲身份搜索')
+    return result
+  }
+  let result = await search(query)
+  // Only broaden recall after a definitive miss. Core still verifies the
+  // original title, complete credits, duration and release against raw results.
+  if (offset === 0 && result.songCount === 0 && !result.songs?.length) {
+    const alternate = query.normalize('NFKC').replace(/\((?:feat\.?|ft\.?|featuring)\s+[^)]+\)/gi, ' ')
+      .replace(/[/、,;&]+/g, ' ').replace(/\s+/g, ' ').trim()
+    if (alternate && alternate !== query) {
+      result = await search(alternate)
+      // Don't mix pages from two queries or report a truncated set as unique.
+      if (result.songCount > Math.min(10, limit)) result = { ...result, songCount: null }
+    }
+  }
   const songs = result.songs ?? []
   return {
     total: Number.isSafeInteger(result.songCount) && result.songCount >= songs.length ? result.songCount : null,

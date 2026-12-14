@@ -31,6 +31,7 @@ impl TwilightDesktopApp {
         let s = rt.app().settings().snapshot();
         s.music_identification.setup.as_deref() == Some("pending")
             && self.dialogs_host.read(cx).model.active_dialog != Some(DialogKind::OnboardingWizard)
+            && !self.welcome_active()
             && !rt.app().scan_service().snapshot().state.is_active()
             && matches!(
                 rt.app().catalog_index_status(),

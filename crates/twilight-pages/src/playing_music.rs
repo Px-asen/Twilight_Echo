@@ -1094,23 +1094,39 @@ impl PlayingMusicStageController {
         snap_layout: bool,
         viewport: &lyric_viewport::Viewport,
     ) -> &LyricLayoutResult {
+        self.tick_layout(model, timeline, dt_seconds, is_seek, snap_layout, viewport, false)
+    }
+
+    fn tick_layout(
+        &mut self,
+        model: &PlayingMusicViewModel,
+        timeline: &[LyricTimelineEntry],
+        dt_seconds: f64,
+        is_seek: bool,
+        snap_layout: bool,
+        viewport: &lyric_viewport::Viewport,
+        clock_only: bool,
+    ) -> &LyricLayoutResult {
+        let position = model.position_sec + model.lyric_offset_seconds;
         let (next_ph, _) = advance_lyric_playhead(
             timeline,
             &self.playhead,
-            model.position_sec + model.lyric_offset_seconds,
+            position,
             is_seek,
         );
+        let interlude = find_lyric_interlude(timeline, &next_ph, position);
+        let targets_unchanged = clock_only
+            && self.playhead == next_ph
+            && self.last_interlude.map(|dots| dots.after_index)
+                == interlude.map(|dots| dots.after_index);
         self.playhead = next_ph;
-        self.last_interlude = find_lyric_interlude(
-            timeline,
-            &self.playhead,
-            model.position_sec + model.lyric_offset_seconds,
-        );
+        self.last_interlude = interlude;
         // The clock and singing set keep advancing while the reader owns the
         // viewport. Only a new wheel delta lays out that browsing position.
         // Existing springs must still finish travelling to their last targets.
-        if viewport.browsing()
-            && self.browse_layout_revision == Some(viewport.browse_revision)
+        let locked_browse =
+            viewport.browsing() && self.browse_layout_revision == Some(viewport.browse_revision);
+        if (targets_unchanged || locked_browse)
             && self.last_layout.is_some()
         {
             self.advance_springs(dt_seconds);
@@ -1365,6 +1381,14 @@ impl PlayingMusicView {
     pub fn stop_instrument(&mut self){self.instrument.stop();}
     pub fn instrument_signal(&mut self,rate:u32,bars:&[f64],wave:&[f64],peak:f64,rms:f64,lufs:Option<f64>){self.instrument.ingest(rate,bars,wave,peak,rms,lufs)}
     pub fn instrument_active(&self)->bool{self.instrument.has_signal()}
+    pub fn preview_seek(&mut self, position: f64) {
+        if self.model.visualizer_open {
+            self.instrument.control();
+        }
+        self.model.position_sec = position;
+        self.viewport.snap = true;
+    }
+
     pub fn update_model(&mut self, model: PlayingMusicViewModel, is_seek: bool) {
         if self.model.visualizer_open && (is_seek || (self.model.position_sec-model.position_sec).abs()>3.) {self.instrument.control();}
         let changed = self.model.lines != model.lines;

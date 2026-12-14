@@ -26,6 +26,7 @@ use twilight_ui::workspaces::appearance_workspace::AppearanceWorkspaceActions;
 
 #[derive(Clone, PartialEq)]
 struct SceneKey {
+    locale: twilight_core::AppLocale,
     draft: AppearanceSnapshot,
     reduced_motion: bool,
     viewport: [u32; 2],
@@ -804,7 +805,8 @@ fn scene_model(key: &SceneKey, theme: &ActiveThemeState) -> ShellViewModel {
         _ => "local-home",
     }
     .into();
-    model.active_route_title = "主页".into();
+    model.locale = key.locale;
+    model.active_route_title = twilight_core::pick(key.locale, "主页", "Home").into();
     let navigation = key
         .draft
         .draft
@@ -812,7 +814,7 @@ fn scene_model(key: &SceneKey, theme: &ActiveThemeState) -> ShellViewModel {
         .clone()
         .and_then(|value| serde_json::from_value(value).ok())
         .unwrap_or_default();
-    model.pages = crate::navigation_projection::project(&navigation);
+    model.pages = crate::navigation_projection::project_catalog(&navigation, &Default::default(), key.locale);
     model.expanded_groups.clear();
     model.theme_mode = if theme.tone == ThemeTone::Dark {
         ThemeMode::Dark
@@ -834,8 +836,8 @@ fn scene_model(key: &SceneKey, theme: &ActiveThemeState) -> ShellViewModel {
     model.player_bar_visibility = twilight_shell::player_bar::PlayerBarVisibility::Visible;
     model.liquid_glass_chrome = key.workshop_surface.is_none() && preset.use_liquid_glass_chrome;
     model.playback.track_id = Some("appearance-sample-0".into());
-    model.playback.title = "夜空中的旋律".into();
-    model.playback.artist = "示例歌手".into();
+    model.playback.title = twilight_core::pick(key.locale, "夜空中的旋律", "Midnight Melody").into();
+    model.playback.artist = twilight_core::pick(key.locale, "示例歌手", "Sample Artist").into();
     model.playback.duration_sec = 180.;
     model.playback.position_sec = 62.;
     let preview_state = if key.workshop_surface.is_some() {key.workshop_state} else {WorkshopPreviewState::Normal};
@@ -879,8 +881,9 @@ impl RenderOnce for PreviewContent {
             return workshop_canvas::streaming_page(self.workshop_surface.unwrap(), self.workshop_state, &self.theme, self.width);
         }
         if self.workshop_surface == Some(WorkshopSurface::Player) {
-            return div().relative().top(px(40.)).size_full().px(px(24.)).child(div().text_size(px(21.)).font_weight(FontWeight::BOLD).child("播放栏与歌曲信息"))
-                .child("检查封面、标题、进度和播放按钮。画布不会操作真实播放。")
+            let locale = twilight_ui::ActiveLocaleState::current(cx);
+            return div().relative().top(px(40.)).size_full().px(px(24.)).child(div().text_size(px(21.)).font_weight(FontWeight::BOLD).child(twilight_ui::l(locale, "播放栏与歌曲信息", "Player bar and track info")))
+                .child(twilight_ui::l(locale, "检查封面、标题、进度和播放按钮。画布不会操作真实播放。", "Preview artwork, titles, progress, and controls without affecting playback."))
                 .into_any_element();
         }
         if !self.player {
@@ -929,6 +932,10 @@ pub(super) fn render(
         preview_draft.workshop_project=Box::new(model.workshop.preview_project());
     }
     let key = SceneKey {
+        locale: match twilight_ui::ActiveLocaleState::current(cx) {
+            twilight_ui::UiLocale::ZhCn => twilight_core::AppLocale::ZhCn,
+            twilight_ui::UiLocale::EnUs => twilight_core::AppLocale::EnUs,
+        },
         draft: preview_draft,
         reduced_motion: cx.try_global::<twilight_ui::native_style_scope::NativeMediaPreferences>()
             .is_some_and(|preferences| preferences.reduced_motion),

@@ -1,16 +1,123 @@
 use super::*;
 use crate::view_model::QueueRowEdit;
 use gpui::{App, Context, FocusHandle, KeyDownEvent, Render, RenderOnce, SharedString, Window};
+use queue_cache::Slot;
+use std::rc::Rc;
+
+pub(super) struct QueueRows {
+    pub cache: gpui::Entity<QueueCache>,
+    pub queue: QueueDrawerState,
+    pub locale: twilight_core::AppLocale,
+    pub bars: PlayingBarsIndicator,
+    pub colors: [Hsla; 4],
+    pub actions: ShellActions,
+}
+
+impl QueueRows {
+    pub(super) fn table(self, scroll: UniformListScrollHandle) -> VirtualTable {
+        let rows = Rc::new(self);
+        VirtualTable::new(
+            "queue-virtual-rows",
+            rows.queue.total,
+            move |range, _, _| {
+                // UniformList measures row zero twice, but only prepaints the visible slots.
+                // Give it a fixed box, even for a real one-row viewport at 0..1.
+                range
+                    .clone()
+                    .map(|index| {
+                        let rows = rows.clone();
+                        let visible = range.clone();
+                        gpui::canvas(
+                            move |bounds, window, cx| {
+                                if index == visible.start {
+                                    rows.cache
+                                        .update(cx, |cache, cx| cache.viewport(visible, cx));
+                                }
+                                let mut child = rows.row(index, cx);
+                                child.prepaint_as_root(
+                                    bounds.origin,
+                                    bounds.size.into(),
+                                    window,
+                                    cx,
+                                );
+                                child
+                            },
+                            |_, mut child, window, cx| child.paint(window, cx),
+                        )
+                        .h(px(PLAYBACK_QUEUE_ROW_HEIGHT_PX))
+                        .w_full()
+                    })
+                    .collect()
+            },
+        )
+        .scroll_handle(scroll)
+    }
+
+    fn row(&self, index: usize, cx: &App) -> AnyElement {
+        let [ink, muted, accent, soft] = self.colors;
+        let (row, retained) = match self.cache.read(cx).slot(index) {
+            Slot::Ready(row) => (row, false),
+            Slot::Editing(row) => (row, true),
+            Slot::Loading => {
+                return div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .pl(px(47.))
+                    .gap(px(11.))
+                    .child(div().size(px(38.)).rounded(px(12.)).bg(soft))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(7.))
+                            .child(div().w(px(108.)).h(px(10.)).rounded_md().bg(soft))
+                            .child(div().w(px(66.)).h(px(8.)).rounded_md().bg(soft)),
+                    )
+                    .into_any_element();
+            }
+            Slot::Error(error) => {
+                return div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .px(px(10.))
+                    .text_color(rgb(0xf87171))
+                    .child(div().truncate().child(error.to_owned()))
+                    .into_any_element();
+            }
+        };
+        let current = self.queue.selected_entry_id.as_deref().map_or(
+            !retained && self.queue.current_index == Some(row.index),
+            |id| id == row.queue_entry_id.as_str(),
+        );
+        render_queue_row(
+            self.locale,
+            row,
+            current,
+            self.bars.clone(),
+            ink,
+            muted,
+            accent,
+            soft,
+            &self.actions,
+            &self.queue,
+            retained,
+        )
+    }
+}
 
 #[derive(IntoElement)]
 struct QueueRow {
     locale: twilight_core::AppLocale,
-    row: QueueRowViewModel,
+    row: Arc<QueueRowViewModel>,
     current: bool,
     bars: PlayingBarsIndicator,
     colors: [Hsla; 4],
     actions: ShellActions,
-    queue: QueueDrawerState,
+    queue_id: String,
+    revision: u64,
+    busy: bool,
 }
 impl RenderOnce for QueueRow {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -57,7 +164,9 @@ impl RenderOnce for QueueRow {
             accent,
             soft,
             &self.actions,
-            &self.queue,
+            self.queue_id,
+            self.revision,
+            self.busy,
             focus,
             focused,
             &controls,
@@ -87,7 +196,7 @@ impl Render for QueueDrag {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_queue_row(
     locale: twilight_core::AppLocale,
-    row: &QueueRowViewModel,
+    row: Arc<QueueRowViewModel>,
     is_current: bool,
     bars: PlayingBarsIndicator,
     ink: Hsla,
@@ -96,15 +205,18 @@ pub(super) fn render_queue_row(
     soft: Hsla,
     actions: &ShellActions,
     queue: &QueueDrawerState,
+    retained: bool,
 ) -> AnyElement {
     QueueRow {
         locale,
-        row: row.clone(),
+        row,
         current: is_current,
         bars,
         colors: [ink, muted, accent, soft],
         actions: actions.clone(),
-        queue: queue.clone(),
+        queue_id: queue.queue_id.clone(),
+        revision: queue.revision,
+        busy: queue.busy || retained,
     }
     .into_any_element()
 }
@@ -120,19 +232,20 @@ fn row_content(
     accent: Hsla,
     soft: Hsla,
     actions: &ShellActions,
-    queue: &QueueDrawerState,
+    queue_id: String,
+    revision: u64,
+    busy: bool,
     focus: FocusHandle,
     focused: bool,
     controls: &[FocusHandle],
     dark: bool,
 ) -> AnyElement {
     let is_en = locale == twilight_core::AppLocale::EnUs;
-    let busy = queue.busy;
     let playable = !busy && !row.unavailable;
     let group = SharedString::from(format!("q-row-grp-{}", row.queue_entry_id));
     let target = QueueDrag {
-        queue_id: queue.queue_id.clone(),
-        revision: queue.revision,
+        queue_id,
+        revision,
         entry_id: row.queue_entry_id.clone(),
         label: row.title.clone(),
     };
@@ -157,9 +270,7 @@ fn row_content(
         .text_size(px(12.))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(muted.opacity(0.82))
-        .when(is_current, |d| {
-            d.child(bars)
-        })
+        .when(is_current, |d| d.child(bars))
         .when(!is_current, |d| d.child((row.index + 1).to_string()));
     let play = div()
         .on_children_prepainted({
@@ -189,7 +300,7 @@ fn row_content(
         .on_click(move |_, _, cx| {
             cx.stop_propagation();
             if playable {
-                play_actions.dispatch(&move_action(play_target.clone(),QueueRowEdit::Play));
+                play_actions.dispatch(&move_action(play_target.clone(), QueueRowEdit::Play));
             }
         })
         .child(index)
@@ -247,25 +358,41 @@ fn row_content(
     for (index, (name, label, icon, edit)) in [
         (
             "next",
-            if is_en { "Play next" } else { "下一首播放" },
+            if is_en {
+                "Play next"
+            } else {
+                "下一首播放"
+            },
             "step-forward",
             Some(QueueRowEdit::Duplicate { next: true }),
         ),
         (
             "append",
-            if is_en { "Add to end of queue" } else { "添加到队尾" },
+            if is_en {
+                "Add to end of queue"
+            } else {
+                "添加到队尾"
+            },
             "plus",
             Some(QueueRowEdit::Duplicate { next: false }),
         ),
         (
             "playlist",
-            if is_en { "Add to playlist" } else { "添加到歌单" },
+            if is_en {
+                "Add to playlist"
+            } else {
+                "添加到歌单"
+            },
             "list-check",
             None,
         ),
         (
             "remove",
-            if is_en { "Remove from queue" } else { "从队列移除" },
+            if is_en {
+                "Remove from queue"
+            } else {
+                "从队列移除"
+            },
             "times",
             None,
         ),
@@ -283,7 +410,7 @@ fn row_content(
                         entry_id: target.entry_id.clone(),
                     }
                 } else {
-                    move_action(target.clone(),QueueRowEdit::Remove)
+                    move_action(target.clone(), QueueRowEdit::Remove)
                 }
             });
         let actions = actions.clone();
@@ -378,29 +505,55 @@ fn row_content(
             }
         })
         .on_key_down(move |e: &KeyDownEvent, w, cx| {
-            let m = e.keystroke.modifiers;
             twilight_ui::audit::record(
                 format!("q-key-{}-{}", keyboard.entry_id, e.keystroke.key),
                 Vec::new(),
                 cx,
             );
-            if m.alt
-                && !m.control
-                && !m.platform
-                && !m.shift
-                && matches!(e.keystroke.key.as_str(), "up" | "down")
-            {
+            if let Some(edit) = keyboard_edit(&e.keystroke.key, e.keystroke.modifiers) {
                 w.prevent_default();
                 cx.stop_propagation();
                 if !busy && !e.is_held {
-                    keyboard_actions.dispatch(&move_action(
-                        keyboard.clone(),
-                        QueueRowEdit::MoveBy(if e.keystroke.key == "up" { -1 } else { 1 }),
-                    ));
+                    keyboard_actions.dispatch(&move_action(keyboard.clone(), edit));
                 }
             }
         })
         .child(play)
         .child(tools)
         .into_any_element()
+}
+
+fn keyboard_edit(key: &str, modifiers: gpui::Modifiers) -> Option<QueueRowEdit> {
+    if modifiers.control || modifiers.platform || modifiers.shift {
+        return None;
+    }
+    match (modifiers.alt, key) {
+        (true, "up") => Some(QueueRowEdit::MoveBy(-1)),
+        (true, "down") => Some(QueueRowEdit::MoveBy(1)),
+        (false, "delete") if !modifiers.function => Some(QueueRowEdit::Remove),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn queue_edit_shortcuts_leave_button_activation_and_traversal_alone() {
+    use gpui::Modifiers;
+    assert_eq!(
+        keyboard_edit("up", Modifiers::alt()),
+        Some(QueueRowEdit::MoveBy(-1))
+    );
+    assert_eq!(
+        keyboard_edit("down", Modifiers::alt()),
+        Some(QueueRowEdit::MoveBy(1))
+    );
+    assert_eq!(
+        keyboard_edit("delete", Modifiers::none()),
+        Some(QueueRowEdit::Remove)
+    );
+    assert_eq!(keyboard_edit("delete", Modifiers::control()), None);
+    assert_eq!(keyboard_edit("delete", Modifiers::alt()), None);
+    for key in ["up", "down", "tab", "enter", "space"] {
+        assert_eq!(keyboard_edit(key, Modifiers::none()), None);
+    }
 }

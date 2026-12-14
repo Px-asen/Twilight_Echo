@@ -4,7 +4,6 @@ use crate::dx11::{
     content_mask_to_scissor, create_constant_buffer, create_pixel_shader, create_vertex_shader,
     draw_quad_pass, same_com_device, update_constant_buffer,
 };
-use crate::lyric_fx::LyricBlurCBuffer;
 use anyhow::{Context, Result};
 use gpui::{ContentMask, CustomGpuSurface, Dx11SurfaceContext};
 use parking_lot::Mutex;
@@ -20,7 +19,7 @@ use windows::Win32::{
     },
 };
 
-/// Keeps shaders and a resizable scratch texture across frames, never the captured backdrop.
+/// Keeps shaders and resizable scratch textures across frames, never the captured backdrop.
 #[derive(Clone, Debug, Default)]
 pub struct BackdropBlurCache(Arc<Mutex<Option<BlurRenderer>>>);
 
@@ -97,39 +96,80 @@ impl CustomGpuSurface for BackdropBlurSurface {
         {
             *slot = Some(BlurRenderer::new(&device)?);
         }
+        let [x, y, width, height] = [
+            ctx.bounds.origin.x.0,
+            ctx.bounds.origin.y.0,
+            ctx.bounds.size.width.0,
+            ctx.bounds.size.height.0,
+        ];
+        // Extend interior pixel centres on the first read, before any reduction can
+        // mix a neighbouring row into an isolated element.
+        let limits = if self.clamp_to_bounds {
+            let left = x.ceil() + 0.5;
+            let top = y.ceil() + 0.5;
+            [
+                left / w as f32,
+                top / h as f32,
+                ((x + width).floor() - 0.5).max(left) / w as f32,
+                ((y + height).floor() - 0.5).max(top) / h as f32,
+            ]
+        } else {
+            FULL_UV
+        };
         slot.as_mut().unwrap().draw(
             &context,
             source,
             target,
             (w, h),
             clip,
+            self.sigma_px,
             FilterParams {
-                kernel: LyricBlurCBuffer {
-                    texel_step: [0.; 2],
-                    sigma: self.sigma_px,
-                    radius_px: 3. * self.sigma_px,
-                },
-                rect: [
-                    ctx.bounds.origin.x.0,
-                    ctx.bounds.origin.y.0,
-                    ctx.bounds.size.width.0,
-                    ctx.bounds.size.height.0,
-                ],
-                style: [self.radius_px, self.saturation, if self.clamp_to_bounds { 1. } else { 0. }, 0.],
-                viewport: [w as f32, h as f32, 0., 0.],
+                uv_step: [1. / w as f32, 1. / h as f32],
+                axis: [0.; 2],
+                rect: [x, y, width, height],
+                style: [self.radius_px, self.saturation, 1., 0.],
+                limits,
+                pairs: [[0.; 2]; 6],
             },
         )
     }
 }
 
+const FULL_UV: [f32; 4] = [0., 0., 1., 1.];
+// Six bilinear pairs on either side cover every texel out to 3 sigma.
+const MAX_SIGMA: f32 = 4.;
+
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct FilterParams {
-    kernel: LyricBlurCBuffer,
+    uv_step: [f32; 2],
+    axis: [f32; 2],
     rect: [f32; 4],
     style: [f32; 4],
-    viewport: [f32; 4],
+    limits: [f32; 4],
+    pairs: [[f32; 2]; 6],
 }
+
+impl FilterParams {
+    fn set_gaussian(&mut self, sigma: f32) {
+        let weight = |x: f32| (-0.5 * (x / sigma).powi(2)).exp();
+        let mut sum = 1.;
+        for (i, pair) in self.pairs.iter_mut().enumerate() {
+            // One linear sample at the weighted centroid exactly combines two
+            // adjacent texels, leaving no gaps between taps at large radii.
+            let x = (2 * i + 1) as f32;
+            let b = weight(x + 1.);
+            let total = weight(x) + b;
+            *pair = [x + b / total.max(f32::MIN_POSITIVE), total];
+            sum += 2. * total;
+        }
+        self.style[2] = 1. / sum;
+        for pair in &mut self.pairs {
+            pair[1] /= sum;
+        }
+    }
+}
+
 #[derive(Debug)]
 struct BlurRenderer {
     device: ID3D11Device,
@@ -138,6 +178,7 @@ struct BlurRenderer {
     output_ps: ID3D11PixelShader,
     cb: ID3D11Buffer,
     common: CommonPipelineObjects,
+    reductions: Vec<Option<OffscreenTarget>>,
     ping: Option<OffscreenTarget>,
 }
 impl BlurRenderer {
@@ -149,45 +190,27 @@ impl BlurRenderer {
             output_ps: create_pixel_shader(device, compiled_shaders::BACKDROP_FILTER_PS)?,
             cb: create_constant_buffer::<FilterParams>(device)?,
             common: CommonPipelineObjects::new(device)?,
+            reductions: Vec::new(),
             ping: None,
         })
     }
     fn draw(
         &mut self,
         context: &ID3D11DeviceContext,
-        source: ID3D11ShaderResourceView,
+        mut source: ID3D11ShaderResourceView,
         target: ID3D11RenderTargetView,
         (w, h): (u32, u32),
         clip: RECT,
+        sigma: f32,
         mut params: FilterParams,
     ) -> Result<()> {
-        let sigma = params.kernel.sigma;
-        // Half-resolution intermediate for larger kernels: linear sampling also integrates
-        // subpixel details that the 13 taps would otherwise skip on high-contrast text.
-        let (sw, sh) = if sigma >= 4.0 {
-            (w.div_ceil(2), h.div_ceil(2))
-        } else {
-            (w, h)
-        };
-        let ping = OffscreenTarget::ensure(
-            &mut self.ping,
-            &self.device,
-            sw,
-            sh,
-            DXGI_FORMAT_B8G8R8A8_UNORM,
-        )?;
-        for (texel_step, input, output, size, scissor) in [
-            ([1.0 / w as f32, 0.0], source, &ping.rtv, (sw, sh), None),
-            (
-                [0.0, 1.0 / h as f32],
-                ping.srv.clone(),
-                &target,
-                (w, h),
-                Some(clip),
-            ),
-        ] {
-            params.kernel.texel_step = texel_step;
-            update_constant_buffer(context, &self.cb, &params)?;
+        let pass = |input: ID3D11ShaderResourceView,
+                    output: &ID3D11RenderTargetView,
+                    size: (u32, u32),
+                    scissor: Option<RECT>,
+                    params: &FilterParams|
+         -> Result<()> {
+            update_constant_buffer(context, &self.cb, params)?;
             draw_quad_pass(
                 context,
                 &self.vs,
@@ -211,7 +234,60 @@ impl BlurRenderer {
                 },
                 scissor,
             );
+            Ok(())
+        };
+        if sigma <= 0. {
+            return pass(source, &target, (w, h), Some(clip), &params);
         }
-        Ok(())
+
+        // Each reduction averages an aligned 2x2 block. Rounding the allocation up
+        // and keeping the stride exact avoids phase drift on odd-sized windows.
+        let (mut sw, mut sh) = (w, h);
+        let mut scale = 1.;
+        let mut levels = 0;
+        while sigma > MAX_SIGMA * scale && (sw > 1 || sh > 1) {
+            params.uv_step = [2. / sw as f32, 2. / sh as f32];
+            (sw, sh) = (sw.div_ceil(2), sh.div_ceil(2));
+            if self.reductions.len() == levels {
+                self.reductions.push(None);
+            }
+            let dst = OffscreenTarget::ensure(
+                &mut self.reductions[levels],
+                &self.device,
+                sw,
+                sh,
+                DXGI_FORMAT_B8G8R8A8_UNORM,
+            )?;
+            pass(source, &dst.rtv, (sw, sh), None, &params)?;
+            source = dst.srv.clone();
+            params.limits = FULL_UV;
+            scale *= 2.;
+            levels += 1;
+        }
+        let ping = OffscreenTarget::ensure(
+            &mut self.ping,
+            &self.device,
+            sw,
+            sh,
+            DXGI_FORMAT_B8G8R8A8_UNORM,
+        )?;
+        // Subtract the variance contributed by the box reduction and bilinear enlargement.
+        params.set_gaussian((sigma * sigma - (scale * scale - 1.) * 0.25).sqrt() / scale);
+        params.uv_step = [1. / sw as f32, 1. / sh as f32];
+        params.axis = [params.uv_step[0], 0.];
+        pass(source, &ping.rtv, (sw, sh), None, &params)?;
+        params.limits = FULL_UV;
+        params.axis = [0., params.uv_step[1]];
+        if levels == 0 {
+            return pass(ping.srv.clone(), &target, (w, h), Some(clip), &params);
+        }
+
+        // Reuse the last reduction for the vertical pass. Only the inexpensive
+        // composite runs at full resolution, clipped to the visible glass.
+        let blurred = self.reductions[levels - 1].as_ref().unwrap();
+        pass(ping.srv.clone(), &blurred.rtv, (sw, sh), None, &params)?;
+        params.uv_step = params.uv_step.map(|step| step / scale);
+        params.style[2] = 1.;
+        pass(blurred.srv.clone(), &target, (w, h), Some(clip), &params)
     }
 }

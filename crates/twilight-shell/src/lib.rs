@@ -3,6 +3,8 @@
 pub mod control_transition;
 pub mod drawers;
 pub mod drawer_motion;
+pub mod echo;
+mod hifi_nova;
 mod hifi_tools;
 pub mod hifi_signal;
 pub mod hifi_dsp;
@@ -83,6 +85,8 @@ pub struct ResolvedShellGeometry {
     pub title_bar: TitleBarLayout,
     pub player_bar: PlayerBarGeometry,
     pub side_menu: SideMenuGeometry,
+    /// Visible primary navigation slot. Hidden pages have no slot, including in a custom theme.
+    pub primary_navigation_rect: Option<ShellRect>,
     pub custom_grid: Option<SolvedShellGrid>,
     pub content_rect: ShellRect,
     pub queue_drawer_rect: Option<ShellRect>,
@@ -90,6 +94,7 @@ pub struct ResolvedShellGeometry {
 }
 
 mod sidebar_focus;
+mod side_menu_nova;
 mod sidebar_motion;
 mod navigation_marker;
 mod shell_css;
@@ -120,11 +125,13 @@ pub struct AppShellView {
     sidebar_motion: sidebar_motion::SidebarMotion,
     auto_hide:player_bar::AutoHideController,
     auto_hide_tick:std::time::Instant,
+    auto_hide_timer: Option<(std::time::Instant, gpui::Task<()>)>,
     slide:player_bar::BarSlide,
     bar_focus:Option<gpui::FocusHandle>,
     last_bar_transport:(Option<String>,bool),
     seek_activation_subscription: Option<gpui::Subscription>,
     seek_focus_subscription: Option<gpui::Subscription>,
+    progress_visibility_subscription: Option<gpui::Subscription>,
     pub queue_rows: Option<QueueRowsSource>,
     pub queue_scroll: gpui::UniformListScrollHandle,
     /// Page-owned modal layer below navigation and playback, as in the original shell.
@@ -132,7 +139,6 @@ pub struct AppShellView {
     pub output_extras:Option<gpui::AnyView>,
     pub hifi_hidden_for_lyrics:bool,
     pub drawer_modal_open:bool,
-    pub appearance_live_window:bool,
     pub page_overlay: Option<gpui::AnyView>,
     /// Bottom-right extension slot reserved for M3 `DebugSessionNotice`.
     pub debug_session_notice: Option<AnyElement>,
@@ -197,15 +203,16 @@ impl AppShellView {
             sidebar_motion: Default::default(),
             auto_hide: Default::default(),
             auto_hide_tick: std::time::Instant::now(),
+            auto_hide_timer: None,
             slide: Default::default(),
             bar_focus: None,
             last_bar_transport: (None, false),
             seek_activation_subscription: None,
             seek_focus_subscription: None,
+            progress_visibility_subscription: None,
             queue_rows: None,
             queue_scroll: gpui::UniformListScrollHandle::new(),
             hifi_lyrics:None,output_extras:None,hifi_hidden_for_lyrics:false,drawer_modal_open:false,
-            appearance_live_window:false,
             page_overlay: None,
             debug_session_notice: None,
             debug_session_notice_builder: None,
@@ -234,6 +241,58 @@ impl AppShellView {
                 && self.model.window.mv_cinema_active
                 && !self.model.window.mv_cinema_revealed)
             && custom_pb_opt.is_none_or(|pb| pb.is_some())
+    }
+
+    /// Whether a new clock position alone changes the player bar on screen.
+    pub fn playback_position_needs_redraw(
+        &self,
+        position: f64,
+        window: &Window,
+        cx: &gpui::App,
+    ) -> bool {
+        let model = &self.model;
+        let playback = &model.playback;
+        if !model.window.has_player_bar || playback.is_live {
+            return false;
+        }
+        let presentation = player_bar::resolve_player_bar_presentation(
+            model.player_bar_mode,
+            model.playing_page_mode,
+            model.player_bar_visibility,
+            model.playing_page_visibility,
+            model.window.immersive,
+        );
+        if presentation.hidden
+            || (model.window.immersive
+                && model.window.mv_cinema_active
+                && !model.window.mv_cinema_revealed)
+        {
+            return false;
+        }
+        if window.is_a11y_active()
+            || self
+                .bar_focus
+                .as_ref()
+                .is_some_and(|focus| focus.contains_focused(window, cx))
+            || *self.interaction.progress_dragging.lock().unwrap()
+        {
+            return true;
+        }
+        if !window.is_visible() {
+            return false;
+        }
+        let bounds = *self.interaction.progress_track_bounds.lock().unwrap();
+        let Some(bounds) = bounds.filter(|bounds| bounds.size.width > px(0.0)) else {
+            return true;
+        };
+        player_bar::position_changes_progress(
+            playback.position_sec,
+            position,
+            playback.duration_sec,
+            bounds.size.width.as_f32() * window.scale_factor(),
+            presentation.mode,
+            playback.waveform_peaks.len(),
+        )
     }
 
     /// Attaches a routed page content renderer (`twilight-pages`).
@@ -343,10 +402,12 @@ impl AppShellView {
                 crate::player_bar::STANDARD_PLAYER_BOTTOM_PX
             };
 
+        let navigation_allowed = self.model.allows_primary_navigation();
+        let menu_open = navigation_allowed && self.model.menu_open;
         let frame = resolve_shell_frame_metrics(
             vw,
             vh,
-            self.model.menu_open,
+            menu_open,
             side_menu.bounds.width,
             player_bar.bounds.height,
             player_bottom_margin,
@@ -354,24 +415,39 @@ impl AppShellView {
             self.model.window.scroll_behind_caption,
         );
 
-        let custom_grid = self.model.custom_layout.as_ref().and_then(|layout| {
-            solve_shell_layout_grid(
-                layout,
-                ShellSize {
-                    width: vw,
-                    height: vh,
-                },
-                ShellGridSlotSizes {
-                    titlebar_height: TITLEBAR_HEIGHT_PX,
-                    navigation_width: side_menu.bounds.width,
-                    navigation_open: self.model.menu_open,
-                    playerbar_height: player_bar.bounds.height,
-                    playerbar_visible: self.model.window.has_player_bar
-                        && !player_bar.presentation.hidden,
-                    immersive: self.model.window.immersive,
-                },
-            )
-        });
+        // Secondary pages use the standard frame so a fixed navigation track
+        // in a Workshop layout can't leave a gap beside the page.
+        let custom_grid = self
+            .model
+            .custom_layout
+            .as_ref()
+            .filter(|_| !self.model.is_secondary_page())
+            .and_then(|layout| {
+                solve_shell_layout_grid(
+                    layout,
+                    ShellSize {
+                        width: vw,
+                        height: vh,
+                    },
+                    ShellGridSlotSizes {
+                        titlebar_height: TITLEBAR_HEIGHT_PX,
+                        navigation_width: side_menu.bounds.width,
+                        navigation_open: menu_open,
+                        playerbar_height: player_bar.bounds.height,
+                        playerbar_visible: self.model.window.has_player_bar
+                            && !player_bar.presentation.hidden,
+                        immersive: self.model.window.immersive,
+                    },
+                )
+            });
+
+        let primary_navigation_rect = if !navigation_allowed {
+            None
+        } else if let Some(grid) = &custom_grid {
+            grid.navigation
+        } else {
+            menu_open.then_some(side_menu.bounds)
+        };
 
         let content_rect = custom_grid
             .as_ref()
@@ -406,6 +482,7 @@ impl AppShellView {
             title_bar,
             player_bar,
             side_menu,
+            primary_navigation_rect,
             custom_grid,
             content_rect,
             queue_drawer_rect,
@@ -484,18 +561,31 @@ impl Render for AppShellView {
                 cx.notify();
             }));
         }
+        if self.progress_visibility_subscription.is_none() {
+            self.progress_visibility_subscription =
+                Some(cx.observe_window_visibility(window, |_, visibility, _, cx| {
+                    if visibility.is_visible() {
+                        cx.notify();
+                    }
+                }));
+        }
         if self.auto_hide.active!=hide {
             self.auto_hide=player_bar::AutoHideController::new(hide,self.model.auto_hide_reveal_threshold_px,self.model.auto_hide_delay_ms);
+            self.auto_hide_timer = None;
         }else if self.auto_hide.reveal_threshold_px!=self.model.auto_hide_reveal_threshold_px || self.auto_hide.hide_delay_ms!=self.model.auto_hide_delay_ms {
             self.auto_hide.reveal_threshold_px=self.model.auto_hide_reveal_threshold_px;
             self.auto_hide.hide_delay_ms=self.model.auto_hide_delay_ms;
             self.auto_hide.pending_hide_elapsed_ms=None;
+            self.auto_hide_timer = None;
         }
         if hide {
             let pos=window.mouse_position();let xy=(f32::from(pos.x),f32::from(pos.y));let b=geom.player_bar.bounds;
             self.auto_hide.pointer_inside=window.is_window_hovered()&&self.auto_hide.revealed&&xy.0>=b.x&&xy.0<=b.right()&&xy.1>=b.y&&xy.1<=b.y+b.height;
             self.auto_hide.focus_inside=window.last_input_was_keyboard()&&focus.contains_focused(window,cx);
-            if changed && !(presentation.mode==player_bar::PlayerBarMode::Compact && self.model.window.immersive){self.auto_hide.reveal();}
+            if changed && !(presentation.mode==player_bar::PlayerBarMode::Compact && self.model.window.immersive) {
+                self.auto_hide.reveal();
+                self.auto_hide_timer = None;
+            }
             self.auto_hide.on_pointer_move(if window.is_window_hovered(){xy.1}else{-1.},vh);
             self.auto_hide.set_keep_open(
                 self.model.volume_drawer_open
@@ -504,8 +594,21 @@ impl Render for AppShellView {
                     || (presentation.mode != player_bar::PlayerBarMode::Mini
                         && player_bar::is_cast_popover_open(cx)),
             );
-            self.auto_hide.advance_time_ms(elapsed);
-            if self.auto_hide.pending_hide_elapsed_ms.is_some(){window.request_animation_frame();}
+            if self.auto_hide.pending_hide_elapsed_ms.is_none() {
+                self.auto_hide_timer = None;
+            } else if let Some((deadline, _)) = &self.auto_hide_timer {
+                if now >= *deadline {
+                    self.auto_hide.advance_time_ms(self.auto_hide.hide_delay_ms);
+                    self.auto_hide_timer = None;
+                }
+            } else {
+                let delay = std::time::Duration::from_millis(self.auto_hide.hide_delay_ms.into());
+                let timer = cx.background_executor().timer(delay);
+                self.auto_hide_timer = Some((now + delay, cx.spawn(async move |view, cx| {
+                    timer.await;
+                    let _ = view.update(cx, |_, cx| cx.notify());
+                })));
+            }
         }
         if self.model.auto_hide_revealed!=self.auto_hide.revealed{self.model.auto_hide_revealed=self.auto_hide.revealed;geom=self.resolve_geometry_with_theme(active_theme.as_ref());}
         let duration=if self.model.bar_motion_ms==0{0}else if presentation.mode==player_bar::PlayerBarMode::Compact && self.model.window.immersive {
@@ -648,9 +751,12 @@ impl Render for AppShellView {
             theme_backdrop
         };
 
-        let appearance_workspace = self.model.active_tool == Some(TitleBarTool::Appearance) && !self.appearance_live_window;
-        let ordinary_navigation = !appearance_workspace && !self.model.window.immersive &&
-            !self.model.window.close_only && geom.custom_grid.is_none() && self.preview_layer.is_none();
+        let appearance_workspace = self.model.active_tool == Some(TitleBarTool::Appearance)
+            && !self.model.appearance_live_window;
+        let navigation_allowed = self.model.allows_primary_navigation();
+        let menu_open = navigation_allowed && self.model.menu_open;
+        let ordinary_navigation = navigation_allowed && geom.custom_grid.is_none()
+            && self.preview_layer.is_none();
         let full = ordinary_navigation && self.model.bar_motion_ms > 120 && window.is_visible();
         let vars = active_theme.as_ref().map(|theme| &theme.runtime.css_variables);
         let duration_ms = if full {
@@ -662,17 +768,31 @@ impl Render for AppShellView {
         } else { 0. };
         let curve = vars.and_then(|v| v.get("--te-ease-soft")).filter(|s| !s.contains("var("))
             .map(|s| twilight_ui::parse_css_easing(s)).unwrap_or(twilight_ui::CubicBezier { x1:0.22,y1:1.,x2:0.36,y2:1. });
-        let sliding = self.sidebar_motion.slide.step(self.model.menu_open, now, duration_ms, curve);
+        let sliding = self.sidebar_motion.slide.step(menu_open, now, duration_ms, curve);
         let fade_labels=ordinary_navigation && self.model.preset_id==BuiltInThemePresetId::TwilightEchoDefault
             && active_theme.as_ref().is_none_or(|theme|theme.workshop_runtime.is_none());
-        let fading=self.sidebar_motion.labels.step(self.model.menu_open, now, if full && fade_labels {200.} else {0.},
+        let fading=self.sidebar_motion.labels.step(menu_open, now, if full && fade_labels {200.} else {0.},
             twilight_ui::CubicBezier {x1:0.25,y1:0.1,x2:0.25,y2:1.});
         let label_alpha=self.sidebar_motion.labels.position;
         if sliding || fading { window.request_animation_frame(); }
+        // Nova keeps the floating player beside the sidebar, never under it, so the sidebar's
+        // dock stays on its own baseline. The bar follows the sidebar as it slides.
+        let docked = ordinary_navigation
+            && !geom.frame.breakpoints.below_900_navigation_drawer
+            && echo::nova(window, cx);
+        let inset = if docked {
+            (geom.side_menu.bounds.x + geom.side_menu.bounds.width) * self.sidebar_motion.slide.position
+        } else {
+            0.
+        };
+        if (self.model.window.player_inset_left - inset).abs() > 0.01 {
+            self.model.window.player_inset_left = inset;
+            geom = self.resolve_geometry_with_theme(active_theme.as_ref());
+        }
         if ordinary_navigation && !geom.frame.breakpoints.below_900_navigation_drawer {
             geom.frame.content_left_padding = self.sidebar_motion.slide.position * geom.side_menu.bounds.width;
         }
-        if self.model.menu_open || !sliding { self.sidebar_motion.leaving = None; }
+        if menu_open || !sliding { self.sidebar_motion.leaving = None; }
         else if self.sidebar_motion.leaving.is_none() {
             self.sidebar_motion.leaving = self.sidebar_motion.first.take().zip(self.sidebar_motion.last.take())
                 .and_then(|(first,last)| window.snapshot_paint(first,last)).map(std::rc::Rc::new);
@@ -680,7 +800,7 @@ impl Render for AppShellView {
         if cx.try_global::<twilight_ui::audit::NativeUiAudit>().is_some() {
             use gpui::BorrowAppContext as _;
             cx.update_global::<twilight_ui::audit::NativeUiAudit, _>(|a,_| {
-                a.values.insert("sidebar-motion".into(),serde_json::json!({"open":self.model.menu_open,"position":self.sidebar_motion.slide.position,"labelOpacity":label_alpha,
+                a.values.insert("sidebar-motion".into(),serde_json::json!({"open":menu_open,"position":self.sidebar_motion.slide.position,"labelOpacity":label_alpha,
                     "contentPadding":geom.frame.content_left_padding,"width":geom.side_menu.bounds.width,
                     "snapshot":self.sidebar_motion.leaving.is_some(),"sliding":sliding}).to_string());
             });
@@ -973,24 +1093,57 @@ impl Render for AppShellView {
             root = root.child(div().absolute().inset_0().child(overlay.clone()));
         }
 
+        let custom_pb_opt = geom.custom_grid.as_ref().map(|g| g.player_bar);
+        let show_player_bar = !geom.player_bar.presentation.hidden
+            && self.model.window.has_player_bar
+            && !(self.model.window.immersive
+                && self.model.window.mv_cinema_active
+                && !self.model.window.mv_cinema_revealed)
+            && custom_pb_opt.is_none_or(|pb| pb.is_some());
+        let bar_region = show_player_bar.then(|| {
+            let mut rect=custom_pb_opt.flatten().unwrap_or(geom.player_bar.bounds);
+            if !(self.model.window.mv_cinema_active && self.model.window.mv_cinema_revealed){rect.y+=geom.player_bar.hidden_translate_y_px*progress;}
+            rect
+        });
+
         // Sidebar navigation (`SideMenu`) positioned over/alongside content (or via custom Workshop grid).
-        if show_layer(ShellPreviewLayer::Navigation) && !appearance_workspace && !self.model.window.immersive && !self.model.window.close_only {
-            let nav_rect_opt = if let Some(ref grid) = geom.custom_grid {
-                grid.navigation
-            } else if self.model.menu_open {
-                Some(geom.side_menu.bounds)
-            } else {
-                None
-            };
+        if show_layer(ShellPreviewLayer::Navigation) && navigation_allowed {
             let offset = if ordinary_navigation { (self.sidebar_motion.slide.position - 1.) *
                 (geom.side_menu.bounds.x + geom.side_menu.bounds.width) } else { 0. };
-            if let Some(mut nav_rect) = nav_rect_opt {
+            if let Some(mut nav_rect) = geom.primary_navigation_rect {
                 nav_rect.x += offset;
                 self.sidebar_motion.painted_x = offset;
                 self.sidebar_focus.sync(&self.model,cx);let sidebar_keys=self.sidebar_focus.controls();
                 let sidebar_widgets = if self.preview_layer.is_some() { Some(side_menu::SidebarWidgetsState::default()) } else { cx.try_global::<side_menu::SidebarWidgetsState>().cloned() };
                 let mut sm = geom.side_menu;
                 sm.bounds = nav_rect;
+                let menu = if echo::nova(window, cx) {
+                    side_menu_nova::render(
+                        &self.model,
+                        &sm,
+                        &self.actions,
+                        active_theme.as_ref(),
+                        Some(&self.nav_liquid_surface),
+                        Some(&sidebar_keys),
+                        sidebar_widgets,
+                        fade_labels.then_some(label_alpha),
+                        window,
+                        cx,
+                        bar_region,
+                    )
+                } else {
+                    side_menu::render_menu_controls_with_widgets(
+                        &self.model,
+                        &sm,
+                        &self.actions,
+                        active_theme.as_ref(),
+                        Some(&self.nav_liquid_surface),
+                        Some(&sidebar_keys),
+                        sidebar_widgets,
+                        fade_labels.then_some(label_alpha),
+                        Some((window, cx, bar_region)),
+                    )
+                };
                 root = root.child(
                     div()
                         .absolute()
@@ -999,15 +1152,7 @@ impl Render for AppShellView {
                         .w(px(nav_rect.width))
                         .h(px(nav_rect.height))
                         .child(sidebar_motion::SidebarMotion::mark(self.sidebar_motion.first.clone()))
-                        .child(side_menu::render_menu_controls_with_widgets(
-                            &self.model,
-                            &sm,
-                            &self.actions,
-                            active_theme.as_ref(),
-                            Some(&self.nav_liquid_surface),
-                            Some(&sidebar_keys),
-                            sidebar_widgets,fade_labels.then_some(label_alpha),
-                        ))
+                        .child(menu)
                         .child(sidebar_motion::SidebarMotion::mark(self.sidebar_motion.last.clone())),
                 );
             } else if let Some(paint) = self.sidebar_motion.leaving.clone() {
@@ -1032,11 +1177,7 @@ impl Render for AppShellView {
                         .top(px(grid.title_bar.y))
                         .w(px(grid.title_bar.width))
                         .h(px(grid.title_bar.height))
-                        .child(render_title_bar_with_theme(
-                            &self.model,
-                            &self.actions,
-                            active_theme.as_ref(),
-                        )),
+                        .child(render_title_bar_with_theme(&self.model, &self.actions, active_theme.as_ref())),
                 );
             } else {
                 root = root.child(
@@ -1046,30 +1187,14 @@ impl Render for AppShellView {
                         .left_0()
                         .right_0()
                         .h(px(TITLEBAR_HEIGHT_PX))
-                        .child(render_title_bar_with_theme(
-                            &self.model,
-                            &self.actions,
-                            active_theme.as_ref(),
-                        )),
+                        .child(title_bar::shell_caption(self, active_theme.as_ref(), window, cx)),
                 );
             }
         }
 
-        let custom_pb_opt = geom.custom_grid.as_ref().map(|g| g.player_bar);
-        let show_player_bar = !geom.player_bar.presentation.hidden
-            && self.model.window.has_player_bar
-            && !(self.model.window.immersive
-                && self.model.window.mv_cinema_active
-                && !self.model.window.mv_cinema_revealed)
-            && custom_pb_opt.is_none_or(|pb| pb.is_some());
         if !show_player_bar { player_bar::cancel_seek_drag(&self.interaction); }
         // Mirror PlayerBar.useFloatingPanels: a pointer outside the drawer and
         // player dismisses it without consuming the click intended for the page or toolbar.
-        let bar_region = show_player_bar.then(|| {
-            let mut rect=custom_pb_opt.flatten().unwrap_or(geom.player_bar.bounds);
-            if !(self.model.window.mv_cinema_active && self.model.window.mv_cinema_revealed){rect.y+=geom.player_bar.hidden_translate_y_px*progress;}
-            rect
-        });
         *self.interaction.volume_dismiss.lock().unwrap() = (bar_region, self.drawer_modal_open);
         let dismissal = || {
             let actions=self.actions.clone();
@@ -1134,7 +1259,26 @@ impl Render for AppShellView {
         }
 
         // Right-anchored drag-resizable HiFi signal panel (sits above PlayerBar matching Electron).
+        let hifi_nova = echo::nova(window, cx);
         let hifi_panel = geom.hifi_panel_rect.filter(|_| !self.hifi_hidden_for_lyrics).map(|hifi_rect| {
+                let console = if hifi_nova {
+                    hifi_nova::Console::new(
+                        &self.model,
+                        hifi_rect,
+                        &self.actions,
+                        &self.interaction,
+                        self.hifi_lyrics.clone(),
+                        self.output_extras.clone(),
+                    )
+                    .into_any_element()
+                } else {
+                    drawers::render_hifi_with_lyrics(
+                        &self.model,
+                        hifi_rect,
+                        &self.actions,
+                        &self.interaction,self.hifi_lyrics.clone(),self.output_extras.clone(),
+                    )
+                };
                 div()
                     .absolute()
                     .left(px(hifi_rect.x))
@@ -1142,12 +1286,7 @@ impl Render for AppShellView {
                     .w(px(hifi_rect.width))
                     .h(px(hifi_rect.height))
                     .when(!self.drawer_modal_open,|d|d.on_mouse_down_out(dismissal()))
-                    .child(drawers::render_hifi_with_lyrics(
-                        &self.model,
-                        hifi_rect,
-                        &self.actions,
-                        &self.interaction,self.hifi_lyrics.clone(),self.output_extras.clone(),
-                    )).into_any_element()
+                    .child(console).into_any_element()
         });
         root = root.child(drawer_motion::DrawerMotion::new(drawer_motion::Drawer::Hifi, hifi_panel, if self.hifi_hidden_for_lyrics {0} else {self.model.bar_motion_ms}));
 
@@ -1219,6 +1358,39 @@ mod tests {
     }
 
     #[test]
+    fn secondary_pages_hide_the_main_menu_and_restore_its_previous_state() {
+        use crate::title_bar::TitleBarItemKind;
+
+        let mut shell = AppShellView::new(&CoreRuntimeInfo::default());
+        for width in [800.0, 1280.0] {
+            shell.set_viewport_size(width, 800.0);
+            for open in [false, true] {
+                shell.model.menu_open = open;
+                let root = shell.resolve_geometry();
+                assert_eq!(root.primary_navigation_rect.is_some(), open);
+                assert!(root.title_bar.find(&TitleBarItemKind::Menu).is_some());
+
+                shell.model.can_go_back = true;
+                for tool in [TitleBarTool::Settings, TitleBarTool::Plugins, TitleBarTool::Dsp,
+                    TitleBarTool::Appearance, TitleBarTool::Zones] {
+                    shell.model.active_tool = Some(tool);
+                    let detail = shell.resolve_geometry();
+                    assert!(detail.primary_navigation_rect.is_none(), "{tool:?}");
+                    assert_eq!(detail.frame.content_left_padding, 0.0);
+                    assert!(detail.title_bar.find(&TitleBarItemKind::Menu).is_none());
+                    assert!(detail.title_bar.find(&TitleBarItemKind::Back).is_some());
+                }
+                shell.model.active_tool = None;
+
+                shell.model.secondary_page = true;
+                assert!(shell.resolve_geometry().primary_navigation_rect.is_none());
+                shell.model.secondary_page = false;
+                assert_eq!(shell.resolve_geometry().primary_navigation_rect, root.primary_navigation_rect);
+            }
+        }
+    }
+
+    #[test]
     fn custom_workshop_layout_and_navigation_style_project_to_shell_geometry() {
         let info = CoreRuntimeInfo::default();
         let mut shell = AppShellView::new(&info);
@@ -1268,6 +1440,16 @@ mod tests {
         let grid = geom_custom.custom_grid.expect("solved custom grid");
         let nav_rect = grid.navigation.expect("right navigation rect");
         assert!(nav_rect.x > grid.content.x);
+
+        shell.model.active_tool = Some(TitleBarTool::Appearance);
+        let workspace = shell.resolve_geometry_with_theme(Some(&theme));
+        assert!(workspace.primary_navigation_rect.is_none());
+        assert_eq!(workspace.content_rect.width, workspace.frame.content_rect.width);
+        shell.model.appearance_live_window = true;
+        assert_eq!(
+            shell.resolve_geometry_with_theme(Some(&theme)).primary_navigation_rect,
+            Some(nav_rect)
+        );
 
         // 3. Window transparency scales shell surface alpha only when enabled
         let base_color: gpui::Hsla = rgb(0x181b22).into();

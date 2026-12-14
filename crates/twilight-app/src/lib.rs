@@ -2,6 +2,8 @@
 //! and `--screenshot-tour` descriptors to the binary and integration tests.
 
 pub mod capture;
+#[cfg(all(test, feature = "visual-tests"))]
+mod cover_cache_tests;
 pub mod fonts;
 #[cfg(feature = "full")]
 pub mod portable;

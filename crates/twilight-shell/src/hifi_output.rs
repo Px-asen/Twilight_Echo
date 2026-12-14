@@ -156,7 +156,7 @@ pub enum Action {
     Refresh,
     Set(Field, String),
 }
-fn spec(locale: twilight_core::AppLocale, d: &AudioDeviceOption) -> String {
+pub(crate) fn spec(locale: twilight_core::AppLocale, d: &AudioDeviceOption) -> String {
     let mut s = Vec::new();
     if !d.backend.is_empty() {
         s.push(d.backend.to_uppercase())
@@ -186,7 +186,7 @@ fn spec(locale: twilight_core::AppLocale, d: &AudioDeviceOption) -> String {
         s.join(" · ")
     }
 }
-fn device_name(locale: twilight_core::AppLocale, d: &AudioDeviceOption) -> &str {
+pub(crate) fn device_name(locale: twilight_core::AppLocale, d: &AudioDeviceOption) -> &str {
     if locale == twilight_core::AppLocale::EnUs && d.id == "auto" && d.label == "系统默认" {
         return "System Default";
     }

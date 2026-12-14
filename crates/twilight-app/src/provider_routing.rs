@@ -52,10 +52,6 @@ impl TwilightDesktopApp {
                 a.enter(id, false, cx)
             }
         });
-        self.shell.update(cx, |s, cx| {
-            s.model.menu_open = false;
-            cx.notify()
-        });
         self.sync_shell_chrome(cx);
     }
     pub(super) fn close_accounts(&mut self, cx: &mut Context<Self>) {

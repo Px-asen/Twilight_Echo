@@ -142,3 +142,40 @@ fn failure_to_open_output_or_write_preferences_does_not_finish_setup() {
     );
     assert!(!core.settings().snapshot().onboarding_completed);
 }
+#[test]
+fn playback_and_streaming_choices_reach_settings_only_from_visited_chapters() {
+    let mut s = AppSettings::default();
+    let mut f = Flow::new(&s);
+    f.next();
+    assert!(f.set("usage", json!("streaming")));
+    f.next();
+    assert_eq!(f.scene, Streaming);
+    assert!(f.set("ncmListeningSyncEnabled", json!(!s.ncm_listening_sync_enabled)));
+    assert!(!f.set("ncmListeningSyncEnabled", json!("yes")));
+    f.next();
+    assert_eq!(f.scene, Player);
+    assert!(f.set("nowPlayingBackground", json!("blur")));
+    assert!(f.set("autoMixMode", json!("natural")));
+    assert!(f.set("trackActivationMode", json!("doubleClick")));
+    assert!(!f.set("nowPlayingBackground", json!("video")));
+    assert!(!f.set("autoMixMode", json!("random")));
+    let save = f.finish("local", None);
+    assert_eq!(save.preferences["nowPlayingBackground"], "blur");
+    assert_eq!(save.preferences["autoMixMode"], "natural");
+    assert_eq!(save.preferences["trackActivationMode"], "doubleClick");
+    let sync = !s.ncm_listening_sync_enabled;
+    save.apply(&mut s).unwrap();
+    assert_eq!(s.ncm_listening_sync_enabled, sync);
+    assert_eq!(serde_json::to_value(s.auto_mix_mode).unwrap(), "natural");
+    assert_eq!(serde_json::to_value(s.track_activation_mode).unwrap(), "doubleClick");
+    assert_eq!(serde_json::to_value(s.now_playing_background).unwrap(), "blur");
+
+    // Choices made on a chapter that was never reached stay out.
+    let mut f = Flow::new(&AppSettings::default());
+    f.next();
+    f.set("usage", json!("local"));
+    f.set("autoMixMode", json!("dj"));
+    let save = f.finish("local", None);
+    assert!(save.preferences.get("autoMixMode").is_none());
+    assert!(save.preferences.get("ncmListeningSyncEnabled").is_none());
+}

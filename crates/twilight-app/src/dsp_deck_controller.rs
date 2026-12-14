@@ -39,7 +39,7 @@ impl TwilightDesktopApp {
             if let Ok(bm) = pb.bookmarks_state() {
                 bridge.bookmarks = bm;
             }
-            if let Some(snap) = pb.try_snapshot() {
+            if let Some(snap) = pb.try_shared_snapshot() {
                 bridge.duration_sec = snap.clock.duration;
                 bridge.position_sec = snap.clock.position;
             }
@@ -65,7 +65,11 @@ impl TwilightDesktopApp {
                 }
             },
         ));
+        let changed = cx.try_global::<HifiToolsBridge>().is_none_or(|old| {
+            old.ab_loop != bridge.ab_loop || old.bookmarks != bridge.bookmarks
+        });
         cx.set_global(bridge);
+        if changed { self.shell.update(cx, |_, cx| cx.notify()); }
     }
 
     pub(super) fn handle_hifi_tools_action(
@@ -120,7 +124,17 @@ impl TwilightDesktopApp {
     }
 
     pub(super) fn sync_dsp_deck(&mut self, cx: &mut Context<Self>) {
-        self.sync_hifi_tools_bridge(cx);
+        let m = &self.shell.read(cx).model;
+        let tools_open = m.hifi.open && m.hifi.active_tab == twilight_shell::view_model::HifiPanelTab::Tools;
+        let rebind = cx.try_global::<twilight_shell::player_bar::HifiToolsBridge>().is_none_or(|bridge| {
+            bridge.bookmarks.occurrence_id != m.queue.selected_entry_id
+                || bridge.bookmarks.resume_offer.is_some()
+                || self.runtime.as_ref().is_some_and(|rt| {
+                    bridge.bookmarks.revision != rt.app().playback().bookmarks_revision()
+                        || bridge.ab_loop.revision != rt.app().playback().ab_loop_revision()
+                })
+        });
+        if tools_open || rebind { self.sync_hifi_tools_bridge(cx); }
         let h = &self.shell.read(cx).model.hifi;
         if !h.open || h.active_tab != twilight_shell::view_model::HifiPanelTab::Dsp {
             return;

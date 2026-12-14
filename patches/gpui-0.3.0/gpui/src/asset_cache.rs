@@ -55,6 +55,10 @@ impl<T: Clone + Send + 'static> CachedLoad<T> {
         }
     }
 
+    pub(crate) fn is_loading(&self) -> bool {
+        matches!(*self.state.borrow(), CachedLoadState::Loading(_))
+    }
+
     /// Takes the views waiting for this load, for a caller that is about to drop it.
     pub(crate) fn take_waiting_views(&self) -> FxHashSet<EntityId> {
         match &mut *self.state.borrow_mut() {

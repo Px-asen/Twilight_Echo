@@ -4,7 +4,7 @@ use super::helpers::SectionColors;
 use super::{SettingsPageView, types::PlaybackSettingsCommand as Command};
 use crate::controls::{BohrSelect, SelectOption};
 use gpui::prelude::FluentBuilder as _;
-use gpui::{AnyElement, App, FontWeight, IntoElement, ParentElement, Styled, Window, div, px, rgb};
+use gpui::{AnyElement, App, IntoElement, ParentElement, Styled, Window, div, px, rgb};
 use std::rc::Rc;
 
 impl SettingsPageView {
@@ -26,43 +26,10 @@ impl SettingsPageView {
         };
         let ink = sc.ink;
         let muted = sc.muted;
-        let row_item =
-            |title: &'static str, sub: &'static str, right: AnyElement, has_border: bool| {
-                div()
-                    .w_full()
-                    .px(px(16.0))
-                    .py(px(14.0))
-                    .when(has_border, |this| this.border_b_1().border_color(border_c))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(24.0))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .text_size(px(15.0))
-                                    .line_height(px(21.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(ink)
-                                    .child(title),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .line_height(px(19.8))
-                                    .text_color(muted)
-                                    .child(sub),
-                            ),
-                    )
-                    .child(div().flex_shrink_0().child(right))
-            };
+        let row_item = |title: &str, sub: &str, right: AnyElement, has_border: bool| {
+            super::helpers::settings_row(super::helpers::row_copy(title, sub, ink, muted), right)
+                .when(has_border, |d| d.border_b_1().border_color(border_c))
+        };
         let select = |key: &'static str,
                       value: &str,
                       options: Vec<SelectOption>,
@@ -152,22 +119,16 @@ impl SettingsPageView {
                         .flex_col()
                         .gap_0()
                         .css_scope("section", &["glass-card","preview-section"]).css_id("playback")
-                        .child(
-                            div()
-                                .text_size(px(13.0))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(ink)
-                                .mb(px(8.)).line_height(px(21.)).text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(crate::l(locale, "日常播放", "Daily Playback")),
-                        )
+                        .child(super::helpers::group_heading(crate::l(locale, "日常播放", "Daily Playback"), ink).mb(px(8.)))
                         .child(self.target("playback-resume",row_item(
                             crate::l(locale, "启动时恢复播放", "Restore playback on startup"),
-                            crate::l(locale, "默认关闭。开启后下次启动会恢复队列与曲目（可选进度）；不会自动开始播放，需手动点播放。", "Off by default. Restores queue and track (and optionally position) on next launch without auto-playing."),
+                            crate::l(locale, "恢复队列和曲目，可选记住进度。启动后不会自动播放。", "Restore the queue, track and optionally the position without starting playback."),
                             select("playbackResumeMode",&m.playback.resume,options(&[("off",crate::l(locale, "关闭", "Off")),("track",crate::l(locale, "记住曲目", "Track")),("trackAndPosition",crate::l(locale, "曲目和位置", "Track & position"))]),200.,false),
                             true,
                         )))
                         .child(self.target("previous-action",row_item(
                             crate::l(locale, "上一首按钮行为", "Previous button behavior"),
-                            crate::l(locale, "播放超过 3 秒时点击\"上一首\"，是回到当前歌曲开头，还是直接切到上一首曲目；不超过 3 秒时总是切歌。", "After 3 seconds, choose whether clicking Previous restarts the current track or skips to the previous track. Always skips within 3 seconds."),
+                            crate::l(locale, "前 3 秒内始终切到上一首，之后按此设置操作。", "During the first 3 seconds, Previous always skips back one track. After that, use this action."),
                             select("previousButtonAction",&m.playback.previous,options(&[("restart",crate::l(locale, "重播当前歌曲", "Restart track")),("previous",crate::l(locale, "切换到上一首", "Previous track"))]),200.,false),
                             true,
                         )))
@@ -186,11 +147,11 @@ impl SettingsPageView {
                         .when(!m.playback.error.is_empty(),|d|d.child(div().text_size(px(13.)).text_color(rgb(0xfca5a5)).child(m.playback.error.clone())))
                         .when(!m.playback.warning.is_empty(),|d|d.child(div().text_size(px(13.)).text_color(rgb(0xfbbf24)).child(m.playback.warning.clone())))
                         .child(self.playback_output(sc, pal, window.viewport_size().width.as_f32(), locale))
-                        .child(self.playback_recovery(pal,sc,window,cx))
                         .child(div().mt(px(24.)).child(self.playback_transitions(pal,sc,window,cx)))
+                        .child(self.playback_dsp(pal,sc,window,cx))
                         .child(div().mt(px(24.)).child(self.playback_dsd(sc,window,cx)))
                         .child(div().mt(px(24.)).child(self.playback_engine(sc,window,cx)))
-                        .child(self.playback_dsp(pal,sc,window,cx)),
+                        .child(self.playback_recovery(pal,sc,window,cx)),
                 )
                   .children(self.audio_panels.as_ref().map(|v|v[1].clone()));
         pane

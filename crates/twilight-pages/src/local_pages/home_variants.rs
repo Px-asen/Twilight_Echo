@@ -8,6 +8,8 @@ mod hero_transport;
 mod shortcuts;
 #[path="home_recent.rs"]
 mod recent;
+#[path="home_echo.rs"]
+mod echo;
 use super::LocalPagesView;
 use super::home_css;
 use twilight_ui::native_style_scope::NativeStyleElement as _;
@@ -237,19 +239,7 @@ impl LocalPagesView {
             )
         };
 
-        let hero_track = m
-            .active_track_id
-            .as_deref()
-            .and_then(|aid| {
-                m.tracks
-                    .iter()
-                    .find(|t| t.id == aid)
-                    .or_else(|| m.recent_tracks.iter().find(|t| t.id == aid))
-                    .or_else(|| m.added_tracks.iter().find(|t| t.id == aid))
-            })
-            .or_else(|| m.recent_tracks.first())
-            .or_else(|| m.added_tracks.first())
-            .or_else(|| m.tracks.first());
+        let hero_track = m.featured_track();
         let act_shuffle = self.actions.clone();
         let act_play = self.actions.clone();
         let act_songs = self.actions.clone();
@@ -298,6 +288,18 @@ impl LocalPagesView {
             total_minutes,
             css_measurements:css_measurements.clone(),
         };
+        // The default preset's own home. Workshop stylesheets and appearance previews keep the
+        // CSS-addressable dashboard below, since they style its selectors.
+        if variant==HomeVariant::LocalHome && m.preset_id==BuiltInThemePresetId::TwilightEchoDefault
+            && !self.appearance_preview && css_measurements.is_none() && !twilight_ui::classic_frontend(cx)
+        {
+            let host_width=(self.home_host_width.unwrap_or(viewport_width)-10.).max(0.);
+            let side=(host_width*0.042).clamp(24.,64.);
+            let content_width=(host_width.min(1440.)-side*2.).max(280.);
+            let page=self.render_echo_home(&hctx,content_width,window,cx)
+                .w_full().max_w(px(1440.)).mx_auto().px(px(side)).pt(px(76.)).pb(px(136.));
+            return self.home_locator.wrap(page,self.home_chrome,self.appearance_preview,cx);
+        }
         let page_content = match variant {
             HomeVariant::LocalHome => self.render_local_home(&hctx,window,cx),
             _=>div().child(match variant {

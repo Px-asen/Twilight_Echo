@@ -1,8 +1,62 @@
 use super::SettingsPageView;
 use super::types::SettingsSectionKey;
-use super::super::{WorkspacePalette, switch_row_content};
+use super::super::WorkspacePalette;
 use crate::icons::prime_icon;
-use gpui::{AnyElement, Hsla, IntoElement, ParentElement, Pixels, Rgba, Styled, div};
+use gpui::prelude::FluentBuilder as _;
+use gpui::{AnyElement, Div, FontWeight, Hsla, IntoElement, ParentElement, Pixels, Rgba, Styled, div, px};
+
+pub(super) const CARD_INSET: f32 = 24.;
+pub(super) const ROW_INSET: f32 = 16.;
+
+pub(super) fn group_heading(title: &str, ink: impl Into<Hsla>) -> Div {
+    div()
+        .px(px(ROW_INSET))
+        .text_size(px(14.))
+        .line_height(px(21.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(ink.into())
+        .child(title.to_owned())
+}
+
+pub(super) fn row_copy(title: &str, sub: &str, ink: impl Into<Hsla>, muted: impl Into<Hsla>) -> Div {
+    div()
+        .min_w_0()
+        .flex_1()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .child(
+            div()
+                .text_size(px(15.))
+                .line_height(px(21.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(ink.into())
+                .child(title.to_owned()),
+        )
+        .when(!sub.is_empty(), |d| {
+            d.child(
+                div()
+                    .text_size(px(12.))
+                    .line_height(px(19.8))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(muted.into())
+                    .child(sub.to_owned()),
+            )
+        })
+}
+
+pub(super) fn settings_row(copy: Div, control: impl IntoElement) -> Div {
+    div()
+        .w_full()
+        .px(px(ROW_INSET))
+        .py(px(14.))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(24.))
+        .child(copy)
+        .child(div().flex_shrink_0().child(control))
+}
 
 pub(super) struct SectionColors {
     pub dark: bool,
@@ -45,10 +99,8 @@ impl SettingsPageView {
         };
         self.target(
             target,
-            switch_row_content(
-                title.to_string(),
-                sub.to_string(),
-                pal,
+            settings_row(
+                row_copy(title, sub, pal.fg, pal.fg_muted),
                 crate::controls::BohrSwitch::new(format!("{}-b-{key}", self.id), checked)
                     .settings_style()
                     .accessible_name(title.to_string())

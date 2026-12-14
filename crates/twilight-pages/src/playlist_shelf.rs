@@ -13,6 +13,8 @@ use twilight_ui::{
     ActiveLocaleState, ActiveThemeState, BohrInput, BohrPalette, icons::prime_icon, l,
 };
 
+const COVER_SIDE: f32 = 58.;
+
 fn observed(key: String, child: impl IntoElement) -> Div {
     div()
         .on_children_prepainted(move |bounds, _, cx| {
@@ -62,7 +64,7 @@ impl RenderOnce for ShelfCover {
         };
         let frame = div()
             .relative()
-            .size(px(58.))
+            .size(px(COVER_SIDE))
             .flex_shrink_0()
             .rounded(px(6.))
             .overflow_hidden()
@@ -112,6 +114,7 @@ impl RenderOnce for ShelfCover {
                 gpui::img(twilight_ui::resolve_image_source(&uri))
                     .size_full()
                     .object_fit(gpui::ObjectFit::Cover)
+                    .cached_thumbnail(px(COVER_SIDE))
                     .with_fallback(placeholder.clone())
                     .with_loading(placeholder)
                     .shelf("img", &[], format!("{}-image", self.key))

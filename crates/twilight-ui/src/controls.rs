@@ -2449,6 +2449,7 @@ pub struct CoverImg {
     hover_scale: bool,
     hovered: bool,
     fallback_slot: ThemeIconSlot,
+    cached_thumbnail: bool,
 }
 
 impl CoverImg {
@@ -2460,6 +2461,7 @@ impl CoverImg {
             hover_scale: false,
             hovered: false,
             fallback_slot: ThemeIconSlot::NavigationAlbums,
+            cached_thumbnail: false,
         }
     }
 
@@ -2471,6 +2473,12 @@ impl CoverImg {
 
     pub fn fallback_slot(mut self, slot: ThemeIconSlot) -> Self {
         self.fallback_slot = slot;
+        self
+    }
+
+    /// Uses the enclosing image cache's size-aware entry for this cover slot.
+    pub fn cached_thumbnail(mut self) -> Self {
+        self.cached_thumbnail = true;
         self
     }
 }
@@ -2527,6 +2535,7 @@ impl RenderOnce for CoverImg {
                             .size_full()
                             .rounded(self.corner_radius)
                             .object_fit(ObjectFit::Cover)
+                            .when(self.cached_thumbnail, |image| image.cached_thumbnail(self.size))
                             .with_fallback(move || {
                                 div()
                                     .size_full()

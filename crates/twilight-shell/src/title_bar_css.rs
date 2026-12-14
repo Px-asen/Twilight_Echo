@@ -90,7 +90,7 @@ impl RenderOnce for PageDock {
     fn render(mut self, w: &mut Window, cx: &mut App) -> impl IntoElement {
         let node = semantic("div", &["page-dock", "no-drag"]).attribute(DOCK, "");
         let computed = current(w, cx).map(|context| {
-            context.with_viewport(w.viewport_size().width.as_f32(), w.viewport_size().height.as_f32()).compute(node)
+            context.with_viewport(w.viewport_size().width.as_f32(), w.viewport_size().height.as_f32()).compute_shared(node)
         });
         let mut outer = div().flex().items_center().min_w_0().flex_shrink(1.);
         outer.style().margin = self.0.style().margin.clone();
@@ -273,10 +273,10 @@ impl RenderOnce for Generated {
             return div().into_any_element();
         };
         let node = SemanticElement::pseudo(self.0);
-        let computed = context.compute(node.clone());
+        let computed = context.compute_shared(node.clone());
         if let Some(audit) = cx.try_global::<twilight_ui::native_style_scope::NativeStyleAudit>() {
             let key = format!("titlebar-pseudo-{}-{:?}", self.1, self.0);
-            audit.record(w, key, &computed);
+            audit.record_shared(w, key, computed.clone());
         }
         if computed
             .properties
@@ -323,7 +323,7 @@ impl RenderOnce for Generated {
 fn outline_layer() -> impl IntoElement {
     canvas(
         |_, w, cx| {
-            let style = current(w, cx)?.current_style();
+            let style = current(w, cx)?.current_style_shared();
             if style
                 .properties
                 .get("outline-style")
@@ -380,7 +380,7 @@ impl RenderOnce for Icon {
     fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
         let node = semantic("span", &["theme-icon", "title-bar-icon"])
             .attribute("data-v-te-title-bar-icon", "");
-        let style = current(w, cx).map(|c| c.compute(node.clone()));
+        let style = current(w, cx).map(|c| c.compute_shared(node.clone()));
         let side = style
             .as_ref()
             .and_then(|s| s.properties.get("width"))

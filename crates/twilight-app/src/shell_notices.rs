@@ -797,11 +797,8 @@ impl TwilightDesktopApp {
         if !cx.try_global::<SidebarWidgetsState>().is_some_and(|s| s.entries.iter()
             .any(|e| e.plugin_id == target.plugin_id && e.widget_id == id)) { return; }
         let shell = self.shell.read(cx);
-        let model = &shell.model;
         let geometry = shell.resolve_geometry_with_theme(ActiveThemeState::for_window(window, cx));
-        let visible = geometry.custom_grid.as_ref().map_or(model.menu_open, |g| g.navigation.is_some())
-            && !(model.window.immersive || model.window.close_only ||
-                (model.active_tool == Some(TitleBarTool::Appearance) && !shell.appearance_live_window))
+        let visible = geometry.primary_navigation_rect.is_some()
             && !self.rhine.active && self.sdk_collection.is_none();
         if !visible || geometry.side_menu.style != twilight_shell::side_menu::SideMenuStyle::Rail {
             self.close_experience_flyout(cx);

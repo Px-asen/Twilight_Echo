@@ -419,9 +419,19 @@ pub struct QueueItem {
     pub measured_integrated_lufs: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub measured_true_peak_db: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "replayGainTrackGainDb",
+        alias = "replayGainTrackDb",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub replay_gain_track_db: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "replayGainAlbumGainDb",
+        alias = "replayGainAlbumDb",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub replay_gain_album_db: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replay_gain_track_peak: Option<f64>,
@@ -2404,24 +2414,17 @@ pub struct DspNodeStatus {
     pub channel_layout_source: Option<String>,
 }
 
-/// Loudness meter snapshot embedded in [`DspGraphStatus`] (`DspChain.cpp:1092-1104`).
+/// Output measurements. A missing window or silent signal is not a zero reading.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct DspMeterSnapshot {
-    #[serde(default, deserialize_with = "de_f64_or_null")]
-    pub momentary_lufs: f64,
-    #[serde(default, deserialize_with = "de_f64_or_null")]
-    pub short_term_lufs: f64,
-    #[serde(default, deserialize_with = "de_f64_or_null")]
-    pub integrated_lufs: f64,
-    #[serde(default, deserialize_with = "de_f64_or_null")]
-    pub loudness_range_lu: f64,
-    #[serde(default, deserialize_with = "de_f64_or_null")]
-    pub true_peak_db: f64,
-    #[serde(default, deserialize_with = "de_f64_or_null")]
-    pub correlation: f64,
-    #[serde(default)]
-    pub clip_count: u64,
+    pub momentary_lufs: Option<f64>,
+    pub short_term_lufs: Option<f64>,
+    pub integrated_lufs: Option<f64>,
+    pub loudness_range_lu: Option<f64>,
+    pub true_peak_db: Option<f64>,
+    pub correlation: Option<f64>,
+    pub clip_count: Option<u64>,
     #[serde(default)]
     pub updated_at: u64,
 }
@@ -2448,6 +2451,8 @@ pub struct DspGraphStatus {
     pub compile_state: String,
     #[serde(default)]
     pub nodes: Vec<DspNodeStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub average_process_ms: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub meter: Option<DspMeterSnapshot>,
     #[serde(default)]
@@ -2750,6 +2755,22 @@ pub struct AutoMixSourceIdentity {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queue_item_replay_gain_uses_native_names_and_reads_legacy_names() {
+        let legacy = serde_json::json!({
+            "replayGainTrackDb": -7.0,
+            "replayGainAlbumDb": -9.0,
+        });
+        let item: QueueItem = serde_json::from_value(legacy).unwrap();
+        assert_eq!(item.replay_gain_track_db, Some(-7.0));
+        assert_eq!(item.replay_gain_album_db, Some(-9.0));
+
+        let native = serde_json::to_value(&item).unwrap();
+        assert_eq!(native["replayGainTrackGainDb"], -7.0);
+        assert_eq!(native["replayGainAlbumGainDb"], -9.0);
+        assert_eq!(serde_json::from_value::<QueueItem>(native).unwrap(), item);
+    }
 
     #[test]
     fn crossfeed_starts_at_zero_and_preserves_explicit_existing_values() {

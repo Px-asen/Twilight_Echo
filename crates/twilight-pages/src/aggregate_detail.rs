@@ -137,7 +137,7 @@ pub fn render(
     let chooser = window.use_keyed_state(
         gpui::SharedString::from(format!("aggregate-variants:{}", view.playlist.id)),
         cx,
-        |_, _| None::<(usize, Point<Pixels>)>,
+        |_, _| None::<(usize, Point<Pixels>, bool)>,
     );
     let count = view.entry_ids.len();
     let members = view.playlist.item_count.max(0) as usize;
@@ -400,24 +400,32 @@ pub fn render(
                 )
             },
         );
-    let source_for_menu = source.clone();
     let source = source.clone();
+    let cache = page.row_cache.clone();
+    let owner = cx.entity_id();
     let rows = group.clone();
     let dispatcher = actions.clone();
     let chooser2 = chooser.clone();
     let labels = page.aggregate_source_labels.clone();
     let active_track_id = page.model.active_track_id.clone();
     let p2 = p.clone();
-    let list = uniform_list("aggregate-recordings", count, move |range, _, cx| {
+    let list = uniform_list("aggregate-recordings", count, move |range, window, cx| {
         let locale = ActiveLocaleState::current(cx);
-        let items = (source.read)(range.clone());
-        let mut painted = Vec::new();
+        let items = cache.get(&source, range.clone(), owner, &dispatcher, window, cx);
+        let placeholder = || div().w_full().h(px(68.)).into_any_element();
+        let mut painted = Vec::with_capacity(range.len());
         match items {
             Ok(items) => {
-                for (index, track) in items {
-                    let Some(r) = rows.rows.get(index) else {
+                for item in items {
+                    let Some((index, track)) = item else {
+                        painted.push(placeholder());
                         continue;
                     };
+                    let Some(r) = rows.rows.get(index) else {
+                        painted.push(placeholder());
+                        continue;
+                    };
+                    let lossless = is_lossless_format(&track.format_badge);
                     let open = chooser2.clone();
                     let again = open.clone();
                     let weak = weak.clone();
@@ -449,7 +457,7 @@ pub fn render(
                             cx.stop_propagation()
                         })
                         .on_mouse_down(MouseButton::Right, move |e, _, cx| {
-                            open.update(cx, |v, _| *v = Some((index, e.position)));
+                            open.update(cx, |v, _| *v = Some((index, e.position, lossless)));
                             let _ = weak.update(cx, |_, cx| cx.notify());
                             cx.stop_propagation()
                         })
@@ -482,7 +490,7 @@ pub fn render(
                                 .overflow_hidden()
                                 .bg(p2.subtle_bg)
                                 .child(prime_icon("headphones", px(17.), p2.fg_muted))
-                                .when_some(track.cover_url, |d, url| {
+                                .when_some(track.cover_url.clone(), |d, url| {
                                     d.child(
                                         img(twilight_ui::resolve_image_source(&url))
                                             .absolute()
@@ -506,14 +514,14 @@ pub fn render(
                                         .text_size(px(14.))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .when(is_playing, |d| d.text_color(p2.primary))
-                                        .child(track.title),
+                                        .child(track.title.clone()),
                                 )
                                 .child(
                                     div()
                                         .truncate()
                                         .text_size(px(12.))
                                         .text_color(p2.fg_muted)
-                                        .child(track.artist),
+                                        .child(track.artist.clone()),
                                 )
                                 .when(r.preference_unavailable, |d| {
                                     d.child(
@@ -542,7 +550,7 @@ pub fn render(
                         .text_color(if r.pinned { p2.primary } else { p2.fg_muted })
                         .cursor_pointer()
                         .on_mouse_down(MouseButton::Left, move |e, _, cx| {
-                            again.update(cx, |v, _| *v = Some((index, e.position)));
+                            again.update(cx, |v, _| *v = Some((index, e.position, lossless)));
                             let _ = refresh.update(cx, |_, cx| cx.notify());
                             cx.stop_propagation()
                         })
@@ -570,7 +578,7 @@ pub fn render(
                                     .text_size(px(13.))
                                     .text_color(p2.fg_muted)
                                     .truncate()
-                                    .child(track.album),
+                                    .child(track.album.clone()),
                             )
                         })
                         .child(
@@ -609,9 +617,14 @@ pub fn render(
                     );
                 }
             }
-            Err(_) => {
-                let cmd = dispatcher.clone();
-                cx.defer(move |_| cmd.dispatch(&Action::RefreshStaleRows));
+            Err(error) => {
+                let message = match error {
+                    crate::local_pages::RowsReadError::Stale => l(locale, "正在刷新歌曲列表…", "Refreshing track list…").to_string(),
+                    crate::local_pages::RowsReadError::Failed(message) => message,
+                };
+                painted.extend(range.enumerate().map(|(offset, _)| {
+                    div().w_full().h(px(68.)).when(offset == 0, |d| d.child(message.clone())).into_any_element()
+                }));
             }
         }
         painted
@@ -644,22 +657,18 @@ pub fn render(
                 )
             }),
     );
-    if let Some((index, pos)) = *chooser.read(cx)
+    if let Some((index, pos, active_lossless)) = *chooser.read(cx)
         && let Some(r) = group.rows.get(index)
     {
         let actions = actions.clone();
         let close = chooser.clone();
         let weak = cx.weak_entity();
-        let active_badge = (source_for_menu.read)(index..index + 1)
-            .ok()
-            .and_then(|mut rows| rows.pop().map(|(_, t)| t.format_badge))
-            .unwrap_or_default();
         let entries = r
             .choices
             .iter()
             .map(|v| {
                 let is_active = v.source == r.selected_source;
-                let is_lossless = (is_active && is_lossless_format(&active_badge))
+                let is_lossless = (is_active && active_lossless)
                     || v.title.to_ascii_uppercase().contains("FLAC")
                     || v.title.to_ascii_uppercase().contains("LOSSLESS");
                 let mut entry = ContextMenuEntry::action(

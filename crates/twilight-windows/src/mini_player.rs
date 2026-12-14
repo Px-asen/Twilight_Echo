@@ -1038,10 +1038,14 @@ impl MiniPlayerWindow {
     }
 
     /// Uses the same global preference and OS reduction as the main window.
-    pub fn set_motion_preference(&mut self, preference: twilight_core::MotionPreference, os_prefers_reduced: bool) {
-        let mode=preference.resolve(os_prefers_reduced);
-        if mode!=self.motion_mode{self.equalizer_started.set(None);}
-        self.motion_mode=mode;
+    pub fn set_motion_preference(&mut self, preference: twilight_core::MotionPreference, os_prefers_reduced: bool) -> bool {
+        let mode = preference.resolve(os_prefers_reduced);
+        if mode == self.motion_mode {
+            return false;
+        }
+        self.equalizer_started.set(None);
+        self.motion_mode = mode;
+        true
     }
 
     /// MiniPlayer.css removes the paused artwork transform in reduced and off tiers.

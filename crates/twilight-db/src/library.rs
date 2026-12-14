@@ -424,6 +424,18 @@ pub struct QueryWindowSnapshot {
     pub library_revision: i64,
 }
 
+/// Summary data only. Selections and queues require the complete [`QueryWindowSnapshot`].
+#[derive(Debug)]
+pub struct LibraryOverview {
+    pub library_revision: i64,
+    pub total: usize,
+    pub total_duration: f64,
+    pub tracks: Vec<TrackRecord>,
+    pub added_tracks: Vec<TrackRecord>,
+    /// `None` when the caller uses listening statistics instead of device history.
+    pub device_recent: Option<Vec<TrackRecord>>,
+}
+
 /// Hydrated window slice of [`TrackRecord`]s for visible virtual rows.
 #[derive(Debug, Clone)]
 pub struct LibraryPage {
@@ -2263,7 +2275,7 @@ fn query_search_snapshot_conn(
     })
 }
 
-fn build_indexed_snapshot_sql(query: &LibraryQuery) -> (String, Vec<Value>) {
+fn indexed_filters(query: &LibraryQuery) -> (String, Vec<Value>) {
     let mut where_parts = Vec::new();
     let mut params = Vec::new();
     append_non_search_filters(query, &mut where_parts, &mut params);
@@ -2273,11 +2285,125 @@ fn build_indexed_snapshot_sql(query: &LibraryQuery) -> (String, Vec<Value>) {
     } else {
         format!("WHERE {}", where_parts.join(" AND "))
     };
+    (where_clause, params)
+}
+
+fn build_indexed_snapshot_sql(query: &LibraryQuery) -> (String, Vec<Value>) {
+    let (where_clause, params) = indexed_filters(query);
     let order_by = snapshot_order_by(query.sort, query.direction);
     let sql = format!(
         "SELECT t.rowid_seq, t.index_letter, t.duration FROM tracks t {where_clause} {order_by}"
     );
     (sql, params)
+}
+
+/// Read totals and bounded track previews at the same library revision. All three
+/// previews share the indexed filters; only the table preview uses the requested sort.
+pub fn query_library_overview(
+    db: &TwilightDb,
+    query: &LibraryQuery,
+    include_device_recent: bool,
+) -> DbResult<LibraryOverview> {
+    let (where_clause, params) = preview_filters(query)?;
+    db.read(|conn| {
+        let tx = conn.unchecked_transaction()?;
+        let library_revision = get_browse_revision_conn(&tx, "library")?;
+        let (total, total_duration) = tx.query_row(
+            &format!("SELECT COUNT(*), COALESCE(SUM(t.duration), 0) FROM tracks t {where_clause}"),
+            params_from_iter(&params),
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let preview = |sort, direction, limit| {
+            read_track_preview(&tx, &where_clause, &params, sort, direction, limit)
+        };
+        let tracks = preview(query.sort, query.direction, 24)?;
+        let added_tracks = preview(LibrarySort::AddedAt, SortDirection::Asc, 30)?;
+        let device_recent = include_device_recent
+            .then(|| read_device_recent(&tx, &where_clause, &params))
+            .transpose()?;
+        tx.commit()?;
+        Ok(LibraryOverview {
+            library_revision,
+            total,
+            total_duration,
+            tracks,
+            added_tracks,
+            device_recent,
+        })
+    })
+}
+
+/// Read device history alone when switching the recent scope, without recomputing totals.
+pub fn query_device_recent(db: &TwilightDb) -> DbResult<Vec<TrackRecord>> {
+    db.read(|conn| {
+        let tx = conn.unchecked_transaction()?;
+        let tracks = read_device_recent(&tx, "", &[])?;
+        tx.commit()?;
+        Ok(tracks)
+    })
+}
+
+fn read_device_recent(
+    conn: &Connection,
+    where_clause: &str,
+    params: &[Value],
+) -> DbResult<Vec<TrackRecord>> {
+    // LastPlayed + Desc means oldest first. Unplayed rows consume slots in the
+    // original 100-row window, so exclude them only after applying LIMIT.
+    let order = snapshot_order_by(LibrarySort::LastPlayed, SortDirection::Desc);
+    let sql = format!(
+        "SELECT t.rowid_seq, t.last_played_at FROM tracks t {where_clause} {order} LIMIT 100"
+    );
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let mut rows = stmt.query(params_from_iter(params))?;
+    let mut ids = Vec::new();
+    while let Some(row) = rows.next()? {
+        if row.get::<_, i64>(1)? > 0 {
+            ids.push(row.get(0)?);
+        }
+    }
+    hydrate_rowids_in_order(conn, &ids)
+}
+
+fn preview_filters(query: &LibraryQuery) -> DbResult<(String, Vec<Value>)> {
+    if query.search.as_deref().is_some_and(|s| !s.trim().is_empty())
+        || query.anchor_id.as_deref().is_some_and(|s| !s.trim().is_empty())
+    {
+        return Err(DbError::invalid_arg("search and anchors require a full library snapshot"));
+    }
+    Ok(indexed_filters(query))
+}
+
+/// A standalone indexed prefix without totals or letter buckets.
+pub fn query_track_preview(
+    db: &TwilightDb,
+    query: &LibraryQuery,
+    limit: usize,
+) -> DbResult<Vec<TrackRecord>> {
+    let (where_clause, params) = preview_filters(query)?;
+    db.read(|conn| {
+        let tx = conn.unchecked_transaction()?;
+        let tracks = read_track_preview(&tx, &where_clause, &params, query.sort, query.direction, limit)?;
+        tx.commit()?;
+        Ok(tracks)
+    })
+}
+
+fn read_track_preview(
+    conn: &Connection,
+    where_clause: &str,
+    params: &[Value],
+    sort: LibrarySort,
+    direction: SortDirection,
+    limit: usize,
+) -> DbResult<Vec<TrackRecord>> {
+    let order = snapshot_order_by(sort, direction);
+    let limit = limit.min(LIBRARY_MAX_PAGE_SIZE);
+    let sql = format!("SELECT t.rowid_seq FROM tracks t {where_clause} {order} LIMIT {limit}");
+    let ids = conn.prepare_cached(&sql)?
+        .query_map(params_from_iter(params), |row| row.get(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    hydrate_rowids_in_order(conn, &ids)
 }
 
 fn snapshot_order_by(sort: LibrarySort, direction: SortDirection) -> String {

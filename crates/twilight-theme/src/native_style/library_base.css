@@ -6817,6 +6817,30 @@ select[data-v-te-exploration-search]:focus-visible {
 }
 
 
+/* The echo song list hosts this card on its flat page: no card chrome, a soft tonal field. */
+.song-echo .exploration-search[data-v-te-exploration-search] {
+  margin: 0;
+  padding: 16px 22px 14px;
+  border: 0;
+  border-radius: 22px;
+  background: color-mix(in srgb, var(--te-neutral-500, #888) 7%, transparent);
+}
+.song-echo header[data-v-te-exploration-search] {
+  padding-bottom: 6px;
+  border-bottom: 0;
+}
+.song-echo h3[data-v-te-exploration-search] {
+  font-size: 15px;
+  font-weight: 800;
+}
+.song-echo button[data-v-te-exploration-search],
+.song-echo select[data-v-te-exploration-search] {
+  border-color: transparent;
+  border-radius: 999px;
+  padding: 6px 14px;
+}
+
+
 .music-exploration[data-v-te-music-exploration] {
   padding: 16px 18px;
   border-radius: 12px;

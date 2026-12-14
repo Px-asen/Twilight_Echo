@@ -250,6 +250,7 @@ impl LocalPagesView {
             palette.subtle_bg,
         );
         let count = self.library_rows.as_ref().map_or(0, |r| r.total);
+        let nova = self.song_echo_on(w, cx);
         let ms = self.model.curation.folder_duration_ms;
         let mins = (ms as f64 / 60000.).round() as usize;
         let duration = if ms == 0 {
@@ -284,6 +285,8 @@ impl LocalPagesView {
                    aria: &'static str,
                    action,
                    enabled: bool| {
+            let primary = nova && icon == "play";
+            let color = if primary { palette.on_accent } else { ink };
             let b = div()
                 .h(px(34.))
                 .flex()
@@ -295,25 +298,26 @@ impl LocalPagesView {
                 .border_color(border)
                 .text_size(px(12.))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(prime_icon(icon, px(13.), ink))
+                .when(nova, |d| d.border_0().h(px(40.)).bg(if primary { palette.primary } else { soft }).text_color(color))
+                .child(prime_icon(icon, px(13.), color))
                 .when(!label.is_empty(), |d| d.child(label));
             if enabled {
                 super::catalog_table::control(id.to_owned(), action, &self.actions)
                     .aria_label(aria)
-                    .child(b.hover(move |s| s.bg(soft)))
+                    .child(b.hover(move |s| if nova { s.opacity(0.84) } else { s.bg(soft) }))
                     .into_any_element()
             } else {
                 b.opacity(0.4).into_any_element()
             }
         };
-        div()
+        let title = div()
             .w_full()
             .flex()
             .flex_wrap()
             .items_center()
             .justify_between()
             .gap(px(16.))
-            .px(px(32.))
+            .px(px(if nova { 0. } else { 32. }))
             .pt(px(4.))
             .text_color(ink)
             .child(
@@ -349,6 +353,7 @@ impl LocalPagesView {
                     .child(
                         div()
                             .flex()
+                            .when(nova, |d| d.flex_wrap())
                             .gap(px(8.))
                             .child(btn(
                                 "sl-play-all",
@@ -367,32 +372,35 @@ impl LocalPagesView {
                                 count > 0,
                             )),
                     ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(8.))
-                    .items_center()
-                    .child(btn(
-                        "sl-folder-back",
-                        "arrow-left",
-                        "",
-                        l(locale, "返回文件夹", "Back to Folders"),
-                        LocalPagesAction::Curation(CurationAction::OpenFolder(None)),
-                        true,
-                    ))
-                    .child(btn(
-                        "sl-refresh",
-                        "refresh",
-                        "",
-                        l(locale, "刷新", "Refresh"),
-                        LocalPagesAction::RefreshLibrary,
-                        true,
-                    ))
-                    .child(super::album_detail::catalog_filters(self, dark, w, cx))
-                    .child(search),
-            )
-            .into_any_element()
+            );
+        let tools = div()
+            .flex()
+            .flex_wrap()
+            .gap(px(8.))
+            .items_center()
+            .child(btn(
+                "sl-folder-back",
+                "arrow-left",
+                "",
+                l(locale, "返回文件夹", "Back to Folders"),
+                LocalPagesAction::Curation(CurationAction::OpenFolder(None)),
+                true,
+            ))
+            .child(btn(
+                "sl-refresh",
+                "refresh",
+                "",
+                l(locale, "刷新", "Refresh"),
+                LocalPagesAction::RefreshLibrary,
+                true,
+            ))
+            .child(super::album_detail::catalog_filters(self, dark, w, cx))
+            .child(search);
+        if nova {
+            let band = self.folder_detail_band(title, w, cx);
+            div().w_full().flex().flex_col().gap(px(20.)).child(band).child(tools).into_any_element()
+        } else {
+            title.child(tools).into_any_element()
+        }
     }
 }

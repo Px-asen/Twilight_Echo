@@ -46,27 +46,29 @@ pub(super) async fn run(
         restored.track_activation_mode == TrackActivationMode::DoubleClick
             && restored.home_page_mode == HomePageMode::Local
     );
-    // Streaming, launch at login, language, close policy, then the welcome button.
+    // Streaming, launch at login, close policy, then the single welcome tour.
     // Visit launch-at-login without activating it; the real user's OS startup setting is untouched.
-    for _ in 0..5 {
+    super::super::lyrics_settings_probe::anchor(h, "onboarding", cx).await?;
+    for _ in 0..4 {
         press(h, "tab", cx)?;
     }
+    frame(h, cx).await?;
+    snap(h, "general-actions", out, SettingsSectionKey::General, cx)?;
     press(h, "enter", cx)?;
     frame(h, cx).await?;
-    h.update(cx, |v, w, cx| {
+    let setup = h.update(cx, |v, w, cx| {
         hidden(w)?;
-        anyhow::ensure!(
-            v.dialogs_host.read(cx).model.active_dialog == Some(DialogKind::OnboardingWizard),
-            "keyboard did not open welcome wizard"
-        );
+        anyhow::ensure!(v.welcome_active(), "keyboard did not open the welcome screen");
+        let with_setup = v.welcome_setup().is_some_and(|view| view.read(cx).setup().is_some());
+        anyhow::ensure!(with_setup, "welcome replay is missing its setup chapters");
         w.render_to_image()?
             .save(out.join("gpui-general-welcome.png"))?;
-        Ok::<_, anyhow::Error>(())
+        Ok::<_, anyhow::Error>(with_setup)
     })??;
     fs::write(
         out.join("general-readback.json"),
         serde_json::to_vec_pretty(
-            &serde_json::json!({"hidden":true,"trackActivationMode":restored.track_activation_mode,"homePageMode":restored.home_page_mode,"welcomeOpened":true}),
+            &serde_json::json!({"hidden":true,"trackActivationMode":restored.track_activation_mode,"homePageMode":restored.home_page_mode,"welcomeOpened":true,"setup":setup}),
         )?,
     )?;
     Ok(())

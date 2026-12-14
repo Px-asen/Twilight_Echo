@@ -220,6 +220,7 @@ mod tests {
         view.library_rows = Some(LibraryRowsSource {
             total: 100_000,
             sample: None,
+            read_render: None,
             read: Arc::new(|_| Ok(Vec::new())),
         });
         view.selection = SelectionLeaseManager::new(100_000, 7, 2);

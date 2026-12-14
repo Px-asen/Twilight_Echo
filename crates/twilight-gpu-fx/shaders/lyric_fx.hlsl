@@ -73,33 +73,31 @@ float4 lyric_blur_ps(LyricVSOut input) : SV_Target {
 // Clip and saturate only the composited output. Neighbouring samples still contribute
 // to the blurred backdrop; text and icons painted after this pass stay sharp.
 cbuffer BackdropFilterParams : register(b0) {
-    float4 filter_kernel;
+    float2 filter_uv_step; // input UV per output pixel, including odd-sized reductions
+    float2 filter_axis;    // one source texel along the blur axis
     float4 filter_rect;
-    float4 filter_style; // radius, saturation, clamp samples to rect
-    float4 filter_viewport;
+    float4 filter_style; // radius, saturation, centre weight, unused
+    float4 filter_limits;
+    float4 filter_pairs[3]; // two (offset, weight) pairs per register
 };
+float4 backdrop_texel(float2 uv) {
+    return t_lyric_tex.SampleLevel(s_lyric_linear, clamp(uv, filter_limits.xy, filter_limits.zw), 0);
+}
 float4 backdrop_sample(LyricVSOut input) {
-    float4 result = gaussian_sample(input, filter_kernel.xy, filter_kernel.z, filter_kernel.w);
-    if (filter_style.z >= 0.5f) {
-    // Interior pixel centres avoid sampling the antialiased outer contour.
-    // Extend those edge pixels for both passes so a narrow isolated row cannot
-    // acquire the neighbouring header or row colour through the Gaussian kernel.
-    float2 low = (ceil(filter_rect.xy) + 0.5f) / filter_viewport.xy;
-    float2 high = max(low, (floor(filter_rect.xy + filter_rect.zw) - 0.5f) / filter_viewport.xy);
-    float4 acc = 0.0f;
-    float weight_sum = 0.0f;
-    float s = max(filter_kernel.z, 0.25f);
-    [unroll]
-    for (int i = -6; i <= 6; i++) {
-        float offset = float(i) * (filter_kernel.w / 6.0f);
-        float weight = exp(-(offset * offset) / (2.0f * s * s));
-        float2 uv = clamp(input.uv + filter_kernel.xy * offset, low, high);
-        acc += t_lyric_tex.SampleLevel(s_lyric_linear, uv, 0) * weight;
-        weight_sum += weight;
+    float2 uv = input.position.xy * filter_uv_step;
+    float4 acc = backdrop_texel(uv);
+    // Reductions sample exactly between four input texels. The final enlargement
+    // is also just one bilinear read, after both blur axes have been resolved.
+    [branch] if (filter_style.z < 1.0f) {
+        acc *= filter_style.z;
+        [unroll]
+        for (int i = 0; i < 6; i++) {
+            float2 pair = (i % 2 == 0) ? filter_pairs[i / 2].xy : filter_pairs[i / 2].zw;
+            float2 delta = filter_axis * pair.x;
+            acc += (backdrop_texel(uv - delta) + backdrop_texel(uv + delta)) * pair.y;
+        }
     }
-        result = acc / max(weight_sum, 1e-5f);
-    }
-    return result;
+    return acc;
 }
 float4 backdrop_blur_ps(LyricVSOut input) : SV_Target {
     return backdrop_sample(input);

@@ -142,7 +142,7 @@ async function main() {
     await click('settings-language-trigger');await click('settings-language-opt-2');await until(()=>persisted().language==='en-US'&&ui()?.languageUi?.title==='Language','English setting applies')
     capture('language-english')
     const languageBlocker=path.join(profile,'data/settings.json.tmp');fs.mkdirSync(languageBlocker)
-    await click('settings-language-trigger');await click('settings-language-opt-1');await until(()=>ui()?.error?.includes('保存设置失败'),'language failure feedback');assert.equal(persisted().language,'en-US');assert.equal(ui().languageUi.title,'Language');fs.rmdirSync(languageBlocker)
+    await click('settings-language-trigger');await click('settings-language-opt-1');await until(()=>ui()?.error?.includes('Could not save settings:'),'language failure feedback');assert.equal(persisted().language,'en-US');assert.equal(ui().languageUi.title,'Language');fs.rmdirSync(languageBlocker)
     await click('settings-language-trigger');await click('settings-language-opt-1');await until(()=>persisted().language==='zh-CN'&&ui()?.languageUi?.title==='语言','Chinese retry')
     capture('general-double')
     await click('tb-settings');await click('tb-menu');await click('nav-child-allSongs');await until(()=>ui()?.page==='allSongs','song list')

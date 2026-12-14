@@ -378,6 +378,11 @@ impl Element for UniformList {
             });
             handle.deferred_scroll_to_item.take()
         });
+        if shared_scroll_to_item.is_some()
+            && let Some(input) = &self.interactivity.scroll_input
+        {
+            input.borrow_mut().cancel();
+        }
 
         self.interactivity.prepaint(
             global_id,

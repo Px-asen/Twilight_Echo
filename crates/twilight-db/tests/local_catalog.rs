@@ -35,6 +35,71 @@ fn count(db: &TwilightDb, sql: &str) -> i64 {
 fn scan(db: &TwilightDb, t: &TrackInput) {
     commit_scanned_library(db, &[file(t)], &[], std::slice::from_ref(t)).unwrap()
 }
+
+#[test]
+fn collection_images_follow_confirmed_credits_and_current_permissions() {
+    use twilight_db::{
+        album_browse::{Browser, collection_artwork::Picture},
+        collection_view::Kind,
+    };
+    let db = TwilightDb::open_in_memory().unwrap();
+    scan(&db, &track("duet", "D:/Music/duet.flac"));
+    let browser = Browser::new(db.clone());
+    db.write(|tx| {
+        for (title, kind, id) in [("AC/DC", "artist", "11"), ("Guest", "artist", "22"), ("Ｎight", "release", "33")] {
+            let entity: String = tx.query_row("SELECT id FROM catalog_entities WHERE kind=? AND title=?", params![kind, title], |r| r.get(0))?;
+            tx.execute("INSERT INTO metadata_identity_links VALUES(?1,?2,?3,1,?1,'confirmed')", params![id,entity,kind])?;
+            tx.execute("INSERT INTO metadata_identity_refs VALUES('ncm',?1,'native',?2,?2)", params![kind,id])?;
+            let fact = json!({"field":"artwork", "scope":kind, "providerContext":"granted",
+                "targetRef":{"provider":"ncm","kind":kind,"idType":"native","value":id},
+                "resource":format!("https://p3.music.126.net/photo/{id}.jpg"),
+                "usage":{"display":true,"cache":true,"crossSource":true,"export":false}});
+            tx.execute("INSERT INTO metadata_facts VALUES(?1,'platform.ncm','artwork',?2,?3)", params![id,kind,fact.to_string()])?;
+        }
+        Ok(())
+    }).unwrap();
+    let artists = || browser.collection_artwork(Kind::Artists).unwrap().1;
+    assert!(artists().is_empty());
+    browser.set_provider_contexts([("ncm".into(), "granted".into())].into());
+    let pictures = artists();
+    assert_eq!(pictures.len(), 2);
+    for (name, id) in [("AC/DC", "11"), ("Guest", "22")] {
+        let key: String = db.read(|c| Ok(c.query_row("SELECT artist_key FROM artists WHERE name=?", [name], |r| r.get(0))?)).unwrap();
+        assert!(matches!(&pictures[&key], Picture::Provider(url) if url.ends_with(&format!("/{id}.jpg"))));
+    }
+    let (token, albums) = browser.collection_artwork(Kind::Albums).unwrap();
+    assert!(matches!(albums.values().next(), Some(Picture::Provider(url)) if url.ends_with("/33.jpg")));
+    browser.set_provider_contexts([("ncm".into(), "wrong-account".into())].into());
+    assert!(browser.observe_display(&token).is_err());
+    assert!(artists().is_empty());
+    browser.set_provider_contexts([("ncm".into(), "granted".into())].into());
+    let mut another = track("other", "D:/Music/other.flac");
+    another.artist = "Guest".to_owned();
+    scan(&db, &another);
+    db.write(|tx| {
+        tx.execute("INSERT INTO metadata_identity_links SELECT 'conflict',a.artist_id,'artist',1,'different','confirmed'
+            FROM catalog_source_artists a JOIN catalog_sources s ON s.id=a.source_id WHERE s.track_id='other'", [])?;
+        Ok(())
+    }).unwrap();
+    let unambiguous = artists();
+    assert_eq!(unambiguous.len(), 1);
+    assert!(matches!(unambiguous.values().next(), Some(Picture::Provider(url)) if url.ends_with("/11.jpg")));
+    db.write(|tx| {
+        tx.execute_batch("DELETE FROM metadata_identity_links WHERE id='conflict';
+            UPDATE metadata_facts SET payload=json_set(payload,'$.usage.expiresAt',1) WHERE target_id='11';
+            UPDATE metadata_facts SET payload=json_set(payload,'$.resource','https://p3.music.126.net/x/18686200114669622.jpg') WHERE target_id='22';
+            UPDATE metadata_identity_links SET state='detached',target_id=NULL WHERE id='33';")?;
+        Ok(())
+    }).unwrap();
+    assert!(artists().is_empty());
+    assert!(browser.collection_artwork(Kind::Albums).unwrap().1.is_empty());
+    db.write(|tx| {
+        tx.execute_batch(r#"UPDATE metadata_facts SET payload=json_remove(payload,'$.usage.expiresAt') WHERE target_id='11';
+            INSERT INTO metadata_artwork_overrides SELECT entity_id,'{"mode":"clear"}' FROM metadata_identity_links WHERE id='11';"#)?;
+        Ok(())
+    }).unwrap();
+    assert!(matches!(artists().values().next(), Some(Picture::Hidden)));
+}
 fn cue(t: &mut TrackInput, start: f64, end: f64) {
     t.cue_sheet_key = Some("sheet".into());
     t.cue_track_no = Some(1);

@@ -81,69 +81,17 @@ impl SettingsPageView {
             local_audio_menu
         };
 
-        let section_heading = |title: &'static str| {
-            div()
-                .text_size(px(14.0))
-                .line_height(px(21.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(ink)
-                .mb(px(6.0))
-                .child(title)
-        };
-
-        // SettingsLayout.css: only path rows stack at the 900px category breakpoint.
+        let section_heading = |title: &str| super::helpers::group_heading(title, ink).mb(px(8.));
         let compact_paths = window.viewport_size().width <= px(900.);
-        let row_item = |id: &'static str,
-                        title: &str,
-                        sub: &str,
-                        right: AnyElement,
-                        has_border: bool| {
-            let stacked = compact_paths && matches!(id,"download-directory"|"cache-directory");
-            self.target(
-                id,
-                div()
-                    .w_full()
-                    .child(
-                        div()
-                            .w_full()
-                            .px(px(16.0))
-                            .py(px(14.0))
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(24.0))
-                            .when(stacked,|d|d.flex_col().items_stretch().gap(px(12.)))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(4.0))
-                                    .flex_1()
-                                    .when(stacked,|d|d.flex_none())
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .text_size(px(15.0))
-                                            .line_height(px(21.0))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(ink)
-                                            .child(title.to_owned()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(12.0))
-                                            .line_height(px(19.8))
-                                            .text_color(muted)
-                                            .child(sub.to_owned()),
-                                    ),
-                            )
-                            .child(div().flex_shrink_0().when(stacked,|d|d.w_full()).child(right)),
-                    )
-                    .when(has_border, |this| {
-                        this.child(div().h(px(1.0)).w_full().bg(border_c))
-                    }),
-            )
+        let row_item = |id: &'static str, title: &str, sub: &str, right: AnyElement, has_border: bool| {
+            let stacked = compact_paths && matches!(id, "download-directory" | "cache-directory");
+            let copy = super::helpers::row_copy(title, sub, ink, muted)
+                .when(stacked, |d| d.flex_none());
+            let row = super::helpers::settings_row(copy, right)
+                .when(stacked, |d| d.flex_col().items_stretch().gap(px(12.)));
+            self.target(id, div().w_full().child(row).when(has_border, |d| {
+                d.child(div().h(px(1.)).w_full().bg(border_c))
+            }))
         };
 
         let path_box = |display: String| {

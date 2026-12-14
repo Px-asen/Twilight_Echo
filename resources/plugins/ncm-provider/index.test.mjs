@@ -84,6 +84,27 @@ test('recording identity search is anonymous, exact-precision, bounded and exclu
   } finally { ncmProvider.deactivate() }
 })
 
+test('empty collaboration searches retry once without changing identity evidence or mixing pages', async () => {
+  const queries = []
+  const provider = await activateProvider(async (path, cookie) => {
+    assert.equal(cookie, '')
+    const query = parseRequest(path).searchParams.get('keywords')
+    queries.push(query)
+    if (query === 'Song A B') return { code: 200, result: { songCount: 18, songs: [
+      { id: 42, name: 'Song (Live)', dt: 200125, ar: [{ id: 2, name: 'Other' }], al: { id: 77, name: 'Edition' } }
+    ] } }
+    return { code: 200, result: { songCount: 0 } }
+  })
+  try {
+    const page = await provider.searchRecordingIdentities('Song (feat. B) A/B')
+    assert.equal(page.total, null)
+    assert.equal(page.items[0].title, 'Song (Live)')
+    assert.equal(page.items[0].artists[0].name, 'Other')
+    await provider.searchRecordingIdentities('Song (feat. B) A/B', 10, 10)
+    assert.deepEqual(queries, ['Song (feat. B) A/B', 'Song A B', 'Song (feat. B) A/B'])
+  } finally { ncmProvider.deactivate() }
+})
+
 test('public metadata does not attach a saved account, preserves missing guest IDs and stops on rate limits', async () => {
   let calls = 0
   const provider = await activateProvider(async (_path, cookie) => {
@@ -151,6 +172,8 @@ test('metadata portraits use artist avatar first, permit image-only details and 
     assert.equal(result.metadata.artwork[0].url, 'https://music.163.com/#/artist?id=42')
     assert.equal(result.metadata.artwork[0].license, '')
     assert.equal(result.metadata.artwork[0].usage, undefined)
+    artist = { id: 42, name: 'Artist', avatar: 'https://p3.music.126.net/default/18686200114669622.jpg', img1v1Url: avatar }
+    assert.equal((await provider.fetchArtistMetadata('42')).metadata.artwork[0].resource, avatar.replace('http:', 'https:'))
     for (const bad of ['https://evil.example/portrait/123.jpg', 'https://p4.music.126.net/portrait/123.jpg?token=secret',
       'https://user:secret@p4.music.126.net/portrait/123.jpg', 'file:///tmp/123.jpg']) {
       artist = { id: 42, name: 'Artist', avatar: bad, album: { picUrl: avatar } }

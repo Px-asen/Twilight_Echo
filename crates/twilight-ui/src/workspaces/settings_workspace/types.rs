@@ -36,11 +36,23 @@ pub enum SettingsSectionKey {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SettingsSectionGroup {
     Start,
-    Interface,
     Sound,
+    Interface,
     Library,
-    Connect,
     System,
+}
+
+impl SettingsSectionGroup {
+    pub fn localized_label(self, locale: crate::locale::UiLocale) -> &'static str {
+        use crate::locale::l;
+        match self {
+            Self::Start => l(locale, "日常操作", "Everyday Controls"),
+            Self::Sound => l(locale, "播放体验", "Listening"),
+            Self::Interface => l(locale, "界面定制", "Personalization"),
+            Self::Library => l(locale, "音乐管理", "Music Management"),
+            Self::System => l(locale, "系统与服务", "System & Services"),
+        }
+    }
 }
 
 /// Metadata entry matching `SettingsSectionInfo` in `types.ts`.
@@ -55,13 +67,14 @@ pub struct SettingsSectionInfo {
     pub icon: ThemeIconSlot,
 }
 
-/// Complete list of all 12 canonical settings sections.
+/// Navigation order for the rail, compact menu, keyboard and overview directory.
+/// Keep each group contiguous; section IDs are independent of their position.
 pub const ALL_SETTINGS_SECTIONS: &[SettingsSectionInfo] = &[
     SettingsSectionInfo {
         key: SettingsSectionKey::Overview,
         id_str: "overview",
         label: "概览",
-        description: "一眼看清当前状态，常用开关和全部设置都从这里出发。",
+        description: "当前状态、常用控制与全部设置。",
         group: SettingsSectionGroup::Start,
         keywords: "overview summary quick setup home",
         icon: ThemeIconSlot::NavigationHome,
@@ -70,10 +83,37 @@ pub const ALL_SETTINGS_SECTIONS: &[SettingsSectionInfo] = &[
         key: SettingsSectionKey::General,
         id_str: "general",
         label: "通用",
-        description: "语言、启动方式、关闭窗口行为与日常操作习惯。",
+        description: "界面语言、首页内容、列表操作与窗口行为。",
         group: SettingsSectionGroup::Start,
-        keywords: "general language launch login tray",
+        keywords: "general language home launch login tray 启动",
         icon: ThemeIconSlot::NavigationSettings,
+    },
+    SettingsSectionInfo {
+        key: SettingsSectionKey::Hotkeys,
+        id_str: "hotkeys",
+        label: "快捷键",
+        description: "应用内快捷键、全局组合键与系统媒体键。",
+        group: SettingsSectionGroup::Start,
+        keywords: "hotkeys shortcut keybind global media keys",
+        icon: ThemeIconSlot::NavigationFavorite,
+    },
+    SettingsSectionInfo {
+        key: SettingsSectionKey::Playback,
+        id_str: "playback",
+        label: "播放与音效",
+        description: "播放习惯、输出设备、曲目衔接与 DSP 音效。",
+        group: SettingsSectionGroup::Sound,
+        keywords: "playback dsp audio engine device wasapi crossfeed eq 音频引擎",
+        icon: ThemeIconSlot::PlaybackVolume,
+    },
+    SettingsSectionInfo {
+        key: SettingsSectionKey::Lyrics,
+        id_str: "lyrics",
+        label: "歌词",
+        description: "歌词来源、播放页歌词与桌面歌词。",
+        group: SettingsSectionGroup::Sound,
+        keywords: "lyrics amll translation desktop lyrics ttml",
+        icon: ThemeIconSlot::PlaybackQueue,
     },
     SettingsSectionInfo {
         key: SettingsSectionKey::Appearance,
@@ -88,45 +128,27 @@ pub const ALL_SETTINGS_SECTIONS: &[SettingsSectionInfo] = &[
         key: SettingsSectionKey::Interface,
         id_str: "interface",
         label: "播放器界面",
-        description: "播放条的形态、显示方式与按钮编排，以及迷你播放器。",
+        description: "播放条、播放页、按钮布局与迷你播放器。",
         group: SettingsSectionGroup::Interface,
         keywords: "interface player bar mini player layout",
         icon: ThemeIconSlot::NavigationLayers,
     },
     SettingsSectionInfo {
-        key: SettingsSectionKey::Lyrics,
-        id_str: "lyrics",
-        label: "歌词",
-        description: "歌词来源、播放页歌词样式与桌面歌词。",
-        group: SettingsSectionGroup::Interface,
-        keywords: "lyrics amll translation desktop lyrics ttml",
-        icon: ThemeIconSlot::PlaybackQueue,
-    },
-    SettingsSectionInfo {
-        key: SettingsSectionKey::Playback,
-        id_str: "playback",
-        label: "播放与音效",
-        description: "播放习惯、输出设备、音频引擎与 DSP 声音处理。",
-        group: SettingsSectionGroup::Sound,
-        keywords: "playback dsp audio engine device wasapi crossfeed eq",
-        icon: ThemeIconSlot::PlaybackVolume,
-    },
-    SettingsSectionInfo {
         key: SettingsSectionKey::Library,
         id_str: "library",
         label: "媒体库",
-        description: "扫描文件夹、实时监控、歌曲资料补全与媒体库维护。",
+        description: "文件夹扫描、实时监控与歌曲资料补全。",
         group: SettingsSectionGroup::Library,
-        keywords: "library folders scan watch metadata musicbrainz",
+        keywords: "library folders scan watch metadata musicbrainz 媒体库维护",
         icon: ThemeIconSlot::LibraryFolder,
     },
     SettingsSectionInfo {
         key: SettingsSectionKey::Storage,
         id_str: "storage",
         label: "下载与缓存",
-        description: "下载位置与文件命名，缓存目录、缓存类型与空间清理。",
+        description: "下载位置、文件命名、缓存管理与清理。",
         group: SettingsSectionGroup::Library,
-        keywords: "storage cache download naming cleanup",
+        keywords: "storage cache download naming cleanup 缓存目录 缓存类型 空间清理",
         icon: ThemeIconSlot::NavigationCloud,
     },
     SettingsSectionInfo {
@@ -134,26 +156,17 @@ pub const ALL_SETTINGS_SECTIONS: &[SettingsSectionInfo] = &[
         id_str: "connections",
         label: "连接与集成",
         description: "系统媒体控制、网易云账号、远程控制与网络代理。",
-        group: SettingsSectionGroup::Connect,
+        group: SettingsSectionGroup::System,
         keywords: "connections smtc bridge proxy netease remote",
         icon: ThemeIconSlot::NavigationNetwork,
-    },
-    SettingsSectionInfo {
-        key: SettingsSectionKey::Hotkeys,
-        id_str: "hotkeys",
-        label: "快捷键",
-        description: "应用内快捷键、全局组合键与系统媒体键。",
-        group: SettingsSectionGroup::Connect,
-        keywords: "hotkeys shortcut keybind global media keys",
-        icon: ThemeIconSlot::NavigationFavorite,
     },
     SettingsSectionInfo {
         key: SettingsSectionKey::System,
         id_str: "system",
         label: "系统与维护",
-        description: "运行性能、日志诊断、备份恢复、插件与开发者选项。",
+        description: "运行性能、备份恢复、插件与日志诊断。",
         group: SettingsSectionGroup::System,
-        keywords: "system performance hardware acceleration backup diagnostics plugins",
+        keywords: "system performance hardware acceleration backup diagnostics plugins 开发者选项",
         icon: ThemeIconSlot::NavigationPlugin,
     },
     SettingsSectionInfo {
@@ -183,7 +196,7 @@ impl SettingsSectionInfo {
             SettingsSectionKey::Storage => "Downloads & Cache",
             SettingsSectionKey::Connections => "Connections",
             SettingsSectionKey::Hotkeys => "Shortcuts",
-            SettingsSectionKey::System => "System & Maintenance",
+            SettingsSectionKey::System => "Maintenance",
             SettingsSectionKey::Updates => "About",
         }
     }
@@ -194,22 +207,22 @@ impl SettingsSectionInfo {
         }
         match self.key {
             SettingsSectionKey::Overview => {
-                "See current status at a glance, with quick switches and every setting."
+                "Current status, quick controls and all settings."
             }
             SettingsSectionKey::General => {
-                "Language, startup behavior, window close action, and daily habits."
+                "Language, Home, list actions and window behavior."
             }
             SettingsSectionKey::Appearance => {
                 "Themes and colors, background materials, typography, and UI density."
             }
             SettingsSectionKey::Interface => {
-                "Player bar style, layout, button arrangement, and mini player."
+                "Player bar, Now Playing, button layout and mini player."
             }
             SettingsSectionKey::Lyrics => {
                 "Lyrics sources, Now Playing lyrics styling, and desktop lyrics."
             }
             SettingsSectionKey::Playback => {
-                "Playback habits, output device, audio engine, and DSP processing."
+                "Playback, output devices, transitions and DSP."
             }
             SettingsSectionKey::Library => {
                 "Music folders, file watching, metadata enrichment, and maintenance."
@@ -224,7 +237,7 @@ impl SettingsSectionInfo {
                 "In-app shortcuts, global hotkeys, and system media keys."
             }
             SettingsSectionKey::System => {
-                "Performance, logs & diagnostics, backups, plugins, and developer options."
+                "Performance, backups, plugins and diagnostics."
             }
             SettingsSectionKey::Updates => "Version info, software updates, and project support.",
         }
@@ -302,8 +315,9 @@ pub struct SettingsSearchItem {
 pub const DEFAULT_SETTINGS_SEARCH_ITEMS: &[SettingsSearchItem] =
     include!("../settings_search_data.rs");
 
-/// Rank the fixed source index with the same title/exact/keyword priorities as Electron.
+/// Exact section names open that page; a group name lists its pages in navigation order.
 pub fn search_settings_items(query: &str) -> Vec<SettingsSearchItem> {
+    use crate::locale::UiLocale::{EnUs, ZhCn};
     let query = query.trim().to_lowercase();
     if query.is_empty() {
         return Vec::new();
@@ -312,11 +326,12 @@ pub fn search_settings_items(query: &str) -> Vec<SettingsSearchItem> {
         .iter()
         .filter_map(|item| {
             let title = item.title.to_lowercase();
-            let score = if title == query {
+            let english = super::navigation::localized_search_title(item, EnUs).to_lowercase();
+            let score = if title == query || english == query {
                 4.
-            } else if title.starts_with(&query) {
+            } else if title.starts_with(&query) || english.starts_with(&query) {
                 3.
-            } else if title.contains(&query) {
+            } else if title.contains(&query) || english.contains(&query) {
                 2.
             } else if item.keywords.to_lowercase().contains(&query) {
                 1.
@@ -334,9 +349,14 @@ pub fn search_settings_items(query: &str) -> Vec<SettingsSearchItem> {
             continue;
         }
         let title = section.label.to_lowercase();
-        let score = if title == query {
-            2.5
-        } else if title.contains(&query) {
+        let english = section.localized_label(EnUs).to_lowercase();
+        let score = if title == query || english == query {
+            5.
+        } else if section.key != SettingsSectionKey::Overview
+            && [ZhCn, EnUs].iter().any(|&locale| section.group.localized_label(locale).to_lowercase() == query)
+        {
+            3.5
+        } else if title.contains(&query) || english.contains(&query) {
             1.5
         } else if format!("{} {}", section.description, section.keywords)
             .to_lowercase()
@@ -574,6 +594,8 @@ pub struct SettingsPageModel {
     pub track_activation_mode: String,
     #[serde(default)]
     pub home_page_mode: String,
+    /// `nova` or `classic`.
+    pub frontend_edition: String,
     #[serde(default)]
     pub window_lifecycle: WindowLifecycleModel,
     #[serde(default)]
@@ -719,6 +741,7 @@ impl Default for SettingsPageModel {
             close_to_tray: true,
             track_activation_mode: "singleClick".into(),
             home_page_mode: "auto".into(),
+            frontend_edition: "nova".into(),
             window_lifecycle: WindowLifecycleModel::default(),
             appearance: AppearanceSettingsModel::default(),
             use_cover_theme: false,
@@ -1142,6 +1165,10 @@ pub enum GeneralSettingsCommand {
     Language(String),
     TrackActivation(String),
     HomeMode(String),
+    /// `nova` or `classic`.
+    FrontendEdition(String),
+    /// Plays the welcome screen again over the app.
+    ReplayWelcome,
 }
 
 #[derive(Debug,Clone,PartialEq,Serialize,Deserialize)]

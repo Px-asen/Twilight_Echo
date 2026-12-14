@@ -98,6 +98,15 @@ fn genre_and_song_search_choose_whole_collections_and_separate_credits() {
         ["Album 2", "Album 10"]
     );
     assert_eq!(names(&db, Kind::Artists, state, ""), ["Mira", "Nils"]);
+    let unfiltered = State {
+        genre: Some(" ".into()),
+        ..Default::default()
+    };
+    let s = collection_view::query(&db, Kind::Artists, &unfiltered, "needle", ";/").unwrap();
+    assert_eq!(s.items.len(), 4);
+    let mira = s.items.iter().find(|i| i.summary.name == "Mira").unwrap();
+    assert_eq!(mira.summary.track_count, 3);
+    assert_eq!(mira.added_at, 90);
     assert_eq!(
         names(
             &db,

@@ -56,14 +56,15 @@ pub fn read(rt: &TwilightRuntime) -> anyhow::Result<HomeShelves> {
         });
     }
     if !recorded {
-        let mut first = LibraryView::open(
-            db.clone(),
+        let first = twilight_core::twilight_db::library::query_track_preview(
+            db,
             &LibraryQuery {
                 sort: LibrarySort::RowOrder,
                 ..Default::default()
             },
+            6,
         )?;
-        for (_, track) in first.rows(0..6)? {
+        for track in first {
             let t = covers.track(&track);
             rank.push(HomeRank {
                 key: t.id.clone(),

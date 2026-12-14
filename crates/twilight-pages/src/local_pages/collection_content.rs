@@ -1,7 +1,6 @@
-use super::super::{LocalPagesAction, LocalPagesActions, LocalPagesView, focus::CurationAction};
+use super::super::{LocalPagesAction, LocalPagesActions, LocalPagesView, focus::CurationAction, folder_echo, shelf_echo};
 use super::{Kind, css};
 use gpui::{prelude::*, *};
-use twilight_theme::native_style::Element as Node;
 use twilight_ui::native_style_scope::{current, scope};
 use twilight_ui::{ActiveLocaleState, ActiveThemeState, ThemeIcon, l};
 
@@ -10,18 +9,41 @@ struct PageBody {
     view: WeakEntity<LocalPagesView>,
     kind: Kind,
     search: FocusHandle,
+    /// Drawn as the Echo shelf rather than the classic grid.
+    echo: bool,
 }
 impl RenderOnce for PageBody {
     fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
         self.view
             .update(cx, |view, cx| {
-                let header = view.classification_toolbar(self.kind, self.search, w, cx);
+                // The header and the grid share one shelf: its colours, motion and featured item.
+                let shelf = self.echo.then(|| shelf_echo::Shelf::new(view, self.kind, w, cx));
+                let header = match &shelf {
+                    Some(shelf) => shelf.toolbar(view, self.search, w, cx),
+                    None => view.classification_toolbar(self.kind, self.search, w, cx),
+                };
+                let error = self.kind != Kind::Folders
+                    && view.grid_projection(self.kind == Kind::Albums).is_some_and(|projection| {
+                        projection.error.is_some()
+                            && (!projection.albums.is_empty() || !projection.artists.is_empty())
+                    });
+                let reload = error.then(|| match &shelf {
+                    Some(shelf) => shelf.reload_pill(view, w, cx),
+                    None => super::super::catalog_table::control(
+                        "collection-reload-visible".into(),
+                        LocalPagesAction::RefreshLibrary,
+                        &view.actions,
+                    )
+                    .child(l(ActiveLocaleState::current(cx), "重试读取分类", "Retry Collection Load"))
+                    .into_any_element(),
+                });
                 let grid = Grid {
                     view: cx.entity().downgrade(),
                     kind: self.kind,
+                    shelf,
                 };
                 css::surface(
-                    div().w_full().min_w_0().child(header).child(grid),
+                    div().w_full().min_w_0().child(header).children(reload).child(grid),
                     "div",
                     &["grid-view"],
                 )
@@ -34,11 +56,12 @@ impl RenderOnce for PageBody {
 struct Grid {
     view: WeakEntity<LocalPagesView>,
     kind: Kind,
+    shelf: Option<shelf_echo::Shelf>,
 }
 impl RenderOnce for Grid {
     fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
         self.view
-            .update(cx, |v, cx| v.classification_grid(self.kind, w, cx))
+            .update(cx, |v, cx| v.classification_grid(self.kind, self.shelf.as_ref(), w, cx))
             .unwrap_or_else(|_| div().into_any_element())
     }
 }
@@ -49,6 +72,8 @@ struct Item {
     artist: String,
     date: Option<String>,
     count: usize,
+    /// An artist's albums, or a folder's minutes.
+    extra: usize,
     cover: Option<String>,
 }
 
@@ -67,8 +92,12 @@ impl LocalPagesView {
             view: cx.entity().downgrade(),
             kind,
             search,
+            echo: self.song_echo_on(w, cx),
         };
         let scroll = self.grid_scroll.0.borrow().base_handle.clone();
+        if body.echo {
+            return folder_echo::page(body, &scroll, w, cx);
+        }
         let observed = scroll.clone();
         let weak = cx.entity().downgrade();
         let overflow = w.use_keyed_state("classification-scroll-overflow", cx, |_, _| true);
@@ -159,6 +188,18 @@ impl LocalPagesView {
             )
             .into_any_element()
     }
+    pub(in crate::local_pages) fn collection_cover(&self, kind: Kind, id: &str, local: Option<&str>) -> Option<String> {
+        if kind != Kind::Folders
+            && let Some(grid) = self.grid_projection(kind == Kind::Albums)
+            && let Some(origin) = grid.artwork.get(id)
+            && let Some(broker) = self.playlist_artwork.as_ref()
+            && let Some(uri) = origin.observe(broker)
+        {
+            return Some(uri.to_string());
+        }
+        local.map(str::to_owned)
+    }
+
     pub(in crate::local_pages) fn grid_projection(
         &self,
         albums: bool,
@@ -172,6 +213,7 @@ impl LocalPagesView {
     fn classification_grid(
         &self,
         kind: Kind,
+        shelf: Option<&shelf_echo::Shelf>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -182,7 +224,12 @@ impl LocalPagesView {
         let projection = (kind != Kind::Folders)
             .then(|| self.grid_projection(kind == Kind::Albums))
             .flatten();
-        if let Some(m) = projection.filter(|m| m.loading || m.error.is_some()) {
+        if let Some(m) = projection.filter(|m| {
+            (m.loading || m.error.is_some()) && m.albums.is_empty() && m.artists.is_empty()
+        }) {
+            if let Some(shelf) = shelf {
+                return shelf.waiting(self, m.error.clone(), w, cx);
+            }
             let retry = self.actions.clone();
             return css::surface(
                 div()
@@ -220,22 +267,25 @@ impl LocalPagesView {
             Kind::Artists => artists.len(),
             Kind::Folders => folders.len(),
         };
-        let indices = (0..len)
-            .filter(|&i| {
-                projection.is_some()
-                    || query.is_empty()
-                    || match kind {
-                        Kind::Albums => {
-                            albums[i].title.to_lowercase().contains(&query)
-                                || albums[i].artist.to_lowercase().contains(&query)
-                        }
-                        Kind::Artists => artists[i].name.to_lowercase().contains(&query),
-                        Kind::Folders => true,
+        // The database projection already has the filtered row order.
+        let indices = (projection.is_none() && !query.is_empty() && kind != Kind::Folders)
+            .then(|| {
+                (0..len).filter(|&i| match kind {
+                    Kind::Albums => {
+                        albums[i].title.to_lowercase().contains(&query)
+                            || albums[i].artist.to_lowercase().contains(&query)
                     }
-            })
-            .collect::<Vec<_>>();
-        if indices.is_empty() {
+                    Kind::Artists => artists[i].name.to_lowercase().contains(&query),
+                    Kind::Folders => true,
+                }).collect::<Vec<_>>()
+            });
+        let count = indices.as_ref().map_or(len, Vec::len);
+        let item_at = |index: usize| indices.as_ref().map_or(index, |indices| indices[index]);
+        if count == 0 {
             let narrowed = !query.is_empty() || projection.is_some_and(|m| m.state.genre.is_some());
+            if let Some(shelf) = shelf {
+                return shelf.empty(self, narrowed, w, cx);
+            }
             return css::surface(div().w_full().h(px(w.viewport_size().height.as_f32()*0.6)).flex().flex_col().items_center().justify_center()
                 .child(css::text("div",&["empty-text"],if narrowed{l(locale,"没有符合条件的分类","No Matching Items")}else{l(locale,"暂无内容","No Content Yet")}))
                 .child(css::text("div",&["empty-hint"],if narrowed{l(locale,"请更改流派筛选或搜索条件","Try changing your genre filter or search query")}else{l(locale,"打开左侧菜单，点击「导入歌曲」添加本地音乐。","Open the left sidebar and click \"Import Music\" to add local tracks.")})),"div",&["empty-state"]).into_any_element();
@@ -246,9 +296,13 @@ impl LocalPagesView {
             w.viewport_size().width.as_f32() - 106.
         };
         let context = current(w, cx).unwrap_or_else(|| css::document(&theme));
-        let g = css::geometry(&context, width, kind, w, cx);
+        let g = if shelf.is_some() {
+            shelf_echo::geometry(kind, width)
+        } else {
+            css::geometry(&context, width, kind, w, cx)
+        };
         let stride = g.height + g.gap_y;
-        let rows = indices.len().div_ceil(g.columns);
+        let rows = count.div_ceil(g.columns);
         let base = self.grid_scroll.0.borrow().base_handle.clone();
         let offset = -base.offset().y.as_f32();
         let top = if self.collection_grid_state.grid_top > 0. {
@@ -256,31 +310,21 @@ impl LocalPagesView {
         } else {
             68. + self.collection_grid_state.header_height + 14.
         };
+        let overscan = if shelf.is_some() { 2 } else { 3 };
         let first =
-            ((((offset - top).max(0.) / stride).floor() as usize).saturating_sub(3)).min(rows);
+            ((((offset - top).max(0.) / stride).floor() as usize).saturating_sub(overscan)).min(rows);
         let end = ((((offset - top + w.viewport_size().height.as_f32()).max(0.) / stride).ceil()
             as usize)
-            + 3)
+            + overscan)
         .min(rows);
         let name = |i: usize| match kind {
             Kind::Albums => albums[i].title.as_str(),
             Kind::Artists => artists[i].name.as_str(),
             Kind::Folders => folders[i].name.as_str(),
         };
-        let mut letters = [None; 27];
-        for (n, &i) in indices.iter().enumerate() {
-            let ch = super::super::song_list::initial_letter_bucket(name(i));
-            let b = if ch.is_ascii_uppercase() {
-                (ch as u8 - b'A') as usize
-            } else {
-                26
-            };
-            letters[b].get_or_insert(n);
-        }
         let active_index = ((((offset + 104. - top).max(0.) / stride).floor() as usize)
             * g.columns)
-            .min(indices.len() - 1);
-        let active = super::super::song_list::initial_letter_bucket(name(indices[active_index]));
+            .min(count - 1);
         let mut grid = div().w_full().flex().flex_col();
         if first > 0 {
             grid = grid.child(div().h(px(first as f32 * stride)).flex_shrink_0());
@@ -295,8 +339,8 @@ impl LocalPagesView {
             if row + 1 < rows {
                 line = line.mb(px(g.gap_y));
             }
-            for index in row * g.columns..((row + 1) * g.columns).min(indices.len()) {
-                let item = indices[index];
+            for index in row * g.columns..((row + 1) * g.columns).min(count) {
+                let item = item_at(index);
                 let item = match kind {
                     Kind::Albums => {
                         let a = &albums[item];
@@ -306,7 +350,8 @@ impl LocalPagesView {
                             artist: a.artist.clone(),
                             date: a.release_date.clone(),
                             count: a.track_count,
-                            cover: a.cover_url.clone(),
+                            extra: 0,
+                            cover: self.collection_cover(kind, &a.id, a.cover_url.as_deref()),
                         }
                     }
                     Kind::Artists => {
@@ -317,17 +362,19 @@ impl LocalPagesView {
                             artist: String::new(),
                             date: None,
                             count: a.track_count,
-                            cover: a.cover_url.clone(),
+                            extra: a.album_count,
+                            cover: self.collection_cover(kind, &a.id, a.cover_url.as_deref()),
                         }
                     }
                     Kind::Folders => {
                         let a = &folders[item];
                         Item {
                             id: a.path.clone(),
-                            title: a.name.to_lowercase(),
+                            title: if shelf.is_some() { a.name.clone() } else { a.name.to_lowercase() },
                             artist: String::new(),
                             date: None,
                             count: a.track_count,
+                            extra: (a.duration_ms / 60_000) as usize,
                             cover: a.cover_url.clone(),
                         }
                     }
@@ -339,6 +386,7 @@ impl LocalPagesView {
                     &g,
                     self.actions.clone(),
                     locale,
+                    shelf,
                     w,
                     cx,
                 ));
@@ -352,11 +400,19 @@ impl LocalPagesView {
                     .flex_shrink_0(),
             );
         }
-        let grid = css::surface(grid, "div", &["card-grid"])
+        let grid = if let Some(shelf) = shelf {
+            shelf.motion.schedule(w);
+            grid.into_any_element()
+        } else {
             // Virtual rows already include the computed row gap. The scope still
             // exposes the original grid to CSS without adding that gap twice.
-            .resolve_style(|e, s, w, _| css::extra(e, s, w).flex().flex_col().gap_y(px(0.)));
-        let classes = if kind == Kind::Folders {
+            css::surface(grid, "div", &["card-grid"])
+                .resolve_style(|e, s, w, _| css::extra(e, s, w).flex().flex_col().gap_y(px(0.)))
+                .into_any_element()
+        };
+        let classes = if shelf.is_some() {
+            vec!["echo-collection"]
+        } else if kind == Kind::Folders {
             vec!["collection-grid-layout"]
         } else {
             vec!["collection-grid-layout", "has-az-index"]
@@ -365,7 +421,23 @@ impl LocalPagesView {
             .relative()
             .w_full()
             .child(div().w_full().pr(px(g.rail + g.rail_gap)).child(grid));
+        let height = rows as f32 * stride - g.gap_y + g.pad_top + g.pad_bottom;
         if kind != Kind::Folders {
+            let letters = projection.and_then(|p| p.letter_offsets).unwrap_or_else(|| {
+                let mut letters = [None; 26];
+                for index in 0..count {
+                    let letter = super::super::song_list::initial_letter_bucket(name(item_at(index)));
+                    if letter.is_ascii_uppercase() {
+                        letters[(letter as u8 - b'A') as usize].get_or_insert(index);
+                    }
+                }
+                letters
+            });
+            let active = super::super::song_list::initial_letter_bucket(name(item_at(active_index)));
+            if let Some(shelf) = shelf {
+                let rail = shelf.rail(letters, active, top, stride, g.columns, offset, height, &base, w, cx);
+                host = host.child(rail);
+            } else {
             let page_top = css::number(&context.current_style(), "padding-top", 68., w);
             let sticky = page_top + (w.viewport_size().height.as_f32() / 2. - 238.).max(18.);
             let rail_top = (offset + sticky - top).max(0.);
@@ -414,6 +486,7 @@ impl LocalPagesView {
                     .w(px(g.rail))
             });
             host = host.child(rail);
+            }
         }
         let weak = cx.entity().downgrade();
         let key = format!(
@@ -423,12 +496,11 @@ impl LocalPagesView {
                 .unwrap_or_default()
         );
         let observed = base.clone();
-        let height = rows as f32 * stride - g.gap_y + g.pad_top + g.pad_bottom;
         css::surface(host,"div",&classes).resolve_style(|e,s,w,_|{let mut e=css::extra(e,s,w);e.style().display=Some(Display::Block);e})
             .observe_bounds(move|bounds,w,cx|{
                 let top=bounds.origin.y.as_f32()-observed.bounds().origin.y.as_f32()-observed.offset().y.as_f32();
                 twilight_ui::audit::record("collection-grid-host".into(),vec![bounds],cx);
-                if cx.try_global::<twilight_ui::audit::NativeUiAudit>().is_some(){cx.global_mut::<twilight_ui::audit::NativeUiAudit>().values.insert("collection-css-geometry".into(),serde_json::json!({"width":width,"columns":g.columns,"cardWidth":g.width,"cardHeight":g.height,"rowStride":stride,"rowGap":g.gap_y,"columnGap":g.gap_x,"gridTop":top,"totalHeight":height,"visible":[first*g.columns,(end*g.columns).min(indices.len())]}).to_string());}
+                if cx.try_global::<twilight_ui::audit::NativeUiAudit>().is_some(){cx.global_mut::<twilight_ui::audit::NativeUiAudit>().values.insert("collection-css-geometry".into(),serde_json::json!({"width":width,"columns":g.columns,"cardWidth":g.width,"cardHeight":g.height,"rowStride":stride,"rowGap":g.gap_y,"columnGap":g.gap_x,"gridTop":top,"totalHeight":height,"visible":[first*g.columns,(end*g.columns).min(count)]}).to_string());}
                 let _=weak.update(cx,|v,_|{let changed=v.collection_grid_state.key!=key;if changed{observed.set_offset(point(px(0.),px(0.)))}v.collection_grid_state.key=key.clone();v.collection_grid_state.grid_top=top;if changed{w.refresh()}});
             }).into_any_element()
     }
@@ -441,6 +513,7 @@ fn card(
     g: &css::Geometry,
     actions: LocalPagesActions,
     locale: twilight_ui::UiLocale,
+    shelf: Option<&shelf_echo::Shelf>,
     w: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
@@ -498,7 +571,19 @@ fn card(
             actions.dispatch(&action);
             cx.stop_propagation()
         })
-        .child(css::Before);
+        .when(shelf.is_none(), |d| d.child(css::Before));
+    if let Some(shelf) = shelf {
+        let pick = shelf_echo::Pick::new(
+            id,
+            item.title,
+            item.artist,
+            item.date.as_deref(),
+            item.count,
+            item.extra,
+            item.cover.as_deref(),
+        );
+        return shelf.card(card, pick, index, g, focus, w, cx);
+    }
     if kind == Kind::Albums {
         card = super::super::album_card::contents(card, super::super::album_card::Contents {
             title: item.title, artist: item.artist, date: item.date,
@@ -530,6 +615,7 @@ fn card(
                     .w_full()
                     .h(px(g.cover))
                     .object_fit(ObjectFit::Cover)
+                    .cached_thumbnail(px(cover_size))
                     .with_fallback(move || {
                         css::surface(
                             div()

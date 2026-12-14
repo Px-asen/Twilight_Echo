@@ -313,6 +313,28 @@ fn context_queue_insert_replaces_lookahead_without_restarting_native_audio() {
         std::thread::sleep(Duration::from_millis(25));
     }
     let before = engine.playback_info().unwrap();
+    assert!(
+        before.upcoming_track.as_ref().unwrap().replay_gain_track_db.is_none()
+    );
+    core.db()
+        .write(|tx| {
+            tx.execute(
+                "INSERT INTO track_ext (track_id, replaygain_json) VALUES (?1, '{\"trackGainDb\":-7}')
+                 ON CONFLICT(track_id) DO UPDATE SET replaygain_json = excluded.replaygain_json",
+                [&tracks[1].id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    core.playback().tick(now()).unwrap();
+    let refreshed = engine.playback_info().unwrap();
+    assert_eq!(
+        refreshed.upcoming_track.as_ref().unwrap().replay_gain_track_db,
+        Some(-7.0),
+    );
+    assert_eq!(refreshed.source, before.source);
+    assert!(refreshed.position >= before.position - 0.05);
+
     core.playback()
         .insert_library_tracks(&tracks[2..], true)
         .unwrap();

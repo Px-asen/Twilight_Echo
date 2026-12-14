@@ -310,6 +310,31 @@ fn amll_duet_lanes_background_harmony_and_stage_springs() {
 }
 
 #[test]
+fn home_and_all_songs_follow_the_queue_even_outside_the_library_previews() {
+    let track = |id: &str| LibraryTrackItem { id: id.into(), ..Default::default() };
+    let mut model = LocalPagesViewModel {
+        tracks: vec![track("first")],
+        recent_tracks: vec![track("recent")],
+        added_tracks: vec![track("new")],
+        active_track_id: Some("current".into()),
+        active_track: Some(track("current")),
+        ..Default::default()
+    };
+    assert_eq!(model.featured_track().unwrap().id, "current");
+
+    model.tracks.push(track("current"));
+    model.active_track.as_mut().unwrap().cover_url = Some("updated.jpg".into());
+    assert_eq!(model.featured_track().unwrap().cover_url.as_deref(), Some("updated.jpg"));
+
+    model.active_track_id = Some("next".into());
+    assert!(model.featured_track().is_none());
+    model.active_track_id = Some("first".into());
+    assert_eq!(model.featured_track(), model.tracks.first());
+    model.active_track_id = None;
+    assert_eq!(model.featured_track(), model.recent_tracks.first());
+}
+
+#[test]
 fn home_variants_selection_lease_and_100k_virtual_song_list() {
     assert_eq!(
         resolve_home_variant(

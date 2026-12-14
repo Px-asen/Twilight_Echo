@@ -2,14 +2,8 @@ use super::*;
 use std::time::{Duration, Instant};
 
 impl PlaybackCoordinator {
-    pub(crate) fn attach_volume_preferences(&self, store: &Arc<crate::settings::SettingsStore>) {
-        let _ = self.volume_store.set(Arc::downgrade(store));
-        self.bpm.attach_settings(store);
-        self.loudnorm.attach_settings(store);
-        self.provider_slots.attach_settings(store);
-    }
     pub(super) fn remember_volume(&self, value: f64) {
-        if self.volume_store.get().is_none() {
+        if self.settings_store.get().is_none() {
             return;
         }
         let volume = ((value * 1000.).round() / 1000.).clamp(0., 1.);
@@ -28,7 +22,7 @@ impl PlaybackCoordinator {
             return Ok(());
         }
         *due = None;
-        let Some(store) = self.volume_store.get().and_then(std::sync::Weak::upgrade) else {
+        let Some(store) = self.settings_store.get().and_then(std::sync::Weak::upgrade) else {
             return Ok(());
         };
         if (*volume - store.snapshot().software_volume).abs() >= 0.0005 {

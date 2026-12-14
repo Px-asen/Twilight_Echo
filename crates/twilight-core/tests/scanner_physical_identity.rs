@@ -226,6 +226,8 @@ fn sidecar_edits_keep_ids_audio_facts_and_measured_ranges_and_retire_only_vanish
     let originals = ids(&db);
     assert!(originals.iter().any(|s| s == "original-second"));
     let source = raw(&db, "original-second");
+    assert_eq!(source["identityTags"]["scope"], "cue_track");
+    assert_eq!(source["identityTags"]["title"]["origin"], "cue");
     let range = &source["cueRange"];
     assert_eq!(
         range
@@ -369,6 +371,92 @@ fn flac_with_comments(path: &Path, comments: &[String]) {
     bytes.extend(&(block.len() as u32).to_be_bytes()[1..]);
     bytes.extend(block);
     fs::write(path, bytes).unwrap();
+}
+
+#[test]
+fn import_confirms_exact_recordings_and_populates_collection_artwork_automatically() {
+    use std::{process::Command, time::Duration};
+    use twilight_core::{TwilightRuntime, TwilightRuntimeConfig};
+    use twilight_db::collection_view::Kind;
+    if std::env::var_os("TWILIGHT_EXACT_IMPORT_CHILD").is_none() {
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "import_confirms_exact_recordings_and_populates_collection_artwork_automatically", "--nocapture"])
+            .env("TWILIGHT_EXACT_IMPORT_CHILD", "1")
+            .env("TWILIGHT_METADATA_ENABLED", "1")
+            .env("TWILIGHT_METADATA_PUBLIC_SERVICE_APPROVED", "0")
+            .env("TWILIGHT_METADATA_NCM_LOCAL_FALLBACK", "1")
+            .status().unwrap();
+        assert!(status.success());
+        return;
+    }
+    let temp = tempdir().unwrap();
+    let root = temp.path().join("music");
+    let owner = twilight_core::twilight_plugins::INTERNAL_NCM_PLUGIN_ID;
+    let plug = temp.path().join("bundled").join(owner);
+    fs::create_dir_all(&plug).unwrap();
+    fs::create_dir(&root).unwrap();
+    flac_with_comments(&root.join("one.flac"), &[
+        "TITLE=Duet".into(), "ARTIST=One".into(), "ARTIST=Two".into(), "ALBUM=Edition".into(),
+    ]);
+    // Synthetic native tag: recording 8888, album 55, one artist (44) with
+    // punctuation in the name. The search fixture has no matching recording.
+    flac_with_comments(&root.join("two.flac"), &[
+        "TITLE=Orbit".into(), "ARTIST=25時、ナイトコードで。".into(), "ALBUM=North".into(),
+        "COMMENT=163 key(Don't modify):L64FU3W4YxX3ZFTmbZ+8/S83JgiSmh+zzflZNSlkQ9r7xCsKh6qMe+4OrpUbKdnYd3SWQScEp8Vwd3CYLoZVokEkznWJXrhRFTXxF1WyACHhZrbDMfqUu26Zkw3DVMR//iUXO1Scem+9uzoVW7r87gKPbLIk1SHt6BoOwMTQYI7WtZm2/GmF4W1f7pt4EZU1".into(),
+    ]);
+    flac_with_comments(&root.join("three.flac"), &[
+        "TITLE=Same".into(), "ARTIST=Twin".into(), "ALBUM=Double".into(),
+    ]);
+    fs::write(plug.join("plugin.json"), serde_json::json!({"id":owner,"name":"Offline import","version":"1.0.0","description":"test","author":"test","license":"MIT","type":["provider"],"main":"index.js","engines":{"twilightEcho":">=0.20.0"},"apiVersion":4,"permissions":["network"]}).to_string()).unwrap();
+    fs::write(plug.join("index.js"), r#"
+    function detail(kind,id) {
+        return {status:'ok', metadata:{schemaVersion:1,provider:'ncm',kind,id,
+            name:({'11':'One','22':'Two','33':'Edition','44':'25時、ナイトコードで。','55':'North'})[id],texts:[],
+            artwork:[{resource:'https://p3.music.126.net/photo/'+id+'.jpg',
+                url:'https://music.163.com/#/'+(kind==='artist'?'artist':'album')+'?id='+id,
+                revision:'',attribution:'Fixture',license:'',licenseUrl:''}]}}
+    }
+    module.exports={async activate(ctx){await ctx.twilight.mediaProviders.register({
+        id:'ncm',name:'Offline',capabilities:['search'],
+        async searchRecordingIdentities(q){
+            if (q.startsWith('Same ')) return {total:null,items:[{id:'66',title:'Same',durationSeconds:6,
+                artists:[{id:'77',name:'Twin'}],album:{id:'88',title:'Double'}}]}
+            return {total:1,items:[{id:'42',title:'Duet',durationSeconds:6.1,
+            artists:[{id:'11',name:'One'},{id:'22',name:'Two'}],album:{id:'33',title:'Edition'}}]}},
+        async fetchArtistMetadata(id){return detail('artist',id)},
+        async fetchAlbumMetadata(id){return detail('release',id)}
+    })}}"#).unwrap();
+    let mut cfg = TwilightRuntimeConfig::isolated(temp.path().join("profile"), None);
+    cfg.bundled_plugins_dir = Some(temp.path().join("bundled"));
+    cfg.auto_activate_bundled_providers = true;
+    tokio::runtime::Builder::new_multi_thread().worker_threads(3).enable_all().build().unwrap().block_on(async {
+        let rt = TwilightRuntime::bootstrap(cfg).await.unwrap();
+        rt.set_plugin_enabled(owner, true).await.unwrap();
+        rt.app().update_settings(|s| {
+            s.music_identification.set_scope(false, true);
+            s.music_identification.sources = vec!["platform.ncm".into()];
+        }).unwrap();
+        rt.app().scan_service().scan_roots(vec![root], ScanMode::Incremental).unwrap();
+        let db = rt.app().db();
+        let count = |sql: &str| db.read(|c| Ok(c.query_row(sql, [], |r| r.get::<_,i64>(0))?)).unwrap();
+        for _ in 0..200 {
+            if count("SELECT count(*) FROM metadata_facts WHERE field='artwork'") == 5
+                && count("SELECT count(*) FROM metadata_jobs WHERE state IN ('running','queued')") == 0 { break; }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let jobs: Vec<String> = db.read(|c| Ok(c.prepare("SELECT state||':'||coalesce(json_extract(payload,'$.errorCode'),'') FROM metadata_jobs")?
+            .query_map([], |r| r.get(0))?.collect::<Result<_,_>>()?)).unwrap();
+        assert_eq!(count("SELECT count(*) FROM catalog_sources WHERE json_extract(payload,'$.identityTags.ncm.recordingId')='8888' AND json_extract(payload,'$.identityTags.ncm.durationSeconds')=6.021"), 1);
+        assert_eq!(count("SELECT count(*) FROM track_artist_credits WHERE artist_name='25時、ナイトコードで。'"), 1);
+        assert_eq!(count("SELECT count(*) FROM metadata_identity_links WHERE state='confirmed' AND kind IN ('artist','release')"), 5, "{jobs:?}");
+        assert_eq!(count("SELECT count(*) FROM metadata_facts WHERE field='artwork'"), 5, "{jobs:?}");
+        assert_eq!(count("SELECT count(*) FROM metadata_identity_refs WHERE value IN ('77','88')"), 0);
+        rt.sync_album_provider_contexts().await.unwrap();
+        let browser = rt.app().album_browser();
+        assert_eq!(browser.collection_artwork(Kind::Artists).unwrap().1.len(), 3);
+        assert_eq!(browser.collection_artwork(Kind::Albums).unwrap().1.len(), 2);
+        rt.shutdown_async().await.unwrap();
+    });
 }
 
 #[test]
@@ -521,6 +609,42 @@ fn cue_cannot_partition_audio_in_a_different_directory() {
     .unwrap();
 }
 
+
+#[test]
+fn incremental_scan_repairs_missing_evidence_and_replaces_stale_catalog_tags_once() {
+    let temp = tempdir().unwrap();
+    let root = temp.path().join("music");
+    fs::create_dir(&root).unwrap();
+    flac_with_comments(&root.join("duet.flac"), &[
+        "TITLE=Song".into(), "ARTIST=One".into(), "ARTIST=Two".into(),
+        "ALBUM=Edition".into(), "TRACKNUMBER=3".into(),
+    ]);
+    let db = TwilightDb::open(temp.path().join("db")).unwrap();
+    let scanner = LibraryScanner::new(db.clone());
+    let opts = options(&root);
+    assert_eq!(scanner.scan(&opts).unwrap().tracks_upserted, 1);
+    let id = ids(&db).pop().unwrap();
+    let tags = raw(&db, &id)["identityTags"].clone();
+    assert_eq!(tags["artists"]["value"], serde_json::json!(["One", "Two"]));
+    assert_eq!(tags["album"]["origin"], "audio_tag");
+    assert_eq!(tags["durationSeconds"]["value"], 6.0);
+    db.write(|c| {
+        c.execute_batch("UPDATE track_ext SET source_payload_json=json_remove(source_payload_json,'$.identityTags');
+          UPDATE catalog_sources SET payload=json_set(payload,'$.identityTags.title.value','Old');
+          UPDATE metadata_identification_schedule SET dirty=0;")?;
+        Ok(())
+    }).unwrap();
+    assert_eq!(scanner.scan(&opts).unwrap().tracks_upserted, 1);
+    assert_eq!(ids(&db), [id]);
+    db.read(|c| {
+        let saved: String = c.query_row("SELECT json_extract(payload,'$.identityTags') FROM catalog_sources", [], |r| r.get(0))?;
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&saved)?, tags);
+        let pending: i64 = c.query_row("SELECT count(*) FROM metadata_identification_schedule d JOIN catalog_entities e ON e.id=d.entity_id WHERE e.kind IN ('artist','release') AND d.dirty=1", [], |r| r.get(0))?;
+        assert_eq!(pending, 3);
+        Ok(())
+    }).unwrap();
+    assert_eq!(scanner.scan(&opts).unwrap().skipped_unchanged, 1);
+}
 
 /// Exercise real repeated Vorbis comments, not a flattened display fixture.
 #[test]

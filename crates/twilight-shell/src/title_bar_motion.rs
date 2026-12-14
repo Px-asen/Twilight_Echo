@@ -97,7 +97,7 @@ impl RenderOnce for NotificationDot {
         }
         let node = super::css::semantic("span", &classes);
         let computed =
-            twilight_ui::native_style_scope::current(w, cx).map(|c| c.compute(node.clone()));
+            twilight_ui::native_style_scope::current(w, cx).map(|c| c.compute_shared(node.clone()));
         let setting = |property| {
             if animation_enabled(w, cx) {
                 computed

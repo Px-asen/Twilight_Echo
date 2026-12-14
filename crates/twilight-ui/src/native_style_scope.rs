@@ -16,11 +16,24 @@ use std::{
     sync::{Arc, Weak},
 };
 use twilight_theme::native_style::{
-    ComputedStyle, ContainerSize, Element, ElementTree, MediaEnvironment, NativeStylesheet,
+    BackgroundLayer, ComputedStyle, ContainerSize, Element, ElementTree, MediaEnvironment,
+    NativeStylesheet, StylePatch,
 };
 #[path = "native_style_profile.rs"]
 pub mod profile;
 #[path="native_style_tree.rs"] mod semantic_tree;
+
+fn clone_style(style: &ComputedStyle) -> ComputedStyle {
+    profile::deep_clone();
+    style.clone()
+}
+
+fn style_mut(style: &mut Arc<ComputedStyle>) -> &mut ComputedStyle {
+    if Arc::strong_count(style) > 1 {
+        profile::deep_clone();
+    }
+    Arc::make_mut(style)
+}
 
 /// Enabled only by isolated acceptance probes; records the patch actually used
 /// by the real component renderer, rather than re-evaluating a duplicate tree.
@@ -35,8 +48,10 @@ impl Global for NativeMediaPreferences {}
 impl Global for NativeStyleAudit {}
 impl NativeStyleAudit {
     pub fn record(&self, window: &Window, key: String, value: &ComputedStyle) {
+        self.record_shared(window, key, Arc::new(clone_style(value)));
+    }
+    pub fn record_shared(&self, window: &Window, key: String, value: Arc<ComputedStyle>) {
         let mut records = self.0.lock();
-        let value = Arc::new(value.clone());
         records.insert(
             format!("window:{:?}:{key}", window.window_handle().window_id()),
             value.clone(),
@@ -50,7 +65,7 @@ impl NativeStyleAudit {
                 "window:{:?}:{key}",
                 window.window_handle().window_id()
             ))
-            .map(|value| value.as_ref().clone())
+            .map(|value| clone_style(value))
     }
 }
 
@@ -144,12 +159,15 @@ impl StyleContext {
         self
     }
     fn child(&self, element: Element) -> Self {
-        let mut next = self.clone();
-        next.parent = Arc::make_mut(&mut next.tree).push(element, Some(next.parent));
-        if !next.computed.get_mut().is_empty() && !self.sheet.preserves_computed_prefix(&self.tree, &next.tree) {
-            next.computed.get_mut().clear();
+        self.clone().into_child(element)
+    }
+    fn into_child(mut self, element: Element) -> Self {
+        let before = (!self.computed.get_mut().is_empty()).then(|| self.tree.clone());
+        self.parent = Arc::make_mut(&mut self.tree).push(element, Some(self.parent));
+        if before.is_some_and(|tree| !self.sheet.preserves_computed_prefix(&tree, &self.tree)) {
+            self.computed.get_mut().clear();
         }
-        next
+        self
     }
     /// Derive a native component's semantic path while preparing geometry. This
     /// does not consume traversal identities or mutate the measurement cache.
@@ -168,17 +186,17 @@ impl StyleContext {
         next
     }
     fn layout_child(
-        &self,
+        self,
         mut element: Element,
         native_id: Option<ElementId>,
         window: &Window,
         cx: &mut App,
     ) -> Self {
         if self.sheet.requires_complete_tree() {
-            return semantic_tree::register(self,element,native_id,window,cx);
+            return semantic_tree::register(self, element, native_id, window, cx);
         }
         if !self.sheet.has_container_rules() {
-            return self.child(element);
+            return self.into_child(element);
         }
         if cx.try_global::<ContainerLayouts>().is_none() {
             cx.set_global(ContainerLayouts::default());
@@ -198,7 +216,7 @@ impl StyleContext {
             .or_default();
         let (path, size) = cache.path_and_size(&self.sheet, key, window.layout_pass());
         element.content_size = size;
-        let mut child = self.child(element);
+        let mut child = self.into_child(element);
         child.layout_path = path;
         child
     }
@@ -213,22 +231,43 @@ impl StyleContext {
             && (Arc::ptr_eq(&self.tree,&other.tree)||self.tree==other.tree)
     }
     pub fn compute(&self, element: Element) -> ComputedStyle {
-        let next = self.child(element);
-        next.current_style()
+        // The temporary child has dropped its cache, so its leaf is unique.
+        Arc::unwrap_or_clone(self.compute_shared(element))
+    }
+    pub fn compute_shared(&self, element: Element) -> Arc<ComputedStyle> {
+        self.child(element).current_style_shared()
     }
     /// The already established semantic parent, for native baseline decorations
     /// and leaf glyphs that share that element's computed style.
     pub fn current_style(&self) -> ComputedStyle {
-        let _timing = profile::measure(profile::Phase::Compute);
-        let mut cache=self.computed.borrow_mut();
-        for (&node,&color) in &self.presented_colors {
-            let style=self.sheet.compute_with_cache(&self.tree,node,&self.defaults,self.environment,&mut cache)
-                .with_presentation_color(color);
-            cache.insert(node,Arc::new(style));
+        clone_style(&self.current_style_shared())
+    }
+    pub fn current_style_shared(&self) -> Arc<ComputedStyle> {
+        self.style_at(self.parent)
+    }
+    fn layout_style(&mut self) -> &mut Arc<ComputedStyle> {
+        self.current_style_shared();
+        self.computed.get_mut().get_mut(&self.parent).unwrap()
+    }
+    fn style_at(&self, target: usize) -> Arc<ComputedStyle> {
+        let mut cache = self.computed.borrow_mut();
+        let cached = cache.get(&target);
+        let _timing = profile::measure(profile::Phase::Compute { cache_hit: cached.is_some() });
+        if let Some(style) = cached {
+            return style.clone();
         }
-        self.sheet.compute_with_cache(
+        // Reapply animated colors in ancestor order only after prefix invalidation.
+        for (&node, &color) in self.presented_colors.range(..=target) {
+            if !cache.contains_key(&node) {
+                self.sheet.compute_shared_with_cache(
+                    &self.tree, node, &self.defaults, self.environment, &mut cache,
+                );
+                style_mut(cache.get_mut(&node).unwrap()).set_presentation_color(color);
+            }
+        }
+        self.sheet.compute_shared_with_cache(
             &self.tree,
-            self.parent,
+            target,
             &self.defaults,
             self.environment,
             &mut cache,
@@ -237,20 +276,58 @@ impl StyleContext {
     /// Geometry owners can consume a real ancestor's computed declarations
     /// without rebuilding a duplicate selector tree or advancing layout IDs.
     pub fn ancestor_style(&self, class: &str) -> Option<ComputedStyle> {
-        let mut ancestor = self.clone();
+        self.ancestor_style_shared(class).map(|style| clone_style(&style))
+    }
+    pub fn ancestor_style_shared(&self, class: &str) -> Option<Arc<ComputedStyle>> {
+        let mut index = self.parent;
         loop {
-            let node = &ancestor.tree.nodes[ancestor.parent];
+            let node = &self.tree.nodes[index];
             if node.classes.iter().any(|value| value == class) {
-                return Some(ancestor.current_style());
+                return Some(self.style_at(index));
             }
-            ancestor.parent = node.parent?;
+            index = node.parent?;
         }
     }
     fn present_color(&mut self, color: gpui::Hsla) {
         let rgba:gpui::Rgba=color.into();
         let channel=|v:f32|(v.clamp(0.,1.)*255.).round() as u8;
-        self.presented_colors.insert(self.parent,twilight_theme::native_style::Color::Rgba(
-            [channel(rgba.r),channel(rgba.g),channel(rgba.b),channel(rgba.a)]));
+        let color = twilight_theme::native_style::Color::Rgba([
+            channel(rgba.r), channel(rgba.g), channel(rgba.b), channel(rgba.a),
+        ]);
+        self.presented_colors.insert(self.parent, color);
+        if let Some(style) = self.computed.get_mut().get_mut(&self.parent) {
+            style_mut(style).set_presentation_color(color);
+        }
+    }
+}
+
+/// The resolved-style callback sees the generated patch, but descendants must
+/// inherit the original cascade. A fresh layout node owns its cache entry.
+struct PaintStyle<'a> {
+    style: &'a mut Arc<ComputedStyle>,
+    original: Option<StylePatch>,
+}
+impl<'a> PaintStyle<'a> {
+    fn new(style: &'a mut Arc<ComputedStyle>, generated: bool, image: Option<BackgroundLayer>) -> Self {
+        let original = if generated || (image.is_some() && style.patch.background_image.is_none()) {
+            let style = style_mut(style);
+            let patch = if generated { style.generated_paint_patch() } else { style.patch.clone() };
+            let original = std::mem::replace(&mut style.patch, patch);
+            if let Some(image) = image {
+                style.set_background_image(image);
+            }
+            Some(original)
+        } else {
+            None
+        };
+        Self { style, original }
+    }
+}
+impl Drop for PaintStyle<'_> {
+    fn drop(&mut self) {
+        if let Some(original) = self.original.take() {
+            style_mut(self.style).patch = original;
+        }
     }
 }
 
@@ -327,11 +404,14 @@ pub fn with_isolated_layout<R>(
     match result { Ok(value) => value, Err(panic) => std::panic::resume_unwind(panic) }
 }
 
-pub fn current(window: &Window, cx: &App) -> Option<StyleContext> {
+fn current_ref<'a>(window: &Window, cx: &'a App) -> Option<&'a StyleContext> {
     cx.try_global::<ActiveScopes>()?
         .0
         .get(&window.window_handle().window_id())
-        .cloned()
+}
+
+pub fn current(window: &Window, cx: &App) -> Option<StyleContext> {
+    current_ref(window, cx).cloned()
 }
 
 #[derive(Clone)]
@@ -347,7 +427,8 @@ impl ControlStyle {
         Self {
             context: self.context.as_ref().map(|context| context.descendant(self.semantic.clone())),
             semantic,
-            ..self.clone()
+            full_style: self.full_style,
+            metrics: self.metrics,
         }
     }
     pub(crate) fn input_text_style(&self, foreground: gpui::Hsla, placeholder: gpui::Hsla, selection: gpui::Hsla) -> crate::settings_text_input::InputTextStyle {
@@ -355,14 +436,15 @@ impl ControlStyle {
         let mut result = crate::settings_text_input::InputTextStyle { placeholder, selection, selected_foreground: foreground, caret: foreground };
         let Some(context) = &self.context else { return result; };
         let parent = context.descendant(self.semantic.clone());
-        let foreground = parent.current_style().properties.get("color").and_then(|v| Color::parse(v))
+        let style = parent.current_style_shared();
+        let foreground = style.properties.get("color").and_then(|v| Color::parse(v))
             .map_or(foreground, |v| crate::native_style_paint::color(v, foreground));
-        result.caret = parent.current_style().properties.get("caret-color").and_then(|v| Color::parse(v))
+        result.caret = style.properties.get("caret-color").and_then(|v| Color::parse(v))
             .map_or(foreground, |v| crate::native_style_paint::color(v, foreground));
         let css_color = |color: gpui::Hsla| { let rgba=gpui::Rgba::from(color); format!("rgba({},{},{},{})", rgba.r*255.,rgba.g*255.,rgba.b*255.,rgba.a) };
-        let paint = |kind, color| parent.compute(Element::pseudo(kind).baseline("color", &css_color(color)));
+        let paint = |kind, color| parent.compute_shared(Element::pseudo(kind).baseline("color", &css_color(color)));
         let hint = paint(PseudoElement::Placeholder, placeholder);
-        let selected = parent.compute(Element::pseudo(PseudoElement::Selection)
+        let selected = parent.compute_shared(Element::pseudo(PseudoElement::Selection)
             .baseline("color", &css_color(foreground)).baseline("background-color", &css_color(selection)));
         let read = |style: &ComputedStyle, name: &str, base| style.properties.get(name).and_then(|v| Color::parse(v)).map_or(base, |v| crate::native_style_paint::color(v,foreground));
         result.placeholder = read(&hint,"color",placeholder);
@@ -376,7 +458,7 @@ impl ControlStyle {
         if let Some(context) = &context {
             if let Some(audit) = cx.try_global::<NativeStyleAudit>() {
                 let key = format!("{}.{}", semantic.tag, semantic.classes.join("."));
-                audit.record(window, key, &context.compute(semantic.clone()));
+                audit.record_shared(window, key, context.compute_shared(semantic.clone()));
             }
         }
         Self {
@@ -411,9 +493,15 @@ impl ControlStyle {
         };
         let mut semantic = self.semantic.clone();
         semantic.state = state;
-        let style = context.compute(semantic);
-        let patch = if self.full_style { style.generated_paint_patch() } else { style.patch };
-        crate::native_style_paint::apply(element, &patch, self.metrics)
+        let style = context.compute_shared(semantic);
+        let generated;
+        let patch = if self.full_style {
+            generated = style.generated_paint_patch();
+            &generated
+        } else {
+            &style.patch
+        };
+        crate::native_style_paint::apply(element, patch, self.metrics)
     }
     pub fn hover<T: Styled>(&self, element: T) -> T {
         let mut s = self.semantic.state;
@@ -439,7 +527,7 @@ impl ControlStyle {
     }
     pub fn solid_outline(&self) -> Option<(Pixels, Pixels, gpui::Hsla, Pixels)> {
         use twilight_theme::native_style::{Color, Length};
-        let style = self.context.as_ref()?.compute(self.semantic.clone());
+        let style = self.context.as_ref()?.compute_shared(self.semantic.clone());
         let properties = &style.properties;
         if properties.get("outline-style")?.as_str() != "solid" {
             return None;
@@ -487,7 +575,7 @@ impl ControlStyle {
     /// Opt-in full-style controls do not change any existing native input contract.
     pub fn textarea_metrics(&self, default: (f32, f32)) -> (f32, f32) {
         if !self.full_style { return default; }
-        self.context.as_ref().map(|c| textarea_metrics(&c.compute(self.semantic.clone()), self.metrics, default)).unwrap_or(default)
+        self.context.as_ref().map(|c| textarea_metrics(&c.compute_shared(self.semantic.clone()), self.metrics, default)).unwrap_or(default)
     }
 }
 
@@ -516,11 +604,16 @@ pub trait NativeStyleElement: GpuiElement + Styled + Sized {
 impl<E: GpuiElement + Styled> NativeStyleElement for E {}
 
 fn with_scope<R>(
-    context: StyleContext,
+    slot: &mut Option<StyleContext>,
     window: &mut Window,
     cx: &mut App,
     run: impl FnOnce(&mut Window, &mut App) -> R,
 ) -> R {
+    // Only this traversal owns the context. Move its cache into the active
+    // window and back instead of cloning it for layout, prepaint and paint.
+    let Some(context) = slot.take() else {
+        return run(window, cx);
+    };
     if cx.try_global::<ActiveScopes>().is_none() {
         cx.set_global(ActiveScopes::default());
     }
@@ -530,11 +623,11 @@ fn with_scope<R>(
     let previous = cx.global_mut::<ActiveScopes>().0.insert(id, context);
     let result = window.with_css_inline_layout(inline,|window|if complete {window.with_uncached_layout(|window|run(window,cx))}else{run(window,cx)});
     let active = &mut cx.global_mut::<ActiveScopes>().0;
-    if let Some(previous) = previous {
-        active.insert(id, previous);
+    *slot = if let Some(previous) = previous {
+        active.insert(id, previous)
     } else {
-        active.remove(&id);
-    }
+        active.remove(&id)
+    };
     result
 }
 
@@ -750,7 +843,6 @@ impl<E: GpuiElement + Styled> GpuiElement for NativeStyleScope<E> {
         if let Some(display)=element.style().display {
             self.semantic.baseline.entry("display".into()).or_insert_with(||match display {gpui::Display::Flex=>"flex",gpui::Display::Grid=>"grid",gpui::Display::None=>"none",_=>"block"}.into());
         }
-        let flex_grid_item=current(window,cx).is_some_and(|p|matches!(p.current_style().properties.get("display").map(String::as_str),Some("flex"|"grid"|"inline-flex"|"inline-grid")));
         if let Some(font) = element.style().text.font_size {
             self.semantic
                 .baseline
@@ -758,20 +850,21 @@ impl<E: GpuiElement + Styled> GpuiElement for NativeStyleScope<E> {
                 .or_insert_with(|| format!("{}px", font.to_pixels(window.rem_size()).as_f32()));
         }
         let native_id = element.id();
+        let is_root = self.root.is_some();
         self.context = self
             .root
-            .clone()
+            .take()
             .or_else(|| current(window, cx))
             .map(|parent| {
                 let mut parent = parent.with_viewport(
                     window.viewport_size().width.as_f32(),
                     window.viewport_size().height.as_f32(),
                 ).with_preferences(cx.try_global::<NativeMediaPreferences>().is_some_and(|p|p.reduced_motion),ActiveThemeState::for_window(window,cx).is_some_and(|t|t.palette.is_dark));
-                if self.root.is_some() {
+                if is_root && !parent.tree.nodes[0].baseline.contains_key("font-size") {
                     Arc::make_mut(&mut parent.tree).nodes[0]
                         .baseline
-                        .entry("font-size".into())
-                        .or_insert_with(|| format!("{}px", window.rem_size().as_f32()));
+                        .insert("font-size".into(), format!("{}px", window.rem_size().as_f32()));
+                    parent.computed.get_mut().clear();
                 }
                 if !self.preceding_siblings.is_empty() {
                     parent = parent.with_preceding_siblings(&self.preceding_siblings);
@@ -790,40 +883,47 @@ impl<E: GpuiElement + Styled> GpuiElement for NativeStyleScope<E> {
             || self.baseline_image.is_some()
             || self.baseline_backdrop_filter.is_some()
         {
-            let mut computed = self
-                .context
-                .as_ref()
-                .map(StyleContext::current_style)
-                .unwrap_or_default();
-            self.measure_container = self
-                .context
-                .as_ref()
-                .is_some_and(|c| c.sheet.has_container_rules())
-                && computed.container.inline_size;
-            if self.generated_paint {
-                computed.patch=computed.generated_paint_patch();
-            }
-            if self.context.as_ref().is_some_and(|c|c.sheet.has_display_rules()) {
+            let sheet = self.context.as_ref().map(|c| &c.sheet);
+            let containers = sheet.is_some_and(|s| s.has_container_rules());
+            let display = sheet.is_some_and(|s| s.has_display_rules());
+            let stacking = sheet.is_some_and(|s| s.has_stacking_rules());
+            let fixed_to_element = self.context.as_ref().is_some_and(|c| c.transformed);
+            let mut fallback;
+            let cached = if let Some(context) = &mut self.context {
+                context.layout_style()
+            } else {
+                fallback = Arc::default();
+                &mut fallback
+            };
+            let paint = PaintStyle::new(cached, self.generated_paint, self.baseline_image.take());
+            let computed = &*paint.style;
+            self.measure_container = containers && computed.container.inline_size;
+            if display {
                 let css=element.style().css_layout.get_or_insert_with(Default::default);
                 css.font_px=computed.font_px;
                 for key in ["text-align","white-space","vertical-align"] {
                     if let Some(value)=computed.properties.get(key){css.properties.insert(key.into(),value.clone());}
                 }
             }
-            if self.context.as_ref().is_some_and(|c|c.sheet.has_stacking_rules()) {
+            if stacking {
                 static IDENTITIES:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(1);
                 let positioned=computed.properties.get("position").map_or(element.style().position.is_some(),|p|p!="static");
+                let z_index = computed.patch.z_index.flatten().filter(|_| {
+                    positioned || current_ref(window, cx).is_some_and(|parent| {
+                        matches!(
+                            parent.current_style_shared().properties.get("display").map(String::as_str),
+                            Some("flex" | "grid" | "inline-flex" | "inline-grid")
+                        )
+                    })
+                });
                 let isolate=computed.patch.isolation==Some(true)||self.transformed_background
                     ||computed.properties.get("transform").is_some_and(|p|p!="none")
                     ||matches!(computed.properties.get("position").map(String::as_str),Some("fixed"|"sticky"))
                     ||computed.patch.opacity.or(element.style().opacity).is_some_and(|p|p<1.);
                 self.css_stacking=Some(gpui::CssStackingStyle {
                     identity:IDENTITIES.fetch_add(1,std::sync::atomic::Ordering::Relaxed),
-                    z_index:if positioned||flex_grid_item {computed.patch.z_index.flatten()}else{None},isolate,
+                    z_index, isolate,
                 });
-            }
-            if let Some(image) = self.baseline_image.take() {
-                computed = computed.with_background_image(image);
             }
             if cx.try_global::<NativeStyleAudit>().is_some() {
                 let key = if self.semantic.id.is_empty() {
@@ -832,7 +932,7 @@ impl<E: GpuiElement + Styled> GpuiElement for NativeStyleScope<E> {
                     format!("#{}", self.semantic.id)
                 };
                 cx.global::<NativeStyleAudit>()
-                    .record(window, key, &computed);
+                    .record_shared(window, key, computed.clone());
             }
             let text = window.text_style();
             let metrics = crate::native_style_paint::StyleMetrics {
@@ -853,27 +953,12 @@ impl<E: GpuiElement + Styled> GpuiElement for NativeStyleScope<E> {
                 element.style().display=Some(match display {"none"=>gpui::Display::None,"flex"|"inline-flex"=>gpui::Display::Flex,"grid"|"inline-grid"=>gpui::Display::Grid,_=>gpui::Display::Block});
             }
             if self.paint_self {
-                // The scoped painter owns image layers; direct controls still
-                // use the simpler Styled fallback in native_style_paint::apply.
-                let mut patch = computed.patch.clone();
-                if patch.background_image.is_some() {
-                    let solid = element
-                        .style()
-                        .background
-                        .as_ref()
-                        .and_then(|b| b.color())
-                        .and_then(|b| b.as_solid());
-                    element.style().background = solid.map(|c| gpui::Fill::Color(c.into()));
-                    patch.background_image = None;
-                }
-                let style =
-                    crate::native_style_paint::apply(element.style().clone(), &patch, metrics);
-                *element.style() = style;
+                crate::native_style_paint::apply_scoped(element.style(), &computed.patch, metrics);
                 if let Some(apply) = self.resolved_style.take() {
-                    element = apply(element, Some(&computed), window, cx);
+                    element = apply(element, Some(computed), window, cx);
                 }
-                let layers = computed.patch.background_layers.clone().unwrap_or_default();
-                let filter = resolved_backdrop_filter(&computed, self.baseline_backdrop_filter);
+                let layers = computed.patch.background_layers.as_deref().unwrap_or_default();
+                let filter = resolved_backdrop_filter(computed, self.baseline_backdrop_filter);
                 if layers.iter().any(|layer| {
                     !matches!(
                         layer.image,
@@ -896,12 +981,12 @@ impl<E: GpuiElement + Styled> GpuiElement for NativeStyleScope<E> {
                             bottom: border_px(style.border_widths.bottom),
                             left: border_px(style.border_widths.left),
                         },
-                        layers,
+                        layers: layers.to_vec(),
                         metrics,
                         blur: filter.blur_px,
                         saturation: filter.saturate,
                         opacity: style.opacity,
-                        fixed_to_element: self.context.as_ref().is_some_and(|c| c.transformed),
+                        fixed_to_element,
                     };
                     self.background_plane =
                         Some(crate::native_style_surface::plane(spec, window, cx));
@@ -951,13 +1036,9 @@ impl<E: GpuiElement + Styled> GpuiElement for NativeStyleScope<E> {
         element.style().css_stacking=self.css_stacking;
         self.css_visibility=element.style().css_visibility;
         let mut drawn = element.into_any();
-        let layout = if let Some(context) = self.context.clone() {
-            with_scope(context, window, cx, |window, cx| {
-                drawn.request_layout(window, cx)
-            })
-        } else {
+        let layout = with_scope(&mut self.context, window, cx, |window, cx| {
             drawn.request_layout(window, cx)
-        };
+        });
         self.drawn = Some(drawn);
         self.layout_id = Some(layout);
         (layout, ())
@@ -1031,13 +1112,9 @@ impl<E: GpuiElement + Styled> GpuiElement for NativeStyleScope<E> {
                 cx,
             );
         }
-        if let Some(context) = self.context.clone() {
-            with_scope(context, window, cx, |window, cx| {
-                drawn.prepaint(window, cx);
-            })
-        } else {
+        with_scope(&mut self.context, window, cx, |window, cx| {
             drawn.prepaint(window, cx);
-        }
+        });
         }));
         if let Some(context)=&self.context {semantic_tree::finish(context,window,cx);}
     }
@@ -1067,11 +1144,7 @@ impl<E: GpuiElement + Styled> GpuiElement for NativeStyleScope<E> {
         if let Some(plane) = self.background_plane.as_mut() {
             plane.paint(window, cx);
         }
-        if let Some(context) = self.context.clone() {
-            with_scope(context, window, cx, |window, cx| drawn.paint(window, cx))
-        } else {
-            drawn.paint(window, cx)
-        }
+        with_scope(&mut self.context, window, cx, |window, cx| drawn.paint(window, cx));
         }));
     }
 }
@@ -1093,6 +1166,67 @@ fn resolved_backdrop_filter(
 mod tests {
     use super::*;
     use twilight_theme::native_style::Color;
+
+    #[test]
+    fn shared_reads_reuse_the_cached_cascade_and_owned_reads_are_independent() {
+        let sheet = Arc::new(NativeStylesheet::parse(
+            ".panel{--ink:#123456;display:grid}.caption{color:var(--ink)}",
+        ).unwrap());
+        let panel = StyleContext::document(sheet, IndexMap::new(), &IndexMap::new())
+            .descendant(Element::new("section", &["panel"]));
+        let caption = Element::new("span", &["caption"]);
+        profile::begin();
+        let first = panel.current_style_shared();
+        let second = panel.current_style_shared();
+        let child = panel.descendant(caption.clone());
+        let leaf = child.current_style_shared();
+        let ancestor = child.ancestor_style_shared("panel").unwrap();
+        let shared = profile::finish().unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+        assert!(Arc::ptr_eq(&first, &ancestor));
+        assert_eq!(shared.computations, 4);
+        assert_eq!(shared.cache_hits, 2);
+        assert_eq!(shared.deep_clones, 0);
+        assert_eq!(first.properties["display"], "grid");
+        assert_eq!(leaf.patch.color, Color::parse("#123456"));
+        assert_eq!(*leaf, panel.compute(caption.clone()));
+        assert_eq!(*leaf, *panel.compute_shared(caption));
+
+        profile::begin();
+        let mut owned = panel.current_style();
+        assert_eq!(profile::finish().unwrap().deep_clones, 1);
+        assert_eq!(owned, *first);
+        owned.variables.clear();
+        assert_eq!(panel.current_style_shared().variables["--ink"], "#123456");
+    }
+
+    #[test]
+    fn generated_paint_and_baseline_image_are_local_to_the_paint_callback() {
+        let image = StylePatch::background("linear-gradient(115deg,transparent,#2563eb17)")
+            .unwrap().background_layers.unwrap().remove(0);
+        let mut context = StyleContext::document(
+            Arc::new(NativeStylesheet::parse(".card{background-size:contain}").unwrap()),
+            IndexMap::new(), &IndexMap::new(),
+        ).descendant(Element::new("div", &["card"]).baseline("color", "#123456"));
+        let original = context.current_style();
+        let mut expected = original.clone();
+        expected.patch = expected.generated_paint_patch();
+        let expected = expected.with_background_image(image.clone());
+        profile::begin();
+        {
+            let paint = PaintStyle::new(context.layout_style(), true, Some(image.clone()));
+            assert_eq!(**paint.style, expected);
+            assert_ne!(paint.style.patch, original.patch);
+        }
+        assert_eq!(profile::finish().unwrap().deep_clones, 0);
+        assert_eq!(*context.current_style_shared(), original);
+        let audit_snapshot = {
+            let paint = PaintStyle::new(context.layout_style(), true, Some(image));
+            Arc::clone(paint.style)
+        };
+        assert_eq!(*audit_snapshot, expected);
+        assert_eq!(*context.current_style_shared(), original);
+    }
     #[test]
     fn css_textarea_rows_follow_font_leading_padding_and_border() {
         let root = StyleContext::document(Arc::new(NativeStylesheet::parse(".editor{font-size:18px;line-height:1.75}textarea{font:inherit;padding:12px 10px;border:3px solid black}").unwrap()), IndexMap::new(), &IndexMap::new());
@@ -1179,8 +1313,16 @@ mod tests {
         let sheet=Arc::new(NativeStylesheet::parse(".parent{color:#ff0000}.parent:has(.selected){color:#00ff00}.own{color:#123456}.inherit{color:inherit}").unwrap());
         let root=StyleContext::document(sheet,IndexMap::new(),&IndexMap::new());
         let mut parent=root.child(Element::new("button",&["parent"]));
-        assert_eq!(parent.current_style().patch.color,Color::parse("#ff0000"));
+        let before = parent.current_style_shared();
+        let sibling = parent.clone();
         parent.present_color(gpui::rgb(0x998877).into());
+        assert_eq!(before.patch.color,Color::parse("#ff0000"));
+        assert!(Arc::ptr_eq(&before, &sibling.current_style_shared()));
+        let presented = parent.current_style_shared();
+        assert_eq!(*presented, before.as_ref().clone().with_presentation_color(Color::parse("#998877").unwrap()));
+        assert!(Arc::ptr_eq(&presented, &parent.current_style_shared()));
+        let child = parent.descendant(Element::new("span", &["label"]));
+        assert!(Arc::ptr_eq(&presented, &child.ancestor_style_shared("parent").unwrap()));
         for classes in [&["label"][..],&["inherit"][..],&["selected"][..]] {
             assert_eq!(parent.compute(Element::new("span",classes)).patch.color,Color::parse("#998877"));
         }

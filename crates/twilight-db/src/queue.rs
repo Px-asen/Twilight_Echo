@@ -2,6 +2,7 @@
 //! reference-counted garbage collection, and 2-slot [`LibraryNativeQueueMaintainer`].
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use rand::seq::SliceRandom;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -1607,7 +1608,7 @@ pub fn collect_queue_garbage(db: &TwilightDb, older_than_ms: i64) -> DbResult<us
 #[derive(Debug, Clone)]
 pub struct LibraryNativeQueueMaintainer {
     queue_id: String,
-    window: Option<QueuePlaybackWindow>,
+    window: Arc<QueuePlaybackWindow>,
 }
 
 impl LibraryNativeQueueMaintainer {
@@ -1617,7 +1618,7 @@ impl LibraryNativeQueueMaintainer {
         let window = get_queue_playback_window(db, &queue_id)?;
         Ok(Self {
             queue_id,
-            window: Some(window),
+            window: Arc::new(window),
         })
     }
 
@@ -1628,14 +1629,20 @@ impl LibraryNativeQueueMaintainer {
 
     /// Returns the cached 2-slot window without querying SQLite.
     pub fn current_window(&self) -> Option<&QueuePlaybackWindow> {
-        self.window.as_ref()
+        Some(&self.window)
+    }
+
+    /// Keeps a hydrated window alive outside the maintainer lock. Every successful
+    /// rebind publishes a new allocation, even for edits that leave the queue revision intact.
+    pub fn shared_window(&self) -> Arc<QueuePlaybackWindow> {
+        Arc::clone(&self.window)
     }
 
     /// Refreshes the 2-slot (`current` + `next`) window from SQLite.
     pub fn rebind_window(&mut self, db: &TwilightDb) -> DbResult<&QueuePlaybackWindow> {
         let window = get_queue_playback_window(db, &self.queue_id)?;
-        self.window = Some(window);
-        Ok(self.window.as_ref().expect("window set"))
+        self.window = Arc::new(window);
+        Ok(&self.window)
     }
 
     /// Advances playback to the next track respecting `play_mode` (`RepeatOne`, `Loop`,

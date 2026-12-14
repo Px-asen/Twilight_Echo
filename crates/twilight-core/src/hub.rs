@@ -18,7 +18,7 @@ pub use playing_sources::OnlineLyricCandidate;
 pub enum NetworkPageTransport { PlayEntry, EnqueueEntry, PlayDirectory }
 
 #[path="cover_art.rs"] mod cover_art;
-pub use cover_art::{ArtworkBroker,ArtworkSize};
+pub use cover_art::{ArtworkBroker,ArtworkSize,CollectionCover};
 #[path="provider_audio.rs"] pub(crate) mod provider_audio;
 #[path="streaming_discovery.rs"] mod streaming_discovery;
 pub use streaming_discovery::{DiscoveryKind,DiscoveryContext,DiscoveryListing,HomeFeed,DashboardFeed};
