@@ -832,6 +832,67 @@ fn five_pass_exclusive_duplicate_waterfall_and_plans_work() {
 }
 
 #[test]
+fn lyrics_local_square_word_timestamps_preserve_first_word_and_explicit_ends() {
+    let dir = tempdir().unwrap();
+    let audio = dir.path().join("song.mp3");
+    fs::write(
+        audio.with_extension("lrc"),
+        "[tool:LDDC]\r\n[offset:0]\r\n\r\n\
+         [00:31.254]甲[00:31.445]乙[00:34.131]丙[00:34.698]\r\n\
+         [00:34.898]丁[00:35.121]\r\n",
+    )
+    .unwrap();
+    let raw = load_local_lyrics(&audio).unwrap();
+    let lines = build_lyric_lines(Some(&raw), None, None);
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0].text, "甲乙丙");
+    assert_eq!(lines[0].time, Some(31.254));
+    assert_eq!(lines[0].end_time, Some(34.698));
+    let words = lines[0].words.as_ref().unwrap();
+    assert_eq!(
+        words
+            .iter()
+            .map(|w| (w.text.as_str(), w.time, w.end_time))
+            .collect::<Vec<_>>(),
+        [
+            ("甲", 31.254, Some(31.445)),
+            ("乙", 31.445, Some(34.131)),
+            ("丙", 34.131, Some(34.698)),
+        ]
+    );
+    assert_eq!(lines[1].words.as_ref().unwrap().len(), 1);
+    assert_eq!(lines[1].end_time, Some(35.121));
+    let plain = twilight_media::lyrics::parse_plain_lyric_lines(&raw);
+    assert_eq!(plain[0].text, "甲乙丙");
+    let untimed = twilight_media::lyrics::parse_plain_lyric_lines("Meet at [12:34]");
+    assert_eq!(untimed[0].text, "Meet at [12:34]");
+}
+
+#[test]
+fn lyrics_inline_word_times_are_distinct_from_repeated_line_prefixes() {
+    let lines = parse_timed_lrc(
+        "[00:01][00:12]Chorus [live]\n\
+         [00:08]<00:08.1>One <00:08.50>two<00:09>\n\
+         [00:05]Blue [00:05.50]sky\n\
+         [00:05]蓝天",
+    );
+    assert_eq!(lines.len(), 5);
+    for i in [0, 4] {
+        assert_eq!(lines[i].text, "Chorus [live]");
+        assert!(lines[i].words.is_none());
+    }
+    assert_eq!((lines[0].time, lines[4].time), (1.0, 12.0));
+    assert_eq!(lines[1].text, "Blue sky");
+    let words = lines[1].words.as_ref().unwrap();
+    assert_eq!(words[0].text, "Blue ");
+    assert_eq!((words[1].time, words[1].end_time), (5.5, Some(8.0)));
+    assert_eq!(lines[3].text, "One two");
+    let words = lines[3].words.as_ref().unwrap();
+    assert_eq!(words.len(), 2);
+    assert_eq!((words[0].time, words[1].end_time), (8.1, Some(9.0)));
+}
+
+#[test]
 fn lyrics_multi_format_ttml_qrc_yrc_alignment_and_resolver_work() {
     // 1. Encoding cascade
     assert!(decode_lyrics(&vec![b'a'; MAX_LYRICS_BYTES + 1]).is_err());
