@@ -60,6 +60,10 @@ async fn audio_server() -> (
                 let uri = req.split_whitespace().nth(1).unwrap();
                 events.lock().unwrap().push(uri.into());
                 assert!(uri.starts_with("http://recordings.example/song.wav?"));
+                if uri.ends_with("?stale") || uri.contains("?unavailable") {
+                    let _ = socket.write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+                    return;
+                }
                 let range = req
                     .lines()
                     .find_map(|s| {
@@ -102,6 +106,92 @@ fn bridge_output(runtime: &TwilightRuntime) {
     engine.set_output_backend(&config.output).unwrap();
     engine.set_output_device(&config.device_id).unwrap();
     pb.apply_output_config(config).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ncm_daily_playback_refreshes_failed_audio_and_survives_mv_errors() {
+    use twilight_core::twilight_plugins::{INTERNAL_NCM_PLUGIN_ID as ID, PluginError};
+    let (proxy, requests, server) = audio_server().await;
+    let temp = tempfile::tempdir().unwrap();
+    let bundled = temp.path().join("bundled");
+    let dir = bundled.join(ID);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("plugin.json"),
+        include_str!("../../../resources/plugins/ncm-provider/plugin.json"),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("index.mjs"),
+        r#"
+        export async function activate(ctx) {
+          await ctx.twilight.providers.register({
+            id: 'ncm', name: 'NCM', capabilities: ['playbackUrl', 'library', 'mv'],
+            async fetchRecommendSongs() {
+              return [1, 2].map(n => ({ id: 'ncm:' + n, ncmSongId: n, source: 'ncm',
+                title: 'Song ' + n, artist: 'Artist', duration: 20, mvId: 7 }))
+            },
+            async getTrackMv() { throw new Error('MV unavailable') },
+            async getPlaybackUrl(track, options) {
+              const key = track.ncmSongId === 1 ? (options.force ? 'fresh' : 'stale')
+                : 'unavailable-' + options.force
+              return { streamUrl: 'http://recordings.example/song.wav?' + key }
+            }
+          })
+        }
+    "#,
+    )
+    .unwrap();
+    let engine = Arc::new(Engine::new().unwrap());
+    let mut cfg = TwilightRuntimeConfig::isolated(temp.path().join("profile"), Some(engine.clone()));
+    cfg.bundled_plugins_dir = Some(bundled);
+    cfg.auto_activate_bundled_providers = true;
+    cfg.proxy = Some(proxy);
+    let rt = TwilightRuntime::new(cfg).unwrap();
+    bridge_output(&rt);
+    rt.initialize_async().await.unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let page = rt
+        .open_provider_browse(
+            json!({"providerId":"ncm", "method":"fetchRecommendSongs", "args":[]}),
+            &cancel,
+        )
+        .await
+        .unwrap();
+    let play = |index: usize| {
+        rt.play_browse_recording(
+            page.scope.clone(), index, format!("ncm:{}", index + 1), json!({}), false, cancel.clone(),
+        )
+    };
+    // Check the retry bound before the engine starts prefetching the next track.
+    let err = play(1).await.unwrap_err().to_string();
+    assert!(err.contains("500") && !err.contains("MV"), "{err}");
+    assert_eq!(
+        *requests.lock().unwrap(),
+        ["http://recordings.example/song.wav?unavailable-false",
+         "http://recordings.example/song.wav?unavailable-true"]
+    );
+    let current = play(0).await.unwrap().window.unwrap().current.unwrap();
+    assert_eq!(current.track_id, "ncm:1");
+    assert!(engine.playback_info().unwrap().source.starts_with("twilight-provider://audio/"));
+    assert!(requests.lock().unwrap()[2].ends_with("?stale"));
+    assert!(requests.lock().unwrap()[3].ends_with("?fresh"));
+
+    let pm = rt.plugin_manager();
+    let mv = || pm.resolve_provider_movie(ID, "ncm", &page.items[0], "auto", false);
+    for _ in 0..3 {
+        assert!(matches!(mv().await, Err(PluginError::Runtime(_))));
+    }
+    assert!(matches!(mv().await, Err(PluginError::CircuitOpen(_))));
+    let err = play(1).await.unwrap_err().to_string();
+    assert!(err.contains("500") && !err.contains("MV"), "{err}");
+    let retained = rt.app().playback().snapshot().window.unwrap().current.unwrap();
+    assert_eq!(retained.entry_id, current.entry_id);
+    let again = play(0).await.unwrap().window.unwrap().current.unwrap();
+    assert_eq!(again.track_id, "ncm:1");
+    assert!(matches!(mv().await, Err(PluginError::CircuitOpen(_))));
+    rt.shutdown_async().await.unwrap();
+    server.abort();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

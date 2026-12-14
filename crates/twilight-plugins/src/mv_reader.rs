@@ -1,6 +1,6 @@
-//! Seekable provider media. Request only the ranges needed by Media Foundation.
+//! Seekable provider media. Request only the ranges needed by the audio or video decoder.
 //! Servers returning 200 instead of 206 are spooled once to a delete-on-close file.
-use super::{GrantedMedia, checked_url, origin_hint};
+use super::{GrantedMedia, Kind, checked_url, origin_hint};
 use reqwest::Response;
 use std::{collections::VecDeque, io, io::SeekFrom};
 use tokio::{
@@ -10,6 +10,19 @@ use tokio::{
 };
 
 const PAGE: u64 = 256 * 1024;
+
+#[derive(Debug, thiserror::Error)]
+#[error("{resource} server returned {status}")]
+struct MediaStatus {
+    resource: &'static str,
+    status: u16,
+}
+
+/// Only an actual HTTP response qualifies, never validation or file I/O errors.
+pub fn media_http_status(error: &io::Error) -> Option<u16> {
+    Some(error.get_ref()?.downcast_ref::<MediaStatus>()?.status)
+}
+
 fn invalid(s: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, s)
 }
@@ -42,7 +55,7 @@ impl Spool {
             let chunk = response
                 .chunk()
                 .await
-                .map_err(|_| io::Error::other("MV download interrupted"))?;
+                .map_err(|_| io::Error::other("media download interrupted"))?;
             let Some(chunk) = chunk else {
                 self.response = None;
                 if self.length.is_some_and(|len| len != self.received) {
@@ -106,19 +119,23 @@ impl GrantedMedia {
                 .http
                 .media_get(&url, &headers)
                 .await
-                .map_err(|_| io::Error::other("MV request failed"))?};
+                .map_err(|_| io::Error::other("media request failed"))?};
             if !response.status().is_redirection() {
                 if !matches!(response.status().as_u16(), 200 | 206) {
-                    return Err(io::Error::other(format!(
-                        "MV server returned {}",
-                        response.status().as_u16()
-                    )));
+                    return Err(io::Error::other(MediaStatus {
+                        resource: match self.kind {
+                            Kind::Audio => "Audio",
+                            Kind::Video => "MV",
+                            Kind::Image => "Image",
+                        },
+                        status: response.status().as_u16(),
+                    }));
                 }
                 if !self
                     .kind
                     .accepts(field(&response, "content-type").unwrap_or(""))
                 {
-                    return Err(invalid("unexpected MV content type"));
+                    return Err(invalid("unexpected media content type"));
                 }
                 if field(&response, "content-encoding")
                     .is_some_and(|v| !v.eq_ignore_ascii_case("identity"))
@@ -128,18 +145,18 @@ impl GrantedMedia {
                 return Ok(response);
             }
             if hop == 5 {
-                return Err(invalid("too many MV redirects"));
+                return Err(invalid("too many media redirects"));
             }
             let next = field(&response, "location")
                 .and_then(|v| url.join(v).ok())
                 .and_then(checked_url)
-                .ok_or_else(|| invalid("unauthorized MV redirect"))?;
+                .ok_or_else(|| invalid("unauthorized media redirect"))?;
             if url.scheme() == "https" && next.scheme() != "https" {
-                return Err(invalid("insecure MV redirect"));
+                return Err(invalid("insecure media redirect"));
             }
             url = next;
         }
-        Err(invalid("too many MV redirects"))
+        Err(invalid("too many media redirects"))
     }
 }
 async fn page(mut r: Response, start: u64, end: u64, limit: u64) -> io::Result<(Page, u64)> {
@@ -154,27 +171,27 @@ async fn page(mut r: Response, start: u64, end: u64, limit: u64) -> io::Result<(
                 t.parse::<u64>().ok()?,
             ))
         });
-    let (a, b, total) = range.ok_or_else(|| invalid("invalid MV byte range"))?;
+    let (a, b, total) = range.ok_or_else(|| invalid("invalid media byte range"))?;
     if a != start || b < a || b > end || total <= b || total > limit {
-        return Err(invalid("inconsistent MV byte range"));
+        return Err(invalid("inconsistent media byte range"));
     }
     let count = (b - a + 1) as usize;
     if r.content_length().is_some_and(|n| n != count as u64) {
-        return Err(invalid("invalid MV range length"));
+        return Err(invalid("invalid media range length"));
     }
     let mut bytes = Vec::with_capacity(count);
     while let Some(c) = r
         .chunk()
         .await
-        .map_err(|_| io::Error::other("failed to read MV range"))?
+        .map_err(|_| io::Error::other("failed to read media range"))?
     {
         if bytes.len() + c.len() > count {
-            return Err(invalid("oversized MV range"));
+            return Err(invalid("oversized media range"));
         }
         bytes.extend_from_slice(&c);
     }
     if bytes.len() != count {
-        return Err(invalid("short MV range"));
+        return Err(invalid("short media range"));
     }
     Ok((Page { start, bytes }, total))
 }
@@ -212,7 +229,7 @@ impl MediaReader {
                 spool.received
             };
             if len == 0 {
-                return Err(invalid("empty MV media"));
+                return Err(invalid("empty media response"));
             }
             (len, Storage::Spool(spool))
         };
@@ -258,11 +275,11 @@ impl MediaReader {
                                 .as_ref()
                                 .is_some_and(|v| Some(v) != version.as_ref())
                     {
-                        return Err(invalid("MV representation changed during playback"));
+                        return Err(invalid("media representation changed during playback"));
                     }
                     let (p, len) = page(r, offset, end, self.grant.kind.max()).await?;
                     if len != self.len {
-                        return Err(invalid("MV size changed during playback"));
+                        return Err(invalid("media size changed during playback"));
                     }
                     p
                 };

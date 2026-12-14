@@ -14,8 +14,8 @@ use tae::SeekableInputStream;
 use tokio::sync::{Mutex, watch};
 use twilight_db::queue::{QueueEntryView, QueueInsertItem, QueuePlaybackWindow};
 use twilight_plugins::{
-    PluginManager,
-    mv_media::{MediaReader, RecordingSource},
+    INTERNAL_NCM_PLUGIN_ID, PluginManager,
+    mv_media::{MediaReader, RecordingSource, media_http_status},
 };
 #[path="provider_audio/legacy_search.rs"] mod legacy_search;
 const PREFIX: &str = "twilight-provider://audio/";
@@ -343,7 +343,19 @@ impl Host {
                             .into(),
                         ));
                     }
-                    let reader = media.open().await?;
+                    let reader = match media.open().await {
+                        Ok(reader) => reader,
+                        // A cached NCM URL may still be within its TTL when the CDN
+                        // fails. Renew once, before any bytes reach the decoder.
+                        Err(error) if !refresh
+                            && registration.plugin_id == INTERNAL_NCM_PLUGIN_ID
+                            && matches!(media_http_status(&error), Some(500 | 502 | 503 | 504)) =>
+                        {
+                            refresh = true;
+                            continue;
+                        }
+                        Err(error) => return Err(error.into()),
+                    };
                     break (Bytes::Remote(Arc::new(reader)), expires);
                 }
                 RecordingSource::ManagedCache(path) => {

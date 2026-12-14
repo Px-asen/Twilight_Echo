@@ -16,7 +16,7 @@ use url::Url;
 
 #[path = "mv_reader.rs"]
 mod reader;
-pub use reader::MediaReader;
+pub use reader::{MediaReader, media_http_status};
 #[path="cover_media.rs"] pub mod cover;
 
 pub(crate) struct MediaDns;
@@ -195,7 +195,7 @@ impl GrantedMedia {
             Kind::Image => 24 * 60,
         };
         if last.elapsed() >= Duration::from_secs(minutes * 60) {
-            return Err(PluginError::Aborted("MV grant expired".into()));
+            return Err(PluginError::Aborted("media grant expired".into()));
         }
         *last = Instant::now();
         Ok(())

@@ -1582,6 +1582,24 @@ test('AutoMix cache timeout and disabled cache retain the authorized URL without
   }
 })
 
+test('forced audio renewal bypasses and replaces a still-fresh URL without resolving an MV', async () => {
+  const routes = []
+  const provider = await activateProvider(async path => {
+    const url = parseRequest(path)
+    routes.push([url.pathname, url.searchParams.get('id'), url.searchParams.get('level')])
+    return { code: 200, data: [{ id: 91, url: `https://music.example/91.flac?v=${routes.length}`, code: 200 }] }
+  })
+  try {
+    const track = { id: 'ncm:91', mvId: 7 }
+    const options = { quality: 'lossless', _twilightSourceIdentity: true }
+    const first = await provider.getPlaybackUrl(track, options)
+    const renewed = await provider.getPlaybackUrl(track, { ...options, force: true })
+    assert.notEqual(first.streamUrl, renewed.streamUrl)
+    assert.equal((await provider.getPlaybackUrl(track, options)).streamUrl, renewed.streamUrl)
+    assert.deepEqual(routes, Array(2).fill(['/song/url/v1', '91', 'lossless']))
+  } finally { ncmProvider.deactivate() }
+})
+
 test('playback URL memory cache expires after its TTL and re-resolves', async () => {
   let requestNumber = 0
   const provider = await activateProvider(async (path) => {
