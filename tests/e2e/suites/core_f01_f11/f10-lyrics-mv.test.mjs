@@ -255,6 +255,10 @@ async function playRowAndOpenStage(gpui, rowIdx = 0) {
   const rowId = `sl-row-${rowIdx}`
   await gpui.waitForElement(rowId, 15000, { pickRect: widestRect })
   await gpui.clickElement(rowId, 15000, { pickRect: widestRect })
+  await openPlayingStage(gpui)
+}
+
+async function openPlayingStage(gpui) {
   await gpui.waitUntil(() => gpui.readSession()?.transport === 'Playing', 'Playing')
   await gpui.waitForElement('pb-cover', 10000)
   await gpui.clickElement('pb-cover')
@@ -520,12 +524,13 @@ export function registerTests(suite) {
     gate: 'RUNNABLE_NOW (GPUI Core)',
     foreground: false,
     tags: ['background', 'mv', 'cinema', 'stage'],
-    title: 'Switch nowPlayingBackground across solid, blur, and fluid while verifying MV stage controls render cleanly',
+    title: 'The stage honors solid, blur, and fluid backgrounds without starting MV lookup',
     timeoutMs: 90000,
     async fn(ctx) {
       const workDir = ctx.allocateDir('f10-t1-05')
       const profile = ctx.fixtures.createIsolatedProfile(workDir)
-      ctx.fixtures.writeTaggedWavFixture(join(profile.musicDir, 'Backdrop Track.wav'), {
+      const file = join(profile.musicDir, 'Backdrop Track.wav')
+      ctx.fixtures.writeTaggedWavFixture(file, {
         title: 'Backdrop Track',
         artist: 'Visual Artist',
         album: 'Visual Album',
@@ -534,24 +539,21 @@ export function registerTests(suite) {
 
       for (const bgMode of ['solid', 'blur', 'fluid']) {
         ctx.fixtures.writeGpuiSettings(profile.profileDir, {
-          libraryFolders: [profile.musicDir],
-          trackActivationMode: 'singleClick',
+          welcomeRevision: 1,
           nowPlayingBackground: bgMode,
           softwareVolume: 0
         })
-        const gpui = await ctx.gpui.launchDesktop({ profileDir: profile.profileDir })
-        await waitLibraryReady(gpui, 1)
-        await playRowAndOpenStage(gpui, 0)
+        const gpui = await ctx.gpui.launchDesktop({ profileDir: profile.profileDir, args: [file] })
+        await openPlayingStage(gpui)
         await gpui.verifyBridgePcm({ timeoutMs: 8000 })
         await gpui.waitUntil(
-          () => gpui.readUi()?.playingStage?.backdrop !== undefined,
+          () => gpui.readUi()?.playingStage?.backdrop === bgMode,
           `Stage backdrop rendered for ${bgMode}`
         )
         const s = readSettings(profile.profileDir)
         ctx.assert.equal(s.nowPlayingBackground, bgMode)
-        if (bgMode === 'fluid') {
-          ctx.assert.ok(gpui.readUi()?.movie !== undefined)
-        }
+        ctx.assert.equal(gpui.readUi()?.movie?.enabled, false)
+        ctx.assert.equal(gpui.readUi()?.movie?.loading, false)
         await gpui.close()
       }
     }
@@ -909,12 +911,13 @@ export function registerTests(suite) {
     gate: 'RUNNABLE_NOW (GPUI Core)',
     foreground: false,
     tags: ['mv', 'error-recovery', 'ambient-fallback', 'bridge-pcm'],
-    title: 'Unavailable MV lookup settles to Ambient mode with zero frames while keeping Bridge PCM playback alive and valid PNG',
+    title: 'MV starts disabled, falls back to cover blur when unavailable, and can be turned off without interrupting playback',
     timeoutMs: 90000,
     async fn(ctx) {
       const workDir = ctx.allocateDir('f10-t2-05')
       const profile = ctx.fixtures.createIsolatedProfile(workDir)
-      ctx.fixtures.writeTaggedWavFixture(join(profile.musicDir, 'Broken MV Track.wav'), {
+      const file = join(profile.musicDir, 'Broken MV Track.wav')
+      ctx.fixtures.writeTaggedWavFixture(file, {
         title: 'Broken MV Track',
         artist: 'Video Artist',
         album: 'MV Album',
@@ -923,33 +926,47 @@ export function registerTests(suite) {
         amplitude: 0.25
       })
       ctx.fixtures.writeGpuiSettings(profile.profileDir, {
-        libraryFolders: [profile.musicDir],
-        trackActivationMode: 'singleClick',
+        welcomeRevision: 1,
+        nowPlayingBackground: undefined, // Omit the fixture's forced solid background.
         softwareVolume: 0.8
       })
 
-      const gpui = await ctx.gpui.launchDesktop({ profileDir: profile.profileDir })
-      await waitLibraryReady(gpui, 1)
-      await playRowAndOpenStage(gpui, 0)
+      const gpui = await ctx.gpui.launchDesktop({ profileDir: profile.profileDir, args: [file] })
+      await openPlayingStage(gpui)
       await gpui.verifyBridgePcm({ timeoutMs: 8000 })
 
+      ctx.assert.equal(gpui.readUi()?.playingStage?.backdrop, 'blur')
+      const initial = gpui.readUi()?.movie
+      ctx.assert.equal(initial?.enabled, false)
+      ctx.assert.equal(initial?.loading, false)
+      ctx.assert.equal(initial?.frames, 0)
+      await gpui.rightClickElement('playing-cover-frame')
       await gpui.waitForElement('pm-mv-enable', 10000)
       await gpui.clickElement('pm-mv-enable')
       const settled = await gpui.waitUntil(() => {
         const mv = gpui.readUi()?.movie
-        return mv && mv.loading === false && mv.ready === false && mv.frames === 0 && mv.mode === 'Ambient'
+        return mv?.enabled && mv.loading === false && mv.ready === false && mv.frames === 0 && mv.mode === 'ambient'
           ? mv
           : null
       }, 'MV unavailability settled cleanly to Ambient fallback', 15000)
       ctx.assert.equal(settled.ready, false)
       ctx.assert.equal(settled.frames, 0)
-      ctx.assert.equal(settled.mode, 'Ambient')
+      ctx.assert.equal(settled.mode, 'ambient')
       ctx.assert.equal(gpui.readSession()?.transport, 'Playing')
       await gpui.verifyBridgePcm({ timeoutMs: 8000 })
 
       const fallbackPng = join(workDir, 'mv-fallback-stage.png')
       await gpui.captureWindow(fallbackPng)
       ctx.assert.assertPngValid(fallbackPng)
+      ctx.assert.equal(gpui.readUi()?.playingStage?.backdrop, 'blur')
+      await gpui.rightClickElement('playing-cover-frame')
+      await gpui.clickElement('pm-mv-enable')
+      await gpui.waitUntil(() => {
+        const mv = gpui.readUi()?.movie
+        return mv?.enabled === false && !mv.loading && !mv.ready && mv.frames === 0
+      }, 'Background MV disabled and idle', 5000)
+      ctx.assert.equal(gpui.readSession()?.transport, 'Playing')
+      ctx.assert.equal(gpui.readUi()?.movie?.occurrence, initial.occurrence)
     }
   })
 }
