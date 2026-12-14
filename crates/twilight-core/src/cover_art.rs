@@ -22,6 +22,27 @@ use twilight_plugins::{
     ProxyAwareHttpClient,
     mv_media::cover::{MAX_IMAGE_BYTES, cover_origin, fetch_cover},
 };
+
+/// A grid can outlive the broker's bounded search grants. Keep its approved
+/// origins private, and request a derivative only when a card is visible.
+#[derive(Clone, PartialEq, Eq)]
+pub struct CollectionCover(Arc<str>);
+
+impl std::fmt::Debug for CollectionCover {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CollectionCover")
+    }
+}
+
+impl CollectionCover {
+    pub fn new(origin: &str) -> Option<Self> {
+        cover_origin(origin).map(|url| Self(url.as_str().into()))
+    }
+
+    pub fn observe(&self, broker: &Arc<ArtworkBroker>) -> Option<Arc<str>> {
+        broker.observe(&self.0, ArtworkSize::Grid)
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ArtworkSize {
     Row,

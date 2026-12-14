@@ -102,24 +102,28 @@ inline size_t typedPcmToFloatWithTailSilence(const PcmBlock& block, float* outpu
   return frames;
 }
 
-inline void applyVolumeToRenderedFrames(
+inline size_t applyVolumeToRenderedFrames(
     float* samples,
     size_t renderedFrames,
     size_t requestedFrames,
     int channels,
     double volume) {
-  if (!samples || !volumeNeedsProcessing(renderedFrames, requestedFrames, channels, volume)) return;
+  if (!samples || !volumeNeedsProcessing(renderedFrames, requestedFrames, channels, volume)) return 0;
 
   const size_t framesToProcess = std::min(renderedFrames, requestedFrames);
   const size_t sampleCount = framesToProcess * static_cast<size_t>(channels);
   if (volumeSilencesRenderedFrames(renderedFrames, requestedFrames, channels, volume)) {
     std::fill(samples, samples + sampleCount, 0.0f);
-    return;
+    return 0;
   }
 
+  size_t clips = 0;
   for (size_t i = 0; i < sampleCount; ++i) {
-    samples[i] = static_cast<float>(std::clamp(static_cast<double>(samples[i]) * volume, -1.0, 1.0));
+    const double value = static_cast<double>(samples[i]) * volume;
+    clips += std::abs(value) > 1.;
+    samples[i] = static_cast<float>(std::clamp(value, -1.0, 1.0));
   }
+  return clips;
 }
 
 /**
@@ -139,17 +143,20 @@ inline void applyVolumeToRenderedFrames(
  * to +12 dB to the device. Clamping unconditionally here is a no-op for values
  * already in range, which is every sample on the integer paths.
  */
-inline void clampRenderedFramesToFullScale(float* samples, size_t frames, int channels) {
-  if (!samples || frames == 0 || channels <= 0) return;
+inline size_t clampRenderedFramesToFullScale(float* samples, size_t frames, int channels) {
+  if (!samples || frames == 0 || channels <= 0) return 0;
   const size_t sampleCount = frames * static_cast<size_t>(channels);
+  size_t clips = 0;
   for (size_t i = 0; i < sampleCount; ++i) {
     const float value = samples[i];
     // Also normalizes NaN to silence: a NaN reaching an exclusive-mode driver
     // is far worse than a dropped sample.
     if (!(value >= -1.0f && value <= 1.0f)) {
+      clips += std::abs(value) > 1.0f;
       samples[i] = value > 0.0f ? 1.0f : (value < 0.0f ? -1.0f : 0.0f);
     }
   }
+  return clips;
 }
 
 inline bool crossfadeSegmentFadeIsBounded(size_t frames, uint64_t framesProcessed, uint64_t totalFrames) {

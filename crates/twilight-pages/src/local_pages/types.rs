@@ -195,6 +195,10 @@ pub struct CollectionGridModel {
     /// First row for each A–Z letter in this projection's display order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub letter_offsets: Option<[Option<usize>; 26]>,
+    #[serde(skip)]
+    pub artwork: std::collections::BTreeMap<String, twilight_core::hub::CollectionCover>,
+    #[serde(skip)]
+    pub artwork_token: Option<twilight_core::twilight_db::album_browse::Token>,
 }
 
 /// Genre item rendered inside `GenreBrowse` / `GenreWorkspace`.

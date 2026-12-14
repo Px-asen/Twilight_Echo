@@ -283,6 +283,15 @@ impl LocalPagesView {
                 cx,
             );
         }
+        // One genre's own page, in the Echo language.
+        if matches!(
+            self.model.detail_section,
+            LibraryDetailSection::GenreBrowse | LibraryDetailSection::GenreWorkspace
+        ) && self.model.active_genre.is_some()
+            && self.song_echo_on(window, cx)
+        {
+            return self.render_genre_detail_echo(search_focus, window, cx);
+        }
 
         let catalog = self.model.song_display_mode == SongListDisplayMode::Table
             && self.model.detail_section == LibraryDetailSection::Tracks

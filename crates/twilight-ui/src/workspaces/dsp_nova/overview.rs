@@ -130,13 +130,19 @@ impl AudioWorkspaceView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(state_fg)
                             .whitespace_nowrap()
-                            .child(if live_dsp { crate::l(locale, "DSP 正在处理", "DSP Active") } else { crate::l(locale, "Direct 直通中", "Direct Bypass") }),
+                            .child(if !live_dsp {
+                                crate::l(locale, "Direct 直通中", "Direct Bypass")
+                            } else if ov.process_ms.is_some() {
+                                crate::l(locale, "DSP 正在处理", "DSP Active")
+                            } else {
+                                crate::l(locale, "DSP 已启用", "DSP Enabled")
+                            }),
                     ),
             );
         let tile = |el: Div| div().flex_1().min_w(px(150.)).px(px(20.)).py(px(16.)).rounded(px(24.)).bg(k.card).shadow(lift(k.dark)).child(el);
-        let latency = ov.latency_ms.or(m.output_stage.output_latency_ms);
+        let latency = m.output_stage.output_latency_ms;
         let figures = [
-            tile(figure(k, ov.process_ms.map(|v| format!("{v:.2}")).unwrap_or_else(dash), "ms", crate::l(locale, "处理耗时", "Processing"))),
+            tile(figure(k, ov.process_ms_label(), "ms", crate::l(locale, "处理耗时", "Processing"))),
             tile(figure(k, latency.map(|v| format!("{v:.1}")).unwrap_or_else(dash), "ms", crate::l(locale, "输出延迟", "Output latency"))),
             tile(figure(
                 k,
@@ -249,10 +255,10 @@ impl AudioWorkspaceView {
             m.output_stage.effective_resampler.as_str()
         };
         let ack = m.ack_revision.map(|r| r.to_string()).unwrap_or_else(dash);
-        let slowest = ov.node_timings.iter().map(|(_, ms, _)| *ms).fold(0.0f64, f64::max).max(1e-6);
+        let slowest = ov.node_timings.iter().filter_map(|(_, ms, _)| *ms).fold(0.0f64, f64::max).max(1e-6);
         let mut timings = div().flex().flex_col().gap(px(12.));
         for (i, (name, ms, active)) in ov.node_timings.iter().enumerate() {
-            let ratio = glide(format!("{}-nova-timing-{i}", self.id), (*ms / slowest) as f32 * diag_f.out(0.1 + i as f32 * 0.04, 0.8), 0.4, f, w, cx);
+            let ratio = glide(format!("{}-nova-timing-{i}", self.id), (ms.unwrap_or_default() / slowest) as f32 * diag_f.out(0.1 + i as f32 * 0.04, 0.8), 0.4, f, w, cx);
             timings = timings.child(
                 div()
                     .flex()
@@ -279,7 +285,7 @@ impl AudioWorkspaceView {
                                             .child(if *active { crate::l(locale, "活跃", "active") } else { crate::l(locale, "旁路", "bypassed") }),
                                     ),
                             )
-                            .child(num(div()).text_size(px(13.)).text_color(k.ink).whitespace_nowrap().child(format!("{ms:.3} ms"))),
+                            .child(num(div()).text_size(px(13.)).text_color(k.ink).whitespace_nowrap().child(ms.map(|v| format!("{v:.3} ms")).unwrap_or_else(dash))),
                     )
                     .child(meter(k, ratio, if *active { k.hue } else { k.faint }, 6.)),
             );
@@ -334,7 +340,10 @@ impl AudioWorkspaceView {
         let ov = &m.overview;
         let en = locale.is_en();
         let op = &self.actions.on_overview_op;
-        let rate = m.output_stage.actual_sample_rate_hz.map(|r| format!("{} kHz", r / 1000)).unwrap_or_else(|| "— kHz".to_string());
+        let rate = m.output_stage.actual_sample_rate_hz
+            .or_else(|| (!ov.spectrum_db.is_empty()).then_some(ov.spectrum_sample_rate_hz))
+            .map(|r| format!("{} kHz", r as f64 / 1000.))
+            .unwrap_or_else(|| "— kHz".to_string());
         let next_fft_size = match ov.fft_size {
             2048 => 4096,
             4096 => 8192,
@@ -470,7 +479,7 @@ impl AudioWorkspaceView {
             } else {
                 -9.
             };
-            x_axis = x_axis.child(div().absolute().top_0().left(gpui::relative(freq_to_log_ratio(freq) as f32)).ml(px(shift)).child(label));
+            x_axis = x_axis.child(div().absolute().top_0().whitespace_nowrap().left(gpui::relative(freq_to_log_ratio(freq) as f32)).ml(px(shift)).child(label));
         }
         let (status, dot) = if ov.paused {
             (crate::l(locale, "频谱分析已暂停", "Spectrum analyzer paused"), k.amber)
@@ -600,7 +609,7 @@ impl AudioWorkspaceView {
         for v in ["-60", "-48", "-36", "-24", "-12", "0"] {
             scale = scale.child(v);
         }
-        let corr = ov.correlation.clamp(-1., 1.) as f32;
+        let corr = ov.correlation.unwrap_or_default().clamp(-1., 1.) as f32;
         let tile = |label: &'static str, value: String, unit: &'static str, color: Hsla| {
             div()
                 .flex_1()
@@ -654,7 +663,7 @@ impl AudioWorkspaceView {
                         "LU",
                         k.ink,
                     ))
-                    .child(tile(crate::l(locale, "削波", "Clips"), ov.clip_count.to_string(), "", if ov.clip_count > 0 { k.red } else { k.ink })),
+                    .child(tile(crate::l(locale, "削波", "Clips"), ov.clip_count.map(|v| v.to_string()).unwrap_or_else(|| "—".into()), "", if ov.clip_count.is_some_and(|v| v > 0) { k.red } else { k.ink })),
             )
             .child(
                 div()
@@ -667,7 +676,7 @@ impl AudioWorkspaceView {
                             .items_center()
                             .justify_between()
                             .child(div().text_size(px(12.5)).text_color(k.muted).child(crate::l(locale, "声道相关性", "Correlation")))
-                            .child(num(div()).text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(k.ink).child(format!("{:.2}", ov.correlation))),
+                            .child(num(div()).text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(k.ink).child(ov.correlation.map(|v| format!("{v:.2}")).unwrap_or_else(|| "—".into()))),
                     )
                     .child(corr_bar),
             )

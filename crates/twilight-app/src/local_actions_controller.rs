@@ -50,6 +50,7 @@ pub enum Event {
         result: Result<twilight_core::twilight_db::music_ratings::RatingDetail, String>,
     },
     RequestWatcherTick,
+    CollectionArtworkChanged(twilight_core::twilight_db::album_browse::Token),
     WatcherTickFinished {
         library_revision: Option<i64>,
         watcher_changed: bool,
@@ -369,11 +370,24 @@ impl TwilightDesktopApp {
                     return;
                 };
                 let recent=self.shell.read(cx).model.active_page_id=="recent";
+                let artwork = self.collection_kind(cx).and_then(|kind| {
+                    self.local_pages.read(cx).model.collection_grid.as_ref()
+                        .filter(|g| !g.loading && g.kind == kind)
+                        .and_then(|g| g.artwork_token.clone())
+                });
                 let home=(self.shell.read(cx).model.active_page_id=="local-home").then(||{let s=&self.local_pages.read(cx).model.home_shelves;(s.library_revision,s.statistics_revision)});
                 let updates=self.event_queue.clone();
                 let queue = self.event_queue.clone();
                 gpui_tokio::Tokio::spawn(cx, async move {
+                    if artwork.is_some() && let Err(error) = runtime.sync_album_provider_contexts().await {
+                        warn!(%error, "collection provider context refresh failed");
+                    }
                     let (library_revision, recent_revision, error) = tokio::task::spawn_blocking(move || {
+                        if let Some(token) = artwork
+                            && runtime.app().album_browser().observe_display(&token).is_err()
+                        {
+                            push_event(&updates, AppEvent::LocalDomainEvent(Event::CollectionArtworkChanged(token)));
+                        }
                         if let Some(old)=home {
                             if crate::library_projection::home_shelves::stamp(&runtime).ok().is_some_and(|stamp|stamp!=old){
                                 let s=crate::library_projection::home_shelves::reported(&runtime);push_event(&updates,AppEvent::LocalDomainEvent(Event::HomeShelvesRead(s)));
@@ -401,6 +415,13 @@ impl TwilightDesktopApp {
                     );
                 })
                 .detach();
+            }
+            Event::CollectionArtworkChanged(token) => {
+                if self.collection_kind(cx).is_some() && self.local_pages.read(cx).model.collection_grid.as_ref()
+                    .is_some_and(|g| !g.loading && g.artwork_token.as_ref() == Some(&token))
+                {
+                    self.refresh_collection_grid(cx);
+                }
             }
             Event::WatcherTickFinished {
                 library_revision,

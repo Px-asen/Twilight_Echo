@@ -188,6 +188,8 @@ const EXPIRY:&str="SELECT min(json_extract(f.payload,'$.usage.expiresAt')) FROM 
      (EXISTS(SELECT 1 FROM json_each(?2) pc WHERE pc.key=json_extract(f.payload,'$.sourceProvider') AND metadata_context_matches(pc.key,json_extract(f.payload,'$.providerContext'),pc.value)) AND (json_extract(f.payload,'$.usage.crossSource')=1 OR json_extract(f.payload,'$.sourceProvider')=s.provider)))";
 #[path = "album_metadata.rs"]
 pub mod metadata;
+#[path = "collection_artwork.rs"]
+pub mod collection_artwork;
 impl Browser {
     pub fn new(db: TwilightDb) -> Self {
         Self {

@@ -1,4 +1,5 @@
 #include "DspWorkspaceProcessors.h"
+#include "../utils/JsonUtils.h"
 
 #include <algorithm>
 #include <bit>
@@ -897,6 +898,24 @@ double LoudnessMeterProcessor::correlation() const {
 
 uint64_t LoudnessMeterProcessor::clipCount() const {
   return clipCount_;
+}
+
+std::string LoudnessMeterProcessor::snapshotJson(uint64_t updatedAt, uint64_t upstreamClips) const {
+  const auto number = [](double value) {
+    return std::isfinite(value) ? json_utils::number(value) : std::string("null");
+  };
+  const auto samplesPerSecond = static_cast<uint64_t>(format_.sampleRate) * format_.channelCount;
+  const bool momentary = eburState_ && sampleCount_ >= samplesPerSecond * 2 / 5;
+  const bool shortTerm = eburState_ && sampleCount_ >= samplesPerSecond * 3;
+  const bool stereo = correlationLeft_ > 0 && correlationRight_ > 0;
+  return std::string("{\"momentaryLufs\":") + (momentary ? number(momentaryLufs()) : "null") +
+      ",\"shortTermLufs\":" + (shortTerm ? number(shortTermLufs()) : "null") +
+      ",\"integratedLufs\":" + (momentary ? number(integratedLufs()) : "null") +
+      ",\"loudnessRangeLu\":" + (shortTerm && std::isfinite(integratedLufs()) ? number(loudnessRangeLu()) : "null") +
+      ",\"truePeakDb\":" + number(truePeakDb()) +
+      ",\"correlation\":" + (stereo ? number(correlation()) : "null") +
+      ",\"clipCount\":" + std::to_string(upstreamClips + clipCount()) +
+      ",\"updatedAt\":" + std::to_string(updatedAt) + "}";
 }
 
 }  // namespace twilight::audio

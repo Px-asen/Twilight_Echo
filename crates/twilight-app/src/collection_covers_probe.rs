@@ -13,7 +13,42 @@ pub(super) fn seed(rt:&TwilightRuntime)->anyhow::Result<()>{
     anyhow::ensure!(tracks.len()==2&&tracks[0].cover.is_none()&&tracks[1].cover.as_ref().is_some_and(|s|Path::new(s).is_file()));
     let rows=tracks.into_iter().map(|t|TrackInput{id:t.id,title:t.title,artist:t.artist,album:t.album,album_id:Some(t.album_id),file_path:t.file_path,
         cover_ref:t.cover,duration:t.duration,added_at:t.added_at,source:"local".into(),codec:"FLAC".into(),..Default::default()}).collect::<Vec<_>>();
-    upsert_tracks(rt.app().db(),&rows)?;Ok(())
+    upsert_tracks(rt.app().db(),&rows)?;
+    while !twilight_db::local_catalog::backfill_batch(rt.app().db(), 20)?.complete {}
+    Ok(())
+}
+
+// Publish a metadata-only change while the card is on screen, without a
+// library revision, navigation or explicit view refresh.
+async fn live_image(h: H, route: &str, name: &str, out: &Path, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    let db = h.update(cx, |a, _, _| a.runtime.as_ref().unwrap().app().db().clone())?;
+    let kind = if route == "albums" { "release" } else { "artist" };
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_fn(220, 220, |x, y| {
+        image::Rgb(if x+y<200 { [212,93,60] } else if x>y { [35,95,99] } else { [251,205,126] })
+    }).write_to(&mut bytes, image::ImageFormat::Png)?;
+    let image = twilight_db::personal_artwork::Bitmap::decode(bytes.get_ref(), "image/png").map_err(anyhow::Error::msg)?;
+    let payload = json!({"mode":"value","dataUrl":image.data_url()}).to_string();
+    db.write(|c| {
+        c.execute("INSERT INTO metadata_artwork_overrides SELECT id,?1 FROM catalog_entities WHERE kind=?2 AND title=?3", [&payload, kind, name])?;
+        c.execute("INSERT INTO browse_revisions VALUES('metadata',2,0) ON CONFLICT(scope) DO UPDATE SET revision=revision+1", [])?;
+        Ok(())
+    })?;
+    for _ in 0..55 {
+        history::draw(h, cx).await?;
+        if h.update(cx, |a, _, cx| a.local_pages.read(cx).model.collection_grid.as_ref().is_some_and(|g| {
+            let url = if route == "albums" { g.albums[0].cover_url.as_deref() } else { g.artists[0].cover_url.as_deref() };
+            !g.loading && url == Some(image.data_url())
+        }))? {
+            history::draw(h, cx).await?;
+            cx.update_window(h.into(), |_, w, _| -> anyhow::Result<()> {
+                w.render_to_image()?.save(out.join(format!("{route}-updated.png")))?;
+                Ok(())
+            })??;
+            return Ok(());
+        }
+    }
+    anyhow::bail!("{route} did not refresh after metadata changed")
 }
 pub(super) async fn run(h:H,out:&Path,cx:&mut AsyncApp)->anyhow::Result<()>{
     h.update(cx,|_,w,_|crate::capture::present_motion_fixture(w,1264.,850.))??;
@@ -43,6 +78,7 @@ pub(super) async fn run(h:H,out:&Path,cx:&mut AsyncApp)->anyhow::Result<()>{
             Ok::<_,anyhow::Error>(json!({"rows":rows,"cardRects":rects,"viewportWidth":f32::from(w.viewport_size().width),"imageWidth":image.width(),"visible":true,"foreground":false}))
         })??;
         cases.insert(route.into(),receipt);
+        if route != "folders" { live_image(h, route, &rows[0].0, out, cx).await?; }
     }
     fs::write(out.join("result.json"),serde_json::to_vec_pretty(&json!({"complete":true,"cases":cases}))?)?;Ok(())
 }

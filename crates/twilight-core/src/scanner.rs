@@ -29,7 +29,7 @@ use twilight_media::cue::{
     CueBaseTrackMetadata, ParsedCueSheet, decode_and_parse_cue, resolve_cue_audio_path,
     resolve_cue_tracks,
 };
-use twilight_media::tags::{AudioMetadata, ReplayGainTags, read_audio_metadata};
+use twilight_media::tags::{AudioMetadata, ReplayGainTags, TrackIdentityTags, read_audio_metadata};
 use walkdir::WalkDir;
 
 use crate::error::{CoreError, CoreResult};
@@ -691,6 +691,7 @@ impl LibraryScanner {
                             && !t.backing_end.is_some_and(|d| d.is_finite() && d > 0.0));
                     !ts.is_empty()
                         && !missing_ogg_duration
+                        && ts.iter().all(|t| t.has_identity_tags || !matches!(t.slot, Slot::Whole | Slot::Cue(..)))
                         && match choice {
                             SheetMatch::Unique(c) => {
                                 known.sheets_by_path.get(&c.path).is_some_and(|saved| {
@@ -953,6 +954,7 @@ struct KnownTrack {
     slot: Slot,
     sidecar: Option<String>,
     complete_range: bool,
+    has_identity_tags: bool,
     backing_end: Option<f64>,
 }
 struct KnownSheet {
@@ -1064,7 +1066,8 @@ impl KnownState {
             json_type(e.source_payload_json,'$.cueRange.pregapSeconds') IN ('real','integer') AND
             json_type(e.source_payload_json,'$.cueRange.virtualPregapSeconds') IN ('real','integer') AND
             json_type(e.source_payload_json,'$.cueRange.sourcePregapSeconds') IN ('real','integer'),
-            t.portable_path,t.cue_start_sec,t.track_number,t.duration,t.cue_end_sec
+            t.portable_path,t.cue_start_sec,t.track_number,t.duration,t.cue_end_sec,
+            json_extract(e.source_payload_json,'$.identityTags.version') IS 1
             FROM {sources} LEFT JOIN cue_sheets c ON c.cue_key=t.cue_sheet_key
             LEFT JOIN track_ext e ON e.track_id=t.id WHERE t.source='local'");
         let mut tracks = conn.prepare_cached(&sql)?;
@@ -1105,6 +1108,7 @@ impl KnownState {
                 slot,
                 sidecar: sheet.filter(|_| !embedded),
                 complete_range: r.get::<_, Option<bool>>(7)?.unwrap_or(false),
+                has_identity_tags: r.get(13)?,
             };
             Ok((r.get::<_, String>(0)?, track))
         })? {
@@ -1489,7 +1493,10 @@ fn extract_audio(
             is_lossless,
             is_hi_res,
             file_path: abs_str,
-            source_payload_json: Some(serde_json::json!({"nativeFileArtistNames": meta.artists}).to_string()),
+            source_payload_json: Some(serde_json::json!({
+                "nativeFileArtistNames": meta.artists,
+                "identityTags": catalog_tags(&meta.identity_tags),
+            }).to_string()),
             cover_ref: cover_ref.clone(),
             replaygain_json: rg_json,
             ..Default::default()
@@ -1524,6 +1531,28 @@ fn extract_audio(
         cue: None,
         stale_ids: Vec::new(),
     })
+}
+
+// The matcher consumes native IDs as strings and durations in seconds. Never
+// promote an incomplete file credit to an explicit identity.
+fn catalog_tags(tags: &TrackIdentityTags) -> serde_json::Value {
+    use serde_json::json;
+    let mut value = json!(tags);
+    if let Some(n) = &tags.ncm {
+        value.as_object_mut().unwrap().remove("ncm");
+        let artists: Option<Vec<_>> = n.artists.iter().map(|a| {
+            Some(json!({"id": a.id?.to_string(), "name": a.name}))
+        }).collect();
+        if let (Some(release), Some(title), Some(album), Some(ms), Some(artists)) =
+            (n.album_id, &n.music_name, &n.album, n.duration_ms, artists)
+            && !artists.is_empty()
+        {
+            value["ncm"] = json!({"recordingId": n.music_id.to_string(),
+                "releaseId": release.to_string(), "title": title, "album": album,
+                "durationSeconds": ms as f64 / 1000., "artists": artists});
+        }
+    }
+    value
 }
 
 fn store_cached_cover(cache_dir: &Path, mime_type: &str, bytes: &[u8]) -> CoreResult<String> {
@@ -1669,8 +1698,8 @@ fn validate_ranges(sheet: &ParsedCueSheet, duration: f64) -> Result<(), String> 
 
 // Source scan results always carry all five properties, including measured zero gaps.
 // Property order is part of the original JS catalog/queue key.
-fn range_payload(sheet_path: &Path, range: &twilight_media::cue::CueRange) -> String {
-    serde_json::json!({"cueSheetPath":sheet_path.to_string_lossy(),"cueRange":{
+fn range_payload(sheet_path: &Path, range: &twilight_media::cue::CueRange, tags: &TrackIdentityTags) -> String {
+    serde_json::json!({"identityTags":catalog_tags(tags),"cueSheetPath":sheet_path.to_string_lossy(),"cueRange":{
         "startSeconds":range.start_seconds, "endSeconds":range.end_seconds,
         "pregapSeconds":range.pregap_seconds,"virtualPregapSeconds":range.virtual_pregap_seconds,
         "sourcePregapSeconds":range.source_pregap_seconds
@@ -1765,7 +1794,7 @@ fn render_sidecar(
                 is_hi_res: meta.is_hi_res,
                 cue_sheet_key: Some(cue_key.clone()),
                 cue_track_no: Some(i64::from(seg.track_number)),
-                source_payload_json: Some(range_payload(&cue.abs_path, &seg.cue_range)),
+                source_payload_json: Some(range_payload(&cue.abs_path, &seg.cue_range, &seg.identity_tags)),
                 cue_start_sec: Some(seg.cue_range.start_seconds),
                 cue_end_sec: seg.cue_range.end_seconds,
                 file_path: audio_path.to_string_lossy().into_owned(),
@@ -1848,7 +1877,7 @@ fn build_cue_segment_tracks(
                 is_hi_res,
                 cue_sheet_key: Some(cue_key.to_string()),
                 cue_track_no: Some(i64::from(seg.track_number)),
-                source_payload_json: Some(range_payload(cue_or_container_path, &seg.cue_range)),
+                source_payload_json: Some(range_payload(cue_or_container_path, &seg.cue_range, &seg.identity_tags)),
                 cue_start_sec: Some(seg.cue_range.start_seconds),
                 cue_end_sec: seg.cue_range.end_seconds,
                 file_path: audio_path.to_string_lossy().into_owned(),

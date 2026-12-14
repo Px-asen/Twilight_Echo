@@ -188,6 +188,18 @@ impl LocalPagesView {
             )
             .into_any_element()
     }
+    pub(in crate::local_pages) fn collection_cover(&self, kind: Kind, id: &str, local: Option<&str>) -> Option<String> {
+        if kind != Kind::Folders
+            && let Some(grid) = self.grid_projection(kind == Kind::Albums)
+            && let Some(origin) = grid.artwork.get(id)
+            && let Some(broker) = self.playlist_artwork.as_ref()
+            && let Some(uri) = origin.observe(broker)
+        {
+            return Some(uri.to_string());
+        }
+        local.map(str::to_owned)
+    }
+
     pub(in crate::local_pages) fn grid_projection(
         &self,
         albums: bool,
@@ -339,7 +351,7 @@ impl LocalPagesView {
                             date: a.release_date.clone(),
                             count: a.track_count,
                             extra: 0,
-                            cover: a.cover_url.clone(),
+                            cover: self.collection_cover(kind, &a.id, a.cover_url.as_deref()),
                         }
                     }
                     Kind::Artists => {
@@ -351,7 +363,7 @@ impl LocalPagesView {
                             date: None,
                             count: a.track_count,
                             extra: a.album_count,
-                            cover: a.cover_url.clone(),
+                            cover: self.collection_cover(kind, &a.id, a.cover_url.as_deref()),
                         }
                     }
                     Kind::Folders => {

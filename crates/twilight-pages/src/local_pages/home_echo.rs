@@ -17,6 +17,7 @@
 
 use super::super::LocalPagesView;
 use super::super::echo_kit::*;
+use super::super::echo_wordmark::wordmark;
 use super::super::types::*;
 use super::HomeRenderCtx;
 use crate::home_text::TrackedText;
@@ -239,7 +240,6 @@ impl LocalPagesView {
             mo.want.set(true);
         }
         let tn = self.echo_tone(h, &k, &mo, w, cx);
-        let en = h.locale.is_en();
 
         let mut page = div()
             .w_full()
@@ -268,7 +268,7 @@ impl LocalPagesView {
                 div().mt(px(96.)).w_full().flex().flex_col().gap(px(88.)).child(rank).child(cal)
             });
         }
-        page = page.child(footer(&k, &tn, en));
+        page = page.child(footer(&k, &tn));
         if mo.want.get() {
             w.request_animation_frame();
         }
@@ -1709,16 +1709,17 @@ impl LocalPagesView {
     }
 }
 
-fn footer(k: &Kit, tn: &Tone, en: bool) -> AnyElement {
+/// The sign-off: the dots mark over the wordmark, both printed in the same screen.
+fn footer(k: &Kit, tn: &Tone) -> AnyElement {
     div()
         .mt(px(112.))
         .w_full()
         .flex()
         .flex_col()
         .items_center()
-        .gap(px(12.))
+        .gap(px(16.))
         .child(dots_mark(tn.accent, 22.))
-        .child(hei(12., FontWeight::MEDIUM).line_height(px(18.)).text_color(k.mute).child(if en { "Twilight Echo" } else { "暮光回响" }))
+        .child(wordmark(k.mute, tn.accent, 20.))
         .into_any_element()
 }
 

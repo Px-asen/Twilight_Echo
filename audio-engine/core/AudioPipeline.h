@@ -4,6 +4,7 @@
 #include "AudioBuffer.h"
 #include "AudioTypes.h"
 #include "FixedSpscQueue.h"
+#include "OutputMeter.h"
 #include "../decoder/DopPacker.h"
 #include "DsdMuteGuard.h"
 #include "PauseFade.h"
@@ -451,6 +452,7 @@ class AudioPipeline {
   std::atomic<uint64_t> retiredStreamEpoch_{0};
   std::atomic<uint64_t> renderAckedStreamEpoch_{0};
   FftSpectrumAnalyzer spectrum_;
+  mutable OutputMeter outputMeter_;
   bool visualizationDemand_ = true;
   std::unique_ptr<DspChain> dspChain_;
   std::unique_ptr<DspChain> preloadDspChain_;

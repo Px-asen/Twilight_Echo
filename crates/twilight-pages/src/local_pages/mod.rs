@@ -26,10 +26,12 @@ mod home_lower;
 mod home_css;
 mod home_shelves_css;
 pub mod echo_kit;
+mod echo_wordmark;
 mod folder_echo;
 mod shelf_echo;
 mod playlist_echo;
 mod genre_echo;
+mod genre_detail_echo;
 mod online_feed;
 mod online_dashboard_view;
 pub use online_dashboard_view::AppearanceDashboard;
@@ -211,7 +213,9 @@ impl LocalPagesView {
     pub fn awaiting_artwork(&self) -> bool {
         match self.model.route {
             LocalPageRoute::Home => self.online_feed.is_some(),
-            LocalPageRoute::SongList => self.row_cache.awaiting_artwork(),
+            LocalPageRoute::SongList => self.row_cache.awaiting_artwork()
+                || (matches!(self.model.song_display_mode, SongListDisplayMode::AlbumGrid | SongListDisplayMode::ArtistGrid)
+                    && self.model.collection_grid.as_ref().is_some_and(|g| !g.artwork.is_empty())),
             LocalPageRoute::Playlists => self.model.playlists.iter().any(|card| {
                 card.cover_url.as_deref().is_some_and(|url| url.starts_with("twilight-media://image/native-"))
             }),

@@ -1799,7 +1799,7 @@ impl LocalPagesView {
     }
 }
 
-fn tn_accent_line(c: Hsla) -> Hsla {
+pub(super) fn tn_accent_line(c: Hsla) -> Hsla {
     Hsla { a: 1., ..c }
 }
 
@@ -2175,7 +2175,7 @@ pub(super) fn echo_row(
 // ---------------------------------------------------------------------------------------------
 
 /// Three faders; their knobs slide to new settings as `k` goes from 0 to 1.
-fn faders_mark(color: Hsla, side: f32, k: f32, width: f32) -> gpui::Canvas<()> {
+pub(super) fn faders_mark(color: Hsla, side: f32, k: f32, width: f32) -> gpui::Canvas<()> {
     canvas(
         |_, _, _| (),
         move |b, _, w, _| {
@@ -2204,7 +2204,7 @@ fn faders_mark(color: Hsla, side: f32, k: f32, width: f32) -> gpui::Canvas<()> {
 }
 
 /// A luggage tag with its hole, swinging a little as `k` goes from 0 to 1.
-fn tag_mark(color: Hsla, side: f32, k: f32, width: f32) -> gpui::Canvas<()> {
+pub(super) fn tag_mark(color: Hsla, side: f32, k: f32, width: f32) -> gpui::Canvas<()> {
     canvas(
         |_, _, _| (),
         move |b, _, w, _| {
@@ -2228,7 +2228,7 @@ fn tag_mark(color: Hsla, side: f32, k: f32, width: f32) -> gpui::Canvas<()> {
 }
 
 /// Two overlapping circles with their shared part filled; they draw together as `k` rises.
-fn venn_mark(color: Hsla, side: f32, k: f32, width: f32) -> gpui::Canvas<()> {
+pub(super) fn venn_mark(color: Hsla, side: f32, k: f32, width: f32) -> gpui::Canvas<()> {
     canvas(
         |_, _, _| (),
         move |b, _, w, _| {

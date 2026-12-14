@@ -19,12 +19,23 @@ impl TwilightRuntime {
         }
         let mut prefs = self.app.settings().subscribe_metadata();
         let mut index = self.app.subscribe_catalog_index();
+        let mut scans = self.app.scan_service().subscribe();
         let weak = self.weak.clone();
         *watch_task = Some(tokio::spawn(async move {
             loop {
                 let cancel = tokio::select! {
                     r=prefs.changed() => {if r.is_err(){break}true},
                     r=index.changed() => {if r.is_err(){break}false},
+                    r=scans.changed() => {
+                        if r.is_err() { break }
+                        let scan = scans.borrow_and_update();
+                        // An incremental import publishes on commit, without a
+                        // transition of the startup catalog index back to Ready.
+                        if scan.state.is_active() || (scan.progress.persisted_tracks == 0 && scan.removed_tracks == 0) {
+                            continue;
+                        }
+                        false
+                    },
                 };
                 let Some(rt) = weak.upgrade() else { break };
                 if let Err(error) = rt.refresh_automatic_metadata(cancel, None).await {

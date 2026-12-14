@@ -224,7 +224,7 @@ pub(crate) fn should_poll_vis_tap(m: &DspWorkspaceModel) -> bool {
         && m.eq_mode == EqMode::Parametric
         && !(m.headphone_fr.is_some() && m.eq_response_view == EqResponseView::Headphone)
         && m.overview.fft_enabled;
-    m.active_tab == AudioWorkspaceTab::Overview || peq_analyzer_active
+    matches!(m.active_tab, AudioWorkspaceTab::Overview | AudioWorkspaceTab::Output) || peq_analyzer_active
 }
 
 pub(crate) fn apply_overview_op(
@@ -398,6 +398,31 @@ fn send_domain(eq: &SharedEventQueue, ev: Event) {
     push_event(eq, AppEvent::DspDomainEvent(ev));
 }
 
+fn output_latency_ms(info: &tae::types::PlaybackInfo) -> Option<f64> {
+    [info.output_info.latency_ms, info.latency_ms]
+        .into_iter()
+        .find(|ms| ms.is_finite() && *ms > 0.)
+}
+
+fn update_meter(m: &mut DspWorkspaceModel, meter: Option<tae::types::DspMeterSnapshot>) -> bool {
+    let meter = meter.filter(|v| v.updated_at > 0).unwrap_or_default();
+    let ov = &mut m.overview;
+    let mut changed = false;
+    for (field, value) in [
+        (&mut ov.lufs_integrated, meter.integrated_lufs),
+        (&mut ov.lufs_momentary, meter.momentary_lufs),
+        (&mut ov.lufs_short_term, meter.short_term_lufs),
+        (&mut ov.true_peak_db, meter.true_peak_db),
+        (&mut ov.lra_lu, meter.loudness_range_lu),
+        (&mut ov.correlation, meter.correlation),
+    ] {
+        changed |= set_if_changed(field, value.filter(|v| v.is_finite()));
+    }
+    changed |= set_if_changed(&mut ov.clip_count, meter.clip_count);
+    changed |= set_if_changed(&mut m.output_stage.clip_count, meter.clip_count);
+    changed
+}
+
 fn set_if_changed<T: PartialEq>(value: &mut T, next: T) -> bool {
     if *value == next {
         return false;
@@ -473,35 +498,18 @@ impl TwilightDesktopApp {
         let info = rt.app().playback().observed_native_playback_info(None);
 
         if dsp_visible
-            && let Some(ref pinfo) = info
             && let Ok(mut g) = self.shared.lock()
         {
             let out = &mut g.dsp_workspace.output_stage;
-            let mut changed = false;
-            if pinfo.actual_sample_rate > 0 {
-                changed |= set_if_changed(
-                    &mut out.actual_sample_rate_hz,
-                    Some(pinfo.actual_sample_rate),
-                );
-            }
-            if pinfo.source_sample_rate > 0 {
-                changed |= set_if_changed(
-                    &mut out.source_sample_rate_hz,
-                    Some(pinfo.source_sample_rate),
-                );
-            }
-            let buf = pinfo.output_info.buffer_size_frames.max(pinfo.buffer_size_frames);
-            if buf > 0 {
-                changed |= set_if_changed(&mut out.actual_buffer_frames, Some(buf as u32));
-            }
-            let lat = if pinfo.output_info.latency_ms > 0.0 {
-                pinfo.output_info.latency_ms
-            } else {
-                pinfo.latency_ms
-            };
-            if lat > 0.0 {
-                changed |= set_if_changed(&mut out.output_latency_ms, Some(lat));
-            }
+            let live = info.as_deref().filter(|p| p.state != tae::types::PlaybackState::Stopped);
+            let mut changed = set_if_changed(&mut out.output_latency_ms, live.and_then(output_latency_ms));
+            changed |= set_if_changed(&mut out.actual_sample_rate_hz,
+                live.map(|p| p.actual_sample_rate).filter(|hz| *hz > 0));
+            changed |= set_if_changed(&mut out.source_sample_rate_hz,
+                live.map(|p| p.source_sample_rate).filter(|hz| *hz > 0));
+            changed |= set_if_changed(&mut out.actual_buffer_frames, live
+                .map(|p| p.output_info.buffer_size_frames.max(p.buffer_size_frames))
+                .filter(|frames| *frames > 0).map(|frames| frames as u32));
             if changed {
                 cx.notify();
             }
@@ -589,7 +597,7 @@ impl TwilightDesktopApp {
             self.dsp_domain.last_vis_poll = None;
         }
         let now = Instant::now();
-        let capture = spectrum.is_some_and(|demand| !demand.paused)
+        let capture = spectrum.is_some_and(|demand| !demand.paused && demand.tab != AudioWorkspaceTab::Output)
             && self.dsp_domain.last_vis_poll
                 .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(45));
         // Pausing FFT freezes the trace but still follows device and rack changes.
@@ -648,15 +656,8 @@ impl TwilightDesktopApp {
         if accept_spectrum && let Some(data) = data {
             changed |= data.active || !ov.spectrum_db.is_empty();
             accept_spectrum_sample(&mut self.dsp_domain, ov, &data);
-            if data.peak_db.is_finite() && data.active {
-                ov.peak_db = Some(data.peak_db);
-            }
-            if data.rms_db.is_finite() && data.active {
-                ov.rms_db = Some(data.rms_db);
-            }
-            if let Some(lufs) = data.lufs_momentary && lufs.is_finite() {
-                changed |= set_if_changed(&mut ov.lufs_momentary, Some(lufs));
-            }
+            changed |= set_if_changed(&mut ov.peak_db, (data.active && data.peak_db.is_finite()).then_some(data.peak_db));
+            changed |= set_if_changed(&mut ov.rms_db, (data.active && data.rms_db.is_finite()).then_some(data.rms_db));
         }
         let Some(gs) = graph.filter(|status| m.ack_revision.is_none_or(|ack| status.revision >= ack))
         else {
@@ -673,51 +674,29 @@ impl TwilightDesktopApp {
                 changed |= set_if_changed(&mut node.latency_frames, status.latency_frames as u32);
             }
         }
-        if !accept_spectrum {
-            return changed;
-        }
-        if let Some(meter) = gs.meter {
-            if meter.updated_at > 0 {
-                if meter.integrated_lufs.is_finite() {
-                    changed |= set_if_changed(&mut ov.lufs_integrated, Some(meter.integrated_lufs));
-                }
-                if meter.momentary_lufs.is_finite() {
-                    changed |= set_if_changed(&mut ov.lufs_momentary, Some(meter.momentary_lufs));
-                }
-                if meter.short_term_lufs.is_finite() {
-                    changed |= set_if_changed(&mut ov.lufs_short_term, Some(meter.short_term_lufs));
-                }
-                if meter.true_peak_db.is_finite() {
-                    changed |= set_if_changed(&mut ov.true_peak_db, Some(meter.true_peak_db));
-                }
-            }
-            if meter.loudness_range_lu.is_finite() {
-                changed |= set_if_changed(&mut ov.lra_lu, Some(meter.loudness_range_lu));
-            }
-            if meter.correlation.is_finite() {
-                changed |= set_if_changed(&mut ov.correlation, meter.correlation);
-            }
-            changed |= set_if_changed(&mut ov.clip_count, meter.clip_count);
-        }
-        changed |= set_if_changed(&mut ov.process_ms, Some(
-            gs.nodes.iter().map(|node| node.average_process_ms.max(0.0)).sum(),
-        ));
+        changed |= update_meter(m, gs.meter);
+        let ov = &mut m.overview;
+        changed |= set_if_changed(&mut ov.process_ms,
+            gs.average_process_ms.filter(|ms| ms.is_finite() && *ms > 0.));
+        let timing = |node: &tae::types::DspNodeStatus| {
+            (node.process_calls > 0 && node.average_process_ms.is_finite())
+                .then_some(node.average_process_ms)
+        };
         if gs.nodes.len() != ov.node_timings.len()
             || gs.nodes.iter().zip(&ov.node_timings).any(|(node, (id, time, active))| {
-                node.id != *id || node.average_process_ms != *time || node.active != *active
+                node.id != *id || timing(node) != *time || node.active != *active
             })
         {
             ov.node_timings.clear();
             ov.node_timings.extend(gs.nodes.into_iter().map(|node| {
-                (node.id, node.average_process_ms, node.active)
+                let ms = timing(&node);
+                (node.id, ms, node.active)
             }));
             changed = true;
         }
-        if gs.latency_sample_rate > 0 {
-            changed |= set_if_changed(&mut ov.latency_ms, Some(
-                gs.total_latency_frames as f64 / gs.latency_sample_rate as f64 * 1000.0,
-            ));
-        }
+        changed |= set_if_changed(&mut ov.latency_ms, (gs.latency_sample_rate > 0).then(|| {
+            gs.total_latency_frames as f64 / gs.latency_sample_rate as f64 * 1000.0
+        }));
         changed
     }
 
@@ -3179,6 +3158,45 @@ mod tests {
     use twilight_core::tae::types::{DspGraphConfig, DspNode, DspNodeType};
     use twilight_core::tae::vst3::{Vst3CatalogService, Vst3ParameterDescriptor, Vst3PluginEntry};
     use twilight_ui::workspaces::dsp_workspace::{DspWorkspaceModel, EqResponseView};
+
+    #[test]
+    fn dsp_meter_preserves_real_zeros_and_clears_missing_windows() {
+        let mut m = DspWorkspaceModel::default();
+        let status: tae::types::DspGraphStatus = serde_json::from_value(serde_json::json!({
+            "meter": {"updatedAt": 123, "integratedLufs": -18.5, "momentaryLufs": -20.1,
+                "shortTermLufs": null, "truePeakDb": 0, "loudnessRangeLu": null,
+                "correlation": 0, "clipCount": 0}, "averageProcessMs": 0.008
+        })).unwrap();
+        m.overview.paused = true;
+        m.overview.lufs_short_term = Some(-16.);
+        assert!(super::update_meter(&mut m, status.meter));
+        assert_eq!(m.overview.lufs_integrated, Some(-18.5));
+        assert_eq!(m.overview.lufs_short_term, None);
+        assert_eq!(m.overview.true_peak_db, Some(0.));
+        assert_eq!(m.overview.lra_lu, None);
+        assert_eq!(m.overview.correlation, Some(0.));
+        assert_eq!(m.output_stage.clip_count, Some(0));
+        m.overview.process_ms = status.average_process_ms;
+        assert_eq!(m.overview.process_ms_label(), "<0.01");
+        assert!(super::update_meter(&mut m, None));
+        assert_eq!(m.overview.lufs_integrated, None);
+        assert_eq!(m.overview.true_peak_db, None);
+        assert_eq!(m.output_stage.clip_count, None);
+        assert!(!super::update_meter(&mut m, Some(tae::types::DspMeterSnapshot {
+            integrated_lufs: Some(0.), ..Default::default()
+        })));
+    }
+
+    #[test]
+    fn dsp_output_latency_uses_the_device_and_rejects_unavailable_values() {
+        let mut info = tae::types::PlaybackInfo::default();
+        assert_eq!(super::output_latency_ms(&info), None);
+        info.latency_ms = 15.;
+        info.output_info.latency_ms = f64::NAN;
+        assert_eq!(super::output_latency_ms(&info), Some(15.));
+        info.output_info.latency_ms = 6.25;
+        assert_eq!(super::output_latency_ms(&info), Some(6.25));
+    }
 
     #[test]
     fn assign_vst3_materializes_unbypassed_and_readonly_param_is_rejected() {

@@ -303,11 +303,16 @@ impl Shelf {
             None => held_at.or_else(|| hero.and_then(|t| listing.holding(t))),
         };
         let featured_at = chosen_at.or(hero_at).or((total > 0).then_some(0));
-        let featured = featured_at.map(|i| listing.pick(i));
+        let visible_pick = |i| {
+            let mut pick = listing.pick(i);
+            pick.cover = view.collection_cover(kind, &pick.id, pick.cover.as_deref());
+            pick
+        };
+        let featured = featured_at.map(visible_pick);
         let is_current = featured.as_ref().is_some_and(|f| held.as_deref() == Some(f.id.as_str()));
         let is_hero = chosen_at.is_none() && hero_at.is_some() && !is_current;
         let crate_ = featured_at
-            .map(|f| (1..=3.min(total.saturating_sub(1))).map(|j| listing.pick((f + j) % total)).collect())
+            .map(|f| (1..=3.min(total.saturating_sub(1))).map(|j| visible_pick((f + j) % total)).collect())
             .unwrap_or_default();
 
         let url = featured.as_ref().and_then(|p| p.cover.clone());

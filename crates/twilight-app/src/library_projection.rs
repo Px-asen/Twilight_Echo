@@ -358,16 +358,30 @@ pub fn collection_grid(
     search: String,
 ) -> anyhow::Result<twilight_pages::local_pages::CollectionGridModel> {
     use twilight_core::twilight_db::collection_view::{self, Kind};
+    use twilight_core::twilight_db::album_browse::collection_artwork::Picture;
+    let (token, mut pictures) = runtime.app().album_browser().collection_artwork(kind)?;
     let snap = collection_view::query(runtime.app().db(), kind, &state, &search,
         &runtime.app().settings().snapshot().genre_separators)?;
     let covers = CoverResolver::new(runtime);
     let mut model = twilight_pages::local_pages::CollectionGridModel {
         kind, state, search, albums: Vec::new(), artists: Vec::new(), genres: snap.genres,
         loading: false, error: None, letter_offsets: None,
+        artwork: Default::default(), artwork_token: Some(token),
     };
     let mut letter_offsets = [None; 26];
     for (index, item) in snap.items.into_iter().enumerate() {
         let s = item.summary;
+        let mut cover_url = covers.resolve(s.cover_ref.as_deref());
+        match pictures.remove(&s.key) {
+            Some(Picture::Personal(image)) => cover_url = Some(image.data_url().to_owned()),
+            Some(Picture::Hidden) => cover_url = None,
+            Some(Picture::Provider(url)) if kind == Kind::Artists || cover_url.is_none() => {
+                if let Some(cover) = twilight_core::hub::CollectionCover::new(&url) {
+                    model.artwork.insert(s.key.clone(), cover);
+                }
+            }
+            _ => {}
+        }
         let letter = twilight_core::twilight_db::pinyin::collection_index_letter(&s.name);
         if letter.is_ascii_uppercase() {
             letter_offsets[(letter as u8 - b'A') as usize].get_or_insert(index);
@@ -375,12 +389,12 @@ pub fn collection_grid(
         match kind {
             Kind::Albums => model.albums.push(AlbumSummaryItem { compilation: false,
                 id: s.key, title: s.name, artist: s.subtitle, release_date: item.release_date,
-                track_count: s.track_count.max(0) as usize, cover_url: covers.resolve(s.cover_ref.as_deref()),
+                track_count: s.track_count.max(0) as usize, cover_url,
                 genre: None, rating: 0,
             }),
             Kind::Artists => model.artists.push(ArtistProfileModel {
                 id: s.key, name: s.name, aliases: Vec::new(), bio: String::new(),
-                cover_url: covers.resolve(s.cover_ref.as_deref()), album_count: s.album_count.max(0) as usize,
+                cover_url, album_count: s.album_count.max(0) as usize,
                 track_count: s.track_count.max(0) as usize,
             }),
         }

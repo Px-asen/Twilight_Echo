@@ -54,7 +54,7 @@ impl Edits {
 }
 
 impl TwilightDesktopApp {
-    fn collection_kind(&self, cx: &App) -> Option<Kind> {
+    pub(super) fn collection_kind(&self, cx: &App) -> Option<Kind> {
         let model = &self.local_pages.read(cx).model;
         if model.route != LocalPageRoute::SongList
             || model.detail_section != LibraryDetailSection::Tracks
@@ -90,6 +90,8 @@ impl TwilightDesktopApp {
                             loading: true,
                             error: None,
                             letter_offsets: None,
+                            artwork: Default::default(),
+                            artwork_token: None,
                         });
                     }
                     cx.notify();
@@ -116,6 +118,9 @@ impl TwilightDesktopApp {
         }
         let target = request.as_ref().map(|r| (r.kind, r.search.clone()));
         let work = gpui_tokio::Tokio::spawn_result(cx, async move {
+            if request.is_some() && let Err(error) = runtime.sync_album_provider_contexts().await {
+                warn!(%error, "collection provider artwork unavailable");
+            }
             Ok(tokio::task::spawn_blocking(move || {
                 let db = runtime.app().db();
                 let edit_error = edits.apply(db);

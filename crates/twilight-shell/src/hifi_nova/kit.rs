@@ -18,18 +18,18 @@ use std::{
 use twilight_core::AppLocale;
 use twilight_ui::ActiveThemeState;
 
-pub(super) type Act = Rc<dyn Fn(&mut Window, &mut App)>;
+pub(crate) type Act = Rc<dyn Fn(&mut Window, &mut App)>;
 
-pub(super) fn send(actions: &ShellActions, a: ShellAction) -> Act {
+pub(crate) fn send(actions: &ShellActions, a: ShellAction) -> Act {
     let actions = actions.clone();
     Rc::new(move |_, _| actions.dispatch(&a))
 }
 
-pub(super) fn tr(locale: AppLocale, zh: &'static str, en: &'static str) -> &'static str {
+pub(crate) fn tr(locale: AppLocale, zh: &'static str, en: &'static str) -> &'static str {
     if locale == AppLocale::EnUs { en } else { zh }
 }
 
-pub(super) fn audit(id: impl Into<String>) -> impl Fn(Vec<Bounds<Pixels>>, &mut Window, &mut App) + 'static {
+pub(crate) fn audit(id: impl Into<String>) -> impl Fn(Vec<Bounds<Pixels>>, &mut Window, &mut App) + 'static {
     let id = id.into();
     move |b, _, cx| twilight_ui::audit::record(id.clone(), b, cx)
 }
@@ -41,7 +41,7 @@ pub(super) fn audit(id: impl Into<String>) -> impl Fn(Vec<Bounds<Pixels>>, &mut 
 /// The page inks plus one accent family printed from the cover. `hero` is the deep field the
 /// decoder card sits on; `glow` is the light ink printed on top of it.
 #[derive(Clone, Copy)]
-pub(super) struct Pal {
+pub(crate) struct Pal {
     pub dark: bool,
     pub page: Hsla,
     pub ink: Hsla,
@@ -93,8 +93,8 @@ struct Shade {
 }
 
 /// The cover tone eases through OkLab when the track changes, so the console re-inks smoothly.
-fn shade(target: [f32; 3], mo: &Mo, w: &mut Window, cx: &mut App) -> [f32; 3] {
-    let state = w.use_keyed_state("hifi-nova-shade", cx, |_, _| Shade {
+fn shade(key: ElementId, target: [f32; 3], mo: &Mo, w: &mut Window, cx: &mut App) -> [f32; 3] {
+    let state = w.use_keyed_state(key, cx, |_, _| Shade {
         from: target,
         to: target,
         at: Instant::now(),
@@ -122,7 +122,12 @@ fn shade(target: [f32; 3], mo: &Mo, w: &mut Window, cx: &mut App) -> [f32; 3] {
 }
 
 impl Pal {
-    pub(super) fn new(cover: Option<u32>, mo: &Mo, w: &mut Window, cx: &mut App) -> Self {
+    pub(crate) fn new(cover: Option<u32>, mo: &Mo, w: &mut Window, cx: &mut App) -> Self {
+        Self::keyed("hifi-nova-shade", cover, mo, w, cx)
+    }
+
+    /// A palette whose cover tone eases under its own key, for pages that print several.
+    pub(crate) fn keyed(key: impl Into<ElementId>, cover: Option<u32>, mo: &Mo, w: &mut Window, cx: &mut App) -> Self {
         let (dark, page, ink) = {
             let theme = ActiveThemeState::for_window(w, cx);
             let dark = theme.is_some_and(|t| t.palette.is_dark);
@@ -134,7 +139,7 @@ impl Pal {
                 .unwrap_or_else(|| hex(if dark { 0xf2f1ec } else { 0x17171b }));
             (dark, page, ink)
         };
-        let s = shade(seed(cover), mo, w, cx);
+        let s = shade(key.into(), seed(cover), mo, w, cx);
         let (c, h) = ((s[1] * s[1] + s[2] * s[2]).sqrt(), s[2].atan2(s[1]));
         let accent = if dark {
             lch(0.80, c.clamp(0.07, 0.13), h)
@@ -169,21 +174,21 @@ impl Pal {
     }
 
     /// A flat field tinted by one ink.
-    pub(super) fn tint(&self, c: Hsla) -> Hsla {
+    pub(crate) fn tint(&self, c: Hsla) -> Hsla {
         mix(self.page, c, if self.dark { 0.15 } else { 0.1 })
     }
     /// The empty part of a track or switch.
-    pub(super) fn track(&self) -> Hsla {
+    pub(crate) fn track(&self) -> Hsla {
         mix(self.page, self.ink, if self.dark { 0.17 } else { 0.12 })
     }
-    pub(super) fn knob(&self) -> Hsla {
+    pub(crate) fn knob(&self) -> Hsla {
         if self.dark { mix(self.page, gpui::white(), 0.9) } else { gpui::white() }
     }
-    pub(super) fn hover_field(&self) -> Hsla {
+    pub(crate) fn hover_field(&self) -> Hsla {
         mix(self.page, self.ink, if self.dark { 0.1 } else { 0.08 })
     }
     /// Tooltip inks: a raised dark slip in either theme.
-    pub(super) fn hint_colors(&self) -> (Hsla, Hsla) {
+    pub(crate) fn hint_colors(&self) -> (Hsla, Hsla) {
         if self.dark {
             (mix(self.page, self.ink, 0.16), self.ink)
         } else {
@@ -193,7 +198,7 @@ impl Pal {
 }
 
 /// Text that sits on a solid accent.
-pub(super) fn on_color(c: Hsla) -> Hsla {
+pub(crate) fn on_color(c: Hsla) -> Hsla {
     let r: Rgba = c.into();
     if 0.2126 * r.r + 0.7152 * r.g + 0.0722 * r.b > 0.55 {
         hex(0x17171b)
@@ -202,7 +207,7 @@ pub(super) fn on_color(c: Hsla) -> Hsla {
     }
 }
 
-pub(super) fn ring(c: Hsla) -> Vec<BoxShadow> {
+pub(crate) fn ring(c: Hsla) -> Vec<BoxShadow> {
     vec![BoxShadow {
         color: c.opacity(0.38),
         offset: point(px(0.), px(0.)),
@@ -212,7 +217,7 @@ pub(super) fn ring(c: Hsla) -> Vec<BoxShadow> {
     }]
 }
 
-pub(super) fn float_shadow(dark: bool) -> Vec<BoxShadow> {
+pub(crate) fn float_shadow(dark: bool) -> Vec<BoxShadow> {
     vec![
         BoxShadow {
             color: gpui::black().opacity(if dark { 0.42 } else { 0.1 }),
@@ -294,7 +299,7 @@ impl Element for Posed {
     }
 }
 
-pub(super) fn posed_at(el: impl IntoElement, scale: f32, x: f32, y: f32, pivot: (f32, f32)) -> AnyElement {
+pub(crate) fn posed_at(el: impl IntoElement, scale: f32, x: f32, y: f32, pivot: (f32, f32)) -> AnyElement {
     if (scale - 1.).abs() < 1e-4 && x.abs() < 0.01 && y.abs() < 0.01 {
         return el.into_any_element();
     }
@@ -308,12 +313,12 @@ pub(super) fn posed_at(el: impl IntoElement, scale: f32, x: f32, y: f32, pivot: 
     .into_any_element()
 }
 
-pub(super) fn posed(el: impl IntoElement, scale: f32, x: f32, y: f32) -> AnyElement {
+pub(crate) fn posed(el: impl IntoElement, scale: f32, x: f32, y: f32) -> AnyElement {
     posed_at(el, scale, x, y, (0.5, 0.5))
 }
 
 /// Fades a block in while it settles from `dist` pixels below.
-pub(super) fn rise<E: Styled + IntoElement>(el: E, k: f32, dist: f32) -> AnyElement {
+pub(crate) fn rise<E: Styled + IntoElement>(el: E, k: f32, dist: f32) -> AnyElement {
     if k >= 0.999 {
         el.into_any_element()
     } else {
@@ -321,7 +326,7 @@ pub(super) fn rise<E: Styled + IntoElement>(el: E, k: f32, dist: f32) -> AnyElem
     }
 }
 
-pub(super) fn hei(size: f32, weight: FontWeight) -> Div {
+pub(crate) fn hei(size: f32, weight: FontWeight) -> Div {
     div()
         .font_family(HEI)
         .font_weight(weight)
@@ -329,7 +334,7 @@ pub(super) fn hei(size: f32, weight: FontWeight) -> Div {
         .line_height(px((size * 1.45).round()))
 }
 
-pub(super) fn figure(size: f32, weight: FontWeight) -> Div {
+pub(crate) fn figure(size: f32, weight: FontWeight) -> Div {
     div()
         .font_family(NUM)
         .font_weight(weight)
@@ -340,7 +345,7 @@ pub(super) fn figure(size: f32, weight: FontWeight) -> Div {
 }
 
 /// Body copy: wraps, never shouts.
-pub(super) fn note(text: impl Into<SharedString>, color: Hsla) -> Div {
+pub(crate) fn note(text: impl Into<SharedString>, color: Hsla) -> Div {
     hei(12.5, FontWeight::NORMAL).text_color(color).child(text.into())
 }
 
@@ -350,7 +355,7 @@ pub(super) fn note(text: impl Into<SharedString>, color: Hsla) -> Div {
 
 /// A phase that advances at `rate` per second. Rates can ease to zero and back without the
 /// jump a scaled clock would make, so loops slow to a stop when music pauses.
-pub(super) fn drive(key: impl Into<ElementId>, rate: f32, mo: &Mo, w: &mut Window, cx: &mut App) -> f32 {
+pub(crate) fn drive(key: impl Into<ElementId>, rate: f32, mo: &Mo, w: &mut Window, cx: &mut App) -> f32 {
     let state = w.use_keyed_state(key, cx, |_, _| (0f32, Instant::now()));
     let on = mo.on;
     let v = state.update(cx, |s, _| {
@@ -375,7 +380,7 @@ struct Run {
 
 /// Seconds since `sig` last changed. The clock is dropped with its element, so a page that
 /// leaves and returns plays its entrance again.
-pub(super) fn run(key: impl Into<ElementId>, sig: u64, w: &mut Window, cx: &mut App) -> f32 {
+pub(crate) fn run(key: impl Into<ElementId>, sig: u64, w: &mut Window, cx: &mut App) -> f32 {
     let state = w.use_keyed_state(key, cx, |_, _| Run { sig, at: Instant::now() });
     state.update(cx, |s, _| {
         if s.sig != sig {
@@ -386,14 +391,14 @@ pub(super) fn run(key: impl Into<ElementId>, sig: u64, w: &mut Window, cx: &mut 
     })
 }
 
-pub(super) fn signature(v: impl Hash) -> u64 {
+pub(crate) fn signature(v: impl Hash) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     v.hash(&mut h);
     h.finish()
 }
 
 /// Staggered entrance for the blocks of one page.
-pub(super) fn stagger(beat: &Beat, i: usize) -> f32 {
+pub(crate) fn stagger(beat: &Beat, i: usize) -> f32 {
     beat.out(0.04 + i as f32 * 0.055, 0.62)
 }
 
@@ -406,7 +411,7 @@ fn sized(c: Canvas<()>, side: f32) -> Canvas<()> {
 }
 
 /// The console's five keys: disc, half, quarter, ring, and three printed lines for lyrics.
-pub(super) fn mark(kind: usize, color: Hsla, side: f32) -> AnyElement {
+pub(crate) fn mark(kind: usize, color: Hsla, side: f32) -> AnyElement {
     if kind == 4 {
         return sized(
             canvas(
@@ -438,7 +443,7 @@ pub(super) fn mark(kind: usize, color: Hsla, side: f32) -> AnyElement {
 }
 
 /// A tick that draws itself from its short arm to its long arm.
-pub(super) fn tick_mark(color: Hsla, side: f32, k: f32, width: f32) -> Canvas<()> {
+pub(crate) fn tick_mark(color: Hsla, side: f32, k: f32, width: f32) -> Canvas<()> {
     sized(
         canvas(
             |_, _, _| (),
@@ -469,7 +474,7 @@ pub(super) fn tick_mark(color: Hsla, side: f32, k: f32, width: f32) -> Canvas<()
 }
 
 /// A dashed ring, turned by `angle`: the shape that is still missing.
-pub(super) fn hollow(color: Hsla, side: f32, angle: f32, width: f32) -> Canvas<()> {
+pub(crate) fn hollow(color: Hsla, side: f32, angle: f32, width: f32) -> Canvas<()> {
     sized(
         canvas(
             |_, _, _| (),
@@ -487,7 +492,7 @@ pub(super) fn hollow(color: Hsla, side: f32, angle: f32, width: f32) -> Canvas<(
 }
 
 /// An exclamation printed in a disc.
-pub(super) fn bang(disc: Hsla, ink: Hsla, side: f32, k: f32) -> Canvas<()> {
+pub(crate) fn bang(disc: Hsla, ink: Hsla, side: f32, k: f32) -> Canvas<()> {
     sized(
         canvas(
             |_, _, _| (),
@@ -510,7 +515,7 @@ pub(super) fn bang(disc: Hsla, ink: Hsla, side: f32, k: f32) -> Canvas<()> {
 }
 
 /// A chevron that turns from down to up as `flip` goes from 0 to 1.
-pub(super) fn chevron(color: Hsla, side: f32, flip: f32, width: f32) -> Canvas<()> {
+pub(crate) fn chevron(color: Hsla, side: f32, flip: f32, width: f32) -> Canvas<()> {
     sized(
         canvas(
             |_, _, _| (),
@@ -527,7 +532,7 @@ pub(super) fn chevron(color: Hsla, side: f32, flip: f32, width: f32) -> Canvas<(
 }
 
 /// Two arrows chasing round a circle, turned by `angle`.
-pub(super) fn retry(color: Hsla, side: f32, angle: f32) -> Canvas<()> {
+pub(crate) fn retry(color: Hsla, side: f32, angle: f32) -> Canvas<()> {
     sized(
         canvas(
             |_, _, _| (),
@@ -555,7 +560,7 @@ pub(super) fn retry(color: Hsla, side: f32, angle: f32) -> Canvas<()> {
 }
 
 /// A gear of six teeth that turns by `angle`.
-pub(super) fn gear(color: Hsla, side: f32, angle: f32) -> Canvas<()> {
+pub(crate) fn gear(color: Hsla, side: f32, angle: f32) -> Canvas<()> {
     sized(
         canvas(
             |_, _, _| (),
@@ -582,7 +587,7 @@ pub(super) fn gear(color: Hsla, side: f32, angle: f32) -> Canvas<()> {
 }
 
 /// A loudspeaker: a box, a cone, and `waves` arcs that breathe out with `k`.
-pub(super) fn speaker(color: Hsla, side: f32, waves: usize, k: f32) -> Canvas<()> {
+pub(crate) fn speaker(color: Hsla, side: f32, waves: usize, k: f32) -> Canvas<()> {
     sized(
         canvas(
             |_, _, _| (),
@@ -613,7 +618,7 @@ pub(super) fn speaker(color: Hsla, side: f32, waves: usize, k: f32) -> Canvas<()
 }
 
 /// Three faders: the mark of a pro interface.
-pub(super) fn faders(color: Hsla, side: f32) -> Canvas<()> {
+pub(crate) fn faders(color: Hsla, side: f32) -> Canvas<()> {
     sized(
         canvas(
             |_, _, _| (),
@@ -632,7 +637,7 @@ pub(super) fn faders(color: Hsla, side: f32) -> Canvas<()> {
 }
 
 /// One period of a sine whose sign follows `flip` (0 normal, 1 inverted).
-pub(super) fn wave_mark(color: Hsla, width: f32, height: f32, flip: f32) -> Canvas<()> {
+pub(crate) fn wave_mark(color: Hsla, width: f32, height: f32, flip: f32) -> Canvas<()> {
     canvas(
         |_, _, _| (),
         move |b, _, w, _| {
@@ -656,7 +661,7 @@ pub(super) fn wave_mark(color: Hsla, width: f32, height: f32, flip: f32) -> Canv
 // Blocks
 // ---------------------------------------------------------------------------------------------
 
-pub(super) fn card(p: &Pal) -> Div {
+pub(crate) fn card(p: &Pal) -> Div {
     div()
         .w_full()
         .flex()
@@ -668,7 +673,7 @@ pub(super) fn card(p: &Pal) -> Div {
 }
 
 /// A section heading: a key mark, a short Chinese title and a quiet note on the right.
-pub(super) fn head(kind: usize, title: &str, meta: Option<AnyElement>, p: &Pal) -> Div {
+pub(crate) fn head(kind: usize, title: &str, meta: Option<AnyElement>, p: &Pal) -> Div {
     div()
         .flex()
         .items_center()
@@ -681,7 +686,7 @@ pub(super) fn head(kind: usize, title: &str, meta: Option<AnyElement>, p: &Pal) 
         .children(meta)
 }
 
-pub(super) fn meta(text: impl Into<SharedString>, p: &Pal) -> AnyElement {
+pub(crate) fn meta(text: impl Into<SharedString>, p: &Pal) -> AnyElement {
     hei(12.5, FontWeight::MEDIUM)
         .text_color(p.mute)
         .whitespace_nowrap()
@@ -692,7 +697,7 @@ pub(super) fn meta(text: impl Into<SharedString>, p: &Pal) -> AnyElement {
 }
 
 /// A short status in its own tone: a small disc and a word.
-pub(super) fn badge(text: impl Into<SharedString>, tone: Hsla, p: &Pal) -> Div {
+pub(crate) fn badge(text: impl Into<SharedString>, tone: Hsla, p: &Pal) -> Div {
     div()
         .flex()
         .items_center()
@@ -707,7 +712,7 @@ pub(super) fn badge(text: impl Into<SharedString>, tone: Hsla, p: &Pal) -> Div {
 }
 
 /// A warning printed on its own flat field.
-pub(super) fn caution(text: impl Into<SharedString>, p: &Pal) -> Div {
+pub(crate) fn caution(text: impl Into<SharedString>, p: &Pal) -> Div {
     div()
         .flex()
         .items_start()
@@ -721,7 +726,7 @@ pub(super) fn caution(text: impl Into<SharedString>, p: &Pal) -> Div {
 }
 
 /// Tooltip view: inverse ink, soft corners.
-pub(super) struct Hint {
+pub(crate) struct Hint {
     pub text: SharedString,
     pub bg: Hsla,
     pub fg: Hsla,
@@ -750,7 +755,7 @@ impl Render for Hint {
 /// The one way every console control is pressed: audit rect, button role, keyboard focus and a
 /// click that never reaches the shell behind the panel. GPUI turns Enter and Space on a focused
 /// element into the same click.
-pub(super) fn press(
+pub(crate) fn press(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
     enabled: bool,
@@ -773,7 +778,7 @@ pub(super) fn press(
 }
 
 #[derive(Clone, Copy, PartialEq)]
-pub(super) enum Pill {
+pub(crate) enum Pill {
     Solid,
     Soft,
     Ghost,
@@ -781,7 +786,7 @@ pub(super) enum Pill {
 
 /// A 34px pill with a hover that fills and lifts.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn pill(
+pub(crate) fn pill(
     id: impl Into<SharedString>,
     label: &str,
     style: Pill,
@@ -799,7 +804,7 @@ pub(super) fn pill(
 /// The pill before its hover pose, for callers that add handlers or a separate spoken label.
 /// Returns the element and its hover level; pose it with `posed(el, 1. + 0.04 * hv, 0., 0.)`.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn pill_core(
+pub(crate) fn pill_core(
     id: impl Into<SharedString>,
     label: &str,
     aria: &str,
@@ -844,7 +849,7 @@ pub(super) fn pill_core(
 }
 
 /// A pill switch. The knob travels like a drop: it stretches across and settles.
-pub(super) fn switch(k: f32, enabled: bool, p: &Pal, tint: Hsla, height: f32) -> Div {
+pub(crate) fn switch(k: f32, enabled: bool, p: &Pal, tint: Hsla, height: f32) -> Div {
     let (tw, th) = (height * 1.72, height);
     let pad = (height * 0.12).max(2.5);
     let d = th - pad * 2.;
@@ -880,9 +885,9 @@ pub(super) fn switch(k: f32, enabled: bool, p: &Pal, tint: Hsla, height: f32) ->
 /// A thick printed slider with a ring thumb. Dragging captures the pointer like the shared
 /// slider (window-level moves, commit on release anywhere); arrows, Home and End step it.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn slider(
-    id: &'static str,
-    audit_id: &'static str,
+pub(crate) fn slider(
+    id: impl Into<SharedString>,
+    audit_id: impl Into<SharedString>,
     value: f64,
     range: (f64, f64, f64),
     origin: f64,
@@ -893,6 +898,8 @@ pub(super) fn slider(
     cx: &mut App,
     on_change: impl Fn(f64, bool, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
+    let id: SharedString = id.into();
+    let audit_id: SharedString = audit_id.into();
     let (min, max, step) = range;
     let span = (max - min).max(1e-9);
     let (bounds, dragging) = w
@@ -924,7 +931,7 @@ pub(super) fn slider(
     };
     let on_change: Rc<dyn Fn(f64, bool, &mut Window, &mut App)> = Rc::new(on_change);
     let mut el = div()
-        .id(id)
+        .id(ElementId::Name(id.clone()))
         .relative()
         .w_full()
         .h(px(26.))
@@ -1049,13 +1056,13 @@ pub(super) fn slider(
     }
     div()
         .w_full()
-        .on_children_prepainted(audit(audit_id))
+        .on_children_prepainted(audit(audit_id.to_string()))
         .child(el)
         .into_any_element()
 }
 
 /// One labelled select in Nova print: a field pill whose menu unfolds from the corner.
-pub(super) struct PickSpec<'a> {
+pub(crate) struct PickSpec<'a> {
     pub id: &'static str,
     pub label: &'a str,
     pub value: &'a str,
@@ -1064,10 +1071,10 @@ pub(super) struct PickSpec<'a> {
     pub open: bool,
 }
 
-pub(super) type Toggle = Rc<dyn Fn(bool, &mut Window, &mut App)>;
-pub(super) type Choose = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+pub(crate) type Toggle = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+pub(crate) type Choose = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 
-pub(super) fn pick(spec: PickSpec, toggle: Toggle, choose: Choose, p: &Pal, mo: &Mo, w: &mut Window, cx: &mut App) -> Div {
+pub(crate) fn pick(spec: PickSpec, toggle: Toggle, choose: Choose, p: &Pal, mo: &Mo, w: &mut Window, cx: &mut App) -> Div {
     let id = spec.id;
     let open = spec.open && !spec.disabled;
     let selected = spec
@@ -1244,8 +1251,8 @@ pub(super) fn pick(spec: PickSpec, toggle: Toggle, choose: Choose, p: &Pal, mo: 
 
 /// A navigation row: a key mark, a title, a note and an arrow that slides on hover.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn link(
-    id: &'static str,
+pub(crate) fn link(
+    id: impl Into<SharedString>,
     kind: usize,
     title: &str,
     sub: &str,
@@ -1256,6 +1263,7 @@ pub(super) fn link(
     w: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    let id: SharedString = id.into();
     let (over, hv) = hover(format!("{id}-nova-hover"), mo, w, cx);
     let hv = if enabled { hv } else { 0. };
     let accent = p.accent;
@@ -1308,8 +1316,8 @@ pub(super) fn link(
 
 /// A row with a title, a note and a switch at its end; the whole row is the target.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn switch_row(
-    id: &'static str,
+pub(crate) fn switch_row(
+    id: impl Into<SharedString>,
     title: &str,
     sub: &str,
     on: bool,
@@ -1320,6 +1328,7 @@ pub(super) fn switch_row(
     w: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    let id: SharedString = id.into();
     let k = glide(format!("{id}-nova-knob"), if on { 1. } else { 0. }, 0.34, mo, w, cx);
     let (over, hv) = hover(format!("{id}-nova-hover"), mo, w, cx);
     let hv = if enabled { hv } else { 0. };
@@ -1359,7 +1368,7 @@ pub(super) fn switch_row(
 }
 
 /// Splits a figure such as `12.0 ms` into its number and unit.
-pub(super) fn split_unit(s: &str) -> (String, String) {
+pub(crate) fn split_unit(s: &str) -> (String, String) {
     let s = s.trim();
     match s.rsplit_once(' ') {
         Some((n, u)) if n.parse::<f64>().is_ok() => (n.to_owned(), u.to_owned()),

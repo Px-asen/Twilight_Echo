@@ -553,7 +553,8 @@ impl AudioWorkspaceView {
             w,
             cx,
         );
-        let clips = out.clip_count;
+        let clipping = out.clip_count.is_some_and(|v| v > 0);
+        let clips = out.clip_count.map(|v| v.to_string()).unwrap_or_else(|| "—".into());
         card(k)
             .child(
                 div()
@@ -572,10 +573,10 @@ impl AudioWorkspaceView {
                     .gap(px(10.))
                     .p(px(12.))
                     .rounded(px(16.))
-                    .bg(if clips > 0 { k.red.opacity(0.08) } else { k.well })
-                    .child(glyph(Glyph::Gauge, 16., if clips > 0 { k.red } else { k.hue }))
+                    .bg(if clipping { k.red.opacity(0.08) } else { k.well })
+                    .child(glyph(Glyph::Gauge, 16., if clipping { k.red } else { k.hue }))
                     .child(div().flex_1().text_size(px(13.)).text_color(k.muted).child(crate::l(locale, "削波计数", "Clip count")))
-                    .child(num(div()).text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).text_color(if clips > 0 { k.red } else { k.ink }).child(clips.to_string())),
+                    .child(num(div()).text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).text_color(if clipping { k.red } else { k.ink }).child(clips)),
             )
     }
 

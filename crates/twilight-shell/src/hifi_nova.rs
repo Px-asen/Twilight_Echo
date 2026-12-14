@@ -2,7 +2,7 @@
 //! cover's colour as its one bold accent. Every switch, select and audit rect of the classic
 //! console is kept; only the print changes.
 mod dsp;
-mod kit;
+pub(crate) mod kit;
 mod output;
 mod path;
 mod tools;

@@ -5988,6 +5988,9 @@ fn zone_pick_request(window:&mut Window,cx:&mut App)->std::rc::Rc<std::cell::Ref
 
 impl RenderOnce for ZonesPageView {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if crate::echo::nova(window, cx) {
+            return zones_nova::page(self, window, cx);
+        }
         let pal = HubPalette::resolve(cx);
         let viewport = window.viewport_size().width.as_f32();
         let observed = window.use_keyed_state("zones-page-width", cx, |_, _| viewport);
@@ -6575,6 +6578,7 @@ impl RenderOnce for ZonesDialogOverlayView {
 #[path="zone_processing.rs"] mod zone_processing;
 #[path="zone_signal.rs"] mod zone_signal;
 #[path="zone_queue.rs"] mod zone_queue;
+#[path="zones_nova.rs"] mod zones_nova;
 
 fn render_selected_zone_detail(
     model: &ZonesPageModel,

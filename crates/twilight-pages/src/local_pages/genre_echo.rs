@@ -47,27 +47,27 @@ const RIBBON_MORE: f32 = 56.;
 /// The genres offered for one-click adding, as on the classic page.
 const QUICK: [&str; 9] = ["Pop/Rock", "Electronic", "Jazz", "Classical", "R&B", "Hip-Hop/Rap", "Soundtrack", "Folk", "Ambient"];
 /// The catch-all bucket, ranked after the named genres as on the classic page.
-const UNKNOWN: &str = "未知流派";
+pub(super) const UNKNOWN: &str = "未知流派";
 
-fn smooth(t: f32) -> f32 {
+pub(super) fn smooth(t: f32) -> f32 {
     let t = t.clamp(0., 1.);
     t * t * (3. - 2. * t)
 }
 
 /// The stable ink a genre's name is given, used until (or instead of) its cover's colours.
-fn name_hue(name: &str) -> [f32; 3] {
+pub(super) fn name_hue(name: &str) -> [f32; 3] {
     to_lab(folder_echo::jacket_inks(name, false).0)
 }
 
 /// The colour a genre marks itself with on the page: its cap, its dot.
-fn hue_mark(hue: [f32; 3], dark: bool) -> Hsla {
+pub(super) fn hue_mark(hue: [f32; 3], dark: bool) -> Hsla {
     field_at(hue, if dark { 0.78 } else { 0.62 } + if sunny(hue) { 0.1 } else { 0. }, 0.15)
 }
 
 /// A genre's colours and halftone: its cover's once loaded, else its name's. `None` while the
 /// cover is still loading.
 #[allow(clippy::type_complexity)]
-fn hues_of(name: &str, url: Option<&str>, w: &mut Window, cx: &mut App) -> Option<(String, [[f32; 3]; 3], Option<Rc<Screen>>)> {
+pub(super) fn hues_of(name: &str, url: Option<&str>, w: &mut Window, cx: &mut App) -> Option<(String, [[f32; 3]; 3], Option<Rc<Screen>>)> {
     let own = name_hue(name);
     match url {
         Some(url) => cover_info(url, w, cx).ok().map(|info| (url.to_string(), hue_set(&info.hues, own), info.screen.clone())),
@@ -85,7 +85,7 @@ struct Hues {
     fresh: bool,
 }
 
-fn faded_hues(id: String, target: Option<(String, [[f32; 3]; 3])>, plain: [[f32; 3]; 3], mo: &Mo, w: &mut Window, cx: &mut App) -> [[f32; 3]; 3] {
+pub(super) fn faded_hues(id: String, target: Option<(String, [[f32; 3]; 3])>, plain: [[f32; 3]; 3], mo: &Mo, w: &mut Window, cx: &mut App) -> [[f32; 3]; 3] {
     let on = mo.on;
     let state = w.use_keyed_state(SharedString::from(id), cx, |_, _| Hues { key: None, from: plain, to: plain, at: Instant::now(), fresh: true });
     let (v, moving) = state.update(cx, |s, _| {
@@ -128,7 +128,7 @@ fn sort_short(sort: GenreSort, locale: UiLocale) -> &'static str {
 }
 
 /// The largest genres first; the catch-all bucket after the named ones.
-fn rank(all: &[Tile]) -> Vec<&Tile> {
+pub(super) fn rank(all: &[Tile]) -> Vec<&Tile> {
     let mut ranked: Vec<&Tile> = all.iter().filter(|t| t.count > 0).collect();
     ranked.sort_by(|a, b| (a.name == UNKNOWN).cmp(&(b.name == UNKNOWN)).then_with(|| b.count.cmp(&a.count)));
     ranked
@@ -141,7 +141,7 @@ fn rank(all: &[Tile]) -> Vec<&Tile> {
 /// Lengths of the ribbon's segments: each genre's share of `width`, never shorter than `min`, so
 /// the small genres become dots. When even dots would crowd the ribbon, the genres past what fits
 /// are left off and `more` is kept free at its end to count them.
-fn ribbon_widths(counts: &[usize], width: f32, gap: f32, min: f32, more: f32) -> Vec<f32> {
+pub(super) fn ribbon_widths(counts: &[usize], width: f32, gap: f32, min: f32, more: f32) -> Vec<f32> {
     let cap = ((width * 0.5 + gap) / (min + gap)).floor().max(1.) as usize;
     let n = counts.len().min(cap);
     if n == 0 {
@@ -1429,7 +1429,7 @@ impl Board {
 }
 
 /// A plus turned by `angle` radians; a quarter of a half turn makes it a cross.
-fn turn_plus(color: Hsla, side: f32, angle: f32, width: f32) -> gpui::Canvas<()> {
+pub(super) fn turn_plus(color: Hsla, side: f32, angle: f32, width: f32) -> gpui::Canvas<()> {
     canvas(
         |_, _, _| (),
         move |b, _, w, _| {
