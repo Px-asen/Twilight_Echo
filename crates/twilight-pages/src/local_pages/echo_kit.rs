@@ -542,6 +542,17 @@ pub fn clock_text(sec: f64) -> String {
     let s = sec.max(0.) as u64;
     if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
 }
+/// Keep an M4A codec with the container, but leave rate and depth for the details line.
+pub fn badge_format(badge: &str) -> &str {
+    let mut parts = badge.split('·').map(str::trim);
+    let first = parts.next().unwrap_or_default();
+    if first.eq_ignore_ascii_case("M4A") && let Some(codec) = parts.next() {
+        if codec.eq_ignore_ascii_case("AAC") { return "M4A · AAC"; }
+        if codec.eq_ignore_ascii_case("ALAC") { return "M4A · ALAC"; }
+    }
+    first
+}
+
 pub fn khz(rate: i64) -> String {
     if rate % 1000 == 0 { format!("{} kHz", rate / 1000) } else { format!("{:.1} kHz", rate as f64 / 1000.) }
 }

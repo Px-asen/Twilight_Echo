@@ -689,8 +689,14 @@ impl LibraryScanner {
                         .is_some_and(|ext| ext.eq_ignore_ascii_case("ogg"))
                         && ts.iter().any(|t| t.slot == Slot::Whole
                             && !t.backing_end.is_some_and(|d| d.is_finite() && d > 0.0));
+                    // Old M4A scans saved the container as MP4. A fresh probe saves
+                    // AAC, ALAC or M4A, so even an unknown codec is only refreshed once.
+                    let legacy_m4a = f.abs_path.extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("m4a"))
+                        && ts.iter().any(|t| t.mp4_container_label);
                     !ts.is_empty()
                         && !missing_ogg_duration
+                        && !legacy_m4a
                         && ts.iter().all(|t| t.has_identity_tags || !matches!(t.slot, Slot::Whole | Slot::Cue(..)))
                         && match choice {
                             SheetMatch::Unique(c) => {
@@ -955,6 +961,7 @@ struct KnownTrack {
     sidecar: Option<String>,
     complete_range: bool,
     has_identity_tags: bool,
+    mp4_container_label: bool,
     backing_end: Option<f64>,
 }
 struct KnownSheet {
@@ -1067,7 +1074,8 @@ impl KnownState {
             json_type(e.source_payload_json,'$.cueRange.virtualPregapSeconds') IN ('real','integer') AND
             json_type(e.source_payload_json,'$.cueRange.sourcePregapSeconds') IN ('real','integer'),
             t.portable_path,t.cue_start_sec,t.track_number,t.duration,t.cue_end_sec,
-            json_extract(e.source_payload_json,'$.identityTags.version') IS 1
+            json_extract(e.source_payload_json,'$.identityTags.version') IS 1,
+            t.codec IS 'MP4' COLLATE NOCASE
             FROM {sources} LEFT JOIN cue_sheets c ON c.cue_key=t.cue_sheet_key
             LEFT JOIN track_ext e ON e.track_id=t.id WHERE t.source='local'");
         let mut tracks = conn.prepare_cached(&sql)?;
@@ -1109,6 +1117,7 @@ impl KnownState {
                 sidecar: sheet.filter(|_| !embedded),
                 complete_range: r.get::<_, Option<bool>>(7)?.unwrap_or(false),
                 has_identity_tags: r.get(13)?,
+                mp4_container_label: r.get(14)?,
             };
             Ok((r.get::<_, String>(0)?, track))
         })? {

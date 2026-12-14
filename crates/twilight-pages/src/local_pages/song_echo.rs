@@ -2109,7 +2109,7 @@ pub(super) fn echo_row(
     }
 
     if p.cols.quality {
-        let format = t.format_badge.split('·').next().unwrap_or("").trim().to_uppercase();
+        let format = badge_format(&t.format_badge).to_uppercase();
         let hires = t.bit_depth.is_some_and(|b| b >= 24) || t.sample_rate_hz.is_some_and(|r| r > 48_000);
         let detail = [t.sample_rate_hz.filter(|r| *r > 0).map(khz), t.bit_depth.filter(|b| *b > 0).map(|b| format!("{b} bit"))]
             .into_iter()

@@ -11,6 +11,7 @@ use lofty::config::ParseOptions;
 use lofty::file::{AudioFile, FileType, TaggedFileExt};
 use lofty::flac::FlacFile;
 use lofty::id3::v2::{Frame, FrameFlags, SynchronizedTextFrame, TimestampFormat};
+use lofty::mp4::{AudioObjectType, Mp4Codec, Mp4File, Mp4Properties};
 use lofty::mpeg::MpegFile;
 use lofty::ogg::{OpusFile, VorbisFile};
 use lofty::picture::PictureType;
@@ -735,6 +736,26 @@ fn format_name_for(file_type: FileType) -> &'static str {
     }
 }
 
+fn m4a_format(props: &Mp4Properties) -> &'static str {
+    use AudioObjectType::*;
+    // Lofty also reports AAC for a bare `mp4a` entry without a decoder descriptor.
+    // Require an AAC audio object type before advertising the codec.
+    match (props.codec(), props.audio_object_type()) {
+        (Some(Mp4Codec::ALAC), _) => "ALAC",
+        (
+            Some(Mp4Codec::AAC),
+            Some(
+                AacMain | AacLowComplexity | AacScalableSampleRate | AacLongTermPrediction
+                | SpectralBandReplication | AACScalable | ParametricStereo
+                | ErrorResilientAacLowComplexity | ErrorResilientAacLongTermPrediction
+                | ErrorResilientAacScalable | ErrorResilientAacLowDelay
+                | ErrorResilientAacEnhancedLowDelay,
+            ),
+        ) => "AAC",
+        _ => "M4A",
+    }
+}
+
 fn fallback_title_from_path(path: &Path) -> String {
     path.file_stem()
         .and_then(|s| s.to_str())
@@ -769,13 +790,20 @@ pub fn read_audio_metadata(path: &Path, include_cover: bool) -> Result<AudioMeta
         path: path.to_path_buf(),
         message: e.to_string(),
     })?;
-    let tagged_file = probe
-        .options(ParseOptions::new().read_cover_art(include_cover))
-        .read()
-        .map_err(|e| MediaError::Tag {
-            path: path.to_path_buf(),
-            message: e.to_string(),
-        })?;
+    let options = ParseOptions::new().read_cover_art(include_cover);
+    // Converting to a generic TaggedFile drops the MP4 audio object type.
+    let (tagged_file, m4a) = if ext == "m4a" && probe.file_type() == Some(FileType::Mp4) {
+        Mp4File::read_from(&mut probe.into_inner(), options).map(|mp4| {
+            let format = m4a_format(mp4.properties());
+            (mp4.into(), Some(format))
+        })
+    } else {
+        probe.options(options).read().map(|file| (file, None))
+    }
+    .map_err(|e| MediaError::Tag {
+        path: path.to_path_buf(),
+        message: e.to_string(),
+    })?;
 
     let file_type = tagged_file.file_type();
     let props = tagged_file.properties();
@@ -792,7 +820,7 @@ pub fn read_audio_metadata(path: &Path, include_cover: bool) -> Result<AudioMeta
         }
     }
 
-    let alac_format = if file_type == FileType::Mp4 {
+    let alac_format = if file_type == FileType::Mp4 && m4a != Some("AAC") {
         read_mp4_alac_format(path).ok().flatten()
     } else {
         None
@@ -808,6 +836,8 @@ pub fn read_audio_metadata(path: &Path, include_cover: bool) -> Result<AudioMeta
         alac_format.map(|a| (a.bit_depth, a.sample_rate)),
         Some(if alac_format.is_some() {
             "ALAC"
+        } else if let Some(format) = m4a {
+            format
         } else if let Some(w) = wave_meta.as_ref().and_then(|w| w.codec.as_deref()) {
             w
         } else {
