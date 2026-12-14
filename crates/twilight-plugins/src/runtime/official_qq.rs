@@ -57,6 +57,39 @@ pub(super) fn entry(m: &TwilightPluginManifest, root: &Path) -> Result<Option<En
         "  const body = {",
         "  const key=globalThis.__twilight_qq_device_key(cryptKey);\n",
     )?;
+    // Backport the QR handshake for existing 0.3.2 installations. Keep the pinned
+    // transport, consent gate, device initialization and account storage contract.
+    between(
+        &mut s,
+        "function handleNativeQrEvent(",
+        "function nativeCredentialValue(",
+        "",
+    )?;
+    between(
+        &mut s,
+        "function handleNativeQrExchangeFailure(",
+        "function clearQrSessions(",
+        "",
+    )?;
+    between(
+        &mut s,
+        "async function checkQrLogin(",
+        "async function createNativeQr(",
+        include_str!("qq_qr_login.mjs"),
+    )?;
+    s = s.replace(
+        "JSON.parse(payloadText)",
+        "JSON.parse(payloadText, reviveQrNumber)",
+    );
+    s = s.replacen(
+        "throw new Error(`QQ 音乐请求失败（HTTP ${response.status}）`)",
+        "throw Object.assign(new Error(`QQ 音乐请求失败（HTTP ${response.status}）`), { httpStatus: response.status })",
+        1,
+    );
+    s = s.replace(
+        "throw new Error(`QQ 音乐业务错误 ${Number.isFinite(code) ? code : '未知'}`)",
+        "throw Object.assign(new Error(`QQ 音乐业务错误 ${Number.isFinite(code) ? code : '未知'}`), { businessCode: code })",
+    );
     between(
         &mut s,
         "async function createStreamToken(",

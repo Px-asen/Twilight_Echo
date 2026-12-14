@@ -16,6 +16,8 @@ use tokio_tungstenite::{
     },
 };
 const USER: &str = "41029";
+const APP_ID: u64 = 1_152_921_504_606_846_977;
+const APP_SESSION: &str = "offline-qq-app-completed";
 const MOBILE: &str = "offline-mobile-approval";
 const SESSION: &str = "offline-qq-completed";
 fn invalid() -> PluginError {
@@ -77,12 +79,16 @@ impl Service {
                 if s.phase != 3
                     || op["param"]["qrCodeID"] != s.id
                     || op["param"]["token"] != MOBILE
-                    || op["param"]["musicid"] != 41029
+                    || v["comm"]["tmeLoginType"] != 6
                 {
                     return Some(Value::Null);
                 }
                 s.phase = 4;
-                json!({"musicid":USER,"musickey":SESSION,"loginType":6})
+                match op["param"]["musicid"].as_u64()? {
+                    41029 => json!({"musicid":USER,"musickey":SESSION,"loginType":6}),
+                    APP_ID => json!({"musicid":APP_ID,"musickey":APP_SESSION}),
+                    _ => Value::Null,
+                }
             }
             // The server-side fixture account survives a client process restart; the
             // fixed synthetic credential is obtained only through Login above.
@@ -118,7 +124,10 @@ impl Service {
                 json!({"sip":["https://dl.stream.qqmusic.qq.com/"],"midurlinfo":[{"songmid":mid,"purl":format!("private/{mid}.wav")}]})
             }
             ("music.UserInfo.userInfoServer", "GetLoginUserInfo") => {
-                if v["comm"]["authst"] != SESSION {
+                let app = v["comm"]["authst"] == APP_SESSION
+                    && v["comm"]["qq"] == APP_ID.to_string()
+                    && v["comm"]["tmeLoginType"] == 1;
+                if !app && v["comm"]["authst"] != SESSION {
                     return Some(Value::Null);
                 }
                 s.phase = 5;
@@ -132,7 +141,8 @@ impl Service {
         let mut s = self.state.lock().unwrap();
         let next = match (kind, s.phase) {
             ("scanned", 1) => 2,
-            ("authorized", 2) => 3,
+            ("approval-only", 2) => 2,
+            ("authorized" | "app-ticket" | "incomplete", 2) => 3,
             ("cancel" | "disconnect", 1 | 2) => 6,
             _ => return Err(invalid()),
         };
@@ -222,7 +232,20 @@ impl Service {
                     .map_err(|_| invalid())?;
                 loop {
                     tokio::select! {
-                     m=rx.recv()=>{let Some(event)=m else{break};if event=="disconnect"{break}let payload=if event=="authorized"{json!({"type":"authorized","uin":USER,"qqmusic_key":MOBILE})}else{json!({"type":event})};ws.send(Message::binary(publish(&topic,&payload))).await.map_err(|_|invalid())?;}
+                     m=rx.recv()=>{
+                         let Some(event) = m else { break };
+                         let payload = match event.as_str() {
+                             "disconnect" => break,
+                             "authorized" => json!({"type":"authorized","uin":USER,"qqmusic_key":MOBILE}),
+                             "approval-only" => json!({"type":"authorized"}),
+                             "incomplete" => json!({"type":"cookies","uin":USER}),
+                             "app-ticket" => json!({"type":"cookies","cookies":{
+                                 "qqmusic_uin":{"value":APP_ID},"qqmusic_key":{"value":MOBILE},"tmeLoginType":{"value":"1"}
+                             }}),
+                             _ => json!({"type":event}),
+                         };
+                         ws.send(Message::binary(publish(&topic,&payload))).await.map_err(|_|invalid())?;
+                     }
                      msg=ws.next()=>{match msg{Some(Ok(Message::Binary(b)))if b.as_ref()==[0xc0,0]=>ws.send(Message::binary(vec![0xd0,0])).await.map_err(|_|invalid())?,Some(Ok(Message::Ping(p)))=>ws.send(Message::Pong(p)).await.map_err(|_|invalid())?,_=>break}}
                     }
                 }
