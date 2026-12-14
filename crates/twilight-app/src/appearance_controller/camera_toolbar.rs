@@ -4,6 +4,8 @@ use gpui::{prelude::*, *};
 pub(super) struct Toolbar(pub(super) SharedEventQueue);
 impl RenderOnce for Toolbar {
     fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
+        use twilight_ui::l;
+        let locale = twilight_ui::ActiveLocaleState::current(cx);
         let theme = ActiveThemeState::for_window(w, cx)
             .cloned()
             .unwrap_or_default();
@@ -91,11 +93,11 @@ impl RenderOnce for Toolbar {
                         div()
                             .text_color(pal.fg)
                             .text_size(px(13.))
-                            .child("外观预览 · 尚未保存"),
+                            .child(l(locale, "外观预览 · 尚未保存", "Appearance preview · Unsaved")),
                     )
-                    .child(button("appearance-full-return", "返回编辑", 0))
-                    .child(button("appearance-full-cancel", "取消", 1))
-                    .child(button("appearance-full-save", "保存并使用", 2)),
+                    .child(button("appearance-full-return", l(locale, "返回编辑", "Back to editor"), 0))
+                    .child(button("appearance-full-cancel", l(locale, "取消", "Cancel"), 1))
+                    .child(button("appearance-full-save", l(locale, "保存并使用", "Save and apply"), 2)),
             )
     }
 }

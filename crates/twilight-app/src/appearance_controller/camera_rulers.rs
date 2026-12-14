@@ -15,11 +15,11 @@ impl Axis {
             Self::Zoom => "appearance-camera-zoom",
         }
     }
-    fn label(self) -> &'static str {
+    fn label(self, locale: twilight_ui::UiLocale) -> &'static str {
         match self {
-            Self::Yaw => "左右视角",
-            Self::Pitch => "上下视角",
-            Self::Zoom => "相机缩放",
+            Self::Yaw => twilight_ui::l(locale, "左右视角", "Camera yaw"),
+            Self::Pitch => twilight_ui::l(locale, "上下视角", "Camera pitch"),
+            Self::Zoom => twilight_ui::l(locale, "相机缩放", "Camera zoom"),
         }
     }
     fn spec(self) -> (f64, f64, f64) {
@@ -80,7 +80,7 @@ fn rail(
         .size_full()
         .cursor_pointer()
         .role(gpui::Role::Slider)
-        .aria_label(axis.label())
+        .aria_label(axis.label(twilight_ui::ActiveLocaleState::current(cx)))
         .aria_value(if axis == Axis::Zoom {
             format!("{}%", (pose.zoom * 100.).round())
         } else {
@@ -244,6 +244,8 @@ pub(super) fn controls(
     height: f32,
     cx: &mut App,
 ) -> Vec<AnyElement> {
+    use twilight_ui::l;
+    let locale = twilight_ui::ActiveLocaleState::current(cx);
     let fg = palette.fg;
     let bg = palette.card_bg;
     let cb = actions.on_update_camera.clone();
@@ -270,7 +272,7 @@ pub(super) fn controls(
         .bottom(px(44.))
         .flex()
         .justify_center()
-        .child(read(format!("左右  {}", degree(p.yaw_deg))));
+        .child(read(format!("{}  {}", l(locale, "左右", "Yaw"), degree(p.yaw_deg))));
     let pitch = div()
         .absolute()
         .left(px(0.))
@@ -286,7 +288,7 @@ pub(super) fn controls(
         .flex()
         .flex_col()
         .items_center()
-        .child(read("上下".into()))
+        .child(read(l(locale, "上下", "Pitch").into()))
         .child(read(degree(p.pitch_deg)));
     let restore = cb.clone();
     let activate = cb.clone();
@@ -303,7 +305,7 @@ pub(super) fn controls(
         .flex()
         .items_center()
         .gap(px(8.))
-        .child(read("缩放".into()))
+        .child(read(l(locale, "缩放", "Zoom").into()))
         .child(
             div()
                 .flex_1()
@@ -348,8 +350,8 @@ pub(super) fn controls(
                 .items_center()
                 .cursor_pointer()
                 .role(gpui::Role::Button)
-                .aria_label("返回2D")
-                .child(read("返回2D".into()))
+                .aria_label(l(locale, "返回2D", "Back to 2D"))
+                .child(read(l(locale, "返回2D", "Back to 2D").into()))
                 .on_mouse_down(MouseButton::Left, move |_, w, cx| {
                     if let Some(cb) = &restore {
                         cb(

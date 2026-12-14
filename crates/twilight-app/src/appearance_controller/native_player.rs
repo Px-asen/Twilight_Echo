@@ -43,6 +43,8 @@ pub(super) fn render(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    use twilight_ui::l;
+    let locale = twilight_ui::ActiveLocaleState::current(cx);
     let tokens = &theme.tokens;
     let player = theme
         .runtime
@@ -173,13 +175,13 @@ pub(super) fn render(
                 .font_weight(FontWeight::BOLD)
                 .text_color(ink)
                 .mb(px(6.))
-                .child("夜空中的旋律"),
+                .child(l(locale, "夜空中的旋律", "Midnight Melody")),
         )
         .child(
             div()
                 .text_size(px(13.))
                 .text_color(tokens.color("color.neutral.600"))
-                .child("示例歌手 · 青色回忆"),
+                .child(l(locale, "示例歌手 · 青色回忆", "Sample Artist · Blue Memories")),
         );
     let left = div()
         .w(px(left_width))
@@ -304,8 +306,8 @@ pub(super) fn render(
                     * number(theme, "--te-playback-lyric-active-scale", 102.)
                     / 100.))
                 .line_height(px(31.5 * lyric_scale))
-                .child(div().text_color(karaoke).child("在夜色中听见"))
-                .child(div().text_color(active).child("遥远的回响")),
+                .child(div().text_color(karaoke).child(l(locale, "在夜色中听见", "In the night I hear ")))
+                .child(div().text_color(active).child(l(locale, "遥远的回响", "a distant echo"))),
         )
         .child(
             div()
@@ -320,10 +322,10 @@ pub(super) fn render(
                 .child("Hearing the distant echo in the night"),
         );
     lyrics = lyrics
-        .child(inactive_line("穿过静谧的星河与微光"))
+        .child(inactive_line(l(locale, "穿过静谧的星河与微光", "Through silent stars and fading light")))
         .child(active_line)
-        .child(inactive_line("每一颗微尘都点亮航向"))
-        .child(inactive_line("直到黎明漫过天际线"))
+        .child(inactive_line(l(locale, "每一颗微尘都点亮航向", "Each speck of dust lights up the way")))
+        .child(inactive_line(l(locale, "直到黎明漫过天际线", "Until the dawn spills over the skyline")))
         .child(
             canvas(
                 |bounds, _, _| bounds,
