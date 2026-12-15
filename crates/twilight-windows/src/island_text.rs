@@ -49,6 +49,14 @@ pub(super) fn label(
     tracking_em: f32,
     color: Hsla,
 ) -> impl IntoElement {
+    let audit_alias = match id {
+        "island-title" => Some("island-player-title"),
+        "island-artist" => Some("island-player-artist"),
+        "island-lyric" => Some("island-player-lyric"),
+        "island-status" => Some("island-player-status"),
+        "island-secondary" => Some("island-player-status"),
+        _ => None,
+    };
     div()
         .id(id)
         .role(Role::Label)
@@ -83,6 +91,10 @@ pub(super) fn label(
                     best
                 },
                 move |bounds, line, window, cx| {
+                    twilight_ui::audit::record(id.to_owned(), vec![bounds], cx);
+                    if let Some(alias) = audit_alias {
+                        twilight_ui::audit::record(alias.to_owned(), vec![bounds], cx);
+                    }
                     let decorations = [DecorationRun {
                         len: line.len as u32,
                         color,

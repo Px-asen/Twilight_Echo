@@ -157,7 +157,7 @@ pub(super) fn seen(key: &str, mo: &Mo, live: bool, w: &mut Window, cx: &mut App)
         move |b, w, _| {
             let (top, bottom) = (b.origin.y.as_f32(), (b.origin.y + b.size.height).as_f32());
             span.set(Some((top, bottom)));
-            if wake && top < vh - 90. && bottom > 0. {
+            if wake && w.is_window_active() && top < vh - 90. && bottom > 0. {
                 w.request_animation_frame();
             }
         },
@@ -511,7 +511,7 @@ impl Pages {
                 w,
                 cx,
             ));
-        if e.mo.want.get() {
+        if e.mo.want.get() && w.is_window_active() {
             w.request_animation_frame();
         }
         let this = cx.weak_entity();

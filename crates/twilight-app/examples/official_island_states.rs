@@ -133,7 +133,7 @@ fn main() -> anyhow::Result<()> {
             let b=cx.update(|cx|cx.global::<twilight_ui::audit::NativeUiAudit>().elements["player-extension-com.bad0rang3.dynamic-island-dynamic-island-toggle"][0]);
             let mut slot=None;
             let sync=|slot:&mut Option<WindowHandle<DynamicIslandWindow>>,cx:&mut App|twilight_app::plugin_island::reconcile(slot,&rt,None,DynamicIslandCallbacks::default(),false,cx);
-            cx.update(|cx|sync(&mut slot,cx))?;draw(slot.context("no island on activation")?,cx,&out.join("gpui-collapsed.png"),(430,223)).await?;
+            cx.update(|cx|sync(&mut slot,cx))?;draw(slot.context("no island on activation")?,cx,&out.join("gpui-collapsed.png"),(372,176)).await?;
             let click=|cx:&mut App|->anyhow::Result<Value>{
                 cx.update_window(deck.into(),|_,w,cx|{let p=gpui::point(px(b[0]+b[2]/2.),px(b[1]+b[3]/2.));w.dispatch_event(gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent{position:p,..Default::default()}),cx);
                     w.dispatch_event(gpui::PlatformInput::MouseDown(gpui::MouseDownEvent{position:p,button:MouseButton::Left,click_count:1,..Default::default()}),cx);
@@ -146,9 +146,9 @@ fn main() -> anyhow::Result<()> {
             let changed=exec.block_on(rt.invoke_plugin_command(ID,"dynamic-island.settings.save",&[json!({"appearance.backgroundColor":"#234567","layout.collapsedWidth":"320","behavior.motion":"off"})]))?;
             cx.update(|cx|sync(&mut slot,cx))?;let h=slot.context("missing island after DIY")?;
             h.update(cx,|v,_,_| {ensure!(v.config.layout.collapsed_width==320 && v.config.appearance.background_color=="#234567","DIY did not reach native view");Ok::<_,anyhow::Error>(())})??;
-            draw(h,cx,&out.join("gpui-custom.png"),(430,223)).await?;
+            draw(h,cx,&out.join("gpui-custom.png"),(372,176)).await?;
             h.update(cx,|v,_,cx|{v.set_expanded(true,std::time::Instant::now());cx.notify();})?;
-            draw(h,cx,&out.join("gpui-expanded.png"),(430,223)).await?;
+            draw(h,cx,&out.join("gpui-expanded.png"),(372,176)).await?;
             fs::write(out.join("operations.json"), serde_json::to_vec_pretty(&json!({"hidden":hidden,"shown":shown,"settings":changed,"visibleWindowUsed":false}))?)?;
             Ok::<_,anyhow::Error>(())
         }.await;*done.lock().unwrap()=Some(run);cx.update(|cx|cx.quit());}).detach();

@@ -50,7 +50,7 @@ impl RenderOnce for ProgressFill {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let now = Instant::now();
         let target = f64::from(self.ratio) * 100.;
-        let animate = policy(window, cx) > 120 && window.is_visible() && !self.immediate;
+        let animate = policy(window, cx) > 120 && window.is_visible() && window.is_window_active() && !self.immediate;
         let state = window.use_keyed_state(self.key, cx, |_, _| {
             (
                 twilight_ui::overlays::SmoothedValue::for_progress(target),

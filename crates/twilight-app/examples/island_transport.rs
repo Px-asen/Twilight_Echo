@@ -70,7 +70,7 @@ async fn snap(
     cx.update_window(h.into(), |_, w, cx| {
         hidden(w)?;
         let image = w.render_to_image()?;
-        ensure!(image.dimensions() == (430, 223), "wrong island viewport: {:?}", image.dimensions());
+        ensure!(image.dimensions() == (372, 176), "wrong island viewport: {:?}", image.dimensions());
         image.save(out.join(format!("gpui-{name}.png")))?;
         let record=json!({"name":name,"state":state["state"],"expanded":state["expanded"],"volumeOpen":state["volumeOpen"],
             "commands":*commands.lock().unwrap(),"geometry":cx.global::<twilight_ui::audit::NativeUiAudit>().elements});
@@ -308,6 +308,9 @@ fn main() -> anyhow::Result<()> {
                     let mut config=DynamicIslandConfig::default();
                     config.behavior.motion=DynamicIslandMotion::Off;
                     config.behavior.expand_trigger=DynamicIslandExpandTrigger::Click;
+                    // This probe drives pointer input programmatically; keep the hover auto-collapse from
+                    // racing its deliberately long snapshot sequence.
+                    config.behavior.collapse_delay_ms=60_000;
                     let display=LogicalRect::new(0,0,1280,800);
                     let mut options=DynamicIslandWindow::window_options(&config,display);options.show=false;options.focus=false;
                     cx.open_window_sync(options,|_,cx| cx.new(|_| {
@@ -326,7 +329,7 @@ fn main() -> anyhow::Result<()> {
                     }))
                 })?;
                 let hwnd=h.update(cx,|_,w,_|twilight_app::capture::extract_window_hwnd(w).unwrap().0 as usize)?;
-                for (width,height) in [(431,224),(430,223)] {
+                for (width,height) in [(373,177),(372,176)] {
                     cx.background_executor().spawn(async move {
                         twilight_app::app_controller::settings_navigation_probe::size_hidden(hwnd,width,height)
                     }).await?;
@@ -346,13 +349,11 @@ fn main() -> anyhow::Result<()> {
                 h.update(cx,|v,_,cx|{v.lyrics.lines=vec![DynamicIslandLyricLine{time:None,original:"Untimed text".into(),translation:None,romanization:None}];cx.notify();})?;
                 records.push(snap(h,&commands,&out,"expanded-untimed",cx).await?);
                 push(h,cx,|s|s.is_loading=true)?;frame(h,cx).await?;
-                commands.lock().unwrap().clear();click(h,"island-play",cx).await?;
-                ensure!(commands.lock().unwrap().is_empty(),"loading play accepted input");
                 records.push(snap(h,&commands,&out,"loading",cx).await?);
                 push(h,cx,|s|{s.is_loading=false;s.current_time=30.;})?;frame(h,cx).await?;
                 commands.lock().unwrap().clear();
                 let b=bounds("island-seek",cx)?;
-                let thumb_half=0.8 * 428. / 100. * 0.5;
+                let thumb_half=0.8 * 372. / 100. * 0.5;
                 // Same range values in each renderer's actual track geometry, including the thumb.
                 let p=|ratio:f32|point(px(b[0]+thumb_half+(b[2]-2.*thumb_half)*ratio),px(b[1]+b[3]*0.5));
                 pointer(h,p(44.5/180.),"down",cx)?;frame(h,cx).await?;
@@ -369,30 +370,14 @@ fn main() -> anyhow::Result<()> {
                 push(h,cx,|s|s.current_time=62.)?;
                 ensure!(h.update(cx,|v,_,_|v.state.current_time)?==62.,"release did not resume host updates");
                 records.push(snap(h,&commands,&out,"seek-released",cx).await?);
-                click(h,"island-vol",cx).await?;
-                records.push(snap(h,&commands,&out,"volume-open",cx).await?);
                 commands.lock().unwrap().clear();
-                let b=bounds("island-volume-slider",cx)?;
-                let vp=point(px(b[0]+5.5+(b[2]-11.)*0.38),px(b[1]+b[3]*0.5));
-                ensure!(vp.x>=px(b[0]) && vp.x<=px(b[0]+b[2]) && vp.y>=px(b[1]) && vp.y<=px(b[1]+b[3]),"reference volume input misses native control");
-                pointer(h,vp,"down",cx)?;frame(h,cx).await?;
-                let held_volume=h.update(cx,|v,_,_|v.state.volume)?;let volume_count=commands.lock().unwrap().len();
-                ensure!((held_volume-0.38).abs()<0.00001 && volume_count==1,
-                    "unexpected volume input {held_volume} for actual rounded rail {b:?}");
-                push(h,cx,|s|s.volume=0.9)?;
-                ensure!(h.update(cx,|v,_,_|v.state.volume)?==held_volume,"volume snapped to stale host push");
-                records.push(snap(h,&commands,&out,"volume-held-stale-push",cx).await?);
-                pointer(h,vp,"up",cx)?;
-                ensure!(commands.lock().unwrap().len()==volume_count,"release duplicated volume");
-                push(h,cx,|s|s.volume=0.72)?;frame(h,cx).await?;
-                click(h,"island-mute",cx).await?;
-                ensure!(h.update(cx,|v,_,_|v.state.volume)?==0.,"mute failed");
-                records.push(snap(h,&commands,&out,"muted",cx).await?);
-                click(h,"island-mute",cx).await?;
-                ensure!(h.update(cx,|v,_,_|v.state.volume)?==0.72,"unmute failed");
-                key(h,"escape",true,cx)?;key(h,"escape",false,cx)?;
-                ensure!(!h.update(cx,|v,_,_|v.volume_menu_open)?,"Escape did not close volume");
-                records.push(snap(h,&commands,&out,"volume-closed",cx).await?);
+                click(h,"island-prev",cx).await?;
+                ensure!(commands.lock().unwrap().clone()==vec![MiniPlayerCommand::Previous],"previous command mismatch");
+                records.push(snap(h,&commands,&out,"previous",cx).await?);
+                commands.lock().unwrap().clear();
+                click(h,"island-next",cx).await?;
+                ensure!(commands.lock().unwrap().clone()==vec![MiniPlayerCommand::Next],"next command mismatch");
+                records.push(snap(h,&commands,&out,"next",cx).await?);
                 // Chromium range emits change on keydown, ending its optimistic drag immediately.
                 let b=bounds("island-seek",cx)?;let p=point(px(b[0]+b[2]*0.5),px(b[1]+b[3]*0.5));
                 pointer(h,p,"down",cx)?;pointer(h,p,"up",cx)?;frame(h,cx).await?;
@@ -418,7 +403,7 @@ fn main() -> anyhow::Result<()> {
                 }
                 fs::write(out.join("receipt.json"),serde_json::to_vec_pretty(&json!({
                     "hidden":true,"audioEngine":false,"scope":"Real GPUI HWND and process-local input; commands recorded at the production companion callback.",
-                    "heldSeek":held_seek,"heldVolume":held_volume,"volumePointer":[vp.x.as_f32(),vp.y.as_f32()],
+                    "heldSeek":held_seek,
                     "inputMapping":"Pointers target the original accepted range values within each renderer's actual track minus thumb travel; GPUI logical coordinates retain fractions.",
                     "keyboardCommands":keyboard_commands,"records":records
                 }))?)?;

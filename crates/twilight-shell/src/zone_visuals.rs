@@ -60,7 +60,7 @@ impl RenderOnce for Bars {
         let clock = w.use_keyed_state(format!("zone-bars-{}", self.id), cx, |_, _| Instant::now());
         let elapsed = clock.read(cx).elapsed().as_secs_f32();
         let full = crate::control_transition::policy(w, cx) > 120;
-        if full && w.is_visible() { w.request_animation_frame(); }
+        if full && w.is_visible() && w.is_window_active() { w.request_animation_frame(); }
         let curve = twilight_ui::parse_css_easing("cubic-bezier(.2,0,0,1)");
         div().h(px(12.)).flex().items_end().gap(px(2.)).children([(1.1,0.),(0.9,0.42),(1.25,0.76)].map(|(duration, delay)| {
             let phase = ((elapsed + delay) / duration) % 2.;

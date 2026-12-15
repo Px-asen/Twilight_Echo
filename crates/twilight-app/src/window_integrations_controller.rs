@@ -1045,16 +1045,8 @@ impl TwilightDesktopApp {
         let eq = self.event_queue.clone();
         let snap = self.current_mini_snapshot(cx);
         let lyrics = self.seed_bundle.dynamic_island_lyrics.clone();
-        let vis_bars: Vec<f32> = self
-            .shell
-            .read(cx)
-            .model
-            .playback
-            .spectrum
-            .iter()
-            .take(6)
-            .copied()
-            .collect();
+        self.island_wave_energies = [0.0; 6];
+        let wave_energies = self.island_wave_energies;
         let callbacks = DynamicIslandCallbacks {
             on_command: Some(Arc::new(move |cmd| {
                 push_event(&eq, AppEvent::MiniCommand(cmd));
@@ -1066,7 +1058,7 @@ impl TwilightDesktopApp {
                 let mut w = DynamicIslandWindow::new(config, bounds, callbacks);
                 w.set_state(snap, now_epoch_ms().max(0) as u64);
                 w.lyrics = lyrics;
-                w.set_visualizer_bars(&vis_bars);
+                w.set_wave_energies(&wave_energies);
                 w.set_expanded(true, Instant::now());
                 w
             })
@@ -1189,23 +1181,14 @@ impl TwilightDesktopApp {
             });
         }
         if let (Some(handle), Some(snap)) = (&self.dynamic_island_win, snap) {
-            let vis_bars: Vec<f32> = self
-                .shell
-                .read(cx)
-                .model
-                .playback
-                .spectrum
-                .iter()
-                .take(6)
-                .copied()
-                .collect();
+            let wave_energies = self.island_wave_energies;
             let s = snap;
             let _ = handle.update(cx, |w, _, cx| {
                 let changed = w.state.needs_repaint(&s);
                 if changed {
                     w.set_state(s, now_ms);
                 }
-                if w.set_visualizer_bars(&vis_bars) || changed {
+                if w.set_wave_energies(&wave_energies) || changed {
                     cx.notify();
                 }
             });

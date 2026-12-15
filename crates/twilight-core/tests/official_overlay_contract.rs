@@ -10,7 +10,7 @@ fn island_defaults_and_edited_limits_follow_source_settings() {
     );
     assert_eq!(
         cfg["layout"],
-        json!({"collapsedWidth":250,"collapsedHeight":48,"expandedWidth":430,"anchor":"center","offsetX":0,"offsetY":12,"display":"main-window"})
+        json!({"collapsedWidth":212,"collapsedHeight":48,"expandedWidth":430,"anchor":"center","offsetX":0,"offsetY":12,"display":"main-window"})
     );
     assert_eq!(cfg["components"]["collapsedContent"], "artwork");
     assert_eq!(
@@ -45,5 +45,5 @@ fn only_the_live_owner_can_change_the_window_and_hide_preserves_its_settings() {
     assert_eq!(host.overlay_state().config["layout"]["collapsedWidth"], 340);
     host.clear_ui_contributions("a");
     host.set_overlay_visible("b", true, None).unwrap();
-    assert_eq!(host.overlay_state().config["layout"]["collapsedWidth"], 250);
+    assert_eq!(host.overlay_state().config["layout"]["collapsedWidth"], 212);
 }

@@ -457,8 +457,23 @@ pub fn create_hrgn_from_shape(rects: &[Win32Rect], x_offset: i32) -> Win32Result
     Ok(combined)
 }
 
-/// Carves Dynamic Island's collapsed pill or expanded rounded region using `SetWindowRgn` while
-/// leaving the `6px` `DYNAMIC_ISLAND_SHAPE_SAFETY_PX` transparent rim around antialiased GPU clips.
+/// Widen each 1px row band of a rounded window shape so the binary `SetWindowRgn`
+/// mask never trims the GPU-rendered antialiased fringe.
+fn pad_window_shape_for_antialias(mut rects: Vec<Win32Rect>, width: i32) -> Vec<Win32Rect> {
+    let width = width.max(1);
+    for rect in &mut rects {
+        let left = (rect.x - DYNAMIC_ISLAND_SHAPE_SAFETY_PX).max(0);
+        let right = (rect.x + rect.width + DYNAMIC_ISLAND_SHAPE_SAFETY_PX).min(width);
+        rect.x = left;
+        rect.width = (right - left).max(0);
+    }
+    rects
+}
+
+/// Carves Dynamic Island's collapsed pill or expanded rounded region using `SetWindowRgn`
+/// without clipping the antialiased GPU curve. The authored corner radius is kept and each
+/// row band is padded outward by `DYNAMIC_ISLAND_SHAPE_SAFETY_PX` (the padded area is
+/// transparent in GPU paint); shrinking the radius used to cut a concave notch in the AA.
 pub fn apply_dynamic_island_window_region(
     hwnd: HWND,
     x_offset: i32,
@@ -470,12 +485,14 @@ pub fn apply_dynamic_island_window_region(
     if hwnd.is_invalid() {
         return Err(Win32Error::InvalidArgument("invalid HWND".into()));
     }
-    let effective_radius = if square_corners {
-        0
+    let rects = if square_corners {
+        create_rounded_window_shape(width, height, 0)
     } else {
-        (corner_radius - DYNAMIC_ISLAND_SHAPE_SAFETY_PX).max(0)
+        pad_window_shape_for_antialias(
+            create_rounded_window_shape(width, height, corner_radius),
+            width,
+        )
     };
-    let rects = create_rounded_window_shape(width, height, effective_radius);
     let hrgn = create_hrgn_from_shape(&rects, x_offset)?;
     let applied = unsafe { SetWindowRgn(hwnd, Some(hrgn), true) };
     if applied == 0 {
@@ -1333,6 +1350,17 @@ mod tests {
         assert!(trans.should_use_square_corners());
         assert!(!trans.set_expanded(false, 1.0));
         assert!(!trans.should_use_square_corners());
+    }
+
+    #[test]
+    fn dynamic_island_region_padding_keeps_the_antialiased_envelope() {
+        let shape = create_rounded_window_shape(212, 48, 25);
+        let top_plain = shape.iter().find(|rect| rect.y == 0).unwrap().width;
+        let padded = pad_window_shape_for_antialias(shape, 212);
+        let top_padded = padded.iter().find(|rect| rect.y == 0).unwrap();
+        assert!(top_padded.width > top_plain);
+        assert_eq!(top_padded.x + top_padded.width, 212 - top_padded.x);
+        assert!(padded.iter().all(|rect| rect.x >= 0 && rect.x + rect.width <= 212));
     }
 
     #[test]

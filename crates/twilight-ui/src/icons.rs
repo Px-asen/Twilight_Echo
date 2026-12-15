@@ -482,7 +482,7 @@ impl RenderOnce for PlayingBarsIndicator {
             } else {
                 let now=Instant::now();
                 let start=clock.get().unwrap_or(now); clock.set(Some(start));
-                if w.is_visible() && w.content_mask().bounds.intersects(&bounds) { w.request_animation_frame(); }
+                if w.is_visible() && w.is_window_active() && w.content_mask().bounds.intersects(&bounds) { w.request_animation_frame(); }
                 queue_bar_scales(now.duration_since(start).as_secs_f32())
             };
             let rects=scales.into_iter().enumerate().map(|(i,scale)| {

@@ -130,7 +130,7 @@ fn seen(key: &str, mo: &Mo, w: &mut Window, cx: &mut App) -> (Beat, AnyElement) 
         move |b, w, _| {
             let (top, bottom) = (b.origin.y.as_f32(), (b.origin.y + b.size.height).as_f32());
             span.set(Some((top, bottom)));
-            if wake && top < vh - 60. && bottom > 0. {
+            if wake && w.is_window_active() && top < vh - 60. && bottom > 0. {
                 w.request_animation_frame();
             }
         },
@@ -461,7 +461,10 @@ impl Library {
         )
         .absolute()
         .inset_0();
-        if motion && want.get() {
+        // Decorative page motion must not keep repainting the library while the
+        // window is in the background (e.g. a fullscreen game is focused). The
+        // island overlay owns its own frame requests and is unaffected.
+        if motion && want.get() && w.is_window_active() {
             w.request_animation_frame();
         }
         div()
