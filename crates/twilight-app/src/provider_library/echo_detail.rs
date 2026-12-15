@@ -622,7 +622,7 @@ impl Library {
         let plain = hue_set(&[], fallback);
         let target = match &cover {
             _ if hold_tone => None,
-            Some(url) => cover_info(url, w, cx).ok().map(|info| (url.clone(), hue_set(&info.hues, fallback))),
+            Some(url) => cover_hues(url, w, cx).ok().map(|hues| (url.clone(), hue_set(&hues, fallback))),
             None => Some((String::new(), plain)),
         };
         let fresh = enter < 0.08;

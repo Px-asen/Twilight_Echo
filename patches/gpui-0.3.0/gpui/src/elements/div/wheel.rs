@@ -1,8 +1,12 @@
-use crate::{App, EntityId, OngoingScroll, Pixels, Point, ScrollDelta, Window};
+use crate::{App, EntityId, OngoingScroll, Pixels, Point, ScrollDelta, Window, px};
 use gpui_scheduler::Instant;
-use std::{cell::RefCell, collections::VecDeque, rc::Rc, time::Duration};
+use std::{cell::RefCell, rc::Rc};
 
-const GLIDE: Duration = Duration::from_millis(150);
+/// Exponential smoothing time constant for mouse wheel scrolling.
+/// Gives immediate initial velocity (no ease-in dead-zone) and merges
+/// non-uniform wheel bursts into a continuous velocity curve at display Hz.
+const WHEEL_TAU_SECS: f32 = 0.055;
+const WHEEL_SNAP_EPSILON_PX: f32 = 0.25;
 
 #[derive(Debug, Default)]
 pub(crate) struct ScrollInput {
@@ -10,57 +14,70 @@ pub(crate) struct ScrollInput {
     pub max_offset: Point<Pixels>,
     target: Point<Pixels>,
     last: Point<Pixels>,
-    steps: VecDeque<(Instant, Point<Pixels>)>,
+    last_tick: Option<Instant>,
+    active: bool,
     frame_pending: bool,
 }
 
 impl ScrollInput {
     pub fn cancel(&mut self) {
-        self.steps.clear();
+        self.active = false;
+        self.last_tick = None;
     }
 
     pub fn is_discrete(delta: ScrollDelta) -> bool {
-        // Windows also sends fractional lines for high-resolution wheels.
-        matches!(delta, ScrollDelta::Lines(p) if p.x.fract() == 0. && p.y.fract() == 0.)
+        matches!(delta, ScrollDelta::Lines(_))
     }
 
     pub fn push(&mut self, offset: Point<Pixels>, delta: Point<Pixels>, now: Instant) {
         let remaining = self.target - offset;
-        if self.steps.is_empty()
+        if !self.active
             || self.last != offset
             || remaining.x.as_f32() * delta.x.as_f32() < 0.
             || remaining.y.as_f32() * delta.y.as_f32() < 0.
         {
-            self.cancel();
             self.last = offset;
             self.target = offset;
+            self.last_tick = Some(now);
         }
         let target = (self.target + delta).clamp(&-self.max_offset, &Point::default());
         if target != self.target {
-            self.steps.push_back((now, target - self.target));
             self.target = target;
+            self.active = true;
+            if self.last_tick.is_none() {
+                self.last_tick = Some(now);
+            }
         }
     }
 
     fn advance(&mut self, offset: &mut Point<Pixels>, now: Instant) {
-        if self.steps.is_empty() || *offset != self.last {
+        if !self.active || *offset != self.last {
             self.cancel();
             return;
         }
-        // Each notch eases independently. A burst adds velocity without
-        // restarting earlier steps, even when several arrive in one frame.
-        let mut next = self.target;
-        self.steps.retain(|&(start, delta)| {
-            let elapsed = now.duration_since(start);
-            if elapsed >= GLIDE {
-                return false;
-            }
-            let t = elapsed.as_secs_f32() / GLIDE.as_secs_f32();
-            next -= delta * ((1. - t).powi(3) * (1. + 3. * t));
-            true
-        });
+        let dt = self
+            .last_tick
+            .replace(now)
+            .map_or(1. / 120., |prev| now.duration_since(prev).as_secs_f32())
+            .clamp(0.0005, 0.05);
+        let alpha = 1. - (-dt / WHEEL_TAU_SECS).exp();
+        let rem = self.target - *offset;
+        if rem.x.abs() <= px(WHEEL_SNAP_EPSILON_PX) && rem.y.abs() <= px(WHEEL_SNAP_EPSILON_PX) {
+            self.last = self.target.clamp(&-self.max_offset, &Point::default());
+            *offset = self.last;
+            self.cancel();
+            return;
+        }
+        let next = *offset + rem * alpha;
         self.last = next.clamp(&-self.max_offset, &Point::default());
         *offset = self.last;
+        if (self.target - self.last).x.abs() <= px(WHEEL_SNAP_EPSILON_PX)
+            && (self.target - self.last).y.abs() <= px(WHEEL_SNAP_EPSILON_PX)
+        {
+            self.last = self.target.clamp(&-self.max_offset, &Point::default());
+            *offset = self.last;
+            self.cancel();
+        }
     }
 
     pub fn schedule(
@@ -70,7 +87,7 @@ impl ScrollInput {
         window: &Window,
     ) {
         let mut state = input.borrow_mut();
-        if state.frame_pending || state.steps.is_empty() {
+        if state.frame_pending || !state.active {
             return;
         }
         state.frame_pending = true;

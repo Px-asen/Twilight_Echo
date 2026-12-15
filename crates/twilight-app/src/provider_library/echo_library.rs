@@ -124,6 +124,9 @@ fn seen(key: &str, mo: &Mo, w: &mut Window, cx: &mut App) -> (Beat, AnyElement) 
             }
         },
     };
+    if at.is_some() {
+        return (mo.beat(t), div().size_0().into_any_element());
+    }
     let wake = mo.on && t.is_none();
     let vh = mo.vh;
     let probe = canvas(
@@ -140,6 +143,22 @@ fn seen(key: &str, mo: &Mo, w: &mut Window, cx: &mut App) -> (Beat, AnyElement) 
     .inset_0()
     .into_any_element();
     (mo.beat(t), probe)
+}
+
+/// Computes the visible `[first_row, last_row)` slice for a uniform card grid
+/// given the grid's viewport-relative top Y coordinate, viewport height, total
+/// row count, and vertical row stride.
+fn grid_visible_rows(grid_top: Option<f32>, vh: f32, total_rows: usize, row_stride: f32) -> (usize, usize) {
+    if total_rows == 0 || row_stride <= 0. {
+        return (0, 0);
+    }
+    let Some(top) = grid_top else {
+        return (0, total_rows.min(3));
+    };
+    let overscan = (row_stride * 0.5).max(140.);
+    let first = (((-overscan - top) / row_stride).floor() as isize).clamp(0, total_rows as isize) as usize;
+    let last = ((((vh + overscan) - top) / row_stride).ceil() as isize).clamp(0, total_rows as isize) as usize;
+    (first, last.max(first))
 }
 
 /// A stable pseudo-random value in 0..1.
@@ -212,7 +231,7 @@ fn paint_home_stage(w: &mut Window, b: Bounds<Pixels>, sp: &StagePaint, levels: 
         let c = (sp.cover_x + sp.s / 2. + sp.s * 0.44 * sp.slide, sp.cover_y + sp.s / 2.);
         dot(w, o, c, r, sp.disc);
         for g in [0.94, 0.86, 0.78, 0.69, 0.6, 0.52] {
-            stroke_line(w, o, &circle_pts(c.0, c.1, r * g, 96), true, 1., sp.groove);
+            stroke_ring(w, o, c, r * g, 1., sp.groove);
         }
         for k in 0..2 {
             let a0 = sp.spin + k as f32 * PI;
@@ -268,7 +287,7 @@ fn clock_mark(color: Hsla, soft: Hsla, side: f32, turn: f32) -> gpui::Canvas<()>
         move |b, _, w, _| {
             let o = (b.origin.x.as_f32(), b.origin.y.as_f32());
             let c = side / 2.;
-            stroke_line(w, o, &circle_pts(c, c, c - 2., 96), true, 2.4, color);
+            stroke_ring(w, o, (c, c), c - 2., 2.4, color);
             for i in 0..12 {
                 let a = i as f32 / 12. * TAU;
                 let (r0, r1) = if i % 3 == 0 { (c * 0.64, c * 0.8) } else { (c * 0.72, c * 0.8) };
@@ -393,7 +412,7 @@ impl Library {
         });
         let fallback = k.fallback;
         let target = match &tint {
-            Some(url) => cover_info(url, w, cx).ok().map(|info| (url.clone(), hue_set(&info.hues, fallback))),
+            Some(url) => cover_hues(url, w, cx).ok().map(|hues| (url.clone(), hue_set(&hues, fallback))),
             None => Some((String::new(), hue_set(&[], fallback))),
         };
         let want = Rc::new(Cell::new(false));
@@ -1033,7 +1052,8 @@ impl Library {
         let pulse = glide("lib-pulse", if lx.playing { 1. } else { 0. }, 0.8, &lx.mo, w, cx);
         let spin_rate = 0.12 + 0.88 * pulse;
         let spin = lx.mo.clock * 1.6 * spin_rate;
-        if lx.mo.on && (pulse > 0.001 || stage_hv > 0.) {
+        let stage_visible = -self.library_scroll.offset().y.as_f32() < 560.;
+        if lx.mo.on && stage_visible && (pulse > 0.001 || stage_hv > 0.) {
             lx.mo.want.set(true);
         }
         let disc_color = mix(hex(0x111114), f.bg, if lx.k.dark { 0.1 } else { 0.12 });
@@ -1293,24 +1313,73 @@ impl Library {
             .child(tabs)
             .child(hint);
 
-        // The grid.
+        // The grid (row-virtualized against the scroll viewport so off-screen cards
+        // do not pay per-frame render, layout, text-shaping or paint cost).
         let cols = (((lx.cw + GAP) / (160. + GAP)).floor() as usize).clamp(2, 8);
         let side = ((lx.cw - GAP * (cols - 1) as f32) / cols as f32).floor();
-        let mut grid = div().w_full().mt(px(26.)).flex().flex_wrap().gap_x(px(GAP)).gap_y(px(34.));
-        let mut count = 0usize;
-        let mut drawn = 0usize;
-        for card in &l.playlists {
-            if !accepts(self.category, card) {
-                continue;
+        let row_gap = 34.;
+        let card_h = side + 80.;
+        let row_stride = card_h + row_gap;
+        let matching: Vec<usize> = l
+            .playlists
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, card)| accepts(self.category, card).then_some(ix))
+            .collect();
+        let count = matching.len();
+        let shown_len = count.min(self.visible);
+        let total_rows = shown_len.div_ceil(cols);
+        let grid_top_cell = w
+            .use_keyed_state("lib-playlists-grid-top", cx, |_, _| Rc::new(Cell::new(None::<f32>)))
+            .read(cx)
+            .clone();
+        let (first_row, last_row) = grid_visible_rows(grid_top_cell.get(), lx.mo.vh, total_rows, row_stride);
+        let vh = lx.mo.vh;
+        let top_probe = canvas(
+            move |b, w, _| {
+                let y = b.origin.y.as_f32();
+                grid_top_cell.set(Some(y));
+                let next = grid_visible_rows(Some(y), vh, total_rows, row_stride);
+                if next != (first_row, last_row) {
+                    w.request_animation_frame();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_0();
+        let mut grid = div().relative().w_full().mt(px(26.)).flex().flex_col().child(top_probe);
+        if first_row > 0 {
+            grid = grid.child(div().w_full().h(px(first_row as f32 * row_stride)).flex_shrink_0());
+        }
+        for r in first_row..last_row {
+            let start = r * cols;
+            let end = (start + cols).min(shown_len);
+            let mut row_el = div()
+                .w_full()
+                .h(px(card_h))
+                .flex_shrink_0()
+                .flex()
+                .gap_x(px(GAP));
+            if r + 1 < total_rows {
+                row_el = row_el.mb(px(row_gap));
             }
-            count += 1;
-            if count > self.visible {
-                continue;
+            for (slot, &ix) in matching[start..end].iter().enumerate() {
+                let drawn = start + slot;
+                let order = drawn.min(cols * 2) as f32;
+                let kin = b.out(0.14 + order * 0.045, 0.95);
+                row_el = row_el.child(self.lib_card(lx, &l.playlists[ix], side, kin, w, cx));
             }
-            let order = drawn.min(cols * 2) as f32;
-            let kin = b.out(0.14 + order * 0.045, 0.95);
-            grid = grid.child(self.lib_card(lx, card, side, kin, w, cx));
-            drawn += 1;
+            grid = grid.child(row_el);
+        }
+        if last_row < total_rows {
+            let rem = total_rows - last_row;
+            let tail_h = rem as f32 * row_stride - row_gap;
+            if tail_h > 0. {
+                grid = grid.child(div().w_full().h(px(tail_h)).flex_shrink_0());
+            }
         }
         let mut body = div().w_full().flex().flex_col().child(grid);
         if let Some(e) = l.order_error.as_ref() {
@@ -1349,7 +1418,7 @@ impl Library {
         let key = format!("stream-card-{pid}");
         let (state, hv) = hover(format!("lib-hv-{key}"), &lx.mo, w, cx);
         let url = self.cover_url(v, &COVER_KEYS, ArtworkSize::Grid);
-        let hue = url.as_deref().and_then(|u| cover_info(u, w, cx).ok()).and_then(|i| i.hues.first().copied()).unwrap_or(lx.hues[0]);
+        let hue = url.as_deref().and_then(|u| cover_hues(u, w, cx).ok()).and_then(|h| h.first().copied()).unwrap_or(lx.hues[0]);
         let plate = field_at(hue, if k.dark { 0.66 } else { 0.62 } + if sunny(hue) { 0.1 } else { 0. }, 0.13);
         let name = string(v, "name");
         let owned = match v["owned"].as_bool() {
@@ -1387,7 +1456,9 @@ impl Library {
                 s.sections.play_first = true;
                 s.open(play_card.clone(), cx);
             }))
-            .child(posed(play_pause_mark(tn.on_accent, disc * 0.32, 0.), 1., disc * 0.03, 0.));
+            .when(reveal > 0.001, |d| {
+                d.child(posed(play_pause_mark(tn.on_accent, disc * 0.32, 0.), 1., disc * 0.03, 0.))
+            });
         let play = div()
             .absolute()
             .right(px(12.))
@@ -1609,17 +1680,23 @@ impl Library {
             return div().relative().w_full().child(probe).child(head).child(body).into_any_element();
         }
         let release = self.sections.release.clone();
-        let rows = self.sections.saved_rows.clone();
-        let filtered: Vec<Value> = rows.iter().filter(|c| !albums || release.is_empty() || classify(c) == release).cloned().collect();
-        if albums && !rows.is_empty() {
+        let total_rows_raw = self.sections.saved_rows.len();
+        let filtered_ix: Vec<usize> = self
+            .sections
+            .saved_rows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| (!albums || release.is_empty() || classify(c) == release).then_some(i))
+            .collect();
+        if albums && total_rows_raw > 0 {
             let mut counts = BTreeMap::new();
-            for album in &rows {
+            for album in &self.sections.saved_rows {
                 *counts.entry(classify(album).to_owned()).or_insert(0usize) += 1
             }
             let rank = |k: &str| ["专辑", "EP", "Single", "EP/Single"].iter().position(|v| *v == k).unwrap_or(if k == "__unclassified__" { 5 } else { 4 });
             let mut options: Vec<(String, usize)> = counts.into_iter().collect();
             options.sort_by_key(|(k, _)| rank(k));
-            options.insert(0, (String::new(), rows.len()));
+            options.insert(0, (String::new(), total_rows_raw));
             let mut chips = div().flex().flex_wrap().items_center().gap(px(8.));
             for (key, n) in options {
                 let on = key == release;
@@ -1653,13 +1730,13 @@ impl Library {
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .child(figure(13., FontWeight::MEDIUM).text_color(k.soft).child(format!("{} / {}", filtered.len(), rows.len())))
+                        .child(figure(13., FontWeight::MEDIUM).text_color(k.soft).child(format!("{} / {}", filtered_ix.len(), total_rows_raw)))
                         .child(hei(12., FontWeight::MEDIUM).text_color(k.mute).child("张 · 按网易云标注")),
                 );
             body = body.child(rise(line, b.out(0.1, 0.9), 10.));
         }
-        if filtered.is_empty() {
-            let title = if !rows.is_empty() {
+        if filtered_ix.is_empty() {
+            let title = if total_rows_raw > 0 {
                 "没有符合筛选条件的专辑"
             } else if albums {
                 "暂无收藏专辑"
@@ -1670,18 +1747,69 @@ impl Library {
             return div().relative().w_full().child(probe).child(head).child(body).into_any_element();
         }
         let limit = self.sections.saved_limit;
-        let shown = &filtered[..filtered.len().min(limit)];
+        let shown_len = filtered_ix.len().min(limit);
         let min = if albums { 150. } else { 132. };
         let gap = 22.;
+        let row_gap = 28.;
         let cols = (((lx.cw + gap) / (min + gap)).floor() as usize).clamp(2, 9);
         let side = ((lx.cw - gap * (cols - 1) as f32) / cols as f32).floor();
-        let mut grid = div().w_full().mt(px(22.)).flex().flex_wrap().gap_x(px(gap)).gap_y(px(28.));
-        for (i, v) in shown.iter().enumerate() {
-            let kin = b.out(0.16 + (i.min(cols * 2)) as f32 * 0.04, 0.9);
-            grid = grid.child(self.lib_saved_tile(lx, v, albums, side, kin, w, cx));
+        let tile_h = if albums { side + 76. } else { side + 36. };
+        let row_stride = tile_h + row_gap;
+        let total_grid_rows = shown_len.div_ceil(cols);
+        let saved_top_cell = w
+            .use_keyed_state("lib-saved-grid-top", cx, |_, _| Rc::new(Cell::new(None::<f32>)))
+            .read(cx)
+            .clone();
+        let (first_row, last_row) = grid_visible_rows(saved_top_cell.get(), lx.mo.vh, total_grid_rows, row_stride);
+        let vh = lx.mo.vh;
+        let top_probe = canvas(
+            move |b, w, _| {
+                let y = b.origin.y.as_f32();
+                saved_top_cell.set(Some(y));
+                let next = grid_visible_rows(Some(y), vh, total_grid_rows, row_stride);
+                if next != (first_row, last_row) {
+                    w.request_animation_frame();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_0();
+        let mut grid = div().relative().w_full().mt(px(22.)).flex().flex_col().child(top_probe);
+        if first_row > 0 {
+            grid = grid.child(div().w_full().h(px(first_row as f32 * row_stride)).flex_shrink_0());
+        }
+        for r in first_row..last_row {
+            let start = r * cols;
+            let end = (start + cols).min(shown_len);
+            let mut row_el = div()
+                .w_full()
+                .h(px(tile_h))
+                .flex_shrink_0()
+                .flex()
+                .gap_x(px(gap));
+            if r + 1 < total_grid_rows {
+                row_el = row_el.mb(px(row_gap));
+            }
+            for (slot, &ix) in filtered_ix[start..end].iter().enumerate() {
+                let i = start + slot;
+                let kin = b.out(0.16 + (i.min(cols * 2)) as f32 * 0.04, 0.9);
+                let v = self.sections.saved_rows[ix].clone();
+                row_el = row_el.child(self.lib_saved_tile(lx, &v, albums, side, kin, w, cx));
+            }
+            grid = grid.child(row_el);
+        }
+        if last_row < total_grid_rows {
+            let rem = total_grid_rows - last_row;
+            let tail_h = rem as f32 * row_stride - row_gap;
+            if tail_h > 0. {
+                grid = grid.child(div().w_full().h(px(tail_h)).flex_shrink_0());
+            }
         }
         body = body.child(grid);
-        if filtered.len() > limit {
+        if filtered_ix.len() > limit {
             let el = self.lib_pill(
                 lx,
                 "ncm-saved-more",
@@ -1739,7 +1867,7 @@ impl Library {
         let url = self.cover_url(v, &SAVED_KEYS, ArtworkSize::Grid);
         let name = string(v, "name");
         let radius = if albums { 14. } else { side / 2. };
-        let hue = url.as_deref().and_then(|u| cover_info(u, w, cx).ok()).and_then(|i| i.hues.first().copied()).unwrap_or(lx.hues[2]);
+        let hue = url.as_deref().and_then(|u| cover_hues(u, w, cx).ok()).and_then(|h| h.first().copied()).unwrap_or(lx.hues[2]);
         let plate = field_at(hue, if k.dark { 0.62 } else { 0.7 }, 0.1);
         let pic = div()
             .relative()

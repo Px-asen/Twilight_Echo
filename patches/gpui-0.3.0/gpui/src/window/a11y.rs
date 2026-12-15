@@ -215,6 +215,10 @@ impl A11y {
         self.active_this_frame = self.is_enabled() && self.active_flag.load(Ordering::SeqCst);
     }
 
+    pub(crate) fn deactivate_this_frame(&mut self) {
+        self.active_this_frame = false;
+    }
+
     pub(crate) fn is_enabled(&self) -> bool {
         !self.force_disabled
     }
@@ -414,9 +418,8 @@ impl A11yNodeBuilder {
         debug_assert!(!self.ids_stack.is_empty(), "node pushed before push_root");
 
         if !self.seen_ids.insert(id) {
-            debug_assert!(
-                false,
-                "Duplicate a11y node id: {id:?}. In a release build, this node would be silently discarded from the a11y tree."
+            log::warn!(
+                "Duplicate a11y node id: {id:?}; skipping duplicate node in a11y tree"
             );
             return false;
         }

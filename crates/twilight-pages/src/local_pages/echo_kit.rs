@@ -267,8 +267,52 @@ impl Screen {
 
 thread_local! {
     static COVERS: RefCell<HashMap<String, (Instant, Rc<CoverInfo>)>> = RefCell::new(HashMap::new());
+    static COVER_HUES: RefCell<HashMap<String, (Instant, Rc<Vec<[f32; 3]>>)>> = RefCell::new(HashMap::new());
     /// A soft round spot, printed when there is no cover to screen.
     static SPOT: Rc<Screen> = Rc::new(spot());
+}
+
+/// Only the cover's hues once its pixels are loaded — skips the expensive 48×48×9 halftone
+/// screen computation for card grids and stages that only tint from the cover's palette.
+pub fn cover_hues(url: &str, w: &mut Window, cx: &mut App) -> Result<Rc<Vec<[f32; 3]>>, ()> {
+    if let Some(hit) = COVER_HUES.with(|t| t.borrow_mut().get_mut(url).map(|(used, hues)| {
+        *used = Instant::now();
+        hues.clone()
+    })) {
+        return Ok(hit);
+    }
+    if let Some(hit) = COVERS.with(|t| t.borrow_mut().get_mut(url).map(|(used, info)| {
+        *used = Instant::now();
+        Rc::new(info.hues.clone())
+    })) {
+        COVER_HUES.with(|t| {
+            let mut t = t.borrow_mut();
+            if t.len() >= 512 && let Some(oldest) = t.iter().min_by_key(|(_, (used, _))| *used).map(|(url, _)| url.clone()) {
+                t.remove(&oldest);
+            }
+            t.insert(url.to_string(), (Instant::now(), hit.clone()));
+        });
+        return Ok(hit);
+    }
+    let data = resolve_image_source(url).use_data(None, w, cx).ok_or(())?;
+    let hues = data
+        .ok()
+        .and_then(|image| {
+            let bytes = image.as_bytes(0)?;
+            let size = image.size(0);
+            let (width, height) = (size.width.0 as usize, size.height.0 as usize);
+            palette_of(bytes, width, height)
+        })
+        .unwrap_or_default();
+    let hues = Rc::new(hues);
+    COVER_HUES.with(|t| {
+        let mut t = t.borrow_mut();
+        if t.len() >= 512 && let Some(oldest) = t.iter().min_by_key(|(_, (used, _))| *used).map(|(url, _)| url.clone()) {
+            t.remove(&oldest);
+        }
+        t.insert(url.to_string(), (Instant::now(), hues.clone()));
+    });
+    Ok(hues)
 }
 
 /// The cover's hues and screen once its pixels are loaded. Returns `Err(())` while loading.

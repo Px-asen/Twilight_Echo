@@ -23,12 +23,16 @@ impl WordClock {
         *self = Self::default();
     }
     pub fn at(&mut self, pos: f64, playing: bool, rate: f64, now: Instant) -> f64 {
+        let max_lead = 0.25 * rate.max(0.0);
         let predicted = self.anchor.map_or(pos, |(at, v)| {
-            v + if playing {
+            let raw = v + if playing {
                 now.saturating_duration_since(at).as_secs_f64() * rate
             } else {
                 0.
-            }
+            };
+            // Never run more than 250ms ahead of the last reported audio position:
+            // if the audio engine stalls or buffers, lyrics wait instead of drifting ahead.
+            if playing { raw.min(pos + max_lead) } else { raw }
         });
         if self.sample != Some((pos, playing, rate)) {
             let jump = self.sample.is_none_or(|(p, was, r)| {

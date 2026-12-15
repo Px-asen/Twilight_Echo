@@ -269,11 +269,10 @@ impl AppShellView {
         {
             return false;
         }
-        if window.is_a11y_active()
-            || self
-                .bar_focus
-                .as_ref()
-                .is_some_and(|focus| focus.contains_focused(window, cx))
+        if self
+            .bar_focus
+            .as_ref()
+            .is_some_and(|focus| focus.contains_focused(window, cx))
             || *self.interaction.progress_dragging.lock().unwrap()
         {
             return true;

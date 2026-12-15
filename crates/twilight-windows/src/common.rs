@@ -383,7 +383,8 @@ impl MiniPlayerStateSnapshot {
             return self.current_time;
         }
         let anchor = self.captured_at_ms.unwrap_or(received_at_ms);
-        let elapsed_s = now_ms.saturating_sub(anchor) as f64 / 1000.0;
+        // Cap extrapolation to 250ms so lyrics/progress wait if audio stalls or buffers.
+        let elapsed_s = (now_ms.saturating_sub(anchor) as f64 / 1000.0).min(0.25);
         let advanced = self.current_time + elapsed_s * self.playback_rate;
         if self.duration > 0.0 {
             advanced.clamp(0.0, self.duration)
