@@ -1267,7 +1267,27 @@ impl AudioWorkspaceView {
     fn nova_bar(&self, f: &Frame, k: &Kit, locale: crate::UiLocale, w: &mut Window, cx: &mut App) -> Div {
         let model = &self.model;
         let dark = k.dark;
-        let cell = if locale.is_en() { 138. } else { 112. };
+        // One stride for every page keeps the sliding plate uniform; size it to the widest page
+        // (the equalizer also carries its status dot) so no label truncates.
+        let need = PAGES
+            .iter()
+            .map(|p| {
+                let text = crate::l(locale, p.zh, p.en);
+                let run = gpui::TextRun {
+                    len: text.len(),
+                    font: gpui::Font { family: HEI.into(), weight: FontWeight::SEMIBOLD, ..Default::default() },
+                    color: k.ink,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let label = w.text_system().shape_line(text.to_string().into(), px(14.), &[run], None).width.as_f32();
+                let dot = if p.tab == AudioWorkspaceTab::Equalizer { 10. + 6. } else { 0. };
+                // padding 6 + disc 28 + gap 10 + label + hover nudge 2 + dot + padding 12
+                6. + 28. + 10. + label + 2. + dot + 12.
+            })
+            .fold(0., f32::max);
+        let cell = need.ceil().max(if locale.is_en() { 138. } else { 112. });
         let (index, _) = page_of(model.active_tab);
         let x = glide(format!("{}-nova-rail", self.id), index as f32 * cell, 0.5, f, w, cx);
         let at = (x / cell).clamp(0., (PAGES.len() - 1) as f32);

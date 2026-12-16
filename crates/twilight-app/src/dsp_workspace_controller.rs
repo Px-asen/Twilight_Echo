@@ -1556,7 +1556,7 @@ impl TwilightDesktopApp {
         }
 
         if self.dsp_draft.is_none() && self.runtime.is_some() {
-            self.reload_rack(cx);
+            self.reload_rack_on_entry(cx);
         } else if let Some(rt) = &self.runtime
             && let Some(stack) = rt.app().playback().native()
             && self.dsp_draft.as_ref().is_some_and(|d| !d.dirty())
@@ -1566,7 +1566,7 @@ impl TwilightDesktopApp {
                 .as_ref()
                 .is_some_and(|d| d.ack.revision != gs.revision)
         {
-            self.reload_rack(cx);
+            self.reload_rack_on_entry(cx);
         }
 
         let displays = cx.displays();

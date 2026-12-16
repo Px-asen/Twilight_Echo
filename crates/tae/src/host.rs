@@ -30,6 +30,10 @@ use std::time::{Duration, Instant};
 
 pub const FAST_RPC_TIMEOUT: Duration = Duration::from_millis(1_500);
 pub const SLOW_RPC_TIMEOUT: Duration = Duration::from_millis(20_000);
+/// Budget for calls that may open the output device. Some USB DACs take 20–30 s per WASAPI
+/// stream open; killing the host at 20 s also loses the transport the caller tries to restore,
+/// so let the engine report the device failure itself.
+pub const OUTPUT_OPEN_RPC_TIMEOUT: Duration = Duration::from_millis(60_000);
 pub const STARTUP_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub const STABILITY_WINDOW_MS: u128 = 60_000;
 pub const BASE_RESTART_BACKOFF_MS: u64 = 500;
@@ -538,6 +542,7 @@ fn slow_rpc_timeout_for(method: &HostMethod) -> Duration {
         HostMethod::WaitDspRevision { timeout_ms, .. } => {
             SLOW_RPC_TIMEOUT.max(Duration::from_millis(timeout_ms.saturating_add(2_000)))
         }
+        m if m.may_open_output() => OUTPUT_OPEN_RPC_TIMEOUT,
         _ => SLOW_RPC_TIMEOUT,
     }
 }
@@ -2065,5 +2070,18 @@ mod tests {
             extended
         );
         assert_eq!(fast_rpc_ceiling(default_ceiling, &[]), default_ceiling);
+    }
+
+    #[test]
+    fn output_opening_rpcs_outlast_a_slow_device_open() {
+        let play = HostMethod::Play {
+            source: "a.flac".into(),
+            start_time_seconds: 0.,
+        };
+        assert!(play.is_slow());
+        assert_eq!(slow_rpc_timeout_for(&play), OUTPUT_OPEN_RPC_TIMEOUT);
+        assert_eq!(slow_rpc_timeout_for(&HostMethod::Next), OUTPUT_OPEN_RPC_TIMEOUT);
+        let analysis = HostMethod::MetadataJson { source: "a.flac".into() };
+        assert_eq!(slow_rpc_timeout_for(&analysis), SLOW_RPC_TIMEOUT);
     }
 }

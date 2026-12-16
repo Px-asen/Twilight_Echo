@@ -2290,7 +2290,7 @@ impl TwilightDesktopApp {
             && !self.is_tour_mode
             && self.dsp_draft.as_ref().is_none_or(|d| !d.dirty())
         {
-            self.reload_rack(cx);
+            self.reload_rack_on_entry(cx);
         }
         if tool==Some(TitleBarTool::Appearance){self.begin_appearance_session(cx);}
         if tool == Some(TitleBarTool::Settings) && !self.is_tour_mode {
