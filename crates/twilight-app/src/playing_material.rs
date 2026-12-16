@@ -7,6 +7,7 @@ use image::{
     imageops::{self, FilterType},
 };
 use std::sync::Arc;
+use twilight_gpu_fx::{oklab_to_gamut_srgb, srgb_to_oklab};
 use twilight_pages::playing_music::stage::{StaticMaterial, default_cover_bytes};
 
 fn channels(rgb: u32) -> [f32; 3] {
@@ -31,6 +32,29 @@ fn crop(image: DynamicImage, w: u32, h: u32, zoom: f32, sigma: f32) -> RgbaImage
         pixels
     };
     imageops::crop_imm(&blurred, (zw - w) / 2, (zh - h) / 2, w, h).to_image()
+}
+fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+// A blurred cover keeps its own hues. A flat dark scrim over it left about a
+// quarter of the color and read as gray, so grade in OkLab instead: compress
+// lightness into a band white lyrics stay legible on and soft-lift chroma.
+fn grade_blurred_cover(rgb: [f32; 3], y: f32) -> [f32; 3] {
+    let [l, a, b] = srgb_to_oklab(
+        f64::from(rgb[0]) / 255.,
+        f64::from(rgb[1]) / 255.,
+        f64::from(rgb[2]) / 255.,
+    );
+    let c = a.hypot(b);
+    // Near-neutral pixels stay neutral rather than amplifying stray hue noise.
+    let target_c = 0.19 * ((c * 1.45 + 0.02 * smoothstep(0.01, 0.05, c)) / 0.19).tanh();
+    let scale = if c > 1e-5 { target_c / c } else { 0. };
+    // Slightly deeper under the title bar and the transport controls.
+    let y = f64::from(y);
+    let shade = 1. - 0.12 * smoothstep(0.55, 1., y) - 0.05 * (1. - smoothstep(0., 0.2, y));
+    let l = (0.18 + 0.30 * l + 0.05 * smoothstep(0.04, 0.14, target_c)) * shade;
+    oklab_to_gamut_srgb(l, a * scale, b * scale).map(|v| (v * 255.) as f32)
 }
 fn radial(x: f32, y: f32, cx: f32, cy: f32, stop: f32, w: f32, h: f32) -> f32 {
     let radius = (cx.max(1. - cx) * w).hypot(cy.max(1. - cy) * h) * stop;
@@ -89,15 +113,11 @@ pub fn render(k: &StaticMaterial) -> Arc<RenderImage> {
         let mut bg = base;
         if let Some(img) = &image {
             let [r, g, b, a] = img.get_pixel(i, j).0;
-            let mut rgb = [f32::from(r), f32::from(g), f32::from(b)];
-            if k.blurred {
-                let l = rgb[0] * 0.213 + rgb[1] * 0.715 + rgb[2] * 0.072;
-                let (saturation, brightness) = if k.light { (1.22, 0.52) } else { (1.32, 1.) };
-                rgb = rgb.map(|v| ((l + (v - l) * saturation) * brightness).clamp(0., 255.));
-            }
-            bg = mix(bg, rgb, f32::from(a) / 255.);
+            bg = mix(bg, [f32::from(r), f32::from(g), f32::from(b)], f32::from(a) / 255.);
         }
-        if k.light && !k.blurred {
+        if k.blurred {
+            bg = grade_blurred_cover(bg, y);
+        } else if k.light {
             bg = pure_white_solid(bg, accent, x, y, vw, vh);
         } else {
             bg = mix(bg, accent, 0.08);
@@ -107,15 +127,10 @@ pub fn render(k: &StaticMaterial) -> Arc<RenderImage> {
                 0.74 + (0.78 - 0.74) * (y - 0.52) / 0.48
             };
             bg = mix(bg, [5., 7., 11.], scrim);
-            if k.blurred && !k.light {
-                // CSS dark-cover correction: a flat tint rather than two visible rings.
-                bg = mix(bg, mix(accent, [255.; 3], 0.015 / 0.055), 0.055 * 0.8);
-            } else {
-                let a = radial(x, y, 0.18, 0.26, 0.42, vw, vh) * 0.22;
-                let b = radial(x, y, 0.88, 0.20, 0.26, vw, vh) * 0.12;
-                let decorated = mix(mix(bg, [255.; 3], b), accent, a);
-                bg = mix(bg, decorated, 0.8);
-            }
+            let a = radial(x, y, 0.18, 0.26, 0.42, vw, vh) * 0.22;
+            let b = radial(x, y, 0.88, 0.20, 0.26, vw, vh) * 0.12;
+            let decorated = mix(mix(bg, [255.; 3], b), accent, a);
+            bg = mix(bg, decorated, 0.8);
         }
         // The GPUI render image atlas takes BGRA8, unlike image::open.
         Rgba([
@@ -126,4 +141,30 @@ pub fn render(k: &StaticMaterial) -> Arc<RenderImage> {
         ])
     });
     Arc::new(RenderImage::new(vec![Frame::new(output)]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::grade_blurred_cover;
+    use twilight_gpu_fx::relative_luminance;
+
+    fn white_contrast(rgb: [f32; 3]) -> f64 {
+        let [r, g, b] = rgb.map(|v| v.round().clamp(0., 255.) as u8);
+        1.05 / (relative_luminance(r, g, b) + 0.05)
+    }
+
+    #[test]
+    fn blurred_cover_keeps_its_hue_under_white_lyrics() {
+        // A pale sky cover used to come out as slate gray (46, 61, 79).
+        let [r, _, b] = grade_blurred_cover([170., 200., 230.], 0.4);
+        assert!(b - r > 70., "pale blue cover lost its hue: {r} .. {b}");
+        let [r, g, b] = grade_blurred_cover([128.; 3], 0.4);
+        assert!((r - g).abs() < 2. && (g - b).abs() < 2., "gray cover gained a tint");
+        for rgb in [[170., 200., 230.], [255.; 3], [240., 210., 40.], [235., 200., 180.], [60., 160., 80.]] {
+            for y in [0., 0.5, 1.] {
+                let out = grade_blurred_cover(rgb, y);
+                assert!(white_contrast(out) >= 4.5, "{rgb:?} at {y} -> {out:?}");
+            }
+        }
+    }
 }
