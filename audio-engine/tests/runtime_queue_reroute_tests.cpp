@@ -1240,7 +1240,12 @@ class FakeOutputBackend final : public IOutputBackend {
     state_->typedStarted = true;
     if (const auto frames = g_renderFramesDuringStart.load()) {
       lock.unlock();
-      renderBackendFrames(state_, frames);
+      // DSD frames are one byte per channel; the float view would over-read.
+      if (isDsdSampleFormat(state_->openedFormat.sampleFormat)) {
+        renderBackendTypedBytes(state_, frames);
+      } else {
+        renderBackendFrames(state_, frames);
+      }
       lock.lock();
     }
     if (state_->backendId == "wasapi-exclusive" && g_fakeTopologyDeviceInvalidated.exchange(false)) {
@@ -3299,6 +3304,33 @@ void testNativeDsdMuteTimeoutStopsWithoutAdvancingPosition() {
   assert(!snapshots.empty());
   assert(snapshots.back().stopCalls > 0);
   assert(snapshots.back().closeCalls > 0);
+}
+
+void testNativeDsdLargeCallbackBeforeLockConfirmationKeepsPlaying() {
+  EngineHarness harness;
+  auto& engine = harness.engine();
+  assert(engine.setOutputBackend("asio") == TAE_RESULT_OK);
+  assert(engine.setOutputConfig("{\"dsdMutePreRollFrames\":0,\"dsdMutePostRollFrames\":0}") == TAE_RESULT_OK);
+  // ASIO native DSD callbacks are commonly 8192+ byte frames and the IPC host
+  // renders ahead before start() returns, i.e. before the pipeline can read the
+  // Proven runtime facts. That callback alone exceeds the default 4096-frame
+  // lock timeout and must not stop playback.
+  g_renderFramesDuringStart = 8192;
+
+  assert(engine.play(harness.dsdPath(), 0.0) == TAE_RESULT_OK);
+  const auto backend = waitForLatestStartedBackendState();
+  assert(backend);
+  assert(backend->typedStarted);
+  assertLatestPlaybackContains(engine, "\"dsdMode\":\"native\"");
+  assertLatestPlaybackContains(engine, "\"nativeDsdRuntimeState\":\"proven\"");
+  renderBackendTypedBytes(backend, 8192);
+  assert(waitUntil([&] { return jsonContains(engine.getPlaybackInfoJson(), "\"dsdMuteState\":\"ready\""); }));
+  assertLatestPlaybackContains(engine, "\"state\":\"playing\"");
+  assert(!jsonContains(engine.getPlaybackInfoJson(), "dsd_mute_lock_timeout"));
+
+  const auto snapshots = g_backendRegistry.snapshots();
+  assert(snapshots.size() == 1);
+  assert(snapshots.back().stopCalls == 0);
 }
 
 void assertDsdToPcmTransitionMutesFloat(DsdMode sourceMode, const char* expectedTransition) {
@@ -6271,6 +6303,7 @@ int main() {
   RUN_RUNTIME_CASE(testAsioDopCandidateIsProvenAfterStart());
   RUN_RUNTIME_CASE(testAsioDopCandidateAfterStartFallsBackToPcm());
   RUN_RUNTIME_CASE(testNativeDsdMuteTimeoutStopsWithoutAdvancingPosition());
+  RUN_RUNTIME_CASE(testNativeDsdLargeCallbackBeforeLockConfirmationKeepsPlaying());
   RUN_RUNTIME_CASE(testDsdToPcmTransitionsMuteFloatWithoutAdvancingPosition());
   RUN_RUNTIME_CASE(testAsioPcmModeDoesNotTryNativeDsd());
   RUN_RUNTIME_CASE(testAsioNativeDsdMismatchFallsBackToDop());
