@@ -1074,7 +1074,9 @@ impl KnownState {
             json_type(e.source_payload_json,'$.cueRange.virtualPregapSeconds') IN ('real','integer') AND
             json_type(e.source_payload_json,'$.cueRange.sourcePregapSeconds') IN ('real','integer'),
             t.portable_path,t.cue_start_sec,t.track_number,t.duration,t.cue_end_sec,
-            json_extract(e.source_payload_json,'$.identityTags.version') IS 1,
+            json_extract(e.source_payload_json,'$.identityTags.version') IS 1 AND
+            (t.portable_path NOT LIKE '%.m4a' OR t.cue_track_no IS NOT NULL OR
+             json_extract(e.source_payload_json,'$.mp4IdentityRevision') IS 2),
             t.codec IS 'MP4' COLLATE NOCASE
             FROM {sources} LEFT JOIN cue_sheets c ON c.cue_key=t.cue_sheet_key
             LEFT JOIN track_ext e ON e.track_id=t.id WHERE t.source='local'");
@@ -1505,6 +1507,8 @@ fn extract_audio(
             source_payload_json: Some(serde_json::json!({
                 "nativeFileArtistNames": meta.artists,
                 "identityTags": catalog_tags(&meta.identity_tags),
+                // 2: store song and artist IDs wider than four bytes are read.
+                "mp4IdentityRevision": 2,
             }).to_string()),
             cover_ref: cover_ref.clone(),
             replaygain_json: rg_json,

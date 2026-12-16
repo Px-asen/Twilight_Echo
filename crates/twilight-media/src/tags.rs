@@ -11,7 +11,7 @@ use lofty::config::ParseOptions;
 use lofty::file::{AudioFile, FileType, TaggedFileExt};
 use lofty::flac::FlacFile;
 use lofty::id3::v2::{Frame, FrameFlags, SynchronizedTextFrame, TimestampFormat};
-use lofty::mp4::{AudioObjectType, Mp4Codec, Mp4File, Mp4Properties};
+use lofty::mp4::{AtomData, AtomIdent, AudioObjectType, Ilst, Mp4Codec, Mp4File, Mp4Properties};
 use lofty::mpeg::MpegFile;
 use lofty::ogg::{OpusFile, VorbisFile};
 use lofty::picture::PictureType;
@@ -72,6 +72,17 @@ pub struct MusicBrainzIds {
     pub release_group_id: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppleFileIdentity {
+    pub recording_id: String,
+    pub release_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub artist_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub storefront_id: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrackIdentityTags {
@@ -79,6 +90,8 @@ pub struct TrackIdentityTags {
     pub scope: TrackIdentityScope,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ncm: Option<NcmFileIdentity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apple: Option<AppleFileIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<TrackTagValue<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -151,6 +164,7 @@ impl TrackIdentityTags {
             version: 1,
             scope,
             ncm: None,
+            apple: None,
             title: None,
             artist: None,
             artists: None,
@@ -499,40 +513,46 @@ fn split_multi_value_string(raw: &str) -> Vec<String> {
 
 // Keep the boundaries the container actually supplied. Delimiters in an explicit name
 // (e.g. one of several Vorbis ARTIST fields) are data, not additional artists.
+// Tags are in priority order and describe the same field: the first tag that has it
+// wins, so a stale or lossy secondary copy (RIFF INFO, ID3v1 "???") is never appended.
 fn collect_artist_fields(tags: &[&Tag], key: ItemKey) -> Vec<String> {
-    let mut seen = HashSet::new();
-    tags.iter()
-        .flat_map(|tag| tag.get_strings(key))
-        .flat_map(|s| s.split('\0'))
-        .map(repair_mojibake_text)
-        .map(|s| s.trim().chars().take(1024).collect::<String>())
-        .filter(|s| !s.is_empty() && seen.insert(s.to_lowercase()))
-        .take(IDENTITY_TAG_MAX_LIST_ITEMS)
-        .collect()
+    tags.iter().map(|tag| {
+        let mut seen = HashSet::new();
+        tag.get_strings(key)
+            .flat_map(|s| s.split('\0'))
+            .map(repair_mojibake_text)
+            .map(|s| s.trim().chars().take(1024).collect::<String>())
+            .filter(|s| !s.is_empty() && seen.insert(s.to_lowercase()))
+            .take(IDENTITY_TAG_MAX_LIST_ITEMS)
+            .collect::<Vec<_>>()
+    }).find(|values| !values.is_empty()).unwrap_or_default()
 }
 
 fn collect_text_values(tags: &[&Tag], key: ItemKey) -> Vec<String> {
+    tags.iter().map(|tag| collect_tag_text_values(tag, key))
+        .find(|values| !values.is_empty()).unwrap_or_default()
+}
+
+fn collect_tag_text_values(tag: &Tag, key: ItemKey) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    for tag in tags {
-        for raw in tag.get_strings(key) {
-            let repaired = repair_mojibake_text(raw);
-            let t = repaired.trim();
-            if t.is_empty() {
-                continue;
-            }
-            if t.contains(';') || t.contains('\0') {
-                for sub in split_multi_value_string(t) {
-                    if seen.insert(sub.to_lowercase()) {
-                        out.push(sub);
-                    }
+    for raw in tag.get_strings(key) {
+        let repaired = repair_mojibake_text(raw);
+        let t = repaired.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if t.contains(';') || t.contains('\0') {
+            for sub in split_multi_value_string(t) {
+                if seen.insert(sub.to_lowercase()) {
+                    out.push(sub);
                 }
-            } else if seen.insert(t.to_lowercase()) {
-                out.push(t.chars().take(1024).collect());
             }
-            if out.len() >= IDENTITY_TAG_MAX_LIST_ITEMS {
-                return out;
-            }
+        } else if seen.insert(t.to_lowercase()) {
+            out.push(t.chars().take(1024).collect());
+        }
+        if out.len() >= IDENTITY_TAG_MAX_LIST_ITEMS {
+            break;
         }
     }
     out
@@ -765,6 +785,60 @@ fn fallback_title_from_path(path: &Path) -> String {
         .to_string()
 }
 
+fn mp4_field<'a>(tag: &'a Ilst, key: &[u8; 4]) -> Option<&'a AtomData> {
+    let mut values = tag.into_iter()
+        .filter(|a| a.ident() == &AtomIdent::Fourcc(*key))
+        .flat_map(|a| a.data());
+    let first = values.next()?;
+    values.next().is_none().then_some(first)
+}
+
+fn apple_identity(tag: &Ilst, path: &Path) -> Option<AppleFileIdentity> {
+    // Lofty drops integer atoms wider than four bytes, which song and artist IDs past 2^32
+    // need, so a store-tagged file missing one has its item list read directly.
+    let store = mp4_field(tag, b"plID").is_some() || mp4_field(tag, b"sfID").is_some();
+    let read = std::cell::OnceCell::new();
+    let raw = || {
+        read.get_or_init(|| {
+            File::open(path)
+                .and_then(|mut file| crate::mp4_store_ids::read_store_ids(&mut file))
+                .unwrap_or_default()
+        })
+    };
+    let id = |key: &[u8; 4]| {
+        let value = match mp4_field(tag, key) {
+            Some(AtomData::SignedInteger(v)) => u64::try_from(*v).ok()?,
+            Some(AtomData::UnsignedInteger(v)) => u64::from(*v),
+            // Lofty retains the eight-byte playlist/album ID as raw big endian data.
+            Some(AtomData::Unknown { data, .. }) if key == b"plID" => {
+                u64::from_be_bytes(data.as_slice().try_into().ok()?)
+            }
+            None if store => raw().iter().find(|(k, _)| k == key)?.1,
+            _ => return None,
+        };
+        (value > 0 && value <= i64::MAX as u64).then(|| value.to_string())
+    };
+    Some(AppleFileIdentity {
+        recording_id: id(b"cnID")?,
+        release_id: id(b"plID")?,
+        artist_id: id(b"atID"),
+        storefront_id: id(b"sfID"),
+    })
+}
+
+fn xid_isrc(tag: &Ilst) -> Option<String> {
+    let (AtomData::UTF8(xid) | AtomData::UTF16(xid)) = mp4_field(tag, b"xid ")? else {
+        return None;
+    };
+    let (prefix, code) = xid.trim().rsplit_once(':')?;
+    let b = code.as_bytes();
+    (prefix.rsplit(':').next()?.eq_ignore_ascii_case("isrc") && b.len() == 12
+        && b[..2].iter().all(u8::is_ascii_alphabetic)
+        && b[2..5].iter().all(u8::is_ascii_alphanumeric)
+        && b[5..].iter().all(u8::is_ascii_digit))
+        .then(|| code.to_ascii_uppercase())
+}
+
 pub fn read_audio_metadata(path: &Path, include_cover: bool) -> Result<AudioMetadata> {
     let ext = path
         .extension()
@@ -792,13 +866,15 @@ pub fn read_audio_metadata(path: &Path, include_cover: bool) -> Result<AudioMeta
     })?;
     let options = ParseOptions::new().read_cover_art(include_cover);
     // Converting to a generic TaggedFile drops the MP4 audio object type.
-    let (tagged_file, m4a) = if ext == "m4a" && probe.file_type() == Some(FileType::Mp4) {
+    let (tagged_file, m4a, apple, xid) = if ext == "m4a" && probe.file_type() == Some(FileType::Mp4) {
         Mp4File::read_from(&mut probe.into_inner(), options).map(|mp4| {
             let format = m4a_format(mp4.properties());
-            (mp4.into(), Some(format))
+            let apple = mp4.ilst().and_then(|tag| apple_identity(tag, path));
+            let xid = mp4.ilst().and_then(xid_isrc);
+            (mp4.into(), Some(format), apple, xid)
         })
     } else {
-        probe.options(options).read().map(|file| (file, None))
+        probe.options(options).read().map(|file| (file, None, None, None))
     }
     .map_err(|e| MediaError::Tag {
         path: path.to_path_buf(),
@@ -829,7 +905,7 @@ pub fn read_audio_metadata(path: &Path, include_cover: bool) -> Result<AudioMeta
     let (extra_cue, extra_fp, extra_sylt, raw_comments) =
         extract_extra_container_fields(path, Some(file_type));
 
-    build_metadata_from_tags(
+    let mut meta = build_metadata_from_tags(
         path,
         &tags_vec,
         wave_meta.as_ref(),
@@ -853,7 +929,17 @@ pub fn read_audio_metadata(path: &Path, include_cover: bool) -> Result<AudioMeta
         extra_sylt,
         &raw_comments,
         include_cover,
-    )
+    )?;
+    meta.identity_tags.apple = apple;
+    if let Some(code) = xid {
+        meta.isrc.get_or_insert_with(|| code.clone());
+        let codes = meta.identity_tags.isrcs.get_or_insert_default();
+        if !codes.iter().any(|c| c.eq_ignore_ascii_case(&code)) {
+            codes.push(code);
+            meta.identity_tags.enforce_budget();
+        }
+    }
+    Ok(meta)
 }
 
 fn read_dsd_audio_metadata(path: &Path, ext: &str, include_cover: bool) -> Result<AudioMetadata> {
@@ -995,9 +1081,7 @@ fn build_metadata_from_tags(
         wave_meta.and_then(|w| w.genre.as_deref()),
     );
 
-    let year = wave_meta
-        .and_then(|w| w.year)
-        .or_else(|| first_year(tags_vec));
+    let year = first_year(tags_vec).or_else(|| wave_meta.and_then(|w| w.year));
     let release_date = first_clean_text(
         tags_vec,
         &[ItemKey::ReleaseDate, ItemKey::RecordingDate, ItemKey::Year],
@@ -1035,9 +1119,8 @@ fn build_metadata_from_tags(
         .map(|v| (v * 100.0).round() / 100.0)
         .filter(|&v| v > 0.0 && v <= 999.0);
 
-    let track_number = wave_meta
-        .and_then(|w| w.track_number)
-        .or_else(|| first_u32(tags_vec, &[ItemKey::TrackNumber]));
+    let track_number = first_u32(tags_vec, &[ItemKey::TrackNumber])
+        .or_else(|| wave_meta.and_then(|w| w.track_number));
     let track_total = first_u32(tags_vec, &[ItemKey::TrackTotal]);
     let disc_number = first_u32(tags_vec, &[ItemKey::DiscNumber]);
     let disc_total = first_u32(tags_vec, &[ItemKey::DiscTotal]);

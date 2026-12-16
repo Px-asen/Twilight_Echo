@@ -8,6 +8,7 @@ pub mod cue;
 pub mod duplicates;
 pub mod error;
 pub mod lyrics;
+mod mp4_store_ids;
 pub mod playlists;
 pub mod tag_writer;
 pub mod tags;

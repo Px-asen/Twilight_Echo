@@ -1382,3 +1382,74 @@ fn sidecar_limits_apply_to_original_and_companions_without_masking_empty_fallbac
         std::fs::write(path,"[00:00]content").unwrap();assert_eq!(read().as_deref(),Some("[00:00]content"));
     }
 }
+
+#[test]
+fn secondary_tags_never_merge_into_the_primary_and_follow_tag_edits() {
+    use lofty::config::WriteOptions;
+    use lofty::file::TaggedFileExt;
+    use lofty::tag::{Accessor, ItemKey, Tag, TagExt, TagType};
+    use twilight_media::audio_formats::read_wave_metadata;
+
+    let dir = tempdir().unwrap();
+    // A WAV whose RIFF INFO was written lossily by another tool beside a good ID3v2 tag.
+    let wav = dir.path().join("cinema.wav");
+    fs::write(
+        &wav,
+        build_riff_wav_with_info(&[(b"INAM", b"???"), (b"IART", b"???"), (b"IPRD", b"???/???")]),
+    )
+    .unwrap();
+    let mut id3 = Tag::new(TagType::Id3v2);
+    id3.set_title("シネマ".into());
+    id3.set_artist("Vivid BAD SQUAD".into());
+    id3.set_album("RAD DOGS/シネマ".into());
+    id3.save_to_path(&wav, WriteOptions::default()).unwrap();
+
+    let meta = read_audio_metadata(&wav, false).unwrap();
+    assert_eq!(meta.title, "シネマ");
+    assert_eq!(meta.artist, "Vivid BAD SQUAD");
+    assert_eq!(meta.album, "RAD DOGS/シネマ");
+
+    write_tags_direct(
+        &wav,
+        &TagWriteInput {
+            title: TagFieldUpdate::Set("シネマ (2024)".into()),
+            artists: TagFieldUpdate::Set(vec!["Vivid BAD SQUAD".into()]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let meta = read_audio_metadata(&wav, false).unwrap();
+    assert_eq!(meta.title, "シネマ (2024)");
+    assert_eq!(meta.artist, "Vivid BAD SQUAD");
+    let info = read_wave_metadata(&wav).unwrap().unwrap();
+    assert_eq!(info.title.as_deref(), Some("シネマ (2024)"), "RIFF INFO follows the edit");
+    assert_eq!(info.artist.as_deref(), Some("Vivid BAD SQUAD"));
+    assert_eq!(info.album.as_deref(), Some("???/???"), "untouched fields stay as they were");
+
+    // ID3v1 holds Latin-1 only: a stale value it cannot represent is cleared, never "???".
+    let mp3 = dir.path().join("v1.mp3");
+    let mut bytes = build_minimal_mp3_bytes();
+    let mut v1 = [0u8; 128];
+    v1[..3].copy_from_slice(b"TAG");
+    v1[3..6].copy_from_slice(b"Old");
+    v1[33..36].copy_from_slice(b"Old");
+    v1[127] = 255;
+    bytes.extend_from_slice(&v1);
+    fs::write(&mp3, bytes).unwrap();
+    write_tags_direct(
+        &mp3,
+        &TagWriteInput {
+            title: TagFieldUpdate::Set("シネマ".into()),
+            artists: TagFieldUpdate::Set(vec!["Haru".into()]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let file = lofty::read_from_path(&mp3).unwrap();
+    let v1 = file.tag(TagType::Id3v1).expect("ID3v1 kept");
+    assert_eq!(v1.get_string(ItemKey::TrackTitle), None);
+    assert_eq!(v1.get_string(ItemKey::TrackArtist), Some("Haru"));
+    let meta = read_audio_metadata(&mp3, false).unwrap();
+    assert_eq!(meta.title, "シネマ");
+    assert_eq!(meta.artist, "Haru");
+}
