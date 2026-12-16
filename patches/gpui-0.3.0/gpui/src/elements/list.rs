@@ -491,6 +491,7 @@ impl ListState {
 
     fn reset_with_size_hint(&self, count: usize, size_hint: Option<Size<Pixels>>) {
         let mut state = self.0.borrow_mut();
+        state.wheel_glide.cancel();
         state.uniform_estimate = size_hint;
         state.reset = true;
         state.measuring_behavior.reset();
@@ -658,6 +659,7 @@ impl ListState {
 
         let current_offset = self.logical_scroll_top();
         let state = &mut *self.0.borrow_mut();
+        state.wheel_glide.cancel();
 
         if distance < px(0.) {
             state.follow_state.stop_following();
@@ -690,6 +692,7 @@ impl ListState {
     /// growing (e.g. during streaming).
     pub fn scroll_to_end(&self) {
         let state = &mut *self.0.borrow_mut();
+        state.wheel_glide.cancel();
         let item_count = state.items.summary().count;
         state.set_scroll_anchor(Some(ListOffset {
             item_ix: item_count,
@@ -712,6 +715,7 @@ impl ListState {
                 state.follow_state = FollowState::Normal;
             }
             FollowMode::Tail => {
+                state.wheel_glide.cancel();
                 state.follow_state = FollowState::Tail { is_following: true };
                 if matches!(mode, FollowMode::Tail) {
                     let item_count = state.items.summary().count;
@@ -762,6 +766,7 @@ impl ListState {
     /// Scroll the list to the given offset
     pub fn scroll_to(&self, mut scroll_top: ListOffset) {
         let state = &mut *self.0.borrow_mut();
+        state.wheel_glide.cancel();
         let item_count = state.items.summary().count;
         if scroll_top.item_ix >= item_count {
             scroll_top.item_ix = item_count;
@@ -778,6 +783,7 @@ impl ListState {
     /// Scroll the list to the given item, such that the item is fully visible.
     pub fn scroll_to_reveal_item(&self, ix: usize) {
         let state = &mut *self.0.borrow_mut();
+        state.wheel_glide.cancel();
 
         let mut scroll_top = state.logical_scroll_top();
         let height = state
@@ -843,6 +849,7 @@ impl ListState {
     /// as items in the overdraw get measured, and help offset scroll position changes accordingly.
     pub fn scrollbar_drag_started(&self) {
         let mut state = self.0.borrow_mut();
+        state.wheel_glide.cancel();
         state.scrollbar_drag_start_height = Some(state.items.summary().height);
     }
 
@@ -1488,6 +1495,7 @@ impl StateInner {
     // Scrollbar support
 
     fn set_offset_from_scrollbar(&mut self, point: Point<Pixels>) {
+        self.wheel_glide.cancel();
         let Some(bounds) = self.last_layout_bounds else {
             return;
         };
@@ -1726,12 +1734,17 @@ impl Element for List {
                 let discrete = matches!(event.delta, ScrollDelta::Lines(_));
                 if discrete && !cx.reduce_motion() {
                     let pixel_delta = event.delta.pixel_delta(px(20.));
-                    list_state.0.borrow_mut().wheel_glide.push(
+                    let mut inner = list_state.0.borrow_mut();
+                    if inner.reset || inner.scrollbar_drag_start_height.is_some() {
+                        return;
+                    }
+                    inner.wheel_glide.push(
                         pixel_delta.y,
                         height,
                         current_view,
                         cx.background_executor().now(),
                     );
+                    drop(inner);
                     schedule_list_wheel_glide(&list_state, window);
                 } else {
                     accumulated_scroll_delta = accumulated_scroll_delta.coalesce(event.delta);

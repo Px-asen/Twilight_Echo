@@ -61,21 +61,22 @@ impl ScrollInput {
             .map_or(1. / 120., |prev| now.duration_since(prev).as_secs_f32())
             .clamp(0.0005, 0.05);
         let alpha = 1. - (-dt / WHEEL_TAU_SECS).exp();
-        let rem = self.target - *offset;
-        if rem.x.abs() <= px(WHEEL_SNAP_EPSILON_PX) && rem.y.abs() <= px(WHEEL_SNAP_EPSILON_PX) {
-            self.last = self.target.clamp(&-self.max_offset, &Point::default());
-            *offset = self.last;
-            self.cancel();
-            return;
-        }
-        let next = *offset + rem * alpha;
-        self.last = next.clamp(&-self.max_offset, &Point::default());
+        // Layout can shrink the range between the wheel event and the next frame.
+        self.target = self.target.clamp(&-self.max_offset, &Point::default());
+        let next = (*offset + (self.target - *offset) * alpha)
+            .clamp(&-self.max_offset, &Point::default());
+        // At large offsets a subpixel step can round back to the same f32.
+        let settle = |prev: Pixels, next: Pixels, target: Pixels| {
+            if next == prev || (target - next).abs() <= px(WHEEL_SNAP_EPSILON_PX) {
+                target
+            } else {
+                next
+            }
+        };
+        self.last.x = settle(offset.x, next.x, self.target.x);
+        self.last.y = settle(offset.y, next.y, self.target.y);
         *offset = self.last;
-        if (self.target - self.last).x.abs() <= px(WHEEL_SNAP_EPSILON_PX)
-            && (self.target - self.last).y.abs() <= px(WHEEL_SNAP_EPSILON_PX)
-        {
-            self.last = self.target.clamp(&-self.max_offset, &Point::default());
-            *offset = self.last;
+        if self.last == self.target {
             self.cancel();
         }
     }

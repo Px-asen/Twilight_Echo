@@ -1653,8 +1653,9 @@ pub struct Window {
     #[cfg(feature = "profiler")]
     debug_frame_overlay: crate::debug_overlay::DebugFrameOverlay,
     pub(crate) a11y: A11y,
-    last_a11y_update: Option<std::time::Instant>,
+    last_a11y_update: Option<Instant>,
     last_a11y_focus: Option<FocusId>,
+    a11y_refresh_timer: Option<Task<()>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -2875,6 +2876,7 @@ impl Window {
             ),
             last_a11y_update: None,
             last_a11y_focus: None,
+            a11y_refresh_timer: None,
         })
     }
 
@@ -4553,15 +4555,32 @@ impl Window {
             // Throttle full UIA/AccessKit tree rebuilds during high-refresh scrolling
             // and animations (~150ms) so synchronous Win32 UIA IPC never stalls 165Hz
             // frames, while keeping focus changes immediate.
-            let focus_changed = self.focus != self.last_a11y_focus;
-            let interval_due = self
-                .last_a11y_update
-                .is_none_or(|t| t.elapsed() >= Duration::from_millis(150));
-            if focus_changed || interval_due {
+            let remaining = self.last_a11y_update.map_or(Duration::ZERO, |last| {
+                Duration::from_millis(150).saturating_sub(cx.background_executor().now() - last)
+            });
+            if self.focus != self.last_a11y_focus || remaining.is_zero() {
+                self.a11y_refresh_timer.take();
                 self.a11y.begin_frame();
             } else {
                 self.a11y.deactivate_this_frame();
+                // The skipped frame may be the last one before the window goes idle.
+                if self.a11y_refresh_timer.is_none() {
+                    let timer = cx.background_executor().timer(remaining);
+                    self.a11y_refresh_timer = Some(self.spawn(cx, async move |cx| {
+                        timer.await;
+                        let _ = cx.update(|window, _| {
+                            window.a11y_refresh_timer.take();
+                            window.a11y.sync_active_flag();
+                            if window.a11y.is_active() {
+                                window.refresh();
+                            }
+                        });
+                    }));
+                }
             }
+        } else {
+            self.a11y_refresh_timer.take();
+            self.last_a11y_update = None;
         }
 
         let _inspector_width: Pixels = rems(30.0).to_pixels(self.rem_size());
@@ -4725,7 +4744,7 @@ impl Window {
             let tree_update = self.a11y.end_frame(frame_info);
 
             if should_send_a11y_update {
-                self.last_a11y_update = Some(std::time::Instant::now());
+                self.last_a11y_update = Some(cx.background_executor().now());
                 self.last_a11y_focus = self.focus;
                 log::debug!(
                     "Sending a11y tree update: {} nodes",
