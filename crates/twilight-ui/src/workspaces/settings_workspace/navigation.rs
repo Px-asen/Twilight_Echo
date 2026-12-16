@@ -469,6 +469,7 @@ pub fn localized_search_title(item: &SettingsSearchItem, locale: crate::UiLocale
         "metadata-history" => "Backfill Existing Library Metadata",
         "metadata-language" => "Preferred Metadata Language",
         "metadata-ncm-fallback" => "NetEase Cloud Metadata Fallback",
+        "metadata-acoustid" => "AcoustID Audio Fingerprints",
         "metadata-sources" => "Metadata Sources",
         "watch-library" => "Watch Folders in Real Time",
         "lyrics-fallback" => "Online Lyrics Fallback (LRCLIB)",
