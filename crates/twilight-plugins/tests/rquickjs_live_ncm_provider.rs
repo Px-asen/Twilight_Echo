@@ -106,6 +106,8 @@ async fn live_ncm_provider_mjs_activates_and_executes_all_core_flows() {
     let on_start = started.clone();
     let on_close = disconnected.clone();
     let scrobble_ref = scrobble_parts.clone();
+    let searches = Arc::new(AtomicUsize::new(0));
+    let searches_for_server = searches.clone();
     let server = tokio::spawn(async move {
         loop {
             let Ok((mut sock, _)) = listener.accept().await else {
@@ -114,6 +116,7 @@ async fn live_ncm_provider_mjs_activates_and_executes_all_core_flows() {
             let on_start = on_start.clone();
             let on_close = on_close.clone();
             let scrobble_parts = scrobble_ref.clone();
+            let searches = searches_for_server.clone();
             tokio::spawn(async move {
                 let mut buf = Vec::new();
                 let mut tmp_b = [0u8; 4096];
@@ -180,8 +183,17 @@ async fn live_ncm_provider_mjs_activates_and_executes_all_core_flows() {
                     })
                     .to_string()
                     .into_bytes()
+                } else if path_line.contains("/api/search/get/web") {
+                    json!({"code":50000005}).to_string().into_bytes()
                 } else if path_line.contains("/weapi/cloudsearch/get/web") {
-                    json!({"code": 50000005}).to_string().into_bytes()
+                    match searches.fetch_add(1, Ordering::SeqCst) {
+                        0 => json!({"code":200,"result":{"songCount":0}}),
+                        1 => json!({"code":200,"result":{"songCount":1,"songs":[{
+                            "id":42,"name":"Song","ar":[{"id":11,"name":"A"},{"id":22,"name":"B"}],
+                            "al":{"id":33,"name":"Edition"},"dt":6100
+                        }]}}),
+                        _ => json!({"code":50000005}),
+                    }.to_string().into_bytes()
                 } else if path_line.contains("/weapi/toplist/detail") {
                     json!({
                         "code": 200,
@@ -369,6 +381,14 @@ async fn live_ncm_provider_mjs_activates_and_executes_all_core_flows() {
         Some("qr"),
         "setting officialLoginAvailable: false must drive ncm-provider QR login mode"
     );
+
+    let page = manager.invoke_metadata_provider(INTERNAL_NCM_PLUGIN_ID, "ncm",
+        "searchRecordingIdentities", &[json!("Song A & B"),json!(10),json!(0)]).await.unwrap();
+    assert_eq!(page["total"], 1);
+    assert_eq!(page["items"][0]["artists"][1]["id"], "22");
+    assert_eq!(page["items"][0]["album"]["id"], "33");
+    assert_eq!(page["items"][0]["durationSeconds"], 6.1);
+    searches.store(2, Ordering::SeqCst);
 
     // 1. QR login flow
     let qr_login = manager

@@ -28,11 +28,15 @@ async function activateProvider(
   overrides = {}
 ) {
   let registeredProvider = null
+  // Anonymous metadata first registers a visitor session; tests see only the requests after it.
+  const upstream = (path, ...rest) => parseRequest(path).pathname === '/register/anonimous'
+    ? Promise.resolve({ code: 200 })
+    : request(path, ...rest)
   await ncmProvider.activate({
     twilight: {
       internal: {
         ncm: {
-          request,
+          request: upstream,
           officialLogin: async () => 'MUSIC_U=test;',
           getCachedSong: async () => null,
           cacheSong: async () => null,
@@ -94,7 +98,7 @@ test('empty collaboration searches retry once without changing identity evidence
       { id: 42, name: 'Song (Live)', dt: 200125, ar: [{ id: 2, name: 'Other' }], al: { id: 77, name: 'Edition' } }
     ] } }
     return { code: 200, result: { songCount: 0 } }
-  })
+  }, new Map())
   try {
     const page = await provider.searchRecordingIdentities('Song (feat. B) A/B')
     assert.equal(page.total, null)
@@ -105,7 +109,7 @@ test('empty collaboration searches retry once without changing identity evidence
   } finally { ncmProvider.deactivate() }
 })
 
-test('public metadata does not attach a saved account, preserves missing guest IDs and stops on rate limits', async () => {
+test('anonymous public metadata preserves missing guest IDs and stops on rate limits', async () => {
   let calls = 0
   const provider = await activateProvider(async (_path, cookie) => {
     assert.equal(cookie, '')
@@ -113,12 +117,121 @@ test('public metadata does not attach a saved account, preserves missing guest I
     return calls === 1 ? { code: 200, result: { songCount: 1, songs: [{ id: 123, name: 'Song', dt: 200125,
       ar: [{ id: 42, name: 'AC/DC' }, { id: 0, name: 'Guest' }], al: { id: 456, name: 'Album' } }] } }
       : { code: 429, message: '操作频繁，请稍候再试' }
-  })
+  }, new Map())
   try {
     assert.equal((await provider.searchRecordingIdentities('Song')).items[0].artists[1].id, null)
     await assert.rejects(provider.fetchArtistMetadata('42'), /NCM_METADATA_RATE_LIMITED/)
     await assert.rejects(provider.fetchAlbumMetadata('42'), /NCM_METADATA_RATE_LIMITED/)
     assert.equal(calls, 2, 'a cooldown must not send more upstream requests')
+  } finally { ncmProvider.deactivate() }
+})
+
+function searchAnswer(id = 123) {
+  return { code: 200, result: { songCount: 1, songs: [{ id, name: 'Song', dt: 200125,
+    ar: [{ id: 42, name: 'Artist' }], al: { id: 456, name: 'Album' } }] } }
+}
+
+test('signed-in metadata uses the account, never repeats an answered request and keeps its own pace', async () => {
+  const calls = []
+  const provider = await activateProvider(async (path, cookie) => {
+    calls.push({ path: parseRequest(path).pathname, cookie, at: Date.now() })
+    return searchAnswer()
+  }, new Map([['cookie', 'MUSIC_U=account;']]))
+  try {
+    const first = await provider.searchRecordingIdentities('Song')
+    assert.deepEqual(await provider.searchRecordingIdentities('Song'), first)
+    assert.deepEqual(calls.map(c => [c.path, c.cookie]), [['/cloudsearch', 'MUSIC_U=account;']],
+      'an answer is reused and no anonymous session is registered')
+    // Concurrent identical requests are asked for once.
+    await Promise.all([provider.searchRecordingIdentities('Other'), provider.searchRecordingIdentities('Other')])
+    assert.equal(calls.length, 2)
+    assert.ok(calls[1].at - calls[0].at >= 1900, 'account requests are spaced')
+  } finally { ncmProvider.deactivate() }
+})
+
+test('signed-in metadata goes anonymous once the account has used its hourly and daily budgets', async () => {
+  let calls = 0
+  const anonymous = []
+  const provider = await activateProvider(async (path, cookie) => {
+    if (!cookie) anonymous.push(parseRequest(path).searchParams.get('keywords'))
+    else calls += 1
+    return searchAnswer()
+  }, new Map([['cookie', 'MUSIC_U=account;']]))
+  mock.timers.enable({ apis: ['Date'] })
+  try {
+    let now = 1_000_000
+    for (let i = 0; i < 300; i += 1) {
+      mock.timers.setTime(now += 2100)
+      await provider.searchRecordingIdentities(`hour-${i}`)
+    }
+    mock.timers.setTime(now += 2100)
+    assert.equal((await provider.searchRecordingIdentities('one more')).items[0].id, '123')
+    assert.equal(calls, 300)
+    assert.deepEqual(anonymous, ['one more'])
+    // A request already answered still is, by either.
+    await provider.searchRecordingIdentities('hour-299')
+    await provider.searchRecordingIdentities('one more')
+    assert.deepEqual(anonymous, ['one more'])
+    mock.timers.setTime(now += 60 * 60_000)
+    await provider.searchRecordingIdentities('next hour')
+    assert.equal(calls, 301)
+    for (let i = 0; i < 1699; i += 1) {
+      mock.timers.setTime(now += 12_100)
+      await provider.searchRecordingIdentities(`day-${i}`)
+    }
+    assert.equal(calls, 2000)
+    mock.timers.setTime(now += 12_100)
+    await provider.searchRecordingIdentities('one more today')
+    assert.equal(calls, 2000)
+    assert.deepEqual(anonymous, ['one more', 'one more today'])
+  } finally {
+    mock.timers.reset()
+    ncmProvider.deactivate()
+  }
+})
+
+test('a refused account cools down for minutes, doubling, and nothing goes anonymously meanwhile', async () => {
+  const calls = []
+  let refuse = true
+  const provider = await activateProvider(async (path, cookie) => {
+    calls.push(cookie)
+    return refuse ? { code: -460, message: 'Cheating' } : searchAnswer()
+  }, new Map([['cookie', 'MUSIC_U=account;']]))
+  mock.timers.enable({ apis: ['Date'] })
+  try {
+    let now = 1_000_000
+    mock.timers.setTime(now)
+    await assert.rejects(provider.searchRecordingIdentities('a'), /NCM_METADATA_RATE_LIMITED/)
+    mock.timers.setTime(now += 4 * 60_000)
+    await assert.rejects(provider.searchRecordingIdentities('b'), /NCM_METADATA_RATE_LIMITED/)
+    assert.deepEqual(calls, ['MUSIC_U=account;'])
+    mock.timers.setTime(now += 60_000 + 1)
+    await assert.rejects(provider.searchRecordingIdentities('c'), /NCM_METADATA_RATE_LIMITED/)
+    assert.equal(calls.length, 2)
+    // The second refusal within the hour waits twice as long.
+    mock.timers.setTime(now += 9 * 60_000)
+    await assert.rejects(provider.searchRecordingIdentities('d'), /NCM_METADATA_RATE_LIMITED/)
+    assert.equal(calls.length, 2)
+    refuse = false
+    mock.timers.setTime(now += 60_000 + 1)
+    await provider.searchRecordingIdentities('e')
+    assert.deepEqual(calls, ['MUSIC_U=account;', 'MUSIC_U=account;', 'MUSIC_U=account;'])
+  } finally {
+    mock.timers.reset()
+    ncmProvider.deactivate()
+  }
+})
+
+test('an account NetEase no longer accepts falls back to anonymous metadata', async () => {
+  const calls = []
+  const provider = await activateProvider(async (path, cookie) => {
+    calls.push(cookie)
+    return cookie ? { code: 301, message: '需要登录' } : searchAnswer()
+  }, new Map([['cookie', 'MUSIC_U=expired;']]))
+  try {
+    assert.equal((await provider.searchRecordingIdentities('a')).items[0].id, '123')
+    assert.equal((await provider.searchRecordingIdentities('b')).items[0].id, '123')
+    assert.deepEqual(calls, ['MUSIC_U=expired;', '', ''])
   } finally { ncmProvider.deactivate() }
 })
 
@@ -130,7 +243,7 @@ test('artist identity uses exact anonymous IDs and only typed native aliases', a
     assert.equal(parseRequest(path).pathname, '/artist/detail')
     assert.equal(options.signal, controller.signal)
     return { code: 200, data: { artist: { id: mismatch ? 99 : 42, name: 'かめりあ', alias: ['Camellia', 'Camellia', null], transNames: ['山茶花'], avatar: 'not identity data', private: 'discard' } } }
-  })
+  }, new Map())
   try {
     assert.deepEqual(await provider.fetchArtistIdentity('42', { signal: controller.signal }), { id: '42', name: 'かめりあ', aliases: ['Camellia', '山茶花'] })
     mismatch = true
@@ -173,6 +286,8 @@ test('metadata portraits use artist avatar first, permit image-only details and 
     assert.equal(result.metadata.artwork[0].license, '')
     assert.equal(result.metadata.artwork[0].usage, undefined)
     artist = { id: 42, name: 'Artist', avatar: 'https://p3.music.126.net/default/18686200114669622.jpg', img1v1Url: avatar }
+    assert.equal((await provider.fetchArtistMetadata('42')).metadata.artwork[0].resource, avatar.replace('http:', 'https:'))
+    artist = { id: 42, name: 'Artist', avatar: 'https://p3.music.126.net/6y-UleORITEDbvrOLV0Q8A==/5639395138885805.jpg', img1v1Url: avatar }
     assert.equal((await provider.fetchArtistMetadata('42')).metadata.artwork[0].resource, avatar.replace('http:', 'https:'))
     for (const bad of ['https://evil.example/portrait/123.jpg', 'https://p4.music.126.net/portrait/123.jpg?token=secret',
       'https://user:secret@p4.music.126.net/portrait/123.jpg', 'file:///tmp/123.jpg']) {
