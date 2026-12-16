@@ -383,7 +383,8 @@ impl MiniPlayerStateSnapshot {
             return self.current_time;
         }
         let anchor = self.captured_at_ms.unwrap_or(received_at_ms);
-        let elapsed_s = now_ms.saturating_sub(anchor) as f64 / 1000.0;
+        // Cap extrapolation to 250ms so lyrics/progress wait if audio stalls or buffers.
+        let elapsed_s = (now_ms.saturating_sub(anchor) as f64 / 1000.0).min(0.25);
         let advanced = self.current_time + elapsed_s * self.playback_rate;
         if self.duration > 0.0 {
             advanced.clamp(0.0, self.duration)
@@ -1332,7 +1333,9 @@ mod tests {
             playback_rate: 1.5,
             ..Default::default()
         };
-        assert!((state.estimate_playback_time(3_000, 1_000) - 13.0).abs() < 1e-6);
+        assert_eq!(state.estimate_playback_time(1_125, 1_000), 10.1875);
+        assert_eq!(state.estimate_playback_time(1_250, 1_000), 10.375);
+        assert_eq!(state.estimate_playback_time(3_000, 1_000), 10.375);
 
         let without_live: MiniPlayerStateSnapshot =
             serde_json::from_str(r#"{"isPlaying":true,"duration":24.0}"#).unwrap();

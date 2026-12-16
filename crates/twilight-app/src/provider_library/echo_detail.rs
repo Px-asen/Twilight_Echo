@@ -622,7 +622,7 @@ impl Library {
         let plain = hue_set(&[], fallback);
         let target = match &cover {
             _ if hold_tone => None,
-            Some(url) => cover_info(url, w, cx).ok().map(|info| (url.clone(), hue_set(&info.hues, fallback))),
+            Some(url) => cover_hues(url, w, cx).ok().map(|hues| (url.clone(), hue_set(&hues, fallback))),
             None => Some((String::new(), plain)),
         };
         let fresh = enter < 0.08;
@@ -697,7 +697,7 @@ impl Library {
             levels: Rc::new(levels),
             real_levels,
         }));
-        if motion && want.get() {
+        if motion && want.get() && w.is_window_active() {
             w.request_animation_frame();
         }
     }
@@ -771,7 +771,7 @@ impl Library {
             let b = mo.beat(Some(mo.enter));
             col = col.child(rise(div().mt(px(if selecting { 10. } else { 18. })).child(self.echo_heading(&fr)), b.out(0.4, 0.8), 10.));
         }
-        if fr.on && mo.want.get() {
+        if fr.on && mo.want.get() && w.is_window_active() {
             w.request_animation_frame();
         }
         Self::echo_column(&fr, col).into_any_element()
@@ -1723,7 +1723,7 @@ impl Library {
         let Some(track) = d.row(i).cloned() else {
             self.fetch(i, false, cx);
             let ghost = Self::ghost_row(&fr, &mo, display);
-            if fr.on && mo.want.get() {
+            if fr.on && mo.want.get() && w.is_window_active() {
                 w.request_animation_frame();
             }
             return Self::echo_finish(&fr, ghost.into_any_element(), last);
@@ -1992,7 +1992,7 @@ impl Library {
             }
         }
         let live = current && fr.playing;
-        if fr.on && (live || mo.want.get()) {
+        if fr.on && (live || mo.want.get()) && w.is_window_active() {
             w.request_animation_frame();
         }
         Self::echo_finish(&fr, el, last)

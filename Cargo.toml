@@ -95,6 +95,7 @@ gpui_renderer_d3d11 = { path = "patches/gpui-0.3.0/gpui_renderer_d3d11" }
 gpui_renderer_wgpu = { path = "patches/gpui-0.3.0/gpui_renderer_wgpu" }
 
 [profile.dev]
+opt-level = 2
 split-debuginfo = "unpacked"
 incremental = true
 codegen-units = 16
@@ -114,6 +115,14 @@ proc-macro2 = { opt-level = 3 }
 taffy = { opt-level = 3 }
 resvg = { opt-level = 3 }
 serde_json = { opt-level = 3 }
+gpui = { opt-level = 3 }
+gpui_platform = { opt-level = 3 }
+gpui_platform_windows = { opt-level = 3 }
+gpui_renderer_d3d11 = { opt-level = 3 }
+lyon_path = { opt-level = 3 }
+lyon_geom = { opt-level = 3 }
+image = { opt-level = 3 }
+twilight-gpu-fx = { opt-level = 3 }
 rusty-chromaprint = { opt-level = 3 }
 rubato = { opt-level = 3 }
 rustfft = { opt-level = 3 }

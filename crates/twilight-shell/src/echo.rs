@@ -270,9 +270,37 @@ pub fn stroke_line(w: &mut Window, origin: (f32, f32), pts: &[(f32, f32)], close
 }
 
 pub fn dot(w: &mut Window, origin: (f32, f32), c: (f32, f32), r: f32, color: Hsla) {
-    if r > 0.05 {
-        let n = ((r * 1.6) as usize).clamp(16, 96);
-        fill_polys(w, origin, &[circle_pts(c.0, c.1, r, n)], color);
+    if r > 0.05 && color.a > 0.002 {
+        let d = r * 2.;
+        w.paint_quad(
+            gpui::fill(
+                gpui::Bounds::new(
+                    point(px(origin.0 + c.0 - r), px(origin.1 + c.1 - r)),
+                    gpui::size(px(d), px(d)),
+                ),
+                color,
+            )
+            .corner_radii(px(r)),
+        );
+    }
+}
+
+pub fn stroke_ring(w: &mut Window, origin: (f32, f32), c: (f32, f32), r: f32, width: f32, color: Hsla) {
+    if r > 0.05 && width > 0.05 && color.a > 0.002 {
+        let outer_r = r + width * 0.5;
+        let d = outer_r * 2.;
+        w.paint_quad(
+            gpui::outline(
+                gpui::Bounds::new(
+                    point(px(origin.0 + c.0 - outer_r), px(origin.1 + c.1 - outer_r)),
+                    gpui::size(px(d), px(d)),
+                ),
+                color,
+                gpui::BorderStyle::Solid,
+            )
+            .corner_radii(px(outer_r))
+            .border_widths(px(width)),
+        );
     }
 }
 
@@ -314,7 +342,7 @@ pub fn glyph(kind: usize, color: Hsla, side: f32) -> Canvas<()> {
                     p.extend(arc_pts(0., s, s, -PI / 2., 0.));
                     fill_polys(w, o, &[p], color);
                 }
-                _ => stroke_line(w, o, &circle_pts(s / 2., s / 2., s / 2. - 1.4, 48), true, 2.8, color),
+                _ => stroke_ring(w, o, (s / 2., s / 2.), s / 2. - 1.4, 2.8, color),
             }
         },
     )

@@ -648,7 +648,7 @@ pub fn normalize_overlay_config(input: &Value) -> Value {
             "fontScale":bounded(a,"fontScale",100,80,130),"collapsedRadius":bounded(a,"collapsedRadius",25,0,32),
             "expandedRadius":bounded(a,"expandedRadius",58,16,72),"audioReactive":a["audioReactive"].as_bool().unwrap_or(true)
         },
-        "layout":{"collapsedWidth":bounded(l,"collapsedWidth",250,160,360),"collapsedHeight":bounded(l,"collapsedHeight",48,36,64),
+        "layout":{"collapsedWidth":bounded(l,"collapsedWidth",212,160,360),"collapsedHeight":bounded(l,"collapsedHeight",48,36,64),
            "expandedWidth":bounded(l,"expandedWidth",430,360,560),"anchor":choice(l,"anchor",&["left","right"],"center"),
            "offsetX":bounded(l,"offsetX",0,-600,600),"offsetY":bounded(l,"offsetY",12,0,200),"display":choice(l,"display",&["primary"],"main-window")},
         "components":parts,

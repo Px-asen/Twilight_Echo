@@ -745,7 +745,7 @@ pub(super) fn shell_caption(
     let model = &shell.model;
     let generation = twilight_ui::ActiveThemeState::window_theme_generation(w, cx);
     let Some(generation) = generation.filter(|_| {
-        !w.is_a11y_active() && shell.preview_layer.is_none() && shell.theme_override.is_none()
+        shell.preview_layer.is_none() && shell.theme_override.is_none()
             && !model.titlebar_preview && !model.appearance_reference_preview
             && theme.is_some_and(|t| t.workshop_runtime.is_none())
     }) else {
@@ -769,6 +769,12 @@ pub(super) fn shell_caption(
         });
         // A notification during layout would only invalidate the *next* frame.
         // Render the changed caption immediately, keeping the same entity ID.
+        return caption.into_any_element();
+    }
+    if w.is_a11y_active() {
+        // Keep the same Caption entity ID so element hover/tooltip state is never
+        // dropped when a11y frames interleave with cached frames, while still
+        // emitting fresh a11y nodes uncached.
         return caption.into_any_element();
     }
     caption.cached(gpui::StyleRefinement::default().size_full()).into_any_element()

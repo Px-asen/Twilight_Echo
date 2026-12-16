@@ -3540,6 +3540,7 @@ TAE_Result AudioPipeline::playInternal(
     dspStatus_ = dspChain_->status();
     recomputeDspActiveLocked(requestedPlaybackVolume);
     spectrum_.prepare(decodeFormat_, visualizationFftResolutionForConfig(dspConfig_.fftResolution));
+    spectrum_.prepareOscilloscope(2048);
     spectrum_.setEnabled(dspConfig_.fftEnabled && visualizationDemand_);
     outputMeter_.prepare(pcmToDsdPath ? decodeFormat_ : outputFormat_);
     gaplessEnabled_ = gaplessEnabled && !dopPath && !nativeDsdPath && !pcmToDsdPath;
@@ -4400,6 +4401,7 @@ void AudioPipeline::setDspConfig(const std::string& dspConfigJson) {
     }
     if (outputFormat_.sampleRate > 0 && outputFormat_.channelCount > 0) {
       spectrum_.prepare(outputFormat_, visualizationFftResolutionForConfig(dspConfig_.fftResolution));
+      spectrum_.prepareOscilloscope(2048);
     }
     spectrum_.setEnabled(dspConfig_.fftEnabled && visualizationDemand_);
     dspStatus_ = activeDspChain.status();
@@ -4551,6 +4553,7 @@ bool AudioPipeline::applyDspState(
       spectrum_.prepare(
           outputFormat_,
           visualizationFftResolutionForConfig(dspConfig_.fftResolution));
+      spectrum_.prepareOscilloscope(2048);
     }
     spectrum_.setEnabled(dspConfig_.fftEnabled && visualizationDemand_);
 

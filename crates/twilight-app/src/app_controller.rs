@@ -689,6 +689,9 @@ pub struct TwilightDesktopApp {
     pub(crate) mini_player_win: Option<WindowHandle<MiniPlayerWindow>>,
     pub(crate) desktop_lyrics_win: Option<WindowHandle<DesktopLyricsWindow>>,
     pub(crate) dynamic_island_win: Option<WindowHandle<DynamicIslandWindow>>,
+    pub(crate) island_wave_energies: [f32; 6],
+    island_spectrum_analyzer: Option<twilight_windows::apple_wave::SpectrumAnalyzer>,
+    last_island_spectrum_at: Option<Instant>,
     pub(crate) main_display:Option<gpui::DisplayId>,
     home_signal:home_signal_controller::Domain,
     pub(crate) last_tick: Instant,
@@ -1097,6 +1100,9 @@ impl TwilightDesktopApp {
             mini_player_win: None,
             desktop_lyrics_win: None,
             dynamic_island_win: None,
+            island_wave_energies: [0.0; 6],
+            island_spectrum_analyzer: None,
+            last_island_spectrum_at: None,
             main_display:window.display(cx).map(|d|d.id()),
             home_signal:Default::default(),
             last_tick: Instant::now(),
@@ -4356,7 +4362,9 @@ impl TwilightDesktopApp {
             let compact_visible = _window.is_visible() && reserve > 0. && geometry.visualizer_stage_height_px > 0.;
             let spectrum_mode = if analyzer_running && _window.is_visible() {
                 audio_presentation::SpectrumMode::Analyzer
-            } else if self.dynamic_island_win.is_some() || (stage_reacts && _window.is_visible()) || compact_visible {
+            } else if self.dynamic_island_win.is_some() {
+                audio_presentation::SpectrumMode::Island
+            } else if (stage_reacts && _window.is_visible()) || compact_visible {
                 audio_presentation::SpectrumMode::Compact
             } else {
                 audio_presentation::SpectrumMode::Off
@@ -4414,8 +4422,59 @@ impl TwilightDesktopApp {
                 }
             }
             if let Some(vis) = spectrum {
-                let spec: Vec<f32> = vis.spectrum.iter().take(256).map(|&v| v as f32).collect();
+                let full_spectrum: Vec<f32> = vis.spectrum.iter().map(|&v| v as f32).collect();
+                let spec: Vec<f32> = if full_spectrum.len() > 256 {
+                    (0..256)
+                        .map(|i| full_spectrum[i * full_spectrum.len() / 256])
+                        .collect()
+                } else {
+                    full_spectrum.iter().take(256).copied().collect()
+                };
                 let wave: Vec<f32> = vis.waveform.iter().take(256).map(|&v| v as f32).collect();
+                if spectrum_mode == audio_presentation::SpectrumMode::Island {
+                    if vis.sample_rate > 0
+                        && self
+                            .island_spectrum_analyzer
+                            .as_ref()
+                            .is_none_or(|analyzer| {
+                                (analyzer.sample_rate() - vis.sample_rate as f64).abs() > 0.5
+                            })
+                    {
+                        self.island_spectrum_analyzer =
+                            Some(twilight_windows::apple_wave::SpectrumAnalyzer::new(
+                                6,
+                                vis.sample_rate as f64,
+                            ));
+                        self.last_island_spectrum_at = None;
+                    }
+                    if let Some(analyzer) = self.island_spectrum_analyzer.as_mut() {
+                        if vis.oscilloscope.len() >= 2048 {
+                            let pcm: Vec<f32> =
+                                vis.oscilloscope.iter().map(|&v| v as f32).collect();
+                            analyzer.push_samples(&pcm);
+                        }
+                        let dt = self
+                            .last_island_spectrum_at
+                            .map(|last| now.duration_since(last).as_secs_f64())
+                            .unwrap_or(1.0 / 60.0)
+                            .clamp(0.001, 0.2);
+                        self.last_island_spectrum_at = Some(now);
+                        let energies = analyzer.step(dt);
+                        for (index, energy) in self.island_wave_energies.iter_mut().enumerate() {
+                            *energy = energies.get(index).copied().unwrap_or(0.0) as f32;
+                        }
+                    }
+                } else if spectrum_mode == audio_presentation::SpectrumMode::Analyzer
+                    && !vis.visualizer_bars.is_empty()
+                {
+                    let analyzer_bars: Vec<f32> =
+                        vis.visualizer_bars.iter().map(|&v| v as f32).collect();
+                    self.island_wave_energies =
+                        twilight_windows::apple_wave::band_energies_from_visualizer_bars(
+                            &analyzer_bars,
+                            vis.sample_rate,
+                        );
+                }
                 if stage_reacts || stage_visualizer{
                     self.playing_music.update(cx,|p,cx|{
                         p.stage.energy=if stage_reacts{twilight_gpu_fx::extract_low_frequency_energy(&spec,vis.sample_rate)}else{0.};

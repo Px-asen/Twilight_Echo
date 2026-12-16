@@ -21,8 +21,8 @@ impl Stock {
         let from = to_lab(self.ink);
         let base = hue_set(&[], from);
         let hues = url
-            .and_then(|url| cover_info(url, w, cx).ok())
-            .map(|info| hue_set(&info.hues, from))
+            .and_then(|url| cover_hues(url, w, cx).ok())
+            .map(|hues| hue_set(&hues, from))
             .unwrap_or(base);
         let state = w.use_keyed_state("shelf-paper-fade", cx, |_, _| ToneFade {
             key: None,

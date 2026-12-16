@@ -1653,6 +1653,9 @@ pub struct Window {
     #[cfg(feature = "profiler")]
     debug_frame_overlay: crate::debug_overlay::DebugFrameOverlay,
     pub(crate) a11y: A11y,
+    last_a11y_update: Option<Instant>,
+    last_a11y_focus: Option<FocusId>,
+    a11y_refresh_timer: Option<Task<()>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -2517,7 +2520,7 @@ impl Window {
             let mut cx = cx.to_async();
             move || {
                 handle
-                    .update(&mut cx, |_, window, cx| window.bounds_changed(cx))
+                    .update(&mut cx, |_, window, cx| window.moved(cx))
                     .with_context(|| format!("handling move for window {:?}", handle.window_id()))
                     .log_err();
             }
@@ -2871,6 +2874,9 @@ impl Window {
                 accessibility_force_disabled,
                 initial_window_title,
             ),
+            last_a11y_update: None,
+            last_a11y_focus: None,
+            a11y_refresh_timer: None,
         })
     }
 
@@ -3513,18 +3519,35 @@ impl Window {
     /// the platform window, then notifies observers. Normally called automatically
     /// by the platform's resize callback, but exposed publicly for test infrastructure.
     pub fn bounds_changed(&mut self, cx: &mut App) {
+        self.apply_bounds_changed(true, cx);
+    }
+
+    fn moved(&mut self, cx: &mut App) {
+        self.apply_bounds_changed(false, cx);
+    }
+
+    fn apply_bounds_changed(&mut self, always_refresh: bool, cx: &mut App) {
         let scale_factor = self.platform_window.scale_factor();
-        if self.scale_factor != scale_factor {
+        let scale_changed = self.scale_factor != scale_factor;
+        if scale_changed {
             self.scale_factor = scale_factor;
             if let Some(layout_engine) = self.layout_engine.as_mut() {
                 layout_engine.clear_layout_cache();
             }
         }
-        self.viewport_size = self.platform_window.content_size();
+        let content_size = self.platform_window.content_size();
+        let size_changed = self.viewport_size != content_size;
+        self.viewport_size = content_size;
         cx.sync_window_update_display(self);
         self.mouse_position = self.platform_window.mouse_position();
 
-        self.refresh();
+        // Origin-only window moves (e.g. dragging the title bar) do not invalidate
+        // the rendered scene; DWM composites the existing swapchain at the new
+        // screen coordinates natively. Avoid stalling the Win32 modal drag loop
+        // with redundant full-window redraws unless size or DPI actually changed.
+        if always_refresh || scale_changed || size_changed {
+            self.refresh();
+        }
 
         self.bounds_observers
             .clone()
@@ -4529,7 +4552,35 @@ impl Window {
 
         self.a11y.sync_active_flag();
         if self.a11y.is_active() {
-            self.a11y.begin_frame();
+            // Throttle full UIA/AccessKit tree rebuilds during high-refresh scrolling
+            // and animations (~150ms) so synchronous Win32 UIA IPC never stalls 165Hz
+            // frames, while keeping focus changes immediate.
+            let remaining = self.last_a11y_update.map_or(Duration::ZERO, |last| {
+                Duration::from_millis(150).saturating_sub(cx.background_executor().now() - last)
+            });
+            if self.focus != self.last_a11y_focus || remaining.is_zero() {
+                self.a11y_refresh_timer.take();
+                self.a11y.begin_frame();
+            } else {
+                self.a11y.deactivate_this_frame();
+                // The skipped frame may be the last one before the window goes idle.
+                if self.a11y_refresh_timer.is_none() {
+                    let timer = cx.background_executor().timer(remaining);
+                    self.a11y_refresh_timer = Some(self.spawn(cx, async move |cx| {
+                        timer.await;
+                        let _ = cx.update(|window, _| {
+                            window.a11y_refresh_timer.take();
+                            window.a11y.sync_active_flag();
+                            if window.a11y.is_active() {
+                                window.refresh();
+                            }
+                        });
+                    }));
+                }
+            }
+        } else {
+            self.a11y_refresh_timer.take();
+            self.last_a11y_update = None;
         }
 
         let _inspector_width: Pixels = rems(30.0).to_pixels(self.rem_size());
@@ -4693,6 +4744,8 @@ impl Window {
             let tree_update = self.a11y.end_frame(frame_info);
 
             if should_send_a11y_update {
+                self.last_a11y_update = Some(cx.background_executor().now());
+                self.last_a11y_focus = self.focus;
                 log::debug!(
                     "Sending a11y tree update: {} nodes",
                     tree_update.nodes.len()

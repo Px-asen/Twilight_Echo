@@ -73,6 +73,114 @@ struct StateInner {
     measuring_behavior: ListMeasuringBehavior,
     item_measurement_ready: Option<Box<dyn Fn(usize, &App) -> bool>>,
     follow_state: FollowState,
+    wheel_glide: ListWheelGlide,
+}
+
+#[derive(Default)]
+struct ListWheelGlide {
+    remaining: Pixels,
+    last_tick: Option<gpui_scheduler::Instant>,
+    frame_pending: bool,
+    height: Pixels,
+    view: Option<EntityId>,
+}
+
+const LIST_WHEEL_TAU_SECS: f32 = 0.055;
+const LIST_WHEEL_SNAP_EPSILON_PX: f32 = 0.25;
+
+impl ListWheelGlide {
+    fn cancel(&mut self) {
+        self.remaining = Pixels::ZERO;
+        self.last_tick = None;
+    }
+
+    fn push(&mut self, delta: Pixels, height: Pixels, view: EntityId, now: gpui_scheduler::Instant) {
+        if delta == Pixels::ZERO {
+            return;
+        }
+        if self.remaining.as_f32() * delta.as_f32() < 0. {
+            self.remaining = Pixels::ZERO;
+        }
+        if self.remaining == Pixels::ZERO {
+            self.last_tick = Some(now);
+        }
+        self.remaining += delta;
+        self.height = height;
+        self.view = Some(view);
+    }
+
+    fn advance(&mut self, now: gpui_scheduler::Instant) -> Pixels {
+        if self.remaining == Pixels::ZERO {
+            self.last_tick = None;
+            return Pixels::ZERO;
+        }
+        let dt = self
+            .last_tick
+            .replace(now)
+            .map_or(1. / 120., |prev| now.duration_since(prev).as_secs_f32())
+            .clamp(0.0005, 0.05);
+        if self.remaining.abs() <= px(LIST_WHEEL_SNAP_EPSILON_PX) {
+            let step = self.remaining;
+            self.cancel();
+            return step;
+        }
+        let alpha = 1. - (-dt / LIST_WHEEL_TAU_SECS).exp();
+        let step = self.remaining * alpha;
+        self.remaining -= step;
+        if self.remaining.abs() <= px(LIST_WHEEL_SNAP_EPSILON_PX) {
+            let final_step = step + self.remaining;
+            self.cancel();
+            return final_step;
+        }
+        step
+    }
+}
+
+fn schedule_list_wheel_glide(list_state: &ListState, window: &Window) {
+    let should_schedule = {
+        let mut state = list_state.0.borrow_mut();
+        if state.wheel_glide.frame_pending || state.wheel_glide.remaining == Pixels::ZERO {
+            false
+        } else {
+            state.wheel_glide.frame_pending = true;
+            true
+        }
+    };
+    if !should_schedule {
+        return;
+    }
+    let weak = Rc::downgrade(&list_state.0);
+    window.on_next_frame(move |window, cx: &mut App| {
+        let Some(strong) = weak.upgrade() else {
+            return;
+        };
+        let list_state = ListState(strong);
+        let (delta, height, view, more) = {
+            let mut state = list_state.0.borrow_mut();
+            state.wheel_glide.frame_pending = false;
+            let delta = state.wheel_glide.advance(cx.background_executor().now());
+            let height = state.wheel_glide.height;
+            let view = state.wheel_glide.view;
+            let more = state.wheel_glide.remaining != Pixels::ZERO;
+            (delta, height, view, more)
+        };
+        if delta != Pixels::ZERO
+            && let Some(view) = view
+        {
+            let scroll_top = list_state.logical_scroll_top();
+            list_state.0.borrow_mut().scroll(
+                &scroll_top,
+                height,
+                point(Pixels::ZERO, delta),
+                view,
+                window,
+                cx,
+            );
+        }
+        if more {
+            schedule_list_wheel_glide(&list_state, window);
+        }
+    });
 }
 
 #[derive(Clone, Copy)]
@@ -324,6 +432,7 @@ impl ListState {
             measuring_behavior: ListMeasuringBehavior::default(),
             item_measurement_ready: None,
             follow_state: FollowState::default(),
+            wheel_glide: ListWheelGlide::default(),
         })))
     }
 
@@ -382,6 +491,7 @@ impl ListState {
 
     fn reset_with_size_hint(&self, count: usize, size_hint: Option<Size<Pixels>>) {
         let mut state = self.0.borrow_mut();
+        state.wheel_glide.cancel();
         state.uniform_estimate = size_hint;
         state.reset = true;
         state.measuring_behavior.reset();
@@ -549,6 +659,7 @@ impl ListState {
 
         let current_offset = self.logical_scroll_top();
         let state = &mut *self.0.borrow_mut();
+        state.wheel_glide.cancel();
 
         if distance < px(0.) {
             state.follow_state.stop_following();
@@ -581,6 +692,7 @@ impl ListState {
     /// growing (e.g. during streaming).
     pub fn scroll_to_end(&self) {
         let state = &mut *self.0.borrow_mut();
+        state.wheel_glide.cancel();
         let item_count = state.items.summary().count;
         state.set_scroll_anchor(Some(ListOffset {
             item_ix: item_count,
@@ -603,6 +715,7 @@ impl ListState {
                 state.follow_state = FollowState::Normal;
             }
             FollowMode::Tail => {
+                state.wheel_glide.cancel();
                 state.follow_state = FollowState::Tail { is_following: true };
                 if matches!(mode, FollowMode::Tail) {
                     let item_count = state.items.summary().count;
@@ -653,6 +766,7 @@ impl ListState {
     /// Scroll the list to the given offset
     pub fn scroll_to(&self, mut scroll_top: ListOffset) {
         let state = &mut *self.0.borrow_mut();
+        state.wheel_glide.cancel();
         let item_count = state.items.summary().count;
         if scroll_top.item_ix >= item_count {
             scroll_top.item_ix = item_count;
@@ -669,6 +783,7 @@ impl ListState {
     /// Scroll the list to the given item, such that the item is fully visible.
     pub fn scroll_to_reveal_item(&self, ix: usize) {
         let state = &mut *self.0.borrow_mut();
+        state.wheel_glide.cancel();
 
         let mut scroll_top = state.logical_scroll_top();
         let height = state
@@ -734,6 +849,7 @@ impl ListState {
     /// as items in the overdraw get measured, and help offset scroll position changes accordingly.
     pub fn scrollbar_drag_started(&self) {
         let mut state = self.0.borrow_mut();
+        state.wheel_glide.cancel();
         state.scrollbar_drag_start_height = Some(state.items.summary().height);
     }
 
@@ -1379,6 +1495,7 @@ impl StateInner {
     // Scrollbar support
 
     fn set_offset_from_scrollbar(&mut self, point: Point<Pixels>) {
+        self.wheel_glide.cancel();
         let Some(bounds) = self.last_layout_bounds else {
             return;
         };
@@ -1614,16 +1731,35 @@ impl Element for List {
         let mut accumulated_scroll_delta = ScrollDelta::default();
         window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble && hitbox_id.should_handle_scroll(window) {
-                accumulated_scroll_delta = accumulated_scroll_delta.coalesce(event.delta);
-                let pixel_delta = accumulated_scroll_delta.pixel_delta(px(20.));
-                list_state.0.borrow_mut().scroll(
-                    &scroll_top,
-                    height,
-                    pixel_delta,
-                    current_view,
-                    window,
-                    cx,
-                )
+                let discrete = matches!(event.delta, ScrollDelta::Lines(_));
+                if discrete && !cx.reduce_motion() {
+                    let pixel_delta = event.delta.pixel_delta(px(20.));
+                    let mut inner = list_state.0.borrow_mut();
+                    if inner.reset || inner.scrollbar_drag_start_height.is_some() {
+                        return;
+                    }
+                    inner.wheel_glide.push(
+                        pixel_delta.y,
+                        height,
+                        current_view,
+                        cx.background_executor().now(),
+                    );
+                    drop(inner);
+                    schedule_list_wheel_glide(&list_state, window);
+                } else {
+                    accumulated_scroll_delta = accumulated_scroll_delta.coalesce(event.delta);
+                    let pixel_delta = accumulated_scroll_delta.pixel_delta(px(20.));
+                    let mut inner = list_state.0.borrow_mut();
+                    inner.wheel_glide.cancel();
+                    inner.scroll(
+                        &scroll_top,
+                        height,
+                        pixel_delta,
+                        current_view,
+                        window,
+                        cx,
+                    );
+                }
             }
         });
 

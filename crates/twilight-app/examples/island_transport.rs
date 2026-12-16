@@ -70,7 +70,7 @@ async fn snap(
     cx.update_window(h.into(), |_, w, cx| {
         hidden(w)?;
         let image = w.render_to_image()?;
-        ensure!(image.dimensions() == (430, 223), "wrong island viewport: {:?}", image.dimensions());
+        ensure!(image.dimensions() == (372, 176), "wrong island viewport: {:?}", image.dimensions());
         image.save(out.join(format!("gpui-{name}.png")))?;
         let record=json!({"name":name,"state":state["state"],"expanded":state["expanded"],"volumeOpen":state["volumeOpen"],
             "commands":*commands.lock().unwrap(),"geometry":cx.global::<twilight_ui::audit::NativeUiAudit>().elements});
@@ -221,7 +221,8 @@ async fn motion_suite(
         v.set_expanded(false, close);
         cx.notify();
     })?;
-    for ms in [0, 80, 160, 300, 440, 520] {
+    // Closing fades the panel (160 ms), shrinks the shell (440 ms), then fades in the pill (220 ms).
+    for ms in [0, 80, 160, 300, 440, 520, 700, 820] {
         records.push(
             motion_phase(
                 h,
@@ -234,6 +235,7 @@ async fn motion_suite(
             .await?,
         );
     }
+    ensure!(bounds("island-summary-title", cx)?[2] > 0., "missing title after collapse");
     let reopen = start + Duration::from_secs(4);
     h.update(cx, |v, _, cx| {
         v.set_expanded(true, reopen);
@@ -258,7 +260,7 @@ async fn motion_suite(
     for (name, ms) in [
         ("interrupt-close-0", 0),
         ("interrupt-close-80", 80),
-        ("interrupt-close-finished", 520),
+        ("interrupt-close-finished", 820),
     ] {
         records.push(
             motion_phase(
@@ -272,6 +274,7 @@ async fn motion_suite(
             .await?,
         );
     }
+    ensure!(bounds("island-summary-title", cx)?[2] > 0., "missing title after reversal");
     fs::write(
         out.join("receipt.json"),
         serde_json::to_vec_pretty(&json!({
@@ -326,7 +329,7 @@ fn main() -> anyhow::Result<()> {
                     }))
                 })?;
                 let hwnd=h.update(cx,|_,w,_|twilight_app::capture::extract_window_hwnd(w).unwrap().0 as usize)?;
-                for (width,height) in [(431,224),(430,223)] {
+                for (width,height) in [(373,177),(372,176)] {
                     cx.background_executor().spawn(async move {
                         twilight_app::app_controller::settings_navigation_probe::size_hidden(hwnd,width,height)
                     }).await?;
@@ -339,10 +342,22 @@ fn main() -> anyhow::Result<()> {
                 for (name,content) in [("collapsed-artwork",DynamicIslandCollapsedContent::Artwork),("collapsed-track",DynamicIslandCollapsedContent::Track),("collapsed-lyric",DynamicIslandCollapsedContent::Lyric)] {
                     h.update(cx,|v,_,cx|{v.config.components.collapsed_content=content;cx.notify();})?;
                     records.push(snap(h,&commands,&out,name,cx).await?);
+                    ensure!(bounds("island-summary-title",cx).is_ok()==(content!=DynamicIslandCollapsedContent::Artwork),"wrong compact copy for {name}");
                 }
+                h.update(cx,|v,_,cx|{v.config.components.cover=false;v.config.components.collapsed_content=DynamicIslandCollapsedContent::Artwork;cx.notify();})?;
+                records.push(snap(h,&commands,&out,"collapsed-without-cover",cx).await?);
+                ensure!(bounds("island-summary-title",cx)?[2]>0.,"empty pill without artwork");
+                h.update(cx,|v,_,cx|{v.config.components.cover=true;cx.notify();})?;
                 click(h,"island-summary",cx).await?;
                 ensure!(h.update(cx,|v,_,_|v.expanded)?,"summary click did not expand");
                 records.push(snap(h,&commands,&out,"expanded-timed",cx).await?);
+                let title_height=bounds("island-title",cx)?[3];
+                h.update(cx,|v,_,cx|{v.config.appearance.font_scale=130;cx.notify();})?;
+                records.push(snap(h,&commands,&out,"expanded-large-text",cx).await?);
+                ensure!(bounds("island-title",cx)?[3]>title_height,"font scale did not resize the title");
+                let lyric=bounds("island-lyric",cx)?;
+                ensure!(lyric[1]+lyric[3]<=bounds("island-seek",cx)?[1],"enlarged text overlaps the timeline");
+                h.update(cx,|v,_,cx|{v.config.appearance.font_scale=100;cx.notify();})?;
                 h.update(cx,|v,_,cx|{v.lyrics.lines=vec![DynamicIslandLyricLine{time:None,original:"Untimed text".into(),translation:None,romanization:None}];cx.notify();})?;
                 records.push(snap(h,&commands,&out,"expanded-untimed",cx).await?);
                 push(h,cx,|s|s.is_loading=true)?;frame(h,cx).await?;
@@ -352,7 +367,7 @@ fn main() -> anyhow::Result<()> {
                 push(h,cx,|s|{s.is_loading=false;s.current_time=30.;})?;frame(h,cx).await?;
                 commands.lock().unwrap().clear();
                 let b=bounds("island-seek",cx)?;
-                let thumb_half=0.8 * 428. / 100. * 0.5;
+                let thumb_half=0.8 * 372. / 100. * 0.5;
                 // Same range values in each renderer's actual track geometry, including the thumb.
                 let p=|ratio:f32|point(px(b[0]+thumb_half+(b[2]-2.*thumb_half)*ratio),px(b[1]+b[3]*0.5));
                 pointer(h,p(44.5/180.),"down",cx)?;frame(h,cx).await?;
@@ -369,6 +384,17 @@ fn main() -> anyhow::Result<()> {
                 push(h,cx,|s|s.current_time=62.)?;
                 ensure!(h.update(cx,|v,_,_|v.state.current_time)?==62.,"release did not resume host updates");
                 records.push(snap(h,&commands,&out,"seek-released",cx).await?);
+                commands.lock().unwrap().clear();
+                click(h,"island-prev",cx).await?;
+                ensure!(commands.lock().unwrap().clone()==vec![MiniPlayerCommand::Previous],"previous command mismatch");
+                records.push(snap(h,&commands,&out,"previous",cx).await?);
+                commands.lock().unwrap().clear();
+                click(h,"island-next",cx).await?;
+                ensure!(commands.lock().unwrap().clone()==vec![MiniPlayerCommand::Next],"next command mismatch");
+                records.push(snap(h,&commands,&out,"next",cx).await?);
+                commands.lock().unwrap().clear();
+                click(h,"island-fav",cx).await?;
+                ensure!(*commands.lock().unwrap()==[MiniPlayerCommand::ToggleFavorite],"favorite command mismatch");
                 click(h,"island-vol",cx).await?;
                 records.push(snap(h,&commands,&out,"volume-open",cx).await?);
                 commands.lock().unwrap().clear();

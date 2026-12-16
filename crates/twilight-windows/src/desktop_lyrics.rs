@@ -835,16 +835,18 @@ impl DesktopLyricsWindow {
         {
             return false;
         }
-        let changed = !self.clock_initialized
-            || next.state == DesktopLyricsTransportState::Playing
+        let clock_advanced = !self.clock_initialized
             || next.state != self.clock.state
             || next.epoch != self.clock.epoch
             || next.position_ms != self.clock.position_ms
             || next.rate != self.clock.rate;
+        let changed = clock_advanced || next.state == DesktopLyricsTransportState::Playing;
         self.clock = next;
         self.clock_initialized = true;
-        self.clock_received_at = Instant::now();
-        self.refresh_pause_hide(self.clock_received_at);
+        if clock_advanced {
+            self.clock_received_at = Instant::now();
+        }
+        self.refresh_pause_hide(Instant::now());
         changed
     }
 
@@ -852,7 +854,8 @@ impl DesktopLyricsWindow {
     pub fn current_position_ms(&self, now: Instant) -> f64 {
         let base = match self.clock.state {
             DesktopLyricsTransportState::Playing => {
-                let elapsed_ms = now.duration_since(self.clock_received_at).as_secs_f64() * 1000.0;
+                // Cap extrapolation to 250ms so lyrics pause and wait if audio stalls/buffers.
+                let elapsed_ms = (now.duration_since(self.clock_received_at).as_secs_f64() * 1000.0).min(250.0);
                 self.clock.position_ms + elapsed_ms * self.clock.rate.max(0.0)
             }
             _ => self.clock.position_ms,
@@ -2279,11 +2282,14 @@ mod tests {
         };
         view.push_clock(first);
         let received = view.clock_received_at;
-        view.push_clock(first);
+        // A newer publication of the same audio sample must not restart prediction.
+        let repeated = DesktopLyricsClockSnapshot { sequence: 6, ..first };
+        view.push_clock(repeated);
         assert_eq!(view.clock_received_at, received);
+        assert_eq!(view.current_position_ms(received + Duration::from_millis(125)), 1125.);
         assert_eq!(
             view.current_position_ms(received + Duration::from_millis(500)),
-            1500.
+            1250.
         );
         view.push_clock(DesktopLyricsClockSnapshot {
             epoch: 8,
@@ -2291,7 +2297,11 @@ mod tests {
             position_ms: 50.,
             ..first
         });
-        assert_eq!(view.clock, first);
+        assert_eq!(view.clock, repeated);
+        view.push_clock(DesktopLyricsClockSnapshot { sequence: 7, position_ms: 1500., rate: 2., ..first });
+        let resumed = view.clock_received_at;
+        assert_eq!(view.current_position_ms(resumed + Duration::from_millis(125)), 1750.);
+        assert_eq!(view.current_position_ms(resumed + Duration::from_millis(500)), 2000.);
         view.set_session(DesktopLyricsSession {
             session_id: "two".into(),
             ..Default::default()

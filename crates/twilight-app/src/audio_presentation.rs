@@ -13,6 +13,7 @@ use twilight_core::{
 pub(super) enum SpectrumMode {
     Off,
     Compact,
+    Island,
     Analyzer,
 }
 
@@ -140,6 +141,11 @@ impl AudioPresentation {
                                 options.spectrum_points = 4096;
                                 options.waveform_points = 256;
                                 options.visualizer_bar_count = 140;
+                            } else if mode == SpectrumMode::Island {
+                                // The Island port of apple-like-waves needs the
+                                // same raw 2048-sample mono window as the
+                                // reference WebAudio bridge (fftSize = 2048).
+                                options.oscilloscope_points = 2048;
                             }
                             playback.sample_visualization(&options).ok()
                         })

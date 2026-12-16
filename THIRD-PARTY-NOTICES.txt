@@ -133,6 +133,16 @@ The unmodified packages and their manifests/READMEs are retained in
 crates/twilight-plugins/tests/fixtures/playlist-bridge-2.0.0/plugin.tep and
 crates/twilight-plugins/tests/fixtures/playlist-bridge-2.0.1/plugin.tep.
 
+apple-like-waves
+Source: https://github.com/kmgcc/apple-like-waves (commit 84ba18a0)
+Copyright (c) 2026 apple-like-waves contributors
+License: MIT
+The Rust analyzer, band layout, FFT, spectrum chain, capsule geometry, spring
+solver and golden-vector fixtures under crates/twilight-windows/src/apple_wave*,
+crates/twilight-windows/tests/apple_wave_golden.rs and
+crates/twilight-windows/tests/fixtures/apple_wave are ports of that project's
+web/packages/core and web/packages/canvas TypeScript sources.
+
 MIT License (applies to the MIT components named above)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy

@@ -23,12 +23,15 @@ impl WordClock {
         *self = Self::default();
     }
     pub fn at(&mut self, pos: f64, playing: bool, rate: f64, now: Instant) -> f64 {
+        let max_lead = 0.25 * rate.max(0.0);
         let predicted = self.anchor.map_or(pos, |(at, v)| {
-            v + if playing {
+            let raw = v + if playing {
                 now.saturating_duration_since(at).as_secs_f64() * rate
             } else {
                 0.
-            }
+            };
+            // Limit prediction to 250 ms of wall time at the current playback rate.
+            if playing { raw.min(pos + max_lead) } else { raw }
         });
         if self.sample != Some((pos, playing, rate)) {
             let jump = self.sample.is_none_or(|(p, was, r)| {
@@ -581,6 +584,11 @@ mod tests {
         assert_eq!(c.at(2.2, false, 1., n + Duration::from_secs(1)), 2.2);
         assert_eq!(c.at(2.2, false, 1., n + Duration::from_secs(3)), 2.2);
         assert_eq!(c.at(0., true, 1.5, n + Duration::from_secs(4)), 0.);
-        assert_eq!(c.at(0., true, 1.5, n + Duration::from_secs(5)), 1.5);
+        assert_eq!(c.at(0., true, 1.5, n + Duration::from_millis(4100)), 0.1 * 1.5);
+        assert_eq!(c.at(0., true, 1.5, n + Duration::from_secs(5)), 0.375);
+        // A fresh position after buffering reanchors interpolation, including a backward seek.
+        assert_eq!(c.at(0.5, true, 1.5, n + Duration::from_secs(6)), 0.5);
+        assert_eq!(c.at(0.5, true, 1.5, n + Duration::from_millis(6125)), 0.6875);
+        assert_eq!(c.at(0.1, true, 1.5, n + Duration::from_secs(7)), 0.1);
     }
 }

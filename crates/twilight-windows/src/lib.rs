@@ -2,6 +2,7 @@
 //! plus auxiliary native DSP plugin host (`DspEditorWindow`) and renderer-free Afterglow
 //! lifecycle (`AfterglowCoordinator`).
 
+pub mod apple_wave;
 pub mod auxiliary;
 pub mod common;
 pub mod desktop_lyrics;
@@ -75,7 +76,7 @@ impl SecondaryWindowKind {
                 px(DEFAULT_MINI_PLAYER_HEIGHT as f32),
             ),
             Self::TrayPlayer => size(px(TRAY_FLYOUT_WIDTH as f32), px(TRAY_FLYOUT_HEIGHT as f32)),
-            Self::DynamicIsland => size(px(430.0), px(223.0)),
+            Self::DynamicIsland => size(px(372.0), px(176.0)),
         }
     }
 
@@ -107,7 +108,7 @@ mod tests {
         assert_eq!((f32::from(dl.width), f32::from(dl.height)), (960.0, 196.0));
         assert_eq!((f32::from(mp.width), f32::from(mp.height)), (440.0, 184.0));
         assert_eq!((f32::from(tp.width), f32::from(tp.height)), (360.0, 176.0));
-        assert_eq!((f32::from(di.width), f32::from(di.height)), (430.0, 223.0));
+        assert_eq!((f32::from(di.width), f32::from(di.height)), (372.0, 176.0));
 
         let info = CoreRuntimeInfo {
             app_version: "0.1.0",

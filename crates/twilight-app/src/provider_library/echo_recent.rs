@@ -379,7 +379,7 @@ impl Library {
             let b = mo.beat(Some(mo.enter));
             col = col.child(rise(div().mt(px(if selecting { 10. } else { 18. })).child(Self::recent_heading(&fr)), b.out(0.4, 0.8), 10.));
         }
-        if fr.on && mo.want.get() {
+        if fr.on && mo.want.get() && w.is_window_active() {
             w.request_animation_frame();
         }
         Self::echo_column(&fr, col).into_any_element()
@@ -1627,7 +1627,7 @@ impl Library {
         let Some(track) = d.row(i).cloned() else {
             self.fetch(i, false, cx);
             let ghost = div().w_full().h(px(RROW + 4.)).py(px(2.)).child(Self::ghost_row(&fr, &mo, i));
-            if fr.on && mo.want.get() {
+            if fr.on && mo.want.get() && w.is_window_active() {
                 w.request_animation_frame();
             }
             return Self::echo_finish(&fr, ghost.into_any_element(), last);
@@ -1947,7 +1947,7 @@ impl Library {
                 el = rise(div().w_full().child(el), expo(x.max(0.)), 16.);
             }
         }
-        if fr.on && ((current && fr.playing) || mo.want.get()) {
+        if fr.on && ((current && fr.playing) || mo.want.get()) && w.is_window_active() {
             w.request_animation_frame();
         }
         Self::echo_finish(&fr, el, last)
