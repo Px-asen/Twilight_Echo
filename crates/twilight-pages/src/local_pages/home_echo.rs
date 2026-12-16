@@ -82,7 +82,7 @@ struct Flow {
 /// A readable format name from a library badge or a decoder name ("mp3float" → "MP3"), and
 /// whether the format is lossy, where a decoder's sample depth says nothing about the file.
 fn codec_label(raw: &str) -> Option<(String, bool)> {
-    let first = raw.split('·').next().unwrap_or("").trim().to_ascii_lowercase();
+    let first = badge_format(raw).to_ascii_lowercase();
     if first.is_empty() {
         return None;
     }
@@ -99,7 +99,7 @@ fn codec_label(raw: &str) -> Option<(String, bool)> {
     } else {
         s.to_ascii_uppercase()
     };
-    let lossy = matches!(name.as_str(), "MP3" | "MP2" | "AAC" | "OPUS" | "OGG" | "WMA" | "AC3" | "EAC3");
+    let lossy = matches!(name.as_str(), "MP3" | "MP2" | "AAC" | "M4A · AAC" | "OPUS" | "OGG" | "WMA" | "AC3" | "EAC3");
     Some((name, lossy))
 }
 
@@ -658,7 +658,6 @@ impl LocalPagesView {
             .flex()
             .items_center()
             .gap(px(10.))
-            .child(eq_bars(tn.a, 13., playing, mo))
             .child(hei(14., FontWeight::MEDIUM).line_height(px(20.)).text_color(k.mute).child(state_word));
 
         // Format chips share the status line. The library badge names the file's format; the
@@ -1836,6 +1835,9 @@ mod tests {
         assert_eq!(codec_label("mp3float"), Some(("MP3".into(), true)));
         assert_eq!(codec_label("FLAC"), Some(("FLAC".into(), false)));
         assert_eq!(codec_label("aac_fixed"), Some(("AAC".into(), true)));
+        assert_eq!(codec_label("M4A · AAC"), Some(("M4A · AAC".into(), true)));
+        assert_eq!(codec_label("M4A · ALAC · 24 bit"), Some(("M4A · ALAC".into(), false)));
+        assert_eq!(codec_label("FLAC · 96k/24b"), Some(("FLAC".into(), false)));
         assert_eq!(codec_label("pcm_s24le"), Some(("PCM".into(), false)));
         assert_eq!(codec_label("  "), None);
     }

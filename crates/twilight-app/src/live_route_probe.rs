@@ -312,7 +312,159 @@ fn snap(h: H, out: &Path, id: &str, cx: &mut AsyncApp) -> anyhow::Result<()> {
         Ok::<_, anyhow::Error>(())
     })?
 }
+/// `live_route_survey <dir> --nova-layouts`: exercise the actual saved-profile and edition paths.
+async fn check_nova_layouts(h: H, rt: &TwilightRuntime, out: &Path, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    use twilight_core::FrontendEdition;
+    use twilight_theme::{ThemeLibraryDocument, ThemeSelection, ThemeProfileSource};
+
+    let preset = BuiltInThemePresetId::TwilightEchoDefault;
+    let mut profile = twilight_theme::get_built_in_theme_preset(preset.as_str()).unwrap().clone();
+    profile.id = "user-nova-layout".into();
+    profile.source = Some(ThemeProfileSource { kind: "builtin-preset".into(), preset_id: preset });
+    profile.overrides.pure_white.insert("color.primary.500".into(), "#10765c".into());
+    let user = ThemeSelection::User { id: profile.id.clone() };
+    let mut library = ThemeLibraryDocument { profiles: vec![profile], ..Default::default() };
+    for (label, selection, edition) in [
+        ("default", ThemeSelection::default(), FrontendEdition::Nova),
+        ("custom", user.clone(), FrontendEdition::Nova),
+        ("classic", user, FrontendEdition::Classic),
+    ] {
+        library.active_theme = selection.clone();
+        twilight_core::settings_backup::save_theme_document(&rt.app().paths().data_dir, &library)?;
+        rt.app().update_settings(|s| {
+            s.active_theme = selection.clone();
+            s.frontend_edition = edition;
+        })?;
+        h.update(cx, |v, _, cx| {
+            v.set_active_tool(None, cx);
+            v.hydrate_appearance_from_runtime(cx);
+            v.sync_frontend_edition(cx);
+            v.sync_shell_chrome(cx);
+        })?;
+        frame(h, cx).await?;
+        anyhow::ensure!(cx.update(|cx| ActiveThemeState::global(cx).selection == selection));
+        sidebar(h, "search", cx).await?;
+        for (page, marker) in [
+            ("search", "search-echo-submit"),
+            ("tb-dsp", "dsp-workspace-nova-hero"),
+            ("tb-settings", "settings-echo-hero"),
+        ] {
+            if page != "search" {
+                press(h, page, false, cx).await?;
+            }
+            frame(h, cx).await?;
+            snap(h, out, &format!("{label}-{page}"), cx)?;
+            let state = observation(h, cx)?;
+            let opened = match page {
+                "tb-dsp" => state["tool"] == "Some(Dsp)",
+                "tb-settings" => state["tool"] == "Some(Settings)",
+                _ => state["page"] == "search" && state["tool"] == "None",
+            };
+            anyhow::ensure!(opened, "{label}: failed to open {page}");
+            anyhow::ensure!(bounds(cx, marker).is_some() == (edition == FrontendEdition::Nova),
+                "{label}: unexpected layout on {page} ({marker})");
+        }
+        press(h, "tb-appearance", false, cx).await?;
+        frame(h, cx).await?;
+        snap(h, out, &format!("{label}-appearance"), cx)?;
+        anyhow::ensure!(bounds(cx, "appearance-page-title").is_some());
+        anyhow::ensure!(bounds(cx, "appearance-nova-scope").is_some() == (edition == FrontendEdition::Nova),
+            "{label}: incorrect Workshop notice");
+    }
+    check_workshop_scope(h, rt, out, cx).await
+}
+
+async fn check_workshop_scope(h: H, rt: &TwilightRuntime, out: &Path, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    use appearance_controller::Event;
+    use twilight_core::FrontendEdition;
+    use twilight_core::twilight_media::lyrics::{LyricSourcePreference, LyricTrackOverride};
+    use twilight_ui::native_style_scope::NativeStyleAudit;
+
+    rt.app().update_settings(|s| s.frontend_edition = FrontendEdition::Nova)?;
+    rt.app().lyrics().set_track_override("catalog-local-1", LyricTrackOverride {
+        source: LyricSourcePreference::Manual,
+        original: Some("[00:00.00]黎明前的天空\n[00:00.40]远山渐渐亮起来\n[00:00.80]又是新的一天".into()),
+        ..Default::default()
+    })?;
+    let mut project = twilight_theme::WorkshopProject::new("ws-scope", "Scope", None);
+    project.css = ":root { --te-app-bg: #cff0d0 !important; }
+        .app-shell .playing-music { --scope-test: playing; }
+        .playing-music .lyric-row { --scope-test: lyric; }
+        .player-bar-shell { --scope-test: bar; }".into();
+    h.update(cx, |v, _, cx| {
+        cx.set_global(NativeStyleAudit::default());
+        v.sync_shell_chrome(cx);
+        v.handle_appearance_domain_event(Event::WorkshopImported(Ok(project)), cx);
+    })?;
+    frame(h, cx).await?;
+    snap(h, out, "nova-workshop", cx)?;
+    anyhow::ensure!(bounds(cx, "appearance-nova-scope").is_some());
+    h.update(cx, |v, _, cx| v.handle_appearance_domain_event(Event::WorkshopApply, cx))?;
+    for _ in 0..40 {
+        frame(h, cx).await?;
+        if !h.update(cx, |v, _, _| v.workshop_package_pending())? { break; }
+    }
+    let error = h.update(cx, |v, _, _| v.shared.lock().unwrap().appearance_workspace.source_error.clone())?;
+    let installed = rt.app().settings().snapshot().active_theme;
+    anyhow::ensure!(appearance_controller::load_selected_workshop(&rt.app().paths().data_dir, &installed).is_some(),
+        "Workshop application failed: {error} ({installed:?})");
+    anyhow::ensure!(cx.update(|cx| {
+        let theme = ActiveThemeState::global(cx);
+        theme.selection == installed && theme.supports_nova_layout() && theme.playback_theme().workshop_runtime.is_some()
+    }), "Workshop scope incorrect immediately after Apply");
+    h.update(cx, |v, _, cx| {
+        v.set_active_tool(None, cx);
+        v.hydrate_appearance_from_runtime(cx);
+        let current = rt.app().playback().snapshot().window.and_then(|w| w.current);
+        v.sync_live_lyrics(current.as_ref(), cx);
+        cx.global::<NativeStyleAudit>().0.lock().clear();
+    })?;
+    frame(h, cx).await?;
+    sidebar(h, "search", cx).await?;
+    frame(h, cx).await?;
+    snap(h, out, "workshop-search", cx)?;
+    anyhow::ensure!(bounds(cx, "search-echo-submit").is_some(), "Workshop replaced Nova Search");
+    let bar = h.update(cx, |_, w, cx| cx.global::<NativeStyleAudit>().for_window(w, "player-bar-shell"))?;
+    anyhow::ensure!(bar.as_ref().and_then(|s| s.variables.get("--scope-test")).is_some_and(|v| v.trim() == "bar"), "missing shared bar CSS");
+    press(h, "pb-cover", false, cx).await?;
+    frame(h, cx).await?;
+    snap(h, out, "workshop-playing", cx)?;
+    for (selector, expected) in [("playing-music.", "playing"), ("lyric-row", "lyric")] {
+        anyhow::ensure!(cx.update(|cx| cx.global::<NativeStyleAudit>().0.lock().iter().any(|(key, style)| {
+            key.starts_with(selector) && style.variables.get("--scope-test").is_some_and(|v| v.trim() == expected)
+        })), "missing shared {expected} CSS");
+    }
+    h.update(cx, |v, _, cx| v.set_playing_page_open(false, cx))?;
+    for (edition, name) in [(FrontendEdition::Classic, "classic"), (FrontendEdition::Nova, "nova")] {
+        rt.app().update_settings(|s| s.frontend_edition = edition)?;
+        h.update(cx, |v, _, cx| v.sync_shell_chrome(cx))?;
+        frame(h, cx).await?;
+        let classic = edition == FrontendEdition::Classic;
+        anyhow::ensure!(cx.update(|cx| {
+            let t = ActiveThemeState::global(cx);
+            t.selection == installed && t.workshop_runtime.is_some() == classic
+                && t.playback_theme().workshop_runtime.is_some()
+                && (t.runtime.tokens["surface.app"] == "#cff0d0") == classic
+        }), "{name}: wrong workshop scope after edition switch");
+        press(h, "tb-dsp", false, cx).await?;
+        frame(h, cx).await?;
+        snap(h, out, &format!("workshop-{name}-dsp"), cx)?;
+        anyhow::ensure!(bounds(cx, "dsp-workspace-nova-hero").is_some() != classic, "{name}: wrong DSP layout");
+        h.update(cx, |v, _, cx| v.set_active_tool(None, cx))?;
+        frame(h, cx).await?;
+    }
+    Ok(())
+}
+
+pub fn run_nova_layouts(out: PathBuf) -> anyhow::Result<()> {
+    survey(out, true)
+}
+
 pub fn run(out: PathBuf) -> anyhow::Result<()> {
+    survey(out, false)
+}
+
+fn survey(out: PathBuf, nova_layouts: bool) -> anyhow::Result<()> {
     fs::create_dir_all(&out)?;
     let tmp = tempfile::tempdir()?;
     unsafe {
@@ -330,7 +482,11 @@ pub fn run(out: PathBuf) -> anyhow::Result<()> {
         gpui_tokio::init(cx);cx.set_quit_mode(gpui::QuitMode::Explicit);crate::fonts::register_bundled_fonts(cx).unwrap();cx.set_global(twilight_ui::audit::NativeUiAudit::default());SessionContext::new(Some(rt.clone()),None,Default::default()).publish_initialized_registry(cx);
         cx.spawn(async move|cx|{let done=async{
             let h=cx.update(|cx|{let mut o=main_window_options(cx);o.show=false;o.focus=false;o.window_bounds=Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(gpui::point(px(0.),px(0.)),gpui::size(px(1264.),px(727.)))));cx.open_window_sync(o,|w,cx|cx.new(|cx|TwilightDesktopApp::new(None,w,cx)))})?;
-            frame(h,cx).await?;let mut observations=Vec::new();
+            frame(h,cx).await?;
+            if nova_layouts {
+                return check_nova_layouts(h, &rt, &out, cx).await;
+            }
+            let mut observations=Vec::new();
             for id in ["local-home","albums","artists","playlists","genres","recent","search","streaming-home","discover","library","cloud","radio","network","pb-queue","pb-hifi","tb-zones","pb-cover","tb-dsp","tb-appearance","tb-plugins","tb-settings","tb-notifications"] {
                 let nav=if id.starts_with("tb-") || id.starts_with("pb-"){
                     match press(h,id,false,cx).await{Ok(())=>Ok(vec![id.into()]),Err(e)=>Err(e)}

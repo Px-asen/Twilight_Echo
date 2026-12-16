@@ -832,6 +832,67 @@ fn five_pass_exclusive_duplicate_waterfall_and_plans_work() {
 }
 
 #[test]
+fn lyrics_local_square_word_timestamps_preserve_first_word_and_explicit_ends() {
+    let dir = tempdir().unwrap();
+    let audio = dir.path().join("song.mp3");
+    fs::write(
+        audio.with_extension("lrc"),
+        "[tool:LDDC]\r\n[offset:0]\r\n\r\n\
+         [00:31.254]甲[00:31.445]乙[00:34.131]丙[00:34.698]\r\n\
+         [00:34.898]丁[00:35.121]\r\n",
+    )
+    .unwrap();
+    let raw = load_local_lyrics(&audio).unwrap();
+    let lines = build_lyric_lines(Some(&raw), None, None);
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0].text, "甲乙丙");
+    assert_eq!(lines[0].time, Some(31.254));
+    assert_eq!(lines[0].end_time, Some(34.698));
+    let words = lines[0].words.as_ref().unwrap();
+    assert_eq!(
+        words
+            .iter()
+            .map(|w| (w.text.as_str(), w.time, w.end_time))
+            .collect::<Vec<_>>(),
+        [
+            ("甲", 31.254, Some(31.445)),
+            ("乙", 31.445, Some(34.131)),
+            ("丙", 34.131, Some(34.698)),
+        ]
+    );
+    assert_eq!(lines[1].words.as_ref().unwrap().len(), 1);
+    assert_eq!(lines[1].end_time, Some(35.121));
+    let plain = twilight_media::lyrics::parse_plain_lyric_lines(&raw);
+    assert_eq!(plain[0].text, "甲乙丙");
+    let untimed = twilight_media::lyrics::parse_plain_lyric_lines("Meet at [12:34]");
+    assert_eq!(untimed[0].text, "Meet at [12:34]");
+}
+
+#[test]
+fn lyrics_inline_word_times_are_distinct_from_repeated_line_prefixes() {
+    let lines = parse_timed_lrc(
+        "[00:01][00:12]Chorus [live]\n\
+         [00:08]<00:08.1>One <00:08.50>two<00:09>\n\
+         [00:05]Blue [00:05.50]sky\n\
+         [00:05]蓝天",
+    );
+    assert_eq!(lines.len(), 5);
+    for i in [0, 4] {
+        assert_eq!(lines[i].text, "Chorus [live]");
+        assert!(lines[i].words.is_none());
+    }
+    assert_eq!((lines[0].time, lines[4].time), (1.0, 12.0));
+    assert_eq!(lines[1].text, "Blue sky");
+    let words = lines[1].words.as_ref().unwrap();
+    assert_eq!(words[0].text, "Blue ");
+    assert_eq!((words[1].time, words[1].end_time), (5.5, Some(8.0)));
+    assert_eq!(lines[3].text, "One two");
+    let words = lines[3].words.as_ref().unwrap();
+    assert_eq!(words.len(), 2);
+    assert_eq!((words[0].time, words[1].end_time), (8.1, Some(9.0)));
+}
+
+#[test]
 fn lyrics_multi_format_ttml_qrc_yrc_alignment_and_resolver_work() {
     // 1. Encoding cascade
     assert!(decode_lyrics(&vec![b'a'; MAX_LYRICS_BYTES + 1]).is_err());
@@ -1320,4 +1381,75 @@ fn sidecar_limits_apply_to_original_and_companions_without_masking_empty_fallbac
         assert!(read().is_none());
         std::fs::write(path,"[00:00]content").unwrap();assert_eq!(read().as_deref(),Some("[00:00]content"));
     }
+}
+
+#[test]
+fn secondary_tags_never_merge_into_the_primary_and_follow_tag_edits() {
+    use lofty::config::WriteOptions;
+    use lofty::file::TaggedFileExt;
+    use lofty::tag::{Accessor, ItemKey, Tag, TagExt, TagType};
+    use twilight_media::audio_formats::read_wave_metadata;
+
+    let dir = tempdir().unwrap();
+    // A WAV whose RIFF INFO was written lossily by another tool beside a good ID3v2 tag.
+    let wav = dir.path().join("cinema.wav");
+    fs::write(
+        &wav,
+        build_riff_wav_with_info(&[(b"INAM", b"???"), (b"IART", b"???"), (b"IPRD", b"???/???")]),
+    )
+    .unwrap();
+    let mut id3 = Tag::new(TagType::Id3v2);
+    id3.set_title("シネマ".into());
+    id3.set_artist("Vivid BAD SQUAD".into());
+    id3.set_album("RAD DOGS/シネマ".into());
+    id3.save_to_path(&wav, WriteOptions::default()).unwrap();
+
+    let meta = read_audio_metadata(&wav, false).unwrap();
+    assert_eq!(meta.title, "シネマ");
+    assert_eq!(meta.artist, "Vivid BAD SQUAD");
+    assert_eq!(meta.album, "RAD DOGS/シネマ");
+
+    write_tags_direct(
+        &wav,
+        &TagWriteInput {
+            title: TagFieldUpdate::Set("シネマ (2024)".into()),
+            artists: TagFieldUpdate::Set(vec!["Vivid BAD SQUAD".into()]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let meta = read_audio_metadata(&wav, false).unwrap();
+    assert_eq!(meta.title, "シネマ (2024)");
+    assert_eq!(meta.artist, "Vivid BAD SQUAD");
+    let info = read_wave_metadata(&wav).unwrap().unwrap();
+    assert_eq!(info.title.as_deref(), Some("シネマ (2024)"), "RIFF INFO follows the edit");
+    assert_eq!(info.artist.as_deref(), Some("Vivid BAD SQUAD"));
+    assert_eq!(info.album.as_deref(), Some("???/???"), "untouched fields stay as they were");
+
+    // ID3v1 holds Latin-1 only: a stale value it cannot represent is cleared, never "???".
+    let mp3 = dir.path().join("v1.mp3");
+    let mut bytes = build_minimal_mp3_bytes();
+    let mut v1 = [0u8; 128];
+    v1[..3].copy_from_slice(b"TAG");
+    v1[3..6].copy_from_slice(b"Old");
+    v1[33..36].copy_from_slice(b"Old");
+    v1[127] = 255;
+    bytes.extend_from_slice(&v1);
+    fs::write(&mp3, bytes).unwrap();
+    write_tags_direct(
+        &mp3,
+        &TagWriteInput {
+            title: TagFieldUpdate::Set("シネマ".into()),
+            artists: TagFieldUpdate::Set(vec!["Haru".into()]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let file = lofty::read_from_path(&mp3).unwrap();
+    let v1 = file.tag(TagType::Id3v1).expect("ID3v1 kept");
+    assert_eq!(v1.get_string(ItemKey::TrackTitle), None);
+    assert_eq!(v1.get_string(ItemKey::TrackArtist), Some("Haru"));
+    let meta = read_audio_metadata(&mp3, false).unwrap();
+    assert_eq!(meta.title, "シネマ");
+    assert_eq!(meta.artist, "Haru");
 }

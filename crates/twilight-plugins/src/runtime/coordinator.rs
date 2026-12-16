@@ -36,10 +36,24 @@ pub struct PluginCircuitSnapshot {
     pub late_quarantined_count: u64,
 }
 
-#[derive(Debug)]
-struct CircuitState {
+/// Optional work shares the plugin's slots and epoch, but cannot trip or reset
+/// its main circuit. A plugin-wide outage still stops all three call paths.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum RpcCircuit {
+    Plugin,
+    Metadata,
+    Movie,
+}
+
+#[derive(Debug, Default)]
+struct Breaker {
     consecutive_failures: u32,
     open_until: Option<Instant>,
+}
+
+#[derive(Debug, Default)]
+struct CircuitState {
+    breakers: HashMap<RpcCircuit, Breaker>,
     queued: usize,
     in_flight: usize,
     idempotency: HashMap<String, (Instant, Value)>,
@@ -126,13 +140,7 @@ impl PluginRpcCoordinator {
             max_cooldown,
             idempotency_ttl,
             late_quarantined: Arc::new(AtomicU64::new(0)),
-            state: Arc::new(std::sync::Mutex::new(CircuitState {
-                consecutive_failures: 0,
-                open_until: None,
-                queued: 0,
-                in_flight: 0,
-                idempotency: HashMap::new(),
-            })),
+            state: Arc::new(std::sync::Mutex::new(CircuitState::default())),
         }
     }
 
@@ -151,20 +159,20 @@ impl PluginRpcCoordinator {
 
     pub async fn reset_circuit(&self) {
         if let Ok(mut st) = self.state.lock() {
-            st.consecutive_failures = 0;
-            st.open_until = None;
+            st.breakers.clear();
         }
     }
 
     pub async fn snapshot(&self) -> PluginCircuitSnapshot {
         let st = self.state.lock().expect("coordinator mutex poisoned");
         let now = Instant::now();
-        let rem = st
-            .open_until
+        let plugin = st.breakers.get(&RpcCircuit::Plugin);
+        let rem = plugin
+            .and_then(|b| b.open_until)
             .and_then(|until| until.checked_duration_since(now))
             .map_or(0, |d| d.as_millis() as u64);
         PluginCircuitSnapshot {
-            consecutive_failures: st.consecutive_failures,
+            consecutive_failures: plugin.map_or(0, |b| b.consecutive_failures),
             open: rem > 0,
             open_remaining_ms: rem,
             in_flight: st.in_flight,
@@ -176,6 +184,42 @@ impl PluginRpcCoordinator {
     /// Executes `op` under concurrency limits, queue cap, idempotency deduplication, and circuit breaker.
     /// Uses RAII `Drop` guards for `queued` and `in_flight` so async cancellation never leaks slots.
     pub async fn execute<F, Fut>(&self, idempotency_key: Option<&str>, op: F) -> Result<Value>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<Value>>,
+    {
+        self.execute_scoped(RpcCircuit::Plugin, idempotency_key, op).await
+    }
+
+    fn check_circuit(&self, st: &CircuitState, scope: RpcCircuit, now: Instant) -> Result<()> {
+        let check = |circuit| {
+            if let Some(until) = st.breakers.get(&circuit).and_then(|b| b.open_until)
+                && until > now
+            {
+                let label = match circuit {
+                    RpcCircuit::Plugin => "",
+                    RpcCircuit::Metadata => "metadata ",
+                    RpcCircuit::Movie => "MV ",
+                };
+                return Err(PluginError::CircuitOpen(format!(
+                    "plugin `{}` {label}circuit breaker open ({}ms remaining)",
+                    self.plugin_id, (until - now).as_millis()
+                )));
+            }
+            Ok(())
+        };
+        if scope != RpcCircuit::Plugin {
+            check(RpcCircuit::Plugin)?;
+        }
+        check(scope)
+    }
+
+    pub(super) async fn execute_scoped<F, Fut>(
+        &self,
+        scope: RpcCircuit,
+        idempotency_key: Option<&str>,
+        op: F,
+    ) -> Result<Value>
     where
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<Value>>,
@@ -198,16 +242,7 @@ impl PluginRpcCoordinator {
                 return Ok(cached.clone());
             }
 
-            if let Some(until) = st.open_until {
-                if until > now {
-                    let wait_ms = (until - now).as_millis();
-                    return Err(PluginError::CircuitOpen(format!(
-                        "plugin `{}` circuit breaker open ({}ms remaining)",
-                        self.plugin_id, wait_ms
-                    )));
-                }
-                st.open_until = None;
-            }
+            self.check_circuit(&st, scope, now)?;
 
             if st.in_flight >= self.max_concurrent {
                 if st.queued >= self.max_queued {
@@ -249,6 +284,8 @@ impl PluginRpcCoordinator {
                     self.plugin_id
                 )));
             }
+            // The circuit can open while this call is waiting for a slot.
+            self.check_circuit(&st, scope, Instant::now())?;
             st.in_flight += 1;
             in_flight_guard.armed = true;
         }
@@ -271,8 +308,7 @@ impl PluginRpcCoordinator {
 
         match outcome {
             Ok(val) => {
-                st.consecutive_failures = 0;
-                st.open_until = None;
+                st.breakers.remove(&scope);
                 if let Some(key) = idempotency_key {
                     st.idempotency.insert(
                         key.to_string(),
@@ -287,19 +323,47 @@ impl PluginRpcCoordinator {
                     PluginError::InvalidInput(_) | PluginError::PermissionDenied(_)
                 );
                 if trips_breaker {
-                    st.consecutive_failures = st.consecutive_failures.saturating_add(1);
-                    if st.consecutive_failures >= self.failure_threshold {
-                        let shift = (st.consecutive_failures - self.failure_threshold).min(10);
+                    let breaker = st.breakers.entry(scope).or_default();
+                    breaker.consecutive_failures = breaker.consecutive_failures.saturating_add(1);
+                    if breaker.consecutive_failures >= self.failure_threshold {
+                        let shift = (breaker.consecutive_failures - self.failure_threshold).min(10);
                         let mult = 1u64.checked_shl(shift).unwrap_or(1024);
                         let delay_ms = (self.base_cooldown.as_millis() as u64)
                             .saturating_mul(mult)
                             .min(self.max_cooldown.as_millis() as u64);
-                        st.open_until = Some(Instant::now() + Duration::from_millis(delay_ms));
+                        breaker.open_until = Some(Instant::now() + Duration::from_millis(delay_ms));
                     }
                 }
                 Err(err)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn rpc_coordinator_keeps_plugin_protection_across_optional_success_and_reset() {
+        let coord = PluginRpcCoordinator::new("provider");
+        let fail = || async { Err(PluginError::Timeout("slow".into())) };
+        let ok = || async { Ok(Value::Null) };
+        for _ in 0..3 {
+            coord.execute_scoped(RpcCircuit::Movie, None, fail).await.unwrap_err();
+            coord.execute(None, fail).await.unwrap_err();
+            if !coord.snapshot().await.open {
+                coord.execute_scoped(RpcCircuit::Metadata, None, ok).await.unwrap();
+            }
+        }
+        assert_eq!(coord.snapshot().await.consecutive_failures, 3);
+        assert!(matches!(
+            coord.execute_scoped(RpcCircuit::Metadata, None, ok).await,
+            Err(PluginError::CircuitOpen(_))
+        ));
+        coord.reset_circuit().await;
+        coord.execute_scoped(RpcCircuit::Movie, None, ok).await.unwrap();
+        coord.execute(None, ok).await.unwrap();
     }
 }
 

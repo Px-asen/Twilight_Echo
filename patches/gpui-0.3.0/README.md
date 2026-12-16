@@ -6,8 +6,8 @@ Each crate retains its upstream license and source revision metadata.
 
 - `gpui`: CSS layout and text, scene stacking and retained motion, filtered
   file selection, Windows custom surfaces, and the synchronous window API.
-- `gpui_platform` and `gpui_platform_windows`: Windows file filters and GPU
-  readback in production builds.
+- `gpui_platform` and `gpui_platform_windows`: Windows file filters, touchscreen
+  pointer routing to GPUI gestures, and GPU readback in production builds.
 - `gpui_renderer_d3d11`: custom effects and video surfaces, readback, and
   build-time HLSL compilation.
 - `gpui_renderer_wgpu`: sprite shader layout shared with the patched scene.

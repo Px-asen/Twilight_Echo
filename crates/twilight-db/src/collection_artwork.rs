@@ -8,6 +8,18 @@ pub enum Picture {
     Provider(String),
 }
 
+/// NetEase serves one grey avatar to artists without a photo; older libraries also
+/// cached one generic portrait across many IDs. Neither shows a real person.
+pub fn ncm_default_portrait(url: &str) -> bool {
+    url.ends_with("/18686200114669622.jpg") || url.ends_with("/5639395138885805.jpg")
+}
+
+/// The artist page shows the first stored photo; skip the same NetEase placeholder the
+/// card grid does. Its NetEase ID may come from MusicBrainz URL relations, not a ref.
+pub fn platform_portrait_shown(provider: &str, url: &str) -> bool {
+    !(provider == "platform.ncm" && ncm_default_portrait(url))
+}
+
 const ALBUMS: &str = "SELECT DISTINCT t.album_key AS card, s.release_id AS entity
     FROM tracks t JOIN catalog_sources s ON s.track_id=t.id AND s.provider=t.source
     JOIN catalog_memberships m ON m.source_id=s.id AND m.owner='local'
@@ -40,12 +52,20 @@ impl Browser {
         ) SELECT c.card,o.payload,f.provider,f.payload
           FROM cards c LEFT JOIN metadata_artwork_overrides o ON o.entity_id=c.personal
           LEFT JOIN metadata_facts f ON c.personal IS NULL AND f.target_id=c.target AND f.field='artwork'
-          WHERE o.payload IS NOT NULL OR (f.payload IS NOT NULL AND EXISTS (
+          WHERE o.payload IS NOT NULL OR (f.payload IS NOT NULL AND (EXISTS (
               SELECT 1 FROM metadata_identity_refs r
               WHERE r.provider=json_extract(f.payload,'$.targetRef.provider') AND r.kind=?1
                 AND r.id_type=json_extract(f.payload,'$.targetRef.idType')
-                AND r.value=json_extract(f.payload,'$.targetRef.value') AND r.target_id=c.target))
-          ORDER BY c.card,coalesce(f.provider=c.preferred,0) DESC,f.provider,f.language");
+                AND r.value=json_extract(f.payload,'$.targetRef.value') AND r.target_id=c.target)
+            -- Commons portraits name the MusicBrainz artist they were found for, not a ref.
+            OR ?1='artist' AND f.provider='public-artwork'
+              AND json_extract(f.payload,'$.targetRef') IS NULL AND EXISTS (
+              SELECT 1 FROM metadata_identity_refs r
+              WHERE r.provider='musicbrainz' AND r.kind='artist' AND r.id_type='mbid'
+                AND r.value=json_extract(f.payload,'$.targetId') AND r.target_id=c.target)))
+          ORDER BY c.card,coalesce(f.provider=c.preferred,0) DESC,
+            CASE f.provider WHEN 'public-artwork' THEN 0 WHEN 'platform.ncm' THEN 2 ELSE 1 END,
+            f.provider,f.language");
         self.context_snapshot(None, |conn, token, ctx| {
             let mut out = BTreeMap::new();
             let mut stmt = conn.prepare_cached(&sql)?;
@@ -74,13 +94,15 @@ impl Browser {
                 let id = provider.strip_prefix("platform.").unwrap_or(&provider);
                 let usage = &v["usage"];
                 if v["field"] == "artwork" && v["scope"] == scope
-                    && v["targetRef"]["kind"] == scope && v["targetRef"]["provider"] == id
+                    && (v["targetRef"]["kind"] == scope && v["targetRef"]["provider"] == id
+                        || id == "public-artwork" && scope == "artist" && v["targetRef"].is_null())
                     && usage["display"] == true && usage["cache"] == true && usage["crossSource"] == true
                     && usage.get("expiresAt").is_none_or(|t| t.as_i64().is_some_and(|e| e > token.as_of))
                     && metadata::context_matches(id, v["providerContext"].as_str(), ctx.providers.get(id).map(String::as_str))
                     && let Some(url) = v["resource"].as_str().filter(|s| s.starts_with("https://"))
-                    // Older libraries cached the same generic portrait across many NCM IDs.
-                    && !(id == "ncm" && scope == "artist" && url.ends_with("/18686200114669622.jpg"))
+                    // Older libraries cached the same generic portrait across many NCM IDs, and
+                    // artists without a photo of their own get NetEase's grey default avatar.
+                    && !(id == "ncm" && scope == "artist" && ncm_default_portrait(url))
                 {
                     out.insert(key, Picture::Provider(url.to_owned()));
                 }

@@ -242,6 +242,16 @@ impl SettingsPageView {
                 "playing-lyrics",
                 div().mt(px(24.)).mb(px(8.)).child(heading(crate::l(locale, "播放页歌词", "Now Playing Lyrics"))),
             ))
+            .child(self.target(
+                "lyrics-customizer",
+                div().mt(px(4.)).mb(px(18.)).child(LyricStudioCard {
+                    locale,
+                    callback: self.actions.on_playing_lyrics.clone(),
+                    ink: sc.ink,
+                    muted: sc.muted,
+                    border: sc.border_c,
+                }),
+            ))
             .child(rule())
             .child(
                 self.lyric_row(
@@ -317,7 +327,7 @@ impl SettingsPageView {
                     "普通行的基准字号，当前行与翻译行按比例跟随。",
                     "Base font size for normal lines; active and translated lines scale proportionally.",
                 ),
-                self.lyric_range("fontSize", crate::l(locale, "字号", "Size"), 12., 48., 1., " px", 18., sc),
+                self.lyric_range("fontSize", crate::l(locale, "字号", "Size"), 12., 48., 1., " px", 30., sc),
                 sc,
             ))
             .child(rule())
@@ -353,7 +363,6 @@ impl SettingsPageView {
                         | "lyrics-dim"
                         | "lyrics-focus"
                         | "lyrics-color"
-                        | "lyrics-customizer"
                 )
             });
         let custom = prefs["colorMode"] == "custom";
@@ -476,8 +485,6 @@ impl SettingsPageView {
                     sc,
                 ));
             }
-            details=details.child(rule()).child(self.lyric_row("lyrics-customizer",crate::l(locale, "高级歌词个性化", "Advanced Lyrics Customizer"),crate::l(locale, "分别设置普通、当前、翻译、罗马音四层的字体与字号，以及封面间距、聚焦范围和动效强度。", "Customize fonts and sizes for normal, active, translation, and romanization layers, plus cover spacing, focus range, and motion intensity."),
-                div().bg(sc.inner_bg).border_1().border_color(sc.border_c).rounded(px(8.)).child(Choice{id:"lyrics-open-editor".into(),label:crate::l(locale, "打开歌词个性化", "Open Lyrics Customizer").into(),selected:false,command:Command::OpenEditor,callback:self.actions.on_playing_lyrics.clone()}),sc));
         }
         card = card.child(self.target(
             "lyrics-style-details",
@@ -629,5 +636,186 @@ impl RenderOnce for LyricDisclosure {
             .bg(rgba(0x8080800d))
             .child(trigger)
             .children(self.content)
+    }
+}
+
+/// The front door to the lyric drawer: a miniature of the playing-page stage
+/// (one line mid-sweep) beside a single, obvious action.
+#[derive(IntoElement)]
+struct LyricStudioCard {
+    locale: crate::UiLocale,
+    callback: Callback,
+    ink: gpui::Rgba,
+    muted: gpui::Rgba,
+    border: gpui::Rgba,
+}
+impl RenderOnce for LyricStudioCard {
+    fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
+        let locale = self.locale;
+        let p = crate::ActiveThemeState::global(cx).palette.clone();
+        let focus = w
+            .use_keyed_state("lyrics-studio-focus", cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone();
+        let white = gpui::white();
+        let (mouse, keyboard, button) = (self.callback.clone(), self.callback.clone(), self.callback);
+        let open = move |cb: &Callback, w: &mut Window, cx: &mut App| {
+            if let Some(cb) = cb {
+                cb(Command::OpenEditor, w, cx)
+            }
+        };
+        let line = |text: &'static str, size: f32, weight: FontWeight, color: gpui::Hsla| {
+            div()
+                .text_size(px(size))
+                .line_height(px((size * 1.35).round()))
+                .font_weight(weight)
+                .text_color(color)
+                .whitespace_nowrap()
+                .child(text)
+        };
+        let stage = div()
+            .relative()
+            .flex_none()
+            .w(px(156.))
+            .h(px(100.))
+            .rounded(px(16.))
+            .overflow_hidden()
+            .bg(rgb(0x05070c))
+            .child(
+                div().absolute().inset_0().bg(gpui::linear_gradient(
+                    135.,
+                    gpui::linear_color_stop(p.primary.opacity(0.55), 0.),
+                    gpui::linear_color_stop(p.primary.opacity(0.), 0.75),
+                )),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(8.))
+                    .top(px(40.))
+                    .w(px(3.))
+                    .h(px(20.))
+                    .rounded_full()
+                    .bg(p.primary),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .pl(px(18.))
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .gap(px(1.))
+                    .child(line("晚风吹过旧街口", 10.5, FontWeight::MEDIUM, white.opacity(0.38)))
+                    .child(
+                        div()
+                            .flex()
+                            .child(line("旋律穿", 17., FontWeight::BOLD, white))
+                            .child(line("过夜色", 17., FontWeight::BOLD, white.opacity(0.36))),
+                    )
+                    .child(line("The melody crosses the night", 9.5, FontWeight::NORMAL, white.opacity(0.55))),
+            );
+        let primary = p.primary;
+        let hover_bg = p.primary.opacity(0.07);
+        let hover_border = p.primary.opacity(0.45);
+        let action = div()
+            .on_children_prepainted(|b, _, cx| crate::audit::record("lyrics-open-editor".into(), b, cx))
+            .id("lyrics-open-editor")
+            .role(gpui::Role::Button)
+            .aria_label(crate::l(locale, "打开歌词个性化", "Open Lyric Style"))
+            .flex_none()
+            .h(px(34.))
+            .pl(px(16.))
+            .pr(px(12.))
+            .rounded_full()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .bg(p.primary)
+            .text_color(p.on_accent)
+            .text_size(px(13.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .cursor_pointer()
+            .group_hover("lyrics-studio", move |s| s.bg(p.primary_hover))
+            .on_click(move |_, w, cx| {
+                cx.stop_propagation();
+                open(&button, w, cx)
+            })
+            .child(crate::l(locale, "打开", "Open"))
+            .child(crate::icons::prime_icon("arrow-right", px(12.), p.on_accent));
+        div()
+            .id("lyrics-studio")
+            .group("lyrics-studio")
+            .track_focus(&focus)
+            .tab_stop(true)
+            .role(gpui::Role::Button)
+            .aria_label(crate::l(locale, "歌词个性化", "Lyric Style"))
+            .cursor_pointer()
+            .w_full()
+            .p(px(12.))
+            .rounded(px(20.))
+            .border_1()
+            .border_color(self.border)
+            .bg(rgba(0x8080800d))
+            .flex()
+            .items_center()
+            .gap(px(18.))
+            .hover(move |s| s.bg(hover_bg).border_color(hover_border))
+            .when(focus.is_focused(w), |d| d.border_color(primary))
+            .on_mouse_down(gpui::MouseButton::Left, {
+                let focus = focus.clone();
+                move |_, w, cx| w.focus(&focus, cx)
+            })
+            .on_click(move |_, w, cx| open(&mouse, w, cx))
+            .on_key_down(move |e, w, cx| {
+                if matches!(e.keystroke.key.as_str(), "enter" | "space") {
+                    open(&keyboard, w, cx);
+                    cx.stop_propagation();
+                }
+            })
+            .child(stage)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.))
+                    .child(
+                        div()
+                            .text_size(px(15.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(self.ink)
+                            .child(crate::l(locale, "歌词个性化", "Lyric Style")),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .line_height(px(19.))
+                            .text_color(self.muted)
+                            .child(crate::l(
+                                locale,
+                                "字体、字号、颜色、衬底与动效，打开后在播放页上实时预览。",
+                                "Fonts, sizes, colors, surfaces and motion, previewed live on the Now Playing page.",
+                            )),
+                    )
+                    .child(
+                        div()
+                            .mt(px(2.))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .text_size(px(11.5))
+                            .text_color(self.muted)
+                            .child(crate::icons::prime_icon("info-circle", px(11.), self.muted))
+                            .child(crate::l(
+                                locale,
+                                "播放页右键背景，或点歌词旁的 Aa 按钮，也能随时打开",
+                                "Also from the Now Playing background menu, or the Aa button beside the lyrics",
+                            )),
+                    ),
+            )
+            .child(action)
     }
 }

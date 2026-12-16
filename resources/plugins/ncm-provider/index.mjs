@@ -174,6 +174,9 @@ export function deactivate() {
   metadataRequestTail = Promise.resolve()
   metadataNextRequestAt = 0
   metadataBlockedUntil = 0
+  metadataAnonymousSession = null
+  metadataAccount = newMetadataAccountBudget()
+  metadataResponses.clear()
 }
 
 function appendQueryParam(path, key, value) {
@@ -247,7 +250,9 @@ function describeApiError(code, data) {
   if (code === 502) return '网易云二维码状态检查失败，已尝试无 Cookie 模式，请刷新二维码后重试。'
   if (code === 503) return '网易云登录接口触发高频/风控限制，请等待几分钟后再试。'
   if (code === 460) return '网易云限制了当前网络环境，请切换到国内网络或稍后重试。'
-  return normalizeApiMessage(data, 'NetEase API request failed')
+  return rawMessage || (Number.isSafeInteger(code)
+    ? `网易云接口请求失败（错误码：${code}）`
+    : 'NetEase API request failed')
 }
 
 function requireNonEmptyString(value, fieldName) {
@@ -641,15 +646,124 @@ async function requestOptionalAuth(path, requestContext) {
   return request(path, await getCookie(), requestContext)
 }
 
-// Library fallback data is public: never attach an unrelated account session.
-// This budget is independent from playback/login and remembers upstream cooldowns.
+// Library metadata is public data, but NetEase answers a signed-in account far more readily
+// than an anonymous visitor, so a signed-in user's account carries it under a strict budget of
+// its own: one request every 2 s, at most 300 an hour and 2000 a day, a cooldown after any
+// refusal that starts at 5 minutes and doubles up to an hour (during which nothing is retried
+// anonymously either: NetEase throttles mostly by address, so that would only provoke it), and
+// answers reused for 30 minutes so the same page is not asked for twice. Without an account,
+// with one NetEase no longer accepts, or once the account's own allowance is used up, the
+// requests go anonymously under the anonymous budget below. Both are independent from
+// playback/login and remember upstream cooldowns.
+const METADATA_ACCOUNT_GAP_MS = 2000
+const METADATA_ACCOUNT_HOURLY = 300
+const METADATA_ACCOUNT_DAILY = 2000
+const METADATA_ACCOUNT_COOLDOWN_MS = 5 * 60_000
+const METADATA_ACCOUNT_COOLDOWN_MAX_MS = 60 * 60_000
+const METADATA_CACHE_TTL_MS = 30 * 60_000
+const METADATA_CACHE_CAPACITY = 256
+const HOUR_MS = 60 * 60_000
+const DAY_MS = 24 * HOUR_MS
 let metadataRequestTail = Promise.resolve()
 let metadataNextRequestAt = 0
 let metadataBlockedUntil = 0
+let metadataAnonymousSession = null
+let metadataAccount = newMetadataAccountBudget()
+const metadataResponses = new Map()
+function newMetadataAccountBudget() {
+  return { sent: [], nextAt: 0, blockedUntil: 0, cooldown: 0, refusedAt: 0, rejected: '' }
+}
+function metadataRefused(data) {
+  const code = Number(data?.code)
+  return code === 405 || code === 429 || code === -460 || code === -462 ||
+    /操作频繁|请求频繁|高频|风控/.test(normalizeApiMessage(data, ''))
+}
+async function metadataAccountCookie() {
+  const cookie = await getCookie().catch(() => '')
+  return cookie.includes('MUSIC_U=') && cookie !== metadataAccount.rejected ? cookie : ''
+}
+function cachedMetadata(path) {
+  const hit = metadataResponses.get(path)
+  if (!hit) return null
+  if (Date.now() - hit.at >= METADATA_CACHE_TTL_MS || Date.now() < hit.at) {
+    metadataResponses.delete(path)
+    return null
+  }
+  return JSON.parse(hit.body)
+}
+function rememberMetadata(path, data) {
+  if (data.code != null && Number(data.code) !== 200) return
+  metadataResponses.delete(path)
+  metadataResponses.set(path, { at: Date.now(), body: JSON.stringify(data) })
+  while (metadataResponses.size > METADATA_CACHE_CAPACITY) {
+    metadataResponses.delete(metadataResponses.keys().next().value)
+  }
+}
+function metadataAccountBudgetLeft(now) {
+  const sent = metadataAccount.sent
+  while (sent.length && (now - sent[0] >= DAY_MS || now < sent[0])) sent.shift()
+  let lastHour = 0
+  for (let i = sent.length - 1; i >= 0 && now - sent[i] < HOUR_MS; i -= 1) lastHour += 1
+  return lastHour < METADATA_ACCOUNT_HOURLY && sent.length < METADATA_ACCOUNT_DAILY
+}
+// `null` when NetEase no longer accepts the account's login.
+async function requestMetadataAsAccount(path, cookie, requestContext) {
+  if (Date.now() < metadataAccount.blockedUntil || !metadataAccountBudgetLeft(Date.now())) {
+    throw new Error('NCM_METADATA_RATE_LIMITED')
+  }
+  const gap = metadataAccount.nextAt - Date.now()
+  if (gap > 0) await waitWithAbort(gap, requestContext?.signal)
+  metadataAccount.nextAt = Date.now() + METADATA_ACCOUNT_GAP_MS
+  metadataAccount.sent.push(Date.now())
+  const data = await request(path, cookie, requestContext)
+  if (metadataRefused(data)) {
+    const now = Date.now()
+    const recent = metadataAccount.cooldown && now - metadataAccount.refusedAt < HOUR_MS
+    metadataAccount.cooldown = recent
+      ? Math.min(METADATA_ACCOUNT_COOLDOWN_MAX_MS, metadataAccount.cooldown * 2)
+      : METADATA_ACCOUNT_COOLDOWN_MS
+    metadataAccount.refusedAt = now
+    metadataAccount.blockedUntil = now + metadataAccount.cooldown
+    throw new Error('NCM_METADATA_RATE_LIMITED')
+  }
+  if (Number(data.code) === 301) {
+    metadataAccount.rejected = cookie
+    return null
+  }
+  rememberMetadata(path, data)
+  return data
+}
+async function ensureMetadataAnonymousSession(requestContext) {
+  if (!metadataAnonymousSession) {
+    metadataAnonymousSession = request('/register/anonimous', '', requestContext).catch(error => {
+      metadataAnonymousSession = null
+      throw error
+    })
+  }
+  await metadataAnonymousSession
+}
 async function requestPublicMetadata(path, requestContext) {
+  if (await metadataAccountCookie()) {
+    const hit = cachedMetadata(path)
+    if (hit) return hit
+  }
   const turn = metadataRequestTail.catch(() => {}).then(async () => {
     throwIfRequestAborted(requestContext)
+    const cookie = await metadataAccountCookie()
+    if (cookie) {
+      // An identical request queued behind this one finds the first answer here.
+      const hit = cachedMetadata(path)
+      if (hit) return hit
+      // NetEase refused the account: everything waits, since its throttling mostly goes by
+      // address and pressing on anonymously would only provoke it further.
+      if (Date.now() < metadataAccount.blockedUntil) throw new Error('NCM_METADATA_RATE_LIMITED')
+      // When only our own allowance is used up, NetEase has not objected: anonymous goes on.
+      const data = metadataAccountBudgetLeft(Date.now())
+        ? await requestMetadataAsAccount(path, cookie, requestContext) : null
+      if (data) return data
+    }
     if (Date.now() < metadataBlockedUntil) throw new Error('NCM_METADATA_RATE_LIMITED')
+    await ensureMetadataAnonymousSession(requestContext)
     await waitWithAbort(Math.max(0, metadataNextRequestAt - Date.now()), requestContext?.signal)
     metadataNextRequestAt = Date.now() + 1000
     const data = await request(path, '', requestContext)
@@ -661,6 +775,7 @@ async function requestPublicMetadata(path, requestContext) {
       metadataBlockedUntil = Date.now() + 60_000
       throw new Error('NCM_METADATA_RATE_LIMITED')
     }
+    if (cookie) rememberMetadata(path, data)
     return data
   })
   metadataRequestTail = turn.catch(() => {})
@@ -2860,6 +2975,9 @@ async function fetchArtistIntro(artistId, requestContext) {
   return typeof intro === 'string' ? intro.trim() : ''
 }
 
+// NetEase's generic portraits for artists without a photo of their own.
+const NCM_DEFAULT_PORTRAITS = ['/18686200114669622.jpg', '/5639395138885805.jpg']
+
 async function fetchArtistMetadata(artistId, requestContext) {
   const id = identityId(artistId)
   if (!id) throw new Error('无效的歌手 ID')
@@ -2877,7 +2995,7 @@ async function fetchArtistMetadata(artistId, requestContext) {
     ? [typeof section.ti === 'string' && section.ti.trim() ? `${section.ti.trim()}\n${section.txt.trim()}` : section.txt.trim()] : [])]
   // Only artist-owned portrait fields. Never use a song/album cover as a person.
   const portrait = [artist.avatar, artist.img1v1Url, artist.cover, artist.picUrl]
-    .map(nativeMetadataImage).find(url => url && !url.endsWith('/18686200114669622.jpg'))
+    .map(nativeMetadataImage).find(url => url && !NCM_DEFAULT_PORTRAITS.some(name => url.endsWith(name)))
   return nativeTextMetadata('artist', id, artist.name, [...new Set(parts.filter(Boolean))].join('\n\n'), portrait)
 }
 

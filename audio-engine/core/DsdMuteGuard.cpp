@@ -28,6 +28,7 @@ DsdMuteGuardPlan DsdMuteGuard::arm(DsdMuteTransport from, DsdMuteTransport to, i
   postRollRemaining_.store(plan_.postRollFrames, std::memory_order_release);
   lockWaitFrames_.store(0, std::memory_order_release);
   lockConfirmed_.store(false, std::memory_order_release);
+  lockTimeoutStarted_.store(false, std::memory_order_release);
   lockRequired_.store(to != DsdMuteTransport::Pcm, std::memory_order_release);
   state_.store(static_cast<uint8_t>(involvesDsd ? DsdMuteState::Locking : DsdMuteState::Ready),
                std::memory_order_release);
@@ -78,10 +79,21 @@ bool DsdMuteGuard::muteNext(size_t callbackFrames) noexcept {
     return true;
   }
   if (current == DsdMuteState::Locking) {
+    // Load the timeout flag before the confirmation: startLockTimeout() is
+    // published after confirmLock(), so seeing it started guarantees that a
+    // confirmation made before it is visible below.
+    const bool timeoutStarted = lockTimeoutStarted_.load(std::memory_order_acquire);
     if (lockConfirmed_.load(std::memory_order_acquire) || !lockRequired_.load(std::memory_order_acquire)) {
       state_.store(
           static_cast<uint8_t>(postRollRemaining() > 0 ? DsdMuteState::Muting : DsdMuteState::Ready),
           std::memory_order_release);
+    } else if (!timeoutStarted) {
+      // Output callbacks start before the control thread can read the
+      // backend's runtime facts, and one DSD callback can be larger than the
+      // whole frame budget (ASIO native DSD hands out 8192+ byte frames, and
+      // the IPC host renders ahead). Hold silence until the control thread has
+      // had its chance to confirm instead of timing out on the first callback.
+      return true;
     } else {
       const uint32_t callbackFrames32 = static_cast<uint32_t>(std::min<size_t>(callbackFrames, kMaxFrames));
       const uint32_t waited = lockWaitFrames_.fetch_add(callbackFrames32, std::memory_order_acq_rel) + callbackFrames32;
@@ -98,6 +110,10 @@ bool DsdMuteGuard::muteNext(size_t callbackFrames) noexcept {
 
 void DsdMuteGuard::confirmLock() noexcept {
   lockConfirmed_.store(true, std::memory_order_release);
+}
+
+void DsdMuteGuard::startLockTimeout() noexcept {
+  lockTimeoutStarted_.store(true, std::memory_order_release);
 }
 
 void DsdMuteGuard::stop() noexcept {

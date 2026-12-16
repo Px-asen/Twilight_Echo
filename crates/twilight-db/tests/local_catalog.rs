@@ -476,3 +476,49 @@ fn a_second_database_cannot_silently_rebind_a_rated_native_recording_or_release(
         0
     );
 }
+
+#[test]
+fn artist_wall_shows_commons_portraits_only_for_the_identitys_musicbrainz_id() {
+    use twilight_db::{
+        album_browse::{Browser, collection_artwork::Picture},
+        collection_view::Kind,
+    };
+    let db = TwilightDb::open_in_memory().unwrap();
+    scan(&db, &track("duet", "D:/Music/duet.flac"));
+    let browser = Browser::new(db.clone());
+    let mbid = "aeacef89-e4f3-415e-ac9b-0864f438e6a3";
+    db.write(|tx| {
+        let entity: String = tx.query_row(
+            "SELECT id FROM catalog_entities WHERE kind='artist' AND title='AC/DC'",
+            [],
+            |r| r.get(0),
+        )?;
+        tx.execute("INSERT INTO metadata_identity_links VALUES('t1',?1,'artist',1,'t1','confirmed')", [&entity])?;
+        tx.execute("INSERT INTO metadata_identity_refs VALUES('musicbrainz','artist','mbid',?1,'t1')", [mbid])?;
+        // Stored by the public artwork adapter: no reference object, only the artist it was found for.
+        let fact = json!({"field":"artwork","scope":"artist","targetId":"00000000-0000-0000-0000-000000000000",
+            "resource":"https://upload.wikimedia.org/wikipedia/commons/a/ab/Portrait.jpg",
+            "providerContext":"granted",
+            "usage":{"display":true,"cache":true,"crossSource":true,"export":true}});
+        tx.execute("INSERT INTO metadata_facts VALUES('t1','public-artwork','artwork','artist',?1)", [fact.to_string()])?;
+        Ok(())
+    })
+    .unwrap();
+    let artists = || browser.collection_artwork(Kind::Artists).unwrap().1;
+    browser.set_provider_contexts([("public-artwork".into(), "granted".into())].into());
+    // A portrait of some other MusicBrainz artist is never shown.
+    assert!(artists().is_empty());
+    db.write(|tx| {
+        tx.execute("UPDATE metadata_facts SET payload=json_set(payload,'$.targetId',?1)", [mbid])?;
+        Ok(())
+    })
+    .unwrap();
+    let pictures = artists();
+    assert_eq!(pictures.len(), 1);
+    assert!(matches!(pictures.values().next(), Some(Picture::Provider(url)) if url.ends_with("/Portrait.jpg")));
+    // Still bound to the current permission receipt.
+    browser.set_provider_contexts([("public-artwork".into(), "withdrawn".into())].into());
+    assert!(artists().is_empty());
+    // Album covers are not read this way.
+    assert!(browser.collection_artwork(Kind::Albums).unwrap().1.is_empty());
+}

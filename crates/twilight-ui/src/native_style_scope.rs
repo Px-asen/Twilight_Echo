@@ -803,6 +803,14 @@ impl<E> NativeStyleScope<E> {
         self.root = Some(context);
         self
     }
+    /// Classic already inherits the shell document. In Nova, recreate its
+    /// ancestry locally without allowing selectors to match sibling pages.
+    pub fn playback_document(self, theme: Option<&ActiveThemeState>) -> Self {
+        match theme.and_then(|t| t.playback_override.as_deref()).and_then(StyleContext::from_theme) {
+            Some(document) => self.document(document.descendant(Element::new("div", &["app-shell"]))),
+            None => self,
+        }
+    }
 }
 impl<E: Styled> Styled for NativeStyleScope<E> {
     fn style(&mut self) -> &mut StyleRefinement {

@@ -11,7 +11,7 @@ use crate::package::{
 };
 use crate::proxy::ProxyAwareHttpClient;
 use crate::runtime::coordinator::{
-    DEFAULT_HOST_IDLE_HIBERNATE_MS, PluginHostIdleTracker, PluginRpcCoordinator,
+    DEFAULT_HOST_IDLE_HIBERNATE_MS, PluginHostIdleTracker, PluginRpcCoordinator, RpcCircuit,
 };
 use crate::runtime::host_api::async_trait_shim::{HostServices, NoopHostServices};
 use crate::runtime::host_api::{
@@ -136,6 +136,27 @@ pub struct ProviderCallOptions {
     pub priority: RpcPriority,
     pub timeout_override: Option<Duration>,
     pub metadata_signal: bool,
+}
+
+// Login and cloud uploads also use the cancellable bridge. Only the caller
+// knows whether a search is for the foreground, library enrichment or an MV.
+#[derive(Clone, Copy)]
+enum ProviderCall {
+    Regular,
+    Cancellable,
+    Metadata,
+    MovieSearch,
+}
+
+impl ProviderCall {
+    fn circuit(self, method: &str) -> RpcCircuit {
+        match self {
+            Self::Metadata => RpcCircuit::Metadata,
+            Self::MovieSearch => RpcCircuit::Movie,
+            _ if method == "getTrackMv" => RpcCircuit::Movie,
+            _ => RpcCircuit::Plugin,
+        }
+    }
 }
 
 /// Dropping a metadata RPC notifies only that invocation. Other requests in the same
@@ -713,7 +734,7 @@ impl SandboxedPluginInstance {
         let args_json = serde_json::to_string(args)?;
 
         self.coordinator
-            .execute(idempotency_key, || async {
+            .execute_scoped(ProviderCall::Regular.circuit(method), idempotency_key, || async {
                 self.call_js_bridge(
                     "__invokeProvider",
                     json!([provider_owned, method_owned, args_json]),
@@ -2088,50 +2109,27 @@ impl ActivePluginRuntime {
         method: &str,
         args: &[Value],
         idempotency_key: Option<&str>,
-        metadata_signal: bool,
+        call: ProviderCall,
         timeout: Duration,
     ) -> Result<Value> {
         let args_json = serde_json::to_string(args)?;
+        let circuit = call.circuit(method);
+        let (bridge, input) = if matches!(call, ProviderCall::Cancellable | ProviderCall::Metadata) {
+            ("__invokeMetadataProvider", json!([provider_id, method, args_json, idempotency_key]))
+        } else {
+            ("__invokeProvider", json!([provider_id, method, args_json]))
+        };
         match &self.kind {
-            ActiveRuntimeKind::Worker(w) => {
-                if metadata_signal {
-                    let input = json!([provider_id, method, args_json, idempotency_key]);
-                    w.coordinator()
-                        .execute(idempotency_key, || {
-                            w.call_js_bridge("__invokeMetadataProvider", input, Some(timeout))
-                        })
-                        .await
-                } else {
-                    let input = json!([provider_id, method, args_json]);
-                    w.coordinator()
-                        .execute(idempotency_key, || {
-                            w.call_js_bridge("__invokeProvider", input, Some(timeout))
-                        })
-                        .await
-                }
-            }
-            ActiveRuntimeKind::InProcess(i) => {
-                if metadata_signal {
-                    let input = json!([provider_id, method, args_json, idempotency_key]);
-                    i.coordinator
-                        .execute(idempotency_key, || {
-                            i.call_js_bridge_inner(
-                                None,
-                                "__invokeMetadataProvider",
-                                input,
-                                Some(timeout),
-                            )
-                        })
-                        .await
-                } else {
-                    let input = json!([provider_id, method, args_json]);
-                    i.coordinator
-                        .execute(idempotency_key, || {
-                            i.call_js_bridge_inner(None, "__invokeProvider", input, Some(timeout))
-                        })
-                        .await
-                }
-            }
+            ActiveRuntimeKind::Worker(w) => w.coordinator()
+                .execute_scoped(circuit, idempotency_key, || {
+                    w.call_js_bridge(bridge, input, Some(timeout))
+                })
+                .await,
+            ActiveRuntimeKind::InProcess(i) => i.coordinator
+                .execute_scoped(circuit, idempotency_key, || {
+                    i.call_js_bridge_inner(None, bridge, input, Some(timeout))
+                })
+                .await,
         }
     }
 
@@ -3844,7 +3842,7 @@ impl PluginManager {
         if self.account_generation(plugin,provider).await!=Some(generation) {
             return Err(PluginError::InvalidInput("音源或账号已变化，请重新打开歌单".into()));
         }
-        self.provider_call_with_options(plugin,provider,method,args,None,false,None).await
+        self.provider_call_with_options(plugin,provider,method,args,None,ProviderCall::Regular,None).await
     }
 
     /// This operation is called only by the desktop account form. An ordinary
@@ -3883,7 +3881,7 @@ impl PluginManager {
                 method,
                 args,
                 options.idempotency_key.as_deref(),
-                options.metadata_signal,
+                if options.metadata_signal { ProviderCall::Cancellable } else { ProviderCall::Regular },
                 options.timeout_override,
             )
             .await?;
@@ -3996,6 +3994,14 @@ impl PluginManager {
         Err(PluginError::Security("音源返回的播放地址未获授权".into()))
     }
 
+    pub(crate) async fn search_movie_songs(
+        &self, plugin: &str, provider: &str, args: &[Value],
+    ) -> Result<Value> {
+        self.provider_call_with_options(
+            plugin, provider, "searchSongs", args, None, ProviderCall::MovieSearch, None,
+        ).await
+    }
+
     /// Resolve a movie through an enabled provider and return host-owned media capabilities.
     /// The provider URL and optional CDN Referer never enter a core snapshot or renderer DTO.
     pub async fn resolve_provider_movie(
@@ -4048,7 +4054,7 @@ impl PluginManager {
         let gate=self.account_call_gate(plugin,provider).await;
         let _account=gate.write().await;
         let value = self
-            .provider_call_with_options(plugin, provider, method, &[], None, true, None)
+            .provider_call_with_options(plugin, provider, method, &[], None, ProviderCall::Cancellable, None)
             .await?;
         if value["loggedIn"] != false
             && let Some(stamp) = self
@@ -4083,7 +4089,7 @@ impl PluginManager {
             method,
             args,
             key,
-            true,
+            ProviderCall::Cancellable,
             None,
         )
         .await
@@ -4097,7 +4103,7 @@ impl PluginManager {
         method: &str,
         args: &[Value],
     ) -> Result<Value> {
-        self.provider_call_with_options(plugin_id, provider_id, method, args, None, true, None)
+        self.provider_call_with_options(plugin_id, provider_id, method, args, None, ProviderCall::Metadata, None)
             .await
     }
 
@@ -4109,7 +4115,7 @@ impl PluginManager {
         method: &str,
         args: &[Value],
         key: Option<&str>,
-        metadata: bool,
+        invocation: ProviderCall,
         timeout_override: Option<Duration>,
     ) -> Result<Value> {
         self.inner.idle_tracker.lock().unwrap().begin_rpc(
@@ -4125,7 +4131,7 @@ impl PluginManager {
         );
         let scope=rt.selfhost.as_ref().map(|b|b.generation()).transpose()?;
         if method=="getPlaybackUrl" && let (Some(b),Some(t))=(&rt.selfhost,args.first()){b.check_record_origin(t)?;}
-        let call=rt.provider_call(provider_id,method,args,key,metadata,timeout).await;
+        let call=rt.provider_call(provider_id,method,args,key,invocation,timeout).await;
         #[cfg(feature="provider-fixtures")] if plugin_id=="com.twilightecho.provider.qqmusic" && call.is_err(){self.inner.http.qq_fixture_record(method);}
         let mut result=call?;
         if let (Some(g),Some(b))=(scope,&rt.selfhost) && b.generation()?!=g{return Err(PluginError::Security("自建服务器授权已变化".into()));}

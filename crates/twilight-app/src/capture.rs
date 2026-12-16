@@ -31,6 +31,32 @@ pub fn extract_window_hwnd(window: &Window) -> Option<windows::Win32::Foundation
     }
 }
 
+/// GPU readback excludes the native frame, so check the HWND as well as the image.
+#[cfg(all(windows, feature = "visual-tests"))]
+pub fn ensure_frameless_popup(window: &Window) -> anyhow::Result<gpui::Size<gpui::DevicePixels>> {
+    use windows::Win32::{Foundation::RECT, UI::WindowsAndMessaging::*};
+    let hwnd = extract_window_hwnd(window).context("popup HWND")?;
+    let (mut outer, mut client) = (RECT::default(), RECT::default());
+    let style = unsafe {
+        GetWindowRect(hwnd, &mut outer)?;
+        GetClientRect(hwnd, &mut client)?;
+        GetWindowLongPtrW(hwnd, GWL_STYLE) as u32
+    };
+    let width = outer.right - outer.left;
+    let height = outer.bottom - outer.top;
+    anyhow::ensure!(
+        style & WS_POPUP.0 != 0
+            && style & (WS_CAPTION | WS_THICKFRAME).0 == 0
+            && width == client.right
+            && height == client.bottom
+            && width > 0
+            && height > 0,
+        "expected a frameless popup, style={style:#010x}, outer={width}x{height}, client={}x{}",
+        client.right, client.bottom
+    );
+    Ok(gpui::size(gpui::DevicePixels(width), gpui::DevicePixels(height)))
+}
+
 /// Presents a probe-owned window outside the desktop without activating it. Motion
 /// policy sees a presented window; the user's foreground window and pointer stay put.
 #[cfg(all(windows, feature = "visual-tests"))]

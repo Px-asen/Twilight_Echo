@@ -2196,17 +2196,16 @@ impl RenderOnce for BohrSelect {
                 ),
             );
 
+        let mut menu_background = self.menu_background;
         if self.settings_style {
             let dark = theme.is_none_or(|theme| theme.palette.is_dark);
+            let surface = gpui::rgb(if dark { 0x181818 } else { 0xffffff });
+            menu_background.get_or_insert(surface.into());
             trigger = trigger
                 .h(px(36.))
                 .rounded(px(8.))
                 .font_weight(gpui::FontWeight::MEDIUM)
-                .bg(if dark {
-                    gpui::rgb(0x181818)
-                } else {
-                    gpui::rgb(0xffffff)
-                })
+                .bg(surface)
                 .text_color(if dark {
                     gpui::rgb(0xf7f7f2)
                 } else {
@@ -2317,7 +2316,7 @@ impl RenderOnce for BohrSelect {
                 .padding(px(4.0))
                 .min_w(px(160.0))
                 .gap(px(2.0));
-            if let Some(background) = self.menu_background {
+            if let Some(background) = menu_background {
                 pop = pop.use_glass(false).bg(background);
             }
 

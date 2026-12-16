@@ -1,1 +1,26 @@
+#include "nova-version.h"
+
 1 ICON "../../build/icon.ico"
+
+1 VERSIONINFO
+FILEVERSION TE_VERSION
+PRODUCTVERSION TE_VERSION
+FILEOS 0x40004L
+FILETYPE 0x1L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "TwilightEcho Nova"
+            VALUE "FileVersion", TE_VERSION_STRING
+            VALUE "OriginalFilename", "twilight-echo-gpui.exe"
+            VALUE "ProductName", "TwilightEcho Nova"
+            VALUE "ProductVersion", TE_VERSION_STRING
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

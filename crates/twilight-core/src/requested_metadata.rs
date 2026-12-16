@@ -5,6 +5,17 @@ use twilight_db::metadata_work::{self, Command};
 use twilight_plugins::metadata_realm::{MetadataPort, MetadataRealm, public_request};
 #[path = "requested_metadata_health.rs"]
 mod health;
+#[path = "requested_metadata_apple.rs"]
+mod apple;
+#[path = "requested_metadata_isrc.rs"]
+mod isrc;
+#[path = "requested_metadata_acoustid.rs"]
+mod acoustid;
+#[path = "requested_metadata_apple_artist.rs"]
+mod apple_artist;
+#[path = "requested_metadata_ncm_artist.rs"]
+mod ncm_artist;
+pub(super) use apple::AppleWork;
 
 pub(super) struct Owner {
     pub(super) realm: Arc<MetadataRealm>,
@@ -52,6 +63,8 @@ impl TwilightRuntime {
         if self.metadata_stopped.load(Ordering::Acquire) {
             return Ok(());
         }
+        // Exact store IDs from the files need no search; settle them alongside the realm.
+        self.refresh_apple_identities();
         let p = self.app.settings().snapshot().music_identification;
         let existing = self
             .requested_metadata
@@ -505,6 +518,11 @@ fn provider_failure_for(
     locale: crate::i18n::AppLocale,
 ) -> &'static str {
     if id == "ncm" {
+        // An open breaker is the host backing off after repeated upstream
+        // throttling; it must be retried after the cooldown, not failed.
+        if matches!(error, PluginError::CircuitOpen(_)) {
+            return "NCM_METADATA_RATE_LIMITED";
+        }
         let message = error.to_string();
         if [
             "NCM_METADATA_RATE_LIMITED",
@@ -547,5 +565,8 @@ mod tests {
             provider_failure("ncm", &PluginError::Network("account 14290".into())),
             "资料来源未能完成请求"
         );
+        let open = || PluginError::CircuitOpen("metadata circuit breaker open (9ms remaining)".into());
+        assert_eq!(provider_failure("ncm", &open()), "NCM_METADATA_RATE_LIMITED");
+        assert_eq!(provider_failure("other", &open()), "资料来源未能完成请求");
     }
 }

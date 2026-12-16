@@ -1,19 +1,22 @@
-<h1 align="center">Twilight Echo</h1>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/readme/banner-dark.svg" />
+    <img src="./assets/readme/banner-light.svg" width="100%" alt="TwilightEcho Nova" />
+  </picture>
+</p>
+
+<h3 align="center">Collect the music you love, and find the next song you'll fall for.</h3>
 
 <p align="center">
-  <img src="./assets/logo.png" width="480" alt="Twilight Echo Logo" />
+  An open-source desktop music player · rebuilt natively in Rust + GPUI · with the new Nova interface<br />
+  <sub>Big local libraries / online discovery / immersive lyrics / HiFi audio and tuning</sub>
 </p>
 
 <p align="center">
-  <strong>Cherish the music you love, and discover your next favorite track.</strong><br />
-  An open-source desktop music player uniting large-scale local library management, online music discovery, immersive lyrics, 2D/3D theme customization, and audiophile-grade HiFi tuning.
-</p>
-
-<p align="center">
-  <a href="https://github.com/Px-asen/Twilight_Echo/releases/latest"><img alt="Latest Release" src="https://img.shields.io/github/v/release/Px-asen/Twilight_Echo?display_name=tag&style=flat-square&color=8b5cf6" /></a>
-  <img alt="GPUI desktop: Windows x64" src="https://img.shields.io/badge/GPUI%20Desktop-Windows%20x64-2563eb?style=flat-square" />
-  <a href="#community--feedback"><img alt="Official QQ Group 1093775290" src="https://img.shields.io/badge/QQ%20Group-1093775290-0ea5e9?style=flat-square&logo=tencentqq&logoColor=white" /></a>
-  <a href="./LICENSE"><img alt="Apache 2.0 License" src="https://img.shields.io/badge/license-Apache--2.0-64748b?style=flat-square" /></a>
+  <a href="https://github.com/Px-asen/Twilight_Echo/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/Px-asen/Twilight_Echo?display_name=tag&style=flat-square&color=e0609e&label=release" /></a>
+  <img alt="Rust · GPUI · Windows x64" src="https://img.shields.io/badge/Rust%20%C2%B7%20GPUI-Windows%20x64-8b6fd6?style=flat-square&logo=rust&logoColor=white" />
+  <a href="#community"><img alt="QQ group 1093775290" src="https://img.shields.io/badge/QQ%20group-1093775290-4c83d9?style=flat-square&logo=tencentqq&logoColor=white" /></a>
+  <a href="./LICENSE"><img alt="Apache 2.0 license" src="https://img.shields.io/badge/license-Apache--2.0-64748b?style=flat-square" /></a>
 </p>
 
 <p align="center">
@@ -21,239 +24,302 @@
 </p>
 
 <p align="center">
-  <a href="#download--installation"><strong>Download &amp; Installation</strong></a>
-  · <a href="#interface-preview">Interface Preview</a>
-  · <a href="#key-features">Key Features</a>
-  · <a href="#quick-start">Quick Start</a>
-  · <a href="#faq">FAQ</a>
-  · <a href="https://github.com/Px-asen/Twilight_Echo/issues">Feedback</a>
+  <a href="#download"><strong>Download</strong></a>
+  &nbsp;·&nbsp; <a href="#design">01 Design</a>
+  &nbsp;·&nbsp; <a href="#listen">02 Listen</a>
+  &nbsp;·&nbsp; <a href="#library">03 Library</a>
+  &nbsp;·&nbsp; <a href="#discover">04 Discover</a>
+  &nbsp;·&nbsp; <a href="#more">05 More</a>
+  &nbsp;·&nbsp; <a href="#faq">FAQ</a>
 </p>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/readme/hero-dark.webp" />
+  <img src="./assets/readme/hero-light.webp" width="100%" alt="Nova home page: now-playing card, halftone cover, library stats row and recently added" />
+</picture>
 
 <p align="center">
-  💬 <strong>Official User Community (QQ Group): <code>1093775290</code></strong> — Share audio tuning tips, join preview testing, and get extra music provider &amp; theme extensions!
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/readme/stats-en-dark.svg" />
+    <img src="./assets/readme/stats-en-light.svg" width="100%" alt="2 interface styles · 3-hue cover palette · 32-band parametric EQ · 4 network source protocols" />
+  </picture>
 </p>
 
-![Twilight Echo Local Library Home: Vinyl-style Now Playing, Collection Stats, and Recently Added Lossless Albums](./assets/screenshots/local-dashboard-light.png)
+<br />
 
-<p align="center"><sub>From lossless treasures on your hard drive to fresh daily discoveries—let music accompany every moment of your day, your way.</sub></p>
+## <a name="design" href="#design"><img src="./assets/readme/no-01.svg" height="28" alt="01" /></a> Every page is a record poster
 
----
+Nova is the interface Twilight Echo was redesigned around after moving to Rust + GPUI. Instead of filling the window with rows of identical cards, it lays out each page the way you'd lay out a record poster: one big title, one row of numbers, and a cover printed in halftone dots.
 
-## Interface Preview
+<a href="./assets/readme/wall.webp"><img src="./assets/readme/wall.webp" width="100%" alt="Four Nova pages: album, playlist, genre poster wall and artist" /></a>
 
-### Immersive Lyrics & 2D/3D Theme Customization
+<p align="center"><sub>Album · Playlist · Genres · Artist</sub></p>
 
-Dynamic cover-art ambient lighting blends seamlessly with bilingual synchronized lyrics; in the new Custom Theme Studio, inspect and fine-tune every window detail in real time with interactive 2D/3D spatial preview.
+<p>
+  <img src="./assets/readme/mark-dot.svg" width="14" height="14" alt="" /> <strong>The cover sets the colors</strong><br />
+  Nova pulls up to three hues from the cover that's playing, and the title card, buttons, progress bar and dots all follow. Light and dark are tuned separately, and colors blend smoothly when the track changes.
+</p>
 
-![Immersive Now Playing: Dynamic Cover Color Extraction and Bilingual Synchronized Lyrics](./assets/screenshots/immersive-lyrics.png)
+<p>
+  <img src="./assets/readme/mark-dome.svg" width="14" height="14" alt="" /> <strong>Printed in dots</strong><br />
+  Covers are turned into hexagonal halftone dots on the hero cards. The calendar digits on Discover Home, the footer wordmark and the chapter numbers in this README all use the same dot matrix.
+</p>
+
+<p>
+  <img src="./assets/readme/mark-wedge.svg" width="14" height="14" alt="" /> <strong>Poster layouts</strong><br />
+  Big titles sit over a stats row like Library · Duration · Listened · Streak. Album pages get a record and a tonearm, artist pages get a halo of dots, and folders show the covers inside them.
+</p>
+
+<p>
+  <img src="./assets/readme/mark-ring.svg" width="14" height="14" alt="" /> <strong>Switch back to Classic any time</strong><br />
+  Nova and Classic share one library, one set of playlists and one set of settings. Switch in <em>Settings → General → Interface style</em> and it takes effect right away.
+</p>
+
+## <a name="listen" href="#listen"><img src="./assets/readme/no-02.svg" height="28" alt="02" /></a> Listen: lyrics, sound and tuning
+
+<a href="./assets/readme/listen.webp"><img src="./assets/readme/listen.webp" width="100%" alt="Immersive player page and HiFi console decoding DSD64 with a bit-perfect signal path" /></a>
+
+<p align="center"><sub>Immersive player page · the HiFi console decoding DSD64 with a bit-perfect signal path</sub></p>
 
 <table>
   <tr>
-    <td width="50%"><a href="./assets/screenshots/local-library-light.png"><img src="./assets/screenshots/local-library-light.png" alt="Local Music Library: Library Tags, Focus Queries, and Lossless Track List" /></a></td>
-    <td width="50%"><a href="./assets/screenshots/home-dashboard.png"><img src="./assets/screenshots/home-dashboard.png" alt="Music Home Dashboard: Now Playing, Playlist Discovery, Radio & Podcasts, and Recently Played" /></a></td>
+    <td width="50%" valign="top">
+      <h4><img src="./assets/readme/mark-dot.svg" width="14" height="14" alt="" /> Immersive lyrics</h4>
+      <p><code>Line / word sync</code> <code>TTML</code> <code>Romanization</code></p>
+      <p>The player background glows with colors from the cover, and original lyrics, translations and romanization sit on separate layers. You can turn on a background MV when you want one. Desktop lyrics come in horizontal and vertical layouts, alongside a dynamic island and a mini player.</p>
+    </td>
+    <td width="50%" valign="top">
+      <h4><img src="./assets/readme/mark-dome.svg" width="14" height="14" alt="" /> HiFi audio engine</h4>
+      <p><code>WASAPI exclusive</code> <code>Native DSD</code> <code>Bit-perfect</code></p>
+      <p>WASAPI shared and exclusive output, high-quality resampling, and native DSD playback for DSF / DFF / SACD ISO. The HiFi console at the far right of the player bar shows the live source → processing → output path and tells you whether it's bit-perfect.</p>
+      <p><sub>ASIO and PCM→DSD conversion are still experimental and haven't been verified on real hardware yet.</sub></p>
+    </td>
   </tr>
   <tr>
-    <td align="center"><strong>All Songs</strong> · Library Tags, Focus Filters & Instant Search</td>
-    <td align="center"><strong>Music Dashboard</strong> · Now Playing, Online Discovery & Recently Played</td>
-  </tr>
-  <tr>
-    <td width="50%"><a href="./assets/screenshots/theme-studio.png"><img src="./assets/screenshots/theme-studio.png" alt="Custom Theme Studio: 2D/3D Spatial Preview and Full-Window Component Customization" /></a></td>
-    <td width="50%"><a href="./assets/screenshots/streaming-playlist.png"><img src="./assets/screenshots/streaming-playlist.png" alt="Daily Recommendation Playlist: Track List and Playback Controls" /></a></td>
-  </tr>
-  <tr>
-    <td align="center"><strong>Custom Theme Studio</strong> · 2D/3D Spatial Preview & <code>.tep</code> Theme Export</td>
-    <td align="center"><strong>Daily Mix Playlist</strong> · In-playlist Search, One-click Play & Discovery</td>
+    <td valign="top">
+      <h4><img src="./assets/readme/mark-wedge.svg" width="14" height="14" alt="" /> Twilight EQ and DSP workspace</h4>
+      <p><code>32-band parametric EQ</code> <code>AutoEQ · OPRA</code> <code>VST3</code></p>
+      <p>Up to 32 bands of parametric EQ with a live spectrum and headphone correction. The modular effects chain can host VST3 plugins, and loudness-matched A/B snapshots let you compare before and after.</p>
+    </td>
+    <td valign="top">
+      <h4><img src="./assets/readme/mark-ring.svg" width="14" height="14" alt="" /> AutoMix and Afterglow Mode</h4>
+      <p><code>Natural / DJ transitions</code> <code>Vocal · bass stems</code> <code>Afterglow Mode</code></p>
+      <p>Beyond gapless playback and crossfades, Twilight AutoMix offers natural and beat-matched DJ transitions, with an optional vocal/bass stem pack that runs on CPU or GPU. Afterglow Mode frees rendering resources when you close the window and leaves the audio engine playing.</p>
+    </td>
   </tr>
 </table>
 
-### Professional Audio Workstation & Extensions
+## <a name="library" href="#library"><img src="./assets/readme/no-03.svg" height="28" alt="03" /></a> Library: big collections, kept in order
+
+<a href="./assets/readme/library.webp"><img src="./assets/readme/library.webp" width="100%" alt="All Songs and Folders: library stats, quality badges, filters and colored folders showing their covers" /></a>
+
+<p align="center"><sub>All Songs · Folders</sub></p>
+
+- **Live folder watching**: add as many music folders as you like, and file changes sync to the library automatically.
+- **Six ways to browse**: by song, album, artist, playlist, folder and genre, with a quality badge on every track.
+- **Focus queries**: beyond filters, you can combine several conditions into one query.
+- **Tidy-up tools**: artist profiles, album ratings and preferences, batch tag editing, plus maintenance tools such as re-reading tags and library management.
+- **Whole-disc rips**: automatic CUE splitting, and SACD ISO images go straight into the library.
+
+| Category | Formats |
+| :--- | :--- |
+| **Lossless** | FLAC · WAV · AIFF · ALAC · APE · WavPack (WV) |
+| **DSD** | DSF · DFF · SACD ISO |
+| **Lossy and containers** | MP3 · AAC · M4A · OGG · Opus · WMA · MP4 · WebM |
+
+## <a name="discover" href="#discover"><img src="./assets/readme/no-04.svg" height="28" alt="04" /></a> Discover: online, network sources and radio
+
+<a href="./assets/readme/discover.webp"><img src="./assets/readme/discover.webp" width="100%" alt="Discover Home and My Music Library: dot-matrix calendar, daily picks, private FM, Heart Mode and listening rankings" /></a>
+
+<p align="center"><sub>Discover Home · My Music Library</sub></p>
+
+Music from beyond your disk lives in the same window, and search returns local and online tracks together.
+
+- **NetEase Cloud Music**: the built-in plugin brings daily picks, private FM, private radar, Heart Mode, Cloud Drive and listening rankings. Discover Home prints the date on its card in dot-matrix digits.
+- **Network sources**: WebDAV · SMB · SFTP · FTP. Stream music from your NAS without downloading it first.
+- **Radio & Podcasts**: listen to internet radio and subscribe to RSS podcasts.
+- **More sources**: install third-party source plugins from Extensions.
+
+## <a name="more" href="#more"><img src="./assets/readme/no-05.svg" height="28" alt="05" /></a> More details
 
 <table>
   <tr>
-    <td width="50%"><a href="./assets/screenshots/dsp-processor.png"><img src="./assets/screenshots/dsp-processor.png" alt="Audio Workstation: Direct Passthrough, Headroom Management, Upsampling Policies, and Buffer Control" /></a></td>
-    <td width="50%"><a href="./assets/screenshots/parametric-equalizer.png"><img src="./assets/screenshots/parametric-equalizer.png" alt="Twilight EQ: 32-Band Parametric Equalizer with Real-time Spectrum" /></a></td>
+    <td nowrap><kbd>Ctrl</kbd> + <kbd>K</kbd></td>
+    <td>Command Palette: jump to any song, playlist, page or setting</td>
   </tr>
   <tr>
-    <td align="center"><strong>Audio Workstation</strong> · Signal Path, Upsampling Policy, SoX Resampling & Buffer Control</td>
-    <td align="center"><strong>Twilight EQ</strong> · 32-Band Parametric EQ, Real-time Spectrum & AutoEQ Profiles</td>
+    <td nowrap><strong>Listening Stats</strong></td>
+    <td>Listening reports and a stats dashboard with trends and top artists and tracks</td>
+  </tr>
+  <tr>
+    <td nowrap><strong>Playback control</strong></td>
+    <td>Named queues, bookmarks, playback speed, A-B loop and a sleep timer</td>
+  </tr>
+  <tr>
+    <td nowrap><strong>Control from anywhere</strong></td>
+    <td>Global hotkeys and LAN remote control</td>
+  </tr>
+  <tr>
+    <td nowrap><strong>Look and fonts</strong></td>
+    <td>Light and dark themes plus the cover accent, and any Chinese, English or Japanese font on your system. In Classic, Theme Studio adds 2D/3D previews and exports <code>.tep</code> themes</td>
+  </tr>
+  <tr>
+    <td nowrap><strong>Extensions</strong></td>
+    <td>Install and manage third-party sources, themes, full interfaces and sidebar widgets</td>
+  </tr>
+  <tr>
+    <td nowrap><strong>Backup & migration</strong></td>
+    <td>Take playlists, queues, tags, bookmarks and listening history to a new PC, and remap old paths to new folders in one step</td>
+  </tr>
+  <tr>
+    <td nowrap><strong>Native and isolated</strong></td>
+    <td>GPUI draws the interface straight on the GPU with no Electron, and the audio engine and plugins each run in their own subprocess</td>
   </tr>
 </table>
 
 <details>
-<summary><strong>View More Screenshots: Streaming Home, Acoustic Visualizer & Extension Center</strong></summary>
+<summary><strong>More full-size screenshots</strong></summary>
 
 <br />
 
 <table>
   <tr>
-    <td width="50%"><a href="./assets/screenshots/streaming-home.png"><img src="./assets/screenshots/streaming-home.png" alt="Streaming Home: Daily Mix and Personal FM" /></a></td>
-    <td width="50%"><a href="./assets/screenshots/audio-visualizer.png"><img src="./assets/screenshots/audio-visualizer.png" alt="Audio Spectrum, Waveform, and Loudness Visualizer" /></a></td>
+    <td width="50%"><a href="./assets/screenshots/nova/album.webp"><img src="./assets/screenshots/nova/album.webp" alt="Album page: record and tonearm, format badges, notes, rating and preferences" /></a></td>
+    <td width="50%"><a href="./assets/screenshots/nova/artist.webp"><img src="./assets/screenshots/nova/artist.webp" alt="Artist page: dot halo, the people behind the music and your local collection" /></a></td>
   </tr>
   <tr>
-    <td align="center"><strong>Streaming Hub</strong> · Daily Mix, Personal Roaming & Curated Playlists</td>
-    <td align="center"><strong>Acoustic Visualizer</strong> · Real-time Spectrum, Dynamic Range & Loudness Telemetry</td>
+    <td align="center"><sub><strong>Album</strong> · record and tonearm, format badges, rating and preferences</sub></td>
+    <td align="center"><sub><strong>Artist</strong> · dot halo, the people behind the music, your collection</sub></td>
   </tr>
   <tr>
-    <td width="50%" colspan="2" align="center"><a href="./assets/screenshots/extension-center.png"><img src="./assets/screenshots/extension-center.png" width="75%" alt="Extension Center: Browse and Manage Plugins" /></a></td>
+    <td><a href="./assets/screenshots/nova/liked-playlist.webp"><img src="./assets/screenshots/nova/liked-playlist.webp" alt="Playlist page: wave hero, play all, shuffle, Heart Mode and in-playlist search" /></a></td>
+    <td><a href="./assets/screenshots/nova/genres-dark.webp"><img src="./assets/screenshots/nova/genres-dark.webp" alt="Genres: a colorful halftone poster wall sorted by song count (dark)" /></a></td>
   </tr>
   <tr>
-    <td colspan="2" align="center"><strong>Extension Center</strong> · Manage Music Providers, Themes & Utility Plugins</td>
+    <td align="center"><sub><strong>Playlist</strong> · wave hero, Heart Mode and in-playlist search</sub></td>
+    <td align="center"><sub><strong>Genres</strong> · a halftone poster wall in dark mode</sub></td>
+  </tr>
+  <tr>
+    <td><a href="./assets/screenshots/nova/settings-appearance.webp"><img src="./assets/screenshots/nova/settings-appearance.webp" alt="Settings · Appearance: theme and colors, cover accent, custom themes and interface style" /></a></td>
+    <td><a href="./assets/screenshots/nova/signal-path-light.webp"><img src="./assets/screenshots/nova/signal-path-light.webp" alt="HiFi console decoding DSD64 with a bit-perfect signal path" /></a></td>
+  </tr>
+  <tr>
+    <td align="center"><sub><strong>Settings</strong> · each section has its own colors and illustration</sub></td>
+    <td align="center"><sub><strong>HiFi console</strong> · source → processing → output</sub></td>
   </tr>
 </table>
 
 </details>
 
----
+<br />
 
-## Key Features
+## <a name="download" href="#download"><img src="./assets/readme/mark-dot.svg" width="22" height="22" alt="" /></a> Download
 
-<table>
-  <tr>
-    <td width="50%" valign="top">
-      <h3>🎵 Effortless Local Library Organization</h3>
-      <p>Real-time multi-folder watching, custom library tags, <strong>Focus multi-condition queries</strong>, and instant browsing across 100,000+ tracks. Complete with rich artist profiles, smart metadata identification, batch tag editing, duplicate cleanup, library health diagnostics, and automatic CUE sheet splitting.</p>
-    </td>
-    <td width="50%" valign="top">
-      <h3>🔎 Unified Online & Network Music Sources</h3>
-      <p>Search across local and online tracks, albums, artists, and playlists in one place. Stream directly from your home NAS via <strong>WebDAV, SMB, SFTP, and FTP</strong>, listen to internet radio stations, subscribe to RSS podcasts, or expand your sources through community plugins.</p>
-    </td>
-  </tr>
-  <tr>
-    <td valign="top">
-      <h3>✨ Immersive Bilingual Lyrics & Desktop Companion</h3>
-      <p>Line-by-line and word-by-word synchronized lyrics with full TTML support, displaying original lyrics, translations, and romanization in clean layers. Enjoy dynamic cover-art backdrops, full system font customization (CJK & Latin), lyric timing offset controls, standalone desktop lyrics, and Dynamic Island mode.</p>
-    </td>
-    <td valign="top">
-      <h3>🎨 2D/3D Custom Theme Studio</h3>
-      <p>Choose between light and dark modes, dynamic cover palettes, frosted glass, and liquid glass materials. With the interactive <strong>2D/3D Custom Theme Studio</strong>, inspect and fine-tune window frames, backgrounds, controls, sidebars, title bars, player bars, cards, typography, and colors in real time—then export your creation as a shareable <code>.tep</code> package.</p>
-    </td>
-  </tr>
-  <tr>
-    <td valign="top">
-      <h3>🎧 Audiophile HiFi Engine & DSP Workstation</h3>
-      <p>Native audio engine with WASAPI Shared & Exclusive output, PCM sample-rate conversion (PCM SRC), and DSD playback. ASIO and experimental PCM-to-DSD64/128/256 output still need real-device validation. Equipped with a <strong>32-band Parametric Equalizer (Twilight EQ)</strong>, OPRA / AutoEQ headphone compensation, modular DSP rack, loudness-matched A/B snapshots, and 2000-point waveform analysis.</p>
-    </td>
-    <td valign="top">
-      <h3>🎚️ Twilight AutoMix & Afterglow Mode</h3>
-      <p>Configure gapless playback, crossfading, or <strong>Twilight AutoMix</strong> (with Natural and DJ beat-matching modes, plus optional AI vocal/bass stem separation packs). Activate <strong>Afterglow Mode</strong> to unload the UI renderer and free up RAM while the native audio engine continues playing without interruption.</p>
-    </td>
-  </tr>
-  <tr>
-    <td valign="top">
-      <h3>📊 Listening Analytics & Versatile Playback</h3>
-      <p>Track your 7 / 30 / 90-day listening trends, activity calendar, and top tracks & artists on the Statistics Dashboard. Save named queues, set audio bookmarks, adjust speed & pitch independently, loop A-B segments, set sleep timers, and control playback across devices on your local network.</p>
-    </td>
-    <td valign="top">
-      <h3>🧩 Open Plugin Ecosystem & Personal Backup</h3>
-      <p>Install music providers, custom themes, and utility extensions (<code>.tep</code>) from the Extension Center. Moving to a new PC? Export a comprehensive personal backup covering playlists, queues, tags, bookmarks, and listening history, with interactive directory mapping upon restore.</p>
-    </td>
-  </tr>
-</table>
+Nova (the GPUI build) currently supports **Windows x64**.
 
----
+- **Portable**: download the GPUI portable ZIP from [Releases](https://github.com/Px-asen/Twilight_Echo/releases), extract the whole archive into a new folder and run `TwilightEcho-GPUI\twilight-echo-gpui.exe`. Don't move the EXE away from the DLLs, audio subprocess and resource folders next to it. Web sign-in and HTML plugin pages use the Microsoft Edge WebView2 Runtime that comes with Windows when they need it.
+- **Installer**: download `TwilightEcho-GPUI-<version>-x64-setup.exe`. It installs for the current user, and you can check for updates inside the app afterwards.
+- **Build from source**: see the [GPUI portable guide](./docs/GPUI_PORTABLE.md) for the full steps to build the ZIP and the installer.
 
-## Download & Installation
+<sub>Still on the legacy Electron version? Its installers are on the [v2.0.2 release page](https://github.com/Px-asen/Twilight_Echo/releases/tag/v2.0.2). On Arch Linux, install the [community AUR package](https://aur.archlinux.org/packages/twilight-echo-bin) with `paru -S twilight-echo-bin` or `yay -S twilight-echo-bin`. It repackages the Electron `.deb`, so report packaging issues on the AUR page.</sub>
 
-This branch maintains the GPUI 0.3.0 Windows x64 client and Rust server. Follow the [Windows build and packaging guide](./docs/GPUI_PORTABLE.md) to create a ZIP or installer. The portable client uses a separate profile and supports importing legacy data.
+## <a name="quickstart" href="#quickstart"><img src="./assets/readme/mark-dome.svg" width="22" height="22" alt="" /></a> Get started
 
-Find **legacy Electron** installers on the [v2.0.2 release page](https://github.com/Px-asen/Twilight_Echo/releases/tag/v2.0.2). On Arch Linux, install the [community AUR package](https://aur.archlinux.org/packages/twilight-echo-bin) with `paru -S twilight-echo-bin` or `yay -S twilight-echo-bin`. It repackages the Electron Linux `.deb`. Report packaging issues on the AUR page.
+1. **Pick an interface**: the welcome wizard on first launch lets you choose Nova or Classic. You can switch later in *Settings → General → Interface style*, and change the language in *Settings → General → Interface Language*.
+2. **Import your music**: click *Import Music* at the bottom left of the sidebar and add your music folders. Once the scan finishes, browse by all songs, album, artist, playlist, folder and genre under *Music Library*.
+3. **Add online and NAS music**: *Streaming* has Discover Home, Discover Playlists, My Music Library and Cloud Drive. Click ✎ *Edit Pages* next to *Import Music* to pin pages such as Radio & Podcasts, Network Sources and Listening Stats to the sidebar.
+4. **Search everything**: press <kbd>Ctrl</kbd> + <kbd>K</kbd> to open the Command Palette.
+5. **Dial in your sound**: in *Settings → Playback & Audio*, pick your output device and turn on WASAPI exclusive mode or Twilight AutoMix. The faders icon at the far left of the top toolbar opens the DSP workspace and EQ, and the one at the far right of the player bar opens the HiFi console.
 
----
-
-## Quick Start
-
-1. **Import Your Local Library**: Add your music folders during onboarding or via **Local Music → Import Songs**. Use **Library Tags** and **Focus** at the top of your library view to filter tracks by genre, sample rate, release year, or custom tags.
-2. **Explore Online & NAS Music**: Browse recommendations and playlists under **Streaming Music**, install additional provider plugins in the **Extension Center**, or connect your NAS via WebDAV / SMB under **Network Sources**.
-3. **Instant Search & Track Locator**: Press **`Ctrl + K`** anywhere to open the Command Palette and jump straight to songs, playlists, pages, or settings. Click the target button at the bottom-right of any track list to scroll directly to the currently playing song.
-4. **Customize Themes & Fonts**: Click the **Custom Theme** icon (👕) in the top bar to enter the 2D/3D Theme Studio, customize materials and colors, or pick any installed system font under **Settings → Appearance**.
-5. **Dial In Your Sound & AutoMix**: Select your DAC / output device and test left/right channels in **Settings → Playback & Audio**. Enable **Twilight AutoMix** (Natural or DJ mode) for seamless, beat-aware transitions between songs.
-
----
-
-## Supported Audio Formats
-
-| Category | Formats |
-| :--- | :--- |
-| **Lossless & PCM** | FLAC, WAV / WAVE, AIFF / AIF, ALAC, APE, WavPack (WV) |
-| **DSD & Archival Releases** | DSF, DFF, SACD ISO, with automatic CUE sheet track splitting |
-| **Lossy & Containers** | MP3, AAC, M4A, OGG, Opus, WMA, MP4, WebM |
-
----
-
-## FAQ
+## <a name="faq" href="#faq"><img src="./assets/readme/mark-wedge.svg" width="22" height="22" alt="" /></a> FAQ
 
 <details>
-<summary><strong>Do I need an internet connection or account if I only listen to local music?</strong></summary>
+<summary><strong>What's the difference between Nova and Classic?</strong></summary>
 
-No. Local library scanning, tag management, Focus filtering, EQ/DSP tuning, and local lyrics all work 100% offline without any account login. An internet connection is only needed for online streaming, online lyric matching, internet radio, and podcasts.
+<br />
+
+The library, playlists, playback and audio features are the same. What differs is how pages are laid out. Nova builds pages from cover colors, halftone dots and big poster titles, while Classic keeps the original card layout. Both share one library, one set of playlists and one set of settings, and switching in *Settings → General → Interface style* takes effect immediately.
 
 </details>
 
 <details>
-<summary><strong>Where can I find the Statistics Dashboard, Radio, Podcasts, and NAS Network Sources?</strong></summary>
+<summary><strong>Why do only some of my Theme Studio changes show up in Nova?</strong></summary>
 
-Click **Edit Pages** at the bottom of the left sidebar to pin **Statistics Dashboard**, **Radio / Podcasts**, or **Network Sources** to your sidebar and reorder navigation items—or press **`Ctrl + K`** to jump to any page immediately.
+<br />
 
-</details>
-
-<details>
-<summary><strong>How do I enable Twilight AutoMix and AI stem separation?</strong></summary>
-
-Go to **Settings → Playback & Audio → Transitions → Twilight AutoMix** and select **Natural** or **DJ** mode.
-- **Standard AutoMix**: Works out of the box with no extra downloads required.
-- **AI Stem Separation**: For independent vocal and bass stem transitions, download the optional stem runtime pack (`.zip`) from the matching version on [GitHub Releases](https://github.com/Px-asen/Twilight_Echo/releases) and click **Install Stem Pack…** in the AutoMix settings (supports both CPU and GPU acceleration).
+Theme Studio currently targets Classic. In Nova, only the player page, lyrics and player bar pick up Theme Studio changes, and the rest of the pages take their colors from the current cover. Light/dark mode, the cover accent and fonts in *Settings → Appearance* apply to both interfaces.
 
 </details>
 
 <details>
-<summary><strong>Why can't other apps play sound when WASAPI Exclusive mode is enabled?</strong></summary>
+<summary><strong>Do I need to be online or signed in to play local music?</strong></summary>
 
-WASAPI Exclusive mode gives Twilight Echo direct hardware access to your audio interface or USB DAC, bypassing the OS mixer for bit-perfect sample rate and bit depth playback. While exclusive playback is active, other applications cannot output audio to that same device. For everyday multitasking, simply switch to **WASAPI Shared** mode.
+<br />
+
+No. Library scanning, tag management, Focus filters, EQ tuning and offline lyrics all work without a connection. Only online recommendations, online lyric matching, internet radio and podcasts need one.
 
 </details>
 
 <details>
-<summary><strong>How do I migrate my playlists, tags, and listening history to a new computer?</strong></summary>
+<summary><strong>Why can't other apps play sound when WASAPI exclusive mode is on?</strong></summary>
 
-Go to **Settings → System & About → Backup & Restore** to export a personal data backup archive. On your new computer, select the backup file, preview the items to restore, and map your old music folder paths to their new locations—your playlists, custom tags, queues, lyric edits, bookmarks, and listening stats will be seamlessly restored.
+<br />
+
+Exclusive mode lets the player take over your sound card or USB DAC directly and bypass the Windows mixer, so sample rate and bit depth pass through untouched (bit-perfect). While it holds the device, other apps can't play audio. If you want to watch videos or take calls while listening, switch back to WASAPI shared mode, or turn on *Auto-release exclusive device* in *Settings → Playback & Audio* so the device is released when you pause.
 
 </details>
 
----
+<details>
+<summary><strong>How do I use the Twilight AutoMix vocal/bass stem pack?</strong></summary>
 
-## Community & Feedback
+<br />
 
-Have a question, bug report, or feature request? We'd love to hear from you:
+Choose natural or DJ mode in *Settings → Playback & Audio → Twilight AutoMix* to turn on automatic mixing. Basic mixing works out of the box. If you want vocals and the backing track or bass to transition separately, download the matching stem pack (ZIP) from [Releases](https://github.com/Px-asen/Twilight_Echo/releases), click *Install Stem Pack…* in the AutoMix settings to import it, and choose CPU or GPU processing.
 
-- **GitHub Issues**: [Submit a Bug Report or Feature Request](https://github.com/Px-asen/Twilight_Echo/issues/new/choose). For audio playback issues, you can export a diagnostic report via **Settings → System & About → Export Audio Diagnostics** and attach it to your issue.
-- **User Community (QQ Group)**: `1093775290`
-- **Developer Contact (QQ)**: `3248974986`
+</details>
 
----
+<details>
+<summary><strong>How do I move my data from the Electron version or to a new PC?</strong></summary>
 
-## Support & Contributing
+<br />
 
-If you enjoy using Twilight Echo, please consider giving the repository a **Star ⭐**, sharing it with friends, or supporting ongoing development via **[Afdian](https://afdian.com/a/pxasen)**. All supporters are credited in the in-app contributors list!
+Open *Settings → Maintenance*:
 
-Interested in building plugins or contributing code? Check out our documentation:
-- [Developer Guide](./docs/DEVELOPER_README.md) · [Plugin Development Guide](./docs/PLUGIN_README.md) · [Plugin Specification](./docs/twilight-echo-plugin-spec.md) · [Community Plugin Repository](https://github.com/Px-asen/Twilight-Echo-plugins) · [Documentation Index](./docs/README.md)
+- **Personal Data Backup & Migration** exports playlists, library tags, the play queue, lyric edits, bookmarks and listening stats. When you import on the new PC you can preview the backup and remap old paths to your new music folders in one step.
+- **Settings Backup** can import Electron v2 settings files. You get a preview first, and current settings are only replaced after you confirm.
 
----
+The GPUI portable build keeps its data in its own folder and doesn't touch the Electron version's library or shortcuts. See the [GPUI portable guide](./docs/GPUI_PORTABLE.md) for details.
 
-## License
+</details>
 
-Twilight Echo is licensed under the [Apache License 2.0](./LICENSE). For copyright or partnership inquiries, please contact `Pxasen@outlook.com`.
+## <a name="community" href="#community"><img src="./assets/readme/mark-ring.svg" width="22" height="22" alt="" /></a> Community, support and license
 
----
+- **Report a problem**: [open a GitHub issue](https://github.com/Px-asen/Twilight_Echo/issues/new/choose). For audio problems, export a diagnostics bundle from *Settings → Maintenance → Logs & Troubleshooting* and attach it to the issue.
+- **User community (QQ group)**: `1093775290`, for listening and tuning tips, early access to new builds, and extra source and theme extensions.
+- **Developer contact (QQ)**: `3248974986`, for developers interested in the desktop app, the audio engine or the plugin ecosystem who'd like to join the internal dev group.
+- **Support the project**: star the repo, share it with friends who love music, or support ongoing development on [Afdian](https://afdian.com/a/pxasen). Every supporter is listed permanently in the in-app thanks list.
 
-## Star History
+Want to build a source, theme or full-interface plugin, or contribute to the code? These docs are a good place to start (most are written in Chinese):
+
+[Developer guide](./docs/DEVELOPER_README.md) · [GPUI build and packaging](./docs/GPUI_PORTABLE.md) · [Documentation index](./docs/README.md) · [Plugin development guide](./docs/PLUGIN_README.md) · [Plugin specification](./docs/twilight-echo-plugin-spec.md) · [Theme plugin authoring](./docs/theme-plugin-authoring.md) · [Full-interface plugins](./docs/plugin-full-interface.md) · [Sidebar widgets](./docs/plugin-sidebar-widgets.md) · [Official and community plugin repository](https://github.com/Px-asen/Twilight-Echo-plugins)
+
+Twilight Echo is licensed under the [Apache License 2.0](./LICENSE). Third-party licenses are listed in [THIRD-PARTY-NOTICES.txt](./THIRD-PARTY-NOTICES.txt). For copyright or partnership inquiries, contact `Pxasen@outlook.com`.
 
 <p align="center">
   <a href="https://star-history.com/#Px-asen/Twilight_Echo&Date">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=Px-asen/Twilight_Echo&type=Date&theme=dark" />
       <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=Px-asen/Twilight_Echo&type=Date" />
-      <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=Px-asen/Twilight_Echo&type=Date" />
+      <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=Px-asen/Twilight_Echo&type=Date" width="720" />
     </picture>
   </a>
+</p>
+
+<br />
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/readme/footer-dark.svg" />
+    <img src="./assets/readme/footer-light.svg" alt="TwilightEcho Nova" />
+  </picture>
 </p>

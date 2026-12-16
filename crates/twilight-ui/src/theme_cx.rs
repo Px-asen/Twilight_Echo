@@ -13,7 +13,7 @@ use twilight_theme::{
     BuiltInThemePresetId, CardAppearanceSettings, CardAppearanceTheme, ComponentMaterialMode,
     LayerPlacement, LiquidGlassCoverage, LiquidGlassSettings, ResolvedBackgroundAppearance,
     ResolvedThemeRuntime, SkinFitMode, SkinFrameInsets, SurfaceMaterial, THEME_TOKEN_DEFINITIONS,
-    ThemeIconFamily, ThemeIconSlot, ThemeMode, ThemeProfileV2, ThemeSelection, ThemeShellLayout,
+    ThemeIconFamily, ThemeIconSlot, ThemeMode, ThemePlayerBackdrop, ThemeProfileV2, ThemeSelection, ThemeShellLayout,
     ThemeTokenDefinition, ThemeTokenKind, ThemeTone, ThemeWindowInheritance, WorkshopCompiledTheme,
     WorkshopLayer, WorkshopSurface, app_font_css_variables, app_font_rendering_css_variables,
     card_css_variables, default_appearance_layers, normalize_app_font_family, parse_theme_rgb,
@@ -522,6 +522,9 @@ pub struct ActiveThemeState {
     pub ui_density: UiDensityMode,
     pub theme_window_inheritance: ThemeWindowInheritance,
     pub workshop_runtime: Option<WorkshopRuntimeState>,
+    // Nova keeps the installed document off the app shell. Only shared playback
+    // surfaces opt into this resolved snapshot; it never contains another override.
+    pub(crate) playback_override: Option<std::sync::Arc<Self>>,
     pub cover_accent_color: Option<String>,
     pub preference_accents: Option<[String; 2]>,
     pub runtime: ResolvedThemeRuntime,
@@ -586,7 +589,7 @@ impl ActiveThemeState {
             appearance_layers,
             card_appearance: CardAppearanceSettings::default(),
             app_background: AppBackgroundSettings::default(),
-            now_playing_background: String::from("fluid"),
+            now_playing_background: String::from("blur"),
             now_playing_fluid_speed: 1.0,
             now_playing_audio_reactive: true,
             window_transparency: WindowTransparencyFx::default(),
@@ -595,6 +598,7 @@ impl ActiveThemeState {
             ui_density: UiDensityMode::Standard,
             theme_window_inheritance: ThemeWindowInheritance::default(),
             workshop_runtime: None,
+            playback_override: None,
             cover_accent_color,
             preference_accents: None,
             runtime,
@@ -639,19 +643,39 @@ impl ActiveThemeState {
         cx.try_global::<Self>()
     }
 
+    /// Saving edits forks the default preset into a user profile without changing its layout.
+    pub fn supports_nova_layout(&self) -> bool {
+        if self.workshop_runtime.is_some() {
+            return false;
+        }
+        let default = BuiltInThemePresetId::TwilightEchoDefault;
+        match &self.selection {
+            ThemeSelection::Builtin { id } => *id == default,
+            ThemeSelection::User { id } => self.user_profile.as_ref().is_some_and(|profile| {
+                &profile.id == id
+                    && match &profile.source {
+                        Some(source) => source.preset_id == default,
+                        None => profile.base_theme_id == default.as_str(),
+                    }
+            }),
+            ThemeSelection::Plugin { .. } => self.playback_override.is_some(),
+        }
+    }
+
     /// Mutates the global [`ActiveThemeState`] in place and keeps derived tokens & palette synchronized.
     pub fn update_global(cx: &mut App, update: impl FnOnce(&mut Self)) {
         if cx.try_global::<Self>().is_none() {
             cx.set_global(Self::default());
         }
-        cx.update_global::<Self, _>(|state, _| {
+        cx.update_global::<Self, _>(|state, cx| {
             update(state);
-            state.recompute();
+            state.recompute_for_edition(crate::classic_frontend(cx));
         });
     }
 
     /// Switches to one of the 7 built-in presets and clears `user_profile`.
     pub fn set_preset(&mut self, preset_id: BuiltInThemePresetId) {
+        self.clear_workshop();
         self.selection = ThemeSelection::Builtin { id: preset_id };
         self.user_profile = None;
         self.recompute();
@@ -659,6 +683,9 @@ impl ActiveThemeState {
 
     /// Switches to an arbitrary preset/user/plugin profile selection.
     pub fn set_profile(&mut self, selection: ThemeSelection, user_profile: Option<ThemeProfileV2>) {
+        if self.selection != selection {
+            self.clear_workshop();
+        }
         self.selection = selection;
         if let Some(ref profile) = user_profile {
             if let Some(ref layers) = profile.appearance_layers {
@@ -731,8 +758,18 @@ impl ActiveThemeState {
 
     /// Updates active Theme Workshop live preview or installed runtime state.
     pub fn set_workshop_runtime(&mut self, runtime: Option<WorkshopRuntimeState>) {
+        self.playback_override = None;
         self.workshop_runtime = runtime;
         self.recompute();
+    }
+
+    pub fn clear_workshop(&mut self) {
+        self.workshop_runtime = None;
+        self.playback_override = None;
+    }
+
+    pub fn playback_theme(&self) -> &Self {
+        self.playback_override.as_deref().unwrap_or(self)
     }
 
     /// Updates preference light/dark accent colors (`[pure_white, dark]`).
@@ -752,6 +789,19 @@ impl ActiveThemeState {
         })
     }
 
+    /// Use the listener's setting unless the current theme specifies a player backdrop.
+    pub fn player_backdrop(&self) -> ThemePlayerBackdrop {
+        let mode = self.playback_theme().runtime.modes.player.as_ref().and_then(|p| p.backdrop);
+        match mode.unwrap_or_default() {
+            ThemePlayerBackdrop::Follow => match self.now_playing_background.as_str() {
+                "fluid" => ThemePlayerBackdrop::Fluid,
+                "solid" => ThemePlayerBackdrop::Solid,
+                _ => ThemePlayerBackdrop::CoverBlur,
+            },
+            backdrop => backdrop,
+        }
+    }
+
     /// Resolves background appearance (`kind`, `color`, `image`, `effect`, `palette`) for `page`.
     pub fn resolved_page_background(
         &self,
@@ -761,7 +811,21 @@ impl ActiveThemeState {
             ThemeTone::PureWhite => AppearanceLayerTone::Light,
             ThemeTone::Dark => AppearanceLayerTone::Dark,
         };
-        resolve_background_appearance(&self.app_background, page, layer_tone)
+        let mut resolved = resolve_background_appearance(&self.app_background, page, layer_tone);
+        // A global tint (including the onboarding swatches) is not a replacement
+        // for the album artwork. Keep dedicated player overrides and wallpapers.
+        if page == Some(AppBackgroundPage::Player)
+            && matches!(self.player_backdrop(), ThemePlayerBackdrop::Fluid | ThemePlayerBackdrop::CoverBlur)
+            && resolved.color_override
+            && !resolved.has_image
+            && self.app_background.pages.get(&AppBackgroundPage::Player).is_none_or(|p| p.inherit)
+        {
+            resolved.custom_background = false;
+            resolved.color_override = false;
+            resolved.image_override = false;
+            resolved.effect = Default::default();
+        }
+        resolved
     }
 
     /// Returns active Theme Workshop shell layout override if set.
@@ -796,6 +860,29 @@ impl ActiveThemeState {
 
     /// Recomputes `tone`, `runtime`, `tokens` (all 168), and `palette` from current fields.
     pub fn recompute(&mut self) {
+        self.recompute_for_edition(self.playback_override.is_none());
+    }
+
+    /// Reuse the installed snapshot when changing editions, never a newer draft.
+    /// Live trials belong to the editor window and keep their full document.
+    pub fn recompute_for_edition(&mut self, classic: bool) {
+        if let Some(previous) = self.playback_override.take()
+            && previous.selection == self.selection && self.workshop_runtime.is_none()
+        {
+            self.workshop_runtime = std::sync::Arc::unwrap_or_clone(previous).workshop_runtime;
+        }
+        let scoped = !classic && self.workshop_runtime.as_ref().is_some_and(|ws| !ws.is_preview);
+        let installed = if scoped { self.workshop_runtime.take() } else { None };
+        self.resolve_current();
+        if let Some(workshop) = installed {
+            let mut playback = self.clone();
+            playback.workshop_runtime = Some(workshop);
+            playback.resolve_current();
+            self.playback_override = Some(std::sync::Arc::new(playback));
+        }
+    }
+
+    fn resolve_current(&mut self) {
         self.media_revision = next_theme_revision();
         self.tone = self
             .timed_tone_override
@@ -953,6 +1040,9 @@ impl ActiveThemeState {
     /// themes also carry a custom tone/palette; resolving the original profile
     /// again here would erase those host-window choices.
     pub(crate) fn apply_media_environment(&mut self, environment: twilight_theme::native_style::MediaEnvironment) {
+        if let Some(playback) = self.playback_override.as_mut() {
+            std::sync::Arc::make_mut(playback).apply_media_environment(environment);
+        }
         let Some(workshop) = &self.workshop_runtime else { return; };
         let before = workshop.native_stylesheet.root_style(self.tone, &self.runtime.css_variables, &self.runtime.data_attributes);
         let after = workshop.native_stylesheet.root_style_with_environment(self.tone, &self.runtime.css_variables, &self.runtime.data_attributes, Some(environment));
@@ -1044,10 +1134,16 @@ impl ActiveThemeState {
             ThemeTone::PureWhite => AppearanceLayerTone::Light,
             ThemeTone::Dark => AppearanceLayerTone::Dark,
         };
-        let raw = self
-            .appearance_layers
-            .scopes
-            .get(&scope)
+        let project_layers = self.workshop_runtime.as_ref()
+            .filter(|ws| !ws.is_preview && scope != AppearanceLayerScope::PlayerBar)
+            .and_then(|ws| match &ws.compiled.structured {
+                twilight_theme::StructuredPluginTheme::V3 { appearance_layers, appearance, .. } => {
+                    appearance_layers.as_ref().or_else(|| appearance.as_ref()?.appearance_layers.as_ref())
+                }
+                _ => None,
+            });
+        let raw = project_layers.and_then(|layers| layers.scopes.get(&scope))
+            .or_else(|| self.appearance_layers.scopes.get(&scope))
             .map(|pair| match layer_tone {
                 AppearanceLayerTone::Light => pair.light.clone(),
                 AppearanceLayerTone::Dark => pair.dark.clone(),
@@ -1728,6 +1824,120 @@ fn contrast_on_accent(accent: Hsla) -> Hsla {
 mod theme_cx_m4_tests {
     use super::*;
     use twilight_theme::{compile_workshop_theme, create_workshop_template};
+
+    #[test]
+    fn nova_layout_follows_the_selected_preset_not_the_profile_name() {
+        use BuiltInThemePresetId::{PaperLight, TwilightEchoDefault};
+        let mut state = ActiveThemeState::default();
+        assert!(state.supports_nova_layout());
+        state.set_preset(PaperLight);
+        assert!(!state.supports_nova_layout());
+
+        let mut profile = twilight_theme::get_built_in_theme_preset(TwilightEchoDefault.as_str())
+            .unwrap()
+            .clone();
+        profile.id = "user-edited".into();
+        profile.name = "My colours".into();
+        profile.source = Some(twilight_theme::ThemeProfileSource {
+            kind: "builtin-preset".into(),
+            preset_id: TwilightEchoDefault,
+        });
+        let selection = ThemeSelection::User { id: profile.id.clone() };
+        state.set_profile(selection.clone(), None);
+        assert!(!state.supports_nova_layout());
+        state.set_profile(selection.clone(), Some(profile.clone()));
+        assert!(state.supports_nova_layout());
+
+        // An explicit source wins even when the base still has the default ID.
+        profile.source.as_mut().unwrap().preset_id = PaperLight;
+        state.set_profile(selection.clone(), Some(profile.clone()));
+        assert!(!state.supports_nova_layout());
+        profile.source = None;
+        state.set_profile(selection.clone(), Some(profile.clone()));
+        assert!(state.supports_nova_layout());
+        profile.base_theme_id = PaperLight.as_str().into();
+        state.set_profile(selection, Some(profile));
+        assert!(!state.supports_nova_layout());
+    }
+
+    #[test]
+    fn nova_layout_scopes_installed_workshop_to_playback_across_edition_changes() {
+        let mut project = create_workshop_template("ws-scoped", "glass").unwrap();
+        project.tokens.dark.insert("color.primary.500".into(), "#12ab89".into());
+        project.tokens.pure_white.insert("color.primary.500".into(), "#1276ab".into());
+        let mut state = ActiveThemeState::default();
+        state.selection = ThemeSelection::Plugin {
+            plugin_id: format!("com.twilightecho.theme.user-{}", project.id), theme_id: "custom".into(),
+        };
+        state.workshop_runtime = WorkshopRuntimeState::from_project(&project, false);
+        state.recompute_for_edition(false);
+        assert!(state.supports_nova_layout());
+        assert!(state.effective_shell_layout().is_none());
+        assert!(crate::native_style_scope::StyleContext::from_theme(&state).is_none());
+        assert_ne!(state.runtime.tokens["color.primary.500"], "#12ab89");
+        assert_eq!(state.playback_theme().runtime.tokens["color.primary.500"], "#12ab89");
+        state.set_mode(ThemeMode::Light, false);
+        assert_eq!(state.playback_theme().runtime.tokens["color.primary.500"], "#1276ab");
+        state.recompute_for_edition(true);
+        assert!(state.workshop_runtime.is_some());
+        assert_eq!(state.runtime.tokens["color.primary.500"], "#1276ab");
+        state.recompute_for_edition(false);
+        assert!(state.workshop_runtime.is_none());
+        assert!(state.playback_theme().workshop_runtime.is_some());
+        state.set_preset(BuiltInThemePresetId::TwilightEchoDefault);
+        assert!(state.playback_theme().workshop_runtime.is_none());
+    }
+
+    #[test]
+    fn nova_layout_excludes_stale_profiles_plugins_and_workshop_overlays() {
+        let mut state = ActiveThemeState::default();
+        let project = create_workshop_template("ws-nova", "glass").unwrap();
+        for preview in [true, false] {
+            let overlay = WorkshopRuntimeState::from_project(&project, preview).unwrap();
+            state.set_workshop_runtime(Some(overlay));
+            assert!(!state.supports_nova_layout());
+        }
+        state.set_workshop_runtime(None);
+        assert!(state.supports_nova_layout());
+        let profile = twilight_theme::get_built_in_theme_preset(twilight_theme::TWILIGHT_DEFAULT_THEME_ID)
+            .unwrap()
+            .clone();
+        state.set_profile(ThemeSelection::User { id: "another".into() }, Some(profile.clone()));
+        assert!(!state.supports_nova_layout());
+        state.set_profile(ThemeSelection::Plugin {
+            plugin_id: "example".into(),
+            theme_id: "custom".into(),
+        }, Some(profile));
+        assert!(!state.supports_nova_layout());
+    }
+
+    #[test]
+    fn player_artwork_takes_precedence_over_inherited_colors_only() {
+        let mut state = ActiveThemeState::default();
+        assert_eq!(state.now_playing_background, "blur");
+        state.app_background.global.light = "#f5f3ff".into();
+        state.app_background.global.customized = Some(true);
+        let player = Some(AppBackgroundPage::Player);
+        for tone in [ThemeTone::PureWhite, ThemeTone::Dark] {
+            state.tone = tone;
+            for mode in ["fluid", "blur"] {
+                state.now_playing_background = mode.into();
+                let bg = state.resolved_page_background(player);
+                assert!(!bg.custom_background && !bg.color_override && !bg.image_override);
+                assert!(state.resolved_page_background(Some(AppBackgroundPage::Local)).custom_background);
+            }
+            state.now_playing_background = "solid".into();
+            assert!(state.resolved_page_background(player).custom_background);
+        }
+        state.runtime.modes.player.get_or_insert_with(Default::default).backdrop = Some(ThemePlayerBackdrop::Fluid);
+        assert_eq!(state.player_backdrop(), ThemePlayerBackdrop::Fluid);
+        assert!(!state.resolved_page_background(player).custom_background);
+        state.app_background.global.kind = twilight_theme::AppBackgroundKind::Image;
+        state.app_background.global.image = "background://cover.jpg".into();
+        assert!(state.resolved_page_background(player).has_image);
+        state.app_background.pages.get_mut(&AppBackgroundPage::Player).unwrap().inherit = false;
+        assert!(state.resolved_page_background(player).color_override);
+    }
 
     #[test]
     fn active_theme_state_honors_app_font_stack_and_card_overrides() {

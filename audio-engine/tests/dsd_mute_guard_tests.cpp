@@ -25,10 +25,33 @@ int main() {
   timeout.configure({0, 0, 3});
   timeout.arm(DsdMuteTransport::Pcm, DsdMuteTransport::Dop, 44100, 176400);
   assert(timeout.state() == DsdMuteState::Locking);
+  timeout.startLockTimeout();
   assert(timeout.muteNext(2));
   assert(timeout.state() == DsdMuteState::Locking);
   assert(timeout.muteNext(2));
   assert(timeout.state() == DsdMuteState::Fallback);
+
+  // One callback can exceed the whole timeout budget (ASIO native DSD hands out
+  // 8192+ byte frames and the IPC host renders ahead before start() returns).
+  // Until the control thread has had its chance to confirm, hold silence.
+  DsdMuteGuard early;
+  early.configure({0, 0, 4096});
+  early.arm(DsdMuteTransport::Native, DsdMuteTransport::Native, 2822400, 2822400);
+  for (int callback = 0; callback < 8; ++callback) {
+    assert(early.muteNext(8192));
+    assert(early.state() == DsdMuteState::Locking);
+  }
+  early.confirmLock();
+  early.startLockTimeout();
+  assert(!early.muteNext(8192));
+  assert(early.state() == DsdMuteState::Ready);
+  // Re-arming clears both the confirmation and the started timeout.
+  early.arm(DsdMuteTransport::Native, DsdMuteTransport::Native, 2822400, 5644800);
+  assert(early.muteNext(8192));
+  assert(early.state() == DsdMuteState::Locking);
+  early.startLockTimeout();
+  assert(early.muteNext(8192));
+  assert(early.state() == DsdMuteState::Fallback);
 
   DsdMuteGuard pcm;
   pcm.configure({0, 0, 3});

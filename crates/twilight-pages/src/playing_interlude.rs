@@ -49,7 +49,7 @@ impl RenderOnce for Dots {
             started.set(None);
             0.
         };
-        let theme = twilight_ui::ActiveThemeState::for_window(w, cx);
+        let theme = twilight_ui::ActiveThemeState::for_window(w, cx).map(|t| t.playback_theme());
         let parent = twilight_ui::native_style_scope::current(w, cx)
             .map(|v| v.compute(css::semantic("div", &["lyric-interlude-dots"])));
         let ink = parent

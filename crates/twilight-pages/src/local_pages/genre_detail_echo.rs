@@ -796,7 +796,6 @@ impl LocalPagesView {
                 .flex()
                 .items_center()
                 .gap(px(10.))
-                .child(eq_bars(f.text, 12., st.playing, mo))
                 .child(hei(13., FontWeight::SEMIBOLD).line_height(px(20.)).flex_shrink_0().text_color(f.text).child(state))
                 .child(hei(13., FontWeight::MEDIUM).line_height(px(20.)).min_w_0().truncate().text_color(f.soft).child(text));
             now = now.child(posed(layer.opacity(1. - ak), 1., 0., -6. * ak));

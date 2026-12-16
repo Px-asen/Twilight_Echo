@@ -115,12 +115,47 @@ fn state_label(s: &str, locale: UiLocale) -> &str {
 fn evidence_label(s: &str, locale: UiLocale) -> &str {
     match s {
         "file_native_id" => l(locale, "文件内网易云身份 ID", "Embedded NetEase identity ID"),
+        "apple_file_song_id" => l(locale, "文件内 Apple Music 歌曲 ID", "Embedded Apple Music song ID"),
+        "apple_file_album_id" => l(locale, "文件内 Apple Music 专辑 ID", "Embedded Apple Music album ID"),
+        "apple_file_artist_id" => l(
+            locale,
+            "文件内 Apple Music 主艺人 ID（署名拼写一致）",
+            "Embedded Apple Music primary artist ID (same credit spelling)",
+        ),
+        "apple_song_credit" => l(
+            locale,
+            "Apple Music 歌曲页署名完全一致",
+            "Exact credit on the Apple Music song page",
+        ),
+        "ncm_song_credit" => l(
+            locale,
+            "网易云歌曲署名一致（歌名与时长均匹配）",
+            "Same credit on matching NetEase songs (title and duration)",
+        ),
         "name" => l(locale, "名称", "Name"),
         "title" => l(locale, "标题", "Title"),
         "artist_credit" => l(locale, "艺人署名", "Artist credit"),
         "artist_alias" => l(locale, "艺人别名", "Artist alias"),
+        "artist_spelling" => l(
+            locale,
+            "艺人名写法一致（不计标点、语序与繁简日字形）",
+            "Artist name, apart from punctuation, word order or script",
+        ),
         "duration" => l(locale, "时长", "Duration"),
         "isrc" => "ISRC",
+        "acoustid" => l(locale, "AcoustID 音频指纹", "AcoustID audio fingerprint"),
+        "track_duration" => l(locale, "曲目时长（误差不超过 2 秒）", "Track duration (within 2s)"),
+        "track_title" => l(locale, "曲目标题完全一致", "Identical track title"),
+        "track_position" => l(
+            locale,
+            "碟号、曲序与该碟曲目数一致",
+            "Same disc, track number and disc track count",
+        ),
+        "apple_album_link" => l(
+            locale,
+            "MusicBrainz 发行链接到同一 Apple Music 专辑",
+            "MusicBrainz release links the same Apple Music album",
+        ),
         "barcode" => l(locale, "条形码", "Barcode"),
         "catalog_number" => l(locale, "目录号", "Catalog number"),
         "verified_identity" => l(locale, "已校验身份", "Verified identity"),

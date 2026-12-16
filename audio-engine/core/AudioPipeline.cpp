@@ -3710,6 +3710,9 @@ TAE_Result AudioPipeline::playInternal(
           error, initiallyPaused);
     }
   }
+  // The confirmation window above has closed. A transport that still has no
+  // confirmed lock now times out and stops instead of playing unproven audio.
+  dsdMuteGuard_.startLockTimeout();
 
   {
     std::lock_guard lock(mutex_);

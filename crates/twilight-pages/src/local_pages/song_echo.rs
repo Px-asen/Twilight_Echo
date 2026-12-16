@@ -507,7 +507,7 @@ impl LocalPagesView {
             let bus = self.actions.clone();
             let ranges = Arc::new(self.selection.selected_ranges.clone());
             let labels = self.online_catalog.as_ref().map(|s| Rc::new(s.labels.clone()));
-            let render_rows = move |range: std::ops::Range<usize>, visible: std::ops::Range<usize>, w: &mut Window, cx: &mut App| -> Vec<AnyElement> {
+            let render_rows = move |range: std::ops::Range<usize>, _visible: std::ops::Range<usize>, w: &mut Window, cx: &mut App| -> Vec<AnyElement> {
                 let rows: Vec<Option<(usize, (usize, Arc<LibraryTrackItem>))>> = if let Some(source) = &library_rows {
                     match row_cache.get(source, range.clone(), row_owner, &bus, w, cx) {
                         Ok(rows) => rows.into_iter().map(|row| row.map(|pair| (pair.0, pair))).collect(),
@@ -535,7 +535,6 @@ impl LocalPagesView {
                     range.map(|idx| local.as_ref().and_then(|v| v.get(idx)).map(|(orig, t)| (idx, (*orig, t.clone())))).collect()
                 };
                 let mo = Mo { on: paint.on, enter: 100., clock: paint.clock, vh: paint.vh, want: Rc::new(Cell::new(false)) };
-                let mut live = false;
                 let mut out = Vec::with_capacity(rows.len());
                 for row in rows {
                     let Some((display, (index, t))) = row else {
@@ -544,11 +543,10 @@ impl LocalPagesView {
                     };
                     let selected = ranges.iter().any(|&(s, e)| index >= s && index < e);
                     let current = paint.active.as_deref() == Some(t.id.as_str());
-                    live |= current && paint.playing && visible.contains(&display);
                     let label = labels.as_ref().and_then(|m| m.get(&t.id)).cloned();
                     out.push(echo_row(&paint, &mo, &t, display, index, selected, current, label, &bus, w, cx));
                 }
-                if paint.on && (live || mo.want.get()) {
+                if paint.on && mo.want.get() {
                     w.request_animation_frame();
                 }
                 out
@@ -1008,7 +1006,6 @@ impl LocalPagesView {
                 .flex()
                 .items_center()
                 .gap(px(10.))
-                .child(eq_bars(if is_current { tn.accent } else { tn.a }, 12., hero_playing, mo))
                 .child(hei(13., FontWeight::SEMIBOLD).line_height(px(20.)).flex_shrink_0().text_color(tn.accent).child(word))
                 .child(hei(13., FontWeight::MEDIUM).line_height(px(20.)).min_w_0().truncate().text_color(k.mute).child(text));
             now = now.child(posed(layer.opacity(1. - ak), 1., 0., -6. * ak));
@@ -1986,21 +1983,9 @@ pub(super) fn echo_row(
                 .flex()
                 .items_center()
                 .justify_center()
-                .opacity((1. - hv.max(cur)).max(0.))
-                .child(figure(13., FontWeight::MEDIUM).text_color(k.mute).child((display + 1).to_string())),
+                .opacity((1. - hv).max(0.))
+                .child(figure(13., FontWeight::MEDIUM).text_color(mix(k.mute, accent, cur)).child((display + 1).to_string())),
         )
-        .when(cur > 0.001, |d| {
-            d.child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .opacity(cur * (1. - hv))
-                    .child(eq_bars(accent, 14., p.playing, mo)),
-            )
-        })
         .child(posed(play.opacity(hv), 0.55 + 0.45 * hv, 0., 0.));
     row = row.child(index_cell);
 
@@ -2109,7 +2094,7 @@ pub(super) fn echo_row(
     }
 
     if p.cols.quality {
-        let format = t.format_badge.split('·').next().unwrap_or("").trim().to_uppercase();
+        let format = badge_format(&t.format_badge).to_uppercase();
         let hires = t.bit_depth.is_some_and(|b| b >= 24) || t.sample_rate_hz.is_some_and(|r| r > 48_000);
         let detail = [t.sample_rate_hz.filter(|r| *r > 0).map(khz), t.bit_depth.filter(|b| *b > 0).map(|b| format!("{b} bit"))]
             .into_iter()

@@ -327,7 +327,8 @@ pub fn resolve_compatible_device(
                 used_default_fallback: false,
             });
         }
-        if effective_backend.is_asio() {
+        // WASAPI can enumerate "auto" directly; ASIO must resolve it to a concrete driver below.
+        if effective_backend.is_asio() && !is_default_device_alias(&requested.device_id) {
             return Err(TaeError::DeviceNotFound(format!(
                 "ASIO driver `{}` not present",
                 requested.device_id
@@ -335,7 +336,7 @@ pub fn resolve_compatible_device(
         }
     }
 
-    // Explicit ASIO without valid ID must pick the first architecture-compatible ASIO driver or fail.
+    // Only automatic ASIO requests may select another driver.
     if effective_backend.is_asio() {
         let arch_match = pool
             .iter()
@@ -905,6 +906,38 @@ mod tests {
         };
         assert!(matches!(
             resolve_compatible_device(&missing_asio, &[], &devices),
+            Err(TaeError::DeviceNotFound(_))
+        ));
+    }
+
+    #[test]
+    fn asio_auto_resolves_to_a_real_driver_when_switching_from_wasapi() {
+        let mut devices = sample_devices();
+        devices.push(AudioDeviceOption {
+            id: "auto".into(),
+            backend: "wasapi".into(),
+            is_default: true,
+            ..Default::default()
+        });
+        for alias in ["auto", "default", "", " AUTO "] {
+            let request = OutputConfig {
+                output: OutputBackend::Asio,
+                device_id: alias.into(),
+                ..Default::default()
+            };
+            let resolved = resolve_compatible_device(&request, &[], &devices).unwrap();
+            assert_eq!(resolved.device_id, "asio:FiiO ASIO");
+            assert!(resolved.used_default_fallback);
+        }
+
+        devices.retain(|d| !device_option_is_asio(d));
+        let request = OutputConfig {
+            output: OutputBackend::Asio,
+            device_id: "auto".into(),
+            ..Default::default()
+        };
+        assert!(matches!(
+            resolve_compatible_device(&request, &[], &devices),
             Err(TaeError::DeviceNotFound(_))
         ));
     }

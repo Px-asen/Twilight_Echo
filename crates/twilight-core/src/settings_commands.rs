@@ -60,6 +60,7 @@ pub fn set_boolean_for(
         "metadataNewImports" => settings.music_identification.set_scope(false, value),
         "metadataHistory" => settings.music_identification.set_scope(true, value),
         "metadataNcmFallback" => settings.music_identification.set_ncm_fallback_for(value, locale)?,
+        "metadataAcoustid" => settings.music_identification.acoustid = Some(value),
         "smtcEnabled" | "smtc_enabled" => settings.smtc_enabled = value,
         "hardwareAcceleration" => settings.hardware_acceleration = value,
         "wasapiExclusive" | "wasapi_exclusive" => {

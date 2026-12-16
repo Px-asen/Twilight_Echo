@@ -16,7 +16,7 @@
 //!
 //! Motion is derived from time during render. Frames are only requested while something moves:
 //! the entrance, the rows revealing themselves after a new search, a hover, the colour
-//! crossfade, or the tide, meters and progress while music from this list plays.
+//! crossfade, or the tide and progress while music from this list plays.
 
 use super::view::audit;
 use super::*;
@@ -1016,8 +1016,6 @@ impl Library {
                 .bg(f.pill)
                 .flex()
                 .items_center()
-                .gap(px(7.))
-                .child(eq_bars(f.on_pill, 11., fr.playing, mo))
                 .child(hei(12., FontWeight::SEMIBOLD).line_height(px(16.)).text_color(f.on_pill).child(if fr.playing { "正在播放" } else { "已暂停" }));
             cover = cover.child(badge);
         }
@@ -1787,7 +1785,7 @@ impl Library {
                 .child(div().absolute().left_0().top(px(ROW_H / 2. - 16. * sel)).w(px(3.)).h(px(32. * sel)).rounded_full().bg(accent));
         }
 
-        // Number, meters or the play disc.
+        // Number or the play disc.
         let index_w = if fr.cols.narrow { 44. } else { 56. };
         let pid = format!("stream-recording-button-{i}");
         let pfocus = w
@@ -1845,21 +1843,9 @@ impl Library {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .opacity((1. - reveal.max(cur)).max(0.))
-                    .child(figure(13., FontWeight::MEDIUM).text_color(k.mute).child((display + 1).to_string())),
+                    .opacity((1. - reveal).max(0.))
+                    .child(figure(13., FontWeight::MEDIUM).text_color(mix(k.mute, accent, cur)).child((display + 1).to_string())),
             )
-            .when(cur > 0.001, |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .opacity(cur * (1. - reveal))
-                        .child(eq_bars(accent, 14., fr.playing, &mo)),
-                )
-            })
             .child(play);
         row = row.child(index_cell);
 

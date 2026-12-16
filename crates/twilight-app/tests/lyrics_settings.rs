@@ -66,7 +66,7 @@ fn draft_previews_debounces_rebases_and_retries_failed_save_then_restarts() {
             .lyrics_appearance
             .as_ref()
             .unwrap()["fontSize"],
-        18.
+        30.
     );
     std::fs::remove_dir(blocker).unwrap();
     let saved = draft.save(&core).unwrap();

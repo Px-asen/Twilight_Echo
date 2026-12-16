@@ -493,6 +493,20 @@ impl DspOrchestrator {
         Ok((Self::snapshot_locked(&st), ack))
     }
 
+    /// [`Self::confirmed_rack`] without waiting: `None` while another transaction holds the rack
+    /// lane or the engine has not yet acknowledged the submitted revision (e.g. a slow output
+    /// device is still opening), so a UI caller can fall back to waiting off-thread.
+    pub fn try_confirmed_rack(&self) -> Option<TaeResult<(RackState, DspGraphStatus)>> {
+        let st = self.state.try_lock()?;
+        match self.engine.dsp_graph_status() {
+            Ok(status) if crate::ffi::dsp_revision_confirmed(&status, st.submitted_revision) => {
+                Some(Ok((Self::snapshot_locked(&st), status)))
+            }
+            Ok(_) => None,
+            Err(e) => Some(Err(e)),
+        }
+    }
+
     fn snapshot_locked(st: &OrchestratorState) -> RackState {
         RackState {
             scene_id: st

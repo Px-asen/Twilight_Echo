@@ -1234,12 +1234,7 @@ impl Engine {
         let deadline = Instant::now() + timeout;
         loop {
             let status = self.dsp_graph_status()?;
-            if status.revision == target_revision
-                && status
-                    .apply_state
-                    .as_deref()
-                    .is_none_or(|s| s == "applied" || (target_revision == 0 && s == "idle"))
-            {
+            if dsp_revision_confirmed(&status, target_revision) {
                 return Ok(status);
             }
             if status.revision > target_revision
@@ -2340,6 +2335,15 @@ pub fn native_engine_version() -> &'static str {
     }
     // SAFETY: Static C string owned by the loaded DLL.
     unsafe { CStr::from_ptr(ptr) }.to_str().unwrap_or("")
+}
+
+/// Whether `status` acknowledges exactly `target_revision` as applied.
+pub(crate) fn dsp_revision_confirmed(status: &DspGraphStatus, target_revision: u64) -> bool {
+    status.revision == target_revision
+        && status
+            .apply_state
+            .as_deref()
+            .is_none_or(|s| s == "applied" || (target_revision == 0 && s == "idle"))
 }
 
 fn extract_cstr_string(buf: &[u8]) -> TaeResult<String> {

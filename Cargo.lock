@@ -1658,7 +1658,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -5656,6 +5656,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e8cf8e6a8aa66ce33f63993ffc4ea4271eb5b0530a9002db8455ea6050c77bfa"
 
 [[package]]
+name = "primal-check"
+version = "0.3.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc0d895b311e3af9902528fbb8f928688abbd95872819320517cc24ca6b2bd08"
+dependencies = [
+ "num-integer",
+]
+
+[[package]]
 name = "primeorder"
 version = "0.13.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6071,6 +6080,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "realfft"
+version = "3.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "538895ccf2006b473aafbe8d72770e21038961ab67aae34f3c577485fc703a7d"
+dependencies = [
+ "rustfft",
+]
+
+[[package]]
 name = "redox_syscall"
 version = "0.5.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6356,6 +6374,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "rubato"
+version = "0.16.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5258099699851cfd0082aeb645feb9c084d9a5e1f1b8d5372086b989fc5e56a1"
+dependencies = [
+ "num-complex",
+ "num-integer",
+ "num-traits",
+ "realfft",
+]
+
+[[package]]
 name = "rusqlite"
 version = "0.32.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6506,6 +6536,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustfft"
+version = "6.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "21db5f9893e91f41798c88680037dba611ca6674703c1a18601b01a72c8adb89"
+dependencies = [
+ "num-complex",
+ "num-integer",
+ "num-traits",
+ "primal-check",
+ "strength_reduce",
+ "transpose",
+]
+
+[[package]]
 name = "rustix"
 version = "1.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6599,6 +6643,16 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
+name = "rusty-chromaprint"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "59e4234523e38d9c12201955f8216e1a60313e64c5077f4e1cf49b0db77bd7e8"
+dependencies = [
+ "rubato",
+ "rustfft",
+]
 
 [[package]]
 name = "rusty-fork"
@@ -7177,6 +7231,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
+name = "strength_reduce"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fe895eb47f22e2ddd4dabc02bce419d2e643c8e3b585c78158b349195bc24d82"
+
+[[package]]
 name = "strict-num"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7361,7 +7421,7 @@ dependencies = [
 
 [[package]]
 name = "tae"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "base64 0.22.1",
  "crossbeam-channel",
@@ -7376,7 +7436,7 @@ dependencies = [
 
 [[package]]
 name = "tae-sys"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "taffy"
@@ -7872,6 +7932,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "transpose"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1ad61aed86bc3faea4300c7aee358b4c6d0c8d6ccc36524c96e4c92ccf26e77e"
+dependencies = [
+ "num-integer",
+ "strength_reduce",
+]
+
+[[package]]
 name = "try-lock"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7906,7 +7976,7 @@ dependencies = [
 
 [[package]]
 name = "twilight-app"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -7937,7 +8007,7 @@ dependencies = [
 
 [[package]]
 name = "twilight-bridge"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -7967,7 +8037,7 @@ dependencies = [
 
 [[package]]
 name = "twilight-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -7977,9 +8047,11 @@ dependencies = [
  "parking_lot",
  "rayon",
  "regex",
+ "reqwest",
  "resvg 0.46.0",
  "rquickjs",
  "rusqlite",
+ "rusty-chromaprint",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -8004,7 +8076,7 @@ dependencies = [
 
 [[package]]
 name = "twilight-db"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "base64 0.22.1",
  "crossbeam-channel",
@@ -8028,7 +8100,7 @@ dependencies = [
 
 [[package]]
 name = "twilight-gpu-fx"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -8049,7 +8121,7 @@ dependencies = [
 
 [[package]]
 name = "twilight-media"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "aes 0.9.4",
  "base64 0.22.1",
@@ -8075,7 +8147,7 @@ dependencies = [
 
 [[package]]
 name = "twilight-network"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "aes-gcm 0.11.1",
  "base64 0.22.1",
@@ -8108,7 +8180,7 @@ dependencies = [
 
 [[package]]
 name = "twilight-pages"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "chrono",
  "gpui",
@@ -8131,7 +8203,7 @@ dependencies = [
 
 [[package]]
 name = "twilight-plugins"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "aes 0.8.4",
  "aes-gcm 0.10.3",
@@ -8182,7 +8254,7 @@ dependencies = [
 
 [[package]]
 name = "twilight-server"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "clap",
  "getrandom 0.4.3",
@@ -8209,7 +8281,7 @@ dependencies = [
 
 [[package]]
 name = "twilight-shell"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "gpui",
  "serde",
@@ -8222,7 +8294,7 @@ dependencies = [
 
 [[package]]
 name = "twilight-theme"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "base64 0.22.1",
  "indexmap",
@@ -8238,7 +8310,7 @@ dependencies = [
 
 [[package]]
 name = "twilight-ui"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -8260,7 +8332,7 @@ dependencies = [
 
 [[package]]
 name = "twilight-win32"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "base64 0.22.1",
  "crossbeam-channel",
@@ -8283,7 +8355,7 @@ dependencies = [
 
 [[package]]
 name = "twilight-windows"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "gpui",
  "image",

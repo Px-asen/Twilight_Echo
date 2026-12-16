@@ -22,7 +22,51 @@ pub struct Patch {
     pub genre: String,
     pub cover: Option<(String, Vec<u8>)>,
 }
+/// Display fallbacks the scanner stores for files without these tags. They are not file values.
+const SCANNER_PLACEHOLDERS: [&str; 2] = ["Unknown Album", "Unknown Artist"];
 impl Patch {
+    /// The editable values one captured file carries. Scanner placeholders stay blank so an
+    /// untouched field can never write "Unknown Album" into a file that has no album.
+    pub fn from_file(before: &serde_json::Value) -> Self {
+        let value = |key: &str| {
+            let text = before[key].as_str().unwrap_or("");
+            if SCANNER_PLACEHOLDERS.contains(&text.trim()) {
+                String::new()
+            } else {
+                text.to_owned()
+            }
+        };
+        Self {
+            title: value("title"),
+            artist: value("artist"),
+            album: value("album"),
+            album_artist: value("albumArtist"),
+            genre: value("genre"),
+            ..Default::default()
+        }
+    }
+    /// Only fields that differ from the prefilled `original` are written; the rest keep
+    /// whatever each tag in the file already holds.
+    pub fn changes_from(&self, original: &Patch) -> Patch {
+        let changed = |now: &String, was: &String| {
+            if now.trim() == was.trim() {
+                String::new()
+            } else {
+                now.clone()
+            }
+        };
+        Patch {
+            title: changed(&self.title, &original.title),
+            artist: changed(&self.artist, &original.artist),
+            album: changed(&self.album, &original.album),
+            album_artist: changed(&self.album_artist, &original.album_artist),
+            track: changed(&self.track, &original.track),
+            disc: changed(&self.disc, &original.disc),
+            year: changed(&self.year, &original.year),
+            genre: changed(&self.genre, &original.genre),
+            cover: self.cover.clone(),
+        }
+    }
     pub fn values(&self) -> Vec<(&'static str, String)> {
         self.values_for(crate::i18n::AppLocale::ZhCn)
     }

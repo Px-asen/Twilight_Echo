@@ -93,6 +93,7 @@ impl SettingsPageView {
             "metadataNewImports" => "metadata-new-imports",
             "metadataHistory" => "metadata-history",
             "metadataNcmFallback" => "metadata-ncm-fallback",
+            "metadataAcoustid" => "metadata-acoustid",
             "unloadHiddenMainWindow" => "unload-hidden-main-window",
             "hardwareAcceleration" => "hardware-acceleration",
             _ => key,

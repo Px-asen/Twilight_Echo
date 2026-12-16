@@ -1888,15 +1888,7 @@ impl TwilightDesktopApp {
         };
         let theme_snapshot = cx.global::<ActiveThemeState>().clone();
         let dark = theme_snapshot.tone == ThemeTone::Dark;
-        let backdrop = Some(twilight_theme::resolve_background_appearance(
-            &theme_snapshot.app_background,
-            Some(page),
-            if dark {
-                twilight_theme::AppearanceLayerTone::Dark
-            } else {
-                twilight_theme::AppearanceLayerTone::Light
-            },
-        ));
+        let backdrop = Some(theme_snapshot.resolved_page_background(Some(page)));
         let default_home_ambient_allowed=!backdrop.as_ref().is_some_and(|b|b.custom_background) && !settings.as_ref().is_some_and(|s|s.window_transparency);
         let effect = backdrop.as_ref().map(|b| b.effect).unwrap_or_default();
         let picture = backdrop
@@ -1947,10 +1939,10 @@ impl TwilightDesktopApp {
         }
 
         self.dialogs_host.update(cx,|h,_|{h.motion_tier=motion_ms;h.motion_focus_fallback=Some(self.focus_handle.clone());});
-        let live_np_backdrop = match theme_snapshot.now_playing_background.as_str() {
-            "blur" => twilight_core::NowPlayingBackground::Blur,
-            "solid" => twilight_core::NowPlayingBackground::Solid,
-            _ => twilight_core::NowPlayingBackground::Fluid,
+        let live_np_backdrop = match theme_snapshot.player_backdrop() {
+            twilight_theme::ThemePlayerBackdrop::Fluid => twilight_core::NowPlayingBackground::Fluid,
+            twilight_theme::ThemePlayerBackdrop::Image | twilight_theme::ThemePlayerBackdrop::Solid => twilight_core::NowPlayingBackground::Solid,
+            _ => twilight_core::NowPlayingBackground::Blur,
         };
         let live_np_fluid = twilight_core::NowPlayingFluidSettings {
             speed: theme_snapshot.now_playing_fluid_speed.clamp(0.25, 2.5),
@@ -1959,6 +1951,7 @@ impl TwilightDesktopApp {
         if let Some(s)=settings.as_ref(){
             self.playing_music.update(cx,|page,_|{
                 if self.lyric_editor.is_none() && !self.settings_domain.lyrics.dirty(){page.set_lyric_appearance(twilight_pages::playing_music::LyricsAppearanceSettings::from_stored(s.lyrics_appearance.as_ref()));}
+                page.lyric_hint.pending=self.lyric_editor.is_none()&&!s.lyrics_presets.as_ref().and_then(|v|v["introSeen"].as_bool()).unwrap_or(false);
                 if playing_open{
                     page.stage.page_background_ink=player_background_ink;
                     page.stage.mv_dark_text=mv_dark_text;
@@ -1983,9 +1976,7 @@ impl TwilightDesktopApp {
             sh.background_bitmap = bitmap;
             sh.background_effect = effect;
             sh.model.custom_layout = custom_layout;
-            if let Some(nav_style) = nav_style_override {
-                sh.model.side_menu_style = nav_style;
-            }
+            sh.model.side_menu_style = nav_style_override.unwrap_or_default();
             sh.model.liquid_glass_chrome = liquid_glass_chrome;
             sh.model.appearance_live_window = appearance_live_window;
             sh.model.secondary_page = secondary_page;
@@ -2021,6 +2012,9 @@ impl TwilightDesktopApp {
         self.preset_id = preset;
         self.theme_mode = mode;
         ActiveThemeState::update_global(cx, |theme| {
+            if theme.selection != selection {
+                theme.clear_workshop();
+            }
             theme.selection = selection.clone();
             theme.user_profile = user_profile;
             theme.mode = mode;
@@ -2303,7 +2297,7 @@ impl TwilightDesktopApp {
             && !self.is_tour_mode
             && self.dsp_draft.as_ref().is_none_or(|d| !d.dirty())
         {
-            self.reload_rack(cx);
+            self.reload_rack_on_entry(cx);
         }
         if tool==Some(TitleBarTool::Appearance){self.begin_appearance_session(cx);}
         if tool == Some(TitleBarTool::Settings) && !self.is_tour_mode {
@@ -5696,7 +5690,7 @@ pub fn main_window_options(cx: &mut App) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions {
-            title: Some("Twilight Echo".into()),
+            title: Some(twilight_ui::PRODUCT_NAME.into()),
             appears_transparent: true,
             traffic_light_position: None,
         }),

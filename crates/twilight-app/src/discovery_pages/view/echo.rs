@@ -722,7 +722,7 @@ impl Pages {
             credits = credits.child(audit(&id, el));
         }
         let index = {
-            let idle = 1. - hv.max(if current { 1. } else { 0. });
+            let idle = if current { 1. } else { 1. - hv };
             div()
                 .relative()
                 .w(px(30.))
@@ -733,12 +733,11 @@ impl Pages {
                         .absolute()
                         .left_0()
                         .top(px(2.))
-                        .text_color(k.mute)
+                        .text_color(if current { tn.accent } else { k.mute })
                         .opacity(idle)
                         .child(format!("{:02}", ix + 1)),
                 )
                 .when(!current, |d| d.child(div().absolute().left(px(1.)).top(px(3.)).opacity(hv).child(posed(play_mark(tn.accent, 14.), 0.7 + 0.3 * hv, 0., 0.))))
-                .when(current, |d| d.child(div().absolute().left(px(1.)).top(px(3.)).child(eq_bars(tn.accent, 14., e.playing, &e.mo))))
         };
         let art = div()
             .size(px(46.))

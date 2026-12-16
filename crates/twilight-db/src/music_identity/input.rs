@@ -133,6 +133,19 @@ fn normalized_tags(v: &Value) -> Option<(Value, usize)> {
     {
         out["ncm"] = json!({"recordingId":n["recordingId"],"releaseId":n["releaseId"],"title":n["title"],"album":n["album"],"durationSeconds":n["durationSeconds"],"artists":a.iter().map(|a|json!({"id":a["id"],"name":a["name"]})).collect::<Vec<_>>()});
     }
+    let apple = &v["apple"];
+    if num(&apple["recordingId"]) && num(&apple["releaseId"]) {
+        let mut ids = json!({
+            "recordingId": apple["recordingId"],
+            "releaseId": apple["releaseId"]
+        });
+        for key in ["artistId", "storefrontId"] {
+            if num(&apple[key]) {
+                ids[key] = apple[key].clone();
+            }
+        }
+        out["apple"] = ids;
+    }
     for k in [
         "title",
         "artist",
@@ -199,7 +212,7 @@ fn normalized_tags(v: &Value) -> Option<(Value, usize)> {
     }
     Some((out, text.extra))
 }
-fn artist_indexes(
+pub(super) fn artist_indexes(
     c: &Connection,
     id: &str,
     p: &str,

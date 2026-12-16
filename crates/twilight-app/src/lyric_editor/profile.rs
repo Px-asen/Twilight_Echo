@@ -22,12 +22,15 @@ pub const MAX_CUSTOM: usize = 20;
 pub struct Profiles {
     pub active_id: String,
     pub custom: Vec<Preset>,
+    /// The playing-page "Aa" hint was seen (customizer opened or dismissed).
+    pub intro_seen: bool,
 }
 impl Default for Profiles {
     fn default() -> Self {
         Self {
             active_id: "default".into(),
             custom: vec![],
+            intro_seen: false,
         }
     }
 }
@@ -35,6 +38,7 @@ impl Profiles {
     pub fn read(value: Option<&serde_json::Value>) -> Self {
         let mut s = Self::default();
         let Some(value) = value else { return s };
+        s.intro_seen = value["introSeen"].as_bool().unwrap_or(false);
         let mut seen: HashSet<String> = BUILTINS.iter().map(|p| p.id.clone()).collect();
         for item in value["custom"].as_array().into_iter().flatten() {
             let Some(id) = item["id"].as_str().filter(|s| !s.trim().is_empty()) else {
@@ -235,11 +239,11 @@ mod tests {
     fn imports_presets_and_deleting_an_applied_name_preserves_the_look() {
         let mut p = Profiles::default();
         let a = p.apply("large-type").unwrap();
-        assert_eq!(a.styles.active.font_size, 32.);
+        assert_eq!(a.styles.active.font_size, 46.);
         assert!(p.add("custom-a".into(), " 夜读 ", &a));
         let mut p = Profiles::read(Some(&serde_json::to_value(p).unwrap()));
         let saved = p.apply("custom-a").unwrap();
-        assert_eq!(saved.styles.active.font_size, 32.);
+        assert_eq!(saved.styles.active.font_size, 46.);
         assert!(p.delete("custom-a"));
         assert_eq!(p.active_id, "default");
         assert!(!p.delete("large-type"));
@@ -268,9 +272,10 @@ mod tests {
     #[test]
     fn numeric_layer_changes_do_not_overwrite_siblings() {
         let mut a = Appearance::default();
-        Number::Size.set(&mut a, Target::Active, 29.5);
-        assert_eq!(a.styles.active.font_size, 30.);
-        assert_eq!(a.styles.normal.font_size, 18.);
+        Number::Size.set(&mut a, Target::Active, 35.5);
+        assert_eq!(a.styles.active.font_size, 36.);
+        assert_eq!(a.styles.normal.font_size, 30.);
+        assert_eq!(a.styles.translation.font_size, 22.);
         Number::Offset.set(&mut a, Target::Active, -401.);
         assert_eq!(a.lyrics_offset_x, -400.);
     }

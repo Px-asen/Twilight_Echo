@@ -1,4 +1,4 @@
-use std::{cell::Cell, rc::Rc, sync::atomic::Ordering};
+use std::{cell::Cell, collections::HashMap, rc::Rc, sync::atomic::Ordering};
 
 use anyhow::Context as _;
 use gpui_util::ResultExt;
@@ -10,7 +10,7 @@ use windows::{
         UI::{
             Controls::*,
             HiDpi::*,
-            Input::{Ime::*, KeyboardAndMouse::*},
+            Input::{Ime::*, KeyboardAndMouse::*, Pointer::GetPointerType},
             WindowsAndMessaging::*,
         },
     },
@@ -32,6 +32,58 @@ pub(crate) const WM_GPUI_DISPLAYS_CHANGED: u32 = WM_GPUI_GPU_DEVICE_LOST + 1;
 pub(crate) const WM_GPUI_PRESENTABILITY_CHANGED: u32 = WM_GPUI_DISPLAYS_CHANGED + 1;
 
 const SIZE_MOVE_LOOP_TIMER_ID: usize = 1;
+
+#[derive(Default)]
+pub(crate) struct TouchContacts {
+    // Win32 recycles pointer IDs; GPUI needs a new ID for each contact.
+    next_id: u64,
+    active: HashMap<u16, TouchEvent>,
+}
+
+impl TouchContacts {
+    fn event(
+        &mut self,
+        msg: u32,
+        wparam: WPARAM,
+        position: Option<Point<Pixels>>,
+    ) -> Option<TouchEvent> {
+        let pointer = wparam.loword();
+        let cancelled = msg == WM_POINTERCAPTURECHANGED
+            || u32::from(wparam.hiword()) & POINTER_MESSAGE_FLAG_CANCELED != 0;
+        let Some(position) = position.filter(|_| !cancelled) else {
+            let mut event = self.active.remove(&pointer)?;
+            event.phase = TouchPhase::Cancelled;
+            return Some(event);
+        };
+
+        match msg {
+            WM_POINTERDOWN => {
+                self.next_id += 1;
+                let event = TouchEvent {
+                    id: TouchId(self.next_id),
+                    phase: TouchPhase::Started,
+                    position,
+                    ..Default::default()
+                };
+                self.active.insert(pointer, event.clone());
+                Some(event)
+            }
+            WM_POINTERUPDATE => {
+                let event = self.active.get_mut(&pointer)?;
+                event.position = position;
+                event.phase = TouchPhase::Moved;
+                Some(event.clone())
+            }
+            WM_POINTERUP => {
+                let mut event = self.active.remove(&pointer)?;
+                event.position = position;
+                event.phase = TouchPhase::Ended;
+                Some(event)
+            }
+            _ => None,
+        }
+    }
+}
 
 /// Coordinates window draws on the UI thread. Owned by the platform and
 /// shared with every window (like `WindowsPlatformState::cursor_visible`),
@@ -110,6 +162,9 @@ impl WindowsWindowInner {
             WM_PAINT => self.handle_paint_msg(handle),
             WM_CLOSE => self.handle_close_msg(),
             WM_DESTROY => self.handle_destroy_msg(),
+            WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP | WM_POINTERCAPTURECHANGED => {
+                self.handle_pointer_msg(handle, msg, wparam, lparam)
+            }
             WM_MOUSEMOVE => self.handle_mouse_move_msg(handle, lparam, wparam),
             WM_MOUSELEAVE | WM_NCMOUSELEAVE => self.handle_mouse_leave_msg(),
             WM_NCMOUSEMOVE => self.handle_nc_mouse_move_msg(handle, lparam),
@@ -348,6 +403,42 @@ impl WindowsWindowInner {
         if let Some(callback) = callback {
             callback();
         }
+        Some(0)
+    }
+
+    fn handle_pointer_msg(
+        &self,
+        handle: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> Option<isize> {
+        if msg == WM_POINTERDOWN {
+            let mut kind = POINTER_INPUT_TYPE::default();
+            unsafe { GetPointerType(wparam.loword().into(), &mut kind) }.ok()?;
+            if kind != PT_TOUCH {
+                return None;
+            }
+        }
+
+        // Capture changes carry an HWND, not screen coordinates.
+        let mut p = POINT {
+            x: lparam.signed_loword().into(),
+            y: lparam.signed_hiword().into(),
+        };
+        let position = (msg != WM_POINTERCAPTURECHANGED
+            && unsafe { ScreenToClient(handle, &mut p) }.as_bool())
+        .then(|| logical_point(p.x as f32, p.y as f32, self.state.scale_factor.get()));
+        let event = self
+            .state
+            .touches
+            .borrow_mut()
+            .event(msg, wparam, position)?;
+        if let Some(mut input) = self.state.callbacks.input.take() {
+            input(PlatformInput::Touch(event));
+            self.state.callbacks.input.set(Some(input));
+        }
+        // DefWindowProc would promote the same contact to a mouse click/drag.
         Some(0)
     }
 
@@ -1859,5 +1950,78 @@ fn notify_frame_changed(handle: HWND) {
                 | SWP_NOZORDER,
         )
         .log_err();
+    }
+}
+
+#[cfg(test)]
+mod touch_tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn capture_loss_and_cancel_only_retire_the_affected_contact() {
+        let mut contacts = TouchContacts::default();
+        let p = Some(point(px(10.), px(40.)));
+        let first = contacts.event(WM_POINTERDOWN, WPARAM(1), p).unwrap();
+        let second = contacts.event(WM_POINTERDOWN, WPARAM(2), p).unwrap();
+        assert_ne!(first.id, second.id);
+        let lost = contacts
+            .event(WM_POINTERCAPTURECHANGED, WPARAM(1), None)
+            .unwrap();
+        assert_eq!(lost.phase, TouchPhase::Cancelled);
+        assert_eq!(lost.id, first.id);
+        assert!(contacts.event(WM_POINTERUP, WPARAM(1), p).is_none());
+        let flags = (POINTER_MESSAGE_FLAG_CANCELED as usize) << 16;
+        let cancel = contacts.event(WM_POINTERUP, WPARAM(flags | 2), p).unwrap();
+        assert_eq!(cancel.phase, TouchPhase::Cancelled);
+        assert_eq!(cancel.id, second.id);
+        let next = contacts.event(WM_POINTERDOWN, WPARAM(1), p).unwrap();
+        assert_ne!(next.id, first.id);
+    }
+
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn touch_pan_scrolls_a_clickable_list_without_clicking(cx: &mut TestAppContext) {
+        struct List(ScrollHandle, Rc<Cell<usize>>);
+        impl Render for List {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let clicks = self.1.clone();
+                div()
+                    .id("list")
+                    .size(px(120.))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.0)
+                    .child(
+                        div()
+                            .id("content")
+                            .w_full()
+                            .h(px(500.))
+                            .flex_shrink_0()
+                            .on_click(move |_, _, _| clicks.set(clicks.get() + 1)),
+                    )
+            }
+        }
+
+        let scroll = ScrollHandle::new();
+        let clicks = Rc::new(Cell::new(0));
+        let handle = cx.add_window(|_, _| List(scroll.clone(), clicks.clone()));
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.draw(cx).clear(cx);
+            let mut contacts = TouchContacts::default();
+            let mut send = |msg, y| {
+                let position = logical_point(60., y, 1.5);
+                let event = contacts.event(msg, WPARAM(3), Some(position)).unwrap();
+                window.dispatch_event(PlatformInput::Touch(event), cx);
+            };
+            send(WM_POINTERDOWN, 150.);
+            send(WM_POINTERUP, 150.);
+            assert_eq!(clicks.get(), 1);
+            send(WM_POINTERDOWN, 150.);
+            send(WM_POINTERUPDATE, 60.);
+            send(WM_POINTERUP, 60.);
+            assert_eq!(scroll.offset(), point(px(0.), px(-60.)));
+            assert_eq!(clicks.get(), 1);
+        })
+        .unwrap();
     }
 }

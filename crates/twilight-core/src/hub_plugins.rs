@@ -30,7 +30,7 @@ use crate::exploration::ExplorationService;
 use crate::hub::TwilightRuntime;
 
 /// Canonical Twilight Echo host semver evaluated against plugin `engines.twilightEcho` ranges
-/// (mirrors `package.json` `version`, since Rust workspace crates stay at `0.1.0`).
+/// Mirrors `package.json` independently of the Nova desktop release version.
 pub(crate) const PLUGIN_HOST_COMPAT_VERSION: &str = "2.0.3";
 
 fn now_rfc3339_utc() -> String {

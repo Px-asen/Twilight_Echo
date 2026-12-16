@@ -39,6 +39,7 @@ async fn mini_frame(
     name: &str,
     cx: &mut AsyncApp,
 ) -> anyhow::Result<MiniPlayerStateSnapshot> {
+    h.update(cx, |_, w, _| crate::capture::ensure_frameless_popup(w))??;
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
         let background_ready = h.update(cx, |v, _, _| v.background_ready())?;
@@ -97,6 +98,8 @@ pub fn run(out: PathBuf) -> anyhow::Result<()> {
     config.bundled_plugins_dir = Some(profile.join("none"));
     let rt = TwilightRuntime::new(config)?;
     rt.app().update_settings(|s| {
+        // mini_frame checks the light fallback artwork, regardless of the desktop theme.
+        s.theme = twilight_theme::ThemeMode::Light;
         s.language = twilight_core::LanguagePreference::EnUs;
         s.motion_preference = twilight_core::MotionPreference::Off;
         s.onboarding_completed = true;
@@ -199,10 +202,23 @@ pub fn run(out: PathBuf) -> anyhow::Result<()> {
                 anyhow::ensure!(after.track==radio.track && after.is_live==radio.is_live,
                     "restoring main window changed companion metadata");
                 restored.update(cx,|v,_,cx|v.handle_mini_command(MiniPlayerCommand::Seek{value:mini_seek},cx))?;
-                let dispatched_position=rt.app().playback().snapshot().clock.position;
-                anyhow::ensure!((dispatched_position-mini_seek).abs()<0.01,
-                    "main command route discarded the standalone mini seek: {dispatched_position}");
-                restored.update(cx,|v,_,cx|v.seek_ratio(0.75,cx))?;
+                // Seek runs on the session's audio worker, after the UI intent is projected.
+                let deadline = Instant::now() + Duration::from_secs(3);
+                let dispatched_position = loop {
+                    let position = rt.app().playback().snapshot().clock.position;
+                    if (position - mini_seek).abs() < 0.01 {
+                        break position;
+                    }
+                    anyhow::ensure!(Instant::now() < deadline,
+                        "mini seek did not reach {mini_seek}s; playback remained at {position}s");
+                    cx.background_executor().timer(Duration::from_millis(10)).await;
+                };
+                restored.update(cx, |v, _, cx| {
+                    let before = v.audio_lane.latest();
+                    v.seek_ratio(0.75, cx);
+                    anyhow::ensure!(v.audio_lane.latest() == before, "main LIVE rail queued a seek");
+                    Ok::<_, anyhow::Error>(())
+                })??;
                 anyhow::ensure!((rt.app().playback().snapshot().clock.position-mini_seek).abs()<0.01,
                     "main LIVE rail accepted a seek");
                 let mut focused_seek=Vec::new();

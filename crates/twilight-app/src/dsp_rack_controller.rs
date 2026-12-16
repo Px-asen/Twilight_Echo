@@ -673,6 +673,50 @@ impl TwilightDesktopApp {
             .as_ref()
             .and_then(|rt| rt.app().playback().native())
             .map(|n| n.dsp.confirmed_rack());
+        self.finish_rack_reload(snapshot, cx);
+    }
+
+    /// Opening the workbench must not park the UI behind a native ACK: while a slow output device
+    /// is opening, the engine and the rack lane can stay busy for tens of seconds. An already
+    /// confirmed rack still loads synchronously; otherwise the wait moves off the UI thread.
+    pub(super) fn reload_rack_on_entry(&mut self, cx: &mut Context<Self>) {
+        let Some(rt) = self.runtime.clone() else {
+            return self.finish_rack_reload(None, cx);
+        };
+        match rt.app().playback().native().map(|n| n.dsp.try_confirmed_rack()) {
+            None => self.finish_rack_reload(None, cx),
+            Some(Some(snapshot)) => self.finish_rack_reload(Some(snapshot), cx),
+            Some(None) => {
+                let requested = self.rack_draft_token();
+                let job = gpui_tokio::Tokio::spawn(cx, async move {
+                    tokio::task::spawn_blocking(move || {
+                        rt.app().playback().native().map(|n| n.dsp.confirmed_rack())
+                    })
+                    .await
+                });
+                cx.spawn(async move |this, cx| {
+                    let snapshot = job.await.ok().and_then(Result::ok).flatten();
+                    let _ = this.update(cx, |app, cx| {
+                        // An edit, or a reload that landed first, supersedes this one.
+                        if app.rack_draft_token() == requested {
+                            app.finish_rack_reload(snapshot, cx);
+                        }
+                    });
+                })
+                .detach();
+            }
+        }
+    }
+
+    fn rack_draft_token(&self) -> Option<(bool, u64)> {
+        self.dsp_draft.as_ref().map(|d| (d.dirty(), d.ack.revision))
+    }
+
+    fn finish_rack_reload(
+        &mut self,
+        snapshot: Option<twilight_core::tae::TaeResult<(RackState, DspGraphStatus)>>,
+        cx: &mut Context<Self>,
+    ) {
         match snapshot {
             Some(Ok((state, ack))) => {
                 self.dsp_domain.undo_stack.clear();

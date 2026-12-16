@@ -1239,7 +1239,10 @@ impl RenderOnce for ToastBanner {
         let surface_bg=css("--te-surface").or_else(||css("--te-app-bg"))
             .or_else(||theme.map(|t|t.palette.app_bg)).unwrap_or_else(gpui::white).opacity(0.96);
         let border=css("--te-border").unwrap_or_else(||gpui::rgb(0x9ca3af).into()).opacity(0.28);
-        let fg=css("--te-text").or_else(||css("--color-text")).unwrap_or_else(||gpui::rgb(0x172033).into());
+        let fg = css("--te-text")
+            .or_else(|| css("--color-text"))
+            .or_else(|| theme.map(|t| t.palette.fg))
+            .unwrap_or_else(|| gpui::rgb(0x172033).into());
         let muted=css("--te-settings-text-muted").or_else(||css("--te-text-secondary")).unwrap_or_else(||gpui::rgb(0x626b78).into());
         let hover_bg=fg.opacity(0.07);
         let (color,fallback,glyph)=match self.kind{

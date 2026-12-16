@@ -62,17 +62,12 @@ pub(super) fn render(
         .unwrap_or_default();
     let layout = player.layout.unwrap_or_default();
     let frame = artwork.frame.unwrap_or_default();
-    let backdrop = player.backdrop.unwrap_or_default();
+    let backdrop = theme.player_backdrop();
     let custom_background = theme
         .resolved_page_background(Some(AppBackgroundPage::Player))
         .custom_background;
-    let fluid = !custom_background
-        && (backdrop == ThemePlayerBackdrop::Fluid
-            || (backdrop == ThemePlayerBackdrop::Follow
-                && theme.now_playing_background == "fluid"));
-    let blur = !custom_background
-        && (backdrop == ThemePlayerBackdrop::CoverBlur
-            || (backdrop == ThemePlayerBackdrop::Follow && theme.now_playing_background == "blur"));
+    let fluid = !custom_background && backdrop == ThemePlayerBackdrop::Fluid;
+    let blur = !custom_background && backdrop == ThemePlayerBackdrop::CoverBlur;
     let bg = color(theme, "surface.player", "surface.app");
     let ink = tokens.color("color.neutral.900");
     let gap = number(

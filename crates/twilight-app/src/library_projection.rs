@@ -18,6 +18,22 @@ use twilight_pages::local_pages::{
     PlaylistCardItem, RowsReadError,
 };
 
+fn format_badge(file_name: &str, codec: &str) -> String {
+    let codec = codec.to_ascii_uppercase();
+    if std::path::Path::new(file_name)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("m4a"))
+    {
+        match codec.as_str() {
+            "AAC" | "ALAC" => return format!("M4A · {codec}"),
+            // Includes the container label saved by older library scans.
+            "MP4" | "" => return "M4A".into(),
+            _ => {}
+        }
+    }
+    codec
+}
+
 #[derive(Clone)]
 pub struct CoverResolver {
     roots: Vec<PathBuf>,
@@ -179,7 +195,7 @@ impl CoverResolver {
                 .rating_steps
                 .filter(|steps| (1..=10).contains(steps))
                 .map(|steps| steps as u8),
-            format_badge: track.codec.to_ascii_uppercase(),
+            format_badge: format_badge(&track.file_name, &track.codec),
             version_label: (!track.recording_version_hint.is_empty())
                 .then(|| track.recording_version_hint.clone()),
             metadata_match_label: None,
@@ -244,7 +260,8 @@ pub fn collection_row_source(
                 }
             }
             sample.quality_label = rows.iter().find_map(|(_, track)| {
-                        let label=twilight_core::twilight_db::album_view::quality_label(&track.codec,track.sample_rate,track.bits_per_sample);
+                        let format = format_badge(&track.file_name, &track.codec);
+                        let label=twilight_core::twilight_db::album_view::quality_label(&format,track.sample_rate,track.bits_per_sample);
                         if !label.is_empty() { return Some(label); }
                         let extension=std::path::Path::new(&track.file_name).extension()?.to_str()?.trim().to_ascii_uppercase();
                         (!extension.is_empty()&&extension.len()<=5).then_some(extension)
@@ -1158,6 +1175,22 @@ pub fn queue_source(
 #[cfg(test)]
 mod search_cover_tests {
     use super::*;
+    #[test]
+    fn m4a_badges_distinguish_saved_codecs_and_legacy_containers() {
+        for (name, codec, expected) in [
+            ("song.M4A", "aac", "M4A · AAC"),
+            ("song.m4a", "ALAC", "M4A · ALAC"),
+            ("song.m4a", "mp4", "M4A"),
+            ("song.m4a", "M4A", "M4A"),
+            ("song.m4a", "", "M4A"),
+            ("song.mp4", "MP4", "MP4"),
+            ("song.aac", "AAC", "AAC"),
+            ("song.flac", "flac", "FLAC"),
+        ] {
+            assert_eq!(format_badge(name, codec), expected, "{name}: {codec}");
+        }
+    }
+
     #[test]
     fn search_cache_handles_resolve_from_current_or_migrated_cache() {
         let dir = tempfile::tempdir().unwrap();

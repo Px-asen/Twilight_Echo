@@ -129,6 +129,10 @@ impl Owner {
     pub fn action(&mut self, action: &PlayingMusicAction) -> anyhow::Result<()> {
         let mut next = self.prefs.clone();
         match action {
+            PlayingMusicAction::SetMvMode(MvDisplayMode::Cinema) if self.movie.is_none() => {
+                self.request_cinema(&self.track_id.clone());
+                return Ok(());
+            }
             PlayingMusicAction::SetMvMode(mode) => {
                 next.display_mode = *mode;
                 if *mode == MvDisplayMode::Cinema {
@@ -156,6 +160,12 @@ impl Owner {
                 .as_deref()
                 .ok_or_else(|| anyhow::anyhow!("播放页尚未就绪"))?,
         )?;
+        if self.prefs.enabled && !next.enabled {
+            self.close();
+        } else if !self.prefs.enabled && next.enabled && self.movie.is_none() {
+            // Bind again even when the switch was clicked on the current track.
+            self.key = None;
+        }
         self.prefs = next;
         Ok(())
     }
@@ -193,6 +203,17 @@ impl Owner {
             .and_then(|_| state.window.as_ref()?.current.as_ref());
         if let Some(entry) = entry {
             self.bind_profile(rt);
+            if self
+                .pending
+                .as_ref()
+                .is_some_and(|(_, at)| at.elapsed().as_secs() >= 15)
+            {
+                self.pending = None;
+                if !self.prefs.enabled {
+                    self.lookup.take();
+                }
+            }
+            let cinema_requested = self.pending.as_ref().is_some_and(|(id, _)| id == &entry.track_id);
             let changed = self.key.as_ref().is_none_or(|(id, src, q)| {
                 id != &entry.entry_id || src != &self.prefs.source || q != &self.prefs.quality
             });
@@ -218,7 +239,9 @@ impl Owner {
                     self.prefs.source.clone(),
                     self.prefs.quality.clone(),
                 ));
-                if !matches!(self.track_source.as_str(), "radio" | "podcast") {
+                if (self.prefs.enabled || cinema_requested)
+                    && !matches!(self.track_source.as_str(), "radio" | "podcast")
+                {
                     self.start_query(
                         rt.clone(),
                         entry.clone(),
@@ -246,19 +269,7 @@ impl Owner {
                     Err(s) => self.last_failure = Some(s),
                 }
             }
-            if self
-                .pending
-                .as_ref()
-                .is_some_and(|(_, at)| at.elapsed().as_secs() >= 15)
-            {
-                self.pending = None;
-            }
-            if self.lookup.is_none()
-                && self
-                    .pending
-                    .as_ref()
-                    .is_some_and(|(id, _)| id == &entry.track_id)
-            {
+            if self.lookup.is_none() && cinema_requested {
                 self.pending = None;
                 if self.movie.is_some() {
                     if let Err(e) =

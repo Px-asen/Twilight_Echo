@@ -418,8 +418,21 @@ impl A11yNodeBuilder {
         debug_assert!(!self.ids_stack.is_empty(), "node pushed before push_root");
 
         if !self.seen_ids.insert(id) {
+            #[cfg(debug_assertions)]
+            let first = self.node_info.get(&id).map(|info| {
+                format!(
+                    " First pushed by view {:?}, element {:?} at {:?} (synthetic: {}).",
+                    info.view,
+                    info.element_id,
+                    info.source_location,
+                    info.synthetic
+                )
+            });
+            #[cfg(not(debug_assertions))]
+            let first: Option<String> = None;
             log::warn!(
-                "Duplicate a11y node id: {id:?}; skipping duplicate node in a11y tree"
+                "Duplicate a11y node id: {id:?}; skipping duplicate node.{}",
+                first.unwrap_or_default()
             );
             return false;
         }

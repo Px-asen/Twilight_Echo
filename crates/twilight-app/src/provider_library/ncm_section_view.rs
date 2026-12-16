@@ -459,28 +459,17 @@ impl Library {
         p: &BohrPalette,
         cx: &mut Context<Self>,
     ) -> Div {
-        let usable = (width
-            - 2. * if width < 900. {
-                24.
-            } else {
-                (width * 0.06).clamp(36., 84.)
-            }
-            - 12.)
-            .min(1320.);
         let people = kind == "people";
         let min = if people { 176. } else { 130. };
         let gap = if people { 18. } else { 16. };
-        let n = ((usable + gap) / (min + gap)).floor().max(1.);
-        let item = ((usable + gap) / n - gap).max(90.).floor();
-        let size = if people {
-            if width <= 640. { 88. } else { 104. }
-        } else {
-            (item - 30.).max(54.)
-        };
+        let columns = self.sections.grid_columns.clone();
+        let n = columns.get().max(1);
+        // Only avatars have a fixed size. For covers this is a thumbnail and icon size hint.
+        let size = if people && width <= 640. { 88. } else { 104. };
         let mut grid = div()
             .w_full()
             .grid()
-            .grid_cols(n as u16)
+            .grid_cols(n)
             .items_start()
             .gap(px(gap));
         for card in cards {
@@ -528,7 +517,7 @@ impl Library {
                         "picUrl",
                     ],
                     size,
-                    if kind == "people" { size / 2. } else { 8. },
+                    if people { size / 2. } else { 8. },
                     if matches!(kind, "people" | "artist") {
                         "user"
                     } else {
@@ -537,7 +526,7 @@ impl Library {
                     p.primary_soft,
                     p.primary,
                     self.rt.as_deref(),
-                ))
+                ).when(!people, |d| d.w_full().h_auto().aspect_square()))
                 .child(ink(caption(&v, "name", ""), 14., p.fg, true));
             if kind == "album" {
                 if v["isExplicit"] == true {
@@ -549,7 +538,18 @@ impl Library {
             }
             grid = grid.child(audit(&id, tile))
         }
-        grid
+        // The sidebar can change the usable width without resizing the window.
+        div()
+            .w_full()
+            .on_children_prepainted(move |bounds, window, _| {
+                let available = bounds[0].size.width.as_f32();
+                let count = ((available + gap) / (min + gap)).floor().max(1.) as u16;
+                if count != n {
+                    columns.set(count);
+                    window.request_layout_retry();
+                }
+            })
+            .child(grid)
     }
     pub(in crate::provider_library) fn social_view(
         &self,

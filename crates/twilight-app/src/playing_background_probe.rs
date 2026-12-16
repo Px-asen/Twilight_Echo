@@ -109,7 +109,9 @@ pub(super) fn start(
         let result=async {
             rt.app().playback().set_play_mode(PlaybackOrderMode::Sequential)?;
             rt.app().playback().pause()?;rt.app().playback().set_volume(0.)?;rt.app().playback().seek(67.71)?;
+            rt.app().update_settings(|s| s.now_playing_background = twilight_core::NowPlayingBackground::Fluid)?;
             h.update(cx,|app,_,cx| {
+                app.hydrate_appearance_from_runtime(cx);
                 app.set_active_tool(None,cx);
                 if app.shell.read(cx).model.menu_open {push_event(&app.event_queue,AppEvent::Shell(ShellAction::ToggleMenu));}
             })?;

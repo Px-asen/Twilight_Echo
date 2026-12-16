@@ -69,3 +69,26 @@ fn idle_window_publishes_the_last_throttled_change(cx: &mut TestAppContext) {
     advance(cx, 150);
     assert_eq!(cx.update(|cx| h.read(cx).unwrap().renders), renders);
 }
+
+#[gpui::test]
+fn duplicate_accessibility_id_keeps_the_first_node_and_its_siblings(cx: &mut TestAppContext) {
+    struct DuplicateLabels;
+
+    impl Render for DuplicateLabels {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .child(div().id("track").role(Role::Label).aria_label("First track"))
+                .child(div().id("track").role(Role::Label).aria_label("Duplicate track"))
+                .child(div().id("artist").role(Role::Label).aria_label("Artist name"))
+        }
+    }
+
+    let h = cx.add_window(|window, _| {
+        window.test_enable_accessibility();
+        DuplicateLabels
+    });
+    let tree = cx.update_window(h.into(), |_, w, _| w.debug_a11y_tree_json().unwrap()).unwrap();
+    assert!(tree.contains("First track"));
+    assert!(!tree.contains("Duplicate track"));
+    assert!(tree.contains("Artist name"));
+}

@@ -174,8 +174,10 @@ Provider 方法和 UI command handler 的最后一个参数是宿主追加的 re
 
 主进程与 plugin host 的 request/response 协议包含显式 `cancel`。取消或超时后，request id 进入
 有界 quarantine，迟到结果不得再改变 caller 状态或健康统计。默认每个插件最多并发 4 个 RPC、
-排队 32 个；连续 3 次远端失败/active timeout 后打开 circuit，退避从 1 秒指数增长到最多 30 秒，
-半开时只允许一个 recovery probe。写操作的同一逻辑重试必须复用同一 idempotency key；renderer
+排队 32 个。资料识别与补全、MV 查询各自独立计数，和常规调用共享并发及排队上限。
+同一类调用连续失败或超时 3 次后暂停 15 秒，继续失败时等待时间翻倍，最长 5 分钟。
+补全或 MV 查询暂停时仍可浏览和播放歌曲；常规调用触发的插件级保护对所有调用生效。
+写操作的同一逻辑重试必须复用同一 idempotency key；renderer
 bridge 会在失败后保留该 key，payload 改变或上一次调用成功后才生成新 key。
 
 ### 4.4 扩展点清单（首批）
