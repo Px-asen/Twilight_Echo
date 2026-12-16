@@ -6,6 +6,13 @@ use serde_json::Value;
 mod input;
 mod upgrade;
 pub(crate) use upgrade::reconcile_schema12;
+pub mod apple;
+pub mod apple_artist;
+mod explicit;
+pub use explicit::{IdentityReport, IdentityScope};
+pub mod isrc;
+pub mod ncm_artist;
+mod script_fold;
 pub(crate) mod impact;
 pub mod review;
 
@@ -32,6 +39,16 @@ impl ExternalReference {
                     _ => return None,
                 };
                 return Some(format!("https://music.163.com/#/{k}?id={id}"));
+            }
+            if self.provider == apple::PROVIDER && id.len() <= 16 {
+                // Store IDs are shared by every storefront, but a link needs one; a URL
+                // without it lands on the store's home page instead of the item.
+                let k = match k {
+                    "release" | "album_project" => "album",
+                    "recording" => "song",
+                    _ => "artist",
+                };
+                return Some(format!("https://music.apple.com/cn/{k}/_/{id}"));
             }
             if id.len() <= 12 {
                 match (self.provider.as_str(), k) {

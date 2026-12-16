@@ -75,7 +75,7 @@ fn valid_ref(r: &ExternalReference) -> bool {
                 && r.value.len() == 36
                 && uuid::Uuid::parse_str(&r.value).is_ok()))
 }
-fn refs(c: &Connection, target: Option<&str>) -> DbResult<Vec<ExternalReference>> {
+pub(super) fn refs(c: &Connection, target: Option<&str>) -> DbResult<Vec<ExternalReference>> {
     let mut st=c.prepare_cached("SELECT provider,kind,id_type,value FROM metadata_identity_refs WHERE target_id=? ORDER BY provider,kind,id_type,value")?;
     let mut rows = st.query([target])?;
     let mut refs = vec![];
@@ -292,7 +292,7 @@ fn mark_suppressed(c: &Connection, id: &str, now: i64) -> DbResult<()> {
     c.execute("UPDATE metadata_identity_candidates SET state='rejected',revision=revision+1,payload=json_set(payload,'$.state','rejected','$.suppressed',json('true'),'$.revision',revision+1,'$.updatedAt',?1) WHERE entity_id=?2 AND EXISTS(SELECT 1 FROM json_each(payload,'$.references') r JOIN metadata_identity_suppressions s ON s.entity_id=metadata_identity_candidates.entity_id AND s.kind=json_extract(r.value,'$.kind') AND s.provider=json_extract(r.value,'$.provider') AND s.id_type=json_extract(r.value,'$.idType') AND s.value=json_extract(r.value,'$.value'))",params![now,id])?;
     Ok(())
 }
-fn settle(c: &Connection, id: &str, candidate: Option<&str>, yes: bool, now: i64) -> DbResult<()> {
+pub(super) fn settle(c: &Connection, id: &str, candidate: Option<&str>, yes: bool, now: i64) -> DbResult<()> {
     if let Some(cid) = candidate {
         c.execute("UPDATE metadata_jobs SET state='completed',payload=json_set(payload,'$.state','completed','$.outcome','matched','$.reason',?1,'$.updatedAt',?2) WHERE entity_id=?3 AND state='needs_review' AND json_extract(payload,'$.type')='resolve' AND json_type(payload,'$.candidate')='object' AND json_extract(payload,'$.candidateId')=?4",params![if yes{"confirmed"}else{"rejected"},now,id,cid])?;
     }

@@ -19,6 +19,7 @@ fn provider(p: &str, locale: UiLocale) -> String {
         "vocadb" => "VocaDB",
         "discogs" => "Discogs",
         "theaudiodb" => "TheAudioDB",
+        "apple" => "Apple Music",
         _ => p.trim_start_matches("platform."),
     }
     .into()
