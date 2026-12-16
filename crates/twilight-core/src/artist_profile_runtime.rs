@@ -70,7 +70,19 @@ impl TwilightRuntime {
         let at = now_epoch_ms();
         let db = self.app.db().clone();
         let mut q = args;
-        q.extend([json!(&grants), json!(at)]);
+        // Platform pictures are stored under `platform.<id>` while their text grants use `<id>`.
+        let mut read = grants.clone();
+        for (id, receipt) in &grants {
+            if matches!(id.as_str(), "vocadb" | "theaudiodb" | "discogs" | "public-artwork")
+                || id == twilight_db::music_identity::apple_artist::PROVIDER
+                || id.contains('.')
+            {
+                continue;
+            }
+            read.entry(format!("platform.{id}"))
+                .or_insert_with(|| receipt.clone());
+        }
+        q.extend([json!(&read), json!(at)]);
         let mut data =
             tokio::task::spawn_blocking(move || metadata_work::execute(&db, cmd, Value::Array(q)))
                 .await
@@ -93,6 +105,19 @@ impl TwilightRuntime {
             .get_mut("photo")
             .and_then(Value::as_object_mut)
             .and_then(|p| p.remove("resource"));
+        let picture = match picture {
+            Some(Value::String(url))
+                if data["photo"]["origin"] == "public"
+                    && !twilight_db::album_browse::collection_artwork::platform_portrait_shown(
+                        data["photo"]["attribution"]["provider"].as_str().unwrap_or_default(),
+                        &url,
+                    ) =>
+            {
+                data["photo"] = Value::Null;
+                None
+            }
+            picture => picture,
+        };
         let photo = if let Some(Value::String(raw)) = picture {
             if data["photo"]["origin"] == "manual" {
                 // Validate imported personal data before GPUI is allowed to decode it.

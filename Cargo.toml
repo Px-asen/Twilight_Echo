@@ -114,6 +114,9 @@ proc-macro2 = { opt-level = 3 }
 taffy = { opt-level = 3 }
 resvg = { opt-level = 3 }
 serde_json = { opt-level = 3 }
+rusty-chromaprint = { opt-level = 3 }
+rubato = { opt-level = 3 }
+rustfft = { opt-level = 3 }
 
 [profile.release]
 debug = "limited"

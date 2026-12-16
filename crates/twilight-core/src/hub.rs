@@ -1661,6 +1661,7 @@ pub struct TwilightRuntime {
     metadata_stopped: AtomicBool,
     discovery_station_task: SyncMutex<Option<tokio::task::JoinHandle<()>>>,
     metadata_watch: parking_lot::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    apple_identity: parking_lot::Mutex<requested_metadata::AppleWork>,
     podcast_scheduler: parking_lot::Mutex<Option<tokio::task::JoinHandle<()>>>,
     podcast_progress: Arc<podcast_progress::Observer>,
     podcast_shutdown: tokio::sync::watch::Sender<bool>,
@@ -1870,6 +1871,7 @@ impl TwilightRuntime {
             metadata_stopped: AtomicBool::new(false),
             discovery_station_task: Default::default(),
             metadata_watch: Default::default(),
+            apple_identity: Default::default(),
             podcast_scheduler: Default::default(),
             podcast_progress,
             podcast_shutdown,
@@ -1942,6 +1944,7 @@ impl TwilightRuntime {
         }
         self.restore_discovery_station()?;
         self.watch_metadata_configuration();
+        self.refresh_apple_identities();
         {
             let mut sched = self.podcast_scheduler.lock();
             if sched.is_none() {
@@ -3784,6 +3787,7 @@ impl TwilightRuntime {
             observer.abort();
             let _ = observer.await;
         }
+        self.apple_identity.lock().abort();
         if let Some(owner) = self.requested_metadata.lock().await.take() {
             owner.realm.shutdown().await;
         }
