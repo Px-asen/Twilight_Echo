@@ -792,7 +792,7 @@ impl Default for SettingsPageModel {
             cache_details_open: false,
             smtc_enabled: true,
             hardware_acceleration: true,
-            app_version: "2.0.0-gpui".into(),
+            app_version: env!("CARGO_PKG_VERSION").into(),
             updates: UpdatesSettingsModel::default(),
             connections: ConnectionsSettingsModel::default(),
             system: SystemSettingsModel::default(),

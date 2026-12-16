@@ -5630,7 +5630,7 @@ pub fn main_window_options(cx: &mut App) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions {
-            title: Some("Twilight Echo".into()),
+            title: Some(twilight_ui::PRODUCT_NAME.into()),
             appears_transparent: true,
             traffic_light_position: None,
         }),

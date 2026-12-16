@@ -32,7 +32,7 @@ pub fn configure_preview_profile() -> anyhow::Result<()> {
 pub(crate) fn update_status() -> AppUpdateSnapshot {
     let mut snapshot = AppUpdateSnapshot::default();
     snapshot.preferences.auto_check = false;
-    snapshot.manual_update_instructions=Some("将新版 GPUI 便携包解压到新文件夹，继续使用原有 GPUI 资料。".into());
+    snapshot.manual_update_instructions=Some(format!("将新版 {} 便携包解压到新文件夹，即可继续使用原有资料。", twilight_ui::PRODUCT_NAME));
     snapshot
 }
 
@@ -186,6 +186,7 @@ pub fn check(out: PathBuf) -> anyhow::Result<()> {
         .context("native window did not initialize")?;
     executor.block_on(rt.shutdown_async())?;
     drawn?;
+    report["appName"] = json!(twilight_ui::PRODUCT_NAME);
     report["appVersion"] = json!(env!("CARGO_PKG_VERSION"));
     report["appUserModelId"] = json!(twilight_win32::app_identity::WINDOWS_APP_USER_MODEL_ID);
     report["previewPackage"] = json!(is_preview_package());

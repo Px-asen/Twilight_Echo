@@ -440,9 +440,9 @@ pub(crate) fn overview_storage_meta_for(m: &SettingsPageModel, locale: UiLocale)
 pub(crate) fn overview_version_title(m: &SettingsPageModel) -> String {
     let v = m.app_version.trim();
     if v.is_empty() {
-        "Twilight Echo".into()
+        crate::PRODUCT_NAME.into()
     } else {
-        format!("Twilight Echo v{v}")
+        format!("{} v{v}", crate::PRODUCT_NAME)
     }
 }
 

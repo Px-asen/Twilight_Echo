@@ -24,7 +24,7 @@ exclude = ["patches/gpui-0.3.0/gpui", "patches/gpui-0.3.0/gpui_platform", "patch
 default-members = ["crates/twilight-app", "crates/twilight-server"]
 
 [workspace.package]
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 publish = false
 license = "LicenseRef-TwilightEcho"

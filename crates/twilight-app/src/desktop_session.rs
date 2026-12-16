@@ -2372,11 +2372,11 @@ impl DesktopSession {
             match notice.kind.as_str() {
                 "ready" => pending_toasts.push((
                     "更新已就绪",
-                    format!("Twilight Echo v{} 已下载并校验完成，可立即安装。", notice.version),
+                    format!("{} v{} 已下载并校验完成，可立即安装。", twilight_ui::PRODUCT_NAME, notice.version),
                 )),
                 "available" => pending_toasts.push((
                     "发现新版本",
-                    format!("Twilight Echo v{} 已发布，可在设置中查看或下载。", notice.version),
+                    format!("{} v{} 已发布，可在设置中查看或下载。", twilight_ui::PRODUCT_NAME, notice.version),
                 )),
                 _ => {}
             }

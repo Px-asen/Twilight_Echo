@@ -107,9 +107,15 @@ fn main() {
         {
             println!("cargo:rerun-if-changed=../../build/icon.ico");
             println!("cargo:rerun-if-changed=app-icon.rc");
+            let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
+            fs::write(out.join("nova-version.h"), format!(
+                "#define TE_VERSION {},{},{},0\n#define TE_VERSION_STRING \"{}\"\n",
+                env!("CARGO_PKG_VERSION_MAJOR"), env!("CARGO_PKG_VERSION_MINOR"),
+                env!("CARGO_PKG_VERSION_PATCH"), env!("CARGO_PKG_VERSION"),
+            )).expect("generate desktop version resource");
             embed_resource::compile_for("app-icon.rc", ["twilight-echo-gpui"], embed_resource::NONE)
                 .manifest_required()
-                .expect("embed the desktop executable icon");
+                .expect("embed the desktop icon and version");
         }
         // GPUI builds the element tree recursively on the entry thread. The
         // default 1 MiB reserve is exhausted by the release profile's inlined

@@ -1,6 +1,8 @@
 //! Shared GPUI design-system primitives, typography, icons, GPU shader surfaces,
 //! overlays, virtualization, and themed controls for Twilight Echo.
 
+pub const PRODUCT_NAME: &str = "TwilightEcho Nova";
+
 pub mod audit;
 pub mod surface_motion;
 pub mod name_entry_motion;

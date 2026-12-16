@@ -160,8 +160,8 @@ impl AppShellView {
         actions: ShellActions,
     ) -> Self {
         let status_label: SharedString = format!(
-            "Twilight Echo GPUI v{} (TAE {})",
-            runtime.app_version, runtime.audio_engine_version
+            "{} v{} (TAE {})",
+            twilight_ui::PRODUCT_NAME, runtime.app_version, runtime.audio_engine_version
         )
         .into();
         model.runtime_label = status_label.to_string();

@@ -7361,7 +7361,7 @@ dependencies = [
 
 [[package]]
 name = "tae"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "base64 0.22.1",
  "crossbeam-channel",
@@ -7376,7 +7376,7 @@ dependencies = [
 
 [[package]]
 name = "tae-sys"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "taffy"
@@ -7906,7 +7906,7 @@ dependencies = [
 
 [[package]]
 name = "twilight-app"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -7937,7 +7937,7 @@ dependencies = [
 
 [[package]]
 name = "twilight-bridge"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -7967,7 +7967,7 @@ dependencies = [
 
 [[package]]
 name = "twilight-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -8004,7 +8004,7 @@ dependencies = [
 
 [[package]]
 name = "twilight-db"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "base64 0.22.1",
  "crossbeam-channel",
@@ -8028,7 +8028,7 @@ dependencies = [
 
 [[package]]
 name = "twilight-gpu-fx"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -8049,7 +8049,7 @@ dependencies = [
 
 [[package]]
 name = "twilight-media"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "aes 0.9.4",
  "base64 0.22.1",
@@ -8075,7 +8075,7 @@ dependencies = [
 
 [[package]]
 name = "twilight-network"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "aes-gcm 0.11.1",
  "base64 0.22.1",
@@ -8108,7 +8108,7 @@ dependencies = [
 
 [[package]]
 name = "twilight-pages"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "chrono",
  "gpui",
@@ -8131,7 +8131,7 @@ dependencies = [
 
 [[package]]
 name = "twilight-plugins"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "aes 0.8.4",
  "aes-gcm 0.10.3",
@@ -8182,7 +8182,7 @@ dependencies = [
 
 [[package]]
 name = "twilight-server"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "clap",
  "getrandom 0.4.3",
@@ -8209,7 +8209,7 @@ dependencies = [
 
 [[package]]
 name = "twilight-shell"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "gpui",
  "serde",
@@ -8222,7 +8222,7 @@ dependencies = [
 
 [[package]]
 name = "twilight-theme"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "base64 0.22.1",
  "indexmap",
@@ -8238,7 +8238,7 @@ dependencies = [
 
 [[package]]
 name = "twilight-ui"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -8260,7 +8260,7 @@ dependencies = [
 
 [[package]]
 name = "twilight-win32"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "base64 0.22.1",
  "crossbeam-channel",
@@ -8283,7 +8283,7 @@ dependencies = [
 
 [[package]]
 name = "twilight-windows"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "gpui",
  "image",
