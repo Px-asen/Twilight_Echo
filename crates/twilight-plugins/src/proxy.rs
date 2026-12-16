@@ -45,6 +45,22 @@ pub enum ProxyMode {
     Off,
 }
 
+/// Where the active proxy came from. A user-configured or environment proxy is a policy the media
+/// path must honour; a local port that merely accepted a TCP probe is only a guess and may be any
+/// local service, so media requests may bypass it when it fails.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProxySource {
+    Configured,
+    LocalProbe,
+}
+
+/// Whether a media request answered through `source` should be retried on the public direct
+/// route. `status` is `None` when the proxied request failed before any response arrived.
+fn media_retry_direct(source: ProxySource, status: Option<reqwest::StatusCode>) -> bool {
+    source == ProxySource::LocalProbe
+        && status.is_none_or(|s| s.is_client_error() || s.is_server_error())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProxyConfig {
@@ -342,6 +358,10 @@ impl ProxyAwareHttpClient {
 
     /// Resolves the active proxy URL for `target_url`, probing localhost proxy ports if configured.
     pub async fn resolve_proxy_for_url(&self, target_url: &Url) -> Option<String> {
+        self.proxy_route(target_url).await.map(|(uri, _)| uri)
+    }
+
+    async fn proxy_route(&self, target_url: &Url) -> Option<(String, ProxySource)> {
         let cfg = self.config.read().await.clone();
         if cfg.mode == ProxyMode::Off {
             return None;
@@ -356,15 +376,18 @@ impl ProxyAwareHttpClient {
         }
 
         if cfg.mode == ProxyMode::Custom {
-            return cfg.custom_url.filter(|u| !u.trim().is_empty());
+            return cfg
+                .custom_url
+                .filter(|u| !u.trim().is_empty())
+                .map(|u| (u, ProxySource::Configured));
         }
 
         if let Some(env_proxy) = read_env_proxy() {
-            return Some(env_proxy);
+            return Some((env_proxy, ProxySource::Configured));
         }
 
         if let Some(cached) = self.cached_auto_proxy.read().await.clone() {
-            return Some(cached);
+            return Some((cached, ProxySource::LocalProbe));
         }
 
         if cfg.auto_probe_local_ports {
@@ -372,7 +395,7 @@ impl ProxyAwareHttpClient {
             if let Some(ref uri) = found {
                 *self.cached_auto_proxy.write().await = Some(uri.clone());
             }
-            return found;
+            return found.map(|u| (u, ProxySource::LocalProbe));
         }
         None
     }
@@ -553,7 +576,7 @@ impl ProxyAwareHttpClient {
             for (k,v) in fixture.headers {res=res.header(k,v);}
             return Ok(res.body(reqwest::Body::from(fixture.body)).map_err(|e|PluginError::InvalidInput(e.to_string()))?.into())
         }
-        let proxy_url = self.resolve_proxy_for_url(url).await;
+        let route = self.proxy_route(url).await;
         let send_via = |client: &reqwest::Client| {
             let mut req = client.request(method.clone(), url.as_str());
             if let Some(t) = timeout_override {
@@ -573,11 +596,21 @@ impl ProxyAwareHttpClient {
             req.send()
         };
 
-        if let Some(p_uri) = proxy_url {
+        if let Some((p_uri, source)) = route {
             let proxied = self.client_for_proxy(Some(&p_uri)).await?;
             match send_via(&proxied).await {
-                Ok(r) => return Ok(r),
-                Err(_) if media_direct.is_some()=>return Err(PluginError::Network("configured MV proxy unavailable".into())),
+                Ok(r) => {
+                    // A probed local port may be an unrelated service or a broken proxy that answers
+                    // media requests with its own error page; the public CDN is the authority.
+                    let Some(direct) = media_direct.filter(|_| media_retry_direct(source, Some(r.status()))) else {
+                        return Ok(r);
+                    };
+                    tracing::debug!(status = r.status().as_u16(), "probed local proxy failed media request, retrying direct");
+                    return Ok(send_via(direct).await.unwrap_or(r));
+                }
+                Err(_) if media_direct.is_some() && !media_retry_direct(source, None) => {
+                    return Err(PluginError::Network("configured MV proxy unavailable".into()))
+                }
                 Err(_) => {
                     tracing::debug!("proxy request failed, retrying direct");
                     *self.cached_auto_proxy.write().await = None;
@@ -884,4 +917,23 @@ pub async fn read_stream_bounded_to_file(
         let _ = write!(&mut hex, "{b:02x}");
     }
     Ok((total, hex))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ProxySource, media_retry_direct};
+    use reqwest::StatusCode;
+
+    #[test]
+    fn only_probed_local_proxies_yield_failed_media_to_direct() {
+        for status in [StatusCode::INTERNAL_SERVER_ERROR, StatusCode::BAD_GATEWAY, StatusCode::FORBIDDEN, StatusCode::PROXY_AUTHENTICATION_REQUIRED] {
+            assert!(media_retry_direct(ProxySource::LocalProbe, Some(status)), "{status}");
+            assert!(!media_retry_direct(ProxySource::Configured, Some(status)), "{status}");
+        }
+        assert!(media_retry_direct(ProxySource::LocalProbe, None));
+        assert!(!media_retry_direct(ProxySource::Configured, None));
+        for status in [StatusCode::OK, StatusCode::PARTIAL_CONTENT, StatusCode::FOUND] {
+            assert!(!media_retry_direct(ProxySource::LocalProbe, Some(status)), "{status}");
+        }
+    }
 }

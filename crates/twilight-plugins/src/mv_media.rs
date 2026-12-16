@@ -89,6 +89,19 @@ fn parse(value: &str) -> Option<Url> {
         Url::parse(s).ok()?
     })
 }
+/// NetEase Cloud Music returns plain-HTTP CDN links although the CDN serves the same objects over
+/// TLS. Reading them over HTTPS keeps ISP caches, captive portals and local ports that merely look
+/// like proxies from answering for the CDN; the original link stays as a fallback.
+fn secure_ncm_audio(url: &Url) -> Option<Url> {
+    let host = url.host_str()?.trim_end_matches('.');
+    let ncm = host == "music.126.net" || host.ends_with(".music.126.net");
+    if url.scheme() != "http" || url.port().is_some() || !ncm {
+        return None;
+    }
+    let mut secure = url.clone();
+    secure.set_scheme("https").ok()?;
+    Some(secure)
+}
 fn origin_hint(url: &Url) -> Option<&'static str> {
     let h = url.host_str()?.trim_end_matches('.');
     let belongs = |s: &str| h == s || h.strip_suffix(s).is_some_and(|p| p.ends_with('.'));
@@ -157,6 +170,8 @@ pub struct GrantedMedia {
     selfhost:Option<crate::runtime::selfhost::MediaPermit>,
     provider_audio: Option<std::sync::Arc<ProviderAudioPlan>>,
     url: Url,
+    /// The provider's original plain-HTTP link, tried only when the upgraded `url` cannot be read.
+    plain_fallback: Option<Url>,
     referer: Option<String>,
     kind: Kind,
     http: ProxyAwareHttpClient,
@@ -171,11 +186,13 @@ impl fmt::Debug for GrantedMedia {
 }
 impl GrantedMedia {
     pub(crate) fn selfhost(http:&ProxyAwareHttpClient,url:Url,permit:crate::runtime::selfhost::MediaPermit)->Self{
-        Self{selfhost:Some(permit),provider_audio:None,url,referer:None,kind:Kind::Audio,http:http.clone(),last_access:std::sync::Arc::new(std::sync::Mutex::new(Instant::now()))}
+        Self{selfhost:Some(permit),provider_audio:None,url,plain_fallback:None,referer:None,kind:Kind::Audio,http:http.clone(),last_access:std::sync::Arc::new(std::sync::Mutex::new(Instant::now()))}
     }
     /// Issue an audio capability to the host transport, not to plugin or UI code.
     pub(crate) fn song(http:&ProxyAwareHttpClient,source:&str,referer:Option<&str>)->Option<Self>{
-        Some(Self{selfhost:None,provider_audio:None,url:parse(source)?, kind:Kind::Audio, http:http.clone(),
+        let url=parse(source)?;
+        let (url,plain_fallback)=match secure_ncm_audio(&url){Some(secure)=>(secure,Some(url)),None=>(url,None)};
+        Some(Self{selfhost:None,provider_audio:None,url,plain_fallback, kind:Kind::Audio, http:http.clone(),
             referer:referer.and_then(parse).map(|u|format!("{}/",u.origin().ascii_serialization())),
             last_access:std::sync::Arc::new(std::sync::Mutex::new(Instant::now()))})
     }
@@ -214,7 +231,14 @@ impl GrantedMedia {
             }
             return Err(error.unwrap_or_else(||io::Error::other("No approved audio CDN")))
         }
-        MediaReader::open(self.clone()).await
+        let Some(plain)=self.plain_fallback.clone() else {return MediaReader::open(self.clone()).await};
+        let secure=match MediaReader::open(self.clone()).await {Ok(r)=>return Ok(r),Err(e)=>e};
+        tracing::debug!(status=?media_http_status(&secure),"secure audio CDN read failed, retrying provider link");
+        let mut g=self.clone();g.url=plain;g.plain_fallback=None;
+        // Keep the error that carries an HTTP status so callers can still tell an expired link apart.
+        MediaReader::open(g).await.map_err(|plain|{
+            if media_http_status(&secure).is_none() && media_http_status(&plain).is_some() {plain} else {secure}
+        })
     }
 }
 #[derive(Debug, Clone)]
@@ -246,6 +270,7 @@ pub(crate) fn protect(
         Some(GrantedMedia {
             selfhost:None,provider_audio:None,
             url: parse(raw[key].as_str()?)?,
+            plain_fallback: None,
             referer: referer.clone(),
             kind,
             http: http.clone(),

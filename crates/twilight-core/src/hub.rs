@@ -1838,6 +1838,7 @@ impl TwilightRuntime {
         let artwork=ArtworkBroker::new(plugin_manager.clone(),http.clone(),app.settings().clone(),config.paths.legacy_userdata_dir.as_deref(),&io_runtime);
         let audio=Arc::new(provider_audio::Host::new(plugin_manager.clone(),config.paths.cache_dir.join("ncm-cache"),app.playback().provider_slots.clone(),io_runtime.clone()));
         audio.attach_settings(app.settings());
+        audio.attach_diagnostics(config.paths.data_dir.join("audio-recovery.jsonl"));
         let _=network_input_provider.provider_audio.set(audio);
         app.playback().provider_slots.attached.store(true,Ordering::Release);
         let (podcast_shutdown, _) = tokio::sync::watch::channel(false);

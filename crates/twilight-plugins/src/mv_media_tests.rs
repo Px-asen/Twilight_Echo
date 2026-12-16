@@ -162,3 +162,54 @@ async fn rejects_nonmedia_response_bad_ranges_and_private_redirect_before_readin
         server.abort();
     }
 }
+#[test]
+fn only_plain_ncm_audio_cdn_links_are_upgraded_to_tls() {
+    let http = ProxyAwareHttpClient::new(Default::default()).unwrap();
+    let ncm = GrantedMedia::song(&http, "http://m10.music.126.net/x/a.mp3?sig=1", None).unwrap();
+    assert_eq!(ncm.url.as_str(), "https://m10.music.126.net/x/a.mp3?sig=1");
+    assert_eq!(ncm.plain_fallback.as_ref().map(Url::as_str), Some("http://m10.music.126.net/x/a.mp3?sig=1"));
+    for kept in [
+        "http://cdn.example/a.mp3",
+        "http://fakemusic.126.net/a.mp3",
+        "http://music.126.net.example/a.mp3",
+        "http://m10.music.126.net:8080/a.mp3",
+        "https://m10.music.126.net/a.mp3",
+    ] {
+        let g = GrantedMedia::song(&http, kept, None).unwrap();
+        assert_eq!(g.url.as_str(), kept);
+        assert!(g.plain_fallback.is_none(), "{kept}");
+    }
+}
+#[tokio::test]
+async fn ncm_audio_falls_back_to_the_provider_link_when_tls_is_unavailable() {
+    let audio = |h: &str| {
+        if h.starts_with("connect ") {
+            return response("502 Bad Gateway", "Content-Length: 0\r\n", &[]);
+        }
+        response("206 Partial Content", "Content-Type: audio/mpeg\r\nContent-Range: bytes 0-3/4\r\nContent-Length: 4\r\n", b"ID3\0")
+    };
+    let (http, log, server) = fixture(Arc::new(audio)).await;
+    let r = GrantedMedia::song(&http, "http://m10.music.126.net/x/a.mp3", None).unwrap().open().await.unwrap();
+    assert_eq!(r.byte_len(), 4);
+    {
+        let used = log.lock().unwrap();
+        assert!(used[0].starts_with("connect m10.music.126.net:443 "), "{}", used[0]);
+        assert!(used[1].starts_with("get http://m10.music.126.net/x/a.mp3 "), "{}", used[1]);
+        assert!(used[1].contains("referer: https://music.163.com/"));
+    }
+    server.abort();
+
+    // When both routes fail, the HTTP status survives so an expired link can still be refreshed.
+    let (http, _, server) = fixture(Arc::new(|h: &str| {
+        if h.starts_with("connect ") {
+            return response("502 Bad Gateway", "Content-Length: 0\r\n", &[]);
+        }
+        response("500 Internal Server Error", "Content-Length: 0\r\n", &[])
+    }))
+    .await;
+    let Err(error) = GrantedMedia::song(&http, "http://m10.music.126.net/x/a.mp3", None).unwrap().open().await else {
+        panic!("both routes failed in the fixture")
+    };
+    assert_eq!(media_http_status(&error), Some(500));
+    server.abort();
+}
