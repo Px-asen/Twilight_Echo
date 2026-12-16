@@ -2027,7 +2027,8 @@ mod live_mini_snapshot_tests {
         let playing = mini_snapshot_from_state(&rt, &state, 1000);
         assert!(!playing.is_loading);
         assert!(playing.is_playing);
-        assert_eq!(playing.estimate_playback_time(3000, 1000), 33.5);
+        assert_eq!(playing.estimate_playback_time(1125, 1000), 30.21875);
+        assert_eq!(playing.estimate_playback_time(3000, 1000), 30.4375);
         rt.app().prepare_shutdown().unwrap();
     }
 }

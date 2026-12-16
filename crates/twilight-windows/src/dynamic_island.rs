@@ -9,7 +9,7 @@ use crate::common::{
 };
 use gpui::prelude::*;
 use gpui::{
-    BoxShadow, Context, FontFallbacks, FontWeight, Hsla, Window,
+    BoxShadow, Context, FontFallbacks, FontWeight, Hsla, MouseButton, Window,
     WindowOptions, div, linear_color_stop, linear_gradient, point, px, svg,
 };
 use serde::{Deserialize, Serialize};
@@ -25,6 +25,10 @@ mod wave_view;
 #[path = "island_text.rs"]
 mod tracked_text;
 use wave_view::IslandWaveView;
+
+const SVG_ISLAND_STAR: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="m12 2.8 2.75 5.57 6.15.9-4.45 4.34 1.05 6.13L12 16.84l-5.5 2.9 1.05-6.13L3.1 9.27l6.15-.9L12 2.8Z"/></svg>"#;
+const SVG_ISLAND_VOLUME_ON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9H4z" fill="currentColor"/><path d="M16 8.5a5 5 0 0 1 0 7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>"#;
+const SVG_ISLAND_VOLUME_MUTED: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9H4z" fill="currentColor"/><path d="m17 9 4 4m0-4-4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>"#;
 
 const SVG_ISLAND_RESTART: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M20 6v12l-8-6 8-6Zm-9.5 0v12l-8-6 8-6Z"/></svg>"#;
 const SVG_ISLAND_PLAY: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="m8 5 11 7-11 7z"/></svg>"#;
@@ -665,15 +669,10 @@ impl DynamicIslandWindow {
             next.volume = self.state.volume;
         }
         let was_loading = self.state.is_loading;
-        let next_cover = next
-            .track
-            .as_ref()
-            .and_then(|track| track.cover.as_deref())
-            .map(str::trim)
-            .filter(|cover| !cover.is_empty())
-            .map(str::to_owned);
+        self.wave_view.sync_cover(next.track.as_ref().and_then(|track| {
+            track.cover.as_deref().or(track.cover_source.as_deref())
+        }));
         self.state = next;
-        self.wave_view.sync_cover(next_cover.as_deref());
         self.state_received_at_ms = now_ms;
         if self.state.is_loading {
             if !was_loading || self.loading_started_at.is_none() {
@@ -727,16 +726,21 @@ impl DynamicIslandWindow {
     }
 
     pub fn on_pointer_hover(&mut self, hovering: bool, now: Instant) {
-        // The blog island is always hover-driven: pointing at it opens the
-        // card immediately, and leaving schedules the 420ms auto-collapse.
-        // Keep the persisted `expand_trigger` field for wire compatibility,
-        // but never let it disable this behavior.
+        // GPUI events and Win32 polling share one edge detector. Escape must
+        // remain effective until the pointer actually leaves and re-enters.
+        if self.pointer_inside == hovering {
+            return;
+        }
+        self.pointer_inside = hovering;
+        if self.config.behavior.expand_trigger != DynamicIslandExpandTrigger::Hover {
+            return;
+        }
         if hovering {
             self.collapse_deadline = None;
             if !self.expanded {
                 self.set_expanded(true, now);
             }
-        } else if self.expanded {
+        } else if self.expanded && !self.volume_menu_open {
             let delay = Duration::from_millis(u64::from(self.config.behavior.collapse_delay_ms));
             self.collapse_deadline = Some(now + delay);
         }
@@ -749,7 +753,11 @@ impl DynamicIslandWindow {
             && now >= deadline
         {
             self.collapse_deadline = None;
-            self.set_expanded(false, now);
+            if self.config.behavior.expand_trigger == DynamicIslandExpandTrigger::Hover
+                && !self.volume_menu_open
+            {
+                self.set_expanded(false, now);
+            }
         }
 
         // Expanded-but-idle and paused states do not need continuous redraws.
@@ -932,13 +940,7 @@ impl DynamicIslandWindow {
         let pose = self.motion.pose(now);
         let (card_x, card_w, card_h, _) = island_surface_at(&layout, pose.surface);
         let inside = x >= card_x && x <= card_x + card_w && y >= 0.0 && y <= card_h;
-        let was_inside = self.pointer_inside;
-        self.pointer_inside = inside;
-        if inside {
-            self.on_pointer_hover(true, now);
-        } else if was_inside {
-            self.on_pointer_hover(false, now);
-        }
+        self.on_pointer_hover(inside, now);
     }
 
     /// Synchronizes Win32 `SetWindowRgn` (DPI-scaled physical pixels, with 520ms square-AA guard)
@@ -1053,23 +1055,25 @@ impl Render for DynamicIslandWindow {
         if window.focused(cx).is_none() {
             window.focus(&keyboard_focus, cx);
         }
-        #[cfg(target_os = "windows")]
-        self.sync_native_win32(window);
-
         let now = Instant::now();
         #[cfg(feature = "visual-tests")]
         let now = self.capture_clock.unwrap_or(now);
-        #[cfg(all(target_os = "windows", feature = "visual-tests"))]
-        let pointer_now = self.capture_clock.unwrap_or(now);
-        #[cfg(all(target_os = "windows", not(feature = "visual-tests")))]
-        let pointer_now = now;
+        if !self.config.components.volume && self.volume_menu_open {
+            self.volume_menu_open = false;
+            self.volume_dragging = false;
+        }
         #[cfg(target_os = "windows")]
-        self.sync_pointer_from_cursor(window, pointer_now);
+        self.sync_pointer_from_cursor(window, now);
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
         let animating = self.tick(now, now_ms);
+        #[cfg(target_os = "windows")]
+        self.sync_native_win32(window);
+        if self.config.components.visualizer && self.config.appearance.audio_reactive {
+            self.wave_view.load_palette(window, cx);
+        }
         #[cfg(feature = "visual-tests")]
         let animating = animating && self.capture_clock.is_none();
         if animating {
@@ -1118,8 +1122,12 @@ impl Render for DynamicIslandWindow {
         let bg_start = css_to_hsla(&self.config.appearance.background_color, bg_alpha);
         let text_col = css_to_hsla(&self.config.appearance.text_color, 1.0);
         let vis_col = css_to_hsla(&self.config.appearance.visualizer_color, 1.0);
+        let accent_col = css_to_hsla(&self.config.resolve_accent_hex(
+            &self.state.dominant_color, self.state.track.is_some(),
+        ), 1.0);
+        let font_scale = f32::from(self.config.appearance.font_scale) / 100.;
 
-        let text_strong = css_to_hsla("#ffffff", 1.0);
+        let text_strong = text_col;
         let text_dim = text_col.opacity(0.58);
         let text_faint = text_col.opacity(0.54);
         let track_weak = Hsla::from(css_to_hsla("#242427", 1.0));
@@ -1254,8 +1262,13 @@ impl Render for DynamicIslandWindow {
         }
 
         if pose.summary_alpha > 0.001 {
-            // The blog pill is a bare surface: cover at the leading edge, a reading
-            // wave at the trailing edge, and nothing in between.
+            let components = self.config.components;
+            let show_copy = !components.cover
+                || components.collapsed_content != DynamicIslandCollapsedContent::Artwork;
+            let summary_title = match components.collapsed_content {
+                DynamicIslandCollapsedContent::Lyric if !lyric_text.is_empty() => lyric_text.clone(),
+                _ => title.clone(),
+            };
             let summary_scale = 1. - 0.02 * pose.summary_transform;
             let summary_w = card_w;
             let summary_h = card_h;
@@ -1294,7 +1307,28 @@ impl Render for DynamicIslandWindow {
                     .when(self.config.components.cover, |d| {
                         d.child(artwork(mini_art, 6.0 * summary_scale))
                     })
-                    .when(wave_live && self.config.components.cover, |d| {
+                    .when(show_copy, |d| {
+                        let scale = font_scale * summary_scale;
+                        // Fade the compact text before it crosses the incoming heading.
+                        let copy_alpha = (1. - 2. * pose.summary_transform).clamp(0., 1.);
+                        d.child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .flex()
+                                .flex_col()
+                                .opacity(copy_alpha)
+                                .child(tracked_text::label(
+                                    "island-summary-title", summary_title, 11. * scale, 13. * scale,
+                                    FontWeight(650.), 0., text_strong,
+                                ))
+                                .child(tracked_text::label(
+                                    "island-summary-artist", artist.clone(), 9. * scale, 11. * scale,
+                                    FontWeight(500.), 0., text_dim,
+                                )),
+                        )
+                    })
+                    .when(wave_live, |d| {
                         d.child(
                             div()
                                 .flex_none()
@@ -1375,38 +1409,38 @@ impl Render for DynamicIslandWindow {
                 .child(tracked_text::label(
                     "island-title",
                     title.clone(),
-                    (4.35 * cqw) as f32,
-                    (4.35 * 1.12 * cqw) as f32,
+                    16. * font_scale,
+                    18. * font_scale,
                     FontWeight(720.),
-                    -0.035,
+                    0.,
                     text_strong,
                 ))
                 .child(tracked_text::label(
                     "island-artist",
                     artist.clone(),
-                    (3.4 * cqw) as f32,
-                    (3.4 * 1.1 * cqw) as f32,
+                    12.5 * font_scale,
+                    14. * font_scale,
                     FontWeight(560.),
-                    -0.02,
+                    0.,
                     text_dim,
                 ));
             if has_lyric {
                 copy = copy.child(tracked_text::label(
                     "island-lyric",
                     lyric_text.clone(),
-                    (3.1 * cqw) as f32,
-                    (3.1 * 1.1 * cqw) as f32,
+                    11.5 * font_scale,
+                    12.5 * font_scale,
                     FontWeight(600.),
-                    -0.01,
+                    0.,
                     text_faint,
                 ));
             }
-            if !status_text.is_empty() {
+            if !status_text.is_empty() && !has_lyric {
                 copy = copy.child(tracked_text::label(
                     "island-status",
                     status_text.clone(),
-                    (2.8 * cqw) as f32,
-                    (2.8 * 1.1 * cqw) as f32,
+                    10.5 * font_scale,
+                    12. * font_scale,
                     FontWeight(650.),
                     0.02,
                     text_faint,
@@ -1532,7 +1566,7 @@ impl Render for DynamicIslandWindow {
                     .gap(px((0.7 * cqw) as f32))
                     .child(scrub);
                 if self.config.components.time {
-                    let time_sz = (3.0 * cqw) as f32;
+                    let time_sz = 11. * font_scale;
                     bar_col = bar_col.child(
                         div()
                             .px(px((0.25 * cqw) as f32))
@@ -1576,6 +1610,11 @@ impl Render for DynamicIslandWindow {
                     .aria_label(match id {
                         "island-prev" => l(locale, "上一首", "Previous track").to_owned(),
                         "island-next" => l(locale, "下一首", "Next track").to_owned(),
+                        "island-fav" if self.state.favorite_liked => {
+                            l(locale, "取消收藏", "Remove from favorites").to_owned()
+                        }
+                        "island-fav" => l(locale, "收藏", "Favorite").to_owned(),
+                        "island-vol" => l(locale, "音量", "Volume").to_owned(),
                         _ => id.to_owned(),
                     })
                     .when(!disabled, |el| {
@@ -1615,8 +1654,20 @@ impl Render for DynamicIslandWindow {
                 .flex()
                 .items_center()
                 .justify_center()
-                .gap(px((7.36 * cqw) as f32));
-            if self.config.components.skip {
+                .gap(px((6.8 * cqw) as f32));
+            if self.config.components.favorite {
+                let disabled = !self.state.favorite_available || self.state.favorite_loading;
+                let color = if self.state.favorite_liked { accent_col } else { text_dim };
+                let icon = (6.4 * cqw) as f32;
+                let favorite = island_pill("island-fav", SVG_ISLAND_STAR, icon, icon, color, disabled)
+                    .absolute().left_0().top_0()
+                    .when(!disabled, |d| d.on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.emit_command(MiniPlayerCommand::ToggleFavorite);
+                    })));
+                actions = actions.child(favorite);
+            }
+            if self.config.components.skip && !self.volume_menu_open {
                 actions = actions.child(
                     island_pill(
                         "island-prev",
@@ -1687,8 +1738,10 @@ impl Render for DynamicIslandWindow {
                         cx.notify();
                     }));
             }
-            actions = actions.child(play_btn);
-            if self.config.components.skip {
+            if !self.volume_menu_open {
+                actions = actions.child(play_btn);
+            }
+            if self.config.components.skip && !self.volume_menu_open {
                 actions = actions.child(
                     island_pill(
                         "island-next",
@@ -1706,9 +1759,143 @@ impl Render for DynamicIslandWindow {
                 );
             }
 
-            deck = deck.child(actions);
+            if self.config.components.volume {
+                let icon = (6.4 * cqw) as f32;
+                let svg = if self.state.volume <= 0.001 {
+                    SVG_ISLAND_VOLUME_MUTED
+                } else {
+                    SVG_ISLAND_VOLUME_ON
+                };
+                let color = if self.volume_menu_open { accent_col } else { text_dim };
+                actions = actions.child(
+                    island_pill("island-vol", svg, icon, icon, color, false)
+                        .absolute().right_0().top_0()
+                        .track_focus(&volume_button_focus)
+                        .aria_expanded(self.volume_menu_open)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.volume_menu_open = !this.volume_menu_open;
+                            this.volume_dragging = false;
+                            this.collapse_deadline = None;
+                            cx.notify();
+                        })),
+                );
+            }
+            // Use the transport slot so that volume never obscures the lyrics or timeline.
+            if self.volume_menu_open {
+                let weak_island_vol = cx.entity().downgrade();
+                let volume_focus = self.volume_focus.get_or_insert_with(|| cx.focus_handle()).clone();
+                actions = actions.child(
+                    div()
+                        .on_children_prepainted(|b, _, cx| {
+                            twilight_ui::audit::record("island-volume-menu".into(), b, cx)
+                        })
+                        .id("island-volume-menu")
+                        .w(px((56. * cqw) as f32))
+                        .h(px(action_sz))
+                        .px(px(10.))
+                        .rounded_full()
+                        .bg(text_col.opacity(0.08))
+                        .flex()
+                        .items_center()
+                        .gap(px(7.7))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .child(
+                            div()
+                                .on_children_prepainted(|b, _, cx| {
+                                    twilight_ui::audit::record("island-mute".into(), b, cx)
+                                })
+                                .id("island-mute")
+                                .role(gpui::Role::Button)
+                                .aria_label(if self.state.volume <= 0.001 {
+                                    l(locale, "取消静音", "Unmute")
+                                } else {
+                                    l(locale, "静音", "Mute")
+                                })
+                                .focusable()
+                                .tab_stop(true)
+                                .focus_visible(move |s| s.border_2().border_color(accent_col))
+                                .size(px(26.))
+                                .flex_shrink_0()
+                                .rounded_full()
+                                .bg(text_col.opacity(0.08))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(text_col.opacity(0.13)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    let volume = if this.state.volume <= 0.001 {
+                                        if this.volume_before_mute > 0.0 {
+                                            this.volume_before_mute
+                                        } else {
+                                            0.72
+                                        }
+                                    } else {
+                                        this.volume_before_mute = this.state.volume;
+                                        0.0
+                                    };
+                                    this.state.volume = volume;
+                                    this.emit_command(MiniPlayerCommand::SetVolume {
+                                        value: volume,
+                                    });
+                                    cx.notify();
+                                }))
+                                .child(
+                                    svg()
+                                        .data(if self.state.volume <= 0.001 {
+                                            SVG_ISLAND_VOLUME_MUTED
+                                        } else {
+                                            SVG_ISLAND_VOLUME_ON
+                                        })
+                                        .size(px(15.))
+                                        .text_color(text_col),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .on_children_prepainted(|b, _, cx| {
+                                    twilight_ui::audit::record("island-volume-slider".into(), b, cx)
+                                })
+                                .child(
+                                    ThemedScrubBar::new(
+                                        "island-vol-scrub",
+                                        self.state.volume * 100.0,
+                                        text_col.opacity(0.16),
+                                        accent_col,
+                                    )
+                                    .heights(4.0, 4.0, 11.0)
+                                    .thumb(text_col, 11.)
+                                    .persistent_thumb()
+                                    .track_focus(&volume_focus)
+                                    .keyboard(l(locale, "播放器音量", "Player volume"), 1.0)
+                                    .on_scrub(
+                                        move |pct, committed, _, app| {
+                                            let _ = weak_island_vol.update(app, |this, cx| {
+                                                this.scrub_volume(pct, committed);
+                                                cx.notify();
+                                            });
+                                        },
+                                    ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .w(px(40.))
+                                .flex_none()
+                                .text_right()
+                                .font_family("Twilight Deck Mono")
+                                .text_size(px(11. * font_scale))
+                                .text_color(text_col.opacity(0.8))
+                                .child(format!("{}%", (self.state.volume * 100.0).round() as i32)),
+                        ),
+                );
+            }
 
-            deck = deck.child(
+            deck = deck.child(actions).child(
                 gpui::canvas(
                     |b, _, _| b,
                     |b, _, _, cx| {
@@ -2081,7 +2268,8 @@ mod tests {
             *commands.lock().unwrap(),
             vec![MiniPlayerCommand::Seek { value: 0.0 }]
         );
-        assert_eq!(island.playback_position(4000), 1.0);
+        assert_eq!(island.playback_position(3125), 0.125);
+        assert_eq!(island.playback_position(4000), 0.25);
 
         commands.lock().unwrap().clear();
         island.set_state(
@@ -2244,7 +2432,7 @@ mod tests {
     }
 
     #[test]
-    fn island_hover_always_opens_and_hover_reenter_cancels_collapse() {
+    fn island_respects_click_trigger_and_hover_reentry() {
         let mut legacy_click_config = DynamicIslandConfig::default();
         legacy_click_config.behavior.expand_trigger = DynamicIslandExpandTrigger::Click;
         let mut click_island = DynamicIslandWindow::new(
@@ -2254,19 +2442,23 @@ mod tests {
         );
         let t0 = Instant::now();
         click_island.on_pointer_hover(true, t0);
-        assert!(click_island.expanded);
+        assert!(!click_island.expanded);
+        click_island.set_expanded(true, t0);
         click_island.on_pointer_hover(false, t0 + Duration::from_millis(10));
         click_island.tick(t0 + Duration::from_millis(600), 0);
-        assert!(
-            !click_island.expanded,
-            "island follows blog hover behavior even with a legacy click trigger"
-        );
+        assert!(click_island.expanded);
 
         let mut hover_island = DynamicIslandWindow::new(
             DynamicIslandConfig::default(),
             LogicalRect::new(0, 0, 1280, 800),
             DynamicIslandCallbacks::default(),
         );
+        hover_island.on_pointer_hover(true, t0);
+        assert!(hover_island.expanded);
+        hover_island.set_expanded(false, t0);
+        hover_island.on_pointer_hover(true, t0);
+        assert!(!hover_island.expanded, "a stationary cursor must not undo Escape");
+        hover_island.on_pointer_hover(false, t0);
         hover_island.on_pointer_hover(true, t0);
         assert!(hover_island.expanded);
         hover_island.on_pointer_hover(false, t0 + Duration::from_millis(10));

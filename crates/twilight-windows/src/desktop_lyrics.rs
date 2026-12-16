@@ -2282,11 +2282,14 @@ mod tests {
         };
         view.push_clock(first);
         let received = view.clock_received_at;
-        view.push_clock(first);
+        // A newer publication of the same audio sample must not restart prediction.
+        let repeated = DesktopLyricsClockSnapshot { sequence: 6, ..first };
+        view.push_clock(repeated);
         assert_eq!(view.clock_received_at, received);
+        assert_eq!(view.current_position_ms(received + Duration::from_millis(125)), 1125.);
         assert_eq!(
             view.current_position_ms(received + Duration::from_millis(500)),
-            1500.
+            1250.
         );
         view.push_clock(DesktopLyricsClockSnapshot {
             epoch: 8,
@@ -2294,7 +2297,11 @@ mod tests {
             position_ms: 50.,
             ..first
         });
-        assert_eq!(view.clock, first);
+        assert_eq!(view.clock, repeated);
+        view.push_clock(DesktopLyricsClockSnapshot { sequence: 7, position_ms: 1500., rate: 2., ..first });
+        let resumed = view.clock_received_at;
+        assert_eq!(view.current_position_ms(resumed + Duration::from_millis(125)), 1750.);
+        assert_eq!(view.current_position_ms(resumed + Duration::from_millis(500)), 2000.);
         view.set_session(DesktopLyricsSession {
             session_id: "two".into(),
             ..Default::default()

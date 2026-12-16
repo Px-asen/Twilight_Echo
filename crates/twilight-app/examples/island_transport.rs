@@ -221,7 +221,8 @@ async fn motion_suite(
         v.set_expanded(false, close);
         cx.notify();
     })?;
-    for ms in [0, 80, 160, 300, 440, 520] {
+    // Closing fades the panel (160 ms), shrinks the shell (440 ms), then fades in the pill (220 ms).
+    for ms in [0, 80, 160, 300, 440, 520, 700, 820] {
         records.push(
             motion_phase(
                 h,
@@ -234,6 +235,7 @@ async fn motion_suite(
             .await?,
         );
     }
+    ensure!(bounds("island-summary-title", cx)?[2] > 0., "missing title after collapse");
     let reopen = start + Duration::from_secs(4);
     h.update(cx, |v, _, cx| {
         v.set_expanded(true, reopen);
@@ -258,7 +260,7 @@ async fn motion_suite(
     for (name, ms) in [
         ("interrupt-close-0", 0),
         ("interrupt-close-80", 80),
-        ("interrupt-close-finished", 520),
+        ("interrupt-close-finished", 820),
     ] {
         records.push(
             motion_phase(
@@ -272,6 +274,7 @@ async fn motion_suite(
             .await?,
         );
     }
+    ensure!(bounds("island-summary-title", cx)?[2] > 0., "missing title after reversal");
     fs::write(
         out.join("receipt.json"),
         serde_json::to_vec_pretty(&json!({
@@ -308,9 +311,6 @@ fn main() -> anyhow::Result<()> {
                     let mut config=DynamicIslandConfig::default();
                     config.behavior.motion=DynamicIslandMotion::Off;
                     config.behavior.expand_trigger=DynamicIslandExpandTrigger::Click;
-                    // This probe drives pointer input programmatically; keep the hover auto-collapse from
-                    // racing its deliberately long snapshot sequence.
-                    config.behavior.collapse_delay_ms=60_000;
                     let display=LogicalRect::new(0,0,1280,800);
                     let mut options=DynamicIslandWindow::window_options(&config,display);options.show=false;options.focus=false;
                     cx.open_window_sync(options,|_,cx| cx.new(|_| {
@@ -342,13 +342,27 @@ fn main() -> anyhow::Result<()> {
                 for (name,content) in [("collapsed-artwork",DynamicIslandCollapsedContent::Artwork),("collapsed-track",DynamicIslandCollapsedContent::Track),("collapsed-lyric",DynamicIslandCollapsedContent::Lyric)] {
                     h.update(cx,|v,_,cx|{v.config.components.collapsed_content=content;cx.notify();})?;
                     records.push(snap(h,&commands,&out,name,cx).await?);
+                    ensure!(bounds("island-summary-title",cx).is_ok()==(content!=DynamicIslandCollapsedContent::Artwork),"wrong compact copy for {name}");
                 }
+                h.update(cx,|v,_,cx|{v.config.components.cover=false;v.config.components.collapsed_content=DynamicIslandCollapsedContent::Artwork;cx.notify();})?;
+                records.push(snap(h,&commands,&out,"collapsed-without-cover",cx).await?);
+                ensure!(bounds("island-summary-title",cx)?[2]>0.,"empty pill without artwork");
+                h.update(cx,|v,_,cx|{v.config.components.cover=true;cx.notify();})?;
                 click(h,"island-summary",cx).await?;
                 ensure!(h.update(cx,|v,_,_|v.expanded)?,"summary click did not expand");
                 records.push(snap(h,&commands,&out,"expanded-timed",cx).await?);
+                let title_height=bounds("island-title",cx)?[3];
+                h.update(cx,|v,_,cx|{v.config.appearance.font_scale=130;cx.notify();})?;
+                records.push(snap(h,&commands,&out,"expanded-large-text",cx).await?);
+                ensure!(bounds("island-title",cx)?[3]>title_height,"font scale did not resize the title");
+                let lyric=bounds("island-lyric",cx)?;
+                ensure!(lyric[1]+lyric[3]<=bounds("island-seek",cx)?[1],"enlarged text overlaps the timeline");
+                h.update(cx,|v,_,cx|{v.config.appearance.font_scale=100;cx.notify();})?;
                 h.update(cx,|v,_,cx|{v.lyrics.lines=vec![DynamicIslandLyricLine{time:None,original:"Untimed text".into(),translation:None,romanization:None}];cx.notify();})?;
                 records.push(snap(h,&commands,&out,"expanded-untimed",cx).await?);
                 push(h,cx,|s|s.is_loading=true)?;frame(h,cx).await?;
+                commands.lock().unwrap().clear();click(h,"island-play",cx).await?;
+                ensure!(commands.lock().unwrap().is_empty(),"loading play accepted input");
                 records.push(snap(h,&commands,&out,"loading",cx).await?);
                 push(h,cx,|s|{s.is_loading=false;s.current_time=30.;})?;frame(h,cx).await?;
                 commands.lock().unwrap().clear();
@@ -378,6 +392,33 @@ fn main() -> anyhow::Result<()> {
                 click(h,"island-next",cx).await?;
                 ensure!(commands.lock().unwrap().clone()==vec![MiniPlayerCommand::Next],"next command mismatch");
                 records.push(snap(h,&commands,&out,"next",cx).await?);
+                commands.lock().unwrap().clear();
+                click(h,"island-fav",cx).await?;
+                ensure!(*commands.lock().unwrap()==[MiniPlayerCommand::ToggleFavorite],"favorite command mismatch");
+                click(h,"island-vol",cx).await?;
+                records.push(snap(h,&commands,&out,"volume-open",cx).await?);
+                commands.lock().unwrap().clear();
+                let b=bounds("island-volume-slider",cx)?;
+                let vp=point(px(b[0]+5.5+(b[2]-11.)*0.38),px(b[1]+b[3]*0.5));
+                ensure!(vp.x>=px(b[0]) && vp.x<=px(b[0]+b[2]) && vp.y>=px(b[1]) && vp.y<=px(b[1]+b[3]),"reference volume input misses native control");
+                pointer(h,vp,"down",cx)?;frame(h,cx).await?;
+                let held_volume=h.update(cx,|v,_,_|v.state.volume)?;let volume_count=commands.lock().unwrap().len();
+                ensure!((held_volume-0.38).abs()<0.00001 && volume_count==1,
+                    "unexpected volume input {held_volume} for actual rounded rail {b:?}");
+                push(h,cx,|s|s.volume=0.9)?;
+                ensure!(h.update(cx,|v,_,_|v.state.volume)?==held_volume,"volume snapped to stale host push");
+                records.push(snap(h,&commands,&out,"volume-held-stale-push",cx).await?);
+                pointer(h,vp,"up",cx)?;
+                ensure!(commands.lock().unwrap().len()==volume_count,"release duplicated volume");
+                push(h,cx,|s|s.volume=0.72)?;frame(h,cx).await?;
+                click(h,"island-mute",cx).await?;
+                ensure!(h.update(cx,|v,_,_|v.state.volume)?==0.,"mute failed");
+                records.push(snap(h,&commands,&out,"muted",cx).await?);
+                click(h,"island-mute",cx).await?;
+                ensure!(h.update(cx,|v,_,_|v.state.volume)?==0.72,"unmute failed");
+                key(h,"escape",true,cx)?;key(h,"escape",false,cx)?;
+                ensure!(!h.update(cx,|v,_,_|v.volume_menu_open)?,"Escape did not close volume");
+                records.push(snap(h,&commands,&out,"volume-closed",cx).await?);
                 // Chromium range emits change on keydown, ending its optimistic drag immediately.
                 let b=bounds("island-seek",cx)?;let p=point(px(b[0]+b[2]*0.5),px(b[1]+b[3]*0.5));
                 pointer(h,p,"down",cx)?;pointer(h,p,"up",cx)?;frame(h,cx).await?;
@@ -403,7 +444,7 @@ fn main() -> anyhow::Result<()> {
                 }
                 fs::write(out.join("receipt.json"),serde_json::to_vec_pretty(&json!({
                     "hidden":true,"audioEngine":false,"scope":"Real GPUI HWND and process-local input; commands recorded at the production companion callback.",
-                    "heldSeek":held_seek,
+                    "heldSeek":held_seek,"heldVolume":held_volume,"volumePointer":[vp.x.as_f32(),vp.y.as_f32()],
                     "inputMapping":"Pointers target the original accepted range values within each renderer's actual track minus thumb travel; GPUI logical coordinates retain fractions.",
                     "keyboardCommands":keyboard_commands,"records":records
                 }))?)?;

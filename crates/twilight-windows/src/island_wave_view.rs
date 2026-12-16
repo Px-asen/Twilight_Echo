@@ -1,7 +1,7 @@
 //! Dynamic Island wave rendering: the Apple-like wave follower, a blurred
 //! per-column cover palette, and composition of the six capsule bars.
 
-use super::VISUALIZER_BAR_COUNT;
+use super::{DynamicIslandWindow, VISUALIZER_BAR_COUNT};
 use crate::apple_wave::{AppleWaveVisualizer, island_capsule_metrics};
 use gpui::prelude::*;
 use gpui::{Hsla, div, linear_color_stop, linear_gradient, px};
@@ -18,20 +18,13 @@ const COVER_PALETTE_TOP_HIGHLIGHT: f32 = 0.05;
 
 type WaveBarColors = [[Hsla; 2]; VISUALIZER_BAR_COUNT];
 
+#[derive(Default)]
 pub(super) struct IslandWaveView {
     wave: AppleWaveVisualizer,
     palette_cover: Option<String>,
     palette: Option<WaveBarColors>,
-}
-
-impl Default for IslandWaveView {
-    fn default() -> Self {
-        Self {
-            wave: AppleWaveVisualizer::default(),
-            palette_cover: None,
-            palette: None,
-        }
-    }
+    pending_cover: Option<gpui::ImageSource>,
+    palette_task: Option<gpui::Task<()>>,
 }
 
 impl IslandWaveView {
@@ -43,16 +36,45 @@ impl IslandWaveView {
         self.wave.tick(dt_sec, playing)
     }
 
-    /// Decodes and samples the cover only when the displayed cover URL changes.
-    /// A missing or unreadable cover clears the palette so rendering falls back
-    /// to `appearance.visualizer_color`.
+    /// Dropping the previous task cancels delivery of its palette after a track change.
     pub(super) fn sync_cover(&mut self, cover: Option<&str>) {
         let next_cover = cover.map(str::trim).filter(|cover| !cover.is_empty());
         if next_cover == self.palette_cover.as_deref() {
             return;
         }
-        self.palette = next_cover.and_then(cover_wave_palette);
+        self.palette_task = None;
+        self.palette = None;
+        self.pending_cover = next_cover.map(twilight_ui::resolve_image_source);
         self.palette_cover = next_cover.map(str::to_owned);
+    }
+
+    pub(super) fn load_palette(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<DynamicIslandWindow>,
+    ) {
+        let Some(source) = &self.pending_cover else { return };
+        // Share GPUI's asynchronous image loader with the artwork. It notifies
+        // this view when a pending image becomes available.
+        let Some(image) = source.use_data(None, window, cx) else { return };
+        self.pending_cover = None;
+        let Ok(image) = image else { return };
+        let sample = cx.background_executor().spawn(async move {
+            let size = image.size(0);
+            let bgra = image::RgbaImage::from_raw(
+                size.width.0 as u32,
+                size.height.0 as u32,
+                image.as_bytes(0)?.to_vec(),
+            )?;
+            cover_wave_palette_from_image(&bgra)
+        });
+        self.palette_task = Some(cx.spawn(async move |this, cx| {
+            let palette = sample.await;
+            let _ = this.update(cx, |this, cx| {
+                this.wave_view.palette = palette;
+                cx.notify();
+            });
+        }));
     }
 
     /// Composes the six capsule bars at their current spring positions.
@@ -126,6 +148,7 @@ fn sample_cover_preview(preview: &image::RgbaImage, u: f32, v: f32) -> [u8; 3] {
     rgb
 }
 
+/// GPUI stores pixels as BGRA. Convert only the small filtered preview to RGBA.
 fn cover_wave_palette_from_image(image: &image::RgbaImage) -> Option<WaveBarColors> {
     let (width, height) = image.dimensions();
     let side = width.min(height);
@@ -142,12 +165,15 @@ fn cover_wave_palette_from_image(image: &image::RgbaImage) -> Option<WaveBarColo
         side,
     )
     .to_image();
-    let preview = image::imageops::resize(
+    let mut preview = image::imageops::resize(
         &square,
         COVER_PALETTE_GRID,
         COVER_PALETTE_GRID,
         image::imageops::FilterType::Triangle,
     );
+    for pixel in preview.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
     let mut palette = [[Hsla::default(); 2]; VISUALIZER_BAR_COUNT];
     for (index, entry) in palette.iter_mut().enumerate() {
         let u = (index as f32 + 0.5) / VISUALIZER_BAR_COUNT as f32;
@@ -165,22 +191,6 @@ fn cover_wave_palette_from_image(image: &image::RgbaImage) -> Option<WaveBarColo
     Some(palette)
 }
 
-fn cover_wave_palette(url: &str) -> Option<WaveBarColors> {
-    let image = match twilight_ui::resolve_image_source(url) {
-        gpui::ImageSource::Resource(gpui::Resource::Path(path)) => {
-            image::ImageReader::open(path.as_ref())
-                .ok()?
-                .with_guessed_format()
-                .ok()?
-                .decode()
-                .ok()?
-        }
-        gpui::ImageSource::Image(image) => image::load_from_memory(&image.bytes).ok()?,
-        _ => return None,
-    };
-    cover_wave_palette_from_image(&image.to_rgba8())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -193,9 +203,9 @@ mod tests {
         for y in 0..120 {
             for x in 0..120 {
                 let pixel = if x < 60 {
-                    [230, 30, 30, 255]
+                    [30, 30, 230, 255]
                 } else {
-                    [30, 60, 230, 255]
+                    [230, 60, 30, 255]
                 };
                 image.put_pixel(x, y, image::Rgba(pixel));
             }
@@ -217,9 +227,9 @@ mod tests {
         for y in 0..60 {
             for x in 0..60 {
                 let pixel = if y < 30 {
-                    [30, 200, 60, 255]
+                    [60, 200, 30, 255]
                 } else {
-                    [200, 40, 180, 255]
+                    [180, 40, 200, 255]
                 };
                 split.put_pixel(x, y, image::Rgba(pixel));
             }
@@ -228,7 +238,7 @@ mod tests {
         assert!((split_palette[0][0].h - 0.33).abs() < 0.05);
         assert!((split_palette[0][1].h - 0.86).abs() < 0.06);
 
-        assert!(cover_wave_palette("file:///definitely/not/a/cover.png").is_none());
+        assert!(cover_wave_palette_from_image(&image::RgbaImage::new(0, 0)).is_none());
     }
 
     #[test]
@@ -246,10 +256,17 @@ mod tests {
         assert!(view.palette.is_none());
 
         let cached = view.palette_cover.clone();
+        assert!(view.pending_cover.take().is_some());
         view.sync_cover(Some(" file:///definitely/not/a/cover.png "));
         assert_eq!(view.palette_cover, cached);
+        assert!(view.pending_cover.is_none());
+        view.palette = Some([[Hsla::white(); 2]; VISUALIZER_BAR_COUNT]);
+        view.sync_cover(Some("file:///another.png"));
+        assert!(view.palette.is_none());
+        assert!(view.pending_cover.is_some());
 
         view.sync_cover(None);
+        assert!(view.pending_cover.is_none());
         assert!(view.palette_cover.is_none());
     }
 }

@@ -30,8 +30,7 @@ impl WordClock {
             } else {
                 0.
             };
-            // Never run more than 250ms ahead of the last reported audio position:
-            // if the audio engine stalls or buffers, lyrics wait instead of drifting ahead.
+            // Limit prediction to 250 ms of wall time at the current playback rate.
             if playing { raw.min(pos + max_lead) } else { raw }
         });
         if self.sample != Some((pos, playing, rate)) {
@@ -585,6 +584,11 @@ mod tests {
         assert_eq!(c.at(2.2, false, 1., n + Duration::from_secs(1)), 2.2);
         assert_eq!(c.at(2.2, false, 1., n + Duration::from_secs(3)), 2.2);
         assert_eq!(c.at(0., true, 1.5, n + Duration::from_secs(4)), 0.);
-        assert_eq!(c.at(0., true, 1.5, n + Duration::from_secs(5)), 1.5);
+        assert_eq!(c.at(0., true, 1.5, n + Duration::from_millis(4100)), 0.1 * 1.5);
+        assert_eq!(c.at(0., true, 1.5, n + Duration::from_secs(5)), 0.375);
+        // A fresh position after buffering reanchors interpolation, including a backward seek.
+        assert_eq!(c.at(0.5, true, 1.5, n + Duration::from_secs(6)), 0.5);
+        assert_eq!(c.at(0.5, true, 1.5, n + Duration::from_millis(6125)), 0.6875);
+        assert_eq!(c.at(0.1, true, 1.5, n + Duration::from_secs(7)), 0.1);
     }
 }
