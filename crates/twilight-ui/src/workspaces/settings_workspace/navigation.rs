@@ -647,7 +647,7 @@ pub fn localized_search_title(item: &SettingsSearchItem, locale: crate::UiLocale
         "lyrics-dim" => "Unplayed Lyrics Dimming",
         "lyrics-focus" => "Lyrics Focus Lines",
         "lyrics-color" => "Player Lyrics Colors",
-        "lyrics-customizer" => "Advanced Lyrics Customization",
+        "lyrics-customizer" => "Lyric Style",
         _ => item.title,
     }
 }

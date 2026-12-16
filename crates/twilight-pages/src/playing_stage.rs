@@ -151,6 +151,8 @@ impl PlayingStage {
         self.applied = Some(key);
     }
 }
+/// Left padding of the side-by-side lyrics column, inside its flex slot.
+pub const LYRICS_COLUMN_INSET: f32 = 6.;
 /// Padding and cover/grid widths in CSS pixels. A pending or failed read still occupies
 /// the lyrics column; an empty completed read releases it for the single-sleeve layout.
 #[derive(Debug, Clone, Copy)]
@@ -164,6 +166,11 @@ pub struct StageGeometry {
     pub cover_col: f32,
     pub cover: f32,
     pub max_width: f32,
+    /// Side by side: the page x of the lyrics list box's left edge. Zero otherwise.
+    pub lyrics_left: f32,
+    /// Side by side: the relative x shift that centres the cover column in the free
+    /// space between the page's left edge and `lyrics_left`. Zero otherwise.
+    pub cover_shift: f32,
 }
 impl StageGeometry {
     pub fn resolve(w: f32, h: f32, single: bool, a: &LyricsAppearanceSettings) -> Self {
@@ -197,6 +204,21 @@ impl StageGeometry {
                 .min(cover_col)
                 .min((h - top - bottom - 180.).max(120.))
         };
+        // The row is [cover column | gap | lyrics column]. The lyrics stay where that row
+        // puts them; the cover column is then moved so that it sits exactly in the middle of
+        // the space left of the lyrics list, for every window width (and so every DPI scale,
+        // since all of this is in logical pixels).
+        let (lyrics_left, cover_shift) = if single || stacked {
+            (0., 0.)
+        } else {
+            let row_left = pad_x + ((w - 2. * pad_x) - max_w).max(0.) * 0.5;
+            let inner_left = row_left + cover_col + gap + LYRICS_COLUMN_INSET;
+            let inner_w = (max_w - cover_col - gap - LYRICS_COLUMN_INSET).max(0.);
+            let list_w = (a.lyrics_max_width as f32).min(inner_w);
+            let lyrics_left = inner_left + (inner_w - list_w) * 0.5 + a.lyrics_offset_x as f32;
+            let cover_left = ((lyrics_left - cover_col) * 0.5).max(0.);
+            (lyrics_left, cover_left - row_left)
+        };
         Self {
             single,
             stacked,
@@ -207,6 +229,8 @@ impl StageGeometry {
             cover_col,
             cover,
             max_width: max_w,
+            lyrics_left,
+            cover_shift,
         }
     }
 }
@@ -540,6 +564,8 @@ impl PlayingMusicView {
                 {cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));cx.stop_propagation();}
             })
             .when(!(g.stacked && g.single), |d| d.w_full())
+            // The metadata never grows past the cover column into the lyric side.
+            .max_w_full()
             .min_w_0()
             .font_features(metadata_font_features(false))
             .flex()
@@ -551,6 +577,8 @@ impl PlayingMusicView {
                     .on_children_prepainted(|b, _, cx| {
                         twilight_ui::audit::record("playing-track-title".into(), b, cx)
                     })
+                    .max_w_full()
+                    .min_w_0()
                     .text_size(px(if w <= 760. { 28. } else { 32. }))
                     .line_height(px(if w <= 760. { 34. } else { 39. }))
                     .font_weight(FontWeight::NORMAL)
@@ -628,12 +656,16 @@ impl PlayingMusicView {
                         .focusable()
                         .tab_stop(true)
                         .cursor_pointer()
+                        // A long credit wraps inside the column and ellipsizes instead of
+                        // running across the lyrics.
+                        .min_w_0()
+                        .max_w_full()
                         .on_click(move |event, _, _| {
                             if matches!(event,gpui::ClickEvent::Keyboard(_)) || selection.borrow().allow_click(i+1) {
                                 action.dispatch(&PlayingMusicAction::OpenArtist(target.clone()))
                             }
                         })
-                        .child(crate::home_text::TrackedText::new(format!("playing-artist-text-{i}"),name).selectable(span(i+1))),
+                        .child(crate::home_text::TrackedText::new(format!("playing-artist-text-{i}"),name).line_clamp(2).selectable(span(i+1))),
                     "span",
                     &["cover-metadata-link"],
                     |style| style.underline(),
@@ -704,6 +736,7 @@ impl PlayingMusicView {
             .max_w_full()
             .min_w_0()
             .flex_shrink_0()
+            .when(g.cover_shift != 0., |d| d.relative().left(px(g.cover_shift)))
             .flex()
             .items_center()
             .when(!side, |d| d.flex_col())
@@ -794,7 +827,7 @@ impl PlayingMusicView {
         } else {
             items.push((
                 "pm-edit-lyrics",
-                twilight_ui::l(locale, "个性化歌词", "Customize Lyrics").into(),
+                twilight_ui::l(locale, "歌词个性化", "Lyric Style").into(),
                 Some(PlayingMusicAction::ToggleCustomizer),
             ));
             items.push((

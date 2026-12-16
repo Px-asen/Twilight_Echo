@@ -1945,6 +1945,7 @@ impl TwilightDesktopApp {
         if let Some(s)=settings.as_ref(){
             self.playing_music.update(cx,|page,_|{
                 if self.lyric_editor.is_none() && !self.settings_domain.lyrics.dirty(){page.set_lyric_appearance(twilight_pages::playing_music::LyricsAppearanceSettings::from_stored(s.lyrics_appearance.as_ref()));}
+                page.lyric_hint.pending=self.lyric_editor.is_none()&&!s.lyrics_presets.as_ref().and_then(|v|v["introSeen"].as_bool()).unwrap_or(false);
                 if playing_open{
                     page.stage.page_background_ink=player_background_ink;
                     page.stage.mv_dark_text=mv_dark_text;

@@ -188,5 +188,5 @@
     SettingsSearchItem { id: "lyrics-dim", section: SettingsSectionKey::Lyrics, title: "未播放歌词暗度", description: "", keywords: "歌词 桌面歌词 歌词 未播放 暗度 dim Unplayed Lyrics Dimming", disclosure_ids: &["lyrics-style-details"], fallback_id: None, fallback_reason: None },
     SettingsSearchItem { id: "lyrics-focus", section: SettingsSectionKey::Lyrics, title: "歌词聚焦行数", description: "", keywords: "歌词 桌面歌词 歌词 聚焦 范围 focus Lyrics Focus Lines", disclosure_ids: &["lyrics-style-details"], fallback_id: None, fallback_reason: None },
     SettingsSearchItem { id: "lyrics-color", section: SettingsSectionKey::Lyrics, title: "播放页歌词颜色", description: "", keywords: "歌词 桌面歌词 歌词 配色 颜色 Player Lyrics Colors", disclosure_ids: &["lyrics-style-details"], fallback_id: None, fallback_reason: None },
-    SettingsSearchItem { id: "lyrics-customizer", section: SettingsSectionKey::Lyrics, title: "高级歌词个性化", description: "", keywords: "歌词 桌面歌词 歌词 个性化 字体 翻译 罗马音 逐层 Advanced Lyrics Customization", disclosure_ids: &["lyrics-style-details"], fallback_id: None, fallback_reason: None },
+    SettingsSearchItem { id: "lyrics-customizer", section: SettingsSectionKey::Lyrics, title: "歌词个性化", description: "字体、字号、颜色、衬底与动效", keywords: "歌词 个性化 外观 样式 字体 字号 颜色 翻译 罗马音 逐字 方案 Lyric Style Appearance Customization", disclosure_ids: &[], fallback_id: None, fallback_reason: None },
 ]

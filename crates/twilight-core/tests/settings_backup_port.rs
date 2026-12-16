@@ -114,7 +114,7 @@ fn four_resets_preserve_user_owned_settings_outside_the_clicked_group() {
         assert!(p.online_lyrics_fallback);
     }
     assert!(!p.audio_exclusive_mode);
-    assert_eq!(p.lyrics_appearance.as_ref().unwrap()["fontSize"], 18);
+    assert_eq!(p.lyrics_appearance.as_ref().unwrap()["fontSize"], 30);
     assert_eq!(p.desktop_lyrics.as_ref().unwrap()["enabled"], false);
     assert!(p.lyrics_presets.is_some());
 }

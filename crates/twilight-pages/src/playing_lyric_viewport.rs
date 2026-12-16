@@ -267,6 +267,35 @@ pub(super) fn styled_label(
 ) -> Div {
     decorate(id, text, style, scale, ink, tracked(text, style), active)
 }
+/// Customizer sample of a sung lead line, painted by the page's word renderer.
+pub(super) fn singing_label(
+    id: String,
+    text: &str,
+    words: Arc<[LyricWordItem]>,
+    style: &LyricsTextStyle,
+    karaoke_ink: Hsla,
+    sweep: bool,
+    now: f64,
+) -> Div {
+    let em = style.font_size.clamp(12., 48.);
+    let letters = div().w_full().child(super::singing_words::SingingWords {
+        id: format!("{id}-words"),
+        words,
+        role: LyricVoiceRole::Lead,
+        dir: LyricDirection::Ltr,
+        align: style.align,
+        time: now,
+        moving: false,
+        animated: true,
+        sweep,
+        karaoke_ink,
+        em: em as f32,
+        height: (em * style.line_height) as f32,
+        tracking: (em * (style.letter_spacing + 0.012)) as f32,
+        scale: 1.,
+    });
+    decorate(id, text, style, 1., Hsla::white(), letters, true)
+}
 #[derive(Clone, Copy)]
 struct PlaybackPaint {
     now: f64,
@@ -715,7 +744,7 @@ impl PlayingMusicView {
             v.width = Some(f64::from(if g.stacked {
                 g.max_width
             } else {
-                g.max_width - g.cover_col - g.gap - 6.
+                g.max_width - g.cover_col - g.gap - stage::LYRICS_COLUMN_INSET
             }));
             v.snap = true;
         }
@@ -804,7 +833,7 @@ impl PlayingMusicView {
             .items_stretch()
             .when(!g.stacked, |d| {
                 d.h_full()
-                    .pl(px(6.))
+                    .pl(px(stage::LYRICS_COLUMN_INSET))
                     .relative()
                     .left(px(m.appearance.lyrics_offset_x as f32))
             })
@@ -900,6 +929,9 @@ impl PlayingMusicView {
             let visible = top + row_height >= -40. && top <= h + 40. && target.opacity > 0.;
             let measurement = hot != current_hot || !visible;
             if measurement && self.viewport.measured.get(i).is_some_and(|v| v[usize::from(hot)].is_some()) { continue; }
+            // An offscreen line measures both of its states in one frame, so the two
+            // measurement rows need distinct ids. The visible row keeps a stable id.
+            let row_key = if measurement { 1 + usize::from(hot) } else { 0 };
             let scale = if self.stage.full_motion {
                 self.controller.springs_scale[i].current_position() / 100.
             } else {
@@ -947,7 +979,7 @@ impl PlayingMusicView {
                 inside = inside.child(panel);
             }
             let inside = inside
-                .id(format!("pm-lyric-button-{i}-{}", usize::from(measurement)))
+                .id(format!("pm-lyric-button-{i}-{row_key}"))
                 .role(gpui::Role::Button)
                 .aria_label(line.text.clone())
                 .aria_disabled(!line.timed)
@@ -1024,7 +1056,7 @@ impl PlayingMusicView {
                     twilight_ui::audit::record(format!("pm-lrc-{}-{i}-{}", if measurement { "measure" } else { "row" }, usize::from(hot)), bounds.clone(), cx);
                     if !measurement { twilight_ui::audit::record(format!("pm-lrc-row-{i}"), bounds, cx); }
                 })
-                .id(format!("pm-lrc-row-{i}-{}", usize::from(measurement)))
+                .id(format!("pm-lrc-row-{i}-{row_key}"))
                 .absolute()
                 .top(px(if measurement { 0. } else { top as f32 }))
                 .left_0()
@@ -1237,7 +1269,7 @@ mod tests {
         assert_eq!(controller.playhead.scroll_to_index, 1);
     }
     #[test]
-    fn wide_stage_keeps_cover_at_edge_and_caps_only_the_lyrics_list() {
+    fn wide_stage_caps_only_the_lyrics_list() {
         let a = LyricsAppearanceSettings::default();
         let wide = stage::StageGeometry::resolve(1495., 883., false, &a);
         assert_eq!(wide.max_width, 1495. - 72.);
@@ -1247,6 +1279,35 @@ mod tests {
         let stacked = stage::StageGeometry::resolve(1120., 720., false, &a);
         assert!(stacked.stacked);
         assert_eq!(stacked.cover, 180.);
+        assert_eq!(stacked.cover_shift, 0.);
+        assert_eq!(stage::StageGeometry::resolve(1920., 1000., true, &a).cover_shift, 0.);
+    }
+    #[test]
+    fn cover_is_centred_left_of_the_lyrics_at_every_resolution_and_scale() {
+        let a = LyricsAppearanceSettings::default();
+        // Hand-computed lyrics list edges (logical px) for the default appearance.
+        for (w, lyrics_left) in [(1536., 561.), (1920., 753.), (2560., 1073.)] {
+            assert_eq!(stage::StageGeometry::resolve(w, 1000., false, &a).lyrics_left, lyrics_left);
+        }
+        let physical = [(1366., 768.), (1600., 900.), (1920., 1080.), (2560., 1440.), (2880., 1800.), (3440., 1440.), (3840., 2160.)];
+        let scales = [1., 1.25, 1.5, 1.75, 2., 2.25, 2.5];
+        let mut checked = 0;
+        for (pw, ph) in physical {
+            for s in scales {
+                let (w, h) = (pw / s, ph / s);
+                let g = stage::StageGeometry::resolve(w, h, false, &a);
+                if g.stacked {
+                    continue;
+                }
+                let row_left = g.pad_x + ((w - 2. * g.pad_x) - g.max_width).max(0.) * 0.5;
+                let cover_left = row_left + g.cover_shift;
+                let right_space = g.lyrics_left - (cover_left + g.cover_col);
+                assert!((cover_left - right_space).abs() < 0.01, "{pw}x{ph}@{s}: {cover_left} vs {right_space}");
+                assert!(cover_left > 0. && right_space > 0., "{pw}x{ph}@{s}");
+                checked += 1;
+            }
+        }
+        assert!(checked > 20);
     }
     #[test]
     fn active_row_uses_measured_wrapping_and_visible_playbar_but_not_a_hidden_one() {
@@ -1298,7 +1359,7 @@ mod tests {
     #[test]
     fn v6_custom_auxiliary_size_and_italic_survive_round_trip() {
         let a = LyricsAppearanceSettings::from_stored(None);
-        assert_eq!(a.styles.translation.font_size, 18.);
+        assert_eq!(a.styles.translation.font_size, 22.);
         let mut saved = serde_json::to_value(a).unwrap();
         saved["styles"]["translation"]["fontSize"] = 14.into();
         saved["styles"]["active"]["fontStyle"] = "italic".into();

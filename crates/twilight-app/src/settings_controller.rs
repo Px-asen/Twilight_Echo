@@ -832,7 +832,7 @@ impl TwilightDesktopApp {
                     C::Details(open) => { if let Ok(mut state) = self.shared.lock() {
                         state.settings_workspace.playing_lyrics_details = open;
                         if !open && state.settings_workspace.active_anchor.as_deref().is_some_and(|id| matches!(id,
-                            "lyrics-style-details"|"lyrics-weight"|"lyrics-line-gap"|"lyrics-dim"|"lyrics-focus"|"lyrics-color"|"lyrics-customizer")) {
+                            "lyrics-style-details"|"lyrics-weight"|"lyrics-line-gap"|"lyrics-dim"|"lyrics-focus"|"lyrics-color")) {
                             state.settings_workspace.active_anchor = None;
                         }
                     } }

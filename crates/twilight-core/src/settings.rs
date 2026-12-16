@@ -1429,7 +1429,7 @@ mod appearance_settings_tests {
             .expect("reset lyrics");
         let after_lyr = store.snapshot();
         assert!(after_lyr.online_lyrics_fallback);
-        assert_eq!(after_lyr.lyrics_appearance.as_ref().unwrap()["fontSize"],serde_json::json!(18));
+        assert_eq!(after_lyr.lyrics_appearance.as_ref().unwrap()["fontSize"],serde_json::json!(30));
         assert!(after_lyr.desktop_lyrics.is_some());
 
         store
