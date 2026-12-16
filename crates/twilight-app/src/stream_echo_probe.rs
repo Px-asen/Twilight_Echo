@@ -437,6 +437,33 @@ async fn library_flow(h: H, out: &Path, tag: &str, motion: bool, cx: &mut AsyncA
         return Ok(());
     }
     library_ready(h, cx).await?;
+    if tag == "lib-classic" {
+        h.update(cx, |app, _, cx| {
+            if !app.shell.read(cx).model.menu_open {
+                push_event(&app.event_queue, AppEvent::Shell(ShellAction::ToggleMenu));
+            }
+        })?;
+        frames(h, 6, cx).await?;
+        scroll(h, -500., cx).await?;
+        let all = shoot(h, out, "lib-classic-all", cx)?;
+        let filter = centre(&all, "ncm-release-Single", 0).ok_or_else(|| anyhow::anyhow!("missing Single filter"))?;
+        click_at(h, filter, cx)?;
+        frames(h, 3, cx).await?;
+        let saved = shoot(h, out, "lib-classic-singles", cx)?;
+        anyhow::ensure!(saved["controls"]["ncm-album-3000"].is_null(), "album filter did not apply");
+        let bounds = |key: String| serde_json::from_value::<[f32; 4]>(saved["controls"][key][0].clone());
+        for id in [3002, 3007] {
+            let [x, y, width, _] = bounds(format!("ncm-album-{id}"))?;
+            let [left, top, w, h] = bounds(format!("stream-cover-image-{id}"))?;
+            let inset = left - x;
+            anyhow::ensure!(
+                width >= 130. && (w - h).abs() <= 1. && inset > 0. && (top - y - inset).abs() <= 1.
+                    && (x + width - left - w - inset).abs() <= 1.,
+                "album {id}: {w}x{h} cover at {inset} in {width}px card"
+            );
+        }
+        return Ok(());
+    }
     let first = shoot(h, out, &format!("{tag}-0"), cx)?;
     for (id, name) in [("ncm-liked-card", "sleeve"), ("stream-library-stage", "skyline"), ("ncm-liked-play", "play")] {
         if let Some(at) = centre(&first, id, 0) {
@@ -716,6 +743,9 @@ pub(super) fn run(out: PathBuf, stage: &str) -> anyhow::Result<()> {
     unsafe {
         std::env::set_var("TWILIGHT_GPUI_PROFILE", dir.path());
         std::env::set_var("TWILIGHT_GPUI_VISUAL_DATE", "2026-12-12T14:30:00+08:00");
+        if stage == "stream-lib-classic" {
+            std::env::set_var("TWILIGHT_GPUI_LEGACY_SONG_LISTS", "1");
+        }
         if motion {
             std::env::remove_var("TWILIGHT_GPUI_VISUAL_FRAME_SECONDS");
         } else {
@@ -754,7 +784,10 @@ pub(super) fn run(out: PathBuf, stage: &str) -> anyhow::Result<()> {
                 }
                 if library {
                     pointer(h, 70., 700., cx)?;
-                    return library_flow(h, &out, &tag, motion, cx).await;
+                    let result = library_flow(h, &out, &tag, motion, cx).await;
+                    cx.update(|cx| gpui_tokio::Tokio::spawn(cx, async move { rt.shutdown_async().await })).await??;
+                    h.update(cx, |v, w, _| { v.runtime = None; w.remove_window(); })?;
+                    return result;
                 }
                 if recent {
                     pointer(h, 70., 700., cx)?;

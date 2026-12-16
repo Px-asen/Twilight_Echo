@@ -810,9 +810,13 @@ impl TwilightDesktopApp {
                     if let Err(e)=self.flush_lyrics_settings(cx){self.report_error(e.to_string(),cx);return;}
                     let queue=self.event_queue.clone();let page=self.playing_music.clone();let rt=self.runtime.clone();
                     self.lyric_editor=Some(cx.new(|cx|crate::lyric_editor::Editor::new(page,rt,Arc::new(move|s|push_event(&queue,AppEvent::LyricEditor(s))),cx)));
-                    self.playing_music.update(cx,|p,_|p.model.customizer_open=true);
+                    self.playing_music.update(cx,|p,_|{p.model.customizer_open=true;p.lyric_hint.pending=false;});
                     cx.notify();
                 }
+            }
+            PlayingMusicAction::DismissLyricHint => {
+                if let Some(rt)=&self.runtime{crate::lyric_editor::mark_intro_seen(rt);}
+                self.playing_music.update(cx,|p,cx|{p.lyric_hint.pending=false;cx.notify();});
             }
             PlayingMusicAction::UpdateAppearance(mut appearance) => {
                 appearance.normalize();

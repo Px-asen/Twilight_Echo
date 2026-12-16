@@ -160,8 +160,8 @@ impl AppShellView {
         actions: ShellActions,
     ) -> Self {
         let status_label: SharedString = format!(
-            "Twilight Echo GPUI v{} (TAE {})",
-            runtime.app_version, runtime.audio_engine_version
+            "{} v{} (TAE {})",
+            twilight_ui::PRODUCT_NAME, runtime.app_version, runtime.audio_engine_version
         )
         .into();
         model.runtime_label = status_label.to_string();
@@ -1244,7 +1244,7 @@ impl Render for AppShellView {
                         Some(self.liquid_surface.clone()),
                         &self.actions,
                         &self.interaction,
-                        active_theme.as_ref(),
+                        active_theme.as_ref().map(ActiveThemeState::playback_theme),
                     ))
                     .css_scope("div", &["player-bar-shell"])
                     .css_attribute(shell_css::PLAYER, "")
@@ -1254,7 +1254,8 @@ impl Render for AppShellView {
                         player_bar::PlayerBarMode::Compact => "compact",
                     })
                     .css_attribute("data-te-playbar-hidden", if progress > 0.99 {"true"} else {"false"})
-                    .css_attribute("data-te-playbar-visibility", "auto"),
+                    .css_attribute("data-te-playbar-visibility", "auto")
+                    .playback_document(active_theme.as_ref()),
             );
         }
 

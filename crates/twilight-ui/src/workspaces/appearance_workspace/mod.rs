@@ -1198,6 +1198,21 @@ impl RenderOnce for AppearancePageView {
                 )
         });
         root.when(!self.model.full_window_preview, |r| r.child(top_header))
+            .when(!self.model.full_window_preview && !crate::classic_frontend(cx), |r| {
+                r.child(div()
+                    .flex_none()
+                    .mx(px((window.viewport_size().width.as_f32() * 0.04).clamp(24., 48.)))
+                    .mt(px(6.))
+                    .text_size(px(13.))
+                    .line_height(px(20.))
+                    .text_color(pal.fg_muted)
+                    .on_children_prepainted(|bounds, _, cx| {
+                        audit::record("appearance-nova-scope".into(), bounds.to_vec(), cx);
+                    })
+                    .child(l(locale,
+                        "主题工坊仅适配经典版。Nova 只同步播放页、歌词和播放栏的更改。",
+                        "Theme Workshop is for Classic. Only Now Playing, lyrics and the player bar also change in Nova.")))
+            })
             .when(!self.model.source_error.is_empty() && !(self.model.active_tab==AppearanceWorkspaceTab::Workshop && self.model.workshop_context_visible && !self.model.workshop_live_preview), |r| {
                 r.child(
                     div()

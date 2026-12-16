@@ -128,7 +128,7 @@ impl MovieLookup {
                             .ok_or("provider method unavailable")?;
                         match method {
                             "searchSongs" => pm
-                                .invoke_provider(&p.plugin_id, id, method, args, None)
+                                .search_movie_songs(&p.plugin_id, id, args)
                                 .await
                                 .map_err(|_| "MV search failed".into()),
                             "getTrackMv" => {

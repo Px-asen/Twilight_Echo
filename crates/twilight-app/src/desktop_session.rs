@@ -417,8 +417,9 @@ pub fn install_with_launch_args(
         let data_dir = &runtime.app().paths().data_dir;
         let _ = crate::app_controller::appearance_controller::register_user_theme_fonts(data_dir, cx);
         let library = crate::app_controller::appearance_controller::load_theme_library(data_dir);
-        let (_, applied_ws) =
-            crate::app_controller::appearance_controller::load_workshop_projects(data_dir);
+        let workshop = crate::app_controller::appearance_controller::load_selected_workshop(
+            data_dir, &settings.active_theme,
+        );
         let user_profile = match &settings.active_theme {
             twilight_theme::ThemeSelection::User { id } => {
                 library.profiles.into_iter().find(|p| &p.id == id)
@@ -476,10 +477,8 @@ pub fn install_with_launch_args(
         };
         theme.theme_window_inheritance = settings.theme_window_inheritance;
         theme.preference_accents = Some([settings.light_accent_color, settings.dark_accent_color]);
-        theme.workshop_runtime = applied_ws.as_ref().and_then(|p| {
-            crate::app_controller::appearance_controller::build_workshop_runtime_state(p, false)
-        });
-        theme.recompute();
+        theme.workshop_runtime = workshop;
+        theme.recompute_for_edition(settings.frontend_edition == twilight_core::FrontendEdition::Classic);
         cx.set_global(theme);
     }
     let (updater, initial_update_snapshot) = if crate::portable::is_preview_package() {
@@ -2373,11 +2372,11 @@ impl DesktopSession {
             match notice.kind.as_str() {
                 "ready" => pending_toasts.push((
                     "更新已就绪",
-                    format!("Twilight Echo v{} 已下载并校验完成，可立即安装。", notice.version),
+                    format!("{} v{} 已下载并校验完成，可立即安装。", twilight_ui::PRODUCT_NAME, notice.version),
                 )),
                 "available" => pending_toasts.push((
                     "发现新版本",
-                    format!("Twilight Echo v{} 已发布，可在设置中查看或下载。", notice.version),
+                    format!("{} v{} 已发布，可在设置中查看或下载。", twilight_ui::PRODUCT_NAME, notice.version),
                 )),
                 _ => {}
             }

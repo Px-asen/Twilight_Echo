@@ -890,9 +890,51 @@ fn mutate_lofty_replaygain_tag(tag: &mut Tag, input: &ReplayGainTagWriteInput) -
     Ok(())
 }
 
+/// Secondary tags (RIFF INFO beside a WAV's ID3v2, ID3v1/APE beside an MP3's ID3v2)
+/// describe the same fields. Mirror the edit into them so a stale copy cannot
+/// resurface on the next scan. ID3v1 stores Latin-1 only: a value it cannot hold
+/// clears the stale field instead of being written back as "???".
+fn mirror_lofty_tag(tag: &mut Tag, input: &TagWriteInput) -> Result<()> {
+    let mut input = TagWriteInput { cover: TagCoverUpdate::Keep, ..input.clone() };
+    if tag.tag_type() == TagType::Id3v1 {
+        fn latin1(value: &str) -> bool {
+            value.chars().all(|c| u32::from(c) <= 0xFF)
+        }
+        fn text(update: &mut TagFieldUpdate<String>) {
+            if matches!(update, TagFieldUpdate::Set(v) if !latin1(v)) {
+                *update = TagFieldUpdate::Clear;
+            }
+        }
+        fn list(update: &mut TagFieldUpdate<Vec<String>>) {
+            if matches!(update, TagFieldUpdate::Set(v) if !v.iter().all(|s| latin1(s))) {
+                *update = TagFieldUpdate::Clear;
+            }
+        }
+        for field in [
+            &mut input.title, &mut input.album, &mut input.composer, &mut input.conductor,
+            &mut input.comment, &mut input.initial_key, &mut input.isrc, &mut input.lyricist,
+            &mut input.work, &mut input.movement, &mut input.disc_subtitle,
+        ] {
+            text(field);
+        }
+        for field in [&mut input.artists, &mut input.album_artists, &mut input.genres] {
+            list(field);
+        }
+    }
+    mutate_lofty_tag(tag, &input)
+}
+
 fn write_tag_mutation_direct<F>(file_path: &Path, mutate: F) -> Result<()>
 where
     F: FnOnce(&mut Tag) -> Result<()>,
+{
+    write_tag_mutation_mirrored(file_path, mutate, |_| Ok(()))
+}
+
+fn write_tag_mutation_mirrored<F, M>(file_path: &Path, mutate: F, mut mirror: M) -> Result<()>
+where
+    F: FnOnce(&mut Tag) -> Result<()>,
+    M: FnMut(&mut Tag) -> Result<()>,
 {
     let ext = file_path
         .extension()
@@ -952,18 +994,39 @@ where
         .tag_mut(primary_type)
         .ok_or_else(|| MediaError::TagWrite("Unable to acquire writable audio tag".into()))?;
     mutate(tag)?;
+    let secondary: Vec<TagType> = tagged_file
+        .tags()
+        .iter()
+        .map(Tag::tag_type)
+        .filter(|kind| *kind != primary_type)
+        .collect();
+    for kind in secondary {
+        if let Some(tag) = tagged_file.tag_mut(kind) {
+            mirror(tag)?;
+        }
+    }
 
+    let store_ids = if tagged_file.file_type() == lofty::file::FileType::Mp4 {
+        crate::mp4_store_ids::read_path(file_path)
+    } else {
+        Vec::new()
+    };
     tagged_file
         .save_to_path(file_path, WriteOptions::default())
         .map_err(|e| MediaError::Tag {
             path: file_path.to_path_buf(),
             message: e.to_string(),
-        })
+        })?;
+    crate::mp4_store_ids::restore_dropped(file_path, &store_ids)
 }
 
 pub fn write_tags_direct(file_path: &Path, input: &TagWriteInput) -> Result<()> {
     let validated = validate_tag_write_input(input)?;
-    write_tag_mutation_direct(file_path, |tag| mutate_lofty_tag(tag, &validated))
+    write_tag_mutation_mirrored(
+        file_path,
+        |tag| mutate_lofty_tag(tag, &validated),
+        |tag| mirror_lofty_tag(tag, &validated),
+    )
 }
 
 /// Tag a private download staging copy. Keep the original recording's artwork
@@ -1318,7 +1381,11 @@ pub fn write_tags_batch_with_rollback(
     }
 
     run_batch_with_rollback(backup_root, &validated_items, |path, tags| {
-        write_tag_mutation_direct(path, |tag| mutate_lofty_tag(tag, tags))
+        write_tag_mutation_mirrored(
+            path,
+            |tag| mutate_lofty_tag(tag, tags),
+            |tag| mirror_lofty_tag(tag, tags),
+        )
     })
 }
 

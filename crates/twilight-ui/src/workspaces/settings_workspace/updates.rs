@@ -287,10 +287,10 @@ impl SettingsPageView {
                     .child(img(icon_src).size(px(88.)).rounded(px(12.)).object_fit(ObjectFit::Contain)))
                 .child(div().flex().flex_col().items_start().gap(px(10.))
                     .when(window.viewport_size().width<=px(600.),|d|d.items_center())
-                    .child(div().text_size(px(14.)).line_height(px(21.)).mb(px(8.)).font_weight(FontWeight::SEMIBOLD).text_color(ink).child("Twilight Echo"))
+                    .child(div().text_size(px(14.)).line_height(px(21.)).mb(px(8.)).font_weight(FontWeight::SEMIBOLD).text_color(ink).child(crate::PRODUCT_NAME))
                     .child(div().rounded_full().px(px(10.)).py(px(4.)).bg(if dark {pal.primary.opacity(0.16).to_rgb()}else{rgb(0xeef0f3)})
                         .text_color(if dark {primary_light}else{muted.into()})
-                        .text_size(px(12.)).line_height(px(19.8)).font_weight(FontWeight(550.)).child(format!("Version {}",if m.app_version.is_empty(){"—"}else{&m.app_version}))))));
+                        .text_size(px(12.)).line_height(px(19.8)).font_weight(FontWeight(550.)).child(if m.app_version.is_empty(){"—".into()}else{format!("v{}", m.app_version)})))));
         // 2. AppUpdatePanel (`app-update` + `app-update-install`)
         let phase = u.progress_phase.as_str();
         let in_transfer = matches!(

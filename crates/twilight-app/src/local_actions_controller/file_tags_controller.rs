@@ -116,19 +116,11 @@ impl TwilightDesktopApp {
                             m.files = selected.files.clone();
                             m.selection_ready = true;
                             if !retry && let [file] = selected.files.as_slice() {
-                                let value =
-                                    |key| file.before[key].as_str().unwrap_or("").to_owned();
-                                m.form = Patch {
-                                    title: value("title"),
-                                    artist: value("artist"),
-                                    album: value("album"),
-                                    album_artist: value("albumArtist"),
-                                    genre: value("genre"),
-                                    ..Default::default()
-                                };
+                                m.original = Patch::from_file(&file.before);
+                                m.form = m.original.clone();
                             }
                             if retry {
-                                m.preview = Some(m.form.clone());
+                                m.preview = Some(m.form.changes_from(&m.original));
                                 m.preview_page = 0;
                             }
                             cx.notify();
@@ -220,7 +212,7 @@ impl TwilightDesktopApp {
                     });
                     return;
                 }
-                if m.form.values().is_empty() || !m.cover_error.is_empty() {
+                if m.form.changes_from(&m.original).values().is_empty() || !m.cover_error.is_empty() {
                     return;
                 }
                 if retry {
@@ -241,7 +233,7 @@ impl TwilightDesktopApp {
                 } else if self.local_domain.maintenance.file_tags.selection.is_some() {
                     self.dialogs_host.update(cx, |h, cx| {
                         let m = h.model.file_tags.as_mut().unwrap();
-                        m.preview = Some(m.form.clone());
+                        m.preview = Some(m.form.changes_from(&m.original));
                         m.preview_page = 0;
                         m.error.clear();
                         cx.notify();

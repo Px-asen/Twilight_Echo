@@ -251,7 +251,7 @@ impl TwilightDesktopApp {
                     model.source_notice = "已卸载工坊主题，项目草稿已保留".into();
                     recompute_contrast_and_summaries(model, &self.appearance_domain);
                 }
-                self.apply_workspace_theme(cx);
+                self.hydrate_appearance_from_runtime(cx);
                 self.handle_plugins_domain_event(
                     super::super::plugins_controller::Event::HydratePlugins,
                     cx,

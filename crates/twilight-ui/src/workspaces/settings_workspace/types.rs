@@ -408,6 +408,13 @@ pub enum MusicMetadataCommand {
     ConfirmLegacyOffline,
     CancelLegacyOffline,
     Configuration,
+    /// Starts linking the user's AcoustID account and opens the approval page.
+    AcoustidLink,
+    /// Opens the approval page of a pending link again.
+    AcoustidOpen,
+    AcoustidUnlink,
+    /// The link changed in the background; read it again.
+    AcoustidRefresh,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -437,6 +444,20 @@ pub struct MusicMetadataViewModel {
     pub new_imports: bool,
     pub history: bool,
     pub ncm_fallback: bool,
+    #[serde(default)]
+    pub acoustid: bool,
+    /// The AcoustID account link: empty, `pending`, `approved`, `declined`, `expired`,
+    /// `revoked` or `unknown`.
+    #[serde(default)]
+    pub acoustid_state: String,
+    #[serde(default)]
+    pub acoustid_code: String,
+    #[serde(default)]
+    pub acoustid_url: String,
+    #[serde(default)]
+    pub acoustid_busy: bool,
+    #[serde(default)]
+    pub acoustid_error: String,
     pub language: String,
     pub sources: Vec<String>,
     pub pending_setup: bool,
@@ -469,6 +490,12 @@ impl Default for MusicMetadataViewModel {
             new_imports: false,
             history: false,
             ncm_fallback: true,
+            acoustid: true,
+            acoustid_state: String::new(),
+            acoustid_code: String::new(),
+            acoustid_url: String::new(),
+            acoustid_busy: false,
+            acoustid_error: String::new(),
             language: String::new(),
             pending_setup: true,
             sources: [
@@ -792,7 +819,7 @@ impl Default for SettingsPageModel {
             cache_details_open: false,
             smtc_enabled: true,
             hardware_acceleration: true,
-            app_version: "2.0.0-gpui".into(),
+            app_version: env!("CARGO_PKG_VERSION").into(),
             updates: UpdatesSettingsModel::default(),
             connections: ConnectionsSettingsModel::default(),
             system: SystemSettingsModel::default(),

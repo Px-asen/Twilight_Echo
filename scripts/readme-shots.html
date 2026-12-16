@@ -1,0 +1,234 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>README shots</title>
+<!--
+  Composes the README screenshot spreads on a canvas and prints each one into the page as a
+  WebP data URL. scripts/build-readme-shots.py serves the repo, loads this page in headless Edge
+  with --dump-dom and writes the images out. Boxes are measured on the screenshot scaled to
+  `basis` px wide, so they survive re-captures at a different window size.
+-->
+<body>
+<script>
+const W = 1760;
+const SRC = "/assets/screenshots/nova/";
+const query = new URLSearchParams(location.search);
+
+const load = (src) =>
+  new Promise((ok, no) => {
+    const img = new Image();
+    img.onload = () => ok(img);
+    img.onerror = () => no(new Error("cannot load " + src));
+    img.src = src;
+  });
+
+function surface(w, h) {
+  const c = document.createElement("canvas");
+  c.width = Math.round(w);
+  c.height = Math.round(h);
+  const g = c.getContext("2d");
+  g.imageSmoothingEnabled = true;
+  g.imageSmoothingQuality = "high";
+  return [c, g];
+}
+
+function rounded(g, x, y, w, h, r) {
+  g.beginPath();
+  g.roundRect(x, y, w, h, r);
+}
+
+// A screenshot (or a box cut out of one) set as a plate: soft shadow, rounded clip, hairline edge.
+function plate(g, img, spec, x, y, w, h, { shadow = true, edge = true, radius } = {}) {
+  const basis = spec.basis || 2000;
+  const k = img.width / basis;
+  const b = spec.box || [0, 0, basis, img.height / k];
+  const [sx, sy, sw, sh] = [b[0] * k, b[1] * k, (b[2] - b[0]) * k, (b[3] - b[1]) * k];
+  const r = radius ?? (spec.r ?? 28) * (w / (b[2] - b[0]));
+  if (shadow) {
+    g.save();
+    g.shadowColor = "rgba(18, 12, 34, 0.26)";
+    g.shadowBlur = 34;
+    g.shadowOffsetY = 14;
+    rounded(g, x, y, w, h, r);
+    g.fillStyle = "#000";
+    g.fill();
+    g.restore();
+  }
+  g.save();
+  rounded(g, x, y, w, h, r);
+  g.clip();
+  g.drawImage(img, sx, sy, sw, sh, x, y, w, h);
+  g.restore();
+  if (edge) {
+    g.save();
+    rounded(g, x + 0.75, y + 0.75, w - 1.5, h - 1.5, Math.max(r - 0.75, 0));
+    g.strokeStyle = "rgba(128, 128, 140, 0.30)";
+    g.lineWidth = 1.5;
+    g.stroke();
+    g.restore();
+  }
+}
+
+const aspect = (img, spec) => {
+  const basis = spec.basis || 2000;
+  const k = img.width / basis;
+  const b = spec.box || [0, 0, basis, img.height / k];
+  return (b[2] - b[0]) / (b[3] - b[1]);
+};
+
+const smooth = (t) => {
+  t = Math.min(Math.max(t, 0), 1);
+  return t * t * (3 - 2 * t);
+};
+
+// The hexagonal screen Nova prints covers with; `ink(x, y)` is 0..1.
+function halftone(g, x0, y0, w, h, pitch, color, ink) {
+  g.save();
+  g.fillStyle = color;
+  const rowH = pitch * 0.866;
+  for (let j = 0; j * rowH < h + rowH; j++) {
+    const y = y0 + (j + 0.5) * rowH;
+    for (let i = -1; i * pitch < w + pitch; i++) {
+      const x = x0 + (i + 0.5 + (j % 2 ? 0.5 : 0)) * pitch;
+      const r = pitch * 0.46 * Math.sqrt(Math.max(ink(x, y), 0));
+      if (r < 0.6) continue;
+      g.beginPath();
+      g.arc(x, y, r, 0, Math.PI * 2);
+      g.fill();
+    }
+  }
+  g.restore();
+}
+
+// ---------------------------------------------------------------- spreads
+
+async function hero(name, look) {
+  const img = await load(SRC + name + ".webp");
+  const m = 72;
+  const w = W - m * 2;
+  const h = (w * img.height) / img.width;
+  const H = h + m * 2;
+  const [c, g] = surface(W, H);
+  rounded(g, 0, 0, W, H, 40);
+  g.fillStyle = look.card;
+  g.fill();
+  g.save();
+  rounded(g, 0, 0, W, H, 40);
+  g.clip();
+  // Light leaks in from two corners, the way the cover ramp runs into the Now Playing art.
+  halftone(g, 0, 0, W, H, 15, look.dots, (x, y) => {
+    const a = 1 - smooth(Math.hypot((x - W) / (W * 0.42), y / (H * 0.62)));
+    const b = 1 - smooth(Math.hypot(x / (W * 0.34), (y - H) / (H * 0.55)));
+    return Math.max(a, b * 0.8);
+  });
+  g.restore();
+  plate(g, img, {}, m, m, w, h, { radius: 18, edge: false });
+  return c;
+}
+
+const POSTERS = {
+  album: { src: "album", box: [8, 54, 1992, 734], r: 40 },
+  liked: { src: "liked-playlist", box: [144, 106, 1842, 556], r: 40 },
+  genres: { src: "genres-dark", box: [398, 138, 1909, 584], r: 22 },
+  artist: { src: "artist", box: [146, 91, 1853, 668], r: 40 },
+};
+
+async function wall() {
+  const P = 44;
+  const gap = 24;
+  const rows = [["album", "liked"], ["genres", "artist"]];
+  const imgs = {};
+  for (const key of Object.keys(POSTERS)) imgs[key] = await load(SRC + POSTERS[key].src + ".webp");
+  const inner = W - P * 2;
+  const laid = rows.map((row) => {
+    const sum = row.reduce((s, k) => s + aspect(imgs[k], POSTERS[k]), 0);
+    return { row, h: (inner - gap * (row.length - 1)) / sum };
+  });
+  const H = P * 2 + laid.reduce((s, r) => s + r.h, 0) + gap * (rows.length - 1);
+  const [c, g] = surface(W, H);
+  let y = P;
+  for (const { row, h } of laid) {
+    let x = P;
+    for (const k of row) {
+      const w = h * aspect(imgs[k], POSTERS[k]);
+      plate(g, imgs[k], POSTERS[k], x, y, w, h);
+      x += w + gap;
+    }
+    y += h + gap;
+  }
+  return c;
+}
+
+async function listen() {
+  const lyrics = await load(SRC + "lyrics.webp");
+  const hifi = await load(SRC + "signal-path-light.webp");
+  const P = 44;
+  const drop = 56;
+  const lw = 1400;
+  const lh = (lw * lyrics.height) / lyrics.width;
+  const panel = { box: [1428, 50, 2000, 1167], r: 30 };
+  const ph = lh;
+  const pw = ph * aspect(hifi, panel);
+  const H = P * 2 + lh + drop;
+  const [c, g] = surface(W, H);
+  plate(g, lyrics, {}, P, P + drop, lw, lh, { radius: 18 });
+  plate(g, hifi, panel, W - P - pw, P, pw, ph, { radius: 20 });
+  return c;
+}
+
+async function pair(a, b, flip) {
+  const A = await load(SRC + a + ".webp");
+  const B = await load(SRC + b + ".webp");
+  const P = 44;
+  const gap = 32;
+  const drop = 56;
+  const w = (W - P * 2 - gap) / 2;
+  const h = (w * A.height) / A.width;
+  const H = P * 2 + h + drop;
+  const [c, g] = surface(W, H);
+  plate(g, A, {}, P, P + (flip ? drop : 0), w, h, { radius: 14 });
+  plate(g, B, {}, P + w + gap, P + (flip ? 0 : drop), w, h, { radius: 14 });
+  return c;
+}
+
+const SPREADS = {
+  "hero-light": () => hero("home-light", { card: "#ECE9F6", dots: "#7A5CCB" }),
+  "hero-dark": () => hero("home-dark", { card: "#271C26", dots: "#F07AB4" }),
+  wall,
+  listen,
+  library: () => pair("all-songs", "folders", false),
+  discover: () => pair("streaming-home", "my-library", true),
+};
+
+// Full-size WebP masters from the PNG captures dropped into assets/screenshots/nova.
+async function master(name) {
+  const img = await load(SRC + name + ".png");
+  const [c, g] = surface(img.width, img.height);
+  g.drawImage(img, 0, 0);
+  return c;
+}
+
+function emit(name, canvas, quality) {
+  const pre = document.createElement("pre");
+  pre.dataset.out = name;
+  pre.textContent = canvas.toDataURL("image/webp", quality);
+  document.body.append(pre);
+}
+
+(async () => {
+  try {
+    const masters = (query.get("masters") || "").split(",").filter(Boolean);
+    for (const name of masters) emit("screenshots/nova/" + name, await master(name), 0.9);
+    const only = (query.get("only") || "").split(",").filter(Boolean);
+    if (query.has("spreads")) {
+      for (const [name, make] of Object.entries(SPREADS)) {
+        if (only.length && !only.includes(name)) continue;
+        emit("readme/" + name, await make(), 0.88);
+      }
+    }
+    document.body.append(Object.assign(document.createElement("pre"), { id: "done", textContent: "done" }));
+  } catch (e) {
+    document.body.append(Object.assign(document.createElement("pre"), { id: "error", textContent: String(e && e.stack || e) }));
+  }
+})();
+</script>
+</body>

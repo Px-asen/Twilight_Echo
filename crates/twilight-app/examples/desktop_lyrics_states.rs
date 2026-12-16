@@ -257,6 +257,7 @@ fn main() -> anyhow::Result<()> {
                             .as_bool(),
                             "visual probe must stay hidden"
                         );
+                        twilight_app::capture::ensure_frameless_popup(window)?;
                         let mut image = window.render_to_image()?;
                         receipt["visible"] = false.into();
                         receipt["width"] = image.width().into();

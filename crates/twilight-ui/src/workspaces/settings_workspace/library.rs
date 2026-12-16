@@ -528,6 +528,34 @@ impl SettingsPageView {
                 self.target(target,setting_row(title,note,BohrSwitch::new(format!("{}-b-{id}",self.id),checked).settings_style()
                     .on_toggle(move|v,w,cx|if let Some(cb)=&cb{cb(id,v,w,cx)}).into_any_element()))
             };
+            // The user's AcoustID key, which AcoustID asks of every lookup from 2027.
+            let acoustid_account = m.acoustid.then(|| {
+                let button = |id: &'static str, label: &'static str, command: MusicMetadataCommand, disabled: bool| {
+                    let cb = self.actions.on_music_metadata.clone();
+                    BohrButton::new(id, label).variant(BohrButtonVariant::Secondary).disabled(disabled)
+                        .on_click(move |_, w, a| if let Some(cb) = &cb { cb(command.clone(), w, a) })
+                };
+                let mut note = match m.acoustid_state.as_str() {
+                    "approved" => crate::l(locale, "已关联，指纹识别使用你自己的 AcoustID 账号。", "Linked: fingerprint lookups use your own AcoustID account.").to_owned(),
+                    "pending" if locale.is_en() => format!("Sign in and approve on the AcoustID page that opened (code {}). It takes effect on its own.", m.acoustid_code),
+                    "pending" => format!("请在打开的 AcoustID 页面登录并确认（验证码 {}），确认后自动生效。", m.acoustid_code),
+                    "declined" => crate::l(locale, "已拒绝关联。2027 年 1 月 1 日起，未关联账号将无法使用指纹识别。", "Link declined. From 1 January 2027, fingerprint lookups need a linked account.").to_owned(),
+                    "" => crate::l(locale, "2027 年 1 月 1 日起，AcoustID 要求每位用户关联自己的免费账号才能继续指纹识别。", "From 1 January 2027, AcoustID asks each user to link their own free account for fingerprint lookups.").to_owned(),
+                    _ => crate::l(locale, "关联已失效，请重新关联。", "The link is no longer valid; link again.").to_owned(),
+                };
+                if !m.acoustid_error.is_empty() {
+                    note = format!("{note} {}", m.acoustid_error);
+                }
+                let actions = div().flex().gap(px(8.)).flex_shrink_0();
+                let actions = match m.acoustid_state.as_str() {
+                    "approved" => actions.child(button("metadata-acoustid-unlink", crate::l(locale, "取消关联", "Unlink"), MusicMetadataCommand::AcoustidUnlink, m.acoustid_busy)),
+                    "pending" => actions
+                        .child(button("metadata-acoustid-open", crate::l(locale, "打开确认页", "Open Approval Page"), MusicMetadataCommand::AcoustidOpen, m.acoustid_url.is_empty()))
+                        .child(button("metadata-acoustid-cancel", crate::l(locale, "取消", "Cancel"), MusicMetadataCommand::AcoustidUnlink, m.acoustid_busy)),
+                    _ => actions.child(button("metadata-acoustid-link", if m.acoustid_busy { crate::l(locale, "正在关联…", "Linking…") } else { crate::l(locale, "关联账号", "Link Account") }, MusicMetadataCommand::AcoustidLink, m.acoustid_busy)),
+                };
+                setting_row(crate::l(locale, "AcoustID 账号", "AcoustID Account"), &note, actions.into_any_element())
+            });
             let mut content = div().p(px(16.0)).border_t_1().border_color(rim)
                 .flex().flex_col().text_size(px(14.)).line_height(px(23.1))
                 .child(div().mt(px(4.)).mb(px(16.)).text_size(px(13.)).line_height(px(21.45)).text_color(muted).child(crate::l(
@@ -571,6 +599,12 @@ impl SettingsPageView {
                     crate::l(locale, "公共资料缺失时补充艺人简介与头像，并保存在本地。", "Fill in missing artist bios and avatars from NetEase and store locally."),
                     m.ncm_fallback,
                 ))
+                .child(scope_toggle("metadataAcoustid","metadata-acoustid",
+                    crate::l(locale, "AcoustID 音频指纹", "AcoustID Audio Fingerprints"),
+                    crate::l(locale, "没有 ISRC 的本地歌曲，用前两分钟音频算出指纹交给 AcoustID 核对录音；只发送指纹与时长，不上传音频。", "For local tracks without ISRCs, a fingerprint of the first two minutes is checked with AcoustID. Only the fingerprint and duration are sent, never the audio."),
+                    m.acoustid,
+                ))
+                .children(acoustid_account)
                 .child(self.target("metadata-sources",div().pt(px(16.)).border_t_1().border_color(pal.card_border).flex().items_center().justify_between()
                  .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(crate::l(locale, "资料源", "Metadata Sources")))
                  .child(super::metadata_soft_button::MetadataSoftButton{id:"metadata-check-availability",label:crate::l(locale,"检查可用性","Check Availability"),command:MusicMetadataCommand::Availability,callback:self.actions.on_music_metadata.clone(),disabled:m.policy_loading,tier:self.tier()})));

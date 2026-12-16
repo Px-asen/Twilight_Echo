@@ -832,7 +832,7 @@ impl TwilightDesktopApp {
                     C::Details(open) => { if let Ok(mut state) = self.shared.lock() {
                         state.settings_workspace.playing_lyrics_details = open;
                         if !open && state.settings_workspace.active_anchor.as_deref().is_some_and(|id| matches!(id,
-                            "lyrics-style-details"|"lyrics-weight"|"lyrics-line-gap"|"lyrics-dim"|"lyrics-focus"|"lyrics-color"|"lyrics-customizer")) {
+                            "lyrics-style-details"|"lyrics-weight"|"lyrics-line-gap"|"lyrics-dim"|"lyrics-focus"|"lyrics-color")) {
                             state.settings_workspace.active_anchor = None;
                         }
                     } }
@@ -2227,6 +2227,47 @@ impl TwilightDesktopApp {
                         state.settings_workspace.music_metadata.language_menu_open = open;
                     }
                 }
+                MusicMetadataCommand::AcoustidLink => {
+                    let Some(rt) = self.runtime.clone() else { return; };
+                    if let Ok(mut s) = self.shared.lock() {
+                        let m = &mut s.settings_workspace.music_metadata;
+                        if m.acoustid_busy { return; }
+                        m.acoustid_busy = true;
+                        m.acoustid_error.clear();
+                    }
+                    let (q, shared) = (self.event_queue.clone(), self.shared.clone());
+                    gpui_tokio::Tokio::spawn(cx, async move {
+                        let linked = rt.acoustid_link().await;
+                        let ok = linked.is_ok();
+                        if let Ok(mut s) = shared.lock() {
+                            let m = &mut s.settings_workspace.music_metadata;
+                            m.acoustid_busy = false;
+                            if let Err(error) = &linked { m.acoustid_error = error.to_string(); }
+                        }
+                        push_event(&q, AppEvent::MusicMetadata(if ok { MusicMetadataCommand::AcoustidOpen } else { MusicMetadataCommand::AcoustidRefresh }));
+                        // The runtime watches for the approval; show it when it lands.
+                        let mut last = rt.acoustid_account();
+                        while ok && last.pending() {
+                            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                            let now = rt.acoustid_account();
+                            if now != last { push_event(&q, AppEvent::MusicMetadata(MusicMetadataCommand::AcoustidRefresh)); }
+                            last = now;
+                        }
+                    }).detach();
+                }
+                MusicMetadataCommand::AcoustidOpen => {
+                    self.refresh_settings_projection();
+                    let url = self.shared.lock().map(|s| s.settings_workspace.music_metadata.acoustid_url.clone()).unwrap_or_default();
+                    // Only AcoustID's own approval page, whatever the service answered.
+                    if url.starts_with("https://acoustid.org/") { cx.open_url(&url); }
+                }
+                MusicMetadataCommand::AcoustidUnlink => {
+                    let Some(rt) = self.runtime.clone() else { return; };
+                    if let Err(error) = rt.acoustid_unlink() { self.report_error(error.to_string(), cx); }
+                    if let Ok(mut s) = self.shared.lock() { s.settings_workspace.music_metadata.acoustid_error.clear(); }
+                    self.refresh_settings_projection();
+                }
+                MusicMetadataCommand::AcoustidRefresh => self.refresh_settings_projection(),
                 change => {
                     if let Some(runtime) = &self.runtime {
                         let options = self
@@ -2308,7 +2349,7 @@ impl TwilightDesktopApp {
             }
             AppEvent::GeneralSettings(command) => {
                 if let Some(runtime) = self.runtime.clone() {
-                    let language_changed = matches!(&command, GeneralSettingsCommand::Language(_));
+                    let chrome_changed = matches!(&command, GeneralSettingsCommand::Language(_) | GeneralSettingsCommand::FrontendEdition(_));
                     let result: anyhow::Result<_> = (|| match command {
                         GeneralSettingsCommand::Language(value) => {
                             Ok(crate::localization::save_preference(runtime.app(), &value)?)
@@ -2349,7 +2390,7 @@ impl TwilightDesktopApp {
                             });
                             self.apply_frontend_edition(settings.frontend_edition, cx);
                             self.refresh_settings_projection();
-                            if language_changed {
+                            if chrome_changed {
                                 self.sync_shell_chrome(cx);
                             }
                         }
@@ -2759,6 +2800,11 @@ pub(super) fn project_settings(runtime: &TwilightRuntime, model: &mut SettingsPa
     model.music_metadata.history = settings.music_identification.history;
     model.music_metadata.ncm_fallback =
         settings.music_identification.ncm_local_fallback != Some(false);
+    model.music_metadata.acoustid = settings.music_identification.acoustid != Some(false);
+    let acoustid = runtime.acoustid_account();
+    model.music_metadata.acoustid_state = acoustid.state;
+    model.music_metadata.acoustid_code = acoustid.link_code;
+    model.music_metadata.acoustid_url = acoustid.link_url;
     model.music_metadata.language = settings
         .music_identification
         .language

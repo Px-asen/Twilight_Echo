@@ -100,6 +100,89 @@ fn options(root: &Path) -> ScanOptions {
         ..Default::default()
     }
 }
+// One audio track with either an AAC-LC descriptor, an ALAC cookie, or a bare
+// mp4a entry. The scanner needs the sample description, not decodable audio.
+fn mp4_metadata_fixture(codec: &str) -> Vec<u8> {
+    fn atom(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let size = (8 + data.len()) as u32;
+        [&size.to_be_bytes()[..], kind, data].concat()
+    }
+    let mut entry = vec![0u8; 28];
+    entry[7] = 1;
+    entry[17] = 2;
+    entry[19] = 16;
+    entry[24..26].copy_from_slice(&44_100u16.to_be_bytes());
+    let kind = match codec {
+        "ALAC" => {
+            let mut cookie = [0u8; 28];
+            cookie[9] = 24;
+            cookie[13] = 2;
+            cookie[24..28].copy_from_slice(&44_100u32.to_be_bytes());
+            entry.extend(atom(b"alac", &cookie));
+            b"alac"
+        }
+        "AAC" => {
+            let mut esds = vec![0, 0, 0, 0, 3, 25, 0, 1, 0, 4, 17, 0x40, 0x15];
+            esds.extend([0; 11]);
+            esds.extend([5, 2, 0x12, 0x10, 6, 1, 2]);
+            entry.extend(atom(b"esds", &esds));
+            b"mp4a"
+        }
+        "unknown" => b"mp4a",
+        _ => unreachable!(),
+    };
+    let mut stsd = vec![0, 0, 0, 0, 0, 0, 0, 1];
+    stsd.extend(atom(kind, &entry));
+    let mut mdhd = vec![0; 12];
+    mdhd.extend(44_100u32.to_be_bytes());
+    mdhd.extend(88_200u32.to_be_bytes());
+    mdhd.extend([0; 4]);
+    let mut mdia = atom(b"mdhd", &mdhd);
+    mdia.extend(atom(b"hdlr", b"\0\0\0\0\0\0\0\0soun\0\0\0\0\0\0\0\0\0\0\0\0\0"));
+    mdia.extend(atom(b"minf", &atom(b"stbl", &atom(b"stsd", &stsd))));
+    let mut file = atom(b"ftyp", b"M4A \0\0\0\0M4A isom");
+    file.extend(atom(b"moov", &atom(b"trak", &atom(b"mdia", &mdia))));
+    file.extend(atom(b"mdat", &[0; 32]));
+    file
+}
+
+#[test]
+fn incremental_scan_repairs_m4a_codecs_once_without_changing_mp4() {
+    let temp = tempdir().unwrap();
+    let root = temp.path().join("Music");
+    fs::create_dir(&root).unwrap();
+    for (name, codec) in [("a.M4A", "AAC"), ("b.m4a", "ALAC"), ("c.m4a", "unknown"), ("d.mp4", "unknown")] {
+        fs::write(root.join(name), mp4_metadata_fixture(codec)).unwrap();
+    }
+    let db = TwilightDb::open(temp.path().join("db")).unwrap();
+    let scanner = LibraryScanner::new(db.clone());
+    let options = options(&root);
+    let initial = scanner.scan(&options).unwrap();
+    assert!(initial.errors.is_empty(), "{:?}", initial.errors);
+    let original_ids = ids(&db);
+    assert_eq!(original_ids.len(), 4);
+    db.write(|c| {
+        c.execute("UPDATE tracks SET codec='mp4',is_favorite=1 WHERE file_name IN ('a.M4A','c.m4a')", [])?;
+        Ok(())
+    }).unwrap();
+    let repaired = scanner.scan(&options).unwrap();
+    assert!(repaired.errors.is_empty(), "{:?}", repaired.errors);
+    assert_eq!(repaired.skipped_unchanged, 2);
+    assert_eq!(ids(&db), original_ids);
+    let saved: Vec<(String, bool, bool, i64, Option<i64>)> = db.read(|c| {
+        Ok(c.prepare("SELECT codec,is_lossless,is_favorite,sample_rate,bits_per_sample FROM tracks ORDER BY file_name")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
+            .collect::<Result<_, _>>()?)
+    }).unwrap();
+    assert_eq!(saved, vec![
+        ("AAC".into(), false, true, 44_100, None),
+        ("ALAC".into(), true, false, 44_100, Some(24)),
+        ("M4A".into(), false, true, 44_100, None),
+        ("MP4".into(), false, false, 44_100, None),
+    ]);
+    assert_eq!(scanner.scan(&options).unwrap().skipped_unchanged, 4);
+}
+
 // A Vorbis metadata fixture with a 44.1 kHz identification header and a final
 // granule at 88,200 samples. The scanner reads the container without decoding it.
 fn vorbis_metadata_fixture() -> Vec<u8> {

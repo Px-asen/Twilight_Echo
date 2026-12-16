@@ -1317,6 +1317,13 @@ pub fn builtin_settings_search_index() -> Vec<SettingsSearchEntry> {
             Some("music-metadata"),
         ),
         (
+            "metadata-acoustid",
+            SettingsSection::Library,
+            "AcoustID 音频指纹",
+            "AcoustID 指纹 听歌识曲 识别 MusicBrainz 账号 关联",
+            Some("music-metadata"),
+        ),
+        (
             "metadata-sources",
             SettingsSection::Library,
             "资料源",
@@ -2226,6 +2233,7 @@ pub fn builtin_settings_search_index_for(locale: AppLocale) -> Vec<SettingsSearc
             "metadata-history" => "Backfill library metadata",
             "metadata-language" => "Preferred metadata language",
             "metadata-ncm-fallback" => "NetEase metadata fallback",
+            "metadata-acoustid" => "AcoustID audio fingerprints",
             "metadata-sources" => "Metadata sources",
             "watch-library" => "Watch library folders",
             "lyrics-fallback" => "Online lyrics fallback (LRCLIB)",

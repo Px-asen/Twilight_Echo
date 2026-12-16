@@ -233,3 +233,34 @@ fn interrupted_copy_back_failure_remains_visible_to_explicit_recovery() {
     assert_eq!(fs::read(&path).unwrap(), original);
     app.shutdown().unwrap();
 }
+#[test]
+fn untouched_prefill_never_writes_scanner_placeholders_into_files() {
+    let before = serde_json::json!({
+        "title": "Before", "artist": "Unknown Artist", "album": "Unknown Album", "genre": "Pop",
+    });
+    let original = Patch::from_file(&before);
+    assert_eq!(original.title, "Before");
+    assert_eq!(original.genre, "Pop");
+    assert!(original.artist.is_empty() && original.album.is_empty());
+    assert!(original.changes_from(&original).values().is_empty(), "an untouched form has nothing to write");
+    let mut form = original.clone();
+    form.title = "Edited".into();
+    form.genre = " Pop ".into();
+    let changes = form.changes_from(&original);
+    assert_eq!(changes.values(), vec![("标题", "Edited".to_owned())]);
+    let input = changes.tags().unwrap();
+    assert!(input.album.is_keep() && input.artists.is_keep() && input.genres.is_keep());
+
+    let temp = tempfile::tempdir().unwrap();
+    let music = temp.path().join("music");
+    fs::create_dir(&music).unwrap();
+    let path = music.join("no-album.wav");
+    wav(&path);
+    let app = app(temp.path());
+    let receipt = file_tags::write(app.clone(), select(&app, &path), changes).unwrap();
+    assert_eq!(receipt.rows[0].status, "success");
+    let meta = read_audio_metadata(&path, false).unwrap();
+    assert_eq!(meta.title, "Edited");
+    assert!(meta.identity_tags.album.is_none(), "the file still has no album tag");
+    app.shutdown().unwrap();
+}

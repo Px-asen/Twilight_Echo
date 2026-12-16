@@ -1661,6 +1661,7 @@ pub struct TwilightRuntime {
     metadata_stopped: AtomicBool,
     discovery_station_task: SyncMutex<Option<tokio::task::JoinHandle<()>>>,
     metadata_watch: parking_lot::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    apple_identity: parking_lot::Mutex<requested_metadata::AppleWork>,
     podcast_scheduler: parking_lot::Mutex<Option<tokio::task::JoinHandle<()>>>,
     podcast_progress: Arc<podcast_progress::Observer>,
     podcast_shutdown: tokio::sync::watch::Sender<bool>,
@@ -1838,6 +1839,7 @@ impl TwilightRuntime {
         let artwork=ArtworkBroker::new(plugin_manager.clone(),http.clone(),app.settings().clone(),config.paths.legacy_userdata_dir.as_deref(),&io_runtime);
         let audio=Arc::new(provider_audio::Host::new(plugin_manager.clone(),config.paths.cache_dir.join("ncm-cache"),app.playback().provider_slots.clone(),io_runtime.clone()));
         audio.attach_settings(app.settings());
+        audio.attach_diagnostics(config.paths.data_dir.join("audio-recovery.jsonl"));
         let _=network_input_provider.provider_audio.set(audio);
         app.playback().provider_slots.attached.store(true,Ordering::Release);
         let (podcast_shutdown, _) = tokio::sync::watch::channel(false);
@@ -1869,6 +1871,7 @@ impl TwilightRuntime {
             metadata_stopped: AtomicBool::new(false),
             discovery_station_task: Default::default(),
             metadata_watch: Default::default(),
+            apple_identity: Default::default(),
             podcast_scheduler: Default::default(),
             podcast_progress,
             podcast_shutdown,
@@ -1941,6 +1944,7 @@ impl TwilightRuntime {
         }
         self.restore_discovery_station()?;
         self.watch_metadata_configuration();
+        self.refresh_apple_identities();
         {
             let mut sched = self.podcast_scheduler.lock();
             if sched.is_none() {
@@ -3783,6 +3787,7 @@ impl TwilightRuntime {
             observer.abort();
             let _ = observer.await;
         }
+        self.apple_identity.lock().abort();
         if let Some(owner) = self.requested_metadata.lock().await.take() {
             owner.realm.shutdown().await;
         }

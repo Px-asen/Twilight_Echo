@@ -14,6 +14,8 @@ use std::{
 };
 pub const ID: &str = "com.twilightecho.tool.wallpaper-engine";
 #[path="wallpaper_resources.rs"] mod resources;
+#[path = "wallpaper_steam.rs"]
+mod steam;
 pub use resources::{Page, Resources, ResourceResponse, ORIGIN};
 pub(super) fn entry(m: &TwilightPluginManifest, root: &Path) -> Result<Option<(PathBuf, String)>> {
     let Some((path, mut s)) = super::official_transport::pinned_entry_permissions(
@@ -62,6 +64,7 @@ async function applyWallpaper(item){
     s = s
         .replace("  ensureServer()", "")
         .replace("  closeServer()", "")
+        .replace("async () => buildForm()", "async () => {cache.at=0;return buildForm()}")
         .replace(
             "state.lastProject && exists(state.lastProject)",
             "state.lastProject",
@@ -86,7 +89,7 @@ async function applyWallpaper(item){
     between(&mut s,"    return { message, form: buildForm(message) }","  if (state.autoApply",r#"    return { message, form: buildForm(message) }
   };
   context.twilight.ui.onCommand('we.settings.save',saveWeSettings);
-  registerWallpaperAppearance({register:(name,fn)=>context.twilight.ui.onCommand(name,fn),state:()=>state,items:()=>scanWallpapers(),filter:filterWallpapers,label:labelFor,apply:applyWallpaper,save:saveWeSettings,persist,update:updateLayout,props:wallpaperProperties,publish:publishProperties,control:(op)=>globalThis.__we_control(op)});
+  registerWallpaperAppearance({register:(name,fn)=>context.twilight.ui.onCommand(name,fn),state:()=>state,items:scanWallpapers,filter:filterWallpapers,label:labelFor,apply:applyWallpaper,save:saveWeSettings,persist,update:updateLayout,props:wallpaperProperties,publish:publishProperties,control:(op)=>globalThis.__we_control(op)});
 "#)?;
     s.push_str(r#"
 function publishLayout(){globalThis.__we_layout(JSON.stringify({fit:state.fit,quality:state.quality,scrim:Number(state.scrim),offsetX:Number(state.offsetX),offsetY:Number(state.offsetY),offsetZ:Number(state.offsetZ),zoom:Number(state.zoom),miniCover:state.miniCover!==false,playbackBg:state.playbackBg!==false}))}
@@ -333,14 +336,7 @@ fn collect(
         if name.starts_with('.') || name == "templates" {
             continue;
         }
-        collect(
-            &entry.path(),
-            depth - 1,
-            out,
-            seen,
-            if workshop == "@root" { &name } else { workshop },
-            budget,
-        )
+        collect(&entry.path(), depth - 1, out, seen, workshop, budget)
     }
 }
 impl Catalog {
@@ -393,7 +389,12 @@ impl Catalog {
         Ok(())
     }
     fn scan(&self) -> Value {
-        let roots = if self.isolated { vec![] } else { steam_roots() };
+        if self.isolated {
+            return self.scan_with_steam(vec![], &[]);
+        }
+        self.scan_with_steam(steam_roots(), &steam::active_subscriptions())
+    }
+    fn scan_with_steam(&self, roots: Vec<PathBuf>, subscriptions: &[String]) -> Value {
         let mut paths = Vec::new();
         let mut install = None;
         for r in roots {
@@ -403,7 +404,13 @@ impl Catalog {
                 paths.push((d.join("projects/myprojects"), 2, ""));
                 paths.push((d.join("projects/defaultprojects"), 1, ""))
             }
-            paths.push((r.join("steamapps/workshop/content/431960"), 1, "@root"))
+            // Steam shares the download directory between accounts. Never enumerate it.
+            let workshop = r.join("steamapps/workshop/content/431960");
+            if !subscriptions.is_empty() && safe_tree(&workshop) && workshop.is_dir() {
+                for id in subscriptions.iter().take(4096) {
+                    paths.push((workshop.join(id), 0, id.as_str()));
+                }
+            }
         }
         let folders = self.inner.lock().unwrap().folders.clone();
         for p in folders {
@@ -426,6 +433,16 @@ impl Catalog {
         });
         let items=found.iter().map(|i|json!({"id":i.id,"title":i.title,"type":i.kind,"projectPath":display(&i.dir.join("project.json")),"workshopid":i.workshop})).collect::<Vec<_>>();
         let mut s = self.inner.lock().unwrap();
+        let removed = |id: &str| {
+            s.items.iter().any(|i| i.id == id && !i.workshop.is_empty())
+                && !found.iter().any(|i| i.id == id)
+        };
+        if s.clip.as_ref().is_some_and(|c| removed(&c.id))
+            || s.page.as_ref().is_some_and(|p| removed(&p.id))
+        {
+            s.clip = None;
+            s.page = None;
+        }
         s.items = found;
 
         json!({"install":install,"items":items})

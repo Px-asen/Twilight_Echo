@@ -16,7 +16,7 @@ pub struct Prefs {
 impl Default for Prefs {
     fn default() -> Self {
         Self {
-            enabled: true,
+            enabled: false,
             display_mode: MvDisplayMode::Ambient,
             quality: "auto".into(),
             source: "bili".into(),
@@ -81,11 +81,23 @@ impl Prefs {
 mod tests {
     use super::*;
     #[test]
+    fn background_movie_requires_an_explicit_opt_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("movie.json");
+        let mut prefs = Prefs::load(&file).unwrap();
+        assert!(!prefs.enabled);
+        let partial: Prefs = serde_json::from_str(r#"{"quality":"720p"}"#).unwrap();
+        assert!(!partial.enabled);
+        prefs.enabled = true;
+        prefs.save(&file).unwrap();
+        assert!(Prefs::load(&file).unwrap().enabled);
+    }
+
+    #[test]
     fn offsets_follow_the_recording_and_persist_only_the_latest_64() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("movie.json");
         let mut p = Prefs::load(&file).unwrap();
-        assert!(p.enabled);
         assert_eq!(p.display_mode, MvDisplayMode::Ambient);
         for i in 0..64 {
             p.set_offset(&i.to_string(), 0.5)

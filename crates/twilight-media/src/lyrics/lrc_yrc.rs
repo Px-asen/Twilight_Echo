@@ -11,12 +11,13 @@ use crate::lyrics::{
 
 static VOICE_TAG_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*\[te:voice([^\]]*)\]\s*").expect("valid regex"));
+const LRC_TIME: &str = r"[0-9]{1,3}:[0-5][0-9](?:[.:][0-9]{1,3})?";
 static LRC_TS_PREFIX_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^(?:\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\])+").expect("valid regex"));
-static LRC_TS_SINGLE_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]").expect("valid regex"));
-static INLINE_WORD_TS_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"<(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?>").expect("valid regex"));
+    LazyLock::new(|| Regex::new(&format!(r"^(?:\[{LRC_TIME}\])+")).expect("valid regex"));
+static ANGLE_WORD_TS_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!(r"<{LRC_TIME}>")).expect("valid regex"));
+static LRC_TS_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!(r"\[{LRC_TIME}\]|<{LRC_TIME}>")).expect("valid regex"));
 static YRC_LINE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\[(\d+),(\d+)\](.*)$").expect("valid regex"));
 static YRC_WORD_RE: LazyLock<Regex> =
@@ -24,19 +25,15 @@ static YRC_WORD_RE: LazyLock<Regex> =
 static LRC_META_TAG_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\[[a-zA-Z]{1,16}:[^\]]*\]$").expect("valid regex"));
 
-fn parse_fraction_seconds(frac: Option<&str>) -> f64 {
-    let Some(raw) = frac else {
-        return 0.0;
-    };
-    if raw.is_empty() {
-        return 0.0;
-    }
-    let val: f64 = raw.parse().unwrap_or(0.0);
-    match raw.len() {
-        1 => val / 10.0,
-        2 => val / 100.0,
-        _ => val / 1000.0,
-    }
+fn timestamp_seconds(tag: regex::Match<'_>) -> f64 {
+    let raw = tag.as_str();
+    let mut parts = raw[1..raw.len() - 1].split([':', '.']);
+    let minutes = parts.next().unwrap().parse::<u32>().unwrap();
+    let seconds = parts.next().unwrap().parse::<u32>().unwrap();
+    let millis = parts.next().map_or(0, |digits| {
+        digits.parse::<u32>().unwrap() * 10_u32.pow(3 - digits.len() as u32)
+    });
+    f64::from((minutes * 60 + seconds) * 1000 + millis) / 1000.0
 }
 
 fn parse_voice_attrs(attr_str: &str) -> Option<LyricVoiceMetadata> {
@@ -245,41 +242,36 @@ pub fn parse_yrc(raw: &str) -> Vec<TimedLyricEntry> {
     entries
 }
 
-fn parse_enhanced_words(body: &str) -> (String, Option<Vec<LyricWord>>) {
-    let mut matches: Vec<(usize, usize, f64)> = Vec::new();
-    for cap in INLINE_WORD_TS_RE.captures_iter(body) {
-        let Some(full) = cap.get(0) else {
-            continue;
-        };
-        let mins: f64 = cap[1].parse().unwrap_or(0.0);
-        let secs: f64 = cap[2].parse().unwrap_or(0.0);
-        let frac = parse_fraction_seconds(cap.get(3).map(|m| m.as_str()));
-        matches.push((full.start(), full.end(), mins * 60.0 + secs + frac));
-    }
-    if matches.is_empty() {
+fn parse_enhanced_words(body: &str, line_time: f64) -> (String, Option<Vec<LyricWord>>) {
+    let mut tags = LRC_TS_RE.find_iter(body).peekable();
+    if tags.peek().is_none() {
         return (body.trim().to_string(), None);
     }
 
-    let mut words = Vec::with_capacity(matches.len());
+    // LDDC uses the line timestamp for the first word. A trailing tag closes
+    // the last word without starting another one.
+    let mut words = Vec::new();
     let mut rebuilt = String::new();
-    for idx in 0..matches.len() {
-        let (_, end_pos, start_t) = matches[idx];
-        let next_start_pos = matches
-            .get(idx + 1)
-            .map(|(s, _, _)| *s)
-            .unwrap_or(body.len());
-        let end_t = matches.get(idx + 1).map(|(_, _, t)| *t);
-        let word_text = body[end_pos..next_start_pos].to_string();
-        rebuilt.push_str(&word_text);
+    let mut push_word = |word_text: &str, time, end_time| {
         if !word_text.is_empty() {
+            rebuilt.push_str(word_text);
             words.push(LyricWord {
-                time: start_t,
-                end_time: end_t,
-                text: word_text,
+                time,
+                end_time,
+                text: word_text.to_owned(),
                 space_after: None,
             });
         }
+    };
+    let mut start = 0;
+    let mut time = line_time;
+    for tag in tags {
+        let end = timestamp_seconds(tag);
+        push_word(&body[start..tag.start()], time, Some(end));
+        start = tag.end();
+        time = end;
     }
+    push_word(&body[start..], time, None);
 
     (
         rebuilt.trim().to_string(),
@@ -311,27 +303,22 @@ pub fn parse_timed_lrc(raw: &str) -> Vec<TimedLyricEntry> {
         let ts_prefix = &trimmed[..prefix_match.end()];
         let body_raw = &trimmed[prefix_match.end()..];
 
-        let mut timestamps = Vec::new();
-        for cap in LRC_TS_SINGLE_RE.captures_iter(ts_prefix) {
-            let mins: f64 = cap[1].parse().unwrap_or(0.0);
-            let secs: f64 = cap[2].parse().unwrap_or(0.0);
-            if secs >= 60.0 {
-                continue;
-            }
-            let frac = parse_fraction_seconds(cap.get(3).map(|m| m.as_str()));
-            timestamps.push(mins * 60.0 + secs + frac);
-        }
-        if timestamps.is_empty() {
+        let mut timestamps = LRC_TS_RE
+            .find_iter(ts_prefix)
+            .map(timestamp_seconds)
+            .peekable();
+        let Some(&line_time) = timestamps.peek() else {
             continue;
-        }
+        };
 
         let (voice, without_voice) = extract_lyric_voice_tag(body_raw);
-        let (clean_text, words) = parse_enhanced_words(&without_voice);
+        let (clean_text, words) = parse_enhanced_words(&without_voice, line_time);
+        let end_time = words.as_ref().and_then(|w| w.last()?.end_time);
 
         for ts in timestamps {
             out.push(TimedLyricEntry {
                 time: ts,
-                end_time: None,
+                end_time,
                 text: clean_text.clone(),
                 words: words.clone(),
                 translation: None,
@@ -342,6 +329,18 @@ pub fn parse_timed_lrc(raw: &str) -> Vec<TimedLyricEntry> {
     }
 
     out.sort_by(|a, b| a.time.total_cmp(&b.time));
+    // Rows at the same onset (e.g. translations) cannot close each other.
+    let mut next_start = None;
+    for group in out.chunk_by_mut(|a, b| a.time == b.time).rev() {
+        for row in group.iter_mut() {
+            if let Some(last) = row.words.as_mut().and_then(|words| words.last_mut())
+                && last.end_time.is_none()
+            {
+                last.end_time = next_start.filter(|&t| t > last.time);
+            }
+        }
+        next_start = Some(group[0].time);
+    }
     out
 }
 
@@ -361,8 +360,11 @@ pub fn parse_plain_lyric_lines(raw: &str) -> Vec<PlainLyricLine> {
         if LRC_META_TAG_RE.is_match(trimmed) {
             continue;
         }
-        let cleaned = LRC_TS_PREFIX_RE.replace(trimmed, "").to_string();
-        let cleaned = INLINE_WORD_TS_RE.replace_all(&cleaned, "").to_string();
+        let cleaned = if LRC_TS_PREFIX_RE.is_match(trimmed) {
+            LRC_TS_RE.replace_all(trimmed, "")
+        } else {
+            ANGLE_WORD_TS_RE.replace_all(trimmed, "")
+        };
         let (voice, text) = extract_lyric_voice_tag(&cleaned);
         if text.is_empty() && voice.is_none() {
             continue;

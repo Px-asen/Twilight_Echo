@@ -29,8 +29,39 @@ pub struct MusicIdentificationSettings {
     pub language: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ncm_local_fallback: Option<bool>,
+    /// Audio fingerprints of local files without ISRCs go to AcoustID; on unless turned off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acoustid: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup: Option<String>,
+}
+
+/// The user's own AcoustID key, which AcoustID asks of every lookup from 2027 on. The user gets
+/// it by approving a link on acoustid.org; it is stored apart from the settings.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcoustidAccount {
+    /// Empty while nothing is linked; else `pending` until the user acts on the link, then
+    /// `approved`, or `declined`, `expired`, `revoked` or `unknown`.
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub link_url: String,
+    #[serde(default)]
+    pub link_code: String,
+    /// When an unapproved link stops working (epoch ms).
+    #[serde(default)]
+    pub link_expires: i64,
+}
+impl AcoustidAccount {
+    pub fn linked(&self) -> bool {
+        self.state == "approved" && !self.key.is_empty()
+    }
+    pub fn pending(&self) -> bool {
+        self.state == "pending" && !self.key.is_empty()
+    }
 }
 
 impl Default for MusicIdentificationSettings {
@@ -41,6 +72,7 @@ impl Default for MusicIdentificationSettings {
             sources: default_sources(),
             language: None,
             ncm_local_fallback: Some(true),
+            acoustid: None,
             setup: Some("pending".into()),
         }
     }

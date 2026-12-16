@@ -62,9 +62,19 @@ fn curation_model_defaults_partial_deserialize_and_full_serde_roundtrip() {
     assert_eq!(from_legacy.status_notice.as_deref(), Some("ok"));
     assert!(from_legacy.folders.is_empty());
     assert!(from_legacy.focus_rules.is_empty());
+    assert!(from_legacy.legacy_focus_ast.is_none());
+    assert!(!from_legacy.legacy_focus_editable);
+    assert!(from_legacy.original_focus_query.is_none());
+    assert!(from_legacy.original_focus_page.is_null());
+    assert!(!from_legacy.original_focus_loading);
 
     // 3. Full M1b populated model roundtrips losslessly with Eq.
     let populated = CurationModel {
+        legacy_focus_ast: Some(serde_json::json!({"type":"all","children":[]})),
+        legacy_focus_editable: true,
+        original_focus_query: None,
+        original_focus_page: serde_json::Value::Null,
+        original_focus_loading: false,
         active_focus_preset_id: Some("p-night".into()),
         focus_total: 12,
         tags_count: 2,
@@ -276,6 +286,15 @@ fn curation_model_defaults_partial_deserialize_and_full_serde_roundtrip() {
     let decoded: CurationModel =
         serde_json::from_str(&json).expect("deserialize full CurationModel");
     assert_eq!(decoded, populated);
+
+    let loading = CurationModel {
+        original_focus_query: Some(serde_json::json!({"version":1,"entity":"recording"})),
+        original_focus_page: serde_json::json!({"total":51,"offset":0,"items":[]}),
+        original_focus_loading: true,
+        ..Default::default()
+    };
+    let value = serde_json::to_value(&loading).unwrap();
+    assert_eq!(serde_json::from_value::<CurationModel>(value).unwrap(), loading);
 }
 
 #[test]

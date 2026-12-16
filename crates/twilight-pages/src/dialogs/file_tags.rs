@@ -14,6 +14,9 @@ pub struct Model {
     pub local_tracks: usize,
     pub files: Vec<File>,
     pub form: Patch,
+    /// The single captured file's values the form was prefilled with; only differences are written.
+    #[serde(default)]
+    pub original: Patch,
     pub preview: Option<Patch>,
     pub preview_page: usize,
     pub receipt: Receipt,
@@ -346,7 +349,7 @@ fn edit(m: &Model, bus: &DialogsActions, w: &mut Window, cx: &mut App) -> AnyEle
             !m.busy
                 && m.selection_ready
                 && !m.files.is_empty()
-                && !m.form.values().is_empty()
+                && !m.form.changes_from(&m.original).values().is_empty()
                 && m.cover_error.is_empty(),
             true,
             Action::Preview(false),
@@ -373,8 +376,8 @@ fn edit(m: &Model, bus: &DialogsActions, w: &mut Window, cx: &mut App) -> AnyEle
                 .text_size(px(14.))
                 .child(l(
                     locale,
-                    "请核对前后值。未填写的字段保持原值，封面写入后请后台重扫刷新。",
-                    "Review before/after values. Blank fields keep their original values; rescan in background after writing covers to refresh.",
+                    "请核对前后值。只写入改动过的字段，未改动或未填写的字段保持原值；封面写入后请后台重扫刷新。",
+                    "Review before/after values. Only changed fields are written; unchanged or blank fields keep their original values. Rescan in background after writing covers to refresh.",
                 )),
         );
         for file in m.files.iter().skip(m.preview_page * 50).take(50) {

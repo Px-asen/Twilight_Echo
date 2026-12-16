@@ -655,13 +655,24 @@ impl PureRustNcmGateway {
                     "offset": int_param(&query, "offset", 0),
                     "total": true,
                 });
-                self.dispatch_api(
+                let response = self.dispatch_api(
                     "/weapi/cloudsearch/get/web",
                     &data,
                     &raw_cookie,
                     NcmCryptoMode::Weapi,
-                )
-                .await
+                ).await?;
+                if matches!(response.body.get("code").and_then(Value::as_i64), Some(50000005)) {
+                    // The WEAPI cloudsearch endpoint rejects anonymous metadata traffic with
+                    // 50000005, while the public form endpoint serves the same read-only data.
+                    self.dispatch_api(
+                        "/api/search/get/web",
+                        &data,
+                        &raw_cookie,
+                        NcmCryptoMode::Plain,
+                    ).await
+                } else {
+                    Ok(response)
+                }
             }
             "/song/detail" => {
                 let ids_raw = str_param(&query, "ids")?;
@@ -1341,9 +1352,17 @@ impl PureRustNcmGateway {
             }
             NcmCryptoMode::Plain => {
                 let url = format!("{}{}", self.config.api_domain.trim_end_matches('/'), uri);
-                let json_str = serde_json::to_string(data)?;
-                headers[0].1 = "application/json".into();
-                (url, json_str.into_bytes(), None)
+                let form = data.as_object().map(|obj| {
+                    obj.iter().map(|(key, value)| {
+                        let value = match value {
+                            Value::Bool(v) => v.to_string(),
+                            Value::String(v) => v.clone(),
+                            _ => value.to_string(),
+                        };
+                        format!("{}={}", urlencoding_component(key), urlencoding_component(&value))
+                    }).collect::<Vec<_>>().join("&")
+                }).unwrap_or_default();
+                (url, form.into_bytes(), None)
             }
         };
 

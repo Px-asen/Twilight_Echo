@@ -72,6 +72,31 @@ pub fn lyric_styled_label(
         lyric_viewport::styled_label(id, text, style, 1., ink, active).into_any_element()
     }
 }
+
+/// Customizer stage line sung with the page's karaoke renderer. Like the page,
+/// the current lead line keeps theme ink; `karaoke` mirrors the page's sweep ink.
+pub fn lyric_singing_label(
+    id: String,
+    text: &str,
+    words: Arc<[LyricWordItem]>,
+    style: &LyricsTextStyle,
+    appearance: &LyricsAppearanceSettings,
+    now: f64,
+) -> AnyElement {
+    let mut lead = style.clone();
+    lead.color_mode = LyricsColorMode::Theme;
+    let karaoke = if appearance.color_mode == LyricsColorMode::Custom {
+        appearance
+            .karaoke_color
+            .strip_prefix('#')
+            .and_then(|s| u32::from_str_radix(s, 16).ok())
+            .map_or(Hsla::white(), |v| rgb(v).into())
+    } else {
+        Hsla::white()
+    };
+    lyric_viewport::singing_label(id, text, words, &lead, karaoke, appearance.karaoke_enabled, now)
+        .into_any_element()
+}
 pub const LYRICS_APPEARANCE_SCHEMA_VERSION: u32 = 6;
 pub const INTERLUDE_MIN_SECONDS: f64 = 4.0;
 pub const INTERLUDE_LEAD_OUT_SECONDS: f64 = 0.25;
@@ -244,7 +269,7 @@ impl Default for LyricsTextStyle {
         Self {
             font_family: LyricsFontFamily::Inherit,
             custom_font_family: String::new(),
-            font_size: 18.0,
+            font_size: 30.0,
             font_weight: 600,
             line_height: 1.85,
             letter_spacing: 0.0,
@@ -285,7 +310,7 @@ impl Default for LyricsLayerStyles {
                 ..LyricsTextStyle::default()
             },
             harmony: LyricsTextStyle {
-                font_size: 14.0,
+                font_size: 22.0,
                 font_weight: 500,
                 line_height: 1.3,
                 opacity: 62.0,
@@ -293,7 +318,7 @@ impl Default for LyricsLayerStyles {
                 ..LyricsTextStyle::default()
             },
             translation: LyricsTextStyle {
-                font_size: 14.0,
+                font_size: 22.0,
                 font_weight: 500,
                 line_height: 1.3,
                 opacity: 82.0,
@@ -301,7 +326,7 @@ impl Default for LyricsLayerStyles {
                 ..LyricsTextStyle::default()
             },
             romanization: LyricsTextStyle {
-                font_size: 13.0,
+                font_size: 20.0,
                 font_weight: 400,
                 line_height: 1.25,
                 opacity: 70.0,
@@ -389,7 +414,7 @@ impl Default for LyricsAppearanceSettings {
         Self {
             schema_version: LYRICS_APPEARANCE_SCHEMA_VERSION,
             font_family: LyricsFontFamily::Inherit,
-            font_size: 18.0,
+            font_size: 30.0,
             font_weight: 600,
             line_height: 1.85,
             align: LyricsAlign::Center,
@@ -417,18 +442,13 @@ impl Default for LyricsAppearanceSettings {
 }
 
 impl LyricsAppearanceSettings {
-    /// Source first-run migration uses the legacy UI's 18/15px auxiliary text.
-    /// Explicit v6 layer sizes (including the compact 14/13 preset) win.
+    /// First run uses the 30px lyric / 22px translation defaults; explicit
+    /// stored v6 layer sizes always win.
     pub fn from_stored(raw: Option<&serde_json::Value>) -> Self {
         let mut value = raw
             .cloned()
-            .and_then(|v| serde_json::from_value(v).ok())
-            .unwrap_or_else(|| {
-                let mut v = Self::default();
-                v.styles.translation.font_size = 18.;
-                v.styles.romanization.font_size = 15.;
-                v
-            });
+            .and_then(|v| serde_json::from_value::<Self>(v).ok())
+            .unwrap_or_default();
         value.normalize();
         value
     }
@@ -941,7 +961,7 @@ pub struct MovieControls {
     pub provider_id:String,pub preferred_quality:String,pub quality_badge:String,pub offset:f64,
 }
 impl Default for MovieControls{
-    fn default()->Self{Self{available:false,enabled:true,active_track:false,preferred_source:"bili".into(),provider_id:String::new(),preferred_quality:"auto".into(),quality_badge:String::new(),offset:0.}}
+    fn default()->Self{Self{available:false,enabled:false,active_track:false,preferred_source:"bili".into(),provider_id:String::new(),preferred_quality:"auto".into(),quality_badge:String::new(),offset:0.}}
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlayingMusicViewModel {
@@ -1023,6 +1043,8 @@ pub enum PlayingMusicAction {
     ToggleVisualizer,
     SetVisualizerMode(VisualizerViewMode),
     ToggleCustomizer,
+    /// The first-run pointer at the lyric customizer was acknowledged.
+    DismissLyricHint,
     UpdateAppearance(LyricsAppearanceSettings),
     SetMvMode(MvDisplayMode),
     ToggleMvOriginalAudio,
@@ -1343,6 +1365,50 @@ pub struct PlayingMusicView {
     timeline: Vec<LyricTimelineEntry>,
     pub mv_surface: Option<Arc<MvVideoSurface>>,
     pub lyric_surfaces: Vec<Arc<LyricFxLineSurface>>,
+    pub lyric_hint: LyricHint,
+    hud: HudIdle,
+}
+
+/// The stage buttons fade out while the pointer rests, so the page settles
+/// on cover and lyrics. Any pointer movement in the window brings them back.
+#[derive(Default)]
+struct HudIdle {
+    active: Option<std::time::Instant>,
+    pointer: Option<gpui::Point<gpui::Pixels>>,
+    shown: bool,
+    from: f32,
+    since: Option<std::time::Instant>,
+    wake: Option<gpui::Task<()>>,
+}
+
+impl HudIdle {
+    const IDLE: std::time::Duration = std::time::Duration::from_millis(2500);
+
+    fn value(&self, now: std::time::Instant, still: bool) -> (f32, bool) {
+        let target = if self.shown { 1. } else { 0. };
+        let Some(since) = self.since.filter(|_| !still) else { return (target, false) };
+        let span = if self.shown { 0.18 } else { 0.45 };
+        let t = (now.duration_since(since).as_secs_f32() / span).min(1.);
+        let e = if self.shown { 1. - (1. - t).powi(3) } else { t * t * (3. - 2. * t) };
+        (self.from + (target - self.from) * e, t < 1.)
+    }
+
+    fn retarget(&mut self, shown: bool, now: std::time::Instant, still: bool) {
+        if shown != self.shown {
+            self.from = self.value(now, still).0;
+            self.shown = shown;
+            self.since = Some(now);
+        }
+    }
+}
+
+/// First-run pointer at the lyric customizer. `pending` is projected from the
+/// persisted flag; the timestamps only drive this session's entrance and exit.
+#[derive(Default)]
+pub struct LyricHint {
+    pub pending: bool,
+    shown_at: Option<std::time::Instant>,
+    hidden_at: Option<std::time::Instant>,
 }
 
 impl PlayingMusicView {
@@ -1363,6 +1429,8 @@ impl PlayingMusicView {
             ))),
             mv_surface: None,
             lyric_surfaces: Vec::new(),
+            lyric_hint: LyricHint::default(),
+            hud: HudIdle::default(),
         };
         view.lyrics_changed();
         view
@@ -1373,7 +1441,7 @@ impl PlayingMusicView {
     pub fn instrument_metadata(&self) -> &VisualizerTechnical { &self.instrument.technical }
     pub fn set_instrument_metadata(&mut self,v:VisualizerTechnical){self.instrument.technical=v;}
     pub fn instrument_visible(&self)->bool{self.model.visualizer_open&&self.switch.displayed}
-    pub fn leave_playing_page(&mut self){self.model.visualizer_open=false;self.switch=Default::default();self.cinema=Default::default();self.cinema_dock=Default::default();self.cinema_media=Default::default();self.instrument.stop();}
+    pub fn leave_playing_page(&mut self){self.model.visualizer_open=false;self.hud=HudIdle::default();self.switch=Default::default();self.cinema=Default::default();self.cinema_dock=Default::default();self.cinema_media=Default::default();self.instrument.stop();}
     pub fn instrument_raw_levels(&self)->(Option<f32>,Option<f32>,Option<f32>){self.instrument.raw_levels()}
     pub fn instrument_readout(&self)->(Option<f64>,&'static str,Option<f32>,Option<f32>){self.instrument.readout()}
     pub fn instrument_control(&mut self){self.instrument.control()}
@@ -1430,12 +1498,279 @@ impl PlayingMusicView {
 }
 
 impl PlayingMusicView {
-    fn stage_hud(&self,w:f32,cx:&Context<Self>)->gpui::Div{
+    /// One-time bubble under the "Aa" button saying where lyric styling lives.
+    /// It waits for the page to settle, pulses twice, and leaves by itself.
+    fn lyric_hint_layer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use std::time::Instant;
+        const DELAY: f32 = 1.4;
+        const LIFE: f32 = 18.;
+        const OUT: f32 = 0.28;
+        let m = &self.model;
+        let wanted = self.lyric_hint.pending
+            && !m.visualizer_open
+            && !m.customizer_open
+            && !(m.mv_enabled && m.mv_mode == MvDisplayMode::Cinema);
+        let now = Instant::now();
+        let hint = &mut self.lyric_hint;
+        if wanted && hint.shown_at.is_none() {
+            hint.shown_at = Some(now);
+        }
+        let shown = hint.shown_at?;
+        let age = now.duration_since(shown).as_secs_f32();
+        if hint.hidden_at.is_none() && (!wanted || age > DELAY + LIFE) {
+            hint.hidden_at = Some(now);
+        }
+        let out = hint.hidden_at.map_or(0., |t| now.duration_since(t).as_secs_f32() / OUT);
+        let still = cx.reduce_motion();
+        if out >= 1. || (still && hint.hidden_at.is_some()) || age < DELAY {
+            if age < DELAY && hint.hidden_at.is_none() {
+                window.request_animation_frame();
+            }
+            return None;
+        }
+        let ease = |t: f32| { let t = t.clamp(0., 1.); 1. - (1. - t).powi(4) };
+        let pop = |t: f32| {
+            let t = t.clamp(0., 1.);
+            1. + 2.70158 * (t - 1.).powi(3) + 1.70158 * (t - 1.).powi(2)
+        };
+        let t = age - DELAY;
+        let (enter, rise) = if still { (1., 1.) } else { (ease(t / 0.42), pop(t / 0.56)) };
+        let leave = if still { 0. } else { ease(out) };
+        let alpha = enter * (1. - leave);
+        let lift = (1. - rise) * 10. - leave * 6.;
+        // Two soft rings radiate from the button, then the bubble just waits.
+        let rings = if still { 0. } else { t / 1.35 };
+        if !still && (t < 0.6 || rings < 2. || hint.hidden_at.is_some()) {
+            window.request_animation_frame();
+        }
+        let mut layer = div().absolute().inset_0().size_full();
+        if rings < 2. && hint.hidden_at.is_none() {
+            let r = rings.fract();
+            let size = 40. + 30. * ease(r);
+            layer = layer.child(
+                div()
+                    .absolute()
+                    .left(px(112. - size / 2.))
+                    .top(px(76. - size / 2.))
+                    .size(px(size))
+                    .rounded_full()
+                    .border_2()
+                    .border_color(Hsla::white().opacity(0.55 * (1. - r) * alpha)),
+            );
+        }
+        let dismiss = cx.listener(|v, _: &gpui::ClickEvent, _, cx| {
+            v.lyric_hint.hidden_at.get_or_insert_with(Instant::now);
+            v.actions.dispatch(&PlayingMusicAction::DismissLyricHint);
+            cx.notify();
+        });
+        let open = cx.listener(|v, _: &gpui::ClickEvent, _, cx| {
+            v.lyric_hint.hidden_at.get_or_insert_with(Instant::now);
+            v.actions.dispatch(&PlayingMusicAction::ToggleCustomizer);
+            cx.notify();
+        });
+        let ink = rgb(0x10131a);
+        let arrow = gpui::canvas(
+            |_, _, _| {},
+            |b, _, w, _| {
+                let o = b.origin;
+                let mut pb = gpui::PathBuilder::fill();
+                pb.add_polygon(
+                    &[
+                        o + gpui::point(px(0.), b.size.height),
+                        o + gpui::point(b.size.width / 2., px(0.)),
+                        o + gpui::point(b.size.width, b.size.height),
+                    ],
+                    true,
+                );
+                if let Ok(path) = pb.build() {
+                    w.paint_path(path, Hsla::white());
+                }
+            },
+        )
+        .absolute()
+        .left(px(26.))
+        .top(px(-7.))
+        .w(px(16.))
+        .h(px(8.));
+        let bubble = div()
+            .id("pm-lyric-hint")
+            .absolute()
+            .left(px(78.))
+            .top(px(112. + lift))
+            .w(px(264.))
+            .opacity(alpha)
+            .occlude()
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .child(arrow)
+            .child(
+                div()
+                    .w_full()
+                    .rounded(px(18.))
+                    .bg(Hsla::white())
+                    .shadow(vec![gpui::BoxShadow {
+                        color: Hsla::black().opacity(0.28),
+                        offset: gpui::point(px(0.), px(14.)),
+                        blur_radius: px(36.),
+                        spread_radius: px(-6.),
+                        inset: false,
+                    }])
+                    .px(px(18.))
+                    .pt(px(16.))
+                    .pb(px(14.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(div().size(px(8.)).rounded_full().bg(rgb(self.stage.fallback_color)))
+                            .child(
+                                div()
+                                    .text_size(px(15.))
+                                    .line_height(px(22.))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(ink)
+                                    .child("歌词，也可以换个样子"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .line_height(px(19.))
+                            .text_color(rgb(0x5d6373))
+                            .child("字体、字号、颜色和动效都在这里调整，改动会立刻出现在歌词上。"),
+                    )
+                    .child(
+                        div()
+                            .mt(px(6.))
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .id("pm-lyric-hint-dismiss")
+                                    .role(gpui::Role::Button)
+                                    .cursor_pointer()
+                                    .px(px(12.))
+                                    .h(px(30.))
+                                    .flex()
+                                    .items_center()
+                                    .rounded_full()
+                                    .text_size(px(12.5))
+                                    .text_color(rgb(0x5d6373))
+                                    .hover(|s| s.bg(rgba(0x10131a0d)))
+                                    .on_click(dismiss)
+                                    .child("知道了"),
+                            )
+                            .child(
+                                div()
+                                    .id("pm-lyric-hint-open")
+                                    .role(gpui::Role::Button)
+                                    .cursor_pointer()
+                                    .px(px(14.))
+                                    .h(px(30.))
+                                    .flex()
+                                    .items_center()
+                                    .rounded_full()
+                                    .bg(ink)
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(Hsla::white())
+                                    .hover(|s| s.bg(rgb(0x2a2f3b)))
+                                    .on_click(open)
+                                    .child("现在试试"),
+                            ),
+                    ),
+            );
+        Some(layer.child(bubble).into_any_element())
+    }
+    fn hud_stir(&mut self, at: Option<gpui::Point<gpui::Pixels>>, cx: &mut Context<Self>) {
+        let hud = &mut self.hud;
+        // Windows can repeat a move at the same point; only real motion counts.
+        if let Some(p) = at && hud.pointer.replace(p) == Some(p) {
+            return;
+        }
+        hud.active = Some(std::time::Instant::now());
+        if !hud.shown {
+            cx.notify();
+        }
+        if hud.wake.is_none() {
+            hud.wake = Some(Self::hud_wake(HudIdle::IDLE, cx));
+        }
+    }
+
+    fn hud_wake(after: std::time::Duration, cx: &mut Context<Self>) -> gpui::Task<()> {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(after).await;
+            let _ = this.update(cx, |v, cx| {
+                v.hud.wake = None;
+                cx.notify();
+            });
+        })
+    }
+
+    /// Watches pointer activity anywhere in the window, including over the
+    /// player bar and other occluding layers, without taking part in hit tests.
+    fn hud_watch(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let this = cx.entity().downgrade();
+        gpui::canvas(|_, _, _| {}, move |_, _, window, _| {
+            let moved = this.clone();
+            window.on_mouse_event(move |e: &gpui::MouseMoveEvent, phase, _, cx| {
+                if phase == gpui::DispatchPhase::Capture {
+                    let _ = moved.update(cx, |v, cx| v.hud_stir(Some(e.position), cx));
+                }
+            });
+            let pressed = this.clone();
+            window.on_mouse_event(move |_: &gpui::MouseDownEvent, phase, _, cx| {
+                if phase == gpui::DispatchPhase::Capture {
+                    let _ = pressed.update(cx, |v, cx| v.hud_stir(None, cx));
+                }
+            });
+        })
+        .absolute()
+        .size_0()
+    }
+
+    fn hud_alpha(&mut self, hold: bool, window: &mut Window, cx: &mut Context<Self>) -> f32 {
+        let now = std::time::Instant::now();
+        let still = cx.reduce_motion() || self.stage.motion_off;
+        // Resting on the buttons keeps them up; leaving produces motion again.
+        let p = window.mouse_position();
+        let over = window.is_window_hovered()
+            && (34. ..140.).contains(&p.x.as_f32())
+            && (48. ..104.).contains(&p.y.as_f32());
+        let hud = &mut self.hud;
+        let idle = now.duration_since(*hud.active.get_or_insert(now));
+        let shown = hold || over || idle < HudIdle::IDLE;
+        hud.retarget(shown, now, still);
+        let (alpha, moving) = hud.value(now, still);
+        if moving {
+            window.request_animation_frame();
+        }
+        if shown && !hold && !over && hud.wake.is_none() {
+            let left = HudIdle::IDLE.saturating_sub(idle) + std::time::Duration::from_millis(16);
+            hud.wake = Some(Self::hud_wake(left, cx));
+        }
+        if cx.try_global::<twilight_ui::audit::NativeUiAudit>().is_some() {
+            cx.update_global::<twilight_ui::audit::NativeUiAudit, _>(|audit, _| {
+                audit.values.insert(
+                    "pm-stage-hud".into(),
+                    serde_json::json!({"shown": shown, "alpha": alpha, "hold": hold, "over": over}).to_string(),
+                );
+            });
+        }
+        alpha
+    }
+
+    fn stage_hud(&self,alpha:f32,cx:&Context<Self>)->gpui::Div{
         let m=&self.model;
         // The HUD is drawn over the same custom page as the credits, except
         // when video or the visualizer supplies its own dark instrument surface.
         let custom=self.stage.page_background_ink.filter(|_|!m.visualizer_open&&!m.mv_enabled);
-        let token=|key:&str,fallback:Hsla|twilight_ui::ActiveThemeState::try_global(cx).map_or(fallback,|theme|theme.tokens.color(key));
+        let token=|key:&str,fallback:Hsla|twilight_ui::ActiveThemeState::try_global(cx).map_or(fallback,|theme|theme.playback_theme().tokens.color(key));
         let label=custom.map_or_else(||token("playback.control.text",Hsla::white().opacity(0.7)),|(text,_)|text);
         let surface=custom.map_or_else(||token("playback.control.surface",Hsla::white().opacity(0.08)),|(text,_)|text.opacity(0.08));
         let border=custom.map_or_else(||token("playback.control.border",Hsla::white().opacity(0.1)),|(text,_)|text.opacity(0.1));
@@ -1443,13 +1778,14 @@ impl PlayingMusicView {
         let hover_border=custom.map_or_else(||token("playback.control.hoverBorder",Hsla::white().opacity(0.16)),|(text,_)|text.opacity(0.16));
 
         // Top controls bar matching `ref_screenshots/07_playing_music_lyrics.png`:
-        // top-left 40x40 frosted circular visualizer button, top-right time chip.
+        // top-left 40x40 frosted circular visualizer button. Playback time lives in the player bar.
         let act_vis = self.actions.clone();
 
         div()
             .absolute()
             .inset_0()
             .size_full()
+            .when(alpha < 1., |d| d.opacity(alpha))
             .child(
                 css::control(div()
                     .id("pm-vis-btn").absolute().left(px(42.)).top(px(56.))
@@ -1473,31 +1809,22 @@ impl PlayingMusicView {
                     "button",if m.visualizer_open {&["visualizer-toggle-button","visualizer-toggle-button--close"]}else{&["visualizer-toggle-button"]},
                     move |style| style.bg(hover).border_color(hover_border)),
             )
+            // A visible door to the lyric customizer, next to the visualizer.
             .when(!m.visualizer_open, |d| {
-                d.child(
-                    css::surface(stage::audit(
-                        "pm-time-chip",
-                        div().child(css::surface(div()
-                            .px(px(12.))
-                            .py(px(8.))
-                            .rounded_full()
-                            .bg(surface)
-                            .border_1()
-                            .border_color(border)
-                            .text_size(px(12.))
-                            .line_height(px(19.8))
-                            .font_weight(gpui::FontWeight::NORMAL)
-                            .font_features(stage::metadata_font_features(true))
-                            .when(m.theme_mode == ThemeMode::Light, |d| d.shadow(vec![gpui::BoxShadow {
-                                color: Hsla::black().opacity(0.18),
-                                offset: gpui::point(px(0.), px(4.)),
-                                blur_radius: px(6.), spread_radius: px(0.), inset: false,
-                            }]))
-                            .text_color(label)
-                            .child(format_time_chip(m.position_sec, m.duration_sec)),"div",&["time-chip"])),
-                    )
-                    .id("pm-time-chip").absolute().right(px(if w<=760.{16.}else{42.})).top(px(56.)),"div",&["playback-time"]),
-                )
+                let act = self.actions.clone();
+                d.child(css::control(div()
+                    .id("pm-lyric-style-btn").absolute().left(px(92.)).top(px(56.))
+                    .w(px(40.)).h(px(40.))
+                    .role(gpui::Role::Button).aria_label("歌词个性化")
+                    .rounded_full()
+                    .bg(if m.customizer_open { hover } else { surface })
+                    .border_1().border_color(border)
+                    .flex().items_center().justify_center()
+                    .cursor_pointer()
+                    .on_click(move |_ev, _w, _cx| act.dispatch(&PlayingMusicAction::ToggleCustomizer))
+                    .child(twilight_ui::icons::contribution_icon("ph ph-text-aa", px(19.), label)),
+                    "button", &["lyric-style-button"],
+                    move |style| style.bg(hover).border_color(hover_border)))
             })
     }
 }
@@ -1517,8 +1844,13 @@ impl Render for PlayingMusicView {
                 .child(gpui::surface(surface).size_full()).into_any_element()
         });
         if self.model.mv_enabled&&self.movie_animating&&!self.model.visualizer_open {window.request_animation_frame();}
-        let hud=self.stage_hud(w,cx);
-        if self.switch.displayed {return css::surface(self.instrument_page(window,cx).children(fx).child(hud),"div",&["playing-music", "bg-fluid"]).into_any_element()}
+        let watch=self.hud_watch(cx);
+        if self.switch.displayed {
+            let alpha=self.hud_alpha(self.model.customizer_open||self.context_menu.is_some(),window,cx);
+            let hud=self.stage_hud(alpha,cx);
+            return css::surface(self.instrument_page(window,cx).children(fx).child(hud).child(watch),"div",&["playing-music", "bg-fluid"])
+                .playback_document(twilight_ui::ActiveThemeState::for_window(window, cx)).into_any_element();
+        }
         let pending = self.pending_label_for(twilight_ui::ActiveLocaleState::current(cx));
         let g = stage::StageGeometry::resolve(
             w,
@@ -1532,6 +1864,10 @@ impl Render for PlayingMusicView {
             self.viewport.refresh_style(cx);
             self.tick_viewport(w, h, g, window);
         }
+        let hint = self.lyric_hint_layer(window, cx);
+        // The first-run hint points at the style button, so it keeps the HUD up.
+        let alpha = self.hud_alpha(self.model.customizer_open || self.context_menu.is_some() || hint.is_some(), window, cx);
+        let hud = self.stage_hud(alpha, cx);
         let m = &self.model;
         let active_idx = self.controller.playhead.scroll_to_index;
         let mut root = div()
@@ -1600,7 +1936,7 @@ impl Render for PlayingMusicView {
             let movie=if media.group<1.{twilight_ui::css_motion::translated_target(movie,Default::default(),media.group).into_any_element()}else{movie.into_any_element()};
             root=root.child(div().absolute().inset_0().size_full().child(movie_layers::MovieLayers{movie,cover,cinema}));
         }else{root=root.children(cover);}
-        root = root.children(fx).when(!m.mv_enabled||m.mv_mode!=MvDisplayMode::Cinema||m.mv_chrome_revealed,|d|d.child(hud)).on_mouse_down(
+        root = root.children(fx).when(!m.mv_enabled||m.mv_mode!=MvDisplayMode::Cinema||m.mv_chrome_revealed,|d|d.child(hud)).children(hint).child(watch).on_mouse_down(
             MouseButton::Right,
             cx.listener(|view, e: &gpui::MouseDownEvent, w, cx| {
                 view.open_stage_menu(e.position, None, w, cx);
@@ -1623,7 +1959,7 @@ impl Render for PlayingMusicView {
             twilight_core::NowPlayingBackground::Fluid=>"bg-fluid",
             twilight_core::NowPlayingBackground::Blur=>"bg-blur",
             twilight_core::NowPlayingBackground::Solid=>"bg-solid",
-        }]).into_any_element()
+        }]).playback_document(twilight_ui::ActiveThemeState::for_window(window, cx)).into_any_element()
     }
 }
 

@@ -14,8 +14,8 @@ use tae::SeekableInputStream;
 use tokio::sync::{Mutex, watch};
 use twilight_db::queue::{QueueEntryView, QueueInsertItem, QueuePlaybackWindow};
 use twilight_plugins::{
-    PluginManager,
-    mv_media::{MediaReader, RecordingSource},
+    INTERNAL_NCM_PLUGIN_ID, PluginManager,
+    mv_media::{MediaReader, RecordingSource, media_http_status},
 };
 #[path="provider_audio/legacy_search.rs"] mod legacy_search;
 const PREFIX: &str = "twilight-provider://audio/";
@@ -260,6 +260,7 @@ pub(super) struct Host {
     io: Arc<IoRuntimeGuard>,
     recent: Mutex<VecDeque<Prepared>>,
     settings: OnceLock<Weak<crate::settings::SettingsStore>>,
+    diagnostics: OnceLock<PathBuf>,
 }
 impl Host {
     pub(super) fn new(
@@ -275,10 +276,52 @@ impl Host {
             io,
             recent: Default::default(),
             settings: OnceLock::new(),
+            diagnostics: OnceLock::new(),
         }
     }
     pub(super) fn attach_settings(&self, store: &Arc<crate::settings::SettingsStore>) {
         let _ = self.settings.set(Arc::downgrade(store));
+    }
+    /// Retain failed provider reads in the audio recovery log shown by diagnostics exports.
+    pub(super) fn attach_diagnostics(&self, recovery_log: PathBuf) {
+        let _ = self.diagnostics.set(recovery_log);
+    }
+    fn media_failure(
+        &self,
+        registration: &twilight_plugins::TwilightMediaProviderRegistration,
+        refreshed: bool,
+        error: std::io::Error,
+        locale: crate::i18n::AppLocale,
+    ) -> CoreError {
+        let status = media_http_status(&error);
+        if let Some(path) = self.diagnostics.get() {
+            crate::audio_diagnostics::record_recovery(
+                path,
+                "provider.audio.failed",
+                serde_json::json!({
+                    "phase": "failed",
+                    "provider": registration.id,
+                    "plugin": registration.plugin_id,
+                    "httpStatus": status,
+                    "refreshed": refreshed,
+                    "error": error.to_string(),
+                }),
+            );
+        }
+        let Some(status) = status else {
+            return error.into();
+        };
+        let name = Some(registration.name.trim())
+            .filter(|n| !n.is_empty())
+            .unwrap_or(&registration.id);
+        CoreError::Conflict(match locale {
+            crate::i18n::AppLocale::ZhCn => format!(
+                "{name}音频服务器返回 HTTP {status}，暂时无法读取这首歌。请稍后重试；如果开启了代理或加速器，可在「设置 › 连接 › 网络代理」把代理模式改为关闭后再试"
+            ),
+            crate::i18n::AppLocale::EnUs => format!(
+                "{name} audio server returned HTTP {status}, so this song cannot be read right now. Retry later; if a proxy or network accelerator is running, set Settings › Connections › Network proxy mode to Off and try again"
+            ),
+        })
     }
     fn resolved_locale(&self) -> crate::i18n::AppLocale {
         self.settings
@@ -343,7 +386,19 @@ impl Host {
                             .into(),
                         ));
                     }
-                    let reader = media.open().await?;
+                    let reader = match media.open().await {
+                        Ok(reader) => reader,
+                        // A cached NCM URL may still be within its TTL when the CDN
+                        // fails. Renew once, before any bytes reach the decoder.
+                        Err(error) if !refresh
+                            && registration.plugin_id == INTERNAL_NCM_PLUGIN_ID
+                            && matches!(media_http_status(&error), Some(500 | 502 | 503 | 504)) =>
+                        {
+                            refresh = true;
+                            continue;
+                        }
+                        Err(error) => return Err(self.media_failure(&registration, refresh, error, locale)),
+                    };
                     break (Bytes::Remote(Arc::new(reader)), expires);
                 }
                 RecordingSource::ManagedCache(path) => {

@@ -19,10 +19,10 @@ export function registerWallpaperAppearance(api) {
     ['35', '暗化 35%'],
     ['50', '暗化 50%']
   ])
-  function form(values = {}, message = '') {
+  function form(values = {}, message = '', refresh = false) {
     const s = api.state(),
       query = String(values.filter || '').slice(0, 120)
-    const all = api.items(),
+    const all = api.items(refresh),
       shown = api.filter(all, query).slice(0, 30)
     const current = shown.find((i) => i.id === (values.wallpaper || s.selected)) || shown[0]
     const select = (key, label, options, defaultValue) => ({
@@ -126,10 +126,10 @@ export function registerWallpaperAppearance(api) {
   });
   api.register(cmd('resetProperties'),async()=>{const s=api.state();delete s.userProps?.[s.selected];api.publish();await api.persist();return {form:form({},'已恢复默认属性')};});
   api.register(cmd('interact'),async()=>{const s=api.state();const item=api.items().find(i=>i.id===s.selected);if(item?.type!=='web')throw new Error('仅网页壁纸支持交互');s.interactive=!s.interactive;api.control('interact');await api.persist();return {form:form({},s.interactive?'交互中 · 按右上角退出交互返回':'已退出交互')};});
-  api.register(cmd('open'), () => form())
-  api.register(cmd('filtering'), (values) => form(values))
+  api.register(cmd('open'), () => form({}, '', true))
+  api.register(cmd('filtering'), (values) => form(values, '', true))
   api.register(cmd('apply'), async (values) => {
-    const item = api.items().find((i) => i.id === values.wallpaper)
+    const item = api.items(true).find((i) => i.id === values.wallpaper)
     if (!item) throw new Error('壁纸不存在')
     api.update(values, false)
     await api.apply(item)

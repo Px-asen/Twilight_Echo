@@ -49,6 +49,9 @@ class DsdMuteGuard {
   size_t consumePostRoll(size_t callbackFrames) noexcept;
   bool muteNext(size_t callbackFrames) noexcept;
   void confirmLock() noexcept;
+  // Control thread: the post-start window for confirmLock() has closed. Until
+  // then a Locking guard holds silence without counting toward the timeout.
+  void startLockTimeout() noexcept;
   void markFallback() noexcept;
   void stop() noexcept;
   DsdMuteState state() const noexcept;
@@ -69,6 +72,7 @@ class DsdMuteGuard {
   std::atomic<uint32_t> lockWaitFrames_{0};
   std::atomic<bool> lockConfirmed_{false};
   std::atomic<bool> lockRequired_{false};
+  std::atomic<bool> lockTimeoutStarted_{false};
   std::atomic<uint8_t> state_{static_cast<uint8_t>(DsdMuteState::Stopped)};
 };
 

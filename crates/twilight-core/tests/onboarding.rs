@@ -154,13 +154,14 @@ fn playback_and_streaming_choices_reach_settings_only_from_visited_chapters() {
     assert!(!f.set("ncmListeningSyncEnabled", json!("yes")));
     f.next();
     assert_eq!(f.scene, Player);
-    assert!(f.set("nowPlayingBackground", json!("blur")));
+    assert_eq!(f.draft["nowPlayingBackground"], "blur");
+    assert!(f.set("nowPlayingBackground", json!("fluid")));
     assert!(f.set("autoMixMode", json!("natural")));
     assert!(f.set("trackActivationMode", json!("doubleClick")));
     assert!(!f.set("nowPlayingBackground", json!("video")));
     assert!(!f.set("autoMixMode", json!("random")));
     let save = f.finish("local", None);
-    assert_eq!(save.preferences["nowPlayingBackground"], "blur");
+    assert_eq!(save.preferences["nowPlayingBackground"], "fluid");
     assert_eq!(save.preferences["autoMixMode"], "natural");
     assert_eq!(save.preferences["trackActivationMode"], "doubleClick");
     let sync = !s.ncm_listening_sync_enabled;
@@ -168,7 +169,7 @@ fn playback_and_streaming_choices_reach_settings_only_from_visited_chapters() {
     assert_eq!(s.ncm_listening_sync_enabled, sync);
     assert_eq!(serde_json::to_value(s.auto_mix_mode).unwrap(), "natural");
     assert_eq!(serde_json::to_value(s.track_activation_mode).unwrap(), "doubleClick");
-    assert_eq!(serde_json::to_value(s.now_playing_background).unwrap(), "blur");
+    assert_eq!(serde_json::to_value(s.now_playing_background).unwrap(), "fluid");
 
     // Choices made on a chapter that was never reached stay out.
     let mut f = Flow::new(&AppSettings::default());

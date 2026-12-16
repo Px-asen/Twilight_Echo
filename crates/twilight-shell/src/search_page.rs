@@ -28,7 +28,7 @@ struct Paper {
 impl Paper {
     fn new(window: &Window, cx: &App) -> Self {
         let dark = ActiveThemeState::try_global(cx).is_some_and(|t| t.palette.is_dark);
-        let nova=echo::enabled(window,cx);
+        let nova = crate::echo::nova(window, cx);
         let page=ActiveThemeState::for_window(window,cx).map(|t|Hsla{a:1.,..t.tokens.color("surface.app")}).unwrap_or_else(||rgb(0xffffff).into());
         if nova {
             let ink=ActiveThemeState::for_window(window,cx).unwrap().palette.fg;

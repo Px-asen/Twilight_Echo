@@ -877,13 +877,13 @@ impl Library {
             (None, Some((title, when))) => Some((false, "上次听到", title, Some(when).filter(|w| !w.is_empty()))),
             _ => None,
         };
-        let status = status.map(|(now_playing, lead, title, when)| {
+        let status = status.map(|(_, lead, title, when)| {
             div()
                 .flex()
                 .items_center()
                 .gap(px(10.))
                 .min_w_0()
-                .child(if now_playing { eq_bars(f.pill, 12., fr.playing, mo).into_any_element() } else { glyph(0, f.pill, 8.).into_any_element() })
+                .child(glyph(0, f.pill, 8.))
                 .child(hei(14., FontWeight::MEDIUM).text_color(f.soft).whitespace_nowrap().child(lead))
                 .child(hei(14., FontWeight::SEMIBOLD).text_color(f.text).min_w_0().truncate().child(title))
                 .when_some(when, |d, when| {
@@ -1707,7 +1707,7 @@ impl Library {
                 .child(div().absolute().left_0().top(px(RROW / 2. - 16. * sel)).w(px(3.)).h(px(32. * sel)).rounded_full().bg(accent));
         }
 
-        // Number, meters, or the selection box while selecting.
+        // Number, or the selection box while selecting.
         let index_w = if fr.cols.narrow { 44. } else { 56. };
         let mut cell = div()
             .relative()
@@ -1721,21 +1721,9 @@ impl Library {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .opacity(((1. - cur) * (1. - sk)).max(0.))
-                    .child(figure(13., FontWeight::MEDIUM).text_color(mix(k.mute, accent, lk)).child((i + 1).to_string())),
+                    .opacity((1. - sk).max(0.))
+                    .child(figure(13., FontWeight::MEDIUM).text_color(mix(k.mute, accent, lk.max(cur))).child((i + 1).to_string())),
             );
-        if cur > 0.001 {
-            cell = cell.child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .opacity((cur * (1. - sk)).max(0.))
-                    .child(eq_bars(accent, 14., fr.playing, &mo)),
-            );
-        }
         if sk > 0.001 {
             let check = self.recent_check(i, selected, &fr, &mo, w, cx);
             cell = cell.child(div().absolute().inset_0().flex().items_center().justify_center().child(posed(check.opacity(sk), 0.6 + 0.4 * sk, 0., 0.)));

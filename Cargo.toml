@@ -24,7 +24,7 @@ exclude = ["patches/gpui-0.3.0/gpui", "patches/gpui-0.3.0/gpui_platform", "patch
 default-members = ["crates/twilight-app", "crates/twilight-server"]
 
 [workspace.package]
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 publish = false
 license = "LicenseRef-TwilightEcho"
@@ -114,6 +114,9 @@ proc-macro2 = { opt-level = 3 }
 taffy = { opt-level = 3 }
 resvg = { opt-level = 3 }
 serde_json = { opt-level = 3 }
+rusty-chromaprint = { opt-level = 3 }
+rubato = { opt-level = 3 }
+rustfft = { opt-level = 3 }
 
 [profile.release]
 debug = "limited"

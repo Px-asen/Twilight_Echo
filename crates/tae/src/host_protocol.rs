@@ -345,6 +345,29 @@ impl HostMethod {
         )
     }
 
+    /// Methods whose host execution may open or renegotiate the output stream. A slow USB DAC or
+    /// driver can keep `IAudioClient::Initialize` busy for tens of seconds while the host itself
+    /// stays healthy.
+    #[must_use]
+    pub fn may_open_output(&self) -> bool {
+        matches!(
+            self,
+            Self::SetOutputBackend { .. }
+                | Self::SetOutputDevice { .. }
+                | Self::SetOutputConfig { .. }
+                | Self::LoadQueue { .. }
+                | Self::RebindQueue { .. }
+                | Self::SelectQueueIndex { .. }
+                | Self::Play { .. }
+                | Self::Load { .. }
+                | Self::Next
+                | Self::Previous
+                | Self::SetDspConfig { .. }
+                | Self::SetDspGraph { .. }
+                | Self::ApplyDspState { .. }
+        )
+    }
+
     #[must_use]
     pub fn max_request_frame_bytes(&self) -> usize {
         match self {

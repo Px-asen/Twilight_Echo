@@ -980,11 +980,12 @@ pub(super) fn render(
     let workshop = model.active_tab == AppearanceWorkspaceTab::Workshop;
     let width =
         (window.viewport_size().width.as_f32() - if workshop { (window.viewport_size().width.as_f32()*0.04).min(48.)*2. } else { 144. }).max(120.);
+    let notice_height = if model.full_window_preview || twilight_ui::classic_frontend(cx) { 0. } else { 26. };
     let fit_height =
         // Workshop reserves 40px chrome, 32px page top, a 35px heading,
         // 16px gap, 56px footer, 8px canvas bottom and 64px camera margins.
         // At 760px the footer wraps, adding a second 34px row and an 8px gap.
-        (window.viewport_size().height.as_f32() - if workshop {
+        (window.viewport_size().height.as_f32() - notice_height - if workshop {
             if window.viewport_size().width.as_f32() <= 760. { 293. } else { 251. }
         } else { 215. }).max(160.);
     let height = if workshop {

@@ -45,6 +45,7 @@ pub(super) fn preview_theme(
     confirmed: &ActiveThemeState,
 ) -> ActiveThemeState {
     let mut theme = confirmed.clone();
+    theme.clear_workshop();
     let workshop_trial =
         model.active_tab == AppearanceWorkspaceTab::Workshop && model.workshop_live_preview;
     // A trial layers CSS over the confirmed page. Installing the project is the

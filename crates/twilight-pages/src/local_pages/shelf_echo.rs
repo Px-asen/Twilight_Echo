@@ -575,11 +575,7 @@ impl Shelf {
             } else {
                 None
             };
-            let mark = if self.is_current {
-                eq_bars(tn.accent, 12., self.playing, mo).into_any_element()
-            } else {
-                glyph(0, tn.a, 8.).into_any_element()
-            };
+            let mark = glyph(0, if self.is_current { tn.accent } else { tn.a }, 8.);
             let meta = self.meta(p);
             // A newly featured item settles in under the old one's place.
             let sk = 0.35 + 0.65 * expo((swap_t / 0.5).min(1.));
@@ -1681,7 +1677,6 @@ impl Shelf {
             .flex()
             .items_center()
             .gap(px(8.))
-            .when(held, |d| d.child(eq_bars(tn.accent, 11., self.playing, mo).flex_shrink_0()))
             .child(
                 hei(15., FontWeight::SEMIBOLD)
                     .line_height(px(21.))
@@ -1762,7 +1757,6 @@ impl Shelf {
             .items_center()
             .justify_center()
             .gap(px(8.))
-            .when(held, |d| d.child(eq_bars(tn.accent, 11., self.playing, mo).flex_shrink_0()))
             .child(
                 hei(15., FontWeight::SEMIBOLD)
                     .line_height(px(21.))

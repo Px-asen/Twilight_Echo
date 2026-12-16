@@ -1285,7 +1285,7 @@ impl Default for AppearanceWorkspaceModel {
             font_rendering: AppFontRendering::Auto,
             ui_density: "standard".into(),
             installed_fonts: Vec::new(),
-            now_playing_background: "fluid".into(),
+            now_playing_background: "blur".into(),
             now_playing_fluid_speed: 1.0,
             now_playing_audio_reactive: true,
             card_appearance: CardAppearanceSettings::default(),

@@ -89,6 +89,28 @@ impl TwilightRuntime {
         let contact = env("TWILIGHT_METADATA_CONTACT")
             .unwrap_or_else(|| "https://github.com/Px-asen/Twilight_Echo".into());
         if enabled("TWILIGHT_METADATA_ENABLED") && !contact.trim().is_empty() {
+            // The same receipt the public artwork adapter stamps on the Commons/CAA pictures it
+            // stores, so artist photos found by MusicBrainz ID can be read back.
+            let caa = match env("TWILIGHT_METADATA_CAA_USAGE").filter(|s| !s.is_empty()) {
+                Some(raw) => serde_json::from_str::<Value>(&raw).unwrap_or(Value::Null),
+                None => Value::Null,
+            };
+            ctx.insert(
+                "public-artwork".into(),
+                json!([
+                    "public-artwork-v2-commons-pd",
+                    true,
+                    enabled("TWILIGHT_METADATA_PUBLIC_SERVICE_APPROVED"),
+                    contact,
+                    enabled("TWILIGHT_METADATA_COMMONS_IMAGES"),
+                    caa
+                ])
+                .to_string(),
+            );
+            ctx.insert(
+                twilight_db::music_identity::apple_artist::PROVIDER.into(),
+                twilight_db::music_identity::apple_artist::CONTEXT.into(),
+            );
             for (p, flag) in [
                 ("vocadb", "TWILIGHT_METADATA_VOCADB"),
                 ("theaudiodb", "TWILIGHT_METADATA_THEAUDIODB"),

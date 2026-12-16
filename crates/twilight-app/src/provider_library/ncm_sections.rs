@@ -42,6 +42,7 @@ struct Frame {
 }
 pub(super) struct Sections {
     history: Vec<EntityOrigin>,
+    grid_columns: std::rc::Rc<std::cell::Cell<u16>>,
     pub(super) recent: twilight_core::RecentViewOptions,
     saved: Shelf,
     saved_rows: Vec<Value>,
@@ -58,6 +59,7 @@ impl Default for Sections {
     fn default() -> Self {
         Self {
             history: Vec::new(),
+            grid_columns: Default::default(),
             recent: Default::default(),
             saved: Shelf::Albums,
             saved_rows: vec![],
