@@ -612,24 +612,6 @@ pub fn initial(title: &str) -> String {
         .unwrap_or_else(|| "♪".into())
 }
 
-/// Animated equaliser bars; a resting silhouette when not playing.
-pub fn eq_bars(color: Hsla, height: f32, playing: bool, mo: &Mo) -> Div {
-    let rest = [0.45, 0.9, 0.62, 0.34];
-    let mut row = div().flex().items_end().gap(px(2.)).h(px(height));
-    for (i, r) in rest.iter().enumerate() {
-        let f = i as f32;
-        let v = if playing && mo.on {
-            (0.55 + 0.3 * (mo.clock * (6.1 + f * 1.9) + f * 1.3).sin() + 0.15 * (mo.clock * (11.3 - f * 2.2) + f).sin()).clamp(0.14, 1.)
-        } else if playing {
-            *r
-        } else {
-            r * 0.5
-        };
-        row = row.child(div().w(px(3.)).h(px(height * v)).rounded_full().bg(color));
-    }
-    row
-}
-
 /// A play triangle that folds into two pause bars as `pause` goes from 0 to 1. The triangle
 /// is cut down the middle and each half eases onto one bar, so the change reads as one shape.
 pub fn play_pause_mark(color: Hsla, side: f32, pause: f32) -> Canvas<()> {

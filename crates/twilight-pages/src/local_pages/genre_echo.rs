@@ -482,7 +482,6 @@ impl Board {
             let state = if self.is_playing { l(locale, "正在播放", "Playing") } else { l(locale, "已暂停", "Paused") };
             facts = facts
                 .child(word("·"))
-                .child(div().h(px(26.)).flex().items_center().child(eq_bars(tn.accent, 12., self.is_playing, mo)))
                 .child(hei(15., FontWeight::SEMIBOLD).line_height(px(26.)).whitespace_nowrap().text_color(tn.accent).child(format!("{state} {name}")));
         }
 
@@ -507,7 +506,7 @@ impl Board {
     /// genres it leaves out.
     #[allow(clippy::too_many_arguments)]
     fn ribbon(&self, view: &LocalPagesView, ranked: &[&Tile], query: &str, cw: f32, live: bool, w: &mut Window, cx: &mut App) -> AnyElement {
-        let (k, tn, locale) = (self.k, self.tn, self.locale);
+        let (k, locale) = (self.k, self.locale);
         let en = locale.is_en();
         let mo = &self.mo;
         let b = mo.beat(Some(mo.enter));
@@ -586,7 +585,7 @@ impl Board {
                 .bg(color)
                 .opacity(alpha);
             // A segment long enough carries its name and share underneath.
-            let label_w = text_width(&t.name, 13.) + 6. + text_width(&share, 12.5) + if is_play { 20. } else { 0. };
+            let label_w = text_width(&t.name, 13.) + 6. + text_width(&share, 12.5);
             let label = (widths[i] >= label_w + 10.).then(|| {
                 let lk = expo(((e - 0.55) / 0.45).clamp(0., 1.));
                 let el = div()
@@ -596,7 +595,6 @@ impl Board {
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .when(is_play, |d| d.child(eq_bars(tn.accent, 11., self.is_playing, mo)))
                     .child(hei(13., FontWeight::SEMIBOLD).line_height(px(20.)).whitespace_nowrap().text_color(k.ink).child(t.name.clone()))
                     .child(figure(12.5, FontWeight::MEDIUM).line_height(px(20.)).whitespace_nowrap().text_color(k.mute).child(share.clone()));
                 posed(el.opacity(lk * (0.35 + 0.65 * alpha)), 1., 0., 6. * (1. - lk))
@@ -1241,8 +1239,6 @@ impl Board {
             .flex_col()
             .child(hei(name_size, FontWeight::BOLD).line_height(px((name_size * 1.22).round())).min_w_0().truncate().text_color(text).child(t.name.clone()))
             .children(sub.map(|s| hei(12.5, FontWeight::MEDIUM).line_height(px(18.)).truncate().text_color(soft).child(s)));
-        let is_play = self.playing.as_deref() == Some(t.name.as_str());
-        let eq = is_play.then(|| div().absolute().top(px(20.)).right(px(20.)).child(eq_bars(text, 12., self.is_playing, mo)));
         let (pill, on_pill) = if empty { (tn.accent, tn.on_accent) } else { (f.pill, f.on_pill) };
         let knob = div()
             .absolute()
@@ -1266,7 +1262,6 @@ impl Board {
             .children(shade)
             .child(div().absolute().left(px(20.)).top(px(16.)).child(count_line))
             .child(words)
-            .children(eq)
             .child(posed(knob.opacity(hv), 0.6 + 0.4 * hv, 0., 0.));
         let under = div().absolute().inset_0().rounded(px(radius)).bg(under).opacity(lift);
 

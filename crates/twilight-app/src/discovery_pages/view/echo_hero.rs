@@ -490,11 +490,9 @@ impl Pages {
             let old = &e.items[from];
             let (shown, a) = if d > 0 && turn < 0.5 { (old, 1. - turn * 2.) } else { (&item, if d > 0 { turn * 2. - 1. } else { 1. }) };
             let pos = e.items.iter().position(|i| i.ix == shown.ix).unwrap_or(0);
-            let lead = if current && shown.ix == ix {
-                div().child(eq_bars(f.text, 12., e.playing, &e.mo)).into_any_element()
-            } else {
-                figure(12., FontWeight::SEMIBOLD).text_color(f.soft).child(format!("{:02} / {:02}", pos + 1, n)).into_any_element()
-            };
+            let lead = figure(12., FontWeight::SEMIBOLD)
+                .text_color(if current && shown.ix == ix { f.text } else { f.soft })
+                .child(format!("{:02} / {:02}", pos + 1, n));
             let mut line = div()
                 .flex()
                 .items_center()

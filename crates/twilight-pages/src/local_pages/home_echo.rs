@@ -658,7 +658,6 @@ impl LocalPagesView {
             .flex()
             .items_center()
             .gap(px(10.))
-            .child(eq_bars(tn.a, 13., playing, mo))
             .child(hei(14., FontWeight::MEDIUM).line_height(px(20.)).text_color(k.mute).child(state_word));
 
         // Format chips share the status line. The library badge names the file's format; the

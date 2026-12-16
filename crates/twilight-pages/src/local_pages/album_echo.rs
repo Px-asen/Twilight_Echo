@@ -1673,7 +1673,7 @@ impl LocalPagesView {
         let bus = self.actions.clone();
         let ranges = Arc::new(self.selection.selected_ranges.clone());
         let labels = self.online_catalog.as_ref().map(|s| Rc::new(s.labels.clone()));
-        let render_rows = move |range: std::ops::Range<usize>, visible: std::ops::Range<usize>, w: &mut Window, cx: &mut App| -> Vec<AnyElement> {
+        let render_rows = move |range: std::ops::Range<usize>, _visible: std::ops::Range<usize>, w: &mut Window, cx: &mut App| -> Vec<AnyElement> {
             let rows: Vec<Option<(usize, (usize, Arc<LibraryTrackItem>))>> = if let Some(source) = &library_rows {
                 match row_cache.get(source, range.clone(), row_owner, &bus, w, cx) {
                     Ok(rows) => rows.into_iter().map(|row| row.map(|pair| (pair.0, pair))).collect(),
@@ -1701,7 +1701,6 @@ impl LocalPagesView {
                 range.map(|idx| local.as_ref().and_then(|v| v.get(idx)).map(|(orig, t)| (idx, (*orig, t.clone())))).collect()
             };
             let mo = Mo { on: paint.on, enter: 100., clock: paint.clock, vh: paint.vh, want: Rc::new(Cell::new(false)) };
-            let mut live = false;
             let mut out = Vec::with_capacity(rows.len());
             for row in rows {
                 let Some((display, (index, t))) = row else {
@@ -1710,11 +1709,10 @@ impl LocalPagesView {
                 };
                 let selected = ranges.iter().any(|&(s, e)| index >= s && index < e);
                 let current = paint.active.as_deref() == Some(t.id.as_str());
-                live |= current && paint.playing && visible.contains(&display);
                 let label = labels.as_ref().and_then(|m| m.get(&t.id)).cloned();
                 out.push(echo_row(&paint, &mo, &t, display, index, selected, current, label, &bus, w, cx));
             }
-            if paint.on && (live || mo.want.get()) {
+            if paint.on && mo.want.get() {
                 w.request_animation_frame();
             }
             out

@@ -1,12 +1,15 @@
 //! Echo artist profile: the profile in the language of the Echo pages.
 //!
-//! The page opens on a band of the artist's own colour, taken from the portrait or, without
-//! one, from their first album, edge to edge with straight sides. The portrait sits in a round
-//! window and its tones are printed outwards around it as rings of halftone dots, an echo of
-//! the face. While the artist is playing the rings turn against each other, pulses run out
-//! through them and thin ripples spread across the band. Beside it stand the name, figures
-//! that count up, what is playing and the actions. Along the band's foot runs the tab rail: a
-//! pill slides between the sections with its leading edge ahead of its trailing one.
+//! The page opens on a card in the artist's own colour, taken from the portrait or, without
+//! one, from their first album, with rounded corners like the genre poster. Its colour runs
+//! from a deep tone under the words to a second hue under the portrait, where a soft light
+//! glows. The portrait sits in a round window and its tones are printed outwards around it as
+//! rings of halftone dots, an echo of the face; beyond them a finer screen carries the rim's
+//! tones out across the card, thinning as it goes. While the artist is playing the rings turn
+//! against each other, pulses run out through them and the screen, and thin ripples spread
+//! across the card. Beside it stand the name, figures that count up, what is playing and the
+//! actions. Along the card's foot runs the tab rail: a pill slides between the sections with
+//! its leading edge ahead of its trailing one.
 //!
 //! Below, on the page's own paper: the manager when it is open, the biography with the
 //! collection's facts beside it, and the albums as sleeves with their records peeking out,
@@ -19,8 +22,8 @@
 use super::layout::{pre_line, tab_signal};
 use super::*;
 use gpui::{
-    Anchor, BoxShadow, Bounds, FocusHandle, ImageSource, Stateful, WeakEntity, anchored, canvas, deferred, fill,
-    linear_color_stop, linear_gradient, point, relative, size,
+    Anchor, BoxShadow, Bounds, ColorSpace, Corners, FocusHandle, ImageSource, Stateful, WeakEntity, anchored, canvas,
+    deferred, fill, linear_color_stop, linear_gradient, point, relative, size,
 };
 use std::cell::Cell;
 use std::f32::consts::{PI, TAU};
@@ -28,13 +31,15 @@ use std::rc::Rc;
 use std::time::Instant;
 use twilight_pages::local_pages::echo_kit::{
     Beat, CoverInfo, EchoHost, Field, HEI, Kit, Mo, Screen, TONE_SECS, arc_pts, arrow, back as overshoot, blend_hues,
-    chevron_mark, circle_pts, color_field, cover_info, cubic_io, dot, eq_bars, expo, figure, fill_polys, glide, glyph,
+    chevron_mark, circle_pts, clear_of_corners, color_field, cover_info, cubic_io, dot, expo, figure, fill_polys, glide, glyph,
     grouped, headline_size, hei, hex, hover, hue_set, initial, jacket, mix, palette_of, play_pause_mark, posed, rise,
     screen_of, share_hues, shared_hues, stroke_line, text_width, tone, track_hover,
 };
 
-/// The band's column and the content below stop at this width, like the album page.
+/// The card and the content below stop at this width, like the album page.
 const MAX_W: f32 = 1440.;
+/// The card's corners, as the genre poster's.
+const RADIUS: f32 = 28.;
 const TITLES: [&str; 5] = ["概览", "专辑", "歌曲", "参与作品", "人物身份"];
 /// Rings of dots around the portrait, and ripples beyond them.
 const RINGS: usize = 7;
@@ -54,6 +59,25 @@ struct Look {
     side: f32,
     cw: f32,
     wide: bool,
+    /// The card's inner margin.
+    pad: f32,
+    /// The card's colour under the words and under the portrait.
+    ground: (Hsla, Hsla),
+}
+
+/// What the card's backdrop draws around the portrait, which the stage measures as it lays out.
+struct Backdrop {
+    /// The portrait's centre in window coordinates, set while the stage prepaints.
+    center: Rc<Cell<Option<(f32, f32)>>>,
+    screens: Screens,
+    seed: f32,
+    r0: f32,
+    pitch: f32,
+    /// 0 to 1: the screen and the ripples spreading out as the card opens.
+    grow: f32,
+    spin: f32,
+    live: f32,
+    clock: f32,
 }
 
 /// Whether this artist is what is playing, eased.
@@ -325,19 +349,94 @@ fn paint_rings(
     }
 }
 
+/// A closed outline cut where it would cross the card's rounded corners, which the card's
+/// rectangular clip cannot hide: the runs that stay clear, and whether the whole outline does.
+fn corner_runs(pts: &[(f32, f32)], card: (f32, f32)) -> Vec<(Vec<(f32, f32)>, bool)> {
+    let clear = |p: (f32, f32)| clear_of_corners(p.0, p.1, 0.8, card.0, card.1, RADIUS);
+    let Some(cut) = pts.iter().position(|p| !clear(*p)) else { return vec![(pts.to_vec(), true)] };
+    let mut runs = Vec::new();
+    let mut run = Vec::new();
+    for i in 1..=pts.len() {
+        let p = pts[(cut + i) % pts.len()];
+        if clear(p) {
+            run.push(p);
+        } else if run.len() >= 2 {
+            runs.push((std::mem::take(&mut run), false));
+        } else {
+            run.clear();
+        }
+    }
+    runs
+}
+
 /// Hairline ripples beyond the rings, fading outwards and drifting out while playing.
-fn paint_echoes(w: &mut Window, o: (f32, f32), c: (f32, f32), start: f32, k: f32, drift: f32, color: Hsla) {
+#[allow(clippy::too_many_arguments)]
+fn paint_echoes(w: &mut Window, o: (f32, f32), card: (f32, f32), c: (f32, f32), start: f32, k: f32, drift: f32, color: Hsla) {
     if k <= 0.001 {
         return;
     }
     for i in 0..ECHOES {
         let x = i as f32 + drift;
         let r = start + 54. * x * (0.6 + 0.4 * k);
-        let alpha = 0.085 * k * (1. - x / ECHOES as f32).max(0.) * (1.5 * x).min(1.);
+        let alpha = 0.1 * k * (1. - x / ECHOES as f32).max(0.) * (1.5 * x).min(1.);
         if alpha > 0.002 {
-            stroke_line(w, o, &circle_pts(c.0, c.1, r, 180), true, 1., color.opacity(alpha));
+            let n = ((r * 0.6) as usize).clamp(180, 480);
+            for (run, closed) in corner_runs(&circle_pts(c.0, c.1, r, n), card) {
+                stroke_line(w, o, &run, closed, 1., color.opacity(alpha));
+            }
         }
     }
+}
+
+/// A fine screen beyond the rings: the portrait's rim tones carried out across the card,
+/// thinning as they go. It spreads outwards as the card opens, and while playing a swell
+/// runs out through it.
+#[allow(clippy::too_many_arguments)]
+fn paint_halo(w: &mut Window, o: (f32, f32), card: (f32, f32), c: (f32, f32), rin: f32, span: f32, pitch: f32, bd: &Backdrop, dark: bool, ink: Hsla) {
+    if bd.grow <= 0.001 || span < pitch {
+        return;
+    }
+    let rout = rin + span;
+    let step = pitch * 0.866;
+    let (y0, y1) = ((c.1 - rout).max(0.), (c.1 + rout).min(card.1));
+    let (x0, x1) = ((c.0 - rout).max(0.), (c.0 + rout).min(card.0));
+    // The grid is fixed to the card, so it holds still under everything that moves.
+    let first = (y0 / step).floor() as usize;
+    for row in first.. {
+        let y = (row as f32 + 0.5) * step;
+        if y > y1 {
+            break;
+        }
+        let shift = if row % 2 == 1 { pitch * 0.5 } else { 0. };
+        let mut x = (x0 / pitch).floor() * pitch + shift + pitch * 0.5;
+        while x <= x1 {
+            let (dx, dy) = (x - c.0, y - c.1);
+            let d = (dx * dx + dy * dy).sqrt();
+            if d > rin && d < rout {
+                let t = (d - rin) / span;
+                let fall = (1. - t).powi(2) * (t / 0.1).min(1.);
+                let spread = expo(bd.grow * 1.7 - t * 0.7);
+                let swell = 1. + 0.45 * bd.live * ((bd.clock * 2.6 - d / 26.).sin() * 0.5 + 0.5);
+                let cov = coverage(&bd.screens, dy.atan2(dx), 0.98, RINGS, bd.seed, dark).clamp(0., 1.);
+                let r = pitch * 0.36 * cov.sqrt() * fall * spread * swell;
+                if r >= 0.35 && clear_of_corners(x, y, r, card.0, card.1, RADIUS) {
+                    let side = px(r * 2.);
+                    w.paint_quad(fill(Bounds::new(point(px(o.0 + x - r), px(o.1 + y - r)), size(side, side)), ink).corner_radii(px(r)));
+                }
+            }
+            x += pitch;
+        }
+    }
+}
+
+/// A soft light: a disc blurred far beyond its edge.
+fn paint_glow(w: &mut Window, o: (f32, f32), c: (f32, f32), r: f32, blur: f32, color: Hsla) {
+    if color.a <= 0.002 || r <= 0. {
+        return;
+    }
+    let bounds = Bounds::new(point(px(o.0 + c.0 - r), px(o.1 + c.1 - r)), size(px(r * 2.), px(r * 2.)));
+    let light = BoxShadow { color, offset: point(px(0.), px(0.)), blur_radius: px(blur), spread_radius: px(0.), inset: false };
+    w.paint_drop_shadows(bounds, Corners::all(px(r)), &[light]);
 }
 
 /// The record behind an album's sleeve; the label's two halves show the turn.
@@ -544,13 +643,22 @@ impl Profile {
         share_hues(&a.id, settled);
         let tn = tone(hues, k.page, k.dark);
         let f = color_field(hues, k.dark);
-        let lk = Look { k, f, accent: tn.accent, on_accent: tn.on_accent, side, cw, wide: cw >= 820. };
+        let wide = cw >= 820.;
+        let pad = if wide { (cw * 0.034).clamp(32., 48.) } else { 22. };
+        // Deeper under the words, so they read, and turning to the second hue under the portrait.
+        let ground = if f.light {
+            (mix(f.bg, hex(0xffffff), 0.34), mix(f.bg, f.ink2, 0.16))
+        } else {
+            (mix(f.bg, f.on_pill, 0.3), mix(f.bg, f.ink2, 0.22))
+        };
+        let lk = Look { k, f, accent: tn.accent, on_accent: tn.on_accent, side, cw, wide, pad, ground };
 
+        let inner = cw - pad * 2.;
         let stage = Stage {
             picture,
             screens,
             seed: (name_hash(&a.name) % 1000) as f32 / 1000. * TAU,
-            side: if lk.wide { (cw * 0.3).clamp(280., 400.) } else { (cw * 0.72).clamp(220., 300.) },
+            side: if wide { (inner * 0.27).clamp(250., 340.) } else { (inner * 0.72).clamp(200., 280.) },
         };
         let band = self.echo_band(&a, data, &lk, &mo, &live, stage, w, cx);
         let below = self.echo_below(&a, data, &lk, &mo, &live, w, cx);
@@ -596,32 +704,88 @@ impl Profile {
 
     #[allow(clippy::too_many_arguments)]
     fn echo_band(&self, a: &ArtistContext, data: &Value, lk: &Look, mo: &Mo, live: &Live, stage: Stage, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let Look { f, side, cw, wide, .. } = *lk;
+        let Look { f, side, cw, wide, pad, ground, .. } = *lk;
         let b = mo.beat(Some(mo.enter));
         let s = stage.side;
-        let words_w = if wide { cw - s - 72. } else { cw };
-        let stage = self.echo_stage(data, lk, mo, &b, live, stage, w, cx);
+        let gap = 56.;
+        let words_w = if wide { cw - pad * 2. - s - gap } else { cw - pad * 2. };
+        let (stage, backdrop) = self.echo_stage(data, lk, mo, &b, live, stage, w, cx);
         let words = self.echo_words(a, data, lk, mo, &b, live, words_w, w, cx);
-        let hero = if wide {
-            row().flex_row_reverse().items_center().gap(px(72.)).child(stage).child(div().flex_1().min_w_0().child(words))
-        } else {
-            col().items_center().child(stage).child(div().mt(px(52.)).w_full().child(words))
-        };
-        let top = if wide { 72. } else { 56. };
         let tabs = self.echo_tabs(lk, mo, &b, w, cx);
         let back = self.echo_back(lk, mo, &b, w, cx);
-        let column = div()
+        // Wide, the portrait stands beside everything, centred on the card's height; the back
+        // link heads the words and the tab rail closes them. Narrow, all of it stacks.
+        let body = if wide {
+            row()
+                .items_stretch()
+                .gap(px(gap))
+                .child(
+                    col()
+                        .flex_1()
+                        .justify_between()
+                        .child(back)
+                        .child(div().mt(px(26.)).child(audit("hero", words)))
+                        .child(div().mt(px(32.)).child(tabs)),
+                )
+                .child(div().flex().items_center().child(stage))
+        } else {
+            col()
+                .child(back)
+                .child(audit("hero", col().items_center().child(div().mt(px(12.)).child(stage)).child(div().mt(px(36.)).w_full().child(words))))
+                .child(div().mt(px(30.)).child(tabs))
+        };
+        let card = div()
             .relative()
+            .w_full()
+            .overflow_hidden()
+            .rounded(px(RADIUS))
+            .bg(linear_gradient(if wide { 100. } else { 160. }, linear_color_stop(ground.0, 0.), linear_color_stop(ground.1, 1.)).color_space(ColorSpace::Oklab))
+            .text_color(f.text)
+            .font_family(HEI)
+            .child(self.echo_backdrop(lk, backdrop))
+            .child(div().relative().px(px(pad)).pt(px(if wide { 30. } else { 22. })).pb(px(if wide { 26. } else { 20. })).child(body));
+        div()
             .w_full()
             .max_w(px(MAX_W))
             .mx_auto()
             .px(px(side))
-            .pt(px(top + 64.))
-            .pb(px(26.))
-            .child(audit("hero", hero))
-            .child(div().mt(px(if wide { 64. } else { 48. })).child(tabs))
-            .child(div().absolute().top(px(top)).left(px(side)).child(back));
-        div().relative().w_full().overflow_hidden().bg(f.bg).text_color(f.text).font_family(HEI).child(column).into_any_element()
+            .pt(px(if wide { 24. } else { 16. }))
+            .child(card)
+            .into_any_element()
+    }
+
+    /// What lies on the card behind its words and portrait: the light behind the portrait, the
+    /// screen beyond its rings and the ripples, all kept inside the rounded corners.
+    fn echo_backdrop(&self, lk: &Look, bd: Backdrop) -> AnyElement {
+        let f = lk.f;
+        let dark = !f.light;
+        let (glow, glow2) = if f.light {
+            (hex(0xffffff).opacity(0.5), f.ink2.opacity(0.14))
+        } else {
+            (f.ink.opacity(0.24), f.ink2.opacity(0.2))
+        };
+        let screen_ink = mix(lk.ground.1, f.ink, if f.light { 0.36 } else { 0.3 });
+        let text = f.text;
+        canvas(
+            |_, _, _| (),
+            move |bo, _, w, _| {
+                let Some(at) = bd.center.get() else { return };
+                let o = (bo.origin.x.as_f32(), bo.origin.y.as_f32());
+                let card = (bo.size.width.as_f32(), bo.size.height.as_f32());
+                let c = (at.0 - o.0, at.1 - o.1);
+                let (r0, pitch) = (bd.r0, bd.pitch);
+                let lit = expo(bd.grow * 1.4) * (1. + 0.1 * bd.live * (1.8 * bd.clock).sin());
+                paint_glow(w, o, (c.0 - r0 * 1.5, c.1 + r0 * 0.9), r0 * 0.8, r0 * 1.9, glow2.opacity(glow2.a * lit));
+                paint_glow(w, o, c, r0 * 1.1, r0 * 1.7, glow.opacity(glow.a * lit));
+                let rin = r0 + pitch * (RINGS as f32 + 1.4);
+                let span = r0 * 1.5;
+                paint_halo(w, o, card, c, rin, span, (pitch * 0.8).max(7.5), &bd, dark, screen_ink);
+                paint_echoes(w, o, card, c, rin + span * 0.55, expo(bd.grow), (bd.spin * 0.14).fract(), text);
+            },
+        )
+        .absolute()
+        .inset_0()
+        .into_any_element()
     }
 
     fn echo_back(&self, lk: &Look, mo: &Mo, b: &Beat, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -651,9 +815,10 @@ impl Profile {
         rise(audit("back", el), b.out(0.05, 0.8), 10.)
     }
 
-    /// The portrait in its round window, the rings and ripples around it, and the credit.
+    /// The portrait in its round window, the rings around it, and the credit; and what the
+    /// card's backdrop needs to carry them outwards.
     #[allow(clippy::too_many_arguments)]
-    fn echo_stage(&self, data: &Value, lk: &Look, mo: &Mo, b: &Beat, live: &Live, stage: Stage, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn echo_stage(&self, data: &Value, lk: &Look, mo: &Mo, b: &Beat, live: &Live, stage: Stage, w: &mut Window, cx: &mut Context<Self>) -> (AnyElement, Backdrop) {
         let f = lk.f;
         let s = stage.side;
         let r0 = 0.38 * s;
@@ -663,20 +828,29 @@ impl Profile {
         for (i, e) in ents.iter_mut().enumerate() {
             *e = b.lin(0.32 + 0.07 * i as f32, 0.95);
         }
-        let echo_k = b.out(0.6, 1.6);
         let arc_k = b.out(0.25, 1.4);
         let dark = !f.light;
-        let ink = mix(f.bg, f.ink, if f.light { 0.62 } else { 0.55 });
+        let ink = mix(lk.ground.1, f.ink, if f.light { 0.62 } else { 0.55 });
         let (ink2, text) = (f.ink2, f.text);
         let (spin, live_k, clock) = (live.spin, live.k, mo.clock);
-        let drift = (spin * 0.14).fract();
         let screens = stage.screens;
         let seed = stage.seed;
+        let center = Rc::new(Cell::new(None));
+        let backdrop = Backdrop {
+            center: center.clone(),
+            screens: screens.clone(),
+            seed,
+            r0,
+            pitch,
+            grow: b.lin(0.55, 1.7),
+            spin,
+            live: live_k,
+            clock,
+        };
         let art = canvas(
-            |_, _, _| (),
+            move |bo, _, _| center.set(Some((bo.origin.x.as_f32() + c.0, bo.origin.y.as_f32() + c.1))),
             move |bo, _, w, _| {
                 let o = (bo.origin.x.as_f32(), bo.origin.y.as_f32());
-                paint_echoes(w, o, c, r0 + pitch * (RINGS as f32 + 1.), echo_k, drift, text);
                 paint_rings(w, o, c, r0, pitch, &screens, seed, &ents, spin, live_k, clock, dark, ink, ink2);
                 if arc_k > 0.001 {
                     let a0 = -PI / 2.;
@@ -725,7 +899,7 @@ impl Profile {
             let d = r0 * std::f32::consts::FRAC_1_SQRT_2;
             div().absolute().left(px(c.0 + d - 17.)).top(px(c.1 + d - 17.)).child(rise(div().child(node), b.out(0.7, 0.8), 6.))
         });
-        div().relative().size(px(s)).flex_shrink_0().child(art).child(portrait).children(credit).into_any_element()
+        (div().relative().size(px(s)).flex_shrink_0().child(art).child(portrait).children(credit).into_any_element(), backdrop)
     }
 
     fn face_caption(&self, data: &Value) -> &'static str {
@@ -776,7 +950,7 @@ impl Profile {
             .size(px(34.))
             .rounded_full()
             .border_2()
-            .border_color(f.bg)
+            .border_color(lk.ground.1)
             .bg(mix(f.pill, f.text, 0.3 * lit))
             .flex()
             .items_center()
@@ -868,7 +1042,7 @@ impl Profile {
 
         // The name rises into place from behind a mask.
         let measure = words_w.min(860.);
-        let size = headline_size(&name, measure, &[92., 80., 70., 62., 54., 48., 42., 36., 30.]);
+        let size = headline_size(&name, measure, &[78., 68., 60., 54., 48., 42., 36., 30.]);
         let lh = (size * 1.14).round();
         let lines = if text_width(&name, size) > measure { 2. } else { 1. };
         let tk = b.out(0.12, 1.1);
@@ -882,7 +1056,7 @@ impl Profile {
             .text_size(px(size))
             .line_height(px(lh))
             .child(name.clone());
-        let title = div().mt(px(16.)).w_full().overflow_hidden().child(posed(audit("title", heading).opacity((tk * 1.6).min(1.)), 1., 0., lh * lines * 1.05 * (1. - tk)));
+        let title = div().mt(px(14.)).w_full().overflow_hidden().child(posed(audit("title", heading).opacity((tk * 1.6).min(1.)), 1., 0., lh * lines * 1.05 * (1. - tk)));
         let original = (name != a.name).then(|| hei(17., FontWeight::MEDIUM).mt(px(8.)).text_color(f.soft).child(a.name.clone()));
 
         // Figures count up as the band opens.
@@ -892,7 +1066,7 @@ impl Profile {
                 .flex()
                 .items_baseline()
                 .gap(px(6.))
-                .child(figure(34., FontWeight::SEMIBOLD).text_color(f.text).child(grouped((n as f32 * cnt).round() as u64)))
+                .child(figure(30., FontWeight::SEMIBOLD).text_color(f.text).child(grouped((n as f32 * cnt).round() as u64)))
                 .child(hei(13.5, FontWeight::MEDIUM).text_color(f.soft).whitespace_nowrap().child(unit))
         };
         let mut figures = row().flex_wrap().items_end().gap_x(px(28.)).gap_y(px(12.)).child(fig(a.album_count, "张本地专辑")).child(fig(a.track_count, "首歌曲"));
@@ -912,7 +1086,6 @@ impl Profile {
                     .border_color(f.faint)
                     .max_w(px(340.))
                     .opacity(live.ours)
-                    .child(eq_bars(f.text, 13., live.playing, mo))
                     .child(hei(13.5, FontWeight::MEDIUM).min_w_0().truncate().text_color(f.soft).child(what)),
                 1.,
                 0.,
@@ -928,8 +1101,8 @@ impl Profile {
             .child(rise(kicker, b.out(0.08, 0.9), 12.))
             .child(title)
             .children(original.map(|o| rise(o, b.out(0.24, 0.9), 12.)))
-            .child(rise(figures.mt(px(28.)), b.out(0.32, 0.9), 14.))
-            .child(rise(actions.mt(px(30.)), b.out(0.4, 0.9), 16.))
+            .child(rise(figures.mt(px(24.)), b.out(0.32, 0.9), 14.))
+            .child(rise(actions.mt(px(26.)), b.out(0.4, 0.9), 16.))
             .children(saved.map(|s| rise(s.mt(px(20.)), b.out(0.48, 0.9), 10.)))
     }
 
@@ -1252,7 +1425,7 @@ impl Profile {
     fn echo_panel(&self, a: &ArtistContext, data: &Value, lk: &Look, mo: &Mo, tb: &Beat, live: &Live, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let overview = self.sections.tab == Tab::Overview;
         let panel_id = if overview { "artist-panel-overview" } else { "artist-panel-albums" };
-        let mut panel = div().id(panel_id).role(Role::TabPanel).flex().flex_col().pt(px(64.));
+        let mut panel = div().id(panel_id).role(Role::TabPanel).flex().flex_col().pt(px(56.));
         if overview {
             panel = panel.child(rise(self.echo_biography(a, data, lk, mo, w, cx), tb.out(0.05, 0.9), 18.));
         }
@@ -1542,7 +1715,6 @@ impl Profile {
                     .child(
                         row()
                             .gap(px(8.))
-                            .when(now, |d| d.child(eq_bars(accent, 11., live.playing, mo).flex_shrink_0()))
                             .child(hei(15., FontWeight::SEMIBOLD).line_height(px(21.)).min_w_0().truncate().text_color(mix(k.ink, accent, hv.max(now_k))).child(title.clone())),
                     )
                     .when(!meta.is_empty(), |d| d.child(hei(13., FontWeight::NORMAL).min_w_0().truncate().text_color(k.mute).child(meta)));

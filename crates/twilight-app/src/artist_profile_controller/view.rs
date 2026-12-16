@@ -32,6 +32,7 @@ fn label(s: &str) -> &str {
         "ncm" => "网易云音乐",
         "qq" => "QQ 音乐",
         "public-artwork" => "公开图片",
+        "apple" => "Apple Music",
         n => n,
     }
 }
