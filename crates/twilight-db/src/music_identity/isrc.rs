@@ -12,7 +12,8 @@
 //! * An artist credit is confirmed when an ISRC-proven recording credits exactly one artist
 //!   under the file's spelling (credited name, artist name, or one of its MusicBrainz aliases).
 //!   Only when none of those match exactly may the writing differ, and then only in
-//!   punctuation and spacing, word order, or Han script (米津玄师 = 米津玄師).
+//!   punctuation and spacing, word order, or Han script (米津玄师 = 米津玄師), and failing
+//!   that, by an alias, group or label in brackets after the name ("ryo (supercell)" = "ryo").
 //!   Combined credits ("A feat. B" as one artist) never match a single artist.
 //!
 //! A file whose tags carry no usable ISRC may be anchored by its audio instead: AcoustID
@@ -20,7 +21,7 @@
 //! at least 0.8 count, the recording must run as long as the file (±4 s), and several
 //! remaining recordings stay unresolved unless exactly one sits at the file's place on a
 //! release. From there releases and artist credits follow the same rules as above.
-use super::explicit::{self, ACTIVE, Claim, Matcher, SCOPE, Verdict, norm};
+use super::explicit::{self, ACTIVE, Claim, Matcher, SCOPE, Verdict, alike, norm};
 use super::*;
 use rusqlite::Transaction;
 use serde_json::json;
@@ -882,6 +883,19 @@ impl<'a> Judge<'a> {
                         .map(|c| (c.id.as_str(), (c.name.as_str(), "artist_spelling")))
                         .collect();
                 }
+                if hits.is_empty() {
+                    hits = r
+                        .credits
+                        .iter()
+                        .filter(|c| {
+                            [&c.credited, &c.name]
+                                .into_iter()
+                                .chain(&c.aliases)
+                                .any(|n| alike(s.name(i), n))
+                        })
+                        .map(|c| (c.id.as_str(), (c.name.as_str(), "artist_bracket_alias")))
+                        .collect();
+                }
                 if hits.len() != 1 {
                     continue;
                 }
@@ -944,7 +958,7 @@ fn credits_file(s: &Source, r: &MbRecording) -> bool {
                 [&c.credited, &c.name]
                     .into_iter()
                     .chain(&c.aliases)
-                    .any(|x| norm(x) == key || same_spelling(&want, &spellings(x)))
+                    .any(|x| norm(x) == key || same_spelling(&want, &spellings(x)) || alike(n, x))
             })
     })
 }

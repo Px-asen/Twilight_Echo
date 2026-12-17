@@ -94,6 +94,7 @@ impl SettingsPageView {
             "metadataHistory" => "metadata-history",
             "metadataNcmFallback" => "metadata-ncm-fallback",
             "metadataAcoustid" => "metadata-acoustid",
+            "metadataFanart" => "metadata-fanart",
             "unloadHiddenMainWindow" => "unload-hidden-main-window",
             "hardwareAcceleration" => "hardware-acceleration",
             _ => key,

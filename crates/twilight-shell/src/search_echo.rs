@@ -25,12 +25,14 @@ fn motion_on(w: &Window, cx: &App) -> bool {
 // ---------------------------------------------------------------------------------------------
 
 fn accent(kind: StreamingSearchKind, p: Paper) -> Hsla {
-    match kind {
+    let c = match kind {
         StreamingSearchKind::Songs => p.selected,
         StreamingSearchKind::Albums => hex(if p.dark { 0xc9aaff } else { 0x7041ad }),
         StreamingSearchKind::Playlists => hex(if p.dark { 0xffa37e } else { 0xbc442a }),
         StreamingSearchKind::Artists => hex(if p.dark { 0x79d8c1 } else { 0x077565 }),
-    }
+    };
+    // Each kind keeps its own hue; the look sets how strong the hues are.
+    Hsla { s: (c.s * twilight_ui::nova::chroma()).clamp(0., 1.), ..c }
 }
 
 /// Text that sits on a solid accent.
@@ -63,9 +65,9 @@ impl Ink {
             page,
             ink,
             dark,
-            mute: mix(ink, page, 0.42),
-            soft: mix(ink, page, 0.2),
-            hair: ink.opacity(if dark { 0.12 } else { 0.1 }),
+            mute: mix(ink, page, twilight_ui::nova::mute(0.42)),
+            soft: mix(ink, page, twilight_ui::nova::mute(0.2)),
+            hair: ink.opacity(twilight_ui::nova::hair(if dark { 0.12 } else { 0.1 })),
             field: mix(page, ink, if dark { 0.06 } else { 0.04 }),
             lift: if dark { mix(page, ink, 0.08) } else { mix(page, gpui::white(), 0.8) },
         }
@@ -83,11 +85,12 @@ pub(super) struct Tone {
 }
 
 fn tone(accent: Hsla, p: Paper) -> Tone {
+    let tint = twilight_ui::nova::tint();
     Tone {
         accent,
         on: on_color(accent),
-        wash: accent.opacity(if p.dark { 0.14 } else { 0.1 }),
-        paper: mix(p.page, accent, if p.dark { 0.1 } else { 0.08 }),
+        wash: accent.opacity((if p.dark { 0.14 } else { 0.1 }) * tint.clamp(0.25, 1.6)),
+        paper: mix(p.page, accent, (if p.dark { 0.1 } else { 0.08 }) * tint),
         solid: mix(p.page, accent, if p.dark { 0.18 } else { 0.11 }),
     }
 }
@@ -210,17 +213,19 @@ fn rise(el: Div, k: f32, dist: f32) -> AnyElement {
 }
 
 fn hei(size: f32, weight: FontWeight) -> Div {
+    let size = twilight_ui::nova::text(size);
     div()
-        .font_family(HEI)
-        .font_weight(weight)
+        .font_family(twilight_ui::nova::hei())
+        .font_weight(twilight_ui::nova::weight(weight))
         .text_size(px(size))
-        .line_height(px((size * 1.45).round()))
+        .line_height(px((size * twilight_ui::nova::leading(1.45)).round()))
 }
 
 fn figure(size: f32, weight: FontWeight) -> Div {
+    let size = twilight_ui::nova::text(size);
     div()
-        .font_family(NUM)
-        .font_weight(weight)
+        .font_family(twilight_ui::nova::num())
+        .font_weight(twilight_ui::nova::weight(weight))
         .text_size(px(size))
         .line_height(px((size * 1.1).round()))
         .whitespace_nowrap()
@@ -695,7 +700,7 @@ pub(super) fn header(
     let (_, hint) = prompt(kind, locale);
     let narrow = width < 600.;
     let small = narrow || mo.vh < 620.;
-    let title_size: f32 = if small { 34. } else { 50. };
+    let title_size: f32 = twilight_ui::nova::title(if small { 34. } else { 50. });
     let line = (title_size * 1.2).round();
     let title_gap = line + if small { 18. } else { 26. };
     // Balance the empty view between the title bar and the persistent player, not the screen edges.
@@ -958,10 +963,10 @@ pub(super) fn header(
                 .items_center()
                 .justify_center()
                 .whitespace_nowrap()
-                .font_family(HEI)
+                .font_family(twilight_ui::nova::hei())
                 .text_size(px(title_size))
                 .line_height(px(line))
-                .font_weight(FontWeight::EXTRA_BOLD)
+                .font_weight(twilight_ui::nova::weight(FontWeight::EXTRA_BOLD))
                 .text_color(ink.ink)
                 .opacity(((spread - 0.6) / 0.4).clamp(0., 1.))
                 .child(translated_target(
@@ -987,8 +992,8 @@ pub(super) fn header(
                 .gap(px(12.))
                 .opacity(1. - spread / 0.35)
                 .child(
-                    hei(32., FontWeight::EXTRA_BOLD)
-                        .line_height(px(44.))
+                    hei(twilight_ui::nova::title(32.), FontWeight::EXTRA_BOLD)
+                        .line_height(px(twilight_ui::nova::text(twilight_ui::nova::title(44.))))
                         .text_color(ink.ink)
                         .child(l(locale, "搜索", "Search")),
                 )
@@ -1079,7 +1084,11 @@ fn horizon(
             let half = ww * 0.46 * line_k;
             stroke_line(w, o, &[(mid - half, base + 0.5), (mid + half, base + 0.5)], false, 1., hair.opacity(fade));
 
-            let pitch = 13.;
+            // The skyline is ornament; the sun and the baseline stay without it.
+            if !twilight_ui::nova::halftone() {
+                return;
+            }
+            let pitch = twilight_ui::nova::pitch(13.);
             let reach = ww * 0.46;
             let tall = (base * 0.55).min(150.);
             let sun_d = r / reach;
@@ -1108,7 +1117,7 @@ fn horizon(
                         continue;
                     }
                     let f = 1. - j as f32 / (count as f32 + 1.);
-                    let poly = circle_pts(x, y, 2.7 * f.powf(0.6), 14);
+                    let poly = circle_pts(x, y, twilight_ui::nova::dot(2.7 * f.powf(0.6)), 14);
                     if heat > 0.45 && j + 4 >= count {
                         bright.push(poly);
                     } else {
@@ -1271,8 +1280,8 @@ fn tabs(
         .max_w(px(width))
         .mx_auto()
         .gap(px(10.))
-        .mt(px(18.))
-        .mb(px(16.))
+        .mt(px(twilight_ui::nova::space(18.)))
+        .mb(px(twilight_ui::nova::space(16.)))
         .child(group)
         .child(picker)
 }
@@ -1323,7 +1332,7 @@ pub(super) fn source_menu(menu: Stateful<Div>, p: Paper) -> Stateful<Div> {
     menu.min_w(px(208.))
         .p(px(6.))
         .gap(px(2.))
-        .rounded(px(22.))
+        .rounded(twilight_ui::nova::rad(22.))
         .border_color(ink.hair)
         .bg(ink.lift)
         .shadow(vec![
@@ -1374,7 +1383,7 @@ pub(super) fn source_option(
         .h(px(40.))
         .px(px(12.))
         .gap(px(10.))
-        .rounded(px(16.))
+        .rounded(twilight_ui::nova::rad(16.))
         .bg(if selected {
             tn.wash
         } else {
@@ -1461,7 +1470,7 @@ pub(super) fn blank(
         .pb(px(40.))
         .child(marks)
         .child(rise(
-            hei(22., FontWeight::BOLD)
+            hei(twilight_ui::nova::title(22.), FontWeight::BOLD)
                 .mt(px(26.))
                 .text_color(ink.ink)
                 .child(title.to_owned()),
@@ -1582,7 +1591,7 @@ pub(super) fn pager(
         .items_end()
         .justify_center()
         .child(figure(15., FontWeight::BOLD).text_color(ink.ink).child(lead))
-        .child(figure(13., FontWeight::MEDIUM).font_family(HEI).text_color(ink.mute).child(rest));
+        .child(figure(13., FontWeight::MEDIUM).font_family(twilight_ui::nova::hei()).text_color(ink.mute).child(rest));
     let previous = button(
         "search-previous",
         l(locale, "上一页", "Previous"),
@@ -1645,13 +1654,13 @@ pub(super) fn stage(
     let mo = Mo::entrance(format!("search-echo-stage-{}", item.key), motion_on(w, cx), w, cx);
     let b = mo.beat(Some(mo.enter));
     let small = viewport <= 640.;
-    let edge = if small {
+    let edge = twilight_ui::nova::tile(if small {
         112.
     } else if viewport <= 920. {
         148.
     } else {
         176.
-    };
+    });
     let pad = if small { 20. } else { 28. };
     let album = item.kind == StreamingSearchKind::Albums;
     let artist = item.kind == StreamingSearchKind::Artists;
@@ -1735,20 +1744,26 @@ pub(super) fn stage(
                     &|x, y| y < hh - 0.5 && clear_of_corners(x, y, 0.5, ww, hh, 28.),
                 );
             }
+            // The halftone band is ornament under the title; the sun and its orbits stay.
+            if !twilight_ui::nova::halftone() {
+                return;
+            }
+            let pitch = twilight_ui::nova::pitch(11.);
+            let rows = ((55. / pitch).round() as usize).max(1);
             let x0 = ww * 0.28;
             let mut polys = Vec::new();
-            for row in 0..5 {
-                let y = hh - 9. - row as f32 * 11.;
+            for row in 0..rows {
+                let y = hh - 9. - row as f32 * pitch;
                 let mut x = x0;
                 while x < ww - 6. {
                     let u = (x - x0) / (ww - x0);
                     let gate = ((sweep * 1.25 - u) * 5.).clamp(0., 1.);
-                    let rr = 2.4 * u.powf(1.1) * (1. - row as f32 * 0.17) * gate;
+                    let rr = twilight_ui::nova::dot(2.4 * u.powf(1.1) * (1. - (row as f32 * pitch / 11.) * 0.17) * gate);
                     let inside = ((x - c.0).powi(2) + (y - c.1).powi(2)).sqrt() < r + 5.;
                     if rr > 0.25 && !inside && clear_of_corners(x, y, rr, ww, hh, 28.) {
                         polys.push(circle_pts(x, y, rr, 12));
                     }
-                    x += 11.;
+                    x += pitch;
                 }
             }
             fill_polys(w, o, &polys, speckle);
@@ -1812,7 +1827,7 @@ pub(super) fn stage(
                     .left(px(edge * 0.2 + 32. * slide))
                     .top(px(edge * 0.1))
                     .size(px(edge * 0.8))
-                    .rounded(px(14.))
+                    .rounded(twilight_ui::nova::rad(14.))
                     .bg(far),
             )
             .child(
@@ -1821,7 +1836,7 @@ pub(super) fn stage(
                     .left(px(edge * 0.1 + 16. * slide))
                     .top(px(edge * 0.05))
                     .size(px(edge * 0.9))
-                    .rounded(px(14.))
+                    .rounded(twilight_ui::nova::rad(14.))
                     .bg(near),
             );
     }
@@ -1847,13 +1862,14 @@ pub(super) fn stage(
             )),
     );
 
-    let title_size = if small {
+    let title_size = twilight_ui::nova::title(if small {
         28.
     } else if viewport <= 920. {
         36.
     } else {
         44.
-    };
+    });
+    let figure_size = twilight_ui::nova::title(28.);
     let mut figure_row = div().flex().flex_wrap().items_end().gap(px(28.)).mt(px(4.));
     for (n, (value, unit)) in figures.iter().enumerate() {
         let count = b.out(0.22 + n as f32 * 0.07, 1.5);
@@ -1866,8 +1882,8 @@ pub(super) fn stage(
                 .gap(px(7.))
                 .child(div().pb(px(8.)).child(posed(glyph(n % 4, a, 9.), mark_k.max(0.01), 0., 0.)))
                 .child(
-                    figure(28., FontWeight::BOLD)
-                        .min_w(px(digits * 28. * 0.6))
+                    figure(figure_size, FontWeight::BOLD)
+                        .min_w(px(digits * twilight_ui::nova::text(figure_size) * 0.6))
                         .text_color(ink.ink)
                         .child(format!("{}", (value * count).round() as u64)),
                 )
@@ -1919,7 +1935,7 @@ pub(super) fn stage(
         ))
         .child(rise(
             hei(title_size, FontWeight::EXTRA_BOLD)
-                .line_height(px((title_size * 1.18).round()))
+                .line_height(px((twilight_ui::nova::text(title_size) * 1.18).round()))
                 .text_color(ink.ink)
                 .truncate()
                 .child(item.title.clone()),
@@ -1956,7 +1972,7 @@ pub(super) fn stage(
         .w_full()
         .flex_shrink_0()
         .mb(px(6.))
-        .rounded(px(28.))
+        .rounded(twilight_ui::nova::rad(28.))
         .bg(tn.paper)
         .overflow_hidden()
         .child(backdrop)
@@ -2012,7 +2028,7 @@ pub(super) fn song_head(locale: UiLocale, album_width: f32, duration_width: f32,
         .items_center()
         .border_b_1()
         .border_color(ink.hair)
-        .font_family(HEI)
+        .font_family(twilight_ui::nova::hei())
         .text_size(px(12.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(ink.mute)
@@ -2162,10 +2178,11 @@ pub(super) fn song_row(
                 .text_color(mix(ink.mute, ink.soft, hv))
                 .child(c.duration),
         );
+    let row_h = twilight_ui::nova::row(64.);
     let row = row
         .relative()
-        .h(px(64.))
-        .rounded(px(16.))
+        .h(px(row_h))
+        .rounded(twilight_ui::nova::rad(16.))
         .bg(bg)
         .on_hover(track_hover(&over))
         .child(index)
@@ -2179,7 +2196,7 @@ pub(super) fn song_row(
                 div()
                     .absolute()
                     .left_0()
-                    .top(px(32. - 12. * sel))
+                    .top(px(row_h / 2. - 12. * sel))
                     .w(px(3.))
                     .h(px(24. * sel))
                     .rounded_full()
@@ -2203,7 +2220,7 @@ pub(super) fn song_row(
                 div()
                     .absolute()
                     .inset_0()
-                    .rounded(px(16.))
+                    .rounded(twilight_ui::nova::rad(16.))
                     .border_2()
                     .border_color(tint.opacity(0.65)),
             )
@@ -2330,7 +2347,7 @@ pub(super) fn card(
                     .right(px(art * 0.14))
                     .top(px(-12. - 5. * hv))
                     .h(px(art * 0.5))
-                    .rounded(px(12.))
+                    .rounded(twilight_ui::nova::rad(12.))
                     .bg(far),
             )
             .child(
@@ -2340,7 +2357,7 @@ pub(super) fn card(
                     .right(px(art * 0.07))
                     .top(px(-6. - 2.5 * hv))
                     .h(px(art * 0.5))
-                    .rounded(px(12.))
+                    .rounded(twilight_ui::nova::rad(12.))
                     .bg(near),
             )
             .child(div().absolute().top_0().left_0().child(posed(
@@ -2379,7 +2396,7 @@ pub(super) fn card(
         .p(px(4.))
         .border_2()
         .border_color(Hsla::transparent_black())
-        .rounded(px(18.))
+        .rounded(twilight_ui::nova::rad(18.))
         .focus_visible(move |s| s.border_color(a.opacity(0.6)).bg(tn.wash))
         .on_hover(track_hover(&over))
         .child(block)

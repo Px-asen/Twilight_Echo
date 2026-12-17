@@ -244,7 +244,7 @@ fn kit(pal: &WorkspacePalette, p: &Page) -> Kit {
         ink,
         muted: pal.fg_muted,
         faint: tint(pal.fg_muted, 0.62),
-        line: ink.opacity(if dark { 0.09 } else { 0.075 }),
+        line: ink.opacity(crate::nova::hair(if dark { 0.09 } else { 0.075 })),
         card: if dark { white().opacity(0.045) } else { white() },
         well: if dark { white().opacity(0.06) } else { ink.opacity(0.045) },
         hover: if dark { white().opacity(0.1) } else { ink.opacity(0.08) },
@@ -875,12 +875,12 @@ fn tnum() -> gpui::FontFeatures {
 
 /// Figures set in Inter with tabular digits.
 fn num(el: Div) -> Div {
-    el.font_family(NUM).font_features(tnum())
+    el.font_family(crate::nova::num()).font_features(tnum())
 }
 
 fn card(k: &Kit) -> Div {
     div()
-        .rounded(px(24.))
+        .rounded(crate::nova::rad(24.))
         .bg(k.card)
         .shadow(lift(k.dark))
         .p(px(22.))
@@ -899,8 +899,8 @@ fn heading(k: &Kit, title: impl Into<SharedString>, aside: Option<String>) -> Di
         .child(
             div()
                 .text_size(px(18.))
-                .line_height(px(24.))
-                .font_weight(FontWeight::SEMIBOLD)
+                .line_height(px(crate::nova::leading(24.).round()))
+                .font_weight(crate::nova::weight(FontWeight::SEMIBOLD))
                 .text_color(k.ink)
                 .whitespace_nowrap()
                 .child(title.into()),
@@ -909,7 +909,7 @@ fn heading(k: &Kit, title: impl Into<SharedString>, aside: Option<String>) -> Di
 }
 
 fn caption(k: &Kit, text: impl Into<SharedString>) -> Div {
-    div().text_size(px(13.)).line_height(px(20.)).text_color(k.muted).child(text.into())
+    div().text_size(px(13.)).line_height(px(crate::nova::leading(20.).round())).text_color(k.muted).child(text.into())
 }
 
 /// A quiet statement chip with a coloured dot.
@@ -944,7 +944,7 @@ fn figure(k: &Kit, value: impl Into<SharedString>, unit: impl Into<SharedString>
                 .flex()
                 .items_baseline()
                 .gap(px(5.))
-                .child(num(div()).text_size(px(26.)).line_height(px(32.)).font_weight(FontWeight::SEMIBOLD).text_color(k.ink).whitespace_nowrap().child(value.into()))
+                .child(num(div()).text_size(px(crate::nova::title(26.))).line_height(px(crate::nova::title(32.))).font_weight(FontWeight::SEMIBOLD).text_color(k.ink).whitespace_nowrap().child(value.into()))
                 .child(div().text_size(px(12.5)).text_color(k.muted).whitespace_nowrap().child(unit.into())),
         )
 }
@@ -1275,7 +1275,7 @@ impl AudioWorkspaceView {
                 let text = crate::l(locale, p.zh, p.en);
                 let run = gpui::TextRun {
                     len: text.len(),
-                    font: gpui::Font { family: HEI.into(), weight: FontWeight::SEMIBOLD, ..Default::default() },
+                    font: gpui::Font { family: crate::nova::hei(), weight: FontWeight::SEMIBOLD, ..Default::default() },
                     color: k.ink,
                     background_color: None,
                     underline: None,
@@ -1557,8 +1557,8 @@ impl AudioWorkspaceView {
             .child(div().child("·"))
             .child(div().child(crate::l(locale, page.group_zh, page.group_en)));
         let title = div()
-            .text_size(px(if compact { 34. } else { 42. }))
-            .line_height(px(if compact { 42. } else { 52. }))
+            .text_size(px(crate::nova::title(if compact { 34. } else { 42. })))
+            .line_height(px(crate::nova::title(if compact { 42. } else { 52. })))
             .font_weight(FontWeight::BOLD)
             .text_color(wh)
             .whitespace_nowrap()
@@ -1585,7 +1585,7 @@ impl AudioWorkspaceView {
                     .text_color(wh.opacity(0.94))
                     .max_w(px(320.))
                     .child(div().size(px(6.)).flex_shrink_0().rounded_full().bg(if i == 0 { ink.spark } else { wh.opacity(0.7) }))
-                    .child(num(div()).font_family(HEI).min_w_0().truncate().child(fact)),
+                    .child(num(div()).font_family(crate::nova::hei()).min_w_0().truncate().child(fact)),
                 kf,
                 f.travel(10.),
             ));
@@ -1678,7 +1678,7 @@ impl AudioWorkspaceView {
             .flex()
             .items_center()
             .gap(px(12.))
-            .rounded(px(18.))
+            .rounded(crate::nova::rad(18.))
             .bg(dot.opacity(if k.dark { 0.12 } else { 0.08 }))
             .child(
                 div()
@@ -1739,7 +1739,7 @@ impl AudioWorkspaceView {
                 .text_color(fg)
                 .whitespace_nowrap()
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-                .when_some(detail, |d, s| d.child(num(div()).font_family(HEI).text_color(tint(fg, 0.72)).child(s)));
+                .when_some(detail, |d, s| d.child(num(div()).font_family(crate::nova::hei()).text_color(tint(fg, 0.72)).child(s)));
             flow = flow.child(rise(step, kk, f.travel(8.)));
             if i + 1 < count {
                 flow = flow.child(div().opacity(kk).child(glyph(Glyph::Arrow, 14., k.faint)));
@@ -1785,34 +1785,40 @@ impl AudioWorkspaceView {
 
         let body: AnyElement = match model.active_tab {
             AudioWorkspaceTab::Overview => self.nova_overview(&f, &k, &pal, locale, spectrum.as_ref(), window, cx).into_any_element(),
-            AudioWorkspaceTab::Equalizer => self
-                .render_equalizer_tab(window, cx, &pal)
-                .when(model.eq_mode == EqMode::Parametric, |el| el.child(self.render_opra_browser(&pal, locale, window, cx)))
+            // The stock equalizer pads itself by 28px; nudge it by the look's margin so its edge
+            // keeps lining up with the other tabs.
+            AudioWorkspaceTab::Equalizer => div()
+                .mx(px(crate::nova::margin(28.) - 28.))
+                .child(self.render_equalizer_tab(window, cx, &pal))
                 .into_any_element(),
             AudioWorkspaceTab::DspRack => self.nova_rack(&f, &k, &pal, locale, window, cx).into_any_element(),
             AudioWorkspaceTab::Output => self.nova_output(&f, &k, &pal, locale, window, cx).into_any_element(),
             AudioWorkspaceTab::Library => self.nova_library(&f, &k, &pal, locale, window, cx).into_any_element(),
         };
 
+        let gutter = crate::nova::margin(28.);
         let column = div()
             .w_full()
-            .max_w(px(1280.))
+            .max_w(px(crate::nova::column(1280.)))
             .mx_auto()
             .flex()
             .flex_col()
-            .gap(px(18.))
-            .pt(px(20.))
+            .gap(px(crate::nova::space(18.)))
+            .pt(px(crate::nova::space(20.)))
             .pb(px(44.))
-            .child(div().px(px(28.)).child(bar))
-            .child(div().px(px(28.)).child(hero))
-            .when(notice, |d| d.child(div().px(px(28.)).child(rise(self.nova_notice(&k, locale), f.out(0.12, 0.7), f.travel(10.)))))
+            .child(div().px(px(gutter)).child(bar))
+            .child(div().px(px(gutter)).child(hero))
+            .when(notice, |d| d.child(div().px(px(gutter)).child(rise(self.nova_notice(&k, locale), f.out(0.12, 0.7), f.travel(10.)))))
             .when(open_sig, |d| {
-                d.child(div().px(px(28.)).child(rise(self.nova_signal_path(&sig_frame, &k, locale, &facts), sig_frame.out(0., 0.6), sig_frame.travel(12.))))
+                d.child(div().px(px(gutter)).child(rise(self.nova_signal_path(&sig_frame, &k, locale, &facts), sig_frame.out(0., 0.6), sig_frame.travel(12.))))
             })
             .child(rise(body, f.out(0.14, 0.75), f.travel(24.)));
         settle(&f, window);
 
-        let mut root = div().id(self.id.clone()).size_full().overflow_y_scroll().bg(pal.bg).font_family(HEI).child(column);
+        // The theme's app surface may already be translucent, so the look's sheet scales its own
+        // alpha once rather than through `paper`, which would square it.
+        let paper = pal.bg.opacity(crate::nova::sheet());
+        let mut root = div().id(self.id.clone()).size_full().overflow_y_scroll().bg(paper).font_family(crate::nova::hei()).child(column);
         use gpui::Refineable as _;
         root.style().refine(&self.style);
         root.into_any_element()

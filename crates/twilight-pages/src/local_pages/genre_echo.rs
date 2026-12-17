@@ -180,12 +180,14 @@ struct Slot {
 
 /// Plate width, row height and gap for the shelf's width.
 fn plate_metrics(cw: f32) -> (f32, f32, f32) {
+    // The look's cover scale widens the natural plate, so bigger plates make fewer per row.
+    let tile = |unit: f32| twilight_ui::nova::tile(unit).min(cw);
     if cw < 560. {
-        (cw * 0.62, 132., 14.)
+        (tile(cw * 0.62), 132., 14.)
     } else if cw < 900. {
-        ((cw / 3.6).clamp(220., 330.), 150., 18.)
+        (tile((cw / 3.6).clamp(220., 330.)), 150., 18.)
     } else {
-        ((cw / 3.6).clamp(220., 330.), 164., 18.)
+        (tile((cw / 3.6).clamp(220., 330.)), 164., 18.)
     }
 }
 
@@ -339,12 +341,12 @@ impl LocalPagesView {
         let width_state = w.use_keyed_state("gn-echo-width", cx, |_, _| 0f32);
         let measured = *width_state.read(cx);
         let vw = w.viewport_size().width.as_f32();
-        let pad = (vw * 0.042).clamp(20., 64.);
-        let cw = if measured > 1. && measured <= vw { measured } else { (vw.min(1440.) - pad * 2.).max(1.) };
+        let pad = twilight_ui::nova::margin((vw * 0.042).clamp(20., 64.));
+        let cw = if measured > 1. && measured <= vw { measured } else { (vw.min(twilight_ui::nova::column(1440.)) - pad * 2.).max(1.) };
 
         let scroll = self.genre_scroll.clone();
         // The ribbon is in view: it may breathe with the music.
-        let live = -scroll.offset().y.as_f32() < 76. + 260.;
+        let live = -scroll.offset().y.as_f32() < twilight_ui::nova::space(76.) + 260.;
         if board.is_playing && shown.iter().any(|t| board.playing.as_deref() == Some(t.name.as_str())) {
             board.mo.want.set(true);
         }
@@ -390,13 +392,13 @@ impl LocalPagesView {
 
         let ws = width_state.clone();
         let inner = div()
-            .max_w(px(1440.))
+            .max_w(px(twilight_ui::nova::column(1440.)))
             .mx_auto()
             .w_full()
             .px(px(pad))
-            .pt(px(76.))
+            .pt(px(twilight_ui::nova::space(76.)))
             .pb(px(136.))
-            .font_family(HEI)
+            .font_family(twilight_ui::nova::hei())
             .text_color(k.ink)
             .flex()
             .flex_col()
@@ -415,16 +417,16 @@ impl LocalPagesView {
                 .h(px(0.)),
             )
             .child(head)
-            .child(div().mt(px(30.)).child(tools))
-            .when_some(add_band, |d, band| d.child(div().mt(px(14.)).child(band)))
-            .when_some(workspace, |d, ws| d.child(div().mt(px(14.)).child(ws)))
-            .child(div().mt(px(30.)).child(body));
+            .child(div().mt(px(twilight_ui::nova::space(30.))).child(tools))
+            .when_some(add_band, |d, band| d.child(div().mt(px(twilight_ui::nova::space(14.))).child(band)))
+            .when_some(workspace, |d, ws| d.child(div().mt(px(twilight_ui::nova::space(14.))).child(ws)))
+            .child(div().mt(px(twilight_ui::nova::space(30.))).child(body));
         let near = scroll.bounds().contains(&w.mouse_position()) && w.mouse_position().x > scroll.bounds().right() - px(18.);
         board.mo.schedule(w);
         div()
             .relative()
             .size_full()
-            .bg(k.page)
+            .bg(twilight_ui::nova::paper(k.page))
             .on_children_prepainted(|b, w, cx| {
                 if let Some(first) = b.first() {
                     twilight_ui::audit::record(format!("window:{:?}:genre-viewport", w.window_handle().window_id()), vec![*first], cx);
@@ -485,7 +487,7 @@ impl Board {
                 .child(hei(15., FontWeight::SEMIBOLD).line_height(px(26.)).whitespace_nowrap().text_color(tn.accent).child(format!("{state} {name}")));
         }
 
-        let ts = if narrow { 40. } else { 52. };
+        let ts = twilight_ui::nova::title(if narrow { 40. } else { 52. });
         let title = hei(ts, FontWeight::BOLD).line_height(px((ts * 1.15).round())).text_color(k.ink).child(l(locale, "流派", "Genres"));
         let words = div().flex().flex_col().gap(px(8.)).min_w_0().child(rise(title, b.out(0.04, 0.9), 22.)).child(rise(facts, b.out(0.16, 0.9), 14.));
         let pills = rise(div().flex().flex_wrap().gap(px(10.)).child(self.new_pill(view, w, cx)).child(self.workspace_pill(view, w, cx)), b.out(0.3, 0.9), 12.);
@@ -538,13 +540,14 @@ impl Board {
         let tagged = counts.iter().sum::<usize>().max(1) as f32;
         let grow = b.lin(0.16, 1.5);
         let play_k = glide("gn-echo-play", if self.is_playing { 1. } else { 0. }, 0.7, mo, w, cx);
-        if live && play_k > 0.001 {
+        // The playing segment's dance is ambient; it holds still when the look turns that off.
+        if live && play_k > 0.001 && twilight_ui::nova::ambient() {
             mo.want.set(true);
         }
         let hovers: Vec<(Entity<Hover>, f32)> = (0..n).map(|i| hover(format!("gn-echo-hv-bar-{i}"), mo, w, cx)).collect();
         let any_hv = hovers.iter().map(|h| h.1).fold(0., f32::max);
         let featured = self.preview.read(cx).clone();
-        let clock = mo.clock;
+        let clock = mo.loop_clock();
         let top0 = RIBBON_TIP - 4.;
         let mut x = 0.;
         let mut parts: Vec<AnyElement> = Vec::with_capacity(n + 2);
@@ -1038,7 +1041,7 @@ impl Board {
             .aria_label(l(locale, "添加新流派", "Add a genre"))
             .w_full()
             .p(px(18.))
-            .rounded(px(26.))
+            .rounded(twilight_ui::nova::rad(26.))
             .bg(mix(k.field, wash, 0.6))
             .flex()
             .flex_col()
@@ -1135,12 +1138,17 @@ impl Board {
                     w.paint_quad(fill(Bounds::new(point(px(o.0 + x - r), px(o.1 + y - r)), size(d, d)), c).corner_radii(px(r)));
                 };
                 if empty {
-                    let step = 13.;
+                    // Dotted paper is pure ornament; the look can turn it off.
+                    if !twilight_ui::nova::halftone() {
+                        return;
+                    }
+                    let step = twilight_ui::nova::pitch(13.);
+                    let dot_r = twilight_ui::nova::dot(1.1);
                     let mut y = step;
                     while y < bh - 4. {
                         let mut x = step;
                         while x < bw - 4. {
-                            quad(w, x, y, 1.1, grid_c);
+                            quad(w, x, y, dot_r, grid_c);
                             x += step;
                         }
                         y += step;
@@ -1151,7 +1159,9 @@ impl Board {
                 if ink_in <= 0.001 {
                     return;
                 }
-                let n = 18usize;
+                // The card's only picture of its cover until hovered, so it prints whatever the
+                // look; its density re-screens the same square.
+                let n = ((bh / twilight_ui::nova::pitch(bh / 18.)).round() as usize).max(1);
                 let p = bh / n as f32;
                 let left = bw - bh;
                 for j in 0..n {
@@ -1166,7 +1176,7 @@ impl Board {
                             continue;
                         }
                         let ink = screen.at((i as f32 + 0.5) / n as f32, (j as f32 + 0.5) / n as f32, inv);
-                        let r = p * 0.48 * (ink * fade).clamp(0., 1.).sqrt() * ink_in;
+                        let r = twilight_ui::nova::dot(p * 0.48 * (ink * fade).clamp(0., 1.).sqrt() * ink_in);
                         if r < 0.4 || !clear_of_corners(x, y, r, bw, bh, radius) {
                             continue;
                         }
@@ -1354,6 +1364,11 @@ impl Board {
         let skyline = canvas(
             |_, _, _| (),
             move |bnd, _, w, _| {
+                // A dotted ornament on the empty state; the look can turn it off. Its pitch is
+                // the mark's fixed size, so only the dots scale.
+                if !twilight_ui::nova::halftone() {
+                    return;
+                }
                 let o = (bnd.origin.x.as_f32(), bnd.origin.y.as_f32());
                 let p = 7.;
                 let heights = [3., 6., 4., 8., 5., 7., 2.];
@@ -1362,7 +1377,7 @@ impl Board {
                     let level = h * e;
                     let x = i as f32 * p * 3.;
                     for j in 0..level.ceil() as usize {
-                        let r = p * 0.44 * (level - j as f32).clamp(0., 1.).sqrt();
+                        let r = twilight_ui::nova::dot(p * 0.44 * (level - j as f32).clamp(0., 1.).sqrt());
                         if r < 0.4 {
                             continue;
                         }
@@ -1410,7 +1425,7 @@ impl Board {
             .w_full()
             .py(px(60.))
             .px(px(32.))
-            .rounded(px(STAGE_RADIUS))
+            .rounded(twilight_ui::nova::rad(STAGE_RADIUS))
             .bg(k.field)
             .flex()
             .flex_col()

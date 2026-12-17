@@ -324,7 +324,7 @@ impl Ui<'_> {
                     ))
                     .child(self.btn(
                         "provider",
-                        "在线 Provider",
+                        "在线歌词",
                         "插件源",
                         Cmd::Prefer(Source::Provider),
                         enabled && !d.loading,
@@ -675,10 +675,28 @@ impl Ui<'_> {
         m
     }
 }
-impl Render for Deck {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = &ActiveThemeState::global(cx).palette;
-        let (dark, accent) = self
+
+impl<'a> Ui<'a> {
+    fn new(d: &'a Deck, window: &Window, cx: &Context<Deck>) -> Self {
+        let p = &ActiveThemeState::for_window(window, cx)
+            .unwrap_or_else(|| ActiveThemeState::global(cx))
+            .palette;
+        let v = cx.weak_entity();
+        // Only Classic puts the deck on dark glass over immersive lyrics.
+        // Nova keeps the same opaque window surface as the rest of the console.
+        if twilight_shell::echo::nova(window, cx) {
+            return Self {
+                d,
+                v,
+                ink: p.fg,
+                muted: p.fg_muted,
+                line: p.card_border,
+                well: p.subtle_bg,
+                card: p.card_bg,
+                accent: p.primary,
+            };
+        }
+        let (dark, accent) = d
             .shell
             .as_ref()
             .and_then(|sh| {
@@ -686,9 +704,9 @@ impl Render for Deck {
                     .ok()
             })
             .unwrap_or((p.is_dark, p.primary));
-        let u = Ui {
-            d: self,
-            v: cx.weak_entity(),
+        Self {
+            d,
+            v,
             ink: rgb(if dark { 0xeef2f7 } else { 0x111827 }).into(),
             muted: rgb(if dark { 0x9aa3b2 } else { 0x6b7280 }).into(),
             line: rgba(if dark { 0xe2e8f019 } else { 0x0f172a15 }).into(),
@@ -703,9 +721,16 @@ impl Render for Deck {
                 rgb(0xffffff).into()
             },
             accent,
-        };
+        }
+    }
+}
+
+impl Render for Deck {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let u = Ui::new(self, window, cx);
         let enabled = !self.id().is_empty() && !self.busy;
         col()
+            .text_color(u.ink)
             .w_full()
             .gap(px(10.))
             .child(u.quick(enabled))
@@ -731,6 +756,43 @@ impl Render for Deck {
                     )),
             )
     }
+}
+
+#[cfg(all(test, feature = "visual-tests"))]
+#[gpui::test]
+fn immersive_lyrics_follow_the_console_surface(cx: &mut gpui::TestAppContext) {
+    use twilight_theme::{ThemeMode, presets::BuiltInThemePresetId};
+
+    cx.update(ActiveThemeState::init_global);
+    let shell = cx.new(|_| {
+        let mut shell = twilight_shell::AppShellView::new(&Default::default());
+        shell.model.window.immersive = true;
+        shell.model.theme_mode = ThemeMode::Light;
+        shell
+    });
+    let deck = cx.add_window(|_, _| {
+        let mut d = Deck::new(None, Arc::new(|_| {}));
+        d.shell = Some(shell.downgrade());
+        d
+    });
+    deck.update(cx, |d, window, cx| {
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            let theme = ActiveThemeState::from_preset(
+                BuiltInThemePresetId::TwilightEchoDefault,
+                mode,
+                false,
+            );
+            let p = &theme.palette;
+            let expected = (p.fg, p.fg_muted, p.card_bg, p.subtle_bg);
+            ActiveThemeState::set_window_theme(window.window_handle().window_id(), theme, cx);
+            let ui = Ui::new(d, window, cx);
+            assert_eq!((ui.ink, ui.muted, ui.card, ui.well), expected);
+        }
+        cx.set_global(twilight_ui::ClassicFrontend(true));
+        let glass = Ui::new(d, window, cx);
+        assert!(glass.ink.l > 0.8 && glass.card.a < 0.2);
+    })
+    .unwrap();
 }
 
 impl Ui<'_> {

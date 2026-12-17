@@ -10,6 +10,7 @@ pub mod native_style;
 pub mod error;
 pub mod layout;
 pub mod modes;
+pub mod nova_look;
 pub mod presets;
 pub mod tokens;
 pub mod workshop;
@@ -60,6 +61,11 @@ pub use color::{
     composite_theme_color, create_theme_accent_token_overrides, ensure_theme_text_contrast,
     evaluate_contrast_guard, is_theme_color, mix_theme_colors, parse_theme_rgb,
     theme_contrast_ratio, theme_relative_luminance, theme_rgb_to_hex,
+};
+pub use nova_look::{
+    MAX_NOVA_LOOK_PRESETS, NOVA_FONT_HEI, NOVA_FONT_NUM, NOVA_FULL_WIDTH, NOVA_STOCK_WIDTH, NovaAccentSource, NovaColorPair, NovaLook,
+    NovaLookPreset, NovaPuckStyle, NovaSidebarFill, built_in_nova_looks, normalize_nova_look_presets,
+    nova_ranges,
 };
 pub use css::{
     CssDiagnostic, CssDiagnosticSeverity, CssDiagnosticSource, ExtractedDataUri, ExtractedThemeCss,

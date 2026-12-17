@@ -398,6 +398,49 @@ fn artist_spellings_must_match_a_credit_of_the_proven_recording() {
 }
 
 #[test]
+fn a_name_with_an_alias_in_brackets_matches_the_name_alone() {
+    let db = TwilightDb::open_in_memory().unwrap();
+    add(
+        &db,
+        File {
+            credits: &[
+                ("ryo (supercell)", "y1"),
+                ("黒魔", "y2"),
+                ("かぐや (CV: 夏吉ゆうこ)", "y3"),
+                ("Carol (feat. Dan)", "y4"),
+            ],
+            ..file("s8", "r8", "a8", "JPAAA2400008", 200.0)
+        },
+    );
+    let mut d = MbData::default();
+    d.isrcs.insert(
+        "JPAAA2400008".into(),
+        vec![recording(
+            9,
+            200_000,
+            "JPAAA2400008",
+            vec![
+                credit(30, "ryo", "ryo", &[]),
+                credit(31, "supercell", "supercell", &[]),
+                credit(32, "黒魔 (Chroma)", "黒魔", &["Chroma"]),
+                credit(33, "かぐや", "かぐや", &[]),
+                credit(34, "夏吉ゆうこ", "夏吉ゆうこ", &[]),
+                credit(35, "Carol", "Carol", &[]),
+            ],
+            vec![on(108, 208, 1, 1)],
+        )],
+    );
+    isrc::confirm(&db, ALL, &d, 10).unwrap();
+    // The name before the brackets is the artist; the group in them is not.
+    assert_eq!(mb_ref(&db, "y1"), Some(mbid(30)));
+    assert_eq!(evidence(&db, "y1")["matches"], json!(["artist_bracket_alias", "isrc"]));
+    assert_eq!(mb_ref(&db, "y2"), Some(mbid(32)));
+    // A voice actor or a featured artist in brackets makes the credit someone else's.
+    assert_eq!(state(&db, "y3"), None);
+    assert_eq!(state(&db, "y4"), None);
+}
+
+#[test]
 fn musicbrainz_ids_attach_to_store_identities() {
     let db = library(true);
     apple::confirm(&db, ALL, &AppleCredits::new(), 10).unwrap();

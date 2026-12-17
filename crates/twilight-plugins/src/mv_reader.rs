@@ -20,7 +20,42 @@ struct MediaStatus {
 
 /// Only an actual HTTP response qualifies, never validation or file I/O errors.
 pub fn media_http_status(error: &io::Error) -> Option<u16> {
-    Some(error.get_ref()?.downcast_ref::<MediaStatus>()?.status)
+    let cause = error.get_ref()?;
+    if let Some(range) = cause.downcast_ref::<MediaRangeFailure>() {
+        return media_http_status(&range.cause);
+    }
+    Some(cause.downcast_ref::<MediaStatus>()?.status)
+}
+
+/// Range coordinates and counts are safe to log; never retain the signed URL.
+#[derive(Debug, thiserror::Error)]
+#[error("{cause}")]
+pub struct MediaRangeFailure {
+    pub start: u64,
+    pub end: u64,
+    pub status: Option<u16>,
+    pub received: usize,
+    #[source]
+    cause: io::Error,
+}
+impl MediaRangeFailure {
+    pub fn from_io(error: &io::Error) -> Option<&Self> {
+        error.get_ref()?.downcast_ref()
+    }
+
+    pub fn retryable(&self) -> bool {
+        matches!(self.status, Some(408 | 500 | 502 | 503 | 504))
+            || matches!(
+                self.cause.kind(),
+                io::ErrorKind::ConnectionAborted | io::ErrorKind::UnexpectedEof | io::ErrorKind::TimedOut
+            )
+    }
+
+    pub fn renewable(&self) -> bool {
+        // A 200 on a later range or an inconsistent 206 is never fed to the
+        // decoder. Only a new, independently verified grant can resume it.
+        self.retryable() || matches!(self.status, Some(200 | 206 | 401 | 403 | 404 | 410))
+    }
 }
 
 fn invalid(s: &'static str) -> io::Error {
@@ -87,6 +122,7 @@ enum Storage {
 pub struct MediaReader {
     grant: GrantedMedia,
     len: u64,
+    range_timeout: Option<std::time::Duration>,
     storage: Mutex<Storage>,
 }
 impl GrantedMedia {
@@ -119,7 +155,7 @@ impl GrantedMedia {
                 .http
                 .media_get(&url, &headers)
                 .await
-                .map_err(|_| io::Error::other("media request failed"))?};
+                .map_err(|_| io::Error::new(io::ErrorKind::ConnectionAborted, "media request failed"))?};
             if !response.status().is_redirection() {
                 if !matches!(response.status().as_u16(), 200 | 206) {
                     return Err(io::Error::other(MediaStatus {
@@ -159,7 +195,13 @@ impl GrantedMedia {
         Err(invalid("too many media redirects"))
     }
 }
-async fn page(mut r: Response, start: u64, end: u64, limit: u64) -> io::Result<(Page, u64)> {
+async fn page(
+    mut r: Response,
+    start: u64,
+    end: u64,
+    limit: u64,
+    received: &mut usize,
+) -> io::Result<(Page, u64)> {
     let range = field(&r, "content-range")
         .and_then(|v| v.strip_prefix("bytes "))
         .and_then(|v| v.split_once('/'))
@@ -183,15 +225,16 @@ async fn page(mut r: Response, start: u64, end: u64, limit: u64) -> io::Result<(
     while let Some(c) = r
         .chunk()
         .await
-        .map_err(|_| io::Error::other("failed to read media range"))?
+        .map_err(|_| io::Error::new(io::ErrorKind::UnexpectedEof, "failed to read media range"))?
     {
+        *received += c.len();
         if bytes.len() + c.len() > count {
             return Err(invalid("oversized media range"));
         }
         bytes.extend_from_slice(&c);
     }
     if bytes.len() != count {
-        return Err(invalid("short media range"));
+        return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "short media range"));
     }
     Ok((Page { start, bytes }, total))
 }
@@ -202,7 +245,8 @@ impl MediaReader {
         let limit = grant.kind.max();
         let (len, store) = if response.status().as_u16() == 206 {
             let ver = validator(&response);
-            let (first, len) = page(response, 0, PAGE - 1, limit).await?;
+            let mut received = 0;
+            let (first, len) = page(response, 0, PAGE - 1, limit, &mut received).await?;
             (
                 len,
                 Storage::Ranges {
@@ -236,11 +280,84 @@ impl MediaReader {
         Ok(Self {
             grant,
             len,
+            range_timeout: None,
             storage: Mutex::new(store),
         })
     }
     pub fn byte_len(&self) -> u64 {
         self.len
+    }
+
+    pub fn with_range_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.range_timeout = Some(timeout);
+        self
+    }
+
+    /// A refreshed URL may select a different encoding. Check the cached page
+    /// adjacent to the gap (or the last page read before a seek) before reuse.
+    pub async fn verify_resume(&self, old: &Self, offset: u64) -> io::Result<()> {
+        if self.len != old.len {
+            return Err(invalid("renewed media size changed"));
+        }
+        let (start, bytes, version) = {
+            let storage = old.storage.lock().await;
+            let Storage::Ranges { pages, validator } = &*storage else {
+                return Err(invalid("no media range to verify"));
+            };
+            let anchor = pages.iter()
+                .find(|p| p.start + p.bytes.len() as u64 == offset)
+                .or_else(|| pages.back())
+                .ok_or_else(|| invalid("no media range to verify"))?;
+            (anchor.start, anchor.bytes.clone(), validator.clone())
+        };
+        if let Some(tag) = version.as_deref() {
+            let storage = self.storage.lock().await;
+            if !matches!(&*storage, Storage::Ranges { validator, .. } if validator.as_deref() == Some(tag)) {
+                return Err(invalid("renewed media validator changed"));
+            }
+        }
+        let mut check = vec![0; bytes.len()];
+        let n = self.read_at(start, &mut check).await?;
+        if n != bytes.len() || check != bytes {
+            return Err(invalid("renewed media bytes changed"));
+        }
+        Ok(())
+    }
+
+    async fn fetch_page(&self, start: u64, version: Option<&str>) -> io::Result<Page> {
+        let end = (start + PAGE - 1).min(self.len - 1);
+        let mut status = None;
+        let mut received = 0;
+        let fetch = async {
+            let r = self.grant.request(start, end, version).await?;
+            status = Some(r.status().as_u16());
+            if status != Some(206)
+                || version.is_some() && validator(&r).as_deref().is_some_and(|v| Some(v) != version)
+            {
+                return Err(invalid("media representation changed during playback"));
+            }
+            let (p, len) = page(r, start, end, self.grant.kind.max(), &mut received).await?;
+            if len != self.len {
+                return Err(invalid("media size changed during playback"));
+            }
+            Ok(p)
+        };
+        let result = match self.range_timeout {
+            Some(limit) => tokio::time::timeout(limit, fetch).await.unwrap_or_else(|_| {
+                Err(io::Error::new(io::ErrorKind::TimedOut, "media range timed out"))
+            }),
+            None => fetch.await,
+        };
+        result.map_err(|cause| {
+            let failure = MediaRangeFailure {
+                start,
+                end,
+                status: status.or_else(|| media_http_status(&cause)),
+                received,
+                cause,
+            };
+            io::Error::new(failure.cause.kind(), failure)
+        })
     }
     pub async fn read_at(&self, offset: u64, out: &mut [u8]) -> io::Result<usize> {
         if let Some(p)=&self.grant.selfhost{p.check(&self.grant.url).map_err(|_|invalid("自建服务器媒体授权已失效"))?;}
@@ -267,21 +384,7 @@ impl MediaReader {
                 let target = if let Some(index) = idx {
                     pages.remove(index).unwrap()
                 } else {
-                    let end = (offset + PAGE - 1).min(self.len - 1);
-                    let r = self.grant.request(offset, end, version.as_deref()).await?;
-                    if r.status().as_u16() != 206
-                        || version.is_some()
-                            && validator(&r)
-                                .as_ref()
-                                .is_some_and(|v| Some(v) != version.as_ref())
-                    {
-                        return Err(invalid("media representation changed during playback"));
-                    }
-                    let (p, len) = page(r, offset, end, self.grant.kind.max()).await?;
-                    if len != self.len {
-                        return Err(invalid("media size changed during playback"));
-                    }
-                    p
+                    self.fetch_page(offset, version.as_deref()).await?
                 };
                 let i = (offset - target.start) as usize;
                 let take = n.min(target.bytes.len() - i);

@@ -293,7 +293,7 @@ impl Render for Library {
             .pr(px(pad + scroll_gutter))
             .text_color(p.fg)
             .when(self.main_recent && !p.is_dark,|d|d.bg(p.card_bg))
-            .when_some(echo_page, |d, page| d.bg(page));
+            .when_some(echo_page, |d, page| d.bg(twilight_ui::nova::paper(page)));
         if let Some(d) = &self.detail {
             let state = d.list.clone();
             let scroll = state.clone();

@@ -7,7 +7,8 @@
 //! * An artist credit needs an exact spelling proof as well. One proof is that the store
 //!   artist's sole credits across the library use only this spelling (and the credit is
 //!   either sole or the primary one). The other is that the store's song page lists exactly
-//!   one artist under this spelling.
+//!   one artist under this spelling, or, when none has it, exactly one under the same name
+//!   with or without an alias in brackets after it ("黒魔 (Chroma)" = "黒魔").
 //! * Combined or split credits ("A feat. B" stored as one artist) stay unresolved rather
 //!   than borrowing the primary artist's ID.
 //!
@@ -238,18 +239,27 @@ fn prove(
                     match credits.get(&t.song) {
                         // The page must describe this file's song, whose primary is `atID`.
                         Some(list) if list.first().is_some_and(|c| &c.id == at) => {
-                            let hits: BTreeMap<&str, &str> = list
+                            let mut how = "apple_song_credit";
+                            let mut hits: BTreeMap<&str, &str> = list
                                 .iter()
                                 .filter(|c| norm(&c.name) == key)
                                 .map(|c| (c.id.as_str(), c.name.as_str()))
                                 .collect();
+                            if hits.is_empty() {
+                                how = "apple_song_credit_alias";
+                                hits = list
+                                    .iter()
+                                    .filter(|c| explicit::alike(&c.name, name))
+                                    .map(|c| (c.id.as_str(), c.name.as_str()))
+                                    .collect();
+                            }
                             if hits.len() == 1 {
                                 let (credit, spelled) = hits.into_iter().next().unwrap();
                                 let page = song_page(&AppleLookup {
                                     song_id: t.song.clone(),
                                     storefront: t.storefront.clone(),
                                 });
-                                found.add(credit, sid, "apple_song_credit", Some((spelled, page)));
+                                found.add(credit, sid, how, Some((spelled, page)));
                             }
                         }
                         Some(_) => {}
@@ -341,7 +351,9 @@ impl Matcher for Apple<'_> {
     }
 }
 fn claim(kind: CatalogKind, p: Proof) -> Claim {
-    let rule = if p.matches.contains("apple_song_credit") {
+    let rule = if p.matches.contains("apple_song_credit")
+        || p.matches.contains("apple_song_credit_alias")
+    {
         CREDIT_RULE
     } else {
         FILE_RULE

@@ -156,7 +156,7 @@ impl RenderOnce for Console {
             HifiPanelTab::Tools => tools::page(&ctx, w, cx),
             HifiPanelTab::Lyrics => vec![lyrics_page(&ctx, self.lyrics)],
         };
-        let body = div().w_full().flex().flex_col().gap(px(12.)).children(
+        let body = div().w_full().flex().flex_col().gap(px(twilight_ui::nova::space(12.))).children(
             blocks
                 .into_iter()
                 .enumerate()
@@ -178,7 +178,7 @@ impl RenderOnce for Console {
                 body: body.into_any_element(),
                 policy_ms: self.policy_ms,
             })
-            .children(extensions.map(|e| div().w_full().mt(px(12.)).child(e)));
+            .children(extensions.map(|e| div().w_full().mt(px(twilight_ui::nova::space(12.))).child(e)));
 
         let contents = div()
             .relative()
@@ -212,7 +212,7 @@ impl RenderOnce for Console {
             .flex_col()
             .w(px(width))
             .h(px(self.bounds.height))
-            .bg(p.page)
+            .bg(twilight_ui::nova::paper(p.page))
             .overflow_hidden()
             .shadow(vec![BoxShadow {
                 color: gpui::black().opacity(if p.dark { 0.42 } else { 0.09 }),
@@ -225,7 +225,7 @@ impl RenderOnce for Console {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(12.))
+                    .gap(px(twilight_ui::nova::space(12.)))
                     .px(px(16.))
                     .pt(px(16.))
                     .flex_shrink_0()
@@ -315,16 +315,19 @@ fn hero(
     cx: &mut App,
 ) -> AnyElement {
     let en = locale == AppLocale::EnUs;
-    let wave = drive("hifi-nova-wave", 0.1 * amp, mo, w, cx);
-    let ripple = drive("hifi-nova-ripple", 2.1 * amp, mo, w, cx);
-    let spin = drive("hifi-nova-spin", 0.42 * amp, mo, w, cx);
-    let sonar = drive("hifi-nova-sonar", 0.62 * amp.max(if play.buffering { 0.6 } else { 0. }), mo, w, cx);
+    // The card's loops run at the look's pace, and hold still when it turns ambient motion off;
+    // the sonar still sweeps while buffering.
+    let amb = if twilight_ui::nova::ambient() { amp * twilight_ui::nova::pace() } else { 0. };
+    let wave = drive("hifi-nova-wave", 0.1 * amb, mo, w, cx);
+    let ripple = drive("hifi-nova-ripple", 2.1 * amb, mo, w, cx);
+    let spin = drive("hifi-nova-spin", 0.42 * amb, mo, w, cx);
+    let sonar = drive("hifi-nova-sonar", 0.62 * amb.max(if play.buffering { 0.6 } else { 0. }), mo, w, cx);
     let opened = mo.beat(Some(run("hifi-nova-hero", 0, w, cx)));
 
     let khz = h.sample_rate_hz as f32 / 1000.;
     let shown = glide("hifi-nova-khz", khz, 0.7, mo, w, cx) * expo(opened.lin(0.08, 1.1).powf(0.7));
     let number = if h.sample_rate_hz >= 1000 { format!("{shown:.1}") } else { "--.-".into() };
-    let size = (width * 0.17).clamp(52., 76.);
+    let size = twilight_ui::nova::title((width * 0.17).clamp(52., 76.));
 
     let status = if !play.present {
         tr(locale, "等待信号", "Waiting for signal")
@@ -426,7 +429,7 @@ fn hero(
     let card = div()
         .relative()
         .w_full()
-        .rounded(px(28.))
+        .rounded(twilight_ui::nova::rad(28.))
         .bg(p.hero)
         .overflow_hidden()
         .child(field)
@@ -496,12 +499,15 @@ fn halftone(
     spectrum: &[f32],
     glow: Hsla,
 ) {
-    let gap = 11.;
+    if !twilight_ui::nova::halftone() {
+        return;
+    }
+    let gap = twilight_ui::nova::pitch(11.);
     let (cols, rows) = ((bw / gap).ceil() as i32 + 1, (bh / gap).ceil() as i32 + 1);
     let centre = (bw - 58., 58.);
     let band = (wave.fract() * 1.7) - 0.35;
     let (mut dim, mut lit): (Vec<Pts>, Vec<Pts>) = (vec![], vec![]);
-    let maxr = gap * 0.36;
+    let maxr = twilight_ui::nova::dot(gap * 0.36);
     for r in 0..rows {
         for c in 0..cols {
             let x = c as f32 * gap + if r % 2 == 1 { gap / 2. } else { 0. };
@@ -720,7 +726,7 @@ fn extensions_card(c: &Ctx, items: &[PlayerExtensionButton], w: &mut Window, cx:
                     .gap(px(12.))
                     .px(px(14.))
                     .py(px(12.))
-                    .rounded(px(18.))
+                    .rounded(twilight_ui::nova::rad(18.))
                     .bg(mix(p.field, p.hover_field(), hv))
                     .child(
                         div()

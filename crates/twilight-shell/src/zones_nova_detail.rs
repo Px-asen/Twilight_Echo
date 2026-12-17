@@ -157,7 +157,7 @@ pub(super) fn zone(nz: &Nz, z: &ZoneDeviceCard, beat: &Beat, w: &mut Window, cx:
     div()
         .flex()
         .flex_col()
-        .gap(px(26.))
+        .gap(px(twilight_ui::nova::space(26.)))
         .w_full()
         .child(head)
         .child(figures)
@@ -247,7 +247,7 @@ pub(super) fn group(nz: &Nz, g: &SyncGroupCard, beat: &Beat, w: &mut Window, cx:
     div()
         .flex()
         .flex_col()
-        .gap(px(26.))
+        .gap(px(twilight_ui::nova::space(26.)))
         .w_full()
         .child(head)
         .child(figures)
@@ -336,7 +336,7 @@ fn figures(p: &Pal, figs: Vec<Fig>, beat: &Beat) -> AnyElement {
                     .flex()
                     .items_baseline()
                     .gap(px(5.))
-                    .child(figure(30., FontWeight::SEMIBOLD).text_color(f.tone.unwrap_or(p.ink)).child(text))
+                    .child(figure(twilight_ui::nova::title(30.), FontWeight::SEMIBOLD).text_color(f.tone.unwrap_or(p.ink)).child(text))
                     .when(!f.unit.is_empty(), |d| {
                         d.child(hei(13., FontWeight::MEDIUM).text_color(p.mute).whitespace_nowrap().child(f.unit))
                     }),
@@ -495,7 +495,7 @@ fn signal(
                 .relative()
                 .w_full()
                 .flex()
-                .rounded(px(18.))
+                .rounded(twilight_ui::nova::rad(18.))
                 .bg(mix(p.field.opacity(0.), p.field, hv.max(0.6 * fk)))
                 .child(fill());
             if narrow {
@@ -619,13 +619,13 @@ fn signal(
             .gap(px(16.))
             .px(px(18.))
             .py(px(16.))
-            .rounded(px(20.))
+            .rounded(twilight_ui::nova::rad(20.))
             .bg(tone.opacity(if p.dark { 0.1 } else { 0.07 }))
             .child(
                 div()
                     .size(px(40.))
                     .flex_shrink_0()
-                    .rounded(px(13.))
+                    .rounded(twilight_ui::nova::rad(13.))
                     .bg(p.lift)
                     .flex()
                     .items_center()
@@ -822,14 +822,14 @@ fn queue(
                 .gap(px(14.))
                 .px(px(12.))
                 .py(px(9.))
-                .rounded(px(18.))
+                .rounded(twilight_ui::nova::rad(18.))
                 .when(is_current, |d| d.bg(p.wash))
                 .child(div().w(px(22.)).flex().justify_center().flex_shrink_0().child(lead))
                 .child(
                     div()
                         .size(px(44.))
                         .flex_shrink_0()
-                        .rounded(px(12.))
+                        .rounded(twilight_ui::nova::rad(12.))
                         .child(CoverImg::new(item.cover_url.clone(), px(44.), px(12.)).fallback_slot(ThemeIconSlot::PlaybackQueue)),
                 )
                 .child(
@@ -946,7 +946,7 @@ fn queue(
             .flex_col()
             .gap(px(12.))
             .p(px(18.))
-            .rounded(px(22.))
+            .rounded(twilight_ui::nova::rad(22.))
             .bg(p.paper)
             .child(hei(14., FontWeight::BOLD).text_color(p.ink).child(nz.t("从曲库载入新队列", "Load a new queue from Library")))
             .child(
@@ -1114,7 +1114,7 @@ fn processing(
             .gap(px(10.))
             .px(px(14.))
             .py(px(13.))
-            .rounded(px(18.))
+            .rounded(twilight_ui::nova::rad(18.))
             .bg(p.field)
             .when(locked || !dsp.eq_enabled, |d| d.opacity(0.55))
             .child(
@@ -1478,7 +1478,7 @@ fn alignment(nz: &Nz, g: &SyncGroupCard, inspected: &str, beat: &Beat, w: &mut W
                 .gap(px(14.))
                 .px(px(12.))
                 .py(px(10.))
-                .rounded(px(20.))
+                .rounded(twilight_ui::nova::rad(20.))
                 .bg(mix(mix(p.field.opacity(0.), p.field, hv), p.wash, pk))
                 .child(who)
                 .child(
@@ -1612,7 +1612,7 @@ fn automix(nz: &Nz, g: &SyncGroupCard, mode: &str, _beat: &Beat, w: &mut Window,
             .flex_col()
             .gap(px(10.))
             .p(px(14.))
-            .rounded(px(20.))
+            .rounded(twilight_ui::nova::rad(20.))
             .bg(mix(mix(p.field, p.hover_field(), hv), p.wash, ak))
             .child(fill())
             .when(ak > 0.01, |d| {
@@ -1620,7 +1620,7 @@ fn automix(nz: &Nz, g: &SyncGroupCard, mode: &str, _beat: &Beat, w: &mut Window,
                     div()
                         .absolute()
                         .inset_0()
-                        .rounded(px(20.))
+                        .rounded(twilight_ui::nova::rad(20.))
                         .border(px(2.))
                         .border_color(p.accent.opacity(ak)),
                 )

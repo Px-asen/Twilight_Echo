@@ -4,7 +4,7 @@ use crate::error::{TaeError, TaeResult};
 use crate::ffi::Engine;
 use crate::types::{
     AudioProcessingSettings, DitherMode, DspGraphConfig, DspGraphStatus, DspNode, DspNodeType,
-    EqBand, LoudnessAnalysisOptions, OutputStageConfig, ResampleFilter, ResamplerQuality,
+    DsdMode, EqBand, LoudnessAnalysisOptions, OutputStageConfig, PlaybackInfo, ResampleFilter, ResamplerQuality,
     TargetSampleRate, TargetSampleRateMode,
 };
 use crate::vst3::Vst3CatalogService;
@@ -175,6 +175,7 @@ struct OrchestratorState {
     pinned_scene_id: Option<String>,
     active_scene_id: Option<String>,
     active_scene_dirty: bool,
+    scene_waiting_for_pcm: bool,
     ack_timeout: Duration,
 }
 
@@ -205,6 +206,7 @@ impl DspOrchestrator {
                 pinned_scene_id: None,
                 active_scene_id: None,
                 active_scene_dirty: false,
+                scene_waiting_for_pcm: false,
                 ack_timeout: Duration::from_millis(500),
             }),
         }
@@ -279,6 +281,20 @@ impl DspOrchestrator {
     pub fn take_active_scene_dirty(&self) -> bool {
         let mut st = self.state.lock();
         std::mem::take(&mut st.active_scene_dirty)
+    }
+
+    /// Reconcile the live rack, not the saved scene template, after a route or track change.
+    pub fn sync_scene_transport(&self, info: &PlaybackInfo) -> TaeResult<()> {
+        let mut st = self.state.lock();
+        let id = st.active_scene_id.as_ref().or(st.pinned_scene_id.as_ref());
+        let scene = id.and_then(|id| st.scenes.iter().find(|s| &s.id == id));
+        let wait = scene_uses_dsp(&st.processing, &st.graph, scene)
+            && needs_dsd_pcm_fallback(info, st.processing.dsd_output_mode);
+        if wait != st.scene_waiting_for_pcm {
+            let mut rack = Self::snapshot_locked(&st);
+            self.apply_locked(&mut st, &mut rack.processing, &mut rack.graph, false)?;
+        }
+        Ok(())
     }
 
     /// Resolves the active scene given optional device stable ID and track genre.
@@ -422,20 +438,28 @@ impl DspOrchestrator {
                 st.direct_restore_rate.unwrap_or(previous)
             })?;
         }
-        let applied = (|| -> TaeResult<DspGraphStatus> {
+        let applied = (|| -> TaeResult<(DspGraphStatus, bool)> {
             let (effective, overlay) = compensated_payload(processing, graph, st.compensation.as_ref());
-            let scene=scene_id.and_then(|id|st.scenes.iter().find(|s|s.id==id));
-            let source_dsd=self.engine.playback_info()?.is_dsd;
-            let (effective_graph,requires_pcm,_)=project_scene_graph(&effective,overlay.as_ref().unwrap_or(graph),scene,source_dsd);
-            let effective=if requires_pcm {let mut bypass=effective.clone();bypass.dsp_enabled=false;effective_processing_for_payload(&bypass)}else{effective};
+            let scene = scene_id.and_then(|id| st.scenes.iter().find(|s| s.id == id));
+            let info = self.engine.playback_info()?;
+            let (effective_graph, requires_pcm, _) =
+                project_scene_graph(&effective, overlay.as_ref().unwrap_or(graph), scene, &info);
+            let effective = if requires_pcm {
+                let mut bypass = effective;
+                bypass.dsp_enabled = false;
+                effective_processing_for_payload(&bypass)
+            } else {
+                effective
+            };
             self.engine.apply_dsp_state(rev, &effective, &effective_graph, "replace", scene_id)?;
-            Ok(if wait_ack {
+            let status = if wait_ack {
                 self.engine.wait_dsp_revision(rev, st.ack_timeout)?
             } else {
                 self.engine.dsp_graph_status()?
-            })
+            };
+            Ok((status, requires_pcm))
         })();
-        let status = match applied {
+        let (status, requires_pcm) = match applied {
             Ok(status) => status,
             Err(e) => {
                 if let Some(previous) = previous {
@@ -448,6 +472,7 @@ impl DspOrchestrator {
             st.direct_restore_rate = processing.direct_mode.then_some(previous);
         }
         st.submitted_revision = rev;
+        st.scene_waiting_for_pcm = requires_pcm;
         st.processing = processing.clone();
         st.graph = graph.clone();
         st.active_scene_dirty = false;
@@ -791,20 +816,59 @@ fn sync_processing_and_direct_mode(
     }
 }
 
-/// Keep authored scenes intact while a DSD source awaits explicit per-scene PCM consent.
-/// Returns the graph sent to the engine, consent still required, and consent applied.
-pub fn project_scene_graph(processing:&AudioProcessingSettings,graph:&DspGraphConfig,scene:Option<&DspScene>,source_dsd:bool)->(DspGraphConfig,bool,bool) {
-    let o=&graph.output_stage;
-    let active=graph.nodes.iter().any(|n|n.enabled&&n.node_type!=DspNodeType::LoudnessMeter)
-        ||(o.headroom_enabled&&o.headroom_gain_db.abs()>0.0001)
-        ||o.target_sample_rate_mode!=TargetSampleRateMode::Device||o.target_sample_rate!=TargetSampleRate::Device
-        ||o.resampler_quality!=ResamplerQuality::Native||o.dither!=DitherMode::Off;
-    let candidate=source_dsd&&scene.is_some()&&active;
-    let applied=candidate&&scene.is_some_and(|s|s.extra.get("allowDsdPcmFallback")==Some(&Value::Bool(true)))&&processing.dsd_output_mode==crate::DsdMode::Pcm;
-    let required=candidate&&!applied;
-    let bypass=required||processing.direct_mode||!processing.dsp_enabled;
-    let projected=if bypass {DspGraphConfig{version:graph.version,enabled:true,..Default::default()}}else{graph.clone()};
-    (projected,required,applied)
+/// The engine also sets `is_dsd` for PCM modulated to DSD *after* processing.
+/// A multibit source in that path still has a PCM rack. Zero means unknown.
+fn dsd_source(info: &PlaybackInfo) -> bool {
+    (info.is_dsd || info.output_info.is_dsd) && info.source_bit_depth <= 1
+}
+
+fn transport(info: &PlaybackInfo) -> &str {
+    if info.dsd_mode.is_empty() { &info.output_info.dsd_mode } else { &info.dsd_mode }
+}
+
+pub fn dsd_passthrough(info: &PlaybackInfo) -> bool {
+    dsd_source(info) && matches!(transport(info), "native" | "dop")
+}
+
+/// `is_dsd` survives conversion. Only a confirmed PCM path or an explicit PCM
+/// selection permits a scene to run without interrupting a DSD transport.
+pub fn needs_dsd_pcm_fallback(info: &PlaybackInfo, requested: DsdMode) -> bool {
+    dsd_source(info) && requested != DsdMode::Pcm && transport(info) != "pcm"
+}
+
+fn scene_uses_dsp(
+    processing: &AudioProcessingSettings,
+    graph: &DspGraphConfig,
+    scene: Option<&DspScene>,
+) -> bool {
+    if scene.is_none() || processing.direct_mode || !processing.dsp_enabled {
+        return false;
+    }
+    let o = &graph.output_stage;
+    graph.nodes.iter().any(|n| n.enabled && n.node_type != DspNodeType::LoudnessMeter)
+        || (o.headroom_enabled && o.headroom_gain_db.abs() > 0.0001)
+        || o.target_sample_rate_mode != TargetSampleRateMode::Device
+        || o.target_sample_rate != TargetSampleRate::Device
+        || o.resampler_quality != ResamplerQuality::Native
+        || o.dither != DitherMode::Off
+}
+
+/// Effective graph, whether a switch to PCM needs confirmation, and whether
+/// the active DSD scene uses the PCM path. No permission is written on fallback.
+pub fn project_scene_graph(
+    processing: &AudioProcessingSettings,
+    graph: &DspGraphConfig,
+    scene: Option<&DspScene>,
+    info: &PlaybackInfo,
+) -> (DspGraphConfig, bool, bool) {
+    let candidate = dsd_source(info) && scene_uses_dsp(processing, graph, scene);
+    let required = candidate && needs_dsd_pcm_fallback(info, processing.dsd_output_mode);
+    let projected = if required || processing.direct_mode || !processing.dsp_enabled {
+        DspGraphConfig { version: graph.version, enabled: true, ..Default::default() }
+    } else {
+        graph.clone()
+    };
+    (projected, required, candidate && !required)
 }
 
 /// Non-destructively merges OPRA bands into the active `equalizer` node (creating one if absent).
@@ -1480,18 +1544,44 @@ mod tests {
     }
 
     #[test]
-    fn dsd_scene_requires_its_own_consent_and_preserves_authored_graph() {
-        let mut scene: DspScene=serde_json::from_value(serde_json::json!({"id":"dsd-scene","name":"DSD","graph":{"version":2,"nodes":[{"id":"cross","type":"crossfeed","enabled":true,"params":{"strength":0.35}}]}})).unwrap();
-        let mut processing=AudioProcessingSettings::default();
-        let (graph,required,applied)=project_scene_graph(&processing,&scene.graph,Some(&scene),true);
-        assert!(required);assert!(!applied);assert!(graph.nodes.is_empty());assert_eq!(scene.graph.nodes.len(),1);
-        processing.dsd_output_mode=crate::DsdMode::Pcm;
-        assert!(project_scene_graph(&processing,&scene.graph,Some(&scene),true).1,"PCM mode alone does not grant this scene consent");
-        scene.extra.insert("allowDsdPcmFallback".into(),true.into());
-        let (graph,required,applied)=project_scene_graph(&processing,&scene.graph,Some(&scene),true);
-        assert!(!required);assert!(applied);assert_eq!(graph,scene.graph);
-        processing.direct_mode=true;
-        assert!(project_scene_graph(&processing,&scene.graph,Some(&scene),true).0.nodes.is_empty());
+    fn dsd_scene_only_requires_confirmation_when_switching_transport() {
+        let mut scene: DspScene = serde_json::from_value(serde_json::json!({
+            "id":"dsd-scene", "name":"DSD", "graph":{"version":2,"nodes":[
+                {"id":"eq","type":"equalizer","params":{"bands":[{"frequency":58,"gain":-8.0}]}}
+            ]}
+        })).unwrap();
+        let mut processing = AudioProcessingSettings::default();
+        let mut info = PlaybackInfo { is_dsd: true, ..Default::default() };
+        for mode in ["native", "dop", "unsupported", ""] {
+            info.dsd_mode = mode.into();
+            let (graph, required, applied) = project_scene_graph(&processing, &scene.graph, Some(&scene), &info);
+            assert!(required && !applied && graph.nodes.is_empty(), "{mode}");
+        }
+        info.dsd_mode = "pcm".into();
+        let project = |p: &AudioProcessingSettings, i: &PlaybackInfo, s: &DspScene| {
+            project_scene_graph(p, &s.graph, Some(s), i)
+        };
+        assert_eq!(project(&processing, &info, &scene), (scene.graph.clone(), false, true));
+        info.dsd_mode = "dop".into();
+        processing.dsd_output_mode = DsdMode::Pcm;
+        assert_eq!(project(&processing, &info, &scene), (scene.graph.clone(), false, true));
+        scene.extra.insert("allowDsdPcmFallback".into(), true.into());
+        processing.dsd_output_mode = DsdMode::Auto;
+        assert!(project(&processing, &info, &scene).1, "old consent cannot override live DoP");
+        info.source_bit_depth = 24;
+        assert_eq!(project(&processing, &info, &scene), (scene.graph.clone(), false, false));
+        assert!(!dsd_passthrough(&info), "PCM modulation happens after the rack");
+        info.source_bit_depth = 1;
+        info.is_dsd = false;
+        info.dsd_mode = "pcm".into();
+        assert_eq!(project(&processing, &info, &scene), (scene.graph.clone(), false, false));
+        info.is_dsd = true;
+        processing.direct_mode = true;
+        assert!(project(&processing, &info, &scene).0.nodes.is_empty());
+        processing.direct_mode = false;
+        processing.dsp_enabled = false;
+        assert!(project(&processing, &info, &scene).0.nodes.is_empty());
+        assert_eq!(scene.graph.nodes.len(), 1);
     }
 
     #[test]

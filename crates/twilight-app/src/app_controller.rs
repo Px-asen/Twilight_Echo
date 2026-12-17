@@ -76,10 +76,10 @@ mod metadata_consent_controller;
 mod onboarding_controller;
 #[path="welcome_controller.rs"] mod welcome_controller;
 pub(crate) use onboarding_controller::reduced_motion;
-#[path="background_assets.rs"]mod background_assets;
+#[path="background_assets.rs"]pub(crate) mod background_assets;
 #[path="mini_preferences.rs"] pub(crate) mod mini_preferences;
 #[path="bar_preferences.rs"]mod bar_preferences;
-#[path="bar_editor.rs"]mod bar_editor;
+#[path="bar_editor.rs"]pub(crate) mod bar_editor;
 #[path = "network_controller.rs"]
 mod network_controller;
 #[path = "shell_notices.rs"]
@@ -578,6 +578,22 @@ pub(crate) struct RenderSharedState {
     pub(crate) dsp_workspace: DspWorkspaceModel,
     pub(crate) appearance_workspace: AppearanceWorkspaceModel,
     pub(crate) settings_workspace: SettingsPageModel,
+    /// The Nova theme editor, shown for 外观 while the Nova look is live.
+    pub(crate) nova_studio: Option<Entity<crate::nova_studio::NovaStudio>>,
+    /// The user asked for the classic theme workshop from the Nova editor.
+    pub(crate) appearance_classic: bool,
+}
+
+impl RenderSharedState {
+    /// Whether 外观 shows the Nova editor rather than the classic workshop.
+    pub(crate) fn nova_studio_shown(&self) -> bool {
+        !self.accounts_open
+            && !self.playing_page_open
+            && self.active_tool == Some(TitleBarTool::Appearance)
+            && !self.appearance_classic
+            && self.nova_studio.is_some()
+            && twilight_ui::nova::live()
+    }
 }
 
 pub struct TourTempGuard(Option<PathBuf>);
@@ -928,7 +944,53 @@ impl TwilightDesktopApp {
             dsp_workspace: bundle.dsp_workspace.clone(),
             appearance_workspace: bundle.appearance_workspace.clone(),
             settings_workspace: bundle.settings_workspace.clone(),
+            nova_studio: None,
+            appearance_classic: false,
         }));
+        if !is_tour_mode {
+            let studio_bar = cx.new(|_| bar_editor::BarEditor::new(runtime.clone(), event_queue.clone(), false));
+            let weak_shared = Arc::downgrade(&shared);
+            let classic_rt = runtime.clone();
+            let open_classic: std::rc::Rc<dyn Fn(&mut App)> = std::rc::Rc::new(move |cx| {
+                if let Some(shared) = weak_shared.upgrade()
+                    && let Ok(mut g) = shared.lock()
+                {
+                    g.appearance_classic = true;
+                    // The Nova editor saves the background and now-playing stage straight to
+                    // settings; an untouched classic draft picks them up so saving there later
+                    // does not put the old ones back.
+                    if !g.appearance_workspace.dirty
+                        && let Some(rt) = classic_rt.as_ref()
+                    {
+                        let s = rt.app().settings().snapshot();
+                        let m = &mut g.appearance_workspace;
+                        m.draft.app_background = s.app_background.clone();
+                        m.now_playing_background = match s.now_playing_background {
+                            twilight_core::NowPlayingBackground::Fluid => "fluid",
+                            twilight_core::NowPlayingBackground::Blur => "blur",
+                            twilight_core::NowPlayingBackground::Solid => "solid",
+                        }
+                        .to_string();
+                        m.now_playing_fluid_speed = s.now_playing_fluid.speed;
+                        m.now_playing_audio_reactive = s.now_playing_fluid.audio_reactive;
+                    }
+                }
+                cx.refresh_windows();
+            });
+            let studio = cx.new(|_| crate::nova_studio::NovaStudio::new(runtime.clone(), studio_bar, open_classic));
+            if let Ok(mut g) = shared.lock() {
+                g.nova_studio = Some(studio);
+            }
+            let weak_shared = Arc::downgrade(&shared);
+            cx.set_global(twilight_ui::nova::OpenNovaStudio(std::rc::Rc::new(move |cx| {
+                if let Some(shared) = weak_shared.upgrade()
+                    && let Ok(mut g) = shared.lock()
+                {
+                    g.appearance_classic = false;
+                }
+                cx.refresh_windows();
+            })));
+        }
 
         let runtime_info = CoreRuntimeInfo::default();
         let mut shell_model = ShellViewModel::default();
@@ -1791,7 +1853,7 @@ impl TwilightDesktopApp {
                     !g.accounts_open && g.playing_page_open,
                     g.imported_id.is_some(),
                     g.network_sources.browsing_profile_id.is_some(),
-                    if !g.accounts_open && g.active_tool == Some(TitleBarTool::Appearance) { appearance_controller::page_dock(&g.appearance_workspace, locale) } else { vec![] },
+                    if !g.accounts_open && g.active_tool == Some(TitleBarTool::Appearance) && !g.nova_studio_shown() { appearance_controller::page_dock(&g.appearance_workspace, locale) } else { vec![] },
                 )
             })
             .unwrap_or((
@@ -1804,9 +1866,10 @@ impl TwilightDesktopApp {
             ));
 
         let is_login = active_page_id == "login" && active_tool.is_none();
-        let appearance_live_window=active_tool==Some(TitleBarTool::Appearance)&&self.shared.lock().is_ok_and(|g|g.appearance_workspace.full_window_preview);
+        let nova_studio_shown = self.shared.lock().is_ok_and(|g| g.nova_studio_shown());
+        let appearance_live_window=active_tool==Some(TitleBarTool::Appearance)&&!nova_studio_shown&&self.shared.lock().is_ok_and(|g|g.appearance_workspace.full_window_preview);
         let hide_player_bar = (playing_open && self.playing_music.read(cx).model.visualizer_open) || is_login
-            || !appearance_live_window && matches!(
+            || !appearance_live_window && !nova_studio_shown && matches!(
                 active_tool,
                 Some(
                     TitleBarTool::Dsp
@@ -2300,6 +2363,16 @@ impl TwilightDesktopApp {
             self.reload_rack_on_entry(cx);
         }
         if tool==Some(TitleBarTool::Appearance){self.begin_appearance_session(cx);}
+        let entering_studio = self.shared.lock().ok().and_then(|mut g| {
+            let entering = tool == Some(TitleBarTool::Appearance) && g.active_tool != tool;
+            if g.active_tool != tool {
+                g.appearance_classic = false;
+            }
+            entering.then(|| g.nova_studio.clone()).flatten()
+        });
+        if let Some(studio) = entering_studio {
+            studio.update(cx, |s, cx| s.begin(cx));
+        }
         if tool == Some(TitleBarTool::Settings) && !self.is_tour_mode {
             self.refresh_settings_projection();
         }
@@ -5486,6 +5559,7 @@ impl Render for TwilightDesktopApp {
         let page_visible = self.shared.lock().is_ok_and(|s| !s.accounts_open
             && !s.playing_page_open
             && (s.active_tool.is_none() || (s.active_tool == Some(TitleBarTool::Appearance)
+                && !s.nova_studio_shown()
                 && s.appearance_workspace.full_window_preview)));
         let home = page_visible && self.shared.lock().is_ok_and(|s| matches!(s.active_page_id.as_str(),"home"|"local-home"));
         if home {
@@ -5708,7 +5782,7 @@ fn render_routed_page_content(
     shell_model: &ShellViewModel,
     geom: &ResolvedShellGeometry,
 ) -> AnyElement {
-    let live=shared.lock().ok().filter(|s|s.active_tool==Some(TitleBarTool::Appearance)&&s.appearance_workspace.full_window_preview).map(|s|s.event_queue.clone());
+    let live=shared.lock().ok().filter(|s|s.active_tool==Some(TitleBarTool::Appearance)&&!s.nova_studio_shown()&&s.appearance_workspace.full_window_preview).map(|s|s.event_queue.clone());
     let page = render_routed_page_inner(shared,shell_model,geom,live.is_some());
     let page = route_motion::wrap(shared, shell_model, page);
     let page = twilight_ui::playback_surface_motion::route(page);
@@ -5725,6 +5799,9 @@ fn render_routed_page_inner(shared:&Arc<Mutex<RenderSharedState>>,shell_model:&S
     if snap.playing_page_open {
         let pm = snap.playing_music_entity.clone();
         return div().size_full().child(pm).into_any_element();
+    }
+    if snap.nova_studio_shown() && let Some(v) = &snap.nova_studio {
+        return div().size_full().min_h_0().pb(px(geom.player_bar.bottom_clearance_px)).child(v.clone()).into_any_element();
     }
 
     if let Some(tool) = snap.active_tool.filter(|t| !appearance_live||*t!=TitleBarTool::Appearance) {

@@ -190,7 +190,7 @@ fn sleep(c: &Ctx, w: &mut Window, cx: &mut App) -> AnyElement {
             .flex()
             .items_end()
             .gap(px(5.))
-            .child(figure(40., FontWeight::BOLD).text_color(p.ink).child(big))
+            .child(figure(twilight_ui::nova::title(40.), FontWeight::BOLD).text_color(p.ink).child(big))
             .child(hei(14., FontWeight::SEMIBOLD).text_color(p.mute).pb(px(4.)).child(unit.to_owned()))
     } else {
         div().child(hei(21., FontWeight::BOLD).text_color(if on { p.ink } else { p.soft }).child(big))
@@ -328,8 +328,8 @@ fn rate(c: &Ctx, w: &mut Window, cx: &mut App) -> AnyElement {
         .flex()
         .items_end()
         .gap(px(3.))
-        .child(figure(40., FontWeight::BOLD).text_color(p.ink).child(num))
-        .child(figure(24., FontWeight::BOLD).text_color(p.accent).pb(px(3.)).child("×"));
+        .child(figure(twilight_ui::nova::title(40.), FontWeight::BOLD).text_color(p.ink).child(num))
+        .child(figure(twilight_ui::nova::title(24.), FontWeight::BOLD).text_color(p.accent).pb(px(3.)).child("×"));
 
     card(&p)
         .child(head(1, c.t("播放倍速", "Playback rate"), Some(meta(c.t("点按色带切换", "Tap the rail"), &p)), &p))
@@ -688,14 +688,14 @@ fn casting(c: &Ctx, d: &CastDeckBridge, w: &mut Window, cx: &mut App) -> AnyElem
                 .gap(px(10.))
                 .px(px(14.))
                 .py(px(12.))
-                .rounded(px(18.))
+                .rounded(twilight_ui::nova::rad(18.))
                 .bg(p.field)
                 .child(hollow(p.accent, 16., spin * TAU, 2.))
                 .child(note(c.t("正在搜索设备…", "Searching for devices…"), p.mute)),
         );
     } else if d.devices.is_empty() {
         body = body.child(
-            div().px(px(14.)).py(px(12.)).rounded(px(18.)).bg(p.field).child(note(
+            div().px(px(14.)).py(px(12.)).rounded(twilight_ui::nova::rad(18.)).bg(p.field).child(note(
                 c.t(
                     "未发现投送设备（DLNA / Chromecast）。请确认设备在线且本机已开启远程控制服务。",
                     "No cast devices found (DLNA / Chromecast). Make sure the device is online and remote control is enabled.",
@@ -723,7 +723,7 @@ fn casting(c: &Ctx, d: &CastDeckBridge, w: &mut Window, cx: &mut App) -> AnyElem
                     .w_full()
                     .px(px(12.))
                     .py(px(10.))
-                    .rounded(px(18.))
+                    .rounded(twilight_ui::nova::rad(18.))
                     .bg(if sel { p.solid } else { mix(p.field, p.hover_field(), hv) })
                     .child(
                         div()
@@ -867,7 +867,7 @@ fn bookmarks(c: &Ctx, b: &HifiToolsBridge, w: &mut Window, cx: &mut App) -> AnyE
             .pl(px(16.))
             .pr(px(8.))
             .py(px(8.))
-            .rounded(px(22.))
+            .rounded(twilight_ui::nova::rad(22.))
             .bg(p.accent)
             .child(
                 div()
@@ -881,7 +881,7 @@ fn bookmarks(c: &Ctx, b: &HifiToolsBridge, w: &mut Window, cx: &mut App) -> AnyE
                             .flex()
                             .items_end()
                             .gap(px(6.))
-                            .child(figure(22., FontWeight::BOLD).text_color(p.on).child(at.clone()))
+                            .child(figure(twilight_ui::nova::title(22.), FontWeight::BOLD).text_color(p.on).child(at.clone()))
                             .child(
                                 hei(12.5, FontWeight::SEMIBOLD)
                                     .text_color(p.on.opacity(0.85))
@@ -989,7 +989,7 @@ fn bookmarks(c: &Ctx, b: &HifiToolsBridge, w: &mut Window, cx: &mut App) -> AnyE
                 .gap(px(12.))
                 .px(px(14.))
                 .py(px(14.))
-                .rounded(px(18.))
+                .rounded(twilight_ui::nova::rad(18.))
                 .bg(p.field)
                 .child(mark(4, p.mute.opacity(0.6), 14.))
                 .child(
@@ -1078,7 +1078,7 @@ fn entry(
     )
     .flex_1()
     .min_w_0()
-    .rounded(px(16.))
+    .rounded(twilight_ui::nova::rad(16.))
     .focus_visible(move |s| s.shadow(ring(accent)))
     .on_hover(track_hover(&over));
 
@@ -1107,7 +1107,7 @@ fn entry(
         .gap(px(2.))
         .w_full()
         .pr(px(6.))
-        .rounded(px(18.))
+        .rounded(twilight_ui::nova::rad(18.))
         .bg(mix(p.field, p.hover_field(), hv))
         .child(jump)
         .child(rename)
@@ -1173,7 +1173,7 @@ fn editor(
         .flex_col()
         .gap(px(10.))
         .p(px(12.))
-        .rounded(px(20.))
+        .rounded(twilight_ui::nova::rad(20.))
         .bg(p.solid)
         .child(div().w_full().child(input))
         .child(

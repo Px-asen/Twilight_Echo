@@ -527,6 +527,14 @@ pub struct ActiveThemeState {
     pub(crate) playback_override: Option<std::sync::Arc<Self>>,
     pub cover_accent_color: Option<String>,
     pub preference_accents: Option<[String; 2]>,
+    /// The Nova print language. Applies only while the Nova layout draws the shell.
+    pub nova_look: twilight_theme::NovaLook,
+    /// Last edition the global was resolved for (`true` = Nova).
+    pub(crate) nova_edition: bool,
+    /// Whether `nova_look` is folded into the resolved tokens of this snapshot.
+    pub(crate) nova_look_live: bool,
+    /// The theme's own paper and ink for the resolved tone, before the Nova look recolours them.
+    pub nova_base: [String; 2],
     pub runtime: ResolvedThemeRuntime,
     pub tokens: ResolvedThemeTokens,
     pub palette: BohrPalette,
@@ -601,6 +609,10 @@ impl ActiveThemeState {
             playback_override: None,
             cover_accent_color,
             preference_accents: None,
+            nova_look: twilight_theme::NovaLook::default(),
+            nova_edition: false,
+            nova_look_live: false,
+            nova_base: Default::default(),
             runtime,
             tokens,
             palette,
@@ -670,7 +682,25 @@ impl ActiveThemeState {
         cx.update_global::<Self, _>(|state, cx| {
             update(state);
             state.recompute_for_edition(crate::classic_frontend(cx));
+            state.publish_nova_look();
         });
+    }
+
+    /// Hands the live look to Nova's pure drawing helpers ([`crate::nova`]).
+    /// Only the app-wide global publishes; previews and window clones never do.
+    pub fn publish_nova_look(&self) {
+        crate::nova::publish(self.nova_look_live.then_some(&self.nova_look));
+    }
+
+    /// Whether the Nova look is folded into this snapshot's tokens.
+    pub fn nova_look_live(&self) -> bool {
+        self.nova_look_live
+    }
+
+    /// Replaces the Nova print language.
+    pub fn set_nova_look(&mut self, look: twilight_theme::NovaLook) {
+        self.nova_look = look;
+        self.recompute();
     }
 
     /// Switches to one of the 7 built-in presets and clears `user_profile`.
@@ -860,12 +890,17 @@ impl ActiveThemeState {
 
     /// Recomputes `tone`, `runtime`, `tokens` (all 168), and `palette` from current fields.
     pub fn recompute(&mut self) {
-        self.recompute_for_edition(self.playback_override.is_none());
+        self.recompute_scoped(self.playback_override.is_none());
     }
 
     /// Reuse the installed snapshot when changing editions, never a newer draft.
     /// Live trials belong to the editor window and keep their full document.
     pub fn recompute_for_edition(&mut self, classic: bool) {
+        self.nova_edition = !classic;
+        self.recompute_scoped(classic);
+    }
+
+    fn recompute_scoped(&mut self, classic: bool) {
         if let Some(previous) = self.playback_override.take()
             && previous.selection == self.selection && self.workshop_runtime.is_none()
         {
@@ -873,9 +908,11 @@ impl ActiveThemeState {
         }
         let scoped = !classic && self.workshop_runtime.as_ref().is_some_and(|ws| !ws.is_preview);
         let installed = if scoped { self.workshop_runtime.take() } else { None };
+        self.nova_look_live = self.nova_edition && (installed.is_some() || self.supports_nova_layout());
         self.resolve_current();
         if let Some(workshop) = installed {
             let mut playback = self.clone();
+            playback.nova_look_live = false;
             playback.workshop_runtime = Some(workshop);
             playback.resolve_current();
             self.playback_override = Some(std::sync::Arc::new(playback));
@@ -990,6 +1027,9 @@ impl ActiveThemeState {
         for (k, v) in app_font_rendering_css_variables(self.font_rendering) {
             self.runtime.css_variables.insert(k, v);
         }
+        if self.nova_look_live {
+            self.apply_nova_look_tokens();
+        }
         self.tokens = ResolvedThemeTokens::from_runtime_tokens(self.tone, &self.runtime.tokens);
         self.palette = build_bohr_palette(&self.tokens, &self.font_family);
         if self.window_transparency.enabled {
@@ -1002,6 +1042,62 @@ impl ActiveThemeState {
             }
         }
         self.refresh_solid_liquid_environment("local", None);
+    }
+
+    /// Paper, ink and a fixed accent are plain tokens, so every Nova surface,
+    /// including the ones drawn from the shared palette, follows them.
+    fn apply_nova_look_tokens(&mut self) {
+        let dark = self.tone == ThemeTone::Dark;
+        self.nova_base = [
+            self.runtime.tokens.get("surface.app").cloned().unwrap_or_else(|| self.tone.default_canvas().to_string()),
+            self.runtime.tokens.get("shell.control.text").cloned().unwrap_or_default(),
+        ];
+        let look = &self.nova_look;
+        let mut changed = false;
+        if let Some(paper) = look.paper.pick(dark) {
+            self.runtime.tokens.insert("surface.app".into(), paper.to_string());
+            changed = true;
+        }
+        let paper = self
+            .runtime
+            .tokens
+            .get("surface.app")
+            .cloned()
+            .unwrap_or_else(|| self.tone.default_canvas().to_string());
+        if let Some(ink) = look.ink.pick(dark) {
+            for id in ["shell.control.text", "settings.text.primary"] {
+                self.runtime.tokens.insert(id.into(), ink.to_string());
+            }
+            if let (Some(i), Some(p)) =
+                (twilight_theme::parse_theme_rgb(ink), twilight_theme::parse_theme_rgb(&paper))
+            {
+                let muted = twilight_theme::mix_theme_colors(i, p, 0.42);
+                self.runtime
+                    .tokens
+                    .insert("settings.text.muted".into(), twilight_theme::theme_rgb_to_hex(muted));
+            }
+            changed = true;
+        }
+        if look.accent_source == twilight_theme::NovaAccentSource::Fixed
+            && let Some(accent) = look.accent.pick(dark)
+        {
+            let overrides =
+                twilight_theme::create_theme_accent_token_overrides(accent, self.tone, &paper, false);
+            for (k, v) in overrides {
+                self.runtime.tokens.insert(k, v);
+            }
+            changed = true;
+        }
+        if changed {
+            self.runtime.css_variables =
+                twilight_theme::theme_tokens_to_css_variables(&self.runtime.tokens);
+            for (k, v) in app_font_css_variables(Some(&self.font_family)) {
+                self.runtime.css_variables.insert(k, v);
+            }
+            for (k, v) in app_font_rendering_css_variables(self.font_rendering) {
+                self.runtime.css_variables.insert(k, v);
+            }
+        }
     }
 
     /// Derived runtime values follow the visible page's substrate, independently

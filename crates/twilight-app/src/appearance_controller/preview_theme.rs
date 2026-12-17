@@ -7,7 +7,8 @@ impl TwilightDesktopApp {
     pub(crate) fn sync_appearance_window_theme(&mut self, window: &Window, cx: &mut Context<Self>) {
         let model = self.shared.lock().ok().and_then(|shared| {
             (self.appearance_domain.session_active
-                && shared.active_tool == Some(TitleBarTool::Appearance))
+                && shared.active_tool == Some(TitleBarTool::Appearance)
+                && !shared.nova_studio_shown())
             .then(|| shared.appearance_workspace.clone())
         });
         let Some(model) = model.filter(|m| {

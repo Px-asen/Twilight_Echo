@@ -805,11 +805,30 @@ impl TwilightDesktopApp {
 
     pub(super) fn handle_dsp_domain_event(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
-            Event::OpraLoaded(res)=>{
-                self.dsp_domain.opra_loading=false;
-                let mut s=self.shared.lock().unwrap_or_else(|e|e.into_inner());
-                s.dsp_workspace.opra_status=match res{Ok(c)=>{let n=c.len();self.dsp_domain.opra_catalog=Some(c);if n==0{"未加载本地数据库，可更新 OPRA 数据库".into()}else{format!("{} · {n} profiles",if self.dsp_domain.opra_network{"已刷新"}else{"本地缓存"})}},Err(e)=>e};
-                drop(s);self.project_opra_search();cx.notify();
+            Event::OpraLoaded(res) => {
+                self.dsp_domain.opra_loading = false;
+                let locale = twilight_ui::ActiveLocaleState::current(cx);
+                let status = match res {
+                    Ok(catalog) => {
+                        let n = catalog.len();
+                        self.dsp_domain.opra_catalog = Some(catalog);
+                        if n == 0 {
+                            twilight_ui::l(locale, "本地暂无补偿方案，请先更新数据库。", "No local profiles. Update the database to get started.").into()
+                        } else {
+                            let source = if self.dsp_domain.opra_network {
+                                twilight_ui::l(locale, "已更新", "Updated")
+                            } else {
+                                twilight_ui::l(locale, "本地缓存", "Local cache")
+                            };
+                            if locale.is_en() { format!("{source} · {n} profiles") }
+                            else { format!("{source} · {n} 个补偿方案") }
+                        }
+                    }
+                    Err(e) => e,
+                };
+                self.shared.lock().unwrap_or_else(|e| e.into_inner()).dsp_workspace.opra_status = status;
+                self.project_opra_search();
+                cx.notify();
             }
             Event::HifiTools(shown,action) => self.handle_hifi_tools_action(&shown,action,cx),
             Event::Undo => self.undo_rack(cx),
@@ -1010,7 +1029,7 @@ impl TwilightDesktopApp {
                 });
             }
             Event::EqOp(op) => match op {
-                DspEqOp::ToggleOpraSearch => {
+                DspEqOp::ToggleOpra | DspEqOp::ToggleOpraSearch => {
                     let opened = {
                         let mut s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
                         let m = &mut s.dsp_workspace;
@@ -1020,7 +1039,6 @@ impl TwilightDesktopApp {
                     if opened { self.load_opra(false, cx); }
                     cx.notify();
                 },
-                DspEqOp::ToggleOpra => {let show={let mut s=self.shared.lock().unwrap_or_else(|e|e.into_inner());s.dsp_workspace.opra_open=!s.dsp_workspace.opra_open;s.dsp_workspace.opra_open};if show{self.load_opra(false,cx);}cx.notify();},
                 DspEqOp::RefreshOpra => self.load_opra(true,cx),
                 DspEqOp::DisableOpra => self.apply_headphone(None,cx),
                 DspEqOp::ToggleAutoPreamp(enabled) => self.toggle_eq_auto(enabled,cx),
@@ -2835,6 +2853,7 @@ impl TwilightDesktopApp {
                     g.dsp_workspace.opra_query = q;
                 }
                 self.load_opra(false,cx);
+                cx.notify();
             }
             AppEvent::DspDropdown(id) => {
                 if let Ok(mut g) = self.shared.lock() {

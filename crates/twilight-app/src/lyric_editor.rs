@@ -2902,7 +2902,7 @@ impl Ui<'_> {
                                         .flex_1()
                                         .min_w_0()
                                         .truncate()
-                                        .font_family(HEI)
+                                        .font_family(twilight_ui::nova::hei())
                                         .text_size(px(13.))
                                         .text_color(if sel { pr } else { fg })
                                         .child(name.clone()),
@@ -3458,7 +3458,7 @@ impl Render for Editor {
             .border_r_1()
             .border_color(p.card_border)
             .text_color(p.fg)
-            .font_family(HEI)
+            .font_family(twilight_ui::nova::hei())
             .shadow(vec![sh(
                 black.alpha(if p.is_dark { 0.45 } else { 0.14 }),
                 12.,

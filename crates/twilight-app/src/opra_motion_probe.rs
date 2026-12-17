@@ -148,10 +148,10 @@ pub(super) fn start(
             rt.app().update_settings(|s|s.motion_preference=twilight_core::MotionPreference::Full)?;
             h.update(c,|app,w,cx| {
                 app.set_active_tool(Some(TitleBarTool::Dsp),cx);
-                {let mut s=app.shared.lock().unwrap();s.dsp_workspace.active_tab=twilight_ui::workspaces::AudioWorkspaceTab::Equalizer;s.dsp_workspace.eq_mode=twilight_ui::workspaces::EqMode::Parametric;s.dsp_workspace.eq_bands.truncate(2);s.dsp_workspace.opra_open=true;s.dsp_workspace.opra_search_open=false;}
-                crate::capture::present_motion_fixture(w,1264.,1050.)
+                {let mut s=app.shared.lock().unwrap();s.dsp_workspace.active_tab=twilight_ui::workspaces::AudioWorkspaceTab::Equalizer;s.dsp_workspace.eq_mode=twilight_ui::workspaces::EqMode::Parametric;s.dsp_workspace.eq_bands.truncate(2);s.dsp_workspace.opra_search_open=false;}
+                crate::capture::present_motion_fixture(w,1264.,900.)
             })??;
-            crate::app_controller::navigation_motion_probe::resize(h,1264.,1050.,c).await?;
+            crate::app_controller::navigation_motion_probe::resize(h,1264.,900.,c).await?;
             let _=samples(h,c,100).await?;
             visible(h,"dsp-workspace-opra-search-toggle",c).await?;
             let trigger="dsp-workspace-opra-search-toggle";let mut seq=serde_json::Map::new();

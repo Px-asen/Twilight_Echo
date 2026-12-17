@@ -1592,6 +1592,7 @@ impl TwilightDesktopApp {
                 settings.light_accent_color.clone(),
                 settings.dark_accent_color.clone(),
             ]);
+            theme.nova_look = settings.nova_look.clone();
             theme.workshop_runtime = ws_runtime;
         });
 

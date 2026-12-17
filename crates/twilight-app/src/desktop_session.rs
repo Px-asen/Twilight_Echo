@@ -478,7 +478,9 @@ pub fn install_with_launch_args(
         theme.theme_window_inheritance = settings.theme_window_inheritance;
         theme.preference_accents = Some([settings.light_accent_color, settings.dark_accent_color]);
         theme.workshop_runtime = workshop;
+        theme.nova_look = settings.nova_look;
         theme.recompute_for_edition(settings.frontend_edition == twilight_core::FrontendEdition::Classic);
+        theme.publish_nova_look();
         cx.set_global(theme);
     }
     let (updater, initial_update_snapshot) = if crate::portable::is_preview_package() {

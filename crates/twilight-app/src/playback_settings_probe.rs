@@ -300,9 +300,77 @@ async fn dsp_scenes(h:WindowHandle<TwilightDesktopApp>,rt:&TwilightRuntime,out:&
     snap(h,"dsp-open-equalizer",out,cx)?;Ok(())
 }
 
+async fn graphic_faders(
+    h: WindowHandle<TwilightDesktopApp>,
+    rt: &TwilightRuntime,
+    out: &std::path::Path,
+    cx: &mut AsyncApp,
+) -> anyhow::Result<()> {
+    use super::dsp_knob_probe::{center, pointer};
+    let saved = || rt.app().settings().snapshot().audio_processing;
+    let undo = |cx: &mut AsyncApp| h.update(cx, |v, _, _| v.dsp_domain.undo_stack.len());
+    let trigger = "dsp-workspace-opra-search-toggle";
+    snap(h, "eq-graphic", out, cx)?;
+    click(h, trigger, cx)?;
+    frame(h, cx).await?;
+    anyhow::ensure!(h.update(cx, |v, _, _| v.shared.lock().unwrap().dsp_workspace.opra_search_open)?, "graphic EQ did not open device search");
+    snap(h, "eq-graphic-search", out, cx)?;
+    click(h, trigger, cx)?;
+    frame(h, cx).await?;
+
+    eq_visible(h, "dsp-workspace-fader-0", cx).await?;
+    let before = undo(cx)?;
+    let start = center(h, "dsp-workspace-fader-0", cx)?;
+    pointer(h, start, "down", false, cx)?;
+    frame(h, cx).await?;
+    pointer(h, start + gpui::point(px(0.), px(14.)), "move", false, cx)?;
+    frame(h, cx).await?;
+    snap(h, "eq-fader-preview", out, cx)?;
+    anyhow::ensure!(saved().eq_bands[0].gain == 0. && undo(cx)? == before, "drag saved before release");
+    let outside = start + gpui::point(px(50.), px(35.));
+    pointer(h, outside, "move", false, cx)?;
+    pointer(h, outside, "up", false, cx)?;
+    frame(h, cx).await?;
+    anyhow::ensure!(saved().eq_bands[0].gain == -9. && undo(cx)? == before + 1, "release outside did not commit once: {:?}", saved().eq_bands);
+    for (suffix, dy, shift, expected) in [("1", -21., false, 5.4), ("2", 4., true, -0.1), ("preamp", 7., false, -1.8)] {
+        let start = center(h, &format!("dsp-workspace-fader-{suffix}"), cx)?;
+        let end = start + gpui::point(px(0.), px(dy));
+        pointer(h, start, "down", shift, cx)?;
+        pointer(h, end, "move", shift, cx)?;
+        pointer(h, end, "up", shift, cx)?;
+        frame(h, cx).await?;
+        let db = if suffix == "preamp" { saved().eq_preamp } else { saved().eq_bands[suffix.parse::<usize>()?].gain };
+        anyhow::ensure!(db == expected, "fader {suffix}: expected {expected}, got {db}");
+    }
+    snap(h, "eq-faders", out, cx)?;
+    key(h, "up", cx)?;
+    frame(h, cx).await?;
+    anyhow::ensure!(saved().eq_preamp == -1.7, "arrow key did not nudge preamp");
+    eq_visible(h, "dsp-workspace-eq-32b", cx).await?;
+    click(h, "dsp-workspace-eq-32b", cx)?;
+    frame(h, cx).await?;
+    eq_visible(h, "dsp-workspace-fader-31", cx).await?;
+    let high = center(h, "dsp-workspace-fader-31", cx)?;
+    let bottom = high + gpui::point(px(0.), px(84.));
+    let mut expected = saved().eq_bands;
+    anyhow::ensure!(expected.len() == 32 && expected[31].frequency == 20000.);
+    expected[31].gain = -18.;
+    pointer(h, high, "down", false, cx)?;
+    pointer(h, bottom, "move", false, cx)?;
+    pointer(h, bottom, "up", false, cx)?;
+    frame(h, cx).await?;
+    anyhow::ensure!(saved().eq_bands == expected, "32-band edit did not clamp only the last fader");
+    snap(h, "eq-faders-32", out, cx)?;
+    eq_visible(h, "dsp-workspace-eq-10b", cx).await?;
+    click(h, "dsp-workspace-eq-10b", cx)?;
+    frame(h, cx).await?;
+    Ok(())
+}
+
 async fn eq_scenes(h:WindowHandle<TwilightDesktopApp>,rt:&TwilightRuntime,out:&std::path::Path,cx:&mut AsyncApp)->anyhow::Result<()>{
     wait_dsp(h,cx,"isolated Bridge",|m|m.loaded && m.engine_available && m.backend=="bridge-pcm").await?;
     dsp_anchor(h,"dsp-master",cx).await?;click(h,"settings-dsp-equalizer",cx)?;frame(h,cx).await?;
+    graphic_faders(h,rt,out,cx).await?;
     click(h,"dsp-workspace-eq-preset",cx)?;frame(h,cx).await?;
     snap(h,"eq-graphic-presets",out,cx)?;
     click(h,"dsp-workspace-preset-new-name",cx)?;for c in ["r","e","f"]{key(h,c,cx)?;}frame(h,cx).await?;
@@ -324,8 +392,15 @@ async fn eq_scenes(h:WindowHandle<TwilightDesktopApp>,rt:&TwilightRuntime,out:&s
     snap(h,"eq-edited-presets",out,cx)?;
     click(h,"dsp-workspace-preset-restore",cx)?;frame(h,cx).await?;
     anyhow::ensure!(rt.app().settings().snapshot().audio_eq_built_in_presets.is_none());
-    // Dismiss the catalogue by clicking the inline PEQ title; all input goes only to this hidden window.
-    click(h,"dsp-workspace-peq-preset",cx)?;frame(h,cx).await?;
+    // On shorter windows the floating menu can cover its own trigger. Click the gutter.
+    let gutter = gpui::point(px(12.), px(160.));
+    super::dsp_knob_probe::pointer(h, gutter, "down", false, cx)?;
+    super::dsp_knob_probe::pointer(h, gutter, "up", false, cx)?;
+    frame(h,cx).await?;
+    anyhow::ensure!(h.update(cx, |v, _, _| {
+        let s = v.shared.lock().unwrap();
+        s.dsp_workspace.open_dropdown.is_none() && s.dsp_workspace.eq_mode == EqMode::Parametric
+    })?, "preset menu did not dismiss in parametric mode");
     eq_visible(h,"dsp-workspace-peq-auto-preamp",cx).await?;click(h,"dsp-workspace-peq-auto-preamp",cx)?;frame(h,cx).await?;
     let auto=rt.app().settings().snapshot();anyhow::ensure!(auto.audio_eq_auto_preamp.as_ref().unwrap().manual_db==Some(-4.25)&&auto.audio_processing.eq_preamp == -2.5,"source RBJ target/manual ({:?}, {})",auto.audio_eq_auto_preamp,auto.audio_processing.eq_preamp);
     click(h,"dsp-workspace-peq-auto-preamp",cx)?;frame(h,cx).await?;

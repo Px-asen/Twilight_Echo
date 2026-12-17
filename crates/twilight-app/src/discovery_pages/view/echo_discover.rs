@@ -204,7 +204,7 @@ impl Pages {
             .items_end()
             .gap(px(16.))
             .min_w_0()
-            .child(hei(30., FontWeight::BOLD).line_height(px(40.)).text_color(k.ink).whitespace_nowrap().child("发现歌单"))
+            .child(hei(twilight_ui::nova::title(30.), FontWeight::BOLD).line_height(px(twilight_ui::nova::title(40.))).text_color(k.ink).whitespace_nowrap().child("发现歌单"))
             .child(hei(14., FontWeight::MEDIUM).line_height(px(20.)).mb(px(6.)).text_color(k.mute).truncate().child("每一张歌单，都是一次有主张的收藏"));
         let stacked = cw < 560.;
         let mut line = if stacked { col().items_start().gap(px(16.)) } else { row().justify_between().gap(px(20.)) };
@@ -224,7 +224,7 @@ impl Pages {
     // -----------------------------------------------------------------------------------------
 
     pub(super) fn discover_panel(&mut self, e: &Echo, cw: f32, w: &mut Window, cx: &mut Context<Self>) -> Div {
-        let page = col().w_full().pt(px(30.));
+        let page = col().w_full().pt(px(twilight_ui::nova::space(30.)));
         let provider = self.echo_provider();
         let Some(scope) = self.scope.clone().filter(|s| s.active.is_some()) else {
             let (title, msg) = if !self.error.is_empty() {
@@ -240,15 +240,15 @@ impl Pages {
         };
         let mut page = page.child(self.discover_stage(e, cw, w, cx));
         if let Some(tools) = self.discover_tools(e, &scope, cw, w, cx) {
-            page = page.child(div().mt(px(40.)).child(tools));
+            page = page.child(div().mt(px(twilight_ui::nova::space(40.))).child(tools));
         }
-        page = page.child(div().mt(px(34.)).child(self.discover_grid(e, cw, w, cx)));
+        page = page.child(div().mt(px(twilight_ui::nova::space(34.))).child(self.discover_grid(e, cw, w, cx)));
         if let Some(pager) = self.discover_pager(e, w, cx) {
-            page = page.child(div().mt(px(56.)).child(pager));
+            page = page.child(div().mt(px(twilight_ui::nova::space(56.))).child(pager));
         }
         page.child(
             div()
-                .mt(px(112.))
+                .mt(px(twilight_ui::nova::space(112.)))
                 .w_full()
                 .flex()
                 .flex_col()
@@ -321,7 +321,7 @@ impl Pages {
         let current = items.get(sel);
         let prev = prev.filter(|_| sk < 1.).and_then(|p| items.get(p));
 
-        let side = if narrow { (cw * 0.3).clamp(96., 150.).round() } else { (cw * 0.24).clamp(220., 300.).round() };
+        let side = if narrow { (cw * 0.3).clamp(96., 150.).round() } else { twilight_ui::nova::tile((cw * 0.24).clamp(220., 300.)).round() };
         let index_w = (cw * 0.27).clamp(300., 380.).round();
         let main_w = if narrow { cw - side - 20. } else { cw - side - 44. - if rows >= 2 { index_w + 40. } else { 0. } };
         let cover = self.spot_cover(e, current, prev, side, sk, busy, w, cx);
@@ -361,7 +361,7 @@ impl Pages {
         let name = current.map(|v| string(v, "name")).unwrap_or_else(|| title.clone());
         let hs = if narrow { headline_size(&name, main_w, &[26., 22., 20.]) } else { headline_size(&name, main_w, &[46., 40., 34., 28.]) };
         let headline = hei(hs, FontWeight::BOLD)
-            .line_height(px((hs * 1.16).round()))
+            .line_height(px((hs * twilight_ui::nova::leading(1.16)).round()))
             .text_color(if current.is_some() { k.ink } else { k.ink.opacity(0.4) })
             .line_clamp(if narrow { 3 } else { 2 })
             .child(name);
@@ -384,7 +384,7 @@ impl Pages {
                 row()
                     .items_end()
                     .gap(px(5.))
-                    .child(figure(24., FontWeight::SEMIBOLD).line_height(px(26.)).text_color(k.ink).child(num))
+                    .child(figure(twilight_ui::nova::title(24.), FontWeight::SEMIBOLD).line_height(px(twilight_ui::nova::title(26.))).text_color(k.ink).child(num))
                     .child(hei(13., FontWeight::MEDIUM).line_height(px(18.)).mb(px(1.)).whitespace_nowrap().text_color(k.mute).child(unit))
             };
             let mut line = row().items_end().gap(px(26.));
@@ -886,7 +886,7 @@ impl Pages {
             }
             expo(x)
         };
-        let mut panel = col().w_full().rounded(px(24.)).bg(tn.paper).px(px(28.)).py(px(10.)).on_children_prepainted(record("disc-atlas-panel"));
+        let mut panel = col().w_full().rounded(twilight_ui::nova::rad(24.)).bg(tn.paper).px(px(28.)).py(px(10.)).on_children_prepainted(record("disc-atlas-panel"));
         if !self.catalogue_error.is_empty() {
             let retry: Listener = Box::new(cx.listener(|s, _, _, cx| s.load_catalogue(cx)));
             panel = panel.child(
@@ -975,7 +975,7 @@ impl Pages {
         let mo = &e.mo;
         let items = &self.list.items;
         let gap = 24.;
-        let cols = (((cw + gap) / (172. + gap)).floor() as usize).clamp(2, 7);
+        let cols = (((cw + gap) / (twilight_ui::nova::tile(172.) + gap)).floor() as usize).clamp(2, 7);
         let side = ((cw - gap * (cols - 1) as f32) / cols as f32).floor();
         if items.is_empty() {
             if self.loading {
@@ -992,7 +992,7 @@ impl Pages {
                             col()
                                 .w(px(side))
                                 .opacity(breathe)
-                                .child(div().size(px(side)).rounded(px(18.)).bg(k.faint))
+                                .child(div().size(px(side)).rounded(twilight_ui::nova::rad(18.)).bg(k.faint))
                                 .child(div().mt(px(16.)).h(px(12.)).w(px(side * 0.72)).rounded_full().bg(k.faint))
                                 .child(div().mt(px(10.)).h(px(10.)).w(px(side * 0.45)).rounded_full().bg(k.faint)),
                         );

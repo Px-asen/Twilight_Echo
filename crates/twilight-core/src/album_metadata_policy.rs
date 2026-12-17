@@ -111,6 +111,13 @@ impl TwilightRuntime {
                 twilight_db::music_identity::apple_artist::PROVIDER.into(),
                 twilight_db::music_identity::apple_artist::CONTEXT.into(),
             );
+            // Withdrawn when the user turns fanart.tv off: its stored pictures stop showing.
+            if self.fanart_allowed() {
+                ctx.insert(
+                    twilight_db::music_identity::fanart_artist::PROVIDER.into(),
+                    twilight_db::music_identity::fanart_artist::CONTEXT.into(),
+                );
+            }
             for (p, flag) in [
                 ("vocadb", "TWILIGHT_METADATA_VOCADB"),
                 ("theaudiodb", "TWILIGHT_METADATA_THEAUDIODB"),

@@ -242,6 +242,47 @@ fn song_credits_prove_only_exact_listed_spellings() {
 }
 
 #[test]
+fn a_listed_name_matches_the_credit_with_an_alias_in_brackets() {
+    let db = TwilightDb::open_in_memory().unwrap();
+    add(
+        &db,
+        Song {
+            id: "s4",
+            rec: "r4",
+            rel: "a4",
+            song: "1004",
+            album: "2004",
+            artist: Some("3004"),
+            credits: &[
+                ("Erin", "ar5"),
+                ("ryo (supercell)", "ar6"),
+                ("かぐや (CV: 夏吉ゆうこ)", "ar7"),
+            ],
+        },
+    );
+    let pages = credits(&[(
+        "1004",
+        &[("3004", "Erin"), ("3010", "ryo"), ("3011", "supercell"), ("3012", "かぐや")],
+    )]);
+    apple::confirm(&db, ALL, &pages, 10).unwrap();
+    assert_eq!(store_ref(&db, "ar6").as_deref(), Some("3010"));
+    let payload: Value = serde_json::from_str(
+        &col(&db, "SELECT payload FROM metadata_identity_candidates WHERE entity_id='ar6'").unwrap(),
+    )
+    .unwrap();
+    assert_eq!(payload["evidence"]["verification"]["method"], "apple_song_credits");
+    assert_eq!(payload["name"], "ryo");
+    assert!(
+        payload["evidence"]["matches"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("apple_song_credit_alias"))
+    );
+    // A character is not the same artist as the character with a voice actor.
+    assert_eq!(state(&db, "ar7"), None);
+}
+
+#[test]
 fn a_page_for_another_primary_artist_is_ignored() {
     let db = library();
     let wrong = credits(&[("1002", &[("9999", "Alice"), ("3005", "Bob")])]);

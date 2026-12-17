@@ -522,3 +522,53 @@ fn artist_wall_shows_commons_portraits_only_for_the_identitys_musicbrainz_id() {
     // Album covers are not read this way.
     assert!(browser.collection_artwork(Kind::Albums).unwrap().1.is_empty());
 }
+
+#[test]
+fn artist_wall_shows_fanart_pictures_only_for_the_identitys_musicbrainz_id() {
+    use std::collections::BTreeMap;
+    use twilight_db::{
+        album_browse::{Browser, collection_artwork::Picture},
+        collection_view::Kind,
+        music_identity::fanart_artist::{self, FanartArtist},
+    };
+    let db = TwilightDb::open_in_memory().unwrap();
+    scan(&db, &track("duet", "D:/Music/duet.flac"));
+    let browser = Browser::new(db.clone());
+    let mbid = "aeacef89-e4f3-415e-ac9b-0864f438e6a3";
+    db.write(|tx| {
+        let entity: String = tx.query_row(
+            "SELECT id FROM catalog_entities WHERE kind='artist' AND title='AC/DC'",
+            [],
+            |r| r.get(0),
+        )?;
+        tx.execute("INSERT INTO metadata_identity_links VALUES('t1',?1,'artist',1,'t1','confirmed')", [&entity])?;
+        tx.execute("INSERT INTO metadata_identity_refs VALUES('musicbrainz','artist','mbid',?1,'t1')", [mbid])?;
+        Ok(())
+    })
+    .unwrap();
+    let artists = BTreeMap::from([(
+        mbid.to_owned(),
+        FanartArtist { photo: Some("https://assets.fanart.tv/fanart/acdc.jpg".into()), retrieved_at: 1 },
+    )]);
+    assert_eq!(fanart_artist::apply(&db, &artists, 2).unwrap(), 1);
+    let wall = || browser.collection_artwork(Kind::Artists).unwrap().1;
+    // Shown only while the source is allowed.
+    assert!(wall().is_empty());
+    let granted: BTreeMap<String, String> =
+        [(fanart_artist::PROVIDER.into(), fanart_artist::CONTEXT.into())].into();
+    browser.set_provider_contexts(granted.clone());
+    let pictures = wall();
+    assert_eq!(pictures.len(), 1);
+    assert!(matches!(pictures.values().next(), Some(Picture::Provider(url)) if url.ends_with("/acdc.jpg")));
+    // A picture read for another MusicBrainz artist is never shown.
+    db.write(|tx| {
+        tx.execute(
+            "UPDATE metadata_facts SET payload=json_set(payload,'$.targetRef.value','00000000-0000-4000-8000-000000000000')",
+            [],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    browser.set_provider_contexts(granted);
+    assert!(wall().is_empty());
+}

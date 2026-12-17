@@ -31,6 +31,8 @@ pub(crate) struct AppleWork {
     pub(super) ncm_searches_at: Option<Instant>,
     /// AcoustID refused or failed; new fingerprints wait until then.
     pub(super) acoustid_paused_until: Option<Instant>,
+    /// fanart.tv refused or failed; artist pictures from it wait until then.
+    pub(super) fanart_paused_until: Option<Instant>,
     /// Watches a link to the user's AcoustID account until they approve or decline it.
     pub(super) acoustid_link_task: Option<tokio::task::JoinHandle<()>>,
 }
@@ -145,6 +147,10 @@ impl TwilightRuntime {
                 }
                 if let Err(error) = rt.ncm_artist_pass().await {
                     warn!(%error, "NetEase artist identities postponed");
+                }
+                // After every other source, so only artists still without a picture are asked.
+                if let Err(error) = rt.fanart_artist_pass().await {
+                    warn!(%error, "fanart.tv artist pictures postponed");
                 }
                 let mut work = rt.apple_identity.lock();
                 if !std::mem::take(&mut work.again) {

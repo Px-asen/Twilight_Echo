@@ -195,7 +195,7 @@ fn paint_stack(w: &mut Window, o: Point<Pixels>, plates: &[Plate], k: Print) {
         }
         // Everything right of the next opaque layer's ring is hidden behind it.
         let cull = plates[i + 1..].iter().find(|n| n.alpha >= 0.99 && n.p < pl.p).map(|n| (n.left - GAP, n.top - GAP));
-        let pitch = k.pitch * (0.72 + 0.28 * rel);
+        let pitch = twilight_ui::nova::pitch(k.pitch * (0.72 + 0.28 * rel));
         let n = (pl.side / pitch).floor().max(1.) as usize;
         let step = pl.side / n as f32;
         let ink = pl.ink.opacity(pl.alpha);
@@ -214,7 +214,7 @@ fn paint_stack(w: &mut Window, o: Point<Pixels>, plates: &[Plate], k: Print) {
                 // The proof prints from the right, as if it ran through a press.
                 let printed = expo(k.wave * 1.9 - (1. - u) * 0.9);
                 let breathe = 1. + k.breathe * (k.clock * 2.6 - u * 5. - v * 1.5 - pl.p * 1.3).sin();
-                let r = 0.5 * step * 1.04 * cover.sqrt() * printed * breathe;
+                let r = twilight_ui::nova::dot(0.5 * step * 1.04 * cover.sqrt() * printed * breathe);
                 if r < 0.4 || !clear_of_corners(lx, ly, r, pl.side, pl.side, rad) {
                     continue;
                 }
@@ -268,7 +268,7 @@ impl Pages {
         let tracks = sec.map(|s| s.tracks.clone()).unwrap_or_else(|| Arc::from(Vec::new()));
         let in_main = tracks.iter().any(|t| self.echo_current(t));
         let music = mode == Mode::Ready && e.playing && in_main;
-        let (_, probe, _) = seen("se-seen-hero", &e.mo, music || mode == Mode::Loading, w, cx);
+        let (_, probe, _) = seen("se-seen-hero", &e.mo, (music && twilight_ui::nova::ambient()) || mode == Mode::Loading, w, cx);
 
         // Pointer over the field: it lights the date's dots and tilts the stack.
         let pointer = w.use_keyed_state("se-hero-pointer", cx, |_, _| Rc::new(Cell::new(None::<(f32, f32)>))).read(cx).clone();
@@ -348,7 +348,7 @@ impl Pages {
         }
         plates.sort_by(|a, b| b.p.total_cmp(&a.p));
         images.sort_by(|a, b| b.0.total_cmp(&a.0));
-        let breathe = if music && e.mo.on {
+        let breathe = if music && e.mo.on && twilight_ui::nova::ambient() {
             0.09
         } else if mode == Mode::Loading && e.mo.on {
             e.mo.want.set(true);
@@ -522,7 +522,7 @@ impl Pages {
         let glow = fhv;
         let dots = {
             let pointer = pointer.clone();
-            let (text, faint, soft, q, clock) = (f.text, f.faint, f.soft, st.q, e.mo.clock);
+            let (text, faint, soft, q, clock) = (f.text, f.faint, f.soft, st.q, e.mo.loop_clock());
             canvas(
                 |_, _, _| (),
                 move |b, _, w, _| {
@@ -579,7 +579,7 @@ impl Pages {
         let sizes: &[f32] = if st.wide { &[44., 40., 36., 32.] } else { &[34., 30., 26.] };
         let tsize = headline_size(&title, st.text_w, sizes);
         let title_el = hei(tsize, FontWeight::BOLD)
-            .line_height(px((tsize * 1.22).round()))
+            .line_height(px((tsize * twilight_ui::nova::leading(1.22)).round()))
             .text_color(f.text)
             .line_clamp(2)
             .child(title);

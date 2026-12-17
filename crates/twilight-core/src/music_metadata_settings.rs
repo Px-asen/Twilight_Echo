@@ -32,6 +32,9 @@ pub struct MusicIdentificationSettings {
     /// Audio fingerprints of local files without ISRCs go to AcoustID; on unless turned off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acoustid: Option<bool>,
+    /// Pictures from fanart.tv for artists with none from other sources; on unless turned off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fanart: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup: Option<String>,
 }
@@ -73,6 +76,7 @@ impl Default for MusicIdentificationSettings {
             language: None,
             ncm_local_fallback: Some(true),
             acoustid: None,
+            fanart: None,
             setup: Some("pending".into()),
         }
     }

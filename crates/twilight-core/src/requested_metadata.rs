@@ -15,6 +15,8 @@ mod acoustid;
 mod apple_artist;
 #[path = "requested_metadata_ncm_artist.rs"]
 mod ncm_artist;
+#[path = "requested_metadata_fanart.rs"]
+mod fanart;
 pub(super) use apple::AppleWork;
 
 pub(super) struct Owner {

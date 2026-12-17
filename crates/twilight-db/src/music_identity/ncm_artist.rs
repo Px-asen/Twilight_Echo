@@ -10,7 +10,7 @@
 //! * On those songs, every credited NetEase artist whose name, or one of the aliases NetEase
 //!   lists for that same artist, is spelled like one of the identity's own credits or like the
 //!   name of the MusicBrainz artist the identity is linked to (apart from width, case and
-//!   spacing), votes. Exactly one NetEase artist may receive votes. The MusicBrainz name and
+//!   spacing, and taking "Name (Alias)" as "Name"), votes. Exactly one NetEase artist may receive votes. The MusicBrainz name and
 //!   the aliases cover artists the library credits in romaji or English while NetEase credits
 //!   them in their own script.
 //! * That artist needs two distinct recordings, or one recording whose owner match also agreed
@@ -23,7 +23,7 @@
 //!
 //! The write path is the one the store and ISRC matchers use, so the review UI, history and
 //! detach treat the reference like any other, and enrichment follows it to the artist page.
-use super::explicit::{self, ACTIVE, Claim, Matcher, SCOPE, Verdict, norm};
+use super::explicit::{self, ACTIVE, Claim, Matcher, SCOPE, Verdict, bare, norm};
 use super::*;
 use rusqlite::Transaction;
 use serde_json::json;
@@ -206,6 +206,7 @@ fn load(tx: &Transaction<'_>, scope: NcmScope) -> DbResult<Library> {
         let (target, title) = row?;
         if let Some(e) = lib.targets.get_mut(&target) {
             e.names.insert(norm(&title));
+            e.names.extend(bare(&title));
         }
     }
     let mut st = tx.prepare_cached(MB_NAMES)?;
@@ -219,6 +220,7 @@ fn load(tx: &Transaction<'_>, scope: NcmScope) -> DbResult<Library> {
             && !name.trim().is_empty()
         {
             e.names.insert(norm(&name));
+            e.names.extend(bare(&name));
         }
     }
     let mut st = tx.prepare_cached(PICTURED)?;
@@ -273,7 +275,9 @@ fn load(tx: &Transaction<'_>, scope: NcmScope) -> DbResult<Library> {
         slot.sources.insert(source);
         if let Some(title) = title.filter(|t| !t.trim().is_empty()) {
             if slot.keywords.is_none() && !credit.trim().is_empty() {
-                slot.keywords = Some(format!("{} {}", title_key(&title), credit.trim()));
+                // "Name (Alias)" is searched as "Name", the part NetEase credits.
+                let credit = bare(&credit).unwrap_or_else(|| credit.trim().to_owned());
+                slot.keywords = Some(format!("{} {credit}", title_key(&title)));
             }
             slot.titles.insert(title_key(&title));
         }
@@ -403,7 +407,9 @@ fn decide(e: &Evidence, known: &NcmKnown) -> Decision {
         native_id(&c.id)
             && std::iter::once(&c.name)
                 .chain(&c.aliases)
-                .any(|n| e.names.contains(&norm(n)))
+                .any(|n| {
+                    e.names.contains(&norm(n)) || bare(n).is_some_and(|b| e.names.contains(&b))
+                })
     };
     // Per NetEase artist: recordings, whether one alone would do, and the name it goes by.
     let mut votes: BTreeMap<&str, (usize, bool, bool, &str)> = BTreeMap::new();

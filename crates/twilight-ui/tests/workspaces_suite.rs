@@ -228,7 +228,7 @@ fn settings_search_preserves_source_ranking_disclosures_and_relocations() {
     use twilight_ui::workspaces::settings_workspace::DEFAULT_SETTINGS_SEARCH_ITEMS;
     let ids: std::collections::HashSet<_> = DEFAULT_SETTINGS_SEARCH_ITEMS.iter().map(|s| s.id).collect();
     assert_eq!(ids.len(), DEFAULT_SETTINGS_SEARCH_ITEMS.len(), "duplicate settings target");
-    assert_eq!(ids.len(), 189);
+    assert_eq!(ids.len(), 190);
     assert!(search_settings_items("   ").is_empty());
     let genre = search_settings_items("  流派分隔符  ");
     assert_eq!(genre[0].id, "genre-separators");

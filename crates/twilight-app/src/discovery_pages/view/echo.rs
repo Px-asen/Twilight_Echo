@@ -47,8 +47,8 @@ impl Kit {
             dark,
             page,
             ink,
-            mute: mix(ink, page, 0.42),
-            hair: ink.opacity(if dark { 0.12 } else { 0.1 }),
+            mute: mix(ink, page, twilight_ui::nova::mute(0.42)),
+            hair: ink.opacity(twilight_ui::nova::hair(if dark { 0.12 } else { 0.1 })),
             faint: ink.opacity(if dark { 0.07 } else { 0.05 }),
         }
     }
@@ -229,7 +229,7 @@ pub(super) fn heading(
         .gap(px(12.))
         .min_w_0()
         .child(posed(glyph(mark.0, mark.1, 14.), dk.max(0.01), 0., 0.))
-        .child(hei(22., FontWeight::BOLD).line_height(px(30.)).text_color(k.ink).whitespace_nowrap().child(title.into()));
+        .child(hei(twilight_ui::nova::title(22.), FontWeight::BOLD).line_height(px(twilight_ui::nova::title(30.))).text_color(k.ink).whitespace_nowrap().child(title.into()));
     if let Some(aside) = aside {
         left = left.child(hei(13., FontWeight::MEDIUM).line_height(px(18.)).mt(px(4.)).text_color(k.mute).truncate().child(aside));
     }
@@ -404,7 +404,8 @@ impl Pages {
             .and_then(|a| a.ui.as_ref())
             .and_then(|u| u.color.as_deref())
             .and_then(parse_hex);
-        to_lab(Hsla { a: 1., ..own.unwrap_or(cx.global::<ActiveThemeState>().palette.primary) })
+        let palette = &cx.global::<ActiveThemeState>().palette;
+        to_lab(Hsla { a: 1., ..own.or_else(|| twilight_ui::nova::fixed_accent(palette.is_dark)).unwrap_or(palette.primary) })
     }
 
     pub(super) fn echo_frame(&self, w: &mut Window, cx: &mut Context<Self>) -> Echo {
@@ -425,9 +426,11 @@ impl Pages {
                 s.1
             });
         let page_at = *w.use_keyed_state(format!("{pre}-page"), cx, |_, _| Instant::now()).read(cx);
-        let enter = if on { started.elapsed().as_secs_f32() } else { 100. };
-        let page = if on { page_at.elapsed().as_secs_f32() } else { 100. };
-        let clock = frame.unwrap_or_else(|| page_at.elapsed().as_secs_f32());
+        let pace = twilight_ui::nova::pace();
+        let entering = on && twilight_ui::nova::entrance();
+        let enter = if entering { started.elapsed().as_secs_f32() * pace } else { 100. };
+        let page = if entering { page_at.elapsed().as_secs_f32() * pace } else { 100. };
+        let clock = frame.unwrap_or_else(|| page_at.elapsed().as_secs_f32() * pace);
         let mo = Mo { on, enter, clock, vh: w.viewport_size().height.as_f32(), want: Rc::new(Cell::new(false)) };
         if on && (enter < ENTER_END || page < ENTER_END) {
             mo.want.set(true);
@@ -483,8 +486,8 @@ impl Pages {
     pub(super) fn echo_render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = cx.global::<ActiveThemeState>().palette.clone();
         let vw = w.viewport_size().width.as_f32();
-        let bw = if self.body_width > 0. { self.body_width } else { (vw - 78.).clamp(320., 1440.) };
-        let side = (bw * 0.042).clamp(24., 64.);
+        let bw = if self.body_width > 0. { self.body_width } else { (vw - 78.).clamp(320., twilight_ui::nova::column(1440.)) };
+        let side = twilight_ui::nova::margin((bw * 0.042).clamp(24., 64.));
         let cw = (bw - 2. * side).max(280.);
         let e = self.echo_frame(w, cx);
         let (mast, panel) = if self.kind == Some(DiscoveryKind::Discover) {
@@ -494,12 +497,12 @@ impl Pages {
         };
         let body = col()
             .w_full()
-            .max_w(px(1440.))
+            .max_w(px(twilight_ui::nova::column(1440.)))
             .mx_auto()
             .px(px(side))
-            .pt(px(36.))
+            .pt(px(twilight_ui::nova::space(36.)))
             .pb(px(136.))
-            .font_family(HEI)
+            .font_family(twilight_ui::nova::hei())
             .text_color(e.k.ink)
             .child(mast)
             .child(crate::streaming_components::panel_motion::panel(
@@ -554,7 +557,7 @@ impl Pages {
             .flex()
             .items_end()
             .gap(px(16.))
-            .child(hei(30., FontWeight::BOLD).line_height(px(40.)).text_color(k.ink).whitespace_nowrap().child(time_greeting(greeting_hour())))
+            .child(hei(twilight_ui::nova::title(30.), FontWeight::BOLD).line_height(px(twilight_ui::nova::title(40.))).text_color(k.ink).whitespace_nowrap().child(time_greeting(greeting_hour())))
             .child(hei(14., FontWeight::MEDIUM).line_height(px(20.)).mb(px(6.)).text_color(k.mute).whitespace_nowrap().child(date_words(visual_date(), false)));
         let stacked = cw < 560.;
         let mut line = if stacked { col().items_start().gap(px(16.)) } else { row().justify_between().gap(px(20.)) };
@@ -574,7 +577,7 @@ impl Pages {
     // -----------------------------------------------------------------------------------------
 
     pub(super) fn echo_panel(&mut self, e: &Echo, cw: f32, w: &mut Window, cx: &mut Context<Self>) -> Div {
-        let page = col().w_full().pt(px(30.));
+        let page = col().w_full().pt(px(twilight_ui::nova::space(30.)));
         let provider = self.echo_provider();
         let Some(scope) = self.scope.clone().filter(|s| s.active.is_some()) else {
             let (title, msg) = if !self.error.is_empty() {
@@ -608,15 +611,15 @@ impl Pages {
             let mode = if ready { super::echo_hero::Mode::Ready } else { super::echo_hero::Mode::Empty };
             page = page.child(self.echo_hero(e, &f, mode, cw, w, cx));
             if let Some(stations) = self.echo_stations(e, cw, w, cx) {
-                page = page.child(div().mt(px(24.)).child(stations));
+                page = page.child(div().mt(px(twilight_ui::nova::space(24.))).child(stations));
             }
             if ready {
-                page = page.child(div().mt(px(SECTION_GAP)).child(self.echo_list(e, main, cw, w, cx)));
+                page = page.child(div().mt(px(twilight_ui::nova::space(SECTION_GAP))).child(self.echo_list(e, main, cw, w, cx)));
             }
-            page = page.child(div().mt(px(SECTION_GAP)).child(self.echo_playlists(e, &scope, cw, w, cx)));
+            page = page.child(div().mt(px(twilight_ui::nova::space(SECTION_GAP))).child(self.echo_playlists(e, &scope, cw, w, cx)));
         }
         if let Some(charts) = self.echo_rankings(e, cw, w, cx) {
-            page = page.child(div().mt(px(SECTION_GAP)).child(charts));
+            page = page.child(div().mt(px(twilight_ui::nova::space(SECTION_GAP))).child(charts));
         }
         page.child(footer(e, &provider))
     }
@@ -628,7 +631,7 @@ impl Pages {
         let mut body = col()
             .w_full()
             .min_h(px(300.))
-            .rounded(px(28.))
+            .rounded(twilight_ui::nova::rad(28.))
             .bg(k.faint)
             .items_center()
             .justify_center()
@@ -636,7 +639,7 @@ impl Pages {
             .px(px(32.))
             .py(px(48.))
             .child(posed(dots_mark(e.tn.accent, 30.), back(b.lin(0.05, 0.7)).max(0.01), 0., 0.))
-            .child(rise(hei(22., FontWeight::BOLD).line_height(px(30.)).mt(px(6.)).text_color(k.ink).child(title.to_owned()), b.out(0.1, 0.9), 12.));
+            .child(rise(hei(twilight_ui::nova::title(22.), FontWeight::BOLD).line_height(px(twilight_ui::nova::title(30.))).mt(px(6.)).text_color(k.ink).child(title.to_owned()), b.out(0.1, 0.9), 12.));
         if !msg.is_empty() {
             body = body.child(rise(
                 hei(14., FontWeight::MEDIUM).line_height(px(22.)).max_w(px(520.)).text_center().text_color(k.mute).child(msg.to_owned()),
@@ -742,11 +745,11 @@ impl Pages {
         let art = div()
             .size(px(46.))
             .flex_shrink_0()
-            .rounded(px(12.))
+            .rounded(twilight_ui::nova::rad(12.))
             .overflow_hidden()
             .bg(tn.wash)
             .when_some(display_cover(self, t), |d, u| {
-                d.child(img(twilight_ui::resolve_image_source(&u)).size_full().rounded(px(12.)).object_fit(ObjectFit::Cover))
+                d.child(img(twilight_ui::resolve_image_source(&u)).size_full().rounded(twilight_ui::nova::rad(12.)).object_fit(ObjectFit::Cover))
             });
         let wash = if current { 1. } else { hv };
         let el = div()
@@ -757,9 +760,9 @@ impl Pages {
             .tab_index(0)
             .focus_visible(|d| d.border_2().border_color(tn.accent))
             .w(px(width))
-            .h(px(66.))
+            .h(px(twilight_ui::nova::row(66.)))
             .px(px(12.))
-            .rounded(px(18.))
+            .rounded(twilight_ui::nova::rad(18.))
             .flex()
             .items_center()
             .gap(px(14.))
@@ -801,7 +804,7 @@ impl Pages {
         let aside = (!all.is_empty()).then(|| format!("为你挑了 {} 份", all.len()));
         let head = heading(e, &b, (1, tn.b), "推荐歌单", aside, more);
         let gap = 24.;
-        let cols = (((cw + gap) / (172. + gap)).floor() as usize).clamp(2, 7);
+        let cols = (((cw + gap) / (twilight_ui::nova::tile(172.) + gap)).floor() as usize).clamp(2, 7);
         let side = ((cw - gap * (cols - 1) as f32) / cols as f32).floor();
         let open_state = w.use_keyed_state("se-playlists-open", cx, |_, _| false);
         let open = *open_state.read(cx);
@@ -1036,8 +1039,8 @@ impl Pages {
             .items_center()
             .gap(px(14.))
             .cursor_pointer()
-            .rounded_tl(px(24.))
-            .rounded_tr(px(24.))
+            .rounded_tl(twilight_ui::nova::rad(24.))
+            .rounded_tr(twilight_ui::nova::rad(24.))
             .bg(mix(band, if k.dark { at(hue, 0.38, 0.085) } else { at(hue, 0.87, 0.075) }, hv))
             .on_hover(track_hover(&state))
             .on_click(cx.listener(move |s, _, w, cx| s.open_chart(c1.clone(), false, w, cx)))
@@ -1045,10 +1048,10 @@ impl Pages {
                 div()
                     .size(px(64.))
                     .flex_shrink_0()
-                    .rounded(px(14.))
+                    .rounded(twilight_ui::nova::rad(14.))
                     .overflow_hidden()
                     .bg(accent.opacity(0.2))
-                    .when_some(url, |d, u| d.child(img(twilight_ui::resolve_image_source(&u)).size_full().rounded(px(14.)).object_fit(ObjectFit::Cover))),
+                    .when_some(url, |d, u| d.child(img(twilight_ui::resolve_image_source(&u)).size_full().rounded(twilight_ui::nova::rad(14.)).object_fit(ObjectFit::Cover))),
                 1. + 0.05 * hv,
                 0.,
                 -2. * hv,
@@ -1140,7 +1143,7 @@ impl Pages {
         let el = col()
             .w(px(width))
             .flex_shrink_0()
-            .rounded(px(24.))
+            .rounded(twilight_ui::nova::rad(24.))
             .overflow_hidden()
             .bg(body)
             .child(audit(&key, header))
@@ -1167,7 +1170,7 @@ fn updated(v: &Value) -> String {
 
 fn footer(e: &Echo, provider: &str) -> AnyElement {
     div()
-        .mt(px(112.))
+        .mt(px(twilight_ui::nova::space(112.)))
         .w_full()
         .flex()
         .flex_col()

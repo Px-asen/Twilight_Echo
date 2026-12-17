@@ -470,6 +470,7 @@ pub fn localized_search_title(item: &SettingsSearchItem, locale: crate::UiLocale
         "metadata-language" => "Preferred Metadata Language",
         "metadata-ncm-fallback" => "NetEase Cloud Metadata Fallback",
         "metadata-acoustid" => "AcoustID Audio Fingerprints",
+        "metadata-fanart" => "fanart.tv Artist Pictures",
         "metadata-sources" => "Metadata Sources",
         "watch-library" => "Watch Folders in Real Time",
         "lyrics-fallback" => "Online Lyrics Fallback (LRCLIB)",

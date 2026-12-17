@@ -895,7 +895,7 @@ impl SettingsPageView {
             .rounded(px(if compact { 26. } else { 32. }))
             .overflow_hidden()
             .bg(bg)
-            .font_family(HEI)
+            .font_family(crate::nova::hei())
             .on_mouse_move(move |e: &MouseMoveEvent, w, cx| {
                 let Some(b) = bounds.get() else { return };
                 let x = ((e.position.x - b.origin.x).as_f32() / b.size.width.as_f32()).clamp(0., 1.) * 2. - 1.;
@@ -974,7 +974,7 @@ impl SettingsPageView {
             .flex()
             .flex_col()
             .gap(px(ROW_GAP))
-            .font_family(HEI)
+            .font_family(crate::nova::hei())
             .child(
                 div()
                     .absolute()

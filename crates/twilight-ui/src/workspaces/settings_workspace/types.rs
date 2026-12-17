@@ -415,6 +415,8 @@ pub enum MusicMetadataCommand {
     AcoustidUnlink,
     /// The link changed in the background; read it again.
     AcoustidRefresh,
+    /// Opens fanart.tv, where the artist pictures come from and new ones can be added.
+    FanartOpen,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -458,6 +460,8 @@ pub struct MusicMetadataViewModel {
     pub acoustid_busy: bool,
     #[serde(default)]
     pub acoustid_error: String,
+    #[serde(default)]
+    pub fanart: bool,
     pub language: String,
     pub sources: Vec<String>,
     pub pending_setup: bool,
@@ -496,6 +500,7 @@ impl Default for MusicMetadataViewModel {
             acoustid_url: String::new(),
             acoustid_busy: false,
             acoustid_error: String::new(),
+            fanart: true,
             language: String::new(),
             pending_setup: true,
             sources: [

@@ -200,14 +200,15 @@ fn bar(w: &mut Window, x: f32, y: f32, width: f32, height: f32, color: Hsla) {
 /// The wake: a hexagonal screen anchored to the list, so the dots stay put like print while the
 /// puck passes over them. Dots swell towards the head and taper towards the trailing edge.
 fn halftone(w: &mut Window, o: (f32, f32), l: f32, r: f32, from: f32, to: f32, color: Hsla) {
-    const G: f32 = 6.;
+    let g = twilight_ui::nova::pitch(6.).max(2.5);
+    let dot = twilight_ui::nova::dot(2.4);
     let len = (to - from).abs();
     if len < 2. || r - l < 4. {
         return;
     }
     let half = (r - l) / 2.;
     let cx = l + half;
-    let row = G * 0.866;
+    let row = g * 0.866;
     let (y0, y1) = (from.min(to), from.max(to));
     for j in (y0 / row).floor() as i32..=(y1 / row).ceil() as i32 {
         let y = j as f32 * row;
@@ -215,14 +216,14 @@ fn halftone(w: &mut Window, o: (f32, f32), l: f32, r: f32, from: f32, to: f32, c
             continue;
         }
         let k = (to - y).abs() / len;
-        let rad = 2.4 * (1. - k).max(0.).powf(1.25);
+        let rad = dot * (1. - k).max(0.).powf(1.25);
         if rad < 0.3 {
             continue;
         }
         let reach = half * (1. - 0.45 * k) - 3.;
-        let shift = if j.rem_euclid(2) == 0 { 0. } else { G / 2. };
-        for i in ((cx - reach - shift) / G).floor() as i32..=((cx + reach - shift) / G).ceil() as i32 {
-            let x = i as f32 * G + shift;
+        let shift = if j.rem_euclid(2) == 0 { 0. } else { g / 2. };
+        for i in ((cx - reach - shift) / g).floor() as i32..=((cx + reach - shift) / g).ceil() as i32 {
+            let x = i as f32 * g + shift;
             let rr = rad * ((reach - (x - cx).abs()) / 5.).clamp(0., 1.);
             if rr >= 0.3 {
                 disc(w, o.0 + x, o.1 + y, rr, color);
@@ -242,8 +243,12 @@ fn puck(
     group: Option<(String, f32)>,
     fill: Hsla,
     wake: Hsla,
+    edge: Hsla,
     animate: bool,
 ) -> impl IntoElement {
+    // The look picks the marker: printed pill with a halftone wake, plain pill, or outline.
+    let style = twilight_ui::nova::puck();
+    let wake_on = style == twilight_theme::NovaPuckStyle::Print && twilight_ui::nova::halftone();
     canvas(
         move |b, w, cx| {
             let rows = std::mem::take(&mut *ledger.borrow_mut());
@@ -290,19 +295,28 @@ fn puck(
         move |_, data, w, _| {
             let Some((o, s)) = data else { return };
             let [l, t, width, h] = s.head;
-            if let Some((from, to)) = s.tail {
+            if wake_on && let Some((from, to)) = s.tail {
                 halftone(w, o, l, l + width, from, to, wake.opacity(s.born));
             }
             let k = 0.86 + 0.14 * s.born;
             let (cx, cy) = (o.0 + l + width / 2., o.1 + t + h / 2.);
             let (sw, sh) = (width * k, h * k);
-            w.paint_quad(
-                gpui::fill(
-                    Bounds::new(point(px(cx - sw / 2.), px(cy - sh / 2.)), size(px(sw), px(sh))),
-                    fill.opacity(s.born),
-                )
-                .corner_radii(px(sw.min(sh) / 2.)),
-            );
+            let bounds = Bounds::new(point(px(cx - sw / 2.), px(cy - sh / 2.)), size(px(sw), px(sh)));
+            let radius = twilight_ui::nova::radius(sw.min(sh) / 2.).min(sw.min(sh) / 2.);
+            if style == twilight_theme::NovaPuckStyle::Outline {
+                w.paint_quad(
+                    gpui::quad(
+                        bounds,
+                        px(radius),
+                        gpui::transparent_black(),
+                        px(1.5),
+                        edge.opacity(s.born),
+                        gpui::BorderStyle::Solid,
+                    ),
+                );
+            } else {
+                w.paint_quad(gpui::fill(bounds, fill.opacity(s.born)).corner_radii(px(radius)));
+            }
         },
     )
     .absolute()
@@ -707,6 +721,16 @@ pub(crate) fn render(
             }
         }
     }
+    // Without a theme layer fill, the Nova look decides whether the menu is a sheet.
+    if bg.a < 0.01 && !glass_on {
+        bg = match twilight_ui::nova::sidebar() {
+            twilight_theme::NovaSidebarFill::Clear => bg,
+            twilight_theme::NovaSidebarFill::Paper => twilight_ui::nova::paper(p.lift),
+            twilight_theme::NovaSidebarFill::Tint => {
+                twilight_ui::nova::paper(mix(p.page, p.accent, if p.dark { 0.16 } else { 0.11 }))
+            }
+        };
+    }
     let body = if body.is_finite() && body > 0. { body } else { 14. };
     let scale = if geometry.style == SideMenuStyle::Compact { 0.9 } else { 1. };
 
@@ -793,7 +817,7 @@ pub(crate) fn render(
         let beat = mo.beat(Some(run(SharedString::from(format!("nova-nav-open-{gid}")), expanded as u64, w, cx)));
         let body = if expanded {
             let mut col = div().relative().flex().flex_col();
-            col = if rail { col.py(px(4.)).rounded(px(22.)).bg(p.field) } else { col.pb(px(4.)) };
+            col = if rail { col.py(px(4.)).rounded(twilight_ui::nova::rad(22.)).bg(p.field) } else { col.pb(px(4.)) };
             let last = kids.len().saturating_sub(1);
             for (i, kid) in kids.iter().enumerate() {
                 let key = format!("nav-child-{}", kid.id);
@@ -851,6 +875,7 @@ pub(crate) fn render(
             active_group,
             p.solid,
             mix(p.solid, p.accent, 0.4),
+            mix(p.ink, p.accent, 0.35).opacity(0.7),
             mo.on,
         ))
         .children(items);

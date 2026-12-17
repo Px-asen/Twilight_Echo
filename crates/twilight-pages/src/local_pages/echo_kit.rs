@@ -124,6 +124,9 @@ pub fn rotate(v: [f32; 3], deg: f32) -> [f32; 3] {
 /// Three hues to build the palette from: the cover's own, topped up with harmonies of the
 /// strongest one (a neighbour and a near-complement) when the cover has fewer.
 pub fn hue_set(found: &[[f32; 3]], fallback: [f32; 3]) -> [[f32; 3]; 3] {
+    if let Some(fixed) = fixed_hues() {
+        return fixed;
+    }
     let vivid = |v: &[f32; 3]| polar(*v).2 >= 0.03;
     let first = found.first().copied().filter(vivid).or(Some(fallback).filter(vivid)).unwrap_or([0.6, -0.03, -0.12]);
     let second = found.get(1).copied().unwrap_or_else(|| rotate(first, 40.));
@@ -131,17 +134,34 @@ pub fn hue_set(found: &[[f32; 3]], fallback: [f32; 3]) -> [[f32; 3]; 3] {
     [first, second, third]
 }
 
+/// The look's fixed accent, spread into the same three-hue rhythm a cover gives:
+/// the accent, a neighbour and a near-complement. `None` while colours follow covers.
+pub fn fixed_hues() -> Option<[[f32; 3]; 3]> {
+    // Both tones share the accent's hue; the dark tone's own lightness is set by `tone`.
+    let accent = twilight_ui::nova::fixed_accent(false)?;
+    let first = to_lab(accent);
+    if polar(first).2 < 0.03 {
+        // A grey accent keeps every field grey instead of inventing a hue.
+        return Some([first; 3]);
+    }
+    Some([first, rotate(first, 40.), rotate(first, 160.)])
+}
+
 /// Builds the palette with fixed lightness steps, so every cover gives the same rhythm of a
 /// mid, a deep and a light colour, whatever its own contrast.
 pub fn tone(hues: [[f32; 3]; 3], page: Hsla, dark: bool) -> Tone {
-    let [h1, mut h2, mut h3] = hues;
+    let [h1, mut h2, mut h3] = fixed_hues().unwrap_or(hues);
     if sunny(h2) && !sunny(h3) {
         std::mem::swap(&mut h2, &mut h3);
     }
+    // A grey hue (a grey fixed accent) keeps zero chroma; the look scales the rest.
+    let k = twilight_ui::nova::chroma();
     let at = |v: [f32; 3], l: f32, c: f32| {
-        let (ca, sa, _) = polar(v);
+        let (ca, sa, raw) = polar(v);
+        let c = if raw < 0.03 { 0. } else { c * k };
         lab(l, ca * c, sa * c)
     };
+    let tint = twilight_ui::nova::tint();
     let lift = |v: [f32; 3], by: f32| if sunny(v) { by } else { 0. };
     let c1 = polar(h1).2;
     let a = at(h1, if dark { 0.68 } else { 0.6 } + lift(h1, 0.08), c1.clamp(0.11, 0.16));
@@ -150,7 +170,7 @@ pub fn tone(hues: [[f32; 3]; 3], page: Hsla, dark: bool) -> Tone {
     let accent = at(h1, if dark { 0.76 } else { 0.56 } + lift(h1, 0.06), c1.clamp(0.1, 0.16));
     let on = |x: Hsla| if to_lab(x)[0] > 0.66 { hex(0x17171b) } else { hex(0xfbfbfa) };
     Tone {
-        paper: mix(page, a, if dark { 0.1 } else { 0.08 }),
+        paper: mix(page, a, (if dark { 0.1 } else { 0.08 }) * tint),
         a,
         b,
         c,
@@ -159,7 +179,7 @@ pub fn tone(hues: [[f32; 3]; 3], page: Hsla, dark: bool) -> Tone {
         on_c: on(c),
         accent,
         on_accent: on(accent),
-        wash: accent.opacity(if dark { 0.14 } else { 0.1 }),
+        wash: accent.opacity((if dark { 0.14 } else { 0.1 }) * tint.clamp(0.25, 1.6)),
     }
 }
 
@@ -188,7 +208,9 @@ pub fn field_at(v: [f32; 3], l: f32, c: f32) -> Hsla {
 }
 
 pub fn color_field(hues: [[f32; 3]; 3], dark: bool) -> Field {
-    let at = field_at;
+    let hues = fixed_hues().unwrap_or(hues);
+    let k = twilight_ui::nova::chroma();
+    let at = |v: [f32; 3], l: f32, c: f32| field_at(v, l, if polar(v).2 < 0.03 { 0. } else { c * k });
     let vivid = |h: &[f32; 3]| polar(*h).2 >= 0.03;
     let k = hues.iter().position(|h| vivid(h) && !sunny(*h)).unwrap_or(0);
     let pick = hues[k];
@@ -547,25 +569,28 @@ pub fn record(id: &'static str) -> impl Fn(Vec<Bounds<Pixels>>, &mut Window, &mu
 // ---------------------------------------------------------------------------------------------
 
 pub fn hei(size: f32, weight: FontWeight) -> Div {
+    let size = twilight_ui::nova::text(size);
     div()
-        .font_family(HEI)
-        .font_weight(weight)
+        .font_family(twilight_ui::nova::hei())
+        .font_weight(twilight_ui::nova::weight(weight))
         .text_size(px(size))
-        .line_height(px((size * 1.45).round()))
+        .line_height(px((size * twilight_ui::nova::leading(1.45)).round()))
 }
 pub fn figure(size: f32, weight: FontWeight) -> Div {
+    let size = twilight_ui::nova::text(size);
     div()
-        .font_family(NUM)
-        .font_weight(weight)
+        .font_family(twilight_ui::nova::num())
+        .font_weight(twilight_ui::nova::weight(weight))
         .text_size(px(size))
         .line_height(px((size * 1.1).round()))
         .whitespace_nowrap()
         .font_features(FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
 }
 pub fn mono(size: f32) -> Div {
+    let size = twilight_ui::nova::text(size);
     div()
         .font_family(MONO)
-        .font_weight(FontWeight::SEMIBOLD)
+        .font_weight(twilight_ui::nova::weight(FontWeight::SEMIBOLD))
         .text_size(px(size))
         .line_height(px((size * 1.3).round()))
         .whitespace_nowrap()
@@ -638,14 +663,18 @@ pub fn text_width(text: &str, size: f32) -> f32 {
         * size
 }
 
-/// Largest headline size that keeps `text` within two lines of `width`.
+/// Largest headline size that keeps `text` within two lines of `width`. `sizes` are stock
+/// sizes; the result already carries the look's title scale (`nova::title`), so callers pass
+/// it straight to a text helper and never scale it again.
 pub fn headline_size(text: &str, width: f32, sizes: &[f32]) -> f32 {
+    use twilight_ui::nova;
     for &s in sizes {
-        if text_width(text, s) <= width * 1.85 {
+        let s = nova::title(s);
+        if text_width(text, nova::text(s)) <= width * 1.85 {
             return s;
         }
     }
-    *sizes.last().unwrap_or(&30.)
+    nova::title(*sizes.last().unwrap_or(&30.))
 }
 
 pub fn initial(title: &str) -> String {

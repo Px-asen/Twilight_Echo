@@ -136,6 +136,16 @@ fn evidence_label(s: &str, locale: UiLocale) -> &str {
         "title" => l(locale, "标题", "Title"),
         "artist_credit" => l(locale, "艺人署名", "Artist credit"),
         "artist_alias" => l(locale, "艺人别名", "Artist alias"),
+        "artist_bracket_alias" => l(
+            locale,
+            "艺人名一致（不计名字后括号里的别名或所属团体）",
+            "Artist name, apart from an alias or group in brackets after it",
+        ),
+        "apple_song_credit_alias" => l(
+            locale,
+            "Apple Music 歌曲页署名一致（不计名字后括号里的别名）",
+            "Credit on the Apple Music song page, apart from an alias in brackets",
+        ),
         "artist_spelling" => l(
             locale,
             "艺人名写法一致（不计标点、语序与繁简日字形）",

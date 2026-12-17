@@ -42,8 +42,10 @@ mod recent;
 
 /// Entrance choreography length; entrance frames stop being requested after it.
 const ENTER_END: f32 = 2.6;
-/// Painted row height inside the list's 64px stride.
-const ROW_H: f32 = 60.;
+/// Painted row height inside the list's row + 4px slot (64px stock); the look scales it.
+fn row_h() -> f32 {
+    twilight_ui::nova::row(60.)
+}
 /// Rows that take part in a staggered reveal; later rows are already in place.
 const REVEAL_ROWS: usize = 24;
 /// The stage's corner radius, which the tide and ripples keep inside.
@@ -83,7 +85,10 @@ pub(super) fn visual_frame() -> Option<f32> {
 }
 
 pub(super) fn typed<E: Styled>(e: E, size: f32, weight: FontWeight) -> E {
-    e.font_family(HEI).font_weight(weight).text_size(px(size)).line_height(px((size * 1.45).round()))
+    e.font_family(twilight_ui::nova::hei())
+        .font_weight(twilight_ui::nova::weight(weight))
+        .text_size(px(size))
+        .line_height(px((size * twilight_ui::nova::leading(1.45)).round()))
 }
 
 /// The figure and unit for a duration, with the unit fixed by the final value so a count-up
@@ -300,12 +305,12 @@ impl Kit {
             dark,
             page,
             ink,
-            mute: mix(ink, page, 0.42),
-            soft: mix(ink, page, 0.2),
-            hair: ink.opacity(if dark { 0.12 } else { 0.1 }),
+            mute: mix(ink, page, twilight_ui::nova::mute(0.42)),
+            soft: mix(ink, page, twilight_ui::nova::mute(0.2)),
+            hair: ink.opacity(twilight_ui::nova::hair(if dark { 0.12 } else { 0.1 })),
             field: mix(page, ink, if dark { 0.06 } else { 0.04 }),
             lift: if dark { mix(page, ink, 0.08) } else { mix(page, hex(0xffffff), 0.8) },
-            fallback: to_lab(Hsla { a: 1., ..theme.palette.primary }),
+            fallback: to_lab(Hsla { a: 1., ..twilight_ui::nova::fixed_accent(dark).unwrap_or(theme.palette.primary) }),
         }
     }
 }
@@ -599,8 +604,10 @@ impl Library {
                 t.key = None;
             }
         }
-        let enter = if motion { self.echo.enter.as_ref().map_or(100., |(_, at)| at.elapsed().as_secs_f32()) } else { 100. };
-        let clock = frame_at.unwrap_or_else(|| born.elapsed().as_secs_f32());
+        let pace = twilight_ui::nova::pace();
+        let entering = motion && twilight_ui::nova::entrance();
+        let enter = if entering { self.echo.enter.as_ref().map_or(100., |(_, at)| at.elapsed().as_secs_f32() * pace) } else { 100. };
+        let clock = frame_at.unwrap_or_else(|| born.elapsed().as_secs_f32() * pace);
         if motion && enter < ENTER_END {
             want.set(true);
         }
@@ -612,7 +619,7 @@ impl Library {
                 (0., delay)
             }
         };
-        let list_t = if motion { list_t } else { 100. };
+        let list_t = if entering { list_t * pace } else { 100. };
         if list_t < list_delay + 0.8 + REVEAL_ROWS as f32 * 0.028 {
             want.set(true);
         }
@@ -669,8 +676,8 @@ impl Library {
         let vw = w.viewport_size().width.as_f32();
         let measured = self.echo.host_w.get();
         let host = if measured > 1. { measured } else { (vw - 280.).max(320.) } - gutter;
-        let side = (host * 0.042).clamp(24., 64.);
-        let cw = (host.min(MAX_W) - 2. * side).max(280.);
+        let side = twilight_ui::nova::margin((host * 0.042).clamp(24., 64.));
+        let cw = (host.min(twilight_ui::nova::column(MAX_W)) - 2. * side).max(280.);
         let cols = Cols { album: cw >= 720., narrow: cw < 600., ..cols };
         let palette = cx.global::<ActiveThemeState>().palette.clone();
 
@@ -729,7 +736,7 @@ impl Library {
 
     /// Centres page content in the 1440 column with the page's side margins.
     fn echo_column(fr: &Frame, inner: impl IntoElement) -> Div {
-        div().w_full().flex().justify_center().child(div().w_full().max_w(px(MAX_W)).px(px(fr.side)).child(inner))
+        div().w_full().flex().justify_center().child(div().w_full().max_w(px(twilight_ui::nova::column(MAX_W))).px(px(fr.side)).child(inner))
     }
 
     // -----------------------------------------------------------------------------------------
@@ -747,16 +754,16 @@ impl Library {
             .w_full()
             .flex()
             .flex_col()
-            .pt(px(TOP))
-            .font_family(HEI)
+            .pt(px(twilight_ui::nova::space(TOP)))
+            .font_family(twilight_ui::nova::hei())
             .text_color(fr.k.ink)
             .child(stage)
-            .child(div().mt(px(26.)).child(audit("stream-filter", toolbar)));
+            .child(div().mt(px(twilight_ui::nova::space(26.))).child(audit("stream-filter", toolbar)));
         if let Some(extra) = self.section_header(&fr.palette, cx) {
-            col = col.child(div().mt(px(18.)).child(extra));
+            col = col.child(div().mt(px(twilight_ui::nova::space(18.))).child(extra));
         }
         if !self.error.is_empty() {
-            col = col.child(div().mt(px(16.)).child(self.failure(&fr.palette, cx)));
+            col = col.child(div().mt(px(twilight_ui::nova::space(16.))).child(self.failure(&fr.palette, cx)));
         }
         let (total, loading, selecting) = self
             .detail
@@ -766,10 +773,10 @@ impl Library {
             col = col.child(if loading { self.echo_skeleton(&fr, &mo) } else { self.echo_empty(&fr, &mo, w, cx) });
         } else {
             if selecting {
-                col = col.child(div().mt(px(18.)).child(self.echo_selection(&fr, &mo, w, cx)));
+                col = col.child(div().mt(px(twilight_ui::nova::space(18.))).child(self.echo_selection(&fr, &mo, w, cx)));
             }
             let b = mo.beat(Some(mo.enter));
-            col = col.child(rise(div().mt(px(if selecting { 10. } else { 18. })).child(self.echo_heading(&fr)), b.out(0.4, 0.8), 10.));
+            col = col.child(rise(div().mt(px(twilight_ui::nova::space(if selecting { 10. } else { 18. }))).child(self.echo_heading(&fr)), b.out(0.4, 0.8), 10.));
         }
         if fr.on && mo.want.get() && w.is_window_active() {
             w.request_animation_frame();
@@ -811,7 +818,7 @@ impl Library {
                 .bg(fr.k.page)
                 .flex()
                 .justify_center()
-                .child(div().w_full().max_w(px(MAX_W)).px(px(fr.side)).occlude().child(audit("stream-sticky-heading", self.echo_heading(&fr))))
+                .child(div().w_full().max_w(px(twilight_ui::nova::column(MAX_W))).px(px(fr.side)).occlude().child(audit("stream-sticky-heading", self.echo_heading(&fr))))
                 .into_any_element(),
         )
     }
@@ -920,7 +927,7 @@ impl Library {
                 .items_center()
                 .gap(px(8.))
                 .child(posed(glyph(i, marks[i % 3], 9.), gk.max(0.01), 0., 0.))
-                .child(figure(22., FontWeight::SEMIBOLD).text_color(f.text).child(value))
+                .child(figure(twilight_ui::nova::title(22.), FontWeight::SEMIBOLD).text_color(f.text).child(value))
                 .child(hei(13., FontWeight::MEDIUM).text_color(f.soft).child(unit));
             figures = figures.child(rise(cell, b.out(0.16 + i as f32 * 0.07, 0.9), 14.));
         }
@@ -938,17 +945,17 @@ impl Library {
                     .child(hei(13., FontWeight::MEDIUM).text_color(f.soft).min_w_0().truncate().child(c))
             });
         let pad = if wide { 40. } else { 28. };
-        let s = (cw * 0.2).clamp(196., 248.);
+        let s = twilight_ui::nova::tile((cw * 0.2).clamp(196., 248.));
         let fan = 0.3 * s;
         let cover_x = cw - pad - s - fan;
         let words_w = if wide { cover_x - pad - 36. } else { cw - 2. * pad - 120. };
         let ts = headline_size(&title, words_w, if wide { &[44., 40., 36., 32., 28.] } else { &[30., 27., 24., 22.] });
-        let headline = hei(ts, FontWeight::BOLD).line_height(px((ts * 1.22).round())).text_color(f.text).line_clamp(2).child(title.clone());
+        let headline = hei(ts, FontWeight::BOLD).line_height(px((ts * twilight_ui::nova::leading(1.22)).round())).text_color(f.text).line_clamp(2).child(title.clone());
         let about = (!desc.is_empty()).then(|| hei(14., FontWeight::MEDIUM).text_color(f.soft).line_clamp(2).max_w(px(640.)).child(desc));
 
         // The cover: a button that plays the list, or pauses and resumes it while it plays.
         let (cv_state, cv) = hover("sd-echo-hv-cover", mo, w, cx);
-        let cs = if wide { s } else { 104. };
+        let cs = if wide { s } else { twilight_ui::nova::tile(104.) };
         let cr = if wide { 18. } else { 14. };
         let cover_img = match &fr.cover {
             Some(url) => img(twilight_ui::resolve_image_source(url))
@@ -1029,6 +1036,8 @@ impl Library {
         let plate_k: [f32; 3] = std::array::from_fn(|k| back(b.lin(0.4 + 0.08 * k as f32, 0.8)));
         let mark = fr.current_row.filter(|_| total > 0).map(|row| ((row as f32 + fr.progress) / total as f32).clamp(0., 1.));
         let live = fr.on && list_playing;
+        let ambient = twilight_ui::nova::ambient();
+        let stage_loading = loading || (!fr.real_levels && self.busy);
         let sp = StagePaint {
             wide,
             cover_x,
@@ -1043,13 +1052,14 @@ impl Library {
             back: mix(f.bg, f.ink, if f.light { 0.16 } else { 0.2 }),
             front: mix(f.bg, f.ink, if f.light { 0.3 } else { 0.36 }),
             played: f.pill,
-            clock: fr.clock,
+            // The ripples, sway and flow are ambient; the loading swell keeps moving.
+            clock: if ambient || stage_loading { fr.clock } else { 0. },
             grow_t: if fr.on { fr.enter } else { 100. },
             flow: if has_row { fr.pause_k } else { 0. },
-            loading: loading || (!fr.real_levels && self.busy),
+            loading: stage_loading,
             mark,
         };
-        if fr.on && (live || (has_row && fr.pause_k > 0.001) || sp.loading) {
+        if fr.on && ((ambient && (live || (has_row && fr.pause_k > 0.001))) || sp.loading) {
             mo.want.set(true);
         }
         let levels = fr.levels.clone();
@@ -1067,7 +1077,7 @@ impl Library {
             div()
                 .relative()
                 .w_full()
-                .rounded(px(RADIUS))
+                .rounded(twilight_ui::nova::rad(RADIUS))
                 .bg(f.bg)
                 .overflow_hidden()
                 .child(paint)
@@ -1101,7 +1111,7 @@ impl Library {
                         .child(rise(kicker, b.out(0.05, 0.8), 12.))
                         .child(rise(div().mt(px(10.)).child(headline), b.out(0.1, 0.9), 18.)),
                 );
-            div().relative().w_full().rounded(px(RADIUS)).bg(f.bg).overflow_hidden().child(paint).child(
+            div().relative().w_full().rounded(twilight_ui::nova::rad(RADIUS)).bg(f.bg).overflow_hidden().child(paint).child(
                 div()
                     .relative()
                     .p(px(pad))
@@ -1230,7 +1240,7 @@ impl Library {
                     .h(px(24.))
                     .flex_1()
                     .min_w_0()
-                    .font_family(HEI)
+                    .font_family(twilight_ui::nova::hei())
                     .text_color(k.ink)
                     .child(input),
             );
@@ -1429,7 +1439,7 @@ impl Library {
                 .occlude()
                 .w(px(196.))
                 .p(px(8.))
-                .rounded(px(22.))
+                .rounded(twilight_ui::nova::rad(22.))
                 .bg(k.lift)
                 .border_1()
                 .border_color(k.hair)
@@ -1440,7 +1450,7 @@ impl Library {
                     spread_radius: px(-10.),
                     inset: false,
                 }])
-                .font_family(HEI)
+                .font_family(twilight_ui::nova::hei())
                 .flex()
                 .flex_col()
                 .gap(px(2.))
@@ -1466,7 +1476,7 @@ impl Library {
                     .cursor_pointer()
                     .h(px(38.))
                     .px(px(12.))
-                    .rounded(px(13.))
+                    .rounded(twilight_ui::nova::rad(13.))
                     .flex()
                     .items_center()
                     .gap(px(10.))
@@ -1529,7 +1539,7 @@ impl Library {
             .pl(px(24.))
             .pr(px(10.))
             .py(px(8.))
-            .rounded(px(28.))
+            .rounded(twilight_ui::nova::rad(28.))
             .bg(tn.accent)
             .flex()
             .flex_wrap()
@@ -1649,10 +1659,10 @@ impl Library {
         });
         let panel = div()
             .w_full()
-            .mt(px(22.))
+            .mt(px(twilight_ui::nova::space(22.)))
             .py(px(64.))
             .px(px(32.))
-            .rounded(px(RADIUS))
+            .rounded(twilight_ui::nova::rad(RADIUS))
             .bg(k.field)
             .flex()
             .flex_col()
@@ -1666,7 +1676,7 @@ impl Library {
 
     /// Rows still arriving: soft blocks that breathe in a wave down the list.
     fn echo_skeleton(&self, fr: &Frame, mo: &Mo) -> AnyElement {
-        let mut col = div().mt(px(18.)).w_full().flex().flex_col().border_t_1().border_color(fr.k.hair).pt(px(6.));
+        let mut col = div().mt(px(twilight_ui::nova::space(18.))).w_full().flex().flex_col().border_t_1().border_color(fr.k.hair).pt(px(6.));
         for i in 0..7 {
             col = col.child(Self::ghost_row(fr, mo, i));
         }
@@ -1684,13 +1694,13 @@ impl Library {
         let block = mix(k.field, k.ink, if k.dark { 0.05 } else { 0.035 } * (0.6 + 0.4 * pulse));
         let index_w = if fr.cols.narrow { 44. } else { 56. };
         let widths = [0.42, 0.3, 0.5, 0.36, 0.46, 0.28, 0.4];
-        div().w_full().h(px(ROW_H + 4.)).py(px(2.)).child(
+        div().w_full().h(px(row_h() + 4.)).py(px(2.)).child(
             div()
-                .h(px(ROW_H))
+                .h(px(row_h()))
                 .flex()
                 .items_center()
                 .child(div().w(px(index_w)).flex().justify_center().child(div().w(px(14.)).h(px(8.)).rounded_full().bg(block)))
-                .child(div().size(px(44.)).rounded(px(10.)).bg(block))
+                .child(div().size(px(44.)).rounded(twilight_ui::nova::rad(10.)).bg(block))
                 .child(
                     div()
                         .flex_1()
@@ -1756,10 +1766,10 @@ impl Library {
             .aria_label(format!("{} · {}，按回车播放，空格选择", title, string(&track, "artist")))
             .relative()
             .w_full()
-            .h(px(ROW_H))
+            .h(px(row_h()))
             .flex()
             .items_center()
-            .rounded(px(16.))
+            .rounded(twilight_ui::nova::rad(16.))
             .cursor_pointer()
             .on_hover(track_hover(&hv_state))
             .on_key_down(cx.listener(move |s, e: &gpui::KeyDownEvent, w, cx| s.row_key(i, &key_focus, e, w, cx)))
@@ -1774,15 +1784,15 @@ impl Library {
 
         // Fills: the pointer's wash, the playing song's colour and the selection.
         if hv > 0.001 {
-            row = row.child(div().absolute().inset_0().rounded(px(16.)).bg(k.ink.opacity((if k.dark { 0.06 } else { 0.045 }) * hv)));
+            row = row.child(div().absolute().inset_0().rounded(twilight_ui::nova::rad(16.)).bg(k.ink.opacity((if k.dark { 0.06 } else { 0.045 }) * hv)));
         }
         if cur > 0.001 {
-            row = row.child(div().absolute().inset_0().rounded(px(16.)).bg(tn.wash.opacity(tn.wash.a * cur * 1.2)));
+            row = row.child(div().absolute().inset_0().rounded(twilight_ui::nova::rad(16.)).bg(tn.wash.opacity(tn.wash.a * cur * 1.2)));
         }
         if sel > 0.001 {
             row = row
-                .child(div().absolute().inset_0().rounded(px(16.)).bg(accent.opacity(0.13 * sel)))
-                .child(div().absolute().left_0().top(px(ROW_H / 2. - 16. * sel)).w(px(3.)).h(px(32. * sel)).rounded_full().bg(accent));
+                .child(div().absolute().inset_0().rounded(twilight_ui::nova::rad(16.)).bg(accent.opacity(0.13 * sel)))
+                .child(div().absolute().left_0().top(px(row_h() / 2. - 16. * sel)).w(px(3.)).h(px(32. * sel)).rounded_full().bg(accent));
         }
 
         // Number or the play disc.
@@ -1857,7 +1867,7 @@ impl Library {
                 let pick = title.chars().map(|c| c as usize).sum::<usize>() % 3;
                 div()
                     .size(px(44.))
-                    .rounded(px(10.))
+                    .rounded(twilight_ui::nova::rad(10.))
                     .bg(set[pick].0)
                     .flex()
                     .items_center()
@@ -1979,10 +1989,10 @@ impl Library {
             );
         }
         if ring {
-            row = row.child(div().absolute().inset_0().rounded(px(16.)).border_2().border_color(accent.opacity(0.7)));
+            row = row.child(div().absolute().inset_0().rounded(twilight_ui::nova::rad(16.)).border_2().border_color(accent.opacity(0.7)));
         }
 
-        let wrapper = audit(&format!("stream-row-{i}"), row).w_full().h(px(ROW_H + 4.)).py(px(2.));
+        let wrapper = audit(&format!("stream-row-{i}"), row).w_full().h(px(row_h() + 4.)).py(px(2.));
         let mut el = wrapper.into_any_element();
         if fr.on && display < REVEAL_ROWS {
             let x = (fr.list_t - fr.list_delay - display as f32 * 0.028) / 0.7;

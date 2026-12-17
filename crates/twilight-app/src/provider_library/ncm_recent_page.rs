@@ -51,7 +51,9 @@ impl Library {
             offset_in_item: px(0.),
         });
         let off = list.scroll_px_offset_for_scrollbar();
-        list.set_offset_from_scrollbar(gpui::point(px(0.), off.y + (h - px(68.)) * 0.5));
+        // Centre the row's slot (the painted row plus 4px; the look scales the row).
+        let slot = px(twilight_ui::nova::row(64.) + 4.);
+        list.set_offset_from_scrollbar(gpui::point(px(0.), off.y + (h - slot) * 0.5));
         self.fetch(i, false, cx);
         cx.notify();
     }

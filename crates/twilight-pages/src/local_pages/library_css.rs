@@ -19,6 +19,8 @@ pub(super) struct PageRows {
     geometry: Rc<RefCell<TableGeometry>>,
     stride: f32,
     row_semantic: Element,
+    /// Nova's hand-drawn rows: the look scales the painted row, so the stride follows it.
+    nova_rows: bool,
     spacer: Option<gpui::AnyElement>,
     rows: Vec<gpui::AnyElement>,
 }
@@ -37,10 +39,16 @@ impl PageRows {
         scroll: gpui::UniformListScrollHandle,
         geometry: Rc<RefCell<TableGeometry>>,
     ) -> Self {
-        Self { count, render: Rc::new(render), scroll, geometry, stride: 68., row_semantic: row_semantic(false, false, false), spacer: None, rows: Vec::new() }
+        Self { count, render: Rc::new(render), scroll, geometry, stride: 68., row_semantic: row_semantic(false, false, false), nova_rows: false, spacer: None, rows: Vec::new() }
     }
     pub(super) fn row_semantic(mut self, semantic: Element) -> Self {
         self.row_semantic = semantic;
+        self
+    }
+    /// Rows painted by the Nova pages, whose height the look scales (`nova::row`, the
+    /// identity in the classic edition); classic rows keep their authored height.
+    pub(super) fn nova_rows(mut self) -> Self {
+        self.nova_rows = true;
         self
     }
 }
@@ -50,7 +58,9 @@ impl GpuiElement for PageRows {
     fn id(&self) -> Option<gpui::ElementId> { Some("library-page-rows".into()) }
     fn source_location(&self) -> Option<&'static std::panic::Location<'static>> { None }
     fn request_layout(&mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>, window: &mut Window, cx: &mut App) -> (gpui::LayoutId, ()) {
-        self.stride = row_height(&self.row_semantic, window, cx) + 4.;
+        let row = row_height(&self.row_semantic, window, cx);
+        let row = if self.nova_rows { twilight_ui::nova::row(row) } else { row };
+        self.stride = row + 4.;
         let mut spacer = gpui::div().w_full().h(gpui::px(self.count as f32 * self.stride)).flex_shrink_0().into_any_element();
         let id = spacer.request_layout(window, cx);
         self.spacer = Some(spacer);

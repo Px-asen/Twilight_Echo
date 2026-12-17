@@ -75,7 +75,8 @@ impl Stock {
             ink,
             second: hex(b),
             punch: hex(c),
-            paper: mix(page, ink, if dark { 0.135 } else { 0.11 }),
+            // The folder's ink tints its paper as far as the look's cover tint allows.
+            paper: mix(page, ink, (if dark { 0.135 } else { 0.11 }) * twilight_ui::nova::tint()),
         }
     }
 }
@@ -164,7 +165,7 @@ impl LocalPagesView {
             .items_end()
             .rounded(px(if narrow { 20. } else { 28. }))
             .bg(k.paper)
-            .font_family(HEI)
+            .font_family(twilight_ui::nova::hei())
             .text_color(k.text)
             .overflow_hidden()
             .child(words);
@@ -193,15 +194,15 @@ pub(super) fn page(
 ) -> AnyElement {
     let k = Stock::new(w, cx);
     let weak = cx.entity().downgrade();
-    let pad = (w.viewport_size().width.as_f32() * 0.042).clamp(20., 64.);
+    let pad = twilight_ui::nova::margin((w.viewport_size().width.as_f32() * 0.042).clamp(20., 64.));
     let inner = div()
-        .max_w(px(1440.))
+        .max_w(px(twilight_ui::nova::column(1440.)))
         .mx_auto()
         .w_full()
         .px(px(pad))
-        .pt(px(76.))
+        .pt(px(twilight_ui::nova::space(76.)))
         .pb(px(136.))
-        .font_family(HEI)
+        .font_family(twilight_ui::nova::hei())
         .text_color(k.text)
         .child(
             canvas(
@@ -225,7 +226,7 @@ pub(super) fn page(
     div()
         .relative()
         .size_full()
-        .bg(k.page)
+        .bg(twilight_ui::nova::paper(k.page))
         .child(
             div()
                 .id("collection-page-scroll")
@@ -240,7 +241,9 @@ pub(super) fn page(
 }
 
 pub(super) fn geometry(width: f32) -> css::Geometry {
-    let (gap, minimum) = if width < 600. { (16., 195. * 0.77) } else { (24., 195.) };
+    // The look's cover scale sets the smallest folder, so bigger covers make fewer columns.
+    let tile = twilight_ui::nova::tile(195.);
+    let (gap, minimum) = if width < 600. { (16., tile * 0.77) } else { (24., tile) };
     let columns = (((width + gap) / (minimum + gap)).floor() as usize).max(1);
     let width = ((width + gap) / columns as f32 - gap).max(1.);
     let cover = width * 0.78;
@@ -507,21 +510,28 @@ fn print_art(
                 |_, _, _| (),
                 move |bounds, _, w, _| {
                     let o = (bounds.origin.x.as_f32(), bounds.origin.y.as_f32());
-                    let mut dots = vec![];
-                    for i in 0..30 {
-                        let t = i as f32 / 30.;
-                        for j in 0..19 {
-                            let u = (j as f32 - 9.) / 9.;
-                            let x = h * (0.025 + 1.08 * t);
-                            let y = h * (0.5 + u * 0.36);
-                            let density = ((1. - u * u) * t * 1.75).clamp(0., 1.);
-                            let radius = h * 0.014 * density * (progress * 2. - t).clamp(0., 1.);
-                            if radius > 0.32 {
-                                dots.push(circle_pts(x, y, radius, 9));
+                    // The halftone ramp is ornament the look can turn off; its density
+                    // re-screens the same span. The sun below always rises.
+                    if twilight_ui::nova::halftone() {
+                        let dens = 1. / twilight_ui::nova::pitch(1.);
+                        let cols = ((30. * dens).round() as usize).max(2);
+                        let half = ((9. * dens).round() as usize).max(1);
+                        let mut dots = vec![];
+                        for i in 0..cols {
+                            let t = i as f32 / cols as f32;
+                            for j in 0..half * 2 + 1 {
+                                let u = (j as f32 - half as f32) / half as f32;
+                                let x = h * (0.025 + 1.08 * t);
+                                let y = h * (0.5 + u * 0.36);
+                                let density = ((1. - u * u) * t * 1.75).clamp(0., 1.);
+                                let radius = twilight_ui::nova::dot(h * 0.014 * density * (progress * 2. - t).clamp(0., 1.));
+                                if radius > 0.32 {
+                                    dots.push(circle_pts(x, y, radius, 9));
+                                }
                             }
                         }
+                        fill_polys(w, o, &dots, k.ink.opacity(0.42));
                     }
-                    fill_polys(w, o, &dots, k.ink.opacity(0.42));
                     let r = h * (0.42 + hv * 0.05) * progress;
                     fill_polys(w, o, &[arc_pts(h * 1.6, h, r, PI, TAU)], mix(k.paper, k.ink, 0.35));
                 },

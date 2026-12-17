@@ -1209,9 +1209,36 @@ impl RenderOnce for AppearancePageView {
                     .on_children_prepainted(|bounds, _, cx| {
                         audit::record("appearance-nova-scope".into(), bounds.to_vec(), cx);
                     })
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(12.))
                     .child(l(locale,
                         "主题工坊仅适配经典版。Nova 只同步播放页、歌词和播放栏的更改。",
-                        "Theme Workshop is for Classic. Only Now Playing, lyrics and the player bar also change in Nova.")))
+                        "Theme Workshop is for Classic. Only Now Playing, lyrics and the player bar also change in Nova."))
+                    .when(cx.has_global::<crate::nova::OpenNovaStudio>(), |d| {
+                        let fg = pal.fg;
+                        d.child(
+                            div()
+                                .id("appearance-open-nova-studio")
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .px(px(10.))
+                                .h(px(26.))
+                                .rounded(px(13.))
+                                .cursor_pointer()
+                                .text_color(pal.fg)
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .bg(pal.fg.opacity(0.06))
+                                .hover(move |s| s.bg(fg.opacity(0.1)))
+                                .child(l(locale, "返回 Nova 自定义主题", "Back to Nova theme editor"))
+                                .on_click(|_, _, cx| {
+                                    let open = cx.global::<crate::nova::OpenNovaStudio>().0.clone();
+                                    open(cx);
+                                }),
+                        )
+                    }))
             })
             .when(!self.model.source_error.is_empty() && !(self.model.active_tab==AppearanceWorkspaceTab::Workshop && self.model.workshop_context_visible && !self.model.workshop_live_preview), |r| {
                 r.child(

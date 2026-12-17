@@ -619,3 +619,38 @@ fn two_searched_recordings_attach_without_an_album() {
     assert_eq!(ncm_ref(&db, "R").as_deref(), Some("9201"));
     assert!(matches(&db, "rad").contains(&"distinct_recordings".into()));
 }
+
+#[test]
+fn a_name_with_an_alias_in_brackets_is_the_same_artist() {
+    let db = TwilightDb::open_in_memory().unwrap();
+    artist(&db, "chroma", "黒魔 (Chroma)", Some("C"));
+    song(&db, "1", &["chroma"], &["501"], WEAK);
+    song(&db, "2", &["chroma"], &["502"], WEAK);
+    artist(&db, "ryo", "ryo", Some("R"));
+    song(&db, "3", &["ryo"], &["503"], WEAK);
+    song(&db, "4", &["ryo"], &["504"], WEAK);
+    // A character with the voice actor in brackets is not the voice actor, nor the
+    // character alone.
+    artist(&db, "kaguya", "かぐや (CV: 夏吉ゆうこ)", Some("K"));
+    song(&db, "5", &["kaguya"], &["505"], WEAK);
+    song(&db, "6", &["kaguya"], &["506"], WEAK);
+    let known = credits(&[
+        ("501", &[("9001", "黒魔")]),
+        ("502", &[("9001", "黒魔")]),
+        // What the brackets hold, on its own, is not the artist: here it is the group.
+        ("503", &[("9101", "ryo (supercell)"), ("9102", "supercell")]),
+        ("504", &[("9101", "ryo（supercell）")]),
+        ("505", &[("9201", "かぐや"), ("9202", "夏吉ゆうこ")]),
+        ("506", &[("9201", "かぐや"), ("9202", "夏吉ゆうこ")]),
+    ]);
+    let report = ncm_artist::confirm(&db, ALL, &known, 10).unwrap();
+    assert_eq!((report.attached, report.skipped), (2, 0));
+    assert_eq!(ncm_ref(&db, "C").as_deref(), Some("9001"));
+    assert_eq!(ncm_ref(&db, "R").as_deref(), Some("9101"));
+    assert_eq!(ncm_ref(&db, "K"), None);
+    // NetEase is searched for the name it credits, without the brackets.
+    let db = TwilightDb::open_in_memory().unwrap();
+    artist(&db, "chroma", "黒魔 (Chroma)", Some("C"));
+    recording(&db, "1", &["chroma"], json!({"title":"Song","duration":200}));
+    assert_eq!(ncm_artist::queries(&db, ALL).unwrap()[0].keywords, "song 黒魔");
+}
