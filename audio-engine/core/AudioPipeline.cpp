@@ -1065,9 +1065,8 @@ struct AudioPipeline::DecodeStream {
     }
 
     eof = remainingVirtualPregapFrames == 0 && remainingSegmentFrames && *remainingSegmentFrames == 0;
-    const bool network = item.source.rfind("provider://", 0) == 0 ||
-        item.source.rfind("desktop-stream:", 0) == 0 ||
-        item.source.rfind("http://", 0) == 0 || item.source.rfind("https://", 0) == 0;
+    const bool network = isRemoteRecording() || item.source.rfind("provider://", 0) == 0 ||
+        item.source.rfind("desktop-stream:", 0) == 0;
     constexpr size_t networkPcmBudgetBytes = 16 * 1024 * 1024;
     const size_t memoryBound = std::max<size_t>(8192,
         networkPcmBudgetBytes / std::max<size_t>(1, audioFormatBytesPerFrame(decodeFormat)));
@@ -1447,16 +1446,25 @@ struct AudioPipeline::DecodeStream {
     return stopRequested.load(std::memory_order_acquire) || ta_am_cancelled(externalCancel);
   }
 
+  bool usesDirectHttp() const {
+    return item.source.starts_with("http://") || item.source.starts_with("https://");
+  }
+
+  bool isRemoteRecording() const {
+    // Provider tickets hide CDN URLs. A ticket backed by a complete, stamped
+    // local cache file still uses the normal file buffer and failure policy.
+    return usesDirectHttp() || (!sourceStampKnown && item.source.starts_with("twilight-provider://audio/"));
+  }
+
   bool canReconnect() const {
-    const bool remote = item.source.rfind("http://", 0) == 0 || item.source.rfind("https://", 0) == 0;
-    return remote && !stream.isDsd && std::isfinite(stream.durationSeconds) && stream.durationSeconds > 0;
+    return isRemoteRecording() && !stream.isDsd && std::isfinite(stream.durationSeconds) && stream.durationSeconds > 0;
   }
 
   bool recoverRemoteRead(std::string* error) {
     // Live sources have no stable seek position. Bound each failure episode;
     // reset the allowance only after five seconds of successful PCM production.
     if (!canReconnect() || recoveryAttempts >= 2 || cancelled()) return false;
-    while (recoveryAttempts < 2 && !cancelled()) {
+    while (recoveryAttempts < 2 && !cancelled() && (usesDirectHttp() || !decoder->inputRecoveryExhausted())) {
       ++recoveryAttempts;
       healthyFramesSinceReconnect = 0;
       decodeStage.store(4, std::memory_order_release);
@@ -1623,7 +1631,9 @@ struct AudioPipeline::DecodeStream {
       // A full ring parks this worker during preload or a long pause. Refresh
       // the idle HTTP connection on this worker as consumption resumes, while
       // the queued PCM supplies preroll. Never reopen on the realtime callback.
-      if (canReconnect() && !decoder->eof() && !cancelled() &&
+      // Only direct HTTP owns a persistent connection here. The host opens
+      // provider ranges on demand, so a pause need not renew a healthy grant.
+      if (usesDirectHttp() && canReconnect() && !decoder->eof() && !cancelled() &&
           std::chrono::steady_clock::now() - writeStarted >= std::chrono::seconds(5)) {
         DiagnosticLog::instance().append(DiagLevel::Info, "decode.connection-idle", "refresh idle source connection",
             "{\"streamToken\":" + std::to_string(routingSourceToken.load()) + "}");

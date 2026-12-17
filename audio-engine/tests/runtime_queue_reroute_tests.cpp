@@ -1942,13 +1942,12 @@ void testRetiredDecodeStreamsAreReclaimedWhilePlaying() {
 }
 
 void testRemoteRecoveryKeepsQueuedFramesAndResumesAtNextSourceFrame() {
-  for (const bool partialTail : {false, true}) {
+  for (const std::string source : {"http://test/read-failure.flac", "http://test/partial-read-failure.flac",
+                                   "twilight-provider://audio/read-failure", "twilight-provider://audio/partial-read-failure"}) {
     g_backendRegistry.reset();
     g_injectedRemoteReadFailures = 1;
     AudioPipeline pipeline;
     std::string error;
-    const std::string source = partialTail
-        ? "http://test/partial-read-failure.flac" : "http://test/read-failure.flac";
     assert(pipeline.play(source, 0.0, "wasapi-exclusive", "auto", 0.5,
         kUnityGainProcessingConfigJson, &error) == TAE_RESULT_OK);
     const auto backend = waitForLatestStartedBackendState();
@@ -1972,6 +1971,30 @@ void testRemoteRecoveryKeepsQueuedFramesAndResumesAtNextSourceFrame() {
     assert(!pipeline.consumeDecodeError(&error));
     pipeline.stop();
   }
+}
+
+void testProviderReadFailureStopsAfterTwoReconnects() {
+  g_backendRegistry.reset();
+  g_injectedRemoteReadFailures = 4;
+  AudioPipeline pipeline;
+  std::string error;
+  assert(pipeline.play("twilight-provider://audio/read-failure", 0.0, "wasapi-exclusive", "auto",
+      0.5, kUnityGainProcessingConfigJson, &error) == TAE_RESULT_OK);
+  const auto backend = waitForLatestStartedBackendState();
+  assert(backend);
+  OutputInfo::Diagnostics health;
+  assert(waitUntil([&] {
+    pipeline.sampleDecodeHealth(health);
+    return health.decodeStage == "exited";
+  }));
+  assert(!health.decodeEof && health.decodeBufferedFrames == 4096);
+  assert(g_injectedRemoteReadFailures == 1);
+  assert(!pipeline.consumeDecodeError(&error));
+  for (int block = 0; block < 16; ++block) renderBackendFrames(backend, 256);
+  assert(pipeline.consumeDecodeError(&error) && error == "Injected source read failure");
+  assert(!pipeline.consumeDecodeError(&error));
+  pipeline.stop();
+  g_injectedRemoteReadFailures = 0;
 }
 
 void testReadFailureCannotPromotePreloadOrReportNormalEnd() {
@@ -5890,7 +5913,8 @@ struct FFmpegDecoder::Impl {
 
   bool injectedReadFailure(std::string* error) {
     if (positionFrames < 4096 || profile.stream.source.find("read-failure") == std::string::npos) return false;
-    const bool remote = profile.stream.source.rfind("http://", 0) == 0;
+    const bool remote = profile.stream.source.starts_with("http://") ||
+        profile.stream.source.starts_with("twilight-provider://audio/");
     if (remote) {
       int remaining = g_injectedRemoteReadFailures.load();
       while (remaining > 0 && !g_injectedRemoteReadFailures.compare_exchange_weak(remaining, remaining - 1)) {}
@@ -5929,6 +5953,7 @@ void FFmpegDecoder::setInterrupt(int (*callback)(void*), void* context) {
 // Synthetic sources have no host input; blocked reads use the interrupt above.
 void FFmpegDecoder::setInputFactory(std::shared_ptr<const SeekableInputFactory>) {}
 bool FFmpegDecoder::cancelInput() { return false; }
+bool FFmpegDecoder::inputRecoveryExhausted() const { return false; }
 
 bool FFmpegDecoder::open(const std::string& source, std::string* error) {
   if (source == "seek-preload-next.flac" && g_blockSeekPreloadOpen.exchange(false)) {
@@ -6254,6 +6279,7 @@ int main() {
   RUN_RUNTIME_CASE(testRetiredDecodeStreamsAreReclaimedWhilePlaying());
   RUN_RUNTIME_CASE(testStopAndSeekInterruptBlockedDecodeAndExposeLiveHealth());
   RUN_RUNTIME_CASE(testRemoteRecoveryKeepsQueuedFramesAndResumesAtNextSourceFrame());
+  RUN_RUNTIME_CASE(testProviderReadFailureStopsAfterTwoReconnects());
   RUN_RUNTIME_CASE(testReadFailureCannotPromotePreloadOrReportNormalEnd());
   RUN_RUNTIME_CASE(testStopAndSeekCancelBlockedRemoteReconnect());
   RUN_RUNTIME_CASE(testApplyDspStateGraphPreparationFailureIsTransactional());

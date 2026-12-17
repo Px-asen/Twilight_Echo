@@ -34,11 +34,12 @@ namespace {
 #if defined(TAE_HAS_FFMPEG)
 struct MemoryAudioInput final : SeekableInput {
   std::vector<uint8_t> bytes;
+  int64_t failAt = -1;
   std::atomic<bool> cancelled{false};
   explicit MemoryAudioInput(std::vector<uint8_t> data) : bytes(std::move(data)) {}
   int64_t size() override { return cancelled ? -1 : static_cast<int64_t>(bytes.size()); }
   int readAt(int64_t position, uint8_t* output, int count) override {
-    if (cancelled || position < 0) return -1;
+    if (cancelled || position < 0 || (failAt >= 0 && position >= failAt)) return -1;
     if (static_cast<uint64_t>(position) >= bytes.size()) return 0;
     const int read = static_cast<int>(std::min<size_t>({static_cast<size_t>(count), bytes.size() - position, 113}));
     std::copy_n(bytes.data() + position, read, output);
@@ -92,6 +93,25 @@ void assertHostInputMatchesFileSeekEofAndIndependentReopen() {
   assert(!host.cancelInput());
 }
 
+void assertInterruptedProviderProbeReopensOnce() {
+  const auto fixture = writePcmWavFixture({"twilight-provider-probe.wav", 48000, 2, 16, 48000, false});
+  std::ifstream file(fixture.path(), std::ios::binary);
+  const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(file)), {});
+  for (const bool persistent : {false, true}) {
+    int opens = 0;
+    FFmpegDecoder decoder;
+    decoder.setInputFactory(std::make_shared<const SeekableInputFactory>([&](const std::string&) {
+      auto reader = std::make_shared<MemoryAudioInput>(bytes);
+      if (++opens == 1 || persistent) reader->failAt = 4096;
+      return reader;
+    }));
+    std::string error;
+    assert(decoder.open("twilight-provider://audio/probe", &error) == !persistent);
+    assert(opens == 2 && error.empty() == !persistent);
+    if (!persistent) assert(decoder.streamInfo().durationSeconds == 1.0);
+  }
+}
+
 void assertHostInputCancellationUnblocksOpen() {
   struct BlockingInput final : SeekableInput {
     std::mutex mutex;
@@ -109,8 +129,9 @@ void assertHostInputCancellationUnblocksOpen() {
   };
   auto input = std::make_shared<BlockingInput>();
   FFmpegDecoder decoder;
-  decoder.setInputFactory(std::make_shared<const SeekableInputFactory>([&](const std::string&) { return input; }));
-  auto opened = std::async(std::launch::async, [&] { std::string error; return decoder.open("host-audio://blocked", &error); });
+  int opens = 0;
+  decoder.setInputFactory(std::make_shared<const SeekableInputFactory>([&](const std::string&) { ++opens; return input; }));
+  auto opened = std::async(std::launch::async, [&] { std::string error; return decoder.open("twilight-provider://audio/blocked", &error); });
   {
     std::unique_lock lock(input->mutex);
     assert(input->changed.wait_for(lock, std::chrono::seconds(2), [&] { return input->entered; }));
@@ -118,6 +139,7 @@ void assertHostInputCancellationUnblocksOpen() {
   assert(decoder.cancelInput());
   assert(opened.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
   assert(!opened.get());
+  assert(opens == 1);
 }
 #endif
 
@@ -857,6 +879,7 @@ int main(int argc,char** argv) try {
 #if defined(TAE_HAS_FFMPEG)
   assertDecoderReportsPcm("twilight-fixture-s16.wav", 16);
   assertHostInputMatchesFileSeekEofAndIndependentReopen();
+  assertInterruptedProviderProbeReopensOnce();
   assertHostInputCancellationUnblocksOpen();
   assertFlacTailHandling(false, false, true);
   assertFlacTailHandling(true, false, true);

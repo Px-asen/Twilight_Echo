@@ -36,6 +36,7 @@ class FFmpegDecoder {
   void setInputFactory(std::shared_ptr<const SeekableInputFactory> factory);
   // Returns true when a custom input was cancelled and must be reopened for seek.
   bool cancelInput();
+  bool inputRecoveryExhausted() const;
   void close();
 
   bool setOutputFormat(const AudioFormat& format, std::string* error);
@@ -67,6 +68,7 @@ class FFmpegDecoder {
   void pollStreamMetadata();
 
  private:
+  bool openOnce(const std::string& source, std::string* error);
   struct Impl;
   std::unique_ptr<Impl> impl_;
 };
