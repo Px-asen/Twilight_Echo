@@ -75,6 +75,7 @@ impl TwilightRuntime {
         for (id, receipt) in &grants {
             if matches!(id.as_str(), "vocadb" | "theaudiodb" | "discogs" | "public-artwork")
                 || id == twilight_db::music_identity::apple_artist::PROVIDER
+                || id == twilight_db::music_identity::fanart_artist::PROVIDER
                 || id.contains('.')
             {
                 continue;

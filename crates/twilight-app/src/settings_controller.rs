@@ -2268,6 +2268,7 @@ impl TwilightDesktopApp {
                     self.refresh_settings_projection();
                 }
                 MusicMetadataCommand::AcoustidRefresh => self.refresh_settings_projection(),
+                MusicMetadataCommand::FanartOpen => cx.open_url("https://fanart.tv/"),
                 change => {
                     if let Some(runtime) = &self.runtime {
                         let options = self
@@ -2801,6 +2802,7 @@ pub(super) fn project_settings(runtime: &TwilightRuntime, model: &mut SettingsPa
     model.music_metadata.ncm_fallback =
         settings.music_identification.ncm_local_fallback != Some(false);
     model.music_metadata.acoustid = settings.music_identification.acoustid != Some(false);
+    model.music_metadata.fanart = settings.music_identification.fanart != Some(false);
     let acoustid = runtime.acoustid_account();
     model.music_metadata.acoustid_state = acoustid.state;
     model.music_metadata.acoustid_code = acoustid.link_code;

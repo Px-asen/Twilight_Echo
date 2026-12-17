@@ -95,7 +95,10 @@ impl Browser {
                 let usage = &v["usage"];
                 if v["field"] == "artwork" && v["scope"] == scope
                     && (v["targetRef"]["kind"] == scope && v["targetRef"]["provider"] == id
-                        || id == "public-artwork" && scope == "artist" && v["targetRef"].is_null())
+                        || id == "public-artwork" && scope == "artist" && v["targetRef"].is_null()
+                        // fanart.tv pictures name the MusicBrainz artist they were read for.
+                        || id == crate::music_identity::fanart_artist::PROVIDER && scope == "artist"
+                            && v["targetRef"]["kind"] == "artist" && v["targetRef"]["provider"] == "musicbrainz")
                     && usage["display"] == true && usage["cache"] == true && usage["crossSource"] == true
                     && usage.get("expiresAt").is_none_or(|t| t.as_i64().is_some_and(|e| e > token.as_of))
                     && metadata::context_matches(id, v["providerContext"].as_str(), ctx.providers.get(id).map(String::as_str))

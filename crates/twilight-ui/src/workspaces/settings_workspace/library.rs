@@ -556,6 +556,18 @@ impl SettingsPageView {
                 };
                 setting_row(crate::l(locale, "AcoustID 账号", "AcoustID Account"), &note, actions.into_any_element())
             });
+            // fanart.tv asks apps to name it as the source and invite users to contribute.
+            let fanart_credit = m.fanart.then(|| {
+                let cb = self.actions.on_music_metadata.clone();
+                let visit = BohrButton::new("metadata-fanart-open", crate::l(locale, "访问 fanart.tv", "Visit fanart.tv"))
+                    .variant(BohrButtonVariant::Secondary)
+                    .on_click(move |_, w, a| if let Some(cb) = &cb { cb(MusicMetadataCommand::FanartOpen, w, a) });
+                setting_row(
+                    crate::l(locale, "图片来自 fanart.tv 社区", "Pictures from the fanart.tv community"),
+                    crate::l(locale, "这些艺人图片由 fanart.tv 的用户上传和维护。缺少或想换的图片，欢迎到 fanart.tv 补充。", "These artist pictures are uploaded and curated by fanart.tv users. Missing one or want a better one? You can add it on fanart.tv."),
+                    div().flex_shrink_0().child(visit).into_any_element(),
+                )
+            });
             let mut content = div().p(px(16.0)).border_t_1().border_color(rim)
                 .flex().flex_col().text_size(px(14.)).line_height(px(23.1))
                 .child(div().mt(px(4.)).mb(px(16.)).text_size(px(13.)).line_height(px(21.45)).text_color(muted).child(crate::l(
@@ -605,6 +617,12 @@ impl SettingsPageView {
                     m.acoustid,
                 ))
                 .children(acoustid_account)
+                .child(scope_toggle("metadataFanart","metadata-fanart",
+                    crate::l(locale, "fanart.tv 艺人图片", "fanart.tv Artist Pictures"),
+                    crate::l(locale, "其他来源都没有图片的艺人，按 MusicBrainz ID 向 fanart.tv 查询社区上传的艺人照片；只发送该 ID。", "Artists without a picture from other sources are looked up on fanart.tv by MusicBrainz ID for community-uploaded photos. Only the ID is sent."),
+                    m.fanart,
+                ))
+                .children(fanart_credit)
                 .child(self.target("metadata-sources",div().pt(px(16.)).border_t_1().border_color(pal.card_border).flex().items_center().justify_between()
                  .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(crate::l(locale, "资料源", "Metadata Sources")))
                  .child(super::metadata_soft_button::MetadataSoftButton{id:"metadata-check-availability",label:crate::l(locale,"检查可用性","Check Availability"),command:MusicMetadataCommand::Availability,callback:self.actions.on_music_metadata.clone(),disabled:m.policy_loading,tier:self.tier()})));

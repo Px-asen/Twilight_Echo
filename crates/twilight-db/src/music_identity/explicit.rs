@@ -35,6 +35,46 @@ pub fn norm(s: &str) -> String {
     let s: String = s.nfkc().collect();
     s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
 }
+/// An artist name without the part in brackets that ends it, folded like [`norm`]. Credits
+/// write an artist as "Name (Alias)", or add the group or label the same way, so
+/// "黒魔 (Chroma)" and "ryo (supercell)" are the artists "黒魔" and "ryo". Brackets that name
+/// someone else keep the name whole: a featured artist "(feat. X)", or the voice actor of a
+/// character "(CV: X)". `None` when the name does not end in such a part.
+pub fn bare(s: &str) -> Option<String> {
+    let n = norm(s);
+    let (open, close) = match n.chars().last()? {
+        ')' => ('(', ')'),
+        ']' => ('[', ']'),
+        _ => return None,
+    };
+    let at = n.rfind(open)?;
+    let inner = n[at + 1..n.len() - 1].trim();
+    if inner.contains([open, close]) {
+        return None;
+    }
+    let name = n[..at].trim_end();
+    let someone_else = ["cv", "c.v", "vo", "feat", "featuring", "ft", "with", "vs"]
+        .iter()
+        .any(|p| {
+            inner
+                .strip_prefix(p)
+                .is_some_and(|rest| rest.chars().next().is_none_or(|c| !c.is_alphanumeric()))
+        });
+    (!inner.is_empty() && !name.is_empty() && !someone_else).then(|| name.to_owned())
+}
+/// Whether two artist names are spelled alike apart from width, case and spacing, counting a
+/// name and the same name with an alias in brackets after it as one ([`bare`]).
+pub fn alike(a: &str, b: &str) -> bool {
+    let (ka, kb) = (norm(a), norm(b));
+    if ka.is_empty() || kb.is_empty() {
+        return false;
+    }
+    let (ba, bb) = (bare(a), bare(b));
+    ka == kb
+        || ba.as_ref() == Some(&kb)
+        || bb.as_ref() == Some(&ka)
+        || ba.is_some() && ba == bb
+}
 /// The library is between projections, or the user enabled no automatic scope.
 pub(super) fn closed(c: &Connection, scope: IdentityScope) -> DbResult<bool> {
     let barrier: String =
@@ -379,4 +419,42 @@ pub(super) fn settle(
     } else {
         Settled::Linked
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{alike, bare};
+
+    #[test]
+    fn an_alias_or_group_in_brackets_leaves_the_name() {
+        assert_eq!(bare("黒魔 (Chroma)").as_deref(), Some("黒魔"));
+        assert_eq!(bare("ryo（supercell）").as_deref(), Some("ryo"));
+        assert_eq!(bare("Ryosuke Sonehara [U/M/A/A Inc.]").as_deref(), Some("ryosuke sonehara"));
+        assert_eq!(bare("EB(aka EarBreaker)").as_deref(), Some("eb"));
+        for whole in [
+            "Alice",
+            "(Alice)",
+            "Alice ()",
+            "後藤ひとり (CV:青山吉能)",
+            "東海林桃々子 (CV : Mone)",
+            "Kaguya(cv.Yuko Natsuyoshi)",
+            "Carol (feat. Dan)",
+            "Carol (ft. Dan)",
+            "A (B (C))",
+        ] {
+            assert_eq!(bare(whole), None, "{whole}");
+        }
+        // A word that only starts like "cv" or "ft" is an alias like any other.
+        assert_eq!(bare("Alice (FTISLAND)").as_deref(), Some("alice"));
+    }
+
+    #[test]
+    fn names_alike_with_or_without_the_brackets() {
+        assert!(alike("黒魔 (Chroma)", "黒魔"));
+        assert!(alike("黒魔", "黒魔（Chroma）"));
+        assert!(alike("void (Mournfinale)", "VOID"));
+        assert!(!alike("void (Mournfinale)", "Mournfinale"));
+        assert!(!alike("かぐや (CV: 夏吉ゆうこ)", "かぐや"));
+        assert!(!alike("", ""));
+    }
 }

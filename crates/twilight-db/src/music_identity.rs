@@ -9,6 +9,7 @@ pub(crate) use upgrade::reconcile_schema12;
 pub mod apple;
 pub mod apple_artist;
 mod explicit;
+pub mod fanart_artist;
 pub use explicit::{IdentityReport, IdentityScope};
 pub mod isrc;
 pub mod ncm_artist;
