@@ -1,0 +1,355 @@
+use super::*;
+use twilight_core::twilight_plugins::INTERNAL_NCM_PLUGIN_ID as ID;
+
+// Mono 48 kHz, 16-bit verbatim subframes. Each block has a distinct level,
+// and the 256 KiB and 512 KiB boundaries both split an encoded frame.
+const BLOCKS: u8 = 90;
+const SAMPLES: usize = 4096;
+const PAGE: usize = 256 * 1024;
+
+fn flac() -> Vec<u8> {
+    let mut b = b"fLaC\x80\0\0\x22".to_vec();
+    let mut info = [0u8; 34];
+    info[..4].copy_from_slice(&[0x10, 0, 0x10, 0]);
+    info[10..14].copy_from_slice(&((48_000u32 << 12) | (15 << 4)).to_be_bytes());
+    info[14..18].copy_from_slice(&(u32::from(BLOCKS) * SAMPLES as u32).to_be_bytes());
+    b.extend(info);
+    for k in 0..BLOCKS {
+        let start = b.len();
+        b.extend([0xff, 0xf8, 0xc0, 0, k]);
+        let mut header_crc = 0u8;
+        for &v in &b[start..] {
+            header_crc ^= v;
+            for _ in 0..8 {
+                header_crc = (header_crc << 1) ^ if header_crc & 0x80 != 0 { 7 } else { 0 };
+            }
+        }
+        b.extend([header_crc, 2]);
+        for _ in 0..SAMPLES {
+            b.extend([k + 1, 0]);
+        }
+        let mut crc = 0u16;
+        for &v in &b[start..] {
+            crc ^= u16::from(v) << 8;
+            for _ in 0..8 {
+                crc = (crc << 1) ^ if crc & 0x8000 != 0 { 0x8005 } else { 0 };
+            }
+        }
+        b.extend(crc.to_be_bytes());
+    }
+    b
+}
+
+pub(super) async fn inject_fault(
+    socket: &mut tokio::net::TcpStream,
+    uri: &str,
+    start: usize,
+    bytes: &[u8],
+    events: &Mutex<Vec<String>>,
+) -> bool {
+    let key = format!("{}:{start}", uri.split_once('?').unwrap().1);
+    let first = {
+        let mut events = events.lock().unwrap();
+        let first = !events.contains(&key);
+        events.push(key);
+        first
+    };
+    if uri.ends_with("?expired") && start == PAGE {
+        socket
+            .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        return true;
+    }
+    if uri.ends_with("?waiting") {
+        let mut buf = [0; 1];
+        let _ = socket.read(&mut buf).await;
+        events.lock().unwrap().push("disconnected".into());
+        return true;
+    }
+    if uri.ends_with("?changed") && start == 0 {
+        let header = format!(
+            "HTTP/1.1 206 Partial Content\r\nContent-Type: audio/flac\r\nContent-Range: bytes 0-{}/{}\r\nContent-Length: {PAGE}\r\nConnection: close\r\n\r\n",
+            PAGE - 1,
+            bytes.len()
+        );
+        let mut body = bytes[..PAGE].to_vec();
+        body[PAGE - 1] ^= 1;
+        socket.write_all(header.as_bytes()).await.unwrap();
+        socket.write_all(&body).await.unwrap();
+        return true;
+    }
+    if uri.ends_with("?old-signed") && start == PAGE && first {
+        let header = format!(
+            "HTTP/1.1 206 Partial Content\r\nContent-Type: audio/flac\r\nContent-Range: bytes {start}-{}/{}\r\nContent-Length: {PAGE}\r\nConnection: close\r\n\r\n",
+            start + PAGE - 1,
+            bytes.len()
+        );
+        socket.write_all(header.as_bytes()).await.unwrap();
+        socket.write_all(&bytes[start..start + 1024]).await.unwrap();
+        return true;
+    }
+    if uri.ends_with("?old-signed") && start == 2 * PAGE
+        || uri.contains("unavailable") && start == PAGE
+    {
+        socket
+            .write_all(
+                b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        return true;
+    }
+    false
+}
+
+struct Fixture {
+    _temp: tempfile::TempDir,
+    rt: Arc<TwilightRuntime>,
+    engine: Arc<Engine>,
+    requests: Arc<Mutex<Vec<String>>>,
+    log: std::path::PathBuf,
+    server: tokio::task::JoinHandle<()>,
+}
+
+async fn play(old: &str, new: &str) -> Fixture {
+    let (proxy, requests, server) = serve_audio(flac()).await;
+    let temp = tempfile::tempdir().unwrap();
+    let bundled = temp.path().join("bundled");
+    let dir = bundled.join(ID);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("plugin.json"),
+        include_str!("../../../../resources/plugins/ncm-provider/plugin.json"),
+    )
+    .unwrap();
+    fs::write(dir.join("index.mjs"), r#"
+        export async function activate(ctx) {
+          await ctx.twilight.providers.register({
+            id: 'ncm', name: 'NCM', capabilities: ['playbackUrl', 'library'],
+            async fetchRecommendSongs() {
+              return [{id:'ncm:1', ncmSongId:1, source:'ncm', title:'Ranges', artist:'Test', duration:7.68}]
+            },
+            async getPlaybackUrl(track, options) {
+              return {streamUrl: 'http://recordings.example/song.flac?' + (options.force ? 'new-signed' : 'old-signed')}
+            }
+          })
+        }
+    "#.replace("old-signed", old).replace("new-signed", new)).unwrap();
+    let engine = Arc::new(Engine::new().unwrap());
+    let mut cfg =
+        TwilightRuntimeConfig::isolated(temp.path().join("profile"), Some(engine.clone()));
+    cfg.bundled_plugins_dir = Some(bundled);
+    cfg.auto_activate_bundled_providers = true;
+    cfg.proxy = Some(proxy);
+    let log = cfg.paths.data_dir.join("audio-recovery.jsonl");
+    let rt = TwilightRuntime::new(cfg).unwrap();
+    bridge_output(&rt);
+    rt.initialize_async().await.unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let page = rt
+        .open_provider_browse(
+            json!({"providerId":"ncm", "method":"fetchRecommendSongs", "args":[]}),
+            &cancel,
+        )
+        .await
+        .unwrap();
+    rt.play_browse_recording(page.scope, 0, "ncm:1".into(), json!({}), false, cancel)
+        .await
+        .unwrap();
+    Fixture {
+        _temp: temp,
+        rt,
+        engine,
+        log,
+        requests,
+        server,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ncm_flac_continues_across_short_read_and_expired_cdn() {
+    let Fixture {
+        _temp,
+        rt,
+        engine,
+        log,
+        requests,
+        server,
+    } = play("old-signed", "new-signed").await;
+    let mut levels = Vec::new();
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    while std::time::Instant::now() < deadline {
+        if let Some(pcm) = engine.pull_bridge_pcm_timeline(1024, 2, 16384).unwrap() {
+            for chunk in pcm.pcm_samples.chunks_exact(2) {
+                if chunk[0] > 0.0001 {
+                    levels.push(chunk[0]);
+                }
+            }
+        }
+        if engine.playback_info().unwrap().position >= 7.67 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    let info = engine.playback_info().unwrap();
+    let events = requests.lock().unwrap().clone();
+    assert_eq!(info.codec, "flac");
+    assert!(
+        info.position >= 7.67,
+        "stopped at {}, {events:?}",
+        info.position
+    );
+    assert_eq!(levels.len(), BLOCKS as usize * SAMPLES, "{events:?}");
+    let scale = levels[SAMPLES * 10] / 11.0;
+    for (k, block) in levels.chunks_exact(SAMPLES).enumerate().skip(1) {
+        let level = block[SAMPLES / 2] / scale;
+        assert!(
+            (level - (k + 1) as f32).abs() < 0.01,
+            "frame {k} got {level}"
+        );
+    }
+    for (key, count) in [
+        ("old-signed:262144", 2),
+        ("old-signed:524288", 2),
+        ("new-signed:0", 1),
+        ("new-signed:524288", 1),
+    ] {
+        assert_eq!(
+            events.iter().filter(|e| e.as_str() == key).count(),
+            count,
+            "{events:?}"
+        );
+    }
+    let text = fs::read_to_string(log).unwrap();
+    assert!(!text.contains("signed") && !text.contains("recordings.example"));
+    let rows = text
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()["details"].clone())
+        .collect::<Vec<_>>();
+    assert!(
+        rows.iter().any(|r| r["phase"] == "retrying"
+            && r["rangeStart"] == PAGE
+            && r["receivedBytes"] == 1024),
+        "{text}"
+    );
+    assert!(
+        rows.iter().any(|r| r["phase"] == "recovered"
+            && r["attempt"] == "renew"
+            && r["httpStatus"] == 503),
+        "{text}"
+    );
+    rt.shutdown_async().await.unwrap();
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ncm_flac_rejects_same_length_different_recording() {
+    let f = play("expired", "changed").await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let _ = f.engine.pull_bridge_pcm_timeline(1024, 2, 16384).unwrap();
+            if fs::read_to_string(&f.log)
+                .unwrap_or_default()
+                .contains("renewed media bytes changed")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(3)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let events = f.requests.lock().unwrap().clone();
+    assert_eq!(
+        events.iter().filter(|v| *v == "expired:262144").count(),
+        1,
+        "{events:?}"
+    );
+    assert_eq!(
+        events.iter().filter(|v| *v == "changed:0").count(),
+        1,
+        "{events:?}"
+    );
+    assert!(!events.iter().any(|v| v == "changed:262144"));
+    f.rt.shutdown_async().await.unwrap();
+    f.server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ncm_flac_persistent_failure_has_bounded_requests() {
+    let f = play("unavailable-old", "unavailable-new").await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let _ = f.engine.pull_bridge_pcm_timeline(1024, 2, 16384).unwrap();
+            let text = fs::read_to_string(&f.log).unwrap_or_default();
+            if text.lines().any(|line| {
+                let Ok(row) = serde_json::from_str::<serde_json::Value>(line) else {
+                    return false;
+                };
+                let d = &row["details"];
+                d["phase"] == "failed" && d["attempt"] == "renew" && d["httpStatus"] == 503
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(3)).await;
+        }
+    })
+    .await
+    .unwrap();
+    f.rt.shutdown_async().await.unwrap();
+    let events = f.requests.lock().unwrap().clone();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|v| *v == "unavailable-old:262144")
+            .count(),
+        2,
+        "{events:?}"
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|v| *v == "unavailable-new:262144")
+            .count(),
+        1,
+        "{events:?}"
+    );
+    f.server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ncm_flac_stop_cancels_inflight_renewal() {
+    let f = play("expired", "waiting").await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !f.requests.lock().unwrap().iter().any(|v| v == "waiting:0") {
+            let _ = f.engine.pull_bridge_pcm_timeline(1024, 2, 16384).unwrap();
+            tokio::time::sleep(Duration::from_millis(3)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let now = std::time::Instant::now();
+    f.rt.app().playback().stop().unwrap();
+    assert!(now.elapsed() < Duration::from_secs(1));
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while !f
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|v| v == "disconnected")
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        !fs::read_to_string(&f.log)
+            .unwrap()
+            .contains("\"phase\":\"failed\"")
+    );
+    f.rt.shutdown_async().await.unwrap();
+    f.server.abort();
+}

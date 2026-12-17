@@ -16,7 +16,7 @@ use url::Url;
 
 #[path = "mv_reader.rs"]
 mod reader;
-pub use reader::{MediaReader, media_http_status};
+pub use reader::{MediaRangeFailure, MediaReader, media_http_status};
 #[path="cover_media.rs"] pub mod cover;
 
 pub(crate) struct MediaDns;

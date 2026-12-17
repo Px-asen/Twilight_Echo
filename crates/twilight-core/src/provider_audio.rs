@@ -18,6 +18,9 @@ use twilight_plugins::{
     mv_media::{MediaReader, RecordingSource, media_http_status},
 };
 #[path="provider_audio/legacy_search.rs"] mod legacy_search;
+#[path = "provider_audio/read_recovery.rs"]
+mod read_recovery;
+use read_recovery::Remote;
 const PREFIX: &str = "twilight-provider://audio/";
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -243,7 +246,7 @@ impl Slots {
 }
 #[derive(Clone)]
 enum Bytes {
-    Remote(Arc<MediaReader>),
+    Remote(Arc<Remote>),
     File(PathBuf),
 }
 struct Prepared {
@@ -399,7 +402,9 @@ impl Host {
                         }
                         Err(error) => return Err(self.media_failure(&registration, refresh, error, locale)),
                     };
-                    break (Bytes::Remote(Arc::new(reader)), expires);
+                    let ncm_context = (registration.plugin_id == INTERNAL_NCM_PLUGIN_ID)
+                        .then(|| context.clone());
+                    break (Bytes::Remote(Arc::new(Remote::new(reader, ncm_context))), expires);
                 }
                 RecordingSource::ManagedCache(path) => {
                     let (path, root) = (
@@ -448,11 +453,12 @@ impl Host {
     }
     pub(super) fn open(self: &Arc<Self>, source: &str) -> Option<Box<dyn SeekableInputStream>> {
         let locale = self.resolved_locale();
-        let record = self.slots.find(source)?;
+        let record = Arc::new(self.slots.find(source)?);
         let host = self.clone();
         let restored=record.binding.token.starts_with("restored:");
         let provider=record.binding.provider_id.clone();
-        let bytes=match self.io.run_blocking(async move{host.resolve(&record).await})? {
+        let lookup = record.clone();
+        let bytes=match self.io.run_blocking(async move{host.resolve(&lookup).await})? {
             Ok(b)=>b,
             Err(e)=>{
                 if restored{
@@ -477,7 +483,8 @@ impl Host {
             Bytes::File(p) => Some(Box::new(LocalFileSeekableStream::open(p).ok()?)),
             Bytes::Remote(reader) => Some(Box::new(Stream {
                 reader,
-                io: self.io.clone(),
+                host: self.clone(),
+                record,
                 stop: watch::channel(false).0,
             })),
         }
@@ -499,13 +506,14 @@ impl Host {
     }
 }
 struct Stream {
-    reader: Arc<MediaReader>,
-    io: Arc<IoRuntimeGuard>,
+    reader: Arc<Remote>,
+    host: Arc<Host>,
+    record: Arc<Record>,
     stop: watch::Sender<bool>,
 }
 impl SeekableInputStream for Stream {
     fn size(&self) -> i64 {
-        self.reader.byte_len() as i64
+        self.reader.len as i64
     }
     fn read_at(&self, offset: u64, dst: &mut [u8]) -> i32 {
         if dst.is_empty() {
@@ -513,10 +521,19 @@ impl SeekableInputStream for Stream {
         }
         let mut stop = self.stop.subscribe();
         let reader = self.reader.clone();
+        let host = self.host.clone();
+        let record = self.record.clone();
         let len = dst.len();
-        let data=self.io.run_blocking(async move{let mut buf=vec![0;len];let n=tokio::select!{
-            biased;_=stop.wait_for(|s|*s)=>return None,r=reader.read_at(offset,&mut buf)=>r.ok()?
-        };buf.truncate(n);Some(buf)}).flatten();
+        let data = self.host.io.run_blocking(async move {
+            let mut buf = vec![0; len];
+            let n = tokio::select! {
+                biased;
+                _ = stop.wait_for(|s| *s) => return None,
+                result = reader.read(&host, &record, offset, &mut buf) => result?,
+            };
+            buf.truncate(n);
+            Some(buf)
+        }).flatten();
         let Some(data) = data else { return -1 };
         dst[..data.len()].copy_from_slice(&data);
         data.len() as i32

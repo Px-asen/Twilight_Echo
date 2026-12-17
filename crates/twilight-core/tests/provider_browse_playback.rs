@@ -14,6 +14,9 @@ use twilight_core::{
     twilight_plugins::proxy::{ProxyConfig, ProxyMode},
 };
 
+#[path = "provider_browse_playback/ncm_ranges.rs"]
+mod ncm_ranges;
+
 fn wav_fixture() -> Vec<u8> {
     let mut wav = Vec::new();
     let n = 20 * 48000u32;
@@ -38,9 +41,17 @@ async fn audio_server() -> (
     Arc<Mutex<Vec<String>>>,
     tokio::task::JoinHandle<()>,
 ) {
+    serve_audio(wav_fixture()).await
+}
+
+async fn serve_audio(audio: Vec<u8>) -> (
+    ProxyConfig,
+    Arc<Mutex<Vec<String>>>,
+    tokio::task::JoinHandle<()>,
+) {
     let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = tcp.local_addr().unwrap();
-    let bytes = Arc::new(wav_fixture());
+    let bytes = Arc::new(audio);
     let log = Arc::new(Mutex::new(Vec::new()));
     let events = log.clone();
     let task = tokio::spawn(async move {
@@ -58,12 +69,6 @@ async fn audio_server() -> (
                 }
                 let req = String::from_utf8(req).unwrap();
                 let uri = req.split_whitespace().nth(1).unwrap();
-                events.lock().unwrap().push(uri.into());
-                assert!(uri.starts_with("http://recordings.example/song.wav?"));
-                if uri.ends_with("?stale") || uri.contains("?unavailable") {
-                    let _ = socket.write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
-                    return;
-                }
                 let range = req
                     .lines()
                     .find_map(|s| {
@@ -75,8 +80,22 @@ async fn audio_server() -> (
                 let (a, b) = range.split_once('-').unwrap();
                 let start = a.parse::<usize>().unwrap();
                 let end = b.parse::<usize>().unwrap().min(bytes.len() - 1);
+                let mime = if bytes.starts_with(b"fLaC") {
+                    if ncm_ranges::inject_fault(&mut socket, uri, start, &bytes, &events).await {
+                        return;
+                    }
+                    "audio/flac"
+                } else {
+                    events.lock().unwrap().push(uri.into());
+                    assert!(uri.starts_with("http://recordings.example/song.wav?"));
+                    if uri.ends_with("?stale") || uri.contains("?unavailable") {
+                        let _ = socket.write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+                        return;
+                    }
+                    "audio/wav"
+                };
                 let header = format!(
-                    "HTTP/1.1 206 Partial Content\r\nContent-Type: audio/wav\r\nContent-Range: bytes {start}-{end}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    "HTTP/1.1 206 Partial Content\r\nContent-Type: {mime}\r\nContent-Range: bytes {start}-{end}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     bytes.len(),
                     end - start + 1
                 );
