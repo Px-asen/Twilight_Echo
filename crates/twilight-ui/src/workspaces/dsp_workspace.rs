@@ -1717,7 +1717,9 @@ pub struct DspWorkspaceModel {
     pub eq_sample_rate_hz: f64,
     pub opra_query: String,
     pub opra_profiles: Vec<OpraProfileItem>,
-    pub opra_open:bool,pub opra_search_open:bool,pub opra_status:String,pub opra_active_name:String,
+    pub opra_search_open: bool,
+    pub opra_status: String,
+    pub opra_active_name: String,
     pub active_opra_id: Option<String>,
     pub audition: DspAuditionViewState,
     pub vst3_enabled: bool,
@@ -1791,7 +1793,10 @@ impl Default for DspWorkspaceModel {
             active_eq_preset_id: "flat".into(),
             eq_sample_rate_hz: EQ_DEFAULT_SAMPLE_RATE,
             opra_query: String::new(),
-            opra_profiles: Vec::new(),opra_open:false,opra_search_open:false,opra_status:String::new(),opra_active_name:String::new(),
+            opra_profiles: Vec::new(),
+            opra_search_open: false,
+            opra_status: String::new(),
+            opra_active_name: String::new(),
             active_opra_id: None,
             audition: DspAuditionViewState::default(),
             vst3_enabled: true,
@@ -1973,7 +1978,7 @@ struct EqUiLocalState {
     show_individual_filters: bool,
     show_combined_filter: bool,
     show_corrected_response: bool,
-    preview_band: Option<(usize, EqBandModel)>,
+    fader_drag: Option<eq_graphic_fader::Drag>,
 }
 
 impl Default for EqUiLocalState {
@@ -1990,7 +1995,7 @@ impl Default for EqUiLocalState {
             show_individual_filters: true,
             show_combined_filter: true,
             show_corrected_response: true,
-            preview_band: None,
+            fader_drag: None,
         }
     }
 }
@@ -2020,6 +2025,7 @@ pub struct AudioWorkspaceView {
 #[path="eq_preset_menu.rs"]
 mod eq_preset_menu;
 #[path="opra_panel.rs"] mod opra_panel;
+#[path="eq_graphic_fader.rs"] mod eq_graphic_fader;
 #[path="eq_parameter_knob.rs"] mod eq_parameter_knob;
 #[path="eq_parameter_edit.rs"] mod eq_parameter_edit;
 #[path="eq_spectrum.rs"] mod eq_spectrum;
@@ -6540,6 +6546,8 @@ impl AudioWorkspaceView {
                         let count = model.eq_bands.len();
                         let on_10 = self.actions.on_set_eq_band_count.clone();
                         let on_32 = self.actions.on_set_eq_band_count.clone();
+                        let audit_10 = format!("{}-eq-10b", self.id);
+                        let audit_32 = format!("{}-eq-32b", self.id);
                         div()
                             .flex()
                             .flex_row()
@@ -6550,6 +6558,7 @@ impl AudioWorkspaceView {
                             .border_color(border_c)
                             .child(
                                 div()
+                                    .on_children_prepainted(move |b, _, cx| crate::audit::record(audit_10.clone(), b, cx))
                                     .id(ElementId::Name(SharedString::from(format!(
                                         "{}-eq-10b",
                                         self.id
@@ -6570,6 +6579,7 @@ impl AudioWorkspaceView {
                             )
                             .child(
                                 div()
+                                    .on_children_prepainted(move |b, _, cx| crate::audit::record(audit_32.clone(), b, cx))
                                     .id(ElementId::Name(SharedString::from(format!(
                                         "{}-eq-32b",
                                         self.id
@@ -6978,7 +6988,7 @@ impl AudioWorkspaceView {
             graph_palette.card_border = confirmed.palette.card_border;
         }
         let curve_card = self.render_eq_curve_canvas(window, cx, &graph_palette);
-        let bottom_panel = self.render_graphic_fader_bank(&graph_palette);
+        let bottom_panel = self.render_graphic_fader_bank(&eq_ui, &graph_palette, window, cx);
 
         let body = div()
             .flex()
@@ -6987,6 +6997,8 @@ impl AudioWorkspaceView {
             .w_full()
             .px(px(28.0))
             .when(self.embedded_console, |d| d.px_0().gap(px(30.)).text_color(pal.fg))
+            .when(self.embedded_console, |d| d.child(self.console_graphic_header(pal, locale)))
+            .child(self.render_opra_browser(pal, locale, window, cx))
             .child(toolbar)
             
             .when(eq_ui_snap.saving_preset, |this| {
@@ -7059,10 +7071,6 @@ impl AudioWorkspaceView {
                         ),
                 )
             })
-            .when(self.embedded_console, |d| {
-                d.child(self.console_graphic_header(pal, locale))
-                    .child(self.render_opra_browser(pal, locale, window, cx))
-            })
             .child(
                 div()
                     .w_full()
@@ -7081,130 +7089,6 @@ impl AudioWorkspaceView {
                     .child(bottom_panel),
             );
         if self.embedded_console { self.console_graphic_frame(body,window,cx,pal) } else { body }
-    }
-
-    fn render_graphic_fader_bank(&self, pal: &WorkspacePalette) -> gpui::Div {
-        let model = &self.model;
-        let dark = pal.is_dark;
-        let border_c = if dark {
-            rgba(0xffffff10)
-        } else {
-            rgba(0x0f172a12)
-        };
-        let track_c = if dark {
-            rgba(0xffffff1a)
-        } else {
-            rgba(0x0f172a1c)
-        };
-        let muted = if dark { rgb(0x8a93a6) } else { rgb(0x64748b) };
-        let ink = if dark { rgb(0xf8fafc) } else { rgb(0x0f172a) };
-
-        let render_vertical_fader =
-            |id: String,
-             val_db: f64,
-             label: String,
-             is_preamp: bool,
-             on_click_step: Option<Rc<dyn Fn(f64, &mut Window, &mut App)>>| {
-                let ratio = gain_to_unit_ratio(val_db, EQ_GAIN_MIN_DB, EQ_GAIN_MAX_DB) as f32;
-                let track_h = 156.0_f32;
-                let thumb_top = (1.0 - ratio) * (track_h - 14.0);
-                let val_str = if val_db.abs() < 0.05 {
-                    "0.0".to_string()
-                } else {
-                    format!("{val_db:+.1}")
-                };
-                div()
-                    .id(ElementId::Name(SharedString::from(id)))
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(12.0))
-                    .py(px(8.0))
-                    .cursor_pointer()
-                    .on_mouse_down(MouseButton::Left, move |_, w, a| {
-                        if let Some(cb) = &on_click_step {
-                            let next = if val_db.abs() < 0.05 { 3.0 } else { 0.0 };
-                            cb(next, w, a);
-                        }
-                    })
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(ink)
-                            .child(val_str),
-                    )
-                    .child(
-                        div()
-                            .relative()
-                            .w(px(24.0))
-                            .h(px(track_h))
-                            .flex()
-                            .justify_center()
-                            .child(div().w(px(3.0)).h_full().rounded_full().bg(track_c))
-                            .child(
-                                div()
-                                    .absolute()
-                                    .top(px(thumb_top - 1.0))
-                                    .left(px(4.0))
-                                    .size(px(16.0))
-                                    .rounded_full()
-                                    .bg(if is_preamp {
-                                        rgb(0xffffff)
-                                    } else {
-                                        rgb(0x2563eb)
-                                    })
-                                    .border(px(2.5))
-                                    .border_color(rgb(0xffffff)),
-                            ),
-                    )
-                    .child(div().text_size(px(10.5)).text_color(muted).child(label))
-            };
-
-        let on_pre = self.actions.on_set_eq_preamp.clone();
-        let mut row = div()
-            .w_full()
-            .pt(px(10.0))
-            .border_t_1()
-            .border_color(border_c)
-            .flex()
-            .flex_row()
-            .items_center()
-            .child(render_vertical_fader(
-                format!("{}-fader-preamp", self.id),
-                model.eq_preamp_db,
-                "PREAMP".to_string(),
-                true,
-                on_pre,
-            ))
-            .child(div().w(px(1.0)).h(px(196.0)).bg(border_c).mx(px(4.0)));
-
-        for (idx, band) in model.eq_bands.iter().take(10).enumerate() {
-            let freq_lbl = if band.frequency >= 1000.0 {
-                format!("{}k", (band.frequency / 1000.0).round() as u32)
-            } else {
-                format!("{}", band.frequency.round() as u32)
-            };
-            let b_clone = band.clone();
-            let on_upd = self.actions.on_update_eq_band.clone();
-            let cb_opt: Option<Rc<dyn Fn(f64, &mut Window, &mut App)>> = on_upd.map(|cb| {
-                Rc::new(move |next_g: f64, w: &mut Window, a: &mut App| {
-                    let mut next = b_clone.clone();
-                    next.gain = next_g;
-                    cb(idx, next, w, a);
-                }) as Rc<dyn Fn(f64, &mut Window, &mut App)>
-            });
-            row = row.child(render_vertical_fader(
-                format!("{}-fader-{idx}", self.id),
-                band.gain,
-                freq_lbl,
-                false,
-                cb_opt,
-            ));
-        }
-
-        row
     }
 
     fn paint_eq_response_curve(
@@ -7421,9 +7305,14 @@ impl AudioWorkspaceView {
         };
         let is_hp_view = effective_view == EqResponseView::Headphone;
 
+        let mut bands = model.eq_bands.clone();
+        let mut preamp_db = model.eq_preamp_db;
+        if let Some(drag) = eq_ui_snap.fader_drag {
+            drag.preview(&mut bands, &mut preamp_db);
+        }
         let curve = compute_composite_response(
-            &model.eq_bands,
-            model.eq_preamp_db,
+            &bands,
+            preamp_db,
             model.eq_mode,
             model.eq_sample_rate_hz,
             EQ_DEFAULT_POINT_COUNT,
@@ -7434,7 +7323,7 @@ impl AudioWorkspaceView {
         ) = if is_hp_view {
             if let Some(fr) = &model.headphone_fr {
                 let acoustic_filter = compute_composite_response(
-                    &model.eq_bands,
+                    &bands,
                     0.0,
                     model.eq_mode,
                     model.eq_sample_rate_hz,
@@ -7448,8 +7337,7 @@ impl AudioWorkspaceView {
                 let comparison =
                     compute_frequency_response_comparison(fr, &acoustic_filter, &freqs);
                 let band_curves = if eq_ui_snap.show_individual_filters {
-                    model
-                        .eq_bands
+                    bands
                         .iter()
                         .filter(|b| is_eq_band_active(b, model.eq_mode))
                         .map(|b| compute_band_response(b, model.eq_mode, model.eq_sample_rate_hz, 97))
@@ -7464,7 +7352,6 @@ impl AudioWorkspaceView {
         } else {
             (None, Vec::new())
         };
-        let bands = model.eq_bands.clone();
         let mode = model.eq_mode;
         let grid_color = pal.card_border;
 
@@ -9424,7 +9311,9 @@ impl AudioWorkspaceView {
                 .child(BohrButton::new(format!("{}-peq-add-band", self.id), crate::l(locale, "+ 添加频段", "+ Add band")).size(BohrButtonSize::Sm).disabled(model.eq_bands.len() >= 32).on_click(move |_, w, cx| {if let Some(cb) = &add {cb(DspEqOp::AddBand, w, cx);}})))
             .child(eq_parameter_edit::band_table(parameter_editor.clone(), &self.id.to_string(), pal, locale, window, cx));
 
-        div().flex().flex_col().w_full().px(px(28.0)).child(
+        div().flex().flex_col().w_full().px(px(28.0)).gap(px(12.))
+            .child(self.render_opra_browser(pal, locale, window, cx))
+            .child(
             div()
                 .w_full()
                 .rounded(px(10.0))
@@ -12458,7 +12347,7 @@ impl RenderOnce for AudioWorkspaceView {
         let header = self.render_header(&pal, locale);
         let body = match self.model.active_tab {
             AudioWorkspaceTab::Overview => self.render_overview_tab(&pal, locale, window, cx),
-            AudioWorkspaceTab::Equalizer => self.render_equalizer_tab(window, cx, &pal).when(self.model.eq_mode==EqMode::Parametric,|el|el.child(self.render_opra_browser(&pal, locale, window, cx))),
+            AudioWorkspaceTab::Equalizer => self.render_equalizer_tab(window, cx, &pal),
             AudioWorkspaceTab::DspRack if self.embedded_console => self.console_rack_toolbar(&pal, locale),
             AudioWorkspaceTab::DspRack => self.render_dsp_rack(window, cx, &pal),
             AudioWorkspaceTab::Output => self.render_output_tab(&pal, locale),

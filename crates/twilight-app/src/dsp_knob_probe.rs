@@ -28,7 +28,7 @@ async fn settle(h: H, c: &mut AsyncApp) -> anyhow::Result<()> {
     }
     Ok(())
 }
-fn center(h: H, id: &str, c: &mut AsyncApp) -> anyhow::Result<Point<Pixels>> {
+pub(super) fn center(h: H, id: &str, c: &mut AsyncApp) -> anyhow::Result<Point<Pixels>> {
     h.update(c, |_, w, cx| {
         let b = cx
             .global::<twilight_ui::audit::NativeUiAudit>()
@@ -44,7 +44,7 @@ fn center(h: H, id: &str, c: &mut AsyncApp) -> anyhow::Result<Point<Pixels>> {
         Ok(p)
     })?
 }
-fn pointer(
+pub(super) fn pointer(
     h: H,
     p: Point<Pixels>,
     action: &str,

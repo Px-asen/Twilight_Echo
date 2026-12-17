@@ -19,7 +19,13 @@ impl AudioWorkspaceView {
         cx: &mut App,
     ) -> gpui::Div {
         let m = &self.model;
-        let active = !m.opra_active_name.is_empty();
+        let active = m.active_opra_id.is_some();
+        let bypassed = !m.dsp_enabled
+            || m.direct_mode
+            || !m.eq_enabled
+            || m.nodes
+                .iter()
+                .any(|n| n.kind == DspNodeKind::Equalizer && n.bypassed);
         let ops = &self.actions.on_eq_op;
         let action = |part: &str, label: &str, op: DspEqOp| {
             let cb = ops.clone();
@@ -36,31 +42,12 @@ impl AudioWorkspaceView {
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(12.))
-            .py(px(10.))
+            .rounded(px(10.))
+            .bg(pal.card_bg)
+            .border_1()
+            .border_color(pal.card_border)
             .text_size(px(12.))
             .text_color(pal.fg);
-        let opra_heading = crate::l(locale, "耳机补偿 · OPRA", "Headphone EQ · OPRA");
-        let summary = if active {
-            format!("{opra_heading}    {}", m.opra_active_name)
-        } else {
-            opra_heading.into()
-        };
-        // The graphic standalone page shows the compensation summary directly;
-        // the parametric workbench wraps the same controls in a disclosure.
-        let inline = self.embedded_console && m.eq_mode == EqMode::Graphic;
-        if inline {
-            pane = pane.p(px(20.)).rounded(px(16.)).bg(pal.bg);
-        } else {
-            pane = pane.child(
-                action("open", &summary, DspEqOp::ToggleOpra)
-                    .full_width(true)
-                    .justify_start(true),
-            );
-        }
-        if !inline && !m.opra_open {
-            return pane;
-        }
         let now = Instant::now();
         let target = if m.opra_search_open { 1. } else { 0. };
         let motion =
@@ -100,10 +87,17 @@ impl AudioWorkspaceView {
             window.request_animation_frame();
         }
         let toggle = ops.clone();
+        let heading = crate::l(locale, "OPRA 耳机补偿", "OPRA Headphone EQ");
+        let mut accent = pal.primary;
+        if pal.is_dark {
+            accent.l = accent.l.max(0.72);
+        }
         let toggle_label = if m.opra_search_open {
-            crate::l(locale, "收起设备搜索", "Hide device search")
+            crate::l(locale, "收起", "Collapse")
+        } else if active {
+            crate::l(locale, "更换耳机", "Change headphones")
         } else {
-            crate::l(locale, "展开设备搜索", "Browse devices")
+            crate::l(locale, "选择耳机", "Choose headphones")
         };
         let toggle_id = format!("{}-opra-search-toggle", self.id);
         let audit_id = toggle_id.clone();
@@ -114,28 +108,21 @@ impl AudioWorkspaceView {
                 div()
                     .id(SharedString::from(toggle_id))
                     .role(gpui::Role::Button)
-                    .aria_label(toggle_label)
+                    .aria_label(format!("{heading} · {toggle_label}"))
+                    .aria_expanded(m.opra_search_open)
                     .tab_index(0)
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .px(px(20.))
-                    .py(px(10.))
-                    .rounded(px(10.))
+                    .px(px(12.))
+                    .py(px(7.))
+                    .rounded(px(7.))
                     .cursor_pointer()
                     .text_size(px(12.))
                     .font_weight(FontWeight::BOLD)
-                    .bg(if m.opra_search_open {
-                        pal.primary.opacity(0.10)
-                    } else {
-                        pal.fg.opacity(0.04)
-                    })
-                    .text_color(if m.opra_search_open {
-                        pal.primary
-                    } else {
-                        pal.fg
-                    })
-                    .hover(|d| d.bg(pal.fg.opacity(0.07)))
+                    .bg(pal.primary_soft)
+                    .text_color(accent)
+                    .hover(|d| d.bg(pal.primary.opacity(0.16)))
                     .focus_visible(|d| {
                         d.shadow(vec![gpui::BoxShadow {
                             color: pal.primary,
@@ -156,53 +143,69 @@ impl AudioWorkspaceView {
                             .data(CHEVRON)
                             .size(px(10.))
                             .flex_shrink_0()
-                            .text_color(if m.opra_search_open { pal.primary } else { pal.fg })
+                            .text_color(accent)
                             .with_transformation(gpui::Transformation::rotate(gpui::radians(
                                 std::f32::consts::PI * progress,
                             ))),
                     ),
             );
+        let open = ops.clone();
+        let open_id = format!("{}-opra-open", self.id);
+        let audit_open = open_id.clone();
         let title = div()
+            .on_children_prepainted(move |b, _, cx| crate::audit::record(audit_open.clone(), b, cx))
+            .id(SharedString::from(open_id))
+            .cursor_pointer()
+            .on_click(move |_, w, cx| {
+                if let Some(cb) = &open {
+                    cb(DspEqOp::ToggleOpra, w, cx);
+                }
+            })
+            .flex_1()
+            .min_w_0()
             .flex()
             .items_center()
             .gap(px(10.))
+            .child(crate::icons::prime_icon("headphones", px(18.), accent))
             .child(
                 div()
-                    .text_size(px(15.))
-                    .font_weight(FontWeight::BOLD)
-                    .child(if active {
-                        m.opra_active_name.clone()
-                    } else {
-                        crate::l(locale, "未启用耳机补偿", "Headphone EQ inactive").into()
-                    }),
+                    .flex_shrink_0()
+                    .text_size(px(14.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(heading),
             )
             .when(active, |el| {
                 el.child(
                     div()
-                        .rounded(px(4.))
-                        .px(px(7.))
-                        .text_size(px(10.))
-                        .bg(rgba(0x12a58024))
-                        .text_color(rgb(0x44c5a4))
-                        .child(crate::l(locale, "已启用补偿", "Active")),
+                        .min_w_0()
+                        .truncate()
+                        .text_color(if bypassed { pal.fg_muted } else { accent })
+                        .child(format!(
+                            "{} · {}",
+                            if bypassed {
+                                crate::l(locale, "已旁路", "Bypassed")
+                            } else {
+                                crate::l(locale, "已应用", "Applied")
+                            },
+                            m.opra_active_name
+                        )),
                 )
             });
         pane = pane.child(
             div()
-                .px(px(8.))
+                .px(px(16.))
+                .py(px(10.))
                 .flex()
                 .items_center()
-                .justify_between()
                 .gap(px(12.))
-                .child(div().flex_1().min_w_0().flex().flex_col().gap(px(4.)).child(title).child(
-                    div().text_color(pal.fg_muted).child(
-                        crate::l(
-                            locale,
-                            "OPRA (AutoEQ) 自动耳机频响校正曲线。独立处理，不干扰您的手动 EQ 设置。",
-                            "OPRA (AutoEQ) automatic headphone frequency correction. Runs independently without altering your manual EQ.",
-                        ),
-                    ),
-                ))
+                .child(title)
+                .when(active, |el| {
+                    el.child(action(
+                        "disable",
+                        crate::l(locale, "停用补偿", "Disable"),
+                        DspEqOp::DisableOpra,
+                    ))
+                })
                 .child(search_toggle),
         );
         let search = self.actions.on_search_opra.clone();
@@ -210,12 +213,10 @@ impl AudioWorkspaceView {
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(16.))
+            .gap(px(12.))
             .border_t_1()
             .border_color(pal.card_border)
-            .pt(px(20.))
-            .px(px(24.))
-            .pb(px(24.))
+            .p(px(16.))
             .child(
                 div()
                     .flex()
@@ -223,7 +224,7 @@ impl AudioWorkspaceView {
                     .items_center()
                     .gap(px(8.))
                     .child(
-                        div().flex_1().child(
+                        div().flex_1().min_w_0().child(
                             BohrInput::new(
                                 format!("{}-opra-search", self.id),
                                 m.opra_query.clone(),
@@ -243,7 +244,7 @@ impl AudioWorkspaceView {
                     )
                     .child(action(
                         "refresh",
-                        crate::l(locale, "刷新缓存", "Refresh cache"),
+                        crate::l(locale, "更新数据库", "Update database"),
                         DspEqOp::RefreshOpra,
                     )),
             );
@@ -253,14 +254,7 @@ impl AudioWorkspaceView {
                 .justify_between()
                 .items_center()
                 .text_color(pal.fg_muted)
-                .child(m.opra_status.clone())
-                .when(active, |el| {
-                    el.child(action(
-                        "disable",
-                        crate::l(locale, "停用补偿", "Disable"),
-                        DspEqOp::DisableOpra,
-                    ))
-                }),
+                .child(m.opra_status.clone()),
         );
         for p in &m.opra_profiles {
             let id = p.id.clone();
@@ -318,16 +312,20 @@ impl AudioWorkspaceView {
                 .items_center()
                 .text_color(pal.fg_muted)
                 .text_size(px(11.))
-                .child("Data sourced from ")
+                .child(crate::l(locale, "数据来源：", "Data source: "))
                 .child(
                     div()
                         .id("opra-attribution")
                         .cursor_pointer()
-                        .text_color(pal.primary)
+                        .text_color(accent)
                         .on_click(|_, _, cx| cx.open_url("https://github.com/opra-project/OPRA"))
                         .child("OPRA"),
                 )
-                .child(". Profile authors are credited in each result."),
+                .child(crate::l(
+                    locale,
+                    " · 各方案均标注作者",
+                    " · Authors credited in each result",
+                )),
         );
         if cx.try_global::<crate::audit::NativeUiAudit>().is_some() {
             cx.global_mut::<crate::audit::NativeUiAudit>().values.insert("opra-drawer-motion".into(),
