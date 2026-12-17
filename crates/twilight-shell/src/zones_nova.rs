@@ -648,8 +648,8 @@ fn heading(p: &Pal, kind: usize, title: &str, aside: Option<String>, beat: &Beat
         .min_w_0()
         .child(posed(glyph(kind, p.accent, 14.), back(beat.lin(0., 0.7)).max(0.01), 0., 0.))
         .child(
-            hei(22., FontWeight::BOLD)
-                .line_height(px(30.))
+            hei(twilight_ui::nova::title(22.), FontWeight::BOLD)
+                .line_height(px(twilight_ui::nova::text(twilight_ui::nova::title(30.))))
                 .text_color(p.ink)
                 .whitespace_nowrap()
                 .child(title.to_owned()),
@@ -694,7 +694,7 @@ fn panel(p: &Pal) -> Div {
         .flex_col()
         .gap(px(20.))
         .p(px(24.))
-        .rounded(px(28.))
+        .rounded(twilight_ui::nova::rad(28.))
         .bg(p.lift)
 }
 
@@ -734,13 +734,15 @@ pub(super) fn page(view: ZonesPageView, w: &mut Window, cx: &mut App) -> AnyElem
     let m = &view.model;
     let viewport = w.viewport_size().width.as_f32();
     let observed = w.use_keyed_state("zones-page-width", cx, |_, _| viewport);
-    let inset = (viewport * 0.034).clamp(22., 48.);
-    let available = (*observed.read(cx) - inset * 2.).clamp(200., 1320.);
-    let columns = if available >= 1140. {
+    let inset = twilight_ui::nova::margin((viewport * 0.034).clamp(22., 48.));
+    let available = (*observed.read(cx) - inset * 2.).min(twilight_ui::nova::column(1320.)).max(200.);
+    // The look's cover scale widens each room, so the same width holds fewer of them.
+    let tile = twilight_ui::nova::tile;
+    let columns = if available >= tile(1140.) {
         4.
-    } else if available >= 820. {
+    } else if available >= tile(820.) {
         3.
-    } else if available >= 560. {
+    } else if available >= tile(560.) {
         2.
     } else {
         1.
@@ -775,7 +777,7 @@ pub(super) fn page(view: ZonesPageView, w: &mut Window, cx: &mut App) -> AnyElem
     let header = header(&nz, &beat, ungrouped, remaining, w, cx);
 
     // The wall of rooms.
-    let stage_h = ((slot - 36.) * 0.64).clamp(150., 236.);
+    let stage_h = ((slot - 36.) * 0.64).min(tile(236.)).max(150.);
     let mut wall = div().flex().flex_wrap().items_stretch().gap(px(18.)).w_full();
     let mut order = 0;
     for (i, z) in m.zones.iter().enumerate().filter(|(_, z)| z.group_id.is_none()) {
@@ -816,34 +818,35 @@ pub(super) fn page(view: ZonesPageView, w: &mut Window, cx: &mut App) -> AnyElem
         .use_keyed_state("zones-page-scroll-handle", cx, |_, _| ScrollHandle::new())
         .read(cx)
         .clone();
+    let space = twilight_ui::nova::space;
     let column = div()
         .w_full()
-        .max_w(px(1320.))
+        .max_w(px(twilight_ui::nova::column(1320.)))
         .mx_auto()
         .flex()
         .flex_col()
         .child(header)
-        .when_some(m.error.clone(), |d, e| d.child(div().mt(px(22.)).child(caution(e, &p))))
+        .when_some(m.error.clone(), |d, e| d.child(div().mt(px(space(22.))).child(caution(e, &p))))
         .when_some(m.notice.clone(), |d, n| {
             d.child(
                 div()
-                    .mt(px(14.))
+                    .mt(px(space(14.)))
                     .flex()
                     .items_center()
                     .gap(px(10.))
                     .px(px(14.))
                     .py(px(11.))
-                    .rounded(px(18.))
+                    .rounded(twilight_ui::nova::rad(18.))
                     .bg(p.wash)
                     .child(glyph(0, p.accent, 8.))
                     .child(note(n, p.ink).flex_1().min_w_0()),
             )
         })
-        .child(div().mt(px(28.)).child(wall))
+        .child(div().mt(px(space(28.))).child(wall))
         .when_some(detail_el, |d, e| {
-            d.child(div().relative().mt(px(68.)).child(detail_probe).child(e))
+            d.child(div().relative().mt(px(space(68.))).child(detail_probe).child(e))
         })
-        .child(div().relative().mt(px(84.)).child(links_probe).child(links_el));
+        .child(div().relative().mt(px(space(84.))).child(links_probe).child(links_el));
 
     let el = div()
         .relative()
@@ -906,7 +909,7 @@ fn header(nz: &Nz, beat: &Beat, ungrouped: usize, remaining: usize, w: &mut Wind
         .items_end()
         .flex_wrap()
         .gap_x(px(16.))
-        .child(hei(30., FontWeight::BOLD).line_height(px(40.)).text_color(p.ink).child(nz.t("声区", "Zones")))
+        .child(hei(twilight_ui::nova::title(30.), FontWeight::BOLD).line_height(px(twilight_ui::nova::text(twilight_ui::nova::title(40.)))).text_color(p.ink).child(nz.t("声区", "Zones")))
         .child(
             hei(14., FontWeight::MEDIUM)
                 .line_height(px(20.))
@@ -1044,7 +1047,7 @@ fn room(
         .w_full()
         .h(px(stage_h))
         .flex_shrink_0()
-        .rounded(px(22.))
+        .rounded(twilight_ui::nova::rad(22.))
         .overflow_hidden()
         .bg(rp.field);
     if offline {
@@ -1142,7 +1145,7 @@ fn room(
         let breathe = 1. + 0.02 * amp * (0.5 - 0.5 * (phase * TAU).cos());
         let cover = div()
             .size(px(cs))
-            .rounded(px(18.))
+            .rounded(twilight_ui::nova::rad(18.))
             .shadow(cover_shadow(0.55 + 0.45 * k))
             .child(CoverImg::new(z.cover_url.clone(), px(cs), px(18.)).fallback_slot(ThemeIconSlot::PlaybackQueue));
         stage = stage
@@ -1310,7 +1313,7 @@ fn room(
         .flex_col()
         .gap(px(14.))
         .p(px(18.))
-        .rounded(px(28.))
+        .rounded(twilight_ui::nova::rad(28.))
         .bg(rp.page)
         .shadow(lift_shadow(base.dark, hv.max(0.35 * k)))
         .child(fill())
@@ -1398,7 +1401,7 @@ fn add_room(nz: &Nz, slot: f32, remaining: usize, order: usize, beat: &Beat, w: 
         .justify_center()
         .gap(px(14.))
         .p(px(26.))
-        .rounded(px(28.))
+        .rounded(twilight_ui::nova::rad(28.))
         .bg(mix(p.field, p.hover_field(), 0.6 * hv))
         .border(px(1.5))
         .border_dashed()
@@ -1475,7 +1478,7 @@ fn group_room(
             .relative()
             .w_full()
             .h(px(pane_h))
-            .rounded(px(20.))
+            .rounded(twilight_ui::nova::rad(20.))
             .overflow_hidden()
             .bg(rp.field)
             .flex()
@@ -1490,7 +1493,7 @@ fn group_room(
                 .child(posed(
                     div()
                         .size(px(cs))
-                        .rounded(px(14.))
+                        .rounded(twilight_ui::nova::rad(14.))
                         .shadow(cover_shadow(0.8))
                         .child(CoverImg::new(g.cover_url.clone(), px(cs), px(14.)).fallback_slot(ThemeIconSlot::PlaybackQueue)),
                     breathe + 0.03 * phv,
@@ -1510,7 +1513,7 @@ fn group_room(
                 div()
                     .absolute()
                     .inset_0()
-                    .rounded(px(20.))
+                    .rounded(twilight_ui::nova::rad(20.))
                     .border(px(2.5))
                     .border_color(rp.accent.opacity(ins)),
             );
@@ -1790,7 +1793,7 @@ fn group_room(
         .flex_col()
         .gap(px(18.))
         .p(px(18.))
-        .rounded(px(28.))
+        .rounded(twilight_ui::nova::rad(28.))
         .bg(rp.page)
         .shadow(lift_shadow(base.dark, hv.max(0.35 * k)))
         .child(fill())

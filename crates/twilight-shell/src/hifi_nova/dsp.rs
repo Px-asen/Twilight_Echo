@@ -149,7 +149,7 @@ fn master(c: &Ctx, w: &mut Window, cx: &mut App) -> AnyElement {
             .flex_col()
             .gap(px(16.))
             .p(px(18.))
-            .rounded(px(26.))
+            .rounded(twilight_ui::nova::rad(26.))
             .bg(bg)
             .child(
                 div()
@@ -192,7 +192,7 @@ fn module(c: &Ctx, kind: usize, title: &str, sub: String, on: bool, switch_el: A
         .flex_col()
         .gap(px(12.))
         .p(px(14.))
-        .rounded(px(20.))
+        .rounded(twilight_ui::nova::rad(20.))
         .bg(mix(p.field, p.paper, k))
         .child(
             div()
@@ -458,7 +458,7 @@ fn image(c: &Ctx, w: &mut Window, cx: &mut App) -> AnyElement {
         .relative()
         .w_full()
         .h(px(96.))
-        .rounded(px(18.))
+        .rounded(twilight_ui::nova::rad(18.))
         .bg(p.field)
         .child(stage)
         .child(letter(centre - spread, l, left))
@@ -484,7 +484,7 @@ fn phase_tile(c: &Ctx, id: &'static str, title: &str, on: bool, a: Action, flip_
             .gap(px(10.))
             .px(px(12.))
             .py(px(10.))
-            .rounded(px(18.))
+            .rounded(twilight_ui::nova::rad(18.))
             .bg(mix(mix(p.field, p.hover_field(), hv), p.accent, k))
             .child(wave_mark(mix(p.accent, p.on, k), 26., 16., (k * 2. - 1.) * flip_seed.signum()))
             .child(

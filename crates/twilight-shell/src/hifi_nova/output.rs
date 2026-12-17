@@ -38,7 +38,7 @@ fn backend(c: &Ctx, w: &mut Window, cx: &mut App) -> AnyElement {
     let shown = glide("output-backend-nova-shown", if index.is_some() { 1. } else { 0. }, 0.3, &c.mo, w, cx);
     let seg = ((c.inner - 15.) / 2.).max(0.);
     let stretch = (at.fract() * std::f32::consts::PI).sin() * 18.;
-    let mut track = div().relative().flex().w_full().p(px(5.)).gap(px(5.)).rounded(px(22.)).bg(p.field);
+    let mut track = div().relative().flex().w_full().p(px(5.)).gap(px(5.)).rounded(twilight_ui::nova::rad(22.)).bg(p.field);
     track = track.child(
         div()
             .absolute()
@@ -46,7 +46,7 @@ fn backend(c: &Ctx, w: &mut Window, cx: &mut App) -> AnyElement {
             .bottom(px(5.))
             .left(px(5. + at * (seg + 5.) - stretch * 0.5))
             .w(px(seg + stretch))
-            .rounded(px(17.))
+            .rounded(twilight_ui::nova::rad(17.))
             .bg(p.accent)
             .opacity(shown),
     );
@@ -67,7 +67,7 @@ fn backend(c: &Ctx, w: &mut Window, cx: &mut App) -> AnyElement {
                     .gap(px(10.))
                     .px(px(12.))
                     .py(px(10.))
-                    .rounded(px(17.))
+                    .rounded(twilight_ui::nova::rad(17.))
                     .bg(p.hover_field().opacity(hv))
                     .child(mark(kind, mix(p.accent, p.on, cover), 11.))
                     .child(
@@ -157,7 +157,7 @@ fn devices(c: &Ctx, w: &mut Window, cx: &mut App) -> AnyElement {
                 .gap(px(12.))
                 .px(px(12.))
                 .py(px(11.))
-                .rounded(px(18.))
+                .rounded(twilight_ui::nova::rad(18.))
                 .bg(mix(mix(p.field, p.hover_field(), hv), p.solid, k))
                 .child(
                     div()
@@ -367,7 +367,7 @@ fn engine(c: &Ctx, w: &mut Window, cx: &mut App) -> AnyElement {
         .px(px(14.))
         .pt(px(12.))
         .pb(px(8.))
-        .rounded(px(18.))
+        .rounded(twilight_ui::nova::rad(18.))
         .bg(p.field)
         .child(
             div()
@@ -386,7 +386,7 @@ fn engine(c: &Ctx, w: &mut Window, cx: &mut App) -> AnyElement {
                         .flex()
                         .items_baseline()
                         .gap(px(3.))
-                        .child(figure(24., FontWeight::BOLD).text_color(if val > 0. { p.accent } else { p.mute }).child(shown.0))
+                        .child(figure(twilight_ui::nova::title(24.), FontWeight::BOLD).text_color(if val > 0. { p.accent } else { p.mute }).child(shown.0))
                         .child(hei(12., FontWeight::SEMIBOLD).text_color(p.mute).child(shown.1)),
                 ),
         )
@@ -454,7 +454,7 @@ fn stage(c: &Ctx, w: &mut Window, cx: &mut App) -> AnyElement {
                         .flex()
                         .items_baseline()
                         .gap(px(4.))
-                        .child(figure(24., FontWeight::BOLD).text_color(tone).truncate().child(n))
+                        .child(figure(twilight_ui::nova::title(24.), FontWeight::BOLD).text_color(tone).truncate().child(n))
                         .child(hei(12., FontWeight::SEMIBOLD).text_color(p.mute).child(u)),
                 )
         };
@@ -464,7 +464,7 @@ fn stage(c: &Ctx, w: &mut Window, cx: &mut App) -> AnyElement {
                 .flex_col()
                 .gap(px(10.))
                 .p(px(14.))
-                .rounded(px(18.))
+                .rounded(twilight_ui::nova::rad(18.))
                 .bg(if d.stage_active { p.tint(p.warn) } else { p.field })
                 .child(
                     div()

@@ -265,7 +265,7 @@ fn flow(c: &Ctx, w: &mut Window, cx: &mut App) -> AnyElement {
                 .flex_col()
                 .gap(px(8.))
                 .p(px(12.))
-                .rounded(px(18.))
+                .rounded(twilight_ui::nova::rad(18.))
                 .bg(p.field)
                 .child(
                     div()
@@ -362,7 +362,7 @@ fn flow(c: &Ctx, w: &mut Window, cx: &mut App) -> AnyElement {
                     ),
             );
         }
-        Some(div().w_full().p(px(14.)).rounded(px(18.)).bg(p.field).child(list).into_any_element())
+        Some(div().w_full().p(px(14.)).rounded(twilight_ui::nova::rad(18.)).bg(p.field).child(list).into_any_element())
     } else if !h.output_chain_summary.is_empty() {
         Some(note(h.output_chain_summary.clone(), p.soft).into_any_element())
     } else {
@@ -437,7 +437,7 @@ fn unity(c: &Ctx, w: &mut Window, cx: &mut App) -> Option<AnyElement> {
                     .flex()
                     .items_center()
                     .gap(px(12.))
-                    .child(figure(22., FontWeight::BOLD).text_color(p.ink).child(format!("{pct}%")))
+                    .child(figure(twilight_ui::nova::title(22.), FontWeight::BOLD).text_color(p.ink).child(format!("{pct}%")))
                     .child(
                         div()
                             .relative()
@@ -545,7 +545,7 @@ fn telemetry(c: &Ctx) -> AnyElement {
                                     .flex()
                                     .items_baseline()
                                     .gap(px(5.))
-                                    .child(figure(40., FontWeight::BOLD).text_color(p.ink).child(total))
+                                    .child(figure(twilight_ui::nova::title(40.), FontWeight::BOLD).text_color(p.ink).child(total))
                                     .child(hei(14., FontWeight::SEMIBOLD).text_color(p.mute).child(c.t("毫秒", "ms"))),
                             ),
                     )
@@ -592,10 +592,10 @@ fn telemetry(c: &Ctx) -> AnyElement {
                         .gap(px(2.))
                         .px(px(12.))
                         .py(px(10.))
-                        .rounded(px(16.))
+                        .rounded(twilight_ui::nova::rad(16.))
                         .bg(if alarm { p.tint(p.warn) } else { p.field })
                         .child(
-                            figure(22., FontWeight::BOLD)
+                            figure(twilight_ui::nova::title(22.), FontWeight::BOLD)
                                 .text_color(if alarm { p.warn } else if *n > 0 { p.accent } else { p.ink })
                                 .child(n.to_string()),
                         )
@@ -657,7 +657,7 @@ fn engine(c: &Ctx, w: &mut Window, cx: &mut App) -> AnyElement {
                 .flex_col()
                 .gap(px(14.))
                 .p(px(14.))
-                .rounded(px(20.))
+                .rounded(twilight_ui::nova::rad(20.))
                 .bg(mix(mix(p.field, p.hover_field(), hv), p.accent, k))
                 .child(
                     div()

@@ -46,8 +46,12 @@ impl LocalPagesView {
             }
             s.1.elapsed().as_secs_f32()
         });
-        let clock = self.home_visual_frame.unwrap_or_else(|| self.home_animation_started.elapsed().as_secs_f32());
-        let mo = Mo { on, enter: if on { enter } else { 100. }, clock, vh: w.viewport_size().height.as_f32(), want: Rc::new(Cell::new(false)) };
+        // As `Mo::entrance`: the look's pace scales every clock, and with the entrance off
+        // the page starts settled.
+        let pace = twilight_ui::nova::pace();
+        let entering = on && twilight_ui::nova::entrance();
+        let clock = self.home_visual_frame.unwrap_or_else(|| self.home_animation_started.elapsed().as_secs_f32() * pace);
+        let mo = Mo { on, enter: if entering { enter * pace } else { 100. }, clock, vh: w.viewport_size().height.as_f32(), want: Rc::new(Cell::new(false)) };
 
         let hues = self.artist_hues(&key, &k, &mo, w, cx);
         let tn = tone(hues, k.page, k.dark);
@@ -55,8 +59,8 @@ impl LocalPagesView {
 
         let width_state = w.use_keyed_state("library-content-width", cx, |_, _| None::<f32>);
         let host_w = (width_state.read(cx).unwrap_or(w.viewport_size().width.as_f32()) - 10.).max(0.);
-        let side = (host_w * 0.042).clamp(24., 64.);
-        let cw = (host_w.min(MAX_W) - side * 2.).max(280.);
+        let side = twilight_ui::nova::margin((host_w * 0.042).clamp(24., 64.));
+        let cw = (host_w.min(twilight_ui::nova::column(MAX_W)) - side * 2.).max(280.);
         let lk = Look { k, tn, f, locale, cw, wide: cw >= 820. };
 
         let below = if songs {
@@ -64,11 +68,11 @@ impl LocalPagesView {
         } else if identity {
             let scroll = self.table_scroll.0.borrow().base_handle.clone();
             let inline = crate::artist_identity::inline(&self.model.artist_identity, &self.actions, &scroll);
-            Some(rise(css::surface(div().w_full().min_w_0().flex().flex_col().pt(px(40.)).child(inline), "div", &["table-view"]), mo.beat(Some(mo.enter)).out(0.1, 0.9), 16.))
+            Some(rise(css::surface(div().w_full().min_w_0().flex().flex_col().pt(px(twilight_ui::nova::space(40.))).child(inline), "div", &["table-view"]), mo.beat(Some(mo.enter)).out(0.1, 0.9), 16.))
         } else {
             None
         };
-        let column = below.map(|el| div().w_full().max_w(px(MAX_W)).mx_auto().px(px(side)).child(el));
+        let column = below.map(|el| div().w_full().max_w(px(twilight_ui::nova::column(MAX_W))).mx_auto().px(px(side)).child(el));
         let content = div()
             .w_full()
             .min_w_0()
@@ -137,7 +141,7 @@ impl LocalPagesView {
             }
             (r.1.elapsed().as_secs_f32(), if first { 0.35 } else { 0. })
         });
-        let list_t = if mo.on { list_t.min(mo.enter) } else { 100. };
+        let list_t = if mo.on && twilight_ui::nova::entrance() { (list_t * twilight_ui::nova::pace()).min(mo.enter) } else { 100. };
         if list_t < list_delay + 0.8 + REVEAL_ROWS as f32 * 0.028 {
             mo.want.set(true);
         }
@@ -184,14 +188,14 @@ impl LocalPagesView {
                 .flex()
                 .flex_col()
                 .child(head)
-                .when_some(bar, |d, b| d.child(div().mt(px(14.)).child(b)))
-                .when_some(heading, |d, h| d.child(div().mt(px(14.)).child(h)))
+                .when_some(bar, |d, b| d.child(div().mt(px(twilight_ui::nova::space(14.))).child(b)))
+                .when_some(heading, |d, h| d.child(div().mt(px(twilight_ui::nova::space(14.))).child(h)))
                 .child(div().mt(px(6.)).w_full().flex().flex_col().child(body)),
             "div",
             &["collection-tracks-main"],
         );
         css::surface(
-            div().id("artist-panel-songs").w_full().min_w_0().flex().flex_col().pt(px(44.)).role(gpui::Role::TabPanel).child(main),
+            div().id("artist-panel-songs").w_full().min_w_0().flex().flex_col().pt(px(twilight_ui::nova::space(44.))).role(gpui::Role::TabPanel).child(main),
             "div",
             &["artist-songs-panel"],
         )
@@ -216,8 +220,8 @@ impl LocalPagesView {
                 .overflow_y_scroll()
                 .overflow_x_hidden()
                 .scrollbar_width(px(0.))
-                .bg(k.page)
-                .font_family(HEI)
+                .bg(twilight_ui::nova::paper(k.page))
+                .font_family(twilight_ui::nova::hei())
                 .text_color(k.ink)
                 .pb(px(136.))
                 .child(content),

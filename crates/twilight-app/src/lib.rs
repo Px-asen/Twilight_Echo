@@ -13,6 +13,8 @@ pub mod plugin_island;
 #[cfg(feature = "full")]
 pub mod app_controller;
 #[cfg(feature = "full")]
+pub mod nova_studio;
+#[cfg(feature = "full")]
 pub mod command_palette;
 #[cfg(feature = "full")]
 pub mod debug_session_controller;

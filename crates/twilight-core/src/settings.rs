@@ -595,6 +595,10 @@ pub struct AppSettings {
     pub app_background: AppBackgroundSettings,
     /// Card shadow / blur appearance settings (`twilight-theme`).
     pub card_appearance: CardAppearanceSettings,
+    /// Nova edition print language (paper, ink, halftone, type, shape, motion).
+    pub nova_look: twilight_theme::NovaLook,
+    /// Looks the user saved from the Nova theme editor.
+    pub nova_looks: Vec<twilight_theme::NovaLookPreset>,
     /// Per-widget appearance decoration layers (`twilight-theme`).
     pub appearance_layers: AppearanceLayersSettings,
     /// Chrome material (`standard` vs `liquidGlass`).
@@ -762,6 +766,8 @@ impl Default for AppSettings {
             ui_density: UiDensity::Standard,
             app_background: AppBackgroundSettings::default(),
             card_appearance: CardAppearanceSettings::default(),
+            nova_look: twilight_theme::NovaLook::default(),
+            nova_looks: Vec::new(),
             appearance_layers: default_appearance_layers(),
             surface_material: SurfaceMaterial::Standard,
             liquid_glass: LiquidGlassSettings::default(),
@@ -916,6 +922,8 @@ impl AppSettings {
             twilight_theme::normalize_app_background_settings(&self.app_background);
         self.card_appearance =
             twilight_theme::normalize_card_appearance_settings(&self.card_appearance);
+        self.nova_look.normalize();
+        twilight_theme::normalize_nova_look_presets(&mut self.nova_looks);
         self.appearance_layers =
             twilight_theme::normalize_appearance_layers_settings(&self.appearance_layers);
         self.liquid_glass = twilight_theme::clamp_liquid_glass_settings(self.liquid_glass);

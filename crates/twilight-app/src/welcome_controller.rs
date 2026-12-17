@@ -178,10 +178,12 @@ impl TwilightDesktopApp {
         let classic = self.welcome.preview.map_or(saved == FrontendEdition::Classic, |e| e == Edition::Classic);
         if !cx.has_global::<twilight_ui::ClassicFrontend>() || twilight_ui::classic_frontend(cx) != classic {
             cx.set_global(twilight_ui::ClassicFrontend(classic));
-            if twilight_ui::ActiveThemeState::try_global(cx)
-                .is_some_and(|t| t.playback_theme().workshop_runtime.is_some())
-            {
-                cx.global_mut::<twilight_ui::ActiveThemeState>().recompute_for_edition(classic);
+            // The Nova look lives in the resolved tokens, so every edition switch
+            // resolves again, not only the ones that move an installed workshop.
+            if twilight_ui::ActiveThemeState::try_global(cx).is_some() {
+                let theme = cx.global_mut::<twilight_ui::ActiveThemeState>();
+                theme.recompute_for_edition(classic);
+                theme.publish_nova_look();
             }
             cx.refresh_windows();
         }

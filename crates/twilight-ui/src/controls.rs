@@ -26,7 +26,8 @@ struct PersistentDragState {
     dragging: Arc<Mutex<bool>>,
 }
 
-fn use_persistent_drag_state(
+/// Bounds and drag flag that survive re-renders, keyed by the control's id.
+pub fn use_persistent_drag_state(
     id: &ElementId,
     window: &mut Window,
     cx: &mut App,
@@ -37,7 +38,8 @@ fn use_persistent_drag_state(
     (state.bounds.clone(), state.dragging.clone())
 }
 
-fn wire_track_drag(
+/// Wires pointer down/move/up on `el` to `on_update(bounds, pointer, committed)`.
+pub fn wire_track_drag(
     el: Stateful<gpui::Div>,
     bounds_slot: Arc<Mutex<Bounds<Pixels>>>,
     dragging_slot: Arc<Mutex<bool>>,

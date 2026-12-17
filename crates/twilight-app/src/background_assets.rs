@@ -1,7 +1,7 @@
 //! Portable background handles shared by the main and companion windows.
 use super::TwilightRuntime;
 use twilight_core::{CoreError, CoreResult};
-pub(super) fn pref_path(rt: &TwilightRuntime, name: &str) -> Option<std::path::PathBuf> {
+pub(crate) fn pref_path(rt: &TwilightRuntime, name: &str) -> Option<std::path::PathBuf> {
     let name = name
         .strip_prefix("app-background://")
         .or_else(|| name.strip_prefix("background://"))
@@ -23,7 +23,7 @@ pub(super) fn pref_path(rt: &TwilightRuntime, name: &str) -> Option<std::path::P
     )
     .find(|p| p.is_file())
 }
-pub(super) fn import_picture(rt: &TwilightRuntime, path: &std::path::Path) -> CoreResult<String> {
+pub(crate) fn import_picture(rt: &TwilightRuntime, path: &std::path::Path) -> CoreResult<String> {
     use std::io::{Read, Write};
     let mut input = std::fs::File::open(path)?;
     let ext = path

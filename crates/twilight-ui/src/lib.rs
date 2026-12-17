@@ -34,6 +34,7 @@ pub use native_style_surface::css_background;
 pub use native_style_surface::linear_gradient_layer;
 pub mod settings_text_input;
 pub mod theme_cx;
+pub mod nova;
 pub mod theme_assets;
 mod window_theme;
 pub mod virtual_list;

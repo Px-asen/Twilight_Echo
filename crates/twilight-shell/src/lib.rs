@@ -388,9 +388,17 @@ impl AppShellView {
         let nav_override = theme
             .and_then(|t| t.runtime.modes.navigation.as_ref().and_then(|n| n.style))
             .map(side_menu_style_from_theme);
-        let side_menu=if let Some(th)=theme{
+        let mut side_menu=if let Some(th)=theme{
             side_menu::resolve_side_menu_geometry_at_font(&self.model,painted_player_rect,nav_override,th.tokens.length("typography.bodySize",vw).as_f32())
         }else{resolve_side_menu_geometry_with_override(&self.model,painted_player_rect,nav_override)};
+        // Nova's labelled sidebar takes the look's width here, so the content padding, the
+        // docked player's inset and the painted menu all follow one number. The icon rail
+        // keeps its stock width. `sidebar_width` is the identity outside a live Nova look.
+        if side_menu.style != side_menu::SideMenuStyle::Rail
+            && theme.map_or(twilight_ui::nova::live(), ActiveThemeState::supports_nova_layout)
+        {
+            side_menu.bounds.width = twilight_ui::nova::sidebar_width(side_menu.bounds.width);
+        }
 
         let player_bottom_margin =
             if player_bar.presentation.mode == crate::player_bar::PlayerBarMode::Compact {

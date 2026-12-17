@@ -244,18 +244,18 @@ fn paint_home_stage(w: &mut Window, b: Bounds<Pixels>, sp: &StagePaint, levels: 
     }
 
     // The skyline: bars on a baseline, rising under the pointer.
-    if levels.is_empty() || sp.band <= 0. {
+    if levels.is_empty() || sp.band <= 0. || !twilight_ui::nova::halftone() {
         return;
     }
     let mouse = w.mouse_position();
     let (mx, my) = (mouse.x.as_f32() - o.0, mouse.y.as_f32() - o.1);
     let inside = mx >= 0. && mx <= bw && my >= 0. && my <= bh;
-    let pitch = 9.;
+    let pitch = twilight_ui::nova::pitch(9.);
     let inset = RADIUS + 6.;
     let span = (bw - 2. * inset).max(1.);
     let n = ((span / pitch).floor() as usize).max(2);
     let base = bh - 20.;
-    let bar_w = 3.5;
+    let bar_w = twilight_ui::nova::dot(3.5);
     for j in 0..n {
         let x = inset + span * j as f32 / (n - 1) as f32;
         let u = j as f32 / (n - 1) as f32;
@@ -447,8 +447,9 @@ impl Library {
             if motion && ts.at.elapsed().as_secs_f32() < TONE_SECS && ts.from != ts.to {
                 want.set(true);
             }
-            let enter = if motion { s.enter.elapsed().as_secs_f32() } else { 100. };
-            (enter, frame_at.unwrap_or_else(|| s.born.elapsed().as_secs_f32()), hues, s.host.clone())
+            let pace = twilight_ui::nova::pace();
+            let enter = if motion && twilight_ui::nova::entrance() { s.enter.elapsed().as_secs_f32() * pace } else { 100. };
+            (enter, frame_at.unwrap_or_else(|| s.born.elapsed().as_secs_f32() * pace), hues, s.host.clone())
         });
         if motion && enter < ENTER_END {
             want.set(true);
@@ -458,14 +459,14 @@ impl Library {
         let vw = w.viewport_size().width.as_f32();
         let measured = host.get();
         let host_w = if measured > 1. { measured } else { (vw - 280.).max(320.) };
-        let side = (host_w * 0.042).clamp(20., 64.);
-        let cw = (host_w.min(MAX_W) - 2. * side).max(280.);
+        let side = twilight_ui::nova::margin((host_w * 0.042).clamp(20., 64.));
+        let cw = (host_w.min(twilight_ui::nova::column(MAX_W)) - 2. * side).max(280.);
         let mo = Mo { on: motion, enter, clock, vh: w.viewport_size().height.as_f32(), want: want.clone() };
         let lx = Lx { k, tn: tone(hues, k.page, k.dark), f: color_field(hues, k.dark), hues, mo, side, cw, playing };
 
-        let mut col = div().w_full().flex().flex_col().pt(px(30.)).pb(px(120.)).font_family(HEI).text_color(k.ink);
+        let mut col = div().w_full().flex().flex_col().pt(px(twilight_ui::nova::space(30.))).pb(px(120.)).font_family(twilight_ui::nova::hei()).text_color(k.ink);
         col = col.child(self.lib_topbar(&lx, &state, w, cx));
-        col = col.child(div().mt(px(24.)).child(self.lib_body(&lx, w, cx)));
+        col = col.child(div().mt(px(twilight_ui::nova::space(24.))).child(self.lib_body(&lx, w, cx)));
         col = col.child(Self::lib_footer(&lx));
 
         let measure = canvas(
@@ -486,13 +487,14 @@ impl Library {
         if motion && want.get() && w.is_window_active() {
             w.request_animation_frame();
         }
+        // The library's root lays the page's paper beneath this; a second sheet would thicken it.
         div()
             .relative()
             .w_full()
             .min_h_full()
-            .bg(k.page)
+            .when(twilight_ui::nova::sheet() >= 1., |d| d.bg(k.page))
             .child(measure)
-            .child(div().w_full().flex().justify_center().child(div().w_full().max_w(px(MAX_W)).px(px(side)).child(col)))
+            .child(div().w_full().flex().justify_center().child(div().w_full().max_w(px(twilight_ui::nova::column(MAX_W))).px(px(side)).child(col)))
             .into_any_element()
     }
 
@@ -515,7 +517,7 @@ impl Library {
             .gap(px(14.))
             .min_w_0()
             .child(posed(glyph(0, tn.accent, 14.), back(b.lin(0.05, 0.7)).max(0.01), 0., 0.))
-            .child(hei(30., FontWeight::BOLD).line_height(px(38.)).text_color(k.ink).whitespace_nowrap().child("音乐库"));
+            .child(hei(twilight_ui::nova::title(30.), FontWeight::BOLD).line_height(px(twilight_ui::nova::title(38.))).text_color(k.ink).whitespace_nowrap().child("音乐库"));
 
         let mut tools = div().flex().items_center().gap(px(10.)).flex_shrink_0();
         if !name.is_empty() {
@@ -586,7 +588,7 @@ impl Library {
                 .occlude()
                 .min_w(px(208.))
                 .p(px(8.))
-                .rounded(px(22.))
+                .rounded(twilight_ui::nova::rad(22.))
                 .bg(k.lift)
                 .border_1()
                 .border_color(k.hair)
@@ -618,7 +620,7 @@ impl Library {
                     .aria_selected(chosen)
                     .h(px(40.))
                     .px(px(12.))
-                    .rounded(px(14.))
+                    .rounded(twilight_ui::nova::rad(14.))
                     .flex()
                     .items_center()
                     .gap(px(10.))
@@ -686,14 +688,14 @@ impl Library {
         let mut col = div().w_full().flex().flex_col();
         col = col.child(self.lib_stage(lx, &l, &name, w, cx));
         if signed_ncm {
-            col = col.child(div().mt(px(28.)).child(self.lib_shortcuts(lx, w, cx)));
+            col = col.child(div().mt(px(twilight_ui::nova::space(28.))).child(self.lib_shortcuts(lx, w, cx)));
         }
-        col = col.child(div().mt(px(64.)).child(self.lib_playlists(lx, &l, w, cx)));
+        col = col.child(div().mt(px(twilight_ui::nova::space(64.))).child(self.lib_playlists(lx, &l, w, cx)));
         if self.active_supports("fetchSavedAlbums") || self.active_supports("fetchSavedArtists") {
-            col = col.child(div().mt(px(72.)).child(self.lib_saved(lx, w, cx)));
+            col = col.child(div().mt(px(twilight_ui::nova::space(72.))).child(self.lib_saved(lx, w, cx)));
         }
         if signed_ncm && self.rt.is_some() {
-            col = col.child(div().mt(px(64.)).child(self.lib_sync(lx, w, cx)));
+            col = col.child(div().mt(px(twilight_ui::nova::space(64.))).child(self.lib_sync(lx, w, cx)));
         }
         col.into_any_element()
     }
@@ -713,7 +715,7 @@ impl Library {
             .relative()
             .w_full()
             .min_h(px(360.))
-            .rounded(px(RADIUS))
+            .rounded(twilight_ui::nova::rad(RADIUS))
             .bg(f.bg)
             .overflow_hidden()
             .flex()
@@ -745,7 +747,7 @@ impl Library {
             }
         };
         let block = |i: usize| mix(k.field, k.ink, if k.dark { 0.05 } else { 0.035 } * (0.6 + 0.4 * pulse(i)));
-        let cols = (((lx.cw + GAP) / (160. + GAP)).floor() as usize).clamp(2, 7);
+        let cols = (((lx.cw + GAP) / (twilight_ui::nova::tile(160.) + GAP)).floor() as usize).clamp(2, 7);
         let side = ((lx.cw - GAP * (cols - 1) as f32) / cols as f32).floor();
         let mut grid = div().w_full().flex().gap(px(GAP)).mt(px(28.));
         for i in 0..cols {
@@ -755,7 +757,7 @@ impl Library {
                     .flex()
                     .flex_col()
                     .gap(px(10.))
-                    .child(div().size(px(side)).rounded(px(18.)).bg(block(i + 1)))
+                    .child(div().size(px(side)).rounded(twilight_ui::nova::rad(18.)).bg(block(i + 1)))
                     .child(div().w(relative(0.7)).h(px(12.)).rounded_full().bg(block(i + 2)))
                     .child(div().w(relative(0.4)).h(px(9.)).rounded_full().bg(block(i + 3))),
             );
@@ -765,8 +767,8 @@ impl Library {
             .flex()
             .flex_col()
             .on_children_prepainted(record("stream-library-loading"))
-            .child(div().w_full().h(px(340.)).rounded(px(RADIUS)).bg(block(0)))
-            .child(div().mt(px(64.)).w(px(180.)).h(px(18.)).rounded_full().bg(block(1)))
+            .child(div().w_full().h(px(340.)).rounded(twilight_ui::nova::rad(RADIUS)).bg(block(0)))
+            .child(div().mt(px(twilight_ui::nova::space(64.))).w(px(180.)).h(px(18.)).rounded_full().bg(block(1)))
             .child(grid)
             .into_any_element()
     }
@@ -840,7 +842,7 @@ impl Library {
             .flex_col()
             .min_w_0()
             .gap(px(4.))
-            .child(hei(ts, FontWeight::BOLD).line_height(px((ts * 1.2).round())).text_color(f.text).line_clamp(1).child(nickname.clone()))
+            .child(hei(ts, FontWeight::BOLD).line_height(px((ts * twilight_ui::nova::leading(1.2)).round())).text_color(f.text).line_clamp(1).child(nickname.clone()))
             .when(!signature.trim().is_empty(), |d| d.child(hei(14., FontWeight::MEDIUM).text_color(f.soft).line_clamp(1).child(signature.clone())));
         let who = div()
             .flex()
@@ -871,7 +873,7 @@ impl Library {
                     .items_center()
                     .gap(px(8.))
                     .child(posed(glyph(i, marks[i % 4], 9.), gk.max(0.01) * (1. + 0.3 * hv), 0., 0.))
-                    .child(figure(24., FontWeight::SEMIBOLD).text_color(f.text).child(grouped(shown)))
+                    .child(figure(twilight_ui::nova::title(24.), FontWeight::SEMIBOLD).text_color(f.text).child(grouped(shown)))
                     .child(hei(13., FontWeight::MEDIUM).text_color(mix(f.soft, f.text, hv)).child(unit))
             };
             let cell = match (id, social) {
@@ -886,7 +888,7 @@ impl Library {
                         .mx(px(-10.))
                         .py(px(6.))
                         .my(px(-6.))
-                        .rounded(px(14.))
+                        .rounded(twilight_ui::nova::rad(14.))
                         .bg(f.text.opacity(0.1 * hv))
                         .focus_visible(move |s| s.border_2().border_color(f.text.opacity(0.6)))
                         .on_hover(track_hover(&hs))
@@ -1051,9 +1053,9 @@ impl Library {
         let liked_hv = if has_liked { hover("lib-hv-liked-cover", &lx.mo, w, cx).1 } else { 0. };
         let pulse = glide("lib-pulse", if lx.playing { 1. } else { 0. }, 0.8, &lx.mo, w, cx);
         let spin_rate = 0.12 + 0.88 * pulse;
-        let spin = lx.mo.clock * 1.6 * spin_rate;
+        let spin = lx.mo.loop_clock() * 1.6 * spin_rate;
         let stage_visible = -self.library_scroll.offset().y.as_f32() < 560.;
-        if lx.mo.on && stage_visible && (pulse > 0.001 || stage_hv > 0.) {
+        if lx.mo.on && stage_visible && ((pulse > 0.001 && twilight_ui::nova::ambient()) || stage_hv > 0.) {
             lx.mo.want.set(true);
         }
         let disc_color = mix(hex(0x111114), f.bg, if lx.k.dark { 0.1 } else { 0.12 });
@@ -1074,7 +1076,7 @@ impl Library {
             bar_hot: f.pill,
             grow_t: if lx.mo.on { b.t.unwrap_or(100.) } else { 100. },
             pulse,
-            clock: lx.mo.clock,
+            clock: lx.mo.loop_clock(),
         };
         let levels = Rc::new(skyline(&l.playlists, &nickname));
         let paint = canvas(|_, _, _| (), move |bounds, _, w, _| paint_home_stage(w, bounds, &sp, &levels)).absolute().inset_0();
@@ -1092,7 +1094,7 @@ impl Library {
             .id(stage_id)
             .relative()
             .w_full()
-            .rounded(px(RADIUS))
+            .rounded(twilight_ui::nova::rad(RADIUS))
             .bg(f.bg)
             .overflow_hidden()
             .on_hover(move |_, w, _| w.refresh())
@@ -1179,7 +1181,7 @@ impl Library {
                 .flex_1()
                 .min_w_0()
                 .h(px(148.))
-                .rounded(px(RADIUS))
+                .rounded(twilight_ui::nova::rad(RADIUS))
                 .bg(bg)
                 .overflow_hidden()
                 .cursor_pointer()
@@ -1230,7 +1232,7 @@ impl Library {
             .gap(px(12.))
             .min_w_0()
             .child(posed(glyph(mark.0, mark.1, 14.), dk.max(0.01), 0., 0.))
-            .child(hei(22., FontWeight::BOLD).line_height(px(30.)).text_color(k.ink).whitespace_nowrap().child(title.to_owned()));
+            .child(hei(twilight_ui::nova::title(22.), FontWeight::BOLD).line_height(px(twilight_ui::nova::title(30.))).text_color(k.ink).whitespace_nowrap().child(title.to_owned()));
         if let Some(aside) = aside {
             left = left.child(hei(13., FontWeight::MEDIUM).line_height(px(18.)).mt(px(4.)).text_color(k.mute).truncate().child(aside));
         }
@@ -1315,7 +1317,7 @@ impl Library {
 
         // The grid (row-virtualized against the scroll viewport so off-screen cards
         // do not pay per-frame render, layout, text-shaping or paint cost).
-        let cols = (((lx.cw + GAP) / (160. + GAP)).floor() as usize).clamp(2, 8);
+        let cols = (((lx.cw + GAP) / (twilight_ui::nova::tile(160.) + GAP)).floor() as usize).clamp(2, 8);
         let side = ((lx.cw - GAP * (cols - 1) as f32) / cols as f32).floor();
         let row_gap = 34.;
         let card_h = side + 80.;
@@ -1592,7 +1594,7 @@ impl Library {
             .mt(px(8.))
             .py(px(52.))
             .px(px(32.))
-            .rounded(px(RADIUS))
+            .rounded(twilight_ui::nova::rad(RADIUS))
             .bg(k.field)
             .flex()
             .flex_col()
@@ -1748,7 +1750,7 @@ impl Library {
         }
         let limit = self.sections.saved_limit;
         let shown_len = filtered_ix.len().min(limit);
-        let min = if albums { 150. } else { 132. };
+        let min = twilight_ui::nova::tile(if albums { 150. } else { 132. });
         let gap = 22.;
         let row_gap = 28.;
         let cols = (((lx.cw + gap) / (min + gap)).floor() as usize).clamp(2, 9);
@@ -1832,7 +1834,7 @@ impl Library {
     fn lib_saved_ghost(&self, lx: &Lx, albums: bool) -> AnyElement {
         let k = lx.k;
         let gap = 22.;
-        let cols = (((lx.cw + gap) / (150. + gap)).floor() as usize).clamp(2, 9);
+        let cols = (((lx.cw + gap) / (twilight_ui::nova::tile(150.) + gap)).floor() as usize).clamp(2, 9);
         let side = ((lx.cw - gap * (cols - 1) as f32) / cols as f32).floor();
         let mut grid = div().w_full().flex().gap(px(gap)).on_children_prepainted(record("ncm-saved-loading"));
         for i in 0..cols {
@@ -1963,7 +1965,7 @@ impl Library {
         };
         let on_k = glide("lib-sync-on", if enabled { 1. } else { 0. }, 0.38, &lx.mo, w, cx);
         let (hs, hv) = hover("lib-hv-sync", &lx.mo, w, cx);
-        let turning = enabled && lx.playing && lx.mo.on;
+        let turning = enabled && lx.playing && lx.mo.on && twilight_ui::nova::ambient();
         if turning {
             lx.mo.want.set(true);
         }
@@ -2033,7 +2035,7 @@ impl Library {
             .w_full()
             .px(px(28.))
             .py(px(24.))
-            .rounded(px(RADIUS))
+            .rounded(twilight_ui::nova::rad(RADIUS))
             .bg(k.field)
             .flex()
             .items_center()
@@ -2046,7 +2048,7 @@ impl Library {
 
     fn lib_footer(lx: &Lx) -> AnyElement {
         div()
-            .mt(px(96.))
+            .mt(px(twilight_ui::nova::space(96.)))
             .w_full()
             .flex()
             .flex_col()

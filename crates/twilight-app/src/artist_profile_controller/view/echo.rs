@@ -30,7 +30,7 @@ use std::f32::consts::{PI, TAU};
 use std::rc::Rc;
 use std::time::Instant;
 use twilight_pages::local_pages::echo_kit::{
-    Beat, CoverInfo, EchoHost, Field, HEI, Kit, Mo, Screen, TONE_SECS, arc_pts, arrow, back as overshoot, blend_hues,
+    Beat, CoverInfo, EchoHost, Field, Kit, Mo, Screen, TONE_SECS, arc_pts, arrow, back as overshoot, blend_hues,
     chevron_mark, circle_pts, clear_of_corners, color_field, cover_info, cubic_io, dot, expo, figure, fill_polys, glide, glyph,
     grouped, headline_size, hei, hex, hover, hue_set, initial, jacket, mix, palette_of, play_pause_mark, posed, rise,
     screen_of, share_hues, shared_hues, stroke_line, text_width, tone, track_hover,
@@ -313,6 +313,11 @@ fn paint_rings(
     ink: Hsla,
     ink2: Hsla,
 ) {
+    // The portrait shows the face; the rings only echo it.
+    if !twilight_ui::nova::halftone() {
+        return;
+    }
+    let pitch = twilight_ui::nova::pitch(pitch);
     for (i, e) in ents.iter().copied().enumerate() {
         if e <= 0. {
             continue;
@@ -338,7 +343,7 @@ fn paint_rings(
         for j in 0..n {
             let th = j as f32 / n as f32 * TAU;
             let cov = coverage(sc, th, q, i, seed, dark).clamp(0., 1.);
-            let r = pitch * 0.43 * cov.sqrt() * fade * grow * (1. + 0.55 * g);
+            let r = twilight_ui::nova::dot(pitch * 0.43 * cov.sqrt() * fade * grow * (1. + 0.55 * g));
             if r > 0.4 {
                 let a = th + turn;
                 let (x, y) = (c.0 + rr * a.cos(), c.1 + rr * a.sin());
@@ -393,7 +398,7 @@ fn paint_echoes(w: &mut Window, o: (f32, f32), card: (f32, f32), c: (f32, f32), 
 /// runs out through it.
 #[allow(clippy::too_many_arguments)]
 fn paint_halo(w: &mut Window, o: (f32, f32), card: (f32, f32), c: (f32, f32), rin: f32, span: f32, pitch: f32, bd: &Backdrop, dark: bool, ink: Hsla) {
-    if bd.grow <= 0.001 || span < pitch {
+    if bd.grow <= 0.001 || span < pitch || !twilight_ui::nova::halftone() {
         return;
     }
     let rout = rin + span;
@@ -418,7 +423,7 @@ fn paint_halo(w: &mut Window, o: (f32, f32), card: (f32, f32), c: (f32, f32), ri
                 let spread = expo(bd.grow * 1.7 - t * 0.7);
                 let swell = 1. + 0.45 * bd.live * ((bd.clock * 2.6 - d / 26.).sin() * 0.5 + 0.5);
                 let cov = coverage(&bd.screens, dy.atan2(dx), 0.98, RINGS, bd.seed, dark).clamp(0., 1.);
-                let r = pitch * 0.36 * cov.sqrt() * fall * spread * swell;
+                let r = twilight_ui::nova::dot(pitch * 0.36 * cov.sqrt() * fall * spread * swell);
                 if r >= 0.35 && clear_of_corners(x, y, r, card.0, card.1, RADIUS) {
                     let side = px(r * 2.);
                     w.paint_quad(fill(Bounds::new(point(px(o.0 + x - r), px(o.1 + y - r)), size(side, side)), ink).corner_radii(px(r)));
@@ -496,9 +501,11 @@ impl Profile {
         let Some(a) = self.artist.clone() else { return div().into_any_element() };
         let k = Kit::new(w, cx);
         let on = host.motion && !cx.reduce_motion();
-        let clock = w.use_keyed_state("ape-clock", cx, |_, _| Instant::now()).read(cx).elapsed().as_secs_f32();
+        let pace = twilight_ui::nova::pace();
+        let clock = w.use_keyed_state("ape-clock", cx, |_, _| Instant::now()).read(cx).elapsed().as_secs_f32() * pace;
         let enter = since("ape-enter", &a.id, w, cx);
-        let mo = Mo { on, enter: if on { enter } else { 100. }, clock, vh: w.viewport_size().height.as_f32(), want: Rc::new(Cell::new(false)) };
+        let enter = if on && twilight_ui::nova::entrance() { enter * pace } else { 100. };
+        let mo = Mo { on, enter, clock, vh: w.viewport_size().height.as_f32(), want: Rc::new(Cell::new(false)) };
 
         // The width the page gives the profile, measured last frame.
         let measured = w.use_keyed_state("ape-width", cx, |_, _| Rc::new(Cell::new(0f32))).read(cx).clone();
@@ -509,8 +516,8 @@ impl Profile {
             if b > 1. { b } else { w.viewport_size().width.as_f32() * 0.8 }
         };
         let host_w = (full - 10.).max(0.);
-        let side = (host_w * 0.042).clamp(24., 64.);
-        let cw = (host_w.min(MAX_W) - side * 2.).max(280.);
+        let side = twilight_ui::nova::margin((host_w * 0.042).clamp(24., 64.));
+        let cw = (host_w.min(twilight_ui::nova::column(MAX_W)) - side * 2.).max(280.);
 
         // What is playing, when it is theirs.
         let ours = host.playing.as_ref().is_some_and(|(artist, _)| sings(artist, &a.name));
@@ -520,10 +527,12 @@ impl Profile {
         let spin = w.use_keyed_state("ape-spin", cx, |_, _| (Instant::now(), 0f32)).update(cx, |s, _| {
             let dt = s.0.elapsed().as_secs_f32().min(0.1);
             s.0 = Instant::now();
-            s.1 += dt * live_k * 2.2;
+            if twilight_ui::nova::ambient() {
+                s.1 += dt * live_k * 2.2 * pace;
+            }
             s.1
         });
-        if on && live_k > 0.001 && -self.host_scroll.offset().y.as_f32() < 2400. {
+        if on && live_k > 0.001 && twilight_ui::nova::ambient() && -self.host_scroll.offset().y.as_f32() < 2400. {
             mo.want.set(true);
         }
         let live = Live {
@@ -658,7 +667,7 @@ impl Profile {
             picture,
             screens,
             seed: (name_hash(&a.name) % 1000) as f32 / 1000. * TAU,
-            side: if wide { (inner * 0.27).clamp(250., 340.) } else { (inner * 0.72).clamp(200., 280.) },
+            side: if wide { twilight_ui::nova::tile((inner * 0.27).clamp(250., 340.)) } else { (inner * 0.72).clamp(200., 280.) },
         };
         let band = self.echo_band(&a, data, &lk, &mo, &live, stage, w, cx);
         let below = self.echo_below(&a, data, &lk, &mo, &live, w, cx);
@@ -668,7 +677,7 @@ impl Profile {
             .min_w_0()
             .flex()
             .flex_col()
-            .font_family(HEI)
+            .font_family(twilight_ui::nova::hei())
             .on_children_prepainted(move |b, w, _| {
                 if let Some(first) = b.first() {
                     let v = first.size.width.as_f32();
@@ -738,18 +747,18 @@ impl Profile {
             .relative()
             .w_full()
             .overflow_hidden()
-            .rounded(px(RADIUS))
+            .rounded(twilight_ui::nova::rad(RADIUS))
             .bg(linear_gradient(if wide { 100. } else { 160. }, linear_color_stop(ground.0, 0.), linear_color_stop(ground.1, 1.)).color_space(ColorSpace::Oklab))
             .text_color(f.text)
-            .font_family(HEI)
+            .font_family(twilight_ui::nova::hei())
             .child(self.echo_backdrop(lk, backdrop))
             .child(div().relative().px(px(pad)).pt(px(if wide { 30. } else { 22. })).pb(px(if wide { 26. } else { 20. })).child(body));
         div()
             .w_full()
-            .max_w(px(MAX_W))
+            .max_w(px(twilight_ui::nova::column(MAX_W)))
             .mx_auto()
             .px(px(side))
-            .pt(px(if wide { 24. } else { 16. }))
+            .pt(px(twilight_ui::nova::space(if wide { 24. } else { 16. })))
             .child(card)
             .into_any_element()
     }
@@ -777,9 +786,9 @@ impl Profile {
                 let lit = expo(bd.grow * 1.4) * (1. + 0.1 * bd.live * (1.8 * bd.clock).sin());
                 paint_glow(w, o, (c.0 - r0 * 1.5, c.1 + r0 * 0.9), r0 * 0.8, r0 * 1.9, glow2.opacity(glow2.a * lit));
                 paint_glow(w, o, c, r0 * 1.1, r0 * 1.7, glow.opacity(glow.a * lit));
-                let rin = r0 + pitch * (RINGS as f32 + 1.4);
+                let rin = r0 + twilight_ui::nova::pitch(pitch) * (RINGS as f32 + 1.4);
                 let span = r0 * 1.5;
-                paint_halo(w, o, card, c, rin, span, (pitch * 0.8).max(7.5), &bd, dark, screen_ink);
+                paint_halo(w, o, card, c, rin, span, twilight_ui::nova::pitch((pitch * 0.8).max(7.5)), &bd, dark, screen_ink);
                 paint_echoes(w, o, card, c, rin + span * 0.55, expo(bd.grow), (bd.spin * 0.14).fract(), text);
             },
         )
@@ -832,7 +841,7 @@ impl Profile {
         let dark = !f.light;
         let ink = mix(lk.ground.1, f.ink, if f.light { 0.62 } else { 0.55 });
         let (ink2, text) = (f.ink2, f.text);
-        let (spin, live_k, clock) = (live.spin, live.k, mo.clock);
+        let (spin, live_k, clock) = (live.spin, live.k, mo.loop_clock());
         let screens = stage.screens;
         let seed = stage.seed;
         let center = Rc::new(Cell::new(None));
@@ -878,7 +887,7 @@ impl Profile {
             None => face(&letter, caption, r0, f),
         };
         let pk = b.out(0.18, 1.1);
-        let breathe = 1. + 0.014 * live.k * (2.4 * mo.clock).sin();
+        let breathe = 1. + 0.014 * live.k * (2.4 * mo.loop_clock()).sin();
         let circle = div().size_full().rounded_full().overflow_hidden().bg(f.plate).opacity(pk).child(window);
         // One listener records the window, and the photo's box when there is one.
         let portrait = div()
@@ -979,7 +988,7 @@ impl Profile {
                 .occlude()
                 .w(px(320.))
                 .p(px(16.))
-                .rounded(px(22.))
+                .rounded(twilight_ui::nova::rad(22.))
                 .bg(k.lift)
                 .border_1()
                 .border_color(k.hair)
@@ -990,7 +999,7 @@ impl Profile {
                     spread_radius: px(-10.),
                     inset: false,
                 }])
-                .font_family(HEI)
+                .font_family(twilight_ui::nova::hei())
                 .text_color(k.ink)
                 .flex()
                 .flex_col()
@@ -1043,7 +1052,7 @@ impl Profile {
         // The name rises into place from behind a mask.
         let measure = words_w.min(860.);
         let size = headline_size(&name, measure, &[78., 68., 60., 54., 48., 42., 36., 30.]);
-        let lh = (size * 1.14).round();
+        let lh = (size * twilight_ui::nova::leading(1.14)).round();
         let lines = if text_width(&name, size) > measure { 2. } else { 1. };
         let tk = b.out(0.12, 1.1);
         let heading = div()
@@ -1051,8 +1060,8 @@ impl Profile {
             .min_w_0()
             .role(Role::Heading)
             .aria_level(2)
-            .font_family(HEI)
-            .font_weight(FontWeight::BOLD)
+            .font_family(twilight_ui::nova::hei())
+            .font_weight(twilight_ui::nova::weight(FontWeight::BOLD))
             .text_size(px(size))
             .line_height(px(lh))
             .child(name.clone());
@@ -1066,7 +1075,7 @@ impl Profile {
                 .flex()
                 .items_baseline()
                 .gap(px(6.))
-                .child(figure(30., FontWeight::SEMIBOLD).text_color(f.text).child(grouped((n as f32 * cnt).round() as u64)))
+                .child(figure(twilight_ui::nova::title(30.), FontWeight::SEMIBOLD).text_color(f.text).child(grouped((n as f32 * cnt).round() as u64)))
                 .child(hei(13.5, FontWeight::MEDIUM).text_color(f.soft).whitespace_nowrap().child(unit))
         };
         let mut figures = row().flex_wrap().items_end().gap_x(px(28.)).gap_y(px(12.)).child(fig(a.album_count, "张本地专辑")).child(fig(a.track_count, "首歌曲"));
@@ -1195,7 +1204,7 @@ impl Profile {
             .role(Role::Button)
             .aria_label("恢复自动选择")
             .on_hover(track_hover(&st))
-            .rounded(px(4.))
+            .rounded(twilight_ui::nova::rad(4.))
             .focus_visible(move |s| s.shadow(ring(f.text)))
             .child(underlined("恢复自动选择", f.text, f.text, hv));
         row()
@@ -1360,7 +1369,7 @@ impl Profile {
         if parts.is_empty() {
             return None;
         }
-        Some(div().w_full().max_w(px(MAX_W)).mx_auto().px(px(side)).text_color(k.ink).font_family(HEI).flex().flex_col().children(parts).into_any_element())
+        Some(div().w_full().max_w(px(twilight_ui::nova::column(MAX_W))).mx_auto().px(px(side)).text_color(k.ink).font_family(twilight_ui::nova::hei()).flex().flex_col().children(parts).into_any_element())
     }
 
     fn echo_manager(&self, data: &Value, lk: &Look, mo: &Mo, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1374,13 +1383,13 @@ impl Profile {
         )
         .observe_bounds(|b, _, cx| twilight_ui::audit::record("artist-manager".into(), vec![b], cx));
         let body = div()
-            .pt(px(48.))
+            .pt(px(twilight_ui::nova::space(48.)))
             .pb(px(8.))
             .border_b_1()
             .border_color(k.hair)
             .flex()
             .flex_col()
-            .child(row().gap(px(12.)).child(glyph(1, accent, 14.)).child(hei(22., FontWeight::BOLD).text_color(k.ink).child("管理资料")))
+            .child(row().gap(px(12.)).child(glyph(1, accent, 14.)).child(hei(twilight_ui::nova::title(22.), FontWeight::BOLD).text_color(k.ink).child("管理资料")))
             .child(hei(14., FontWeight::NORMAL).mt(px(10.)).max_w(px(720.)).text_color(k.mute).child(SCOPE_NOTE))
             .child(manager);
         audit("manage-disclosure", rise(body, mb.out(0., 0.7), 14.)).into_any_element()
@@ -1394,12 +1403,12 @@ impl Profile {
             .role(Role::Button)
             .aria_label("重试")
             .on_hover(track_hover(&st))
-            .rounded(px(4.))
+            .rounded(twilight_ui::nova::rad(4.))
             .focus_visible(move |s| s.shadow(ring(accent)))
             .child(underlined("重试", k.ink, accent, hv));
         row()
             .flex_wrap()
-            .pt(px(32.))
+            .pt(px(twilight_ui::nova::space(32.)))
             .gap(px(14.))
             .child(glyph(2, accent, 12.))
             .child(hei(14., FontWeight::MEDIUM).text_color(k.ink).child(format!("人物资料读取失败：{}", self.error)))
@@ -1414,22 +1423,22 @@ impl Profile {
         } else {
             col()
                 .gap(px(10.))
-                .child(row().gap(px(12.)).child(glyph(3, lk.accent, 12.)).child(hei(30., FontWeight::BOLD).text_color(k.ink).child("参与作品")))
+                .child(row().gap(px(12.)).child(glyph(3, lk.accent, 12.)).child(hei(twilight_ui::nova::title(30.), FontWeight::BOLD).text_color(k.ink).child("参与作品")))
                 .child(hei(15., FontWeight::NORMAL).text_color(k.mute).child(if self.busy { "正在读取人物身份…" } else { "确认人物身份后，可浏览已有的参与作品资料。" }))
                 .into_any_element()
         };
-        div().pt(px(56.)).child(css::surface(div().id("artist-panel-participation").role(Role::TabPanel).child(inner), "section", &["artist-participation"]))
+        div().pt(px(twilight_ui::nova::space(56.))).child(css::surface(div().id("artist-panel-participation").role(Role::TabPanel).child(inner), "section", &["artist-participation"]))
     }
 
     #[allow(clippy::too_many_arguments)]
     fn echo_panel(&self, a: &ArtistContext, data: &Value, lk: &Look, mo: &Mo, tb: &Beat, live: &Live, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let overview = self.sections.tab == Tab::Overview;
         let panel_id = if overview { "artist-panel-overview" } else { "artist-panel-albums" };
-        let mut panel = div().id(panel_id).role(Role::TabPanel).flex().flex_col().pt(px(56.));
+        let mut panel = div().id(panel_id).role(Role::TabPanel).flex().flex_col().pt(px(twilight_ui::nova::space(56.)));
         if overview {
             panel = panel.child(rise(self.echo_biography(a, data, lk, mo, w, cx), tb.out(0.05, 0.9), 18.));
         }
-        panel.child(div().mt(px(if overview { 96. } else { 0. })).child(self.echo_albums(a, lk, mo, live, w, cx))).into_any_element()
+        panel.child(div().mt(px(twilight_ui::nova::space(if overview { 96. } else { 0. }))).child(self.echo_albums(a, lk, mo, live, w, cx))).into_any_element()
     }
 
     /// The biography: its first sentence set large, the rest folding open, and the
@@ -1514,7 +1523,7 @@ impl Profile {
                 .aria_label(words)
                 .aria_expanded(self.expanded)
                 .on_hover(track_hover(&st))
-                .rounded(px(4.))
+                .rounded(twilight_ui::nova::rad(4.))
                 .flex()
                 .items_center()
                 .gap(px(8.))
@@ -1536,12 +1545,12 @@ impl Profile {
             .flex_1()
             .min_w_0()
             .max_w(px(760.))
-            .child(row().gap(px(12.)).child(glyph(2, accent, 13.)).child(hei(30., FontWeight::BOLD).text_color(k.ink).child("音乐背后的人")))
+            .child(row().gap(px(12.)).child(glyph(2, accent, 13.)).child(hei(twilight_ui::nova::title(30.), FontWeight::BOLD).text_color(k.ink).child("音乐背后的人")))
             .child(audit("biography", text_box).mt(px(26.)))
             .children(expand)
             .children(attribution);
 
-        let number = |n: usize| figure(26., FontWeight::SEMIBOLD).text_color(k.ink).child(grouped(n as u64));
+        let number = |n: usize| figure(twilight_ui::nova::title(26.), FontWeight::SEMIBOLD).text_color(k.ink).child(grouped(n as u64));
         let mut facts = col().w_full().child(fact("本地专辑", number(a.album_count), &k)).child(fact("歌曲", number(a.track_count), &k));
         if let Some(country) = data["country"]["value"].as_str() {
             facts = facts.child(fact("地区", hei(16., FontWeight::SEMIBOLD).text_color(k.ink).child(country.to_owned()), &k));
@@ -1581,7 +1590,7 @@ impl Profile {
                 row()
                     .gap(px(12.))
                     .child(glyph(3, accent, 12.))
-                    .child(hei(30., FontWeight::BOLD).text_color(k.ink).child("本地专辑"))
+                    .child(hei(twilight_ui::nova::title(30.), FontWeight::BOLD).text_color(k.ink).child("本地专辑"))
                     .when(!data.is_null(), |d| d.child(figure(16., FontWeight::SEMIBOLD).text_color(accent).child(grouped(total as u64)))),
             );
         if overview && total > 6 {
@@ -1591,7 +1600,7 @@ impl Profile {
                     .role(Role::Button)
                     .aria_label("查看全部专辑")
                     .on_hover(track_hover(&st))
-                    .rounded(px(4.))
+                    .rounded(twilight_ui::nova::rad(4.))
                     .flex()
                     .items_center()
                     .gap(px(10.))
@@ -1601,7 +1610,7 @@ impl Profile {
             );
         }
 
-        let cols = (((cw + 28.) / 208.).floor() as usize).clamp(2, 6);
+        let cols = (((cw + 28.) / (twilight_ui::nova::tile(180.) + 28.)).floor() as usize).clamp(2, 6);
         let cols = if overview {
             if cols >= 6 {
                 6
@@ -1623,7 +1632,7 @@ impl Profile {
                 .role(Role::Button)
                 .aria_label("重试")
                 .on_hover(track_hover(&st))
-                .rounded(px(4.))
+                .rounded(twilight_ui::nova::rad(4.))
                 .focus_visible(move |s| s.shadow(ring(accent)))
                 .child(underlined("重试", k.ink, accent, hv));
             div()
@@ -1726,7 +1735,7 @@ impl Profile {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .rounded(px(8.))
+                    .rounded(twilight_ui::nova::rad(8.))
                     .focus_visible(move |s| s.shadow(ring(accent)))
                     .child(art)
                     .child(words);

@@ -22,7 +22,7 @@ use super::catalog_table::{Gesture, control_raw};
 use super::echo_kit::*;
 use super::library_css as css;
 use super::shelf_echo::{menu_panel, plus_mark};
-use super::song_echo::{Cols, ENTER_END, Kit, Paint, REVEAL_ROWS, ROW_H, echo_row, solid_wash};
+use super::song_echo::{Cols, ENTER_END, Kit, Paint, REVEAL_ROWS, echo_row, row_h, solid_wash};
 use super::types::*;
 use crate::album_rating::{AlbumRatingAction, AlbumRatingIntent, concise_album_with_genres_for, credit_line, duration_label_for};
 use crate::home_text::TrackedText;
@@ -172,8 +172,8 @@ impl LocalPagesView {
         let width_state = w.use_keyed_state("album-content-width", cx, |_, _| None::<f32>);
         let scrollbar = if self.album_root_removed { 0. } else { 10. };
         let host_w = (width_state.read(cx).unwrap_or(w.viewport_size().width.as_f32()) - scrollbar).max(0.);
-        let side = (host_w * 0.042).clamp(24., 64.);
-        let cw = (host_w.min(1440.) - side * 2.).max(280.);
+        let side = twilight_ui::nova::margin((host_w * 0.042).clamp(24., 64.));
+        let cw = (host_w.min(twilight_ui::nova::column(1440.)) - side * 2.).max(280.);
         let lk = Look { k, tn, f, locale, cw, wide: cw >= 820. };
 
         // Rows: the album's member query when there is one, otherwise the filtered model.
@@ -206,7 +206,7 @@ impl LocalPagesView {
         let band = self.album_band(album, &lk, &mo, &screens, &bands, play, total, narrowed, band_live, side, w, cx);
         let message = self.model.album_action_message.clone().filter(|_| self.model.album_action_error).map(|m| {
             div()
-                .mt(px(28.))
+                .mt(px(twilight_ui::nova::space(28.)))
                 .flex()
                 .items_center()
                 .gap(px(10.))
@@ -229,7 +229,7 @@ impl LocalPagesView {
             }
             (r.at.elapsed().as_secs_f32(), r.delay)
         });
-        let list_t = if mo.on { list_t } else { 100. };
+        let list_t = if mo.on && twilight_ui::nova::entrance() { list_t * twilight_ui::nova::pace() } else { 100. };
         if list_t < list_delay + 0.8 + REVEAL_ROWS as f32 * 0.028 {
             mo.want.set(true);
         }
@@ -245,7 +245,7 @@ impl LocalPagesView {
         };
         let head = self.tracks_head(&lk, &mo, total, tools, search_focus, w, cx);
         let people = self.people_search.clone().filter(|_| !self.model.search_query.trim().is_empty()).map(|p| {
-            let host = div().mt(px(12.)).w_full().child(p);
+            let host = div().mt(px(twilight_ui::nova::space(12.))).w_full().child(p);
             if twilight_ui::native_style_scope::current(w, cx).is_some() {
                 return host.into_any_element();
             }
@@ -281,14 +281,14 @@ impl LocalPagesView {
         };
         let unmounted = self.album_unmounted;
         let tracks = div()
-            .mt(px(64.))
+            .mt(px(twilight_ui::nova::space(64.)))
             .w_full()
             .flex()
             .flex_col()
             .child(head)
             .when_some(people, |d, p| d.child(p))
-            .when_some(bar, |d, b| d.child(div().mt(px(14.)).child(b)))
-            .when_some(heading, |d, h| d.child(div().mt(px(14.)).child(h)))
+            .when_some(bar, |d, b| d.child(div().mt(px(twilight_ui::nova::space(14.))).child(b)))
+            .when_some(heading, |d, h| d.child(div().mt(px(twilight_ui::nova::space(14.))).child(h)))
             .child(div().mt(px(6.)).w_full().flex().flex_col().child(body))
             .on_children_prepainted(move |bounds, _, cx| {
                 if unmounted && let Some(first) = bounds.first().copied() {
@@ -300,7 +300,7 @@ impl LocalPagesView {
 
         let column = div()
             .w_full()
-            .max_w(px(1440.))
+            .max_w(px(twilight_ui::nova::column(1440.)))
             .mx_auto()
             .px(px(side))
             .pb(px(136.))
@@ -317,8 +317,8 @@ impl LocalPagesView {
                 .overflow_y_scroll()
                 .overflow_x_hidden()
                 .size_full()
-                .bg(k.page)
-                .font_family(HEI)
+                .bg(twilight_ui::nova::paper(k.page))
+                .font_family(twilight_ui::nova::hei())
                 .child(band)
                 .child(column),
             "div",
@@ -452,7 +452,9 @@ impl LocalPagesView {
     ) -> AnyElement {
         let b = mo.beat(Some(mo.enter));
         let f = lk.f;
-        let s = if lk.wide { (lk.cw * 0.22).clamp(220., 300.) } else { (lk.cw * 0.5).clamp(150., 236.) };
+        // The look's cover scale grows the sleeve, kept clear of the words beside or below it.
+        let s = twilight_ui::nova::tile(if lk.wide { (lk.cw * 0.22).clamp(220., 300.) } else { (lk.cw * 0.5).clamp(150., 236.) })
+            .min(lk.cw * if lk.wide { 0.3 } else { 0.58 });
         let art_w = s * 1.68;
         let words_w = if lk.wide { (lk.cw - art_w - 56.).max(320.) } else { lk.cw };
         let art = self.album_art(album, lk, mo, s, bands, play, total, live, w, cx);
@@ -464,7 +466,7 @@ impl LocalPagesView {
             mo.want.set(true);
         }
         let grow = b.lin(0.3, 2.);
-        let clock = if mo.on { mo.clock } else { 0. };
+        let clock = if mo.on { mo.loop_clock() } else { 0. };
         let dark = !f.light;
         let ink = mix(f.bg, f.ink, if f.light { 0.5 } else { 0.42 });
         let screens = screens.clone();
@@ -488,15 +490,15 @@ impl LocalPagesView {
         let column = div()
             .relative()
             .w_full()
-            .max_w(px(1440.))
+            .max_w(px(twilight_ui::nova::column(1440.)))
             .mx_auto()
             .px(px(side))
-            .pt(px(if lk.wide { 96. } else { 84. }))
+            .pt(px(twilight_ui::nova::space(if lk.wide { 96. } else { 84. })))
             .pb(px(30.))
             .flex()
             .flex_col()
             .child(hero)
-            .child(div().mt(px(if lk.wide { 52. } else { 40. })).child(ribbon));
+            .child(div().mt(px(twilight_ui::nova::space(if lk.wide { 52. } else { 40. }))).child(ribbon));
         div()
             .relative()
             .w_full()
@@ -534,7 +536,9 @@ impl LocalPagesView {
         let cover_k = b.out(0.05, 1.2);
 
         let on = mo.on;
-        let spinning = play.live && on;
+        // The turn is ambient: paced by the look, and coasting to a stop when ambient motion is off.
+        let spinning = play.live && on && twilight_ui::nova::ambient();
+        let pace = twilight_ui::nova::pace();
         let spin = w.use_keyed_state("album-echo-spin", cx, |_, _| Spin { angle: 0.4, speed: 0., at: Instant::now() });
         let (angle, speed) = spin.update(cx, |sp, _| {
             let dt = sp.at.elapsed().as_secs_f32().min(0.1);
@@ -544,7 +548,7 @@ impl LocalPagesView {
             if !on {
                 sp.speed = 0.;
             }
-            sp.angle = (sp.angle + sp.speed * 2.3 * dt) % TAU;
+            sp.angle = (sp.angle + sp.speed * 2.3 * pace * dt) % TAU;
             (sp.angle, sp.speed)
         });
         if on && live && speed > 0.002 {
@@ -595,7 +599,7 @@ impl LocalPagesView {
             .top_0()
             .left_0()
             .size(px(s))
-            .rounded(px(12.))
+            .rounded(twilight_ui::nova::rad(12.))
             .shadow(vec![BoxShadow {
                 color: hex(0x000000).opacity(if f.light { 0.2 } else { 0.34 }),
                 offset: point(px(10.), px(18.)),
@@ -604,7 +608,7 @@ impl LocalPagesView {
                 inset: false,
             }])
             .child(sleeve)
-            .child(div().absolute().inset_0().rounded(px(12.)).bg(hex(0x000000).opacity(0.22 * chv)))
+            .child(div().absolute().inset_0().rounded(twilight_ui::nova::rad(12.)).bg(hex(0x000000).opacity(0.22 * chv)))
             .child(
                 div().absolute().inset_0().flex().items_center().justify_center().child(posed(
                     div()
@@ -698,8 +702,8 @@ impl LocalPagesView {
             .id("local-album-title")
             .mt(px(18.))
             .min_w_0()
-            .font_family(HEI)
-            .font_weight(FontWeight::BOLD)
+            .font_family(twilight_ui::nova::hei())
+            .font_weight(twilight_ui::nova::weight(FontWeight::BOLD))
             .text_size(px(size))
             .line_height(px((size * 1.12).round()))
             .text_color(f.text)
@@ -718,7 +722,7 @@ impl LocalPagesView {
             .flex()
             .items_center()
             .gap(px(10.))
-            .focus_visible(move |s| s.bg(f.plate).rounded(px(8.)))
+            .focus_visible(move |s| s.bg(f.plate).rounded(twilight_ui::nova::rad(8.)))
             .child(
                 div()
                     .flex()
@@ -744,7 +748,7 @@ impl LocalPagesView {
                 .flex()
                 .items_baseline()
                 .gap(px(5.))
-                .child(figure(30., FontWeight::SEMIBOLD).text_color(f.text).child(value))
+                .child(figure(twilight_ui::nova::title(30.), FontWeight::SEMIBOLD).text_color(f.text).child(value))
                 .child(hei(13., FontWeight::MEDIUM).text_color(f.soft).child(unit))
         };
         let shown = (album.track_count as f32 * count_k).round() as u64;
@@ -1114,7 +1118,7 @@ impl LocalPagesView {
                 .on_hover(track_hover(&ist))
                 .h(px(42.))
                 .px(px(12.))
-                .rounded(px(14.))
+                .rounded(twilight_ui::nova::rad(14.))
                 .flex()
                 .items_center()
                 .gap(px(10.))
@@ -1280,7 +1284,7 @@ impl LocalPagesView {
             .items_center()
             .gap(px(12.))
             .child(glyph(1, tn.accent, 14.))
-            .child(hei(24., FontWeight::BOLD).text_color(k.ink).child(TrackedText::new("album-overview-heading-text", l(locale, "简介", "Overview"))));
+            .child(hei(twilight_ui::nova::title(24.), FontWeight::BOLD).text_color(k.ink).child(TrackedText::new("album-overview-heading-text", l(locale, "简介", "Overview"))));
         let mut left = div().flex_1().min_w_0().max_w(px(760.)).flex().flex_col().gap(px(14.)).child(heading);
         if let (Some(msg), Some(retry)) = (&self.model.album_metadata_error, act(AlbumRatingIntent::MetadataRetry)) {
             let link = self.text_link("album-intro-retry", l(locale, "重试", "Retry"), true, retry, Mark::Arrow, lk, mo, w, cx);
@@ -1456,7 +1460,7 @@ impl LocalPagesView {
                 .when(has_aside, |d| d.child(aside))
         });
         let section = div()
-            .mt(px(if self.album_unmounted { 28. } else { 60. }))
+            .mt(px(twilight_ui::nova::space(if self.album_unmounted { 28. } else { 60. })))
             .w_full()
             .flex()
             .flex_col()
@@ -1505,7 +1509,7 @@ impl LocalPagesView {
             .flex()
             .items_center()
             .gap(px(8.))
-            .focus_visible(move |s| s.bg(solid_wash(&k, &tn)).rounded(px(8.)))
+            .focus_visible(move |s| s.bg(solid_wash(&k, &tn)).rounded(twilight_ui::nova::rad(8.)))
             .on_click(move |e, w, cx| {
                 if matches!(e, ClickEvent::Keyboard(_)) {
                     return;
@@ -1565,7 +1569,7 @@ impl LocalPagesView {
             .flex()
             .items_center()
             .gap(px(8.))
-            .focus_visible(move |s| s.bg(solid_wash(&k, &tn)).rounded(px(8.)))
+            .focus_visible(move |s| s.bg(solid_wash(&k, &tn)).rounded(twilight_ui::nova::rad(8.)))
             .child(underlined(label, ink, tn.accent, hv))
             .child(mark)
             .into_any_element()
@@ -1588,7 +1592,7 @@ impl LocalPagesView {
             .items_baseline()
             .gap(px(12.))
             .flex_shrink_0()
-            .child(hei(26., FontWeight::BOLD).text_color(k.ink).child(tools.label))
+            .child(hei(twilight_ui::nova::title(26.), FontWeight::BOLD).text_color(k.ink).child(tools.label))
             .child(
                 div()
                     .flex()
@@ -1687,7 +1691,7 @@ impl LocalPagesView {
                             .map(|(offset, _)| {
                                 div()
                                     .w_full()
-                                    .h(px(ROW_H + 4.))
+                                    .h(px(row_h() + 4.))
                                     .pl(px(24.))
                                     .flex()
                                     .items_center()
@@ -1704,7 +1708,7 @@ impl LocalPagesView {
             let mut out = Vec::with_capacity(rows.len());
             for row in rows {
                 let Some((display, (index, t))) = row else {
-                    out.push(div().w_full().h(px(ROW_H + 4.)).into_any_element());
+                    out.push(div().w_full().h(px(row_h() + 4.)).into_any_element());
                     continue;
                 };
                 let selected = ranges.iter().any(|&(s, e)| index >= s && index < e);
@@ -1717,7 +1721,7 @@ impl LocalPagesView {
             }
             out
         };
-        css::PageRows::with_visible_range(total, render_rows, self.table_scroll.clone(), self.library_table_geometry.clone()).into_any_element()
+        css::PageRows::with_visible_range(total, render_rows, self.table_scroll.clone(), self.library_table_geometry.clone()).nova_rows().into_any_element()
     }
 }
 
@@ -1762,11 +1766,12 @@ fn fact_row(label: &'static str, value: String, k: &Kit) -> Div {
 #[allow(clippy::too_many_arguments)]
 fn print_field(w: &mut Window, o: (f32, f32), x0: f32, x1: f32, h: f32, screens: &Screens, grow: f32, swell: f32, clock: f32, dark: bool, color: Hsla) {
     let Some(to) = screens.1.as_ref() else { return };
-    if grow <= 0.001 || x1 - x0 < 24. || h < 24. {
+    // An ornament beside the real cover; the look can turn it off.
+    if grow <= 0.001 || x1 - x0 < 24. || h < 24. || !twilight_ui::nova::halftone() {
         return;
     }
     let t = cubic_io(screens.2);
-    let pitch = 11.;
+    let pitch = twilight_ui::nova::pitch(11.);
     let step = pitch * 0.866;
     let rows = ((h - pitch) / step).floor().max(0.) as usize + 1;
     let top = (h - (rows - 1) as f32 * step) / 2.;
@@ -1788,7 +1793,7 @@ fn print_field(w: &mut Window, o: (f32, f32), x0: f32, x1: f32, h: f32, screens:
             }
             let wave = (grow * 1.45 - (1. - u) * 0.45).clamp(0., 1.);
             let pulse = 1. + swell * 0.24 * ((clock * 2.1 - u * 6.5 - v * 3.).sin() * 0.5 + 0.5);
-            let r = pitch * 0.48 * cover.clamp(0., 1.).sqrt() * u.powf(1.15) * wave * pulse;
+            let r = twilight_ui::nova::dot(pitch * 0.48 * cover.clamp(0., 1.).sqrt() * u.powf(1.15) * wave * pulse);
             if r > 0.45 {
                 let d = px(r * 2.);
                 w.paint_quad(fill(Bounds::new(point(px(o.0 + x - r), px(o.1 + y - r)), size(d, d)), color).corner_radii(px(r)));

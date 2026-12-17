@@ -77,8 +77,18 @@ fn lch(l: f32, c: f32, h: f32) -> Hsla {
     Rgba { r: r as f32, g: g as f32, b: b as f32, a: 1. }.into()
 }
 
+fn lab_of_hsla(c: Hsla) -> [f32; 3] {
+    let c: Rgba = c.into();
+    let [l, a, b] = twilight_gpu_fx::color::srgb_to_oklab(c.r as f64, c.g as f64, c.b as f64);
+    [l as f32, a as f32, b as f32]
+}
+
 /// Grey covers give no hue worth printing, so they fall back to the Nova blue.
+/// A fixed accent in the look replaces every cover.
 fn seed(cover: Option<u32>) -> [f32; 3] {
+    if let Some(fixed) = twilight_ui::nova::fixed_accent(false) {
+        return lab_of_hsla(fixed);
+    }
     let fallback = lab_of(NOVA_BLUE);
     cover.map_or(fallback, |rgb| {
         let s = lab_of(rgb);
@@ -141,6 +151,10 @@ impl Pal {
         };
         let s = shade(key.into(), seed(cover), mo, w, cx);
         let (c, h) = ((s[1] * s[1] + s[2] * s[2]).sqrt(), s[2].atan2(s[1]));
+        // A grey fixed accent prints grey; otherwise the look scales the chroma.
+        let k = if c < 0.03 { 0. } else { twilight_ui::nova::chroma() };
+        let lch = |l: f32, c: f32, h: f32| lch(l, c * k, h);
+        let tint = twilight_ui::nova::tint();
         let accent = if dark {
             lch(0.80, c.clamp(0.07, 0.13), h)
         } else {
@@ -155,15 +169,15 @@ impl Pal {
             dark,
             page,
             ink,
-            mute: mix(ink, page, 0.42),
-            soft: mix(ink, page, 0.2),
-            hair: ink.opacity(if dark { 0.12 } else { 0.1 }),
+            mute: mix(ink, page, twilight_ui::nova::mute(0.42)),
+            soft: mix(ink, page, twilight_ui::nova::mute(0.2)),
+            hair: ink.opacity(twilight_ui::nova::hair(if dark { 0.12 } else { 0.1 })),
             field: mix(page, ink, if dark { 0.06 } else { 0.045 }),
             lift: if dark { mix(page, ink, 0.075) } else { mix(page, gpui::white(), 0.82) },
             accent,
             on: on_color(accent),
-            wash: accent.opacity(if dark { 0.16 } else { 0.11 }),
-            paper: mix(page, accent, if dark { 0.1 } else { 0.08 }),
+            wash: accent.opacity((if dark { 0.16 } else { 0.11 }) * tint.clamp(0.25, 1.6)),
+            paper: mix(page, accent, (if dark { 0.1 } else { 0.08 }) * tint),
             solid: mix(page, accent, if dark { 0.2 } else { 0.14 }),
             hero,
             hero_ink: lch(0.975, 0.008, h),
@@ -327,17 +341,19 @@ pub(crate) fn rise<E: Styled + IntoElement>(el: E, k: f32, dist: f32) -> AnyElem
 }
 
 pub(crate) fn hei(size: f32, weight: FontWeight) -> Div {
+    let size = twilight_ui::nova::text(size);
     div()
-        .font_family(HEI)
-        .font_weight(weight)
+        .font_family(twilight_ui::nova::hei())
+        .font_weight(twilight_ui::nova::weight(weight))
         .text_size(px(size))
-        .line_height(px((size * 1.45).round()))
+        .line_height(px((size * twilight_ui::nova::leading(1.45)).round()))
 }
 
 pub(crate) fn figure(size: f32, weight: FontWeight) -> Div {
+    let size = twilight_ui::nova::text(size);
     div()
-        .font_family(NUM)
-        .font_weight(weight)
+        .font_family(twilight_ui::nova::num())
+        .font_weight(twilight_ui::nova::weight(weight))
         .text_size(px(size))
         .line_height(px((size * 1.1).round()))
         .whitespace_nowrap()
@@ -668,7 +684,7 @@ pub(crate) fn card(p: &Pal) -> Div {
         .flex_col()
         .gap(px(14.))
         .p(px(16.))
-        .rounded(px(24.))
+        .rounded(twilight_ui::nova::rad(24.))
         .bg(p.lift)
 }
 
@@ -719,7 +735,7 @@ pub(crate) fn caution(text: impl Into<SharedString>, p: &Pal) -> Div {
         .gap(px(10.))
         .px(px(14.))
         .py(px(11.))
-        .rounded(px(18.))
+        .rounded(twilight_ui::nova::rad(18.))
         .bg(p.tint(p.warn))
         .child(div().pt(px(2.)).child(bang(p.warn, p.page, 15., 1.)))
         .child(note(text, mix(p.warn, p.ink, 0.35)).flex_1().min_w_0())
@@ -738,10 +754,10 @@ impl Render for Hint {
             .max_w(px(300.))
             .px(px(12.))
             .py(px(8.))
-            .rounded(px(14.))
+            .rounded(twilight_ui::nova::rad(14.))
             .bg(self.bg)
             .text_color(self.fg)
-            .font_family(HEI)
+            .font_family(twilight_ui::nova::hei())
             .text_size(px(12.5))
             .line_height(px(18.))
             .child(self.text.clone())
@@ -1108,7 +1124,7 @@ pub(crate) fn pick(spec: PickSpec, toggle: Toggle, choose: Choose, p: &Pal, mo: 
         .gap(px(10.))
         .h(px(44.))
         .px(px(16.))
-        .rounded(px(16.))
+        .rounded(twilight_ui::nova::rad(16.))
         .bg(mix(mix(p.field, p.hover_field(), hv), p.solid, k))
         .text_color(mix(p.ink, p.accent, k))
         .focus_visible(move |s| s.shadow(ring(accent)))
@@ -1180,7 +1196,7 @@ pub(crate) fn pick(spec: PickSpec, toggle: Toggle, choose: Choose, p: &Pal, mo: 
             .overflow_y_scroll()
             .p(px(6.))
             .gap(px(2.))
-            .rounded(px(22.))
+            .rounded(twilight_ui::nova::rad(22.))
             .bg(if p.dark { mix(p.page, p.ink, 0.1) } else { gpui::white().into() })
             .shadow(float_shadow(p.dark));
         for (idx, (key, label)) in spec.options.iter().enumerate() {
@@ -1201,7 +1217,7 @@ pub(crate) fn pick(spec: PickSpec, toggle: Toggle, choose: Choose, p: &Pal, mo: 
                 .gap(px(14.))
                 .h(px(40.))
                 .px(px(12.))
-                .rounded(px(15.))
+                .rounded(twilight_ui::nova::rad(15.))
                 .bg(if sel { p.wash } else { Hsla::transparent_black() })
                 .hover(move |s| s.bg(hover_bg))
                 .cursor_pointer()
@@ -1278,7 +1294,7 @@ pub(crate) fn link(
             .w_full()
             .px(px(14.))
             .py(px(12.))
-            .rounded(px(18.))
+            .rounded(twilight_ui::nova::rad(18.))
             .bg(mix(Hsla::transparent_black(), p.field, hv))
             .child(
                 div()
@@ -1344,7 +1360,7 @@ pub(crate) fn switch_row(
             .w_full()
             .px(px(14.))
             .py(px(11.))
-            .rounded(px(18.))
+            .rounded(twilight_ui::nova::rad(18.))
             .bg(mix(p.field, p.hover_field(), hv))
             .child(
                 div()

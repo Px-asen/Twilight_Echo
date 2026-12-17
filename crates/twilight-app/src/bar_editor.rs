@@ -12,7 +12,7 @@ use twilight_ui::{
     SelectOption,
 };
 
-pub(super) struct BarEditor {
+pub(crate) struct BarEditor {
     runtime: Option<Arc<TwilightRuntime>>,
     events: SharedEventQueue,
     staged: bool,

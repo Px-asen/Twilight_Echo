@@ -395,7 +395,9 @@ impl Shelf {
     }
 
     fn spin(&self, lit: bool, w: &mut Window, cx: &mut App) -> (f32, f32) {
-        let target = if lit { 1. } else { 0. };
+        // The turn is ambient: paced by the look, and coasting to a stop when ambient motion is off.
+        let target = if lit && twilight_ui::nova::ambient() { 1. } else { 0. };
+        let pace = twilight_ui::nova::pace();
         let state = w.use_keyed_state(format!("shelf-spin-{:?}", self.kind), cx, |_, _| Spin {
             angle: -0.6,
             speed: target,
@@ -413,7 +415,7 @@ impl Shelf {
             if (target - s.speed).abs() < 0.002 {
                 s.speed = target;
             }
-            s.angle = (s.angle + s.speed * 2.3 * dt).rem_euclid(TAU);
+            s.angle = (s.angle + s.speed * 2.3 * pace * dt).rem_euclid(TAU);
             (s.angle, s.speed)
         });
         if on && (speed > 0.001 || target > 0.) {
@@ -530,11 +532,12 @@ impl Shelf {
 
         // Words: the title, the shelf in figures, the featured item and the two main actions.
         let mut figs = self.figures(view);
+        let fig_px = twilight_ui::nova::title(22.);
         if !narrow {
             let width = |(value, unit, is_time): &(f64, &'static str, bool)| {
                 let (num, unit) = if *is_time { time_parts(*value, *value, en) } else { (grouped(value.round() as u64), *unit) };
                 let unit_w: f32 = unit.chars().map(|c| if c.is_ascii() { 7.2 } else { 13. }).sum();
-                9. + 8. + num.chars().count() as f32 * 12.8 + 8. + unit_w
+                9. + 8. + num.chars().count() as f32 * 12.8 * fig_px / 22. + 8. + unit_w
             };
             while figs.len() > 1 && figs.iter().map(width).sum::<f32>() + 22. * (figs.len() - 1) as f32 > text_w {
                 figs.pop();
@@ -545,7 +548,7 @@ impl Shelf {
             Kind::Artists => l(locale, "艺术家", "Artists"),
             Kind::Folders => l(locale, "文件夹", "Folders"),
         };
-        let ts = if narrow { 34. } else { 44. };
+        let ts = twilight_ui::nova::title(if narrow { 34. } else { 44. });
         let head = rise(
             hei(ts, FontWeight::BOLD).line_height(px((ts * 1.15).round())).text_color(k.ink).child(title),
             b.out(0.08, 0.9),
@@ -563,7 +566,7 @@ impl Shelf {
                 .items_center()
                 .gap(px(8.))
                 .child(posed(glyph(i, set[i % 3].0, 9.), back(b.lin(0.24 + i as f32 * 0.07, 0.6)).max(0.01), 0., 0.))
-                .child(figure(22., FontWeight::SEMIBOLD).text_color(k.ink).child(num))
+                .child(figure(fig_px, FontWeight::SEMIBOLD).text_color(k.ink).child(num))
                 .child(hei(13., FontWeight::MEDIUM).text_color(k.mute).child(unit));
             fig_row = fig_row.child(rise(cell, b.out(0.16 + i as f32 * 0.07, 0.9), 14.));
         }
@@ -637,7 +640,7 @@ impl Shelf {
         if narrow {
             let panel = div()
                 .w_full()
-                .rounded(px(STAGE_RADIUS))
+                .rounded(twilight_ui::nova::rad(STAGE_RADIUS))
                 .bg(tn.paper)
                 .p(px(pad))
                 .flex()
@@ -663,7 +666,7 @@ impl Shelf {
             .relative()
             .w_full()
             .h(px(stage_h))
-            .rounded(px(STAGE_RADIUS))
+            .rounded(twilight_ui::nova::rad(STAGE_RADIUS))
             .bg(tn.paper)
             .overflow_hidden()
             .on_children_prepainted(record("shelf-stage"))
@@ -716,13 +719,13 @@ impl Shelf {
         let dcx = sleeve_x + s / 2. + s * (0.1 + (0.2 + 0.2 * slide) * disc_k * dip);
         let dcy = sleeve_y + s / 2.;
         let sun_k = b.out(0.2, 1.4);
-        let sun_r = s * 0.82 * (1. + 0.015 * (mo.clock * 1.3).sin() * speed);
+        let sun_r = s * 0.82 * (1. + 0.015 * (mo.loop_clock() * 1.3).sin() * speed);
         let sun_cx = sleeve_x + s * 0.62;
         let sun_col = mix(tn.paper, tn.c, if k.dark { 0.42 } else { 0.72 });
         let ripples: Vec<(f32, f32)> = if speed > 0.01 && mo.on {
             (0..3)
                 .map(|i| {
-                    let ph = (mo.clock * 0.26 + i as f32 / 3.).fract();
+                    let ph = (mo.loop_clock() * 0.26 + i as f32 / 3.).fract();
                     (dr + 4. + ph * s * 0.8, (1. - ph).powf(1.6) * 0.5 * speed * disc_k)
                 })
                 .collect()
@@ -902,7 +905,7 @@ impl Shelf {
         let ecl = (
             pcx + d * 0.18,
             pcy + d * 0.12 + (1. - sun_k) * s * 0.6,
-            d * 0.56 * (1. + 0.02 * (mo.clock * 1.1).sin() * speed),
+            d * 0.56 * (1. + 0.02 * (mo.loop_clock() * 1.1).sin() * speed),
         );
         let rings: Vec<(f32, f32)> = (0..5)
             .map(|i| {
@@ -916,7 +919,7 @@ impl Shelf {
         let ripples: Vec<(f32, f32)> = if speed > 0.01 && mo.on {
             (0..3)
                 .map(|i| {
-                    let ph = (mo.clock * 0.26 + i as f32 / 3.).fract();
+                    let ph = (mo.loop_clock() * 0.26 + i as f32 / 3.).fract();
                     (d / 2. + 6. + ph * s * 0.85, (1. - ph).powf(1.6) * 0.5 * speed)
                 })
                 .collect()
@@ -925,7 +928,7 @@ impl Shelf {
         };
         let sweep = cubic_io(pv);
         let held = if self.is_current { 1. } else { 0. };
-        let orbit_angle = if lit { mo.clock * 1.4 } else { -PI / 2. };
+        let orbit_angle = if lit { mo.loop_clock() * 1.4 } else { -PI / 2. };
         let (accent, ring_col) = (tn.accent, tn.a);
         let has_featured = self.featured.is_some();
         let art = canvas(
@@ -969,7 +972,7 @@ impl Shelf {
         if full {
             let regroup = 0.55 + 0.45 * back((swap_t / 0.6).min(1.));
             for (j, p) in self.crate_.iter().take(3).enumerate() {
-                let drift = if lit { 0.05 * (mo.clock * 0.6 + j as f32 * 1.7).sin() } else { 0. };
+                let drift = if lit { 0.05 * (mo.loop_clock() * 0.6 + j as f32 * 1.7).sin() } else { 0. };
                 let a = PI * (0.82 + j as f32 * 0.18) + drift;
                 let (x, y) = (pcx + orbit_r * a.cos(), pcy + orbit_r * a.sin());
                 let (st, hv) = hover(format!("shelf-hv-orbit-{kind:?}-{j}"), mo, w, cx);
@@ -1471,7 +1474,7 @@ impl Shelf {
             .cursor_pointer()
             .h(px(38.))
             .px(px(12.))
-            .rounded(px(12.))
+            .rounded(twilight_ui::nova::rad(12.))
             .flex()
             .items_center()
             .gap(px(10.))
@@ -1600,7 +1603,7 @@ impl Shelf {
                     });
                 }
             })
-            .rounded(px(16.))
+            .rounded(twilight_ui::nova::rad(16.))
             .focus_visible(move |s| s.bg(wash))
             .active(|s| s.opacity(0.78))
             .child(face);
@@ -1635,11 +1638,12 @@ impl Shelf {
         } else {
             (mix(a, hex(0x0d0d10), 0.58), (b, mix(b, a, 0.42)))
         };
-        let spinning = held && self.playing && mo.on;
+        // Ambient: the record rests when the look turns ambient motion off.
+        let spinning = held && self.playing && mo.on && twilight_ui::nova::ambient();
         if spinning {
             mo.want.set(true);
         }
-        let angle = if spinning { (mo.clock * 2.3).rem_euclid(TAU) } else { -0.6 + 1.2 * lift };
+        let angle = if spinning { (mo.loop_clock() * 2.3).rem_euclid(TAU) } else { -0.6 + 1.2 * lift };
         let hole = k.page;
         let dr = side * 0.46;
         let cy = room + side / 2. - (room + side * 0.04) * lift;
@@ -1714,11 +1718,12 @@ impl Shelf {
         let c = frame / 2.;
         let sweep = cubic_io(hv);
         let ring = if held { 1. } else { sweep };
-        let spinning = held && self.playing && mo.on;
+        // Ambient: the bead rests when the look turns ambient motion off.
+        let spinning = held && self.playing && mo.on && twilight_ui::nova::ambient();
         if spinning {
             mo.want.set(true);
         }
-        let bead_at = if spinning { mo.clock * 1.6 - PI / 2. } else { -PI / 2. };
+        let bead_at = if spinning { mo.loop_clock() * 1.6 - PI / 2. } else { -PI / 2. };
         let halo = mix(k.page, tn.accent, if k.dark { 0.2 } else { 0.12 });
         let accent = tn.accent;
         let marks = canvas(
@@ -2009,7 +2014,7 @@ impl Shelf {
             .w_full()
             .py(px(64.))
             .px(px(32.))
-            .rounded(px(STAGE_RADIUS))
+            .rounded(twilight_ui::nova::rad(STAGE_RADIUS))
             .bg(k.field)
             .flex()
             .flex_col()
@@ -2064,7 +2069,7 @@ impl Shelf {
         let el = div()
             .w_full()
             .h(px((w.viewport_size().height.as_f32() * 0.42).max(260.)))
-            .rounded(px(STAGE_RADIUS))
+            .rounded(twilight_ui::nova::rad(STAGE_RADIUS))
             .bg(k.field)
             .flex()
             .flex_col()
@@ -2151,11 +2156,12 @@ fn print_band(
     color: Hsla,
 ) {
     let Some(to) = screens.1.as_ref() else { return };
-    if grow <= 0.001 {
+    // An ornament beside the real sleeve; the look can turn it off.
+    if grow <= 0.001 || !twilight_ui::nova::halftone() {
         return;
     }
     let t = cubic_io(screens.2);
-    let pitch = 9.;
+    let pitch = twilight_ui::nova::pitch(9.);
     let step = pitch * 0.866;
     let rows = ((h - pitch) / step).floor() as usize + 1;
     let top = (h - ((rows - 1) as f32 * step)) / 2.;
@@ -2175,7 +2181,7 @@ fn print_band(
                 cover = was + (cover - was) * t;
             }
             let wave = (grow * 1.35 - (1. - u) * 0.35).clamp(0., 1.);
-            let r = pitch * 0.47 * cover.clamp(0., 1.).sqrt() * u.powf(0.8) * wave;
+            let r = twilight_ui::nova::dot(pitch * 0.47 * cover.clamp(0., 1.).sqrt() * u.powf(0.8) * wave);
             if r > 0.45 {
                 let d = px(r * 2.);
                 w.paint_quad(fill(Bounds::new(point(px(o.0 + x - r), px(o.1 + y - r)), size(d, d)), color).corner_radii(px(r)));
@@ -2243,7 +2249,7 @@ pub(super) fn menu_panel(id: &'static str, k: &Kit) -> Stateful<Div> {
         .id(id)
         .occlude()
         .p(px(8.))
-        .rounded(px(22.))
+        .rounded(twilight_ui::nova::rad(22.))
         .bg(k.lift)
         .border_1()
         .border_color(k.hair)
@@ -2254,7 +2260,7 @@ pub(super) fn menu_panel(id: &'static str, k: &Kit) -> Stateful<Div> {
             spread_radius: px(-10.),
             inset: false,
         }])
-        .font_family(HEI)
+        .font_family(twilight_ui::nova::hei())
         .flex()
         .flex_col()
         .gap(px(2.))
@@ -2382,17 +2388,17 @@ pub(super) fn geometry(kind: Kind, width: f32) -> css::Geometry {
     let inner = (width - rail - rail_gap).max(1.);
     let small = inner < 600.;
     let (gap, minimum) = match (kind, small) {
-        (Kind::Albums, false) => (28., 176.),
-        (Kind::Albums, true) => (16., 140.),
-        (_, false) => (24., 164.),
-        (_, true) => (14., 128.),
+        (Kind::Albums, false) => (28., twilight_ui::nova::tile(176.)),
+        (Kind::Albums, true) => (16., twilight_ui::nova::tile(140.)),
+        (_, false) => (24., twilight_ui::nova::tile(164.)),
+        (_, true) => (14., twilight_ui::nova::tile(128.)),
     };
     let columns = (((inner + gap) / (minimum + gap)).floor() as usize).max(1);
     let card = ((inner + gap) / columns as f32 - gap).max(1.);
     let (cover, height, gap_y) = if kind == Kind::Albums {
         (card, card * 1.16 + 60., 22.)
     } else {
-        let d = (card * 0.82).min(208.);
+        let d = (card * 0.82).min(twilight_ui::nova::tile(208.));
         (d, d + 82., 26.)
     };
     css::Geometry {

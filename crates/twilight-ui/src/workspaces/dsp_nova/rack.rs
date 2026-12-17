@@ -33,7 +33,7 @@ impl AudioWorkspaceView {
             .gap(px(10.))
             .p(px(8.))
             .pl(px(20.))
-            .rounded(px(28.))
+            .rounded(crate::nova::rad(28.))
             .bg(k.card)
             .shadow(lift(k.dark))
             .child(
@@ -142,10 +142,10 @@ impl AudioWorkspaceView {
             .child(rise(inspector, f.out(0.36, 0.8), f.travel(18.)).flex_1().min_w_0().when(narrow, |d| d.w_full()));
 
         div()
-            .px(px(28.))
+            .px(px(crate::nova::margin(28.)))
             .flex()
             .flex_col()
-            .gap(px(18.))
+            .gap(px(crate::nova::space(18.)))
             .child(rise(bar, f.out(0.16, 0.7), f.travel(12.)))
             .children(more)
             .children(audition)
@@ -173,7 +173,7 @@ impl AudioWorkspaceView {
                 .flex_1()
                 .min_w(px(180.))
                 .p(px(20.))
-                .rounded(px(24.))
+                .rounded(crate::nova::rad(24.))
                 .bg(mix(k.well, k.deep, lit))
                 .flex()
                 .items_center()
@@ -354,7 +354,7 @@ impl AudioWorkspaceView {
                     .flex_wrap()
                     .items_center()
                     .gap(px(18.))
-                    .child(num(div()).font_family(HEI).text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(k.ink).child(if en {
+                    .child(num(div()).font_family(crate::nova::hei()).text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(k.ink).child(if en {
                         format!("Start {start_s:.0}s · Window {dur_s:.0}s")
                     } else {
                         format!("起点 {start_s:.0}s · 窗口 {dur_s:.0}s")
@@ -422,7 +422,7 @@ impl AudioWorkspaceView {
                 .top(px(-2. * hv * (1. - s)))
                 .w(px(208.))
                 .p(px(16.))
-                .rounded(px(22.))
+                .rounded(crate::nova::rad(22.))
                 .bg(mix(mix(k.card, k.well, if k.dark { 0. } else { 0.4 * hv }), k.deep, s))
                 .when(!k.dark, |d| d.shadow(lift(false)))
                 .flex()
@@ -453,7 +453,7 @@ impl AudioWorkspaceView {
                         .when(is_pinned, |d| d.child(glyph(Glyph::Pin, 14., if selected { white() } else { k.blue }))),
                 )
                 .child(div().text_size(px(15.5)).font_weight(FontWeight::SEMIBOLD).text_color(fg).truncate().child(name))
-                .child(num(div()).font_family(HEI).text_size(px(12.5)).text_color(sub).child(if locale.is_en() {
+                .child(num(div()).font_family(crate::nova::hei()).text_size(px(12.5)).text_color(sub).child(if locale.is_en() {
                     format!("Priority {}", sc.priority)
                 } else {
                     format!("优先级 {}", sc.priority)
@@ -472,7 +472,7 @@ impl AudioWorkspaceView {
                 .id(key(add_id))
                 .w(px(132.))
                 .min_h(px(104.))
-                .rounded(px(22.))
+                .rounded(crate::nova::rad(22.))
                 .bg(k.well)
                 .flex()
                 .flex_col()
@@ -547,7 +547,7 @@ impl AudioWorkspaceView {
                         .items_center()
                         .gap(px(8.))
                         .p(px(8.))
-                        .rounded(px(22.))
+                        .rounded(crate::nova::rad(22.))
                         .bg(k.tone)
                         .child(
                             Pill::new(k, format!("{}-sc-dup", self.id), crate::l(locale, "复制当前场景", "Duplicate scene"))
@@ -714,7 +714,7 @@ impl AudioWorkspaceView {
                 .gap(px(10.))
                 .pr(px(8.))
                 .h(px(60.))
-                .rounded(px(18.))
+                .rounded(crate::nova::rad(18.))
                 .when(selected, |d| d.bg(k.tone))
                 .when(!selected, |d| d.hover(|s| s.bg(k.well)))
                 .cursor_pointer()
@@ -899,7 +899,7 @@ impl AudioWorkspaceView {
                             .gap(px(10.))
                             .min_w(px(220.))
                             .flex_1()
-                            .child(div().text_size(px(22.)).line_height(px(28.)).font_weight(FontWeight::SEMIBOLD).text_color(k.ink).truncate().child(name))
+                            .child(div().text_size(px(crate::nova::title(22.))).line_height(px(crate::nova::title(28.))).font_weight(FontWeight::SEMIBOLD).text_color(k.ink).truncate().child(name))
                             .child(
                                 div()
                                     .flex()

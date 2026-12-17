@@ -27,6 +27,10 @@ struct Tint {
 }
 
 fn tint(h1: [f32; 3], h2: [f32; 3], dark: bool) -> Tint {
+    // The look scales the tile's chroma as `tone` does; a grey fixed accent keeps it grey.
+    let k = twilight_ui::nova::chroma();
+    let grey = fixed_hues().is_some_and(|f| polar(f[0]).2 < 0.03);
+    let at = |v: [f32; 3], l: f32, c: f32| at(v, l, if grey { 0. } else { c * k });
     let lift = if sunny(h1) { 0.1 } else { 0. };
     let (bg, ink1, ink2, text) = if dark {
         (at(h1, 0.27, 0.045), at(h1, 0.74 + lift * 0.5, 0.13), at(h2, 0.58 + if sunny(h2) { 0.08 } else { 0. }, 0.11), at(h1, 0.96, 0.012))
@@ -75,8 +79,13 @@ impl Waves {
         })
     }
     fn paint(&self, w: &mut Window, o: Point<Pixels>, t: Tint, pitch: f32) {
-        let cols = ((self.w - self.from) / pitch).ceil() as usize;
-        let rows = (self.h / pitch).ceil() as usize;
+        // The dot field is ornament; the covers riding it stay.
+        let pitch = twilight_ui::nova::pitch(pitch);
+        let (cols, rows) = if twilight_ui::nova::halftone() {
+            (((self.w - self.from) / pitch).ceil() as usize, (self.h / pitch).ceil() as usize)
+        } else {
+            (0, 0)
+        };
         for c in 0..cols {
             let x = self.from + (c as f32 + 0.5) * pitch;
             let edge = smooth((x - self.from) / (self.w * 0.16));
@@ -87,10 +96,10 @@ impl Waves {
                 let f2 = (-((y - y2) / 11.).powi(2)).exp() * 0.86;
                 let f = f1.max(f2);
                 if f < 0.1 {
-                    disc(w, o, x, y, 0.5 * pitch * 0.15 * edge, t.faint);
+                    disc(w, o, x, y, twilight_ui::nova::dot(0.5 * pitch * 0.15 * edge), t.faint);
                 } else {
                     let ink = if f1 >= f2 { t.ink1 } else { t.ink2 };
-                    disc(w, o, x, y, 0.5 * pitch * (0.15 + 0.8 * f) * edge, ink);
+                    disc(w, o, x, y, twilight_ui::nova::dot(0.5 * pitch * (0.15 + 0.8 * f) * edge), ink);
                 }
             }
         }
@@ -232,7 +241,7 @@ impl Pages {
                 .w(px(tw))
                 .h(px(h))
                 .flex_shrink_0()
-                .rounded(px(24.))
+                .rounded(twilight_ui::nova::rad(24.))
                 .overflow_hidden()
                 .bg(mix(t.bg, t.ink1, 0.05 * hv))
                 .on_hover(track_hover(&state))

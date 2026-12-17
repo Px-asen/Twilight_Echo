@@ -39,8 +39,11 @@ use twilight_ui::{ActiveLocaleState, ActiveThemeState, CoverImg, ThemeIcon, UiLo
 
 /// Entrance choreography length; entrance frames stop being requested after it.
 pub(super) const ENTER_END: f32 = 2.4;
-/// Painted row height inside the table's 68px stride.
-pub(super) const ROW_H: f32 = 64.;
+/// Painted row height inside the table's stride (the row plus 4px; 68px stock). The look
+/// scales it; `PageRows::nova_rows` scales the stride to match.
+pub(super) fn row_h() -> f32 {
+    twilight_ui::nova::row(64.)
+}
 /// Rows that take part in a staggered reveal; later rows are already in place.
 pub(super) const REVEAL_ROWS: usize = 28;
 /// The stage's corner radius, which ripples and the sun keep clear of.
@@ -71,12 +74,12 @@ impl Kit {
             dark,
             page,
             ink,
-            mute: mix(ink, page, 0.42),
-            soft: mix(ink, page, 0.2),
-            hair: ink.opacity(if dark { 0.12 } else { 0.1 }),
+            mute: mix(ink, page, twilight_ui::nova::mute(0.42)),
+            soft: mix(ink, page, twilight_ui::nova::mute(0.2)),
+            hair: ink.opacity(twilight_ui::nova::hair(if dark { 0.12 } else { 0.1 })),
             field: mix(page, ink, if dark { 0.06 } else { 0.04 }),
             lift: if dark { mix(page, ink, 0.08) } else { mix(page, hex(0xffffff), 0.8) },
-            fallback: to_lab(Hsla { a: 1., ..theme.palette.primary }),
+            fallback: to_lab(twilight_ui::nova::fixed_accent(dark).unwrap_or(Hsla { a: 1., ..theme.palette.primary })),
         }
     }
 }
@@ -299,7 +302,10 @@ pub(super) struct Paint {
 }
 
 fn typed<E: Styled>(e: E, size: f32, weight: FontWeight) -> E {
-    e.font_family(HEI).font_weight(weight).text_size(px(size)).line_height(px((size * 1.45).round()))
+    e.font_family(twilight_ui::nova::hei())
+        .font_weight(twilight_ui::nova::weight(weight))
+        .text_size(px(size))
+        .line_height(px((size * twilight_ui::nova::leading(1.45)).round()))
 }
 
 /// A wash of the accent laid on the page, opaque so it can be blended with other fills.
@@ -398,8 +404,11 @@ impl LocalPagesView {
         let k = Kit::new(w, cx);
         let on = self.catalog_motion_ms > 120 && !cx.reduce_motion() && self.home_visual_frame.is_none();
         let started = *w.use_keyed_state("sl-echo-entrance", cx, |_, _| Instant::now()).read(cx);
-        let enter = if on { started.elapsed().as_secs_f32() } else { 100. };
-        let clock = self.home_visual_frame.unwrap_or_else(|| self.home_animation_started.elapsed().as_secs_f32());
+        // As `Mo::entrance`: the look's pace scales every clock, and with the entrance off
+        // the page starts settled.
+        let pace = twilight_ui::nova::pace();
+        let enter = if on && twilight_ui::nova::entrance() { started.elapsed().as_secs_f32() * pace } else { 100. };
+        let clock = self.home_visual_frame.unwrap_or_else(|| self.home_animation_started.elapsed().as_secs_f32() * pace);
         let mo = Mo { on, enter, clock, vh: w.viewport_size().height.as_f32(), want: Rc::new(Cell::new(false)) };
         if on && enter < ENTER_END {
             mo.want.set(true);
@@ -409,8 +418,8 @@ impl LocalPagesView {
 
         let width_state = w.use_keyed_state("library-content-width", cx, |_, _| None::<f32>);
         let host_w = (width_state.read(cx).unwrap_or(w.viewport_size().width.as_f32()) - 10.).max(0.);
-        let side = (host_w * 0.042).clamp(24., 64.);
-        let cw = (host_w.min(1440.) - side * 2.).max(280.);
+        let side = twilight_ui::nova::margin((host_w * 0.042).clamp(24., 64.));
+        let cw = (host_w.min(twilight_ui::nova::column(1440.)) - side * 2.).max(280.);
 
         // Rows: the database source when there is one, otherwise the filtered model.
         let query = self.model.search_query.trim().to_lowercase();
@@ -440,7 +449,7 @@ impl LocalPagesView {
             }
             (r.at.elapsed().as_secs_f32(), r.delay)
         });
-        let list_t = if on { list_t } else { 100. };
+        let list_t = if on && twilight_ui::nova::entrance() { list_t * pace } else { 100. };
         if list_t < list_delay + 0.8 + REVEAL_ROWS as f32 * 0.028 {
             mo.want.set(true);
         }
@@ -453,13 +462,13 @@ impl LocalPagesView {
         if let Some(panel) = &self.people_search {
             panel.update(cx, |panel, _| panel.host_scroll = scroll.clone());
         }
-        let stage_live = -scroll.offset().y.as_f32() < 76. + 360.;
+        let stage_live = -scroll.offset().y.as_f32() < twilight_ui::nova::space(76.) + 360.;
 
         // The people card is a scoped library component. Built-in themes have
         // no Workshop document, so host it under its own `.song-echo` node
         // (instead of letting it open a bare one) to pick up the flat echo rules.
         let people = self.people_search.clone().map(|p| {
-            let host = div().mt(px(12.)).w_full().child(p);
+            let host = div().mt(px(twilight_ui::nova::space(12.))).w_full().child(p);
             if twilight_ui::native_style_scope::current(w, cx).is_some() {
                 return host.into_any_element();
             }
@@ -521,7 +530,7 @@ impl LocalPagesView {
                                 .map(|(offset, _)| {
                                     div()
                                         .w_full()
-                                        .h(px(ROW_H + 4.))
+                                        .h(px(row_h() + 4.))
                                         .pl(px(24.))
                                         .flex()
                                         .items_center()
@@ -538,7 +547,7 @@ impl LocalPagesView {
                 let mut out = Vec::with_capacity(rows.len());
                 for row in rows {
                     let Some((display, (index, t))) = row else {
-                        out.push(div().w_full().h(px(ROW_H + 4.)).into_any_element());
+                        out.push(div().w_full().h(px(row_h() + 4.)).into_any_element());
                         continue;
                     };
                     let selected = ranges.iter().any(|&(s, e)| index >= s && index < e);
@@ -551,27 +560,27 @@ impl LocalPagesView {
                 }
                 out
             };
-            css::PageRows::with_visible_range(total, render_rows, self.table_scroll.clone(), self.library_table_geometry.clone()).into_any_element()
+            css::PageRows::with_visible_range(total, render_rows, self.table_scroll.clone(), self.library_table_geometry.clone()).nova_rows().into_any_element()
         };
 
         let column = div()
             .w_full()
-            .max_w(px(1440.))
+            .max_w(px(twilight_ui::nova::column(1440.)))
             .mx_auto()
             .px(px(side))
-            .pt(px(76.))
+            .pt(px(twilight_ui::nova::space(76.)))
             .pb(px(136.))
             .flex()
             .flex_col()
-            .font_family(HEI)
+            .font_family(twilight_ui::nova::hei())
             .text_color(k.ink)
             .child(stage)
-            .child(div().mt(px(28.)).child(toolbar))
-            .when_some(focus_controls, |d, el| d.child(div().mt(px(18.)).child(el)))
-            .child(div().mt(px(14.)).child(rail))
-            .when_some(self.online_catalog.as_ref(), |d, s| d.child(div().mt(px(10.)).child(super::online_catalog::panel(s, k.dark, cx))))
+            .child(div().mt(px(twilight_ui::nova::space(28.))).child(toolbar))
+            .when_some(focus_controls, |d, el| d.child(div().mt(px(twilight_ui::nova::space(18.))).child(el)))
+            .child(div().mt(px(twilight_ui::nova::space(14.))).child(rail))
+            .when_some(self.online_catalog.as_ref(), |d, s| d.child(div().mt(px(twilight_ui::nova::space(10.))).child(super::online_catalog::panel(s, k.dark, cx))))
             .when_some(people, |d, p| d.child(p))
-            .when_some(heading, |d, h| d.child(div().mt(px(10.)).child(h)))
+            .when_some(heading, |d, h| d.child(div().mt(px(twilight_ui::nova::space(10.))).child(h)))
             .child(div().mt(px(6.)).w_full().flex().flex_col().child(body));
 
         let page = css::surface(
@@ -581,7 +590,7 @@ impl LocalPagesView {
                 .overflow_y_scroll()
                 .overflow_x_hidden()
                 .size_full()
-                .bg(k.page)
+                .bg(twilight_ui::nova::paper(k.page))
                 .child(column),
             "div",
             &["song-echo"],
@@ -799,7 +808,7 @@ impl LocalPagesView {
             let develop = cubic_io(((hv - 0.12) / 0.88).clamp(0., 1.));
             let photo = (develop > 0.002).then(|| {
                 posed(
-                    img(resolve_image_source(&plate.url)).size(px(side)).rounded(px(8.)).object_fit(ObjectFit::Cover).opacity(develop),
+                    img(resolve_image_source(&plate.url)).size(px(side)).rounded(twilight_ui::nova::rad(8.)).object_fit(ObjectFit::Cover).opacity(develop),
                     0.92 + 0.08 * develop,
                     0.,
                     0.,
@@ -839,7 +848,8 @@ impl LocalPagesView {
                 Some(url) => cover_info(url, w, cx).ok().map(|info| info.screen.clone().unwrap_or_else(spot_screen)),
                 None => Some(spot_screen()),
             };
-            if n_tiles > 0 && plates.is_empty() {
+            // The stage cover's echo is pure ornament; the look can turn it off.
+            if n_tiles > 0 && plates.is_empty() && twilight_ui::nova::halftone() {
                 prints.push(Print { left: g.right - g.cover.2, top: g.cover.1, dots: g.n, screen: screen.clone(), echo: true, hv: 0., k: 1. });
             }
             if hero.is_none() {
@@ -850,8 +860,9 @@ impl LocalPagesView {
         let play_k = glide("sl-echo-play", if hero_playing { 1. } else { 0. }, 0.7, mo, w, cx);
         let travelled = {
             let state = w.use_keyed_state("sl-echo-flow", cx, |_, _| Flow { d: 0., at: Instant::now() });
-            let speed = (34. * play_k) as f64;
-            let on = mo.on;
+            // An ambient swell: paced by the look, and still when ambient motion is off.
+            let speed = (34. * play_k * twilight_ui::nova::pace()) as f64;
+            let on = mo.on && twilight_ui::nova::ambient();
             state.update(cx, |f, _| {
                 let dt = f.at.elapsed().as_secs_f64().min(0.1);
                 f.at = Instant::now();
@@ -875,12 +886,16 @@ impl LocalPagesView {
             |_, _, _| (),
             move |bounds, _, w, _| {
                 let o = (bounds.origin.x.as_f32(), bounds.origin.y.as_f32());
-                let p = g.pitch();
+                let stock_p = g.pitch();
                 for pr in &prints {
                     let Some(screen) = &pr.screen else { continue };
-                    let n = pr.dots as f32;
-                    for j in 0..pr.dots {
-                        for i in 0..pr.dots {
+                    // The look's density re-screens each print over the same square.
+                    let span = pr.dots as f32 * stock_p;
+                    let dots = ((span / twilight_ui::nova::pitch(stock_p)).round() as usize).max(1);
+                    let p = if dots == pr.dots { stock_p } else { span / dots as f32 };
+                    let n = dots as f32;
+                    for j in 0..dots {
+                        for i in 0..dots {
                             let (u, v) = ((i as f32 + 0.5) / n, (j as f32 + 0.5) / n);
                             let (dx, dy) = (pr.left + (i as f32 + 0.5) * p, pr.top + (j as f32 + 0.5) * p);
                             let fade = if pr.echo { g.ink_fade(dx) } else { 1. };
@@ -897,7 +912,7 @@ impl LocalPagesView {
                             let e = expo(grow * 1.9 - away.max(0.) / reach * 0.9) * pr.k;
                             let roll = 1. + swell * (TAU * (away - phase) / WAVE).sin();
                             let area = ((ink * fade).clamp(0., 1.) * (0.86 + 0.14 * pr.hv) * roll).min(1.) * e;
-                            let r = p * 0.5 * area.sqrt();
+                            let r = twilight_ui::nova::dot(p * 0.5 * area.sqrt());
                             if r < 0.45 || !clear_of_corners(dx, dy, r, g.w, g.h, STAGE_RADIUS) {
                                 continue;
                             }
@@ -936,7 +951,7 @@ impl LocalPagesView {
         if minutes >= 1. {
             figs.push(Fig { key: "time", label: l(locale, "总时长", "Length"), value: minutes, unit: None, route: None });
         }
-        let fs = if narrow { 24. } else { 26. };
+        let fs = twilight_ui::nova::title(if narrow { 24. } else { 26. });
         let gap = 22.;
         // Beside the art the figures keep to one line; the rarer counts give way first.
         if !narrow {
@@ -1040,7 +1055,7 @@ impl LocalPagesView {
             b.out(0.42, 0.9),
             12.,
         );
-        let ts = if narrow { 34. } else { 46. };
+        let ts = twilight_ui::nova::title(if narrow { 34. } else { 46. });
         let head = rise(
             hei(ts, FontWeight::BOLD).line_height(px((ts * 1.12).round())).text_color(k.ink).child(l(locale, "全部歌曲", "All Songs")),
             b.out(0.08, 0.9),
@@ -1057,7 +1072,7 @@ impl LocalPagesView {
         if narrow {
             let panel = div()
                 .w_full()
-                .rounded(px(STAGE_RADIUS))
+                .rounded(twilight_ui::nova::rad(STAGE_RADIUS))
                 .bg(tn.paper)
                 .p(px(28.))
                 .flex()
@@ -1127,7 +1142,7 @@ impl LocalPagesView {
             .relative()
             .w_full()
             .h(px(g.h))
-            .rounded(px(STAGE_RADIUS))
+            .rounded(twilight_ui::nova::rad(STAGE_RADIUS))
             .bg(tn.paper)
             .overflow_hidden()
             .on_children_prepainted(record("sl-echo-stage"))
@@ -1396,7 +1411,7 @@ impl LocalPagesView {
                 .id("catalog-tools-menu")
                 .occlude()
                 .p(px(10.))
-                .rounded(px(24.))
+                .rounded(twilight_ui::nova::rad(24.))
                 .bg(k.lift)
                 .border_1()
                 .border_color(k.hair)
@@ -1407,7 +1422,7 @@ impl LocalPagesView {
                     spread_radius: px(-10.),
                     inset: false,
                 }])
-                .font_family(HEI)
+                .font_family(twilight_ui::nova::hei())
                 .flex()
                 .when(stacked, |d| d.flex_col().w(px(232.)))
                 .gap(px(4.))
@@ -1482,7 +1497,7 @@ impl LocalPagesView {
                         .cursor_pointer()
                         .h(px(36.))
                         .px(px(12.))
-                        .rounded(px(12.))
+                        .rounded(twilight_ui::nova::rad(12.))
                         .flex()
                         .items_center()
                         .gap(px(8.))
@@ -1620,7 +1635,7 @@ impl LocalPagesView {
             .pl(px(24.))
             .pr(px(10.))
             .py(px(8.))
-            .rounded(px(28.))
+            .rounded(twilight_ui::nova::rad(28.))
             .bg(tn.accent)
             .flex()
             .flex_wrap()
@@ -1698,7 +1713,7 @@ impl LocalPagesView {
                 .aria_toggled(all.into())
                 .ml(px(14.))
                 .size(px(18.))
-                .rounded(px(6.))
+                .rounded(twilight_ui::nova::rad(6.))
                 .border(px(1.5))
                 .border_color(if all || some { tn.accent } else { k.mute.opacity(0.6) })
                 .bg(if all || some { tn.accent } else { gpui::transparent_black() })
@@ -1783,7 +1798,7 @@ impl LocalPagesView {
             .mt(px(10.))
             .py(px(64.))
             .px(px(32.))
-            .rounded(px(STAGE_RADIUS))
+            .rounded(twilight_ui::nova::rad(STAGE_RADIUS))
             .bg(k.field)
             .flex()
             .flex_col()
@@ -1850,10 +1865,10 @@ pub(super) fn echo_row(
         .tab_stop(true)
         .relative()
         .w_full()
-        .h(px(ROW_H))
+        .h(px(row_h()))
         .flex()
         .items_center()
-        .rounded(px(16.))
+        .rounded(twilight_ui::nova::rad(16.))
         .cursor_pointer()
         .on_hover(track_hover(&hv_state))
         .on_mouse_down(MouseButton::Right, bus.track_context_handler(id.clone(), Some(index)))
@@ -1899,15 +1914,15 @@ pub(super) fn echo_row(
 
     // Fills: the pointer's wash, the playing song's colour and the selection.
     if hv > 0.001 {
-        row = row.child(div().absolute().inset_0().rounded(px(16.)).bg(k.ink.opacity((if k.dark { 0.06 } else { 0.045 }) * hv)));
+        row = row.child(div().absolute().inset_0().rounded(twilight_ui::nova::rad(16.)).bg(k.ink.opacity((if k.dark { 0.06 } else { 0.045 }) * hv)));
     }
     if cur > 0.001 {
-        row = row.child(div().absolute().inset_0().rounded(px(16.)).bg(tn.wash.opacity(tn.wash.a * cur * 1.2)));
+        row = row.child(div().absolute().inset_0().rounded(twilight_ui::nova::rad(16.)).bg(tn.wash.opacity(tn.wash.a * cur * 1.2)));
     }
     if sel > 0.001 {
         row = row
-            .child(div().absolute().inset_0().rounded(px(16.)).bg(accent.opacity(0.13 * sel)))
-            .child(div().absolute().left_0().top(px(ROW_H / 2. - 16. * sel)).w(px(3.)).h(px(32. * sel)).rounded_full().bg(accent));
+            .child(div().absolute().inset_0().rounded(twilight_ui::nova::rad(16.)).bg(accent.opacity(0.13 * sel)))
+            .child(div().absolute().left_0().top(px(row_h() / 2. - 16. * sel)).w(px(3.)).h(px(32. * sel)).rounded_full().bg(accent));
     }
 
     // Selection box.
@@ -1915,7 +1930,7 @@ pub(super) fn echo_row(
     if check_k > 0.001 {
         let box_el = div()
             .size(px(18.))
-            .rounded(px(6.))
+            .rounded(twilight_ui::nova::rad(6.))
             .border(px(1.5))
             .border_color(mix(k.mute.opacity(0.6), accent, sel))
             .bg(accent.opacity(sel))
@@ -1997,7 +2012,7 @@ pub(super) fn echo_row(
             let pick = t.title.chars().map(|c| c as usize).sum::<usize>() % 3;
             div()
                 .size(px(44.))
-                .rounded(px(10.))
+                .rounded(twilight_ui::nova::rad(10.))
                 .bg(set[pick].0)
                 .flex()
                 .items_center()
@@ -2104,7 +2119,7 @@ pub(super) fn echo_row(
         let mut q = div().w(px(136.)).flex_shrink_0().flex().flex_col().justify_center().gap(px(3.));
         if !format.is_empty() {
             q = q.child(div().flex().child(if hires {
-                mono(10.5).px(px(6.)).py(px(1.)).rounded(px(5.)).bg(tn.wash).text_color(accent).child(format)
+                mono(10.5).px(px(6.)).py(px(1.)).rounded(twilight_ui::nova::rad(5.)).bg(tn.wash).text_color(accent).child(format)
             } else {
                 mono(10.5).text_color(k.soft).child(format)
             }));
@@ -2140,10 +2155,10 @@ pub(super) fn echo_row(
         );
     }
     if ring {
-        row = row.child(div().absolute().inset_0().rounded(px(16.)).border_2().border_color(accent.opacity(0.7)));
+        row = row.child(div().absolute().inset_0().rounded(twilight_ui::nova::rad(16.)).border_2().border_color(accent.opacity(0.7)));
     }
 
-    let wrapper = div().w_full().h(px(ROW_H + 4.)).py(px(2.)).child(row);
+    let wrapper = div().w_full().h(px(row_h() + 4.)).py(px(2.)).child(row);
     if p.on && display < REVEAL_ROWS {
         let x = (p.list_t - p.list_delay - display as f32 * 0.028) / 0.7;
         if x < 1. {
@@ -2240,16 +2255,20 @@ fn spot_print(color: Hsla, side: f32, k: f32, dark: bool) -> gpui::Canvas<()> {
     canvas(
         |_, _, _| (),
         move |b, _, w, _| {
+            // An ornament on the empty state; the look's density re-screens the same square.
+            if !twilight_ui::nova::halftone() {
+                return;
+            }
             let o = (b.origin.x.as_f32(), b.origin.y.as_f32());
             let screen = spot_screen();
-            let n = 12;
+            let n = ((side / twilight_ui::nova::pitch(side / 12.)).round() as usize).max(2);
             let p = side / n as f32;
             for j in 0..n {
                 for i in 0..n {
                     let (u, v) = ((i as f32 + 0.5) / n as f32, (j as f32 + 0.5) / n as f32);
                     let away = ((u - 0.56).powi(2) + (v - 0.44).powi(2)).sqrt();
                     let area = screen.at(u, v, dark) * 0.86 * expo(k * 1.8 - away * 1.4);
-                    let r = p * 0.5 * area.max(0.).sqrt();
+                    let r = twilight_ui::nova::dot(p * 0.5 * area.max(0.).sqrt());
                     if r >= 0.45 {
                         dot(w, o, ((i as f32 + 0.5) * p, (j as f32 + 0.5) * p), r, color);
                     }

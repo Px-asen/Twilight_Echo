@@ -33,7 +33,8 @@ impl Paper {
         if nova {
             let ink=ActiveThemeState::for_window(window,cx).unwrap().palette.fg;
             return Self {nova,page,dark,ink,raised:crate::echo::mix(page,if dark {ink}else{gpui::white()},if dark {0.075}else{0.9}),
-                soft:crate::echo::mix(ink,page,0.38),line:ink.opacity(0.12),selected:crate::echo::hex(if dark {0x95b5ff}else{0x315ac6}),
+                soft:crate::echo::mix(ink,page,twilight_ui::nova::mute(0.38)),line:ink.opacity(twilight_ui::nova::hair(0.12)),
+                selected:twilight_ui::nova::fixed_accent(dark).unwrap_or_else(||crate::echo::hex(if dark {0x95b5ff}else{0x315ac6})),
                 selected_text:page,border:px(1.)};
         }
         Self {
@@ -135,7 +136,7 @@ pub(super) fn render(
     let viewport = window.viewport_size().width.as_f32();
     let narrow = width <= 900.;
     let paper = Paper::new(window, cx);
-    let gutter = if paper.nova { (width*0.042).clamp(20.,64.).max((width-1320.)/2.) } else if narrow {
+    let gutter = if paper.nova { twilight_ui::nova::margin((width*0.042).clamp(20.,64.)).max((width-twilight_ui::nova::column(1320.))/2.) } else if narrow {
         (viewport * 0.03).clamp(16., 32.)
     } else {
         (viewport * 0.06).clamp(36., 84.)
@@ -266,7 +267,7 @@ pub(super) fn render(
         .flex_col()
         .px(px(gutter))
         .pt(px(16.))
-        .when(paper.nova,|d|d.font_family(crate::echo::HEI).text_color(paper.ink).pt(px(30.)))
+        .when(paper.nova,|d|d.font_family(twilight_ui::nova::hei()).text_color(paper.ink).pt(px(twilight_ui::nova::space(30.))))
         .when(song_document,|d|d.h_auto().flex_shrink_0().pb(px(154.)))
         .when(document_scroll.as_ref().is_some_and(|s|s.max_offset().y>px(0.)),|d|d.pr(px(gutter+10.)))
         .child(header)
@@ -338,7 +339,7 @@ pub(super) fn render(
         } else {
             0.
         }))
-        .gap(px(10.));
+        .gap(px(if paper.nova { twilight_ui::nova::space(10.) } else { 10. }));
     for warning in &status.warnings {
         body = body.child(hub_banner(warning.clone(), false, pal));
     }
@@ -1531,7 +1532,8 @@ fn song_table(
     let narrow = window.viewport_size().width < px(780.);
     let album_width = if narrow { 100. } else if p.nova { 245. } else { 180. };
     let duration_width = if narrow { 56. } else { 80. };
-    let row_height = if p.nova {68.} else {20. + 19.6 + 2. + 16.8 + p.border.as_f32()};
+    // Nova paints a 64px row (scaled by the look) inside 2px of padding either side.
+    let row_height = if p.nova {twilight_ui::nova::row(64.) + 4.} else {20. + 19.6 + 2. + 16.8 + p.border.as_f32()};
     let muted: Hsla = if p.dark {
         rgba(0x94a3b8b8)
     } else {
@@ -1597,7 +1599,7 @@ fn song_table(
         );
     let head = if p.nova {echo::song_head(locale, album_width, duration_width, p)} else {head};
     let motion = p.nova.then(|| echo::rows(model, p, window, cx));
-    let mute = crate::echo::mix(p.ink, p.page, 0.42);
+    let mute = crate::echo::mix(p.ink, p.page, twilight_ui::nova::mute(0.42));
     let playing_bounds=doc_controls::playing_row(window,cx);
     let page_scroll=document_scroll.clone();
     let positions=std::rc::Rc::new(std::cell::RefCell::new(vec![None::<gpui::Bounds<Pixels>>;count]));
@@ -1890,6 +1892,8 @@ fn collection_grid(
     } else {
         (170., 18., 18.)
     };
+    // Nova's covers follow the look's cover scale: bigger covers, fewer columns.
+    let minimum = if p.nova { twilight_ui::nova::tile(minimum) } else { minimum };
     let columns = (((width + gap) / (minimum + gap)).floor() as usize).max(1);
     let column = (width - gap * (columns - 1) as f32) / columns as f32;
     let art = if p.nova {(column - 12.).max(1.)}else{(column - 24. - 2. * p.border.as_f32()).max(1.)};

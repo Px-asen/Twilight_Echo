@@ -12,7 +12,7 @@ pub(super) fn section(nz: &Nz, beat: &Beat, w: &mut Window, cx: &mut App) -> Any
     div()
         .flex()
         .flex_col()
-        .gap(px(22.))
+        .gap(px(twilight_ui::nova::space(22.)))
         .w_full()
         .child(heading(
             p,
@@ -182,7 +182,7 @@ fn bridge(nz: &Nz, w: &mut Window, cx: &mut App) -> AnyElement {
             .gap(px(8.))
             .px(px(16.))
             .py(px(14.))
-            .rounded(px(20.))
+            .rounded(twilight_ui::nova::rad(20.))
             .bg(p.field)
             .child(route(p, host.hosting, live, phase))
             .child(
@@ -463,7 +463,7 @@ fn bridge(nz: &Nz, w: &mut Window, cx: &mut App) -> AnyElement {
                 .flex_col()
                 .gap(px(10.))
                 .p(px(16.))
-                .rounded(px(20.))
+                .rounded(twilight_ui::nova::rad(20.))
                 .bg(p.paper)
                 .child(label(p, nz.t("邀请链接", "Invitation Link")))
                 .child(
@@ -618,7 +618,7 @@ fn remote(nz: &Nz, w: &mut Window, cx: &mut App) -> AnyElement {
                     .id("remote-pairing-qr")
                     .size_full()
                     .p(px(8.))
-                    .rounded(px(16.))
+                    .rounded(twilight_ui::nova::rad(16.))
                     .bg(gpui::white())
                     .child(img(resolve_image_source(&uri)).size_full().object_fit(ObjectFit::Contain)),
             )
@@ -640,7 +640,7 @@ fn remote(nz: &Nz, w: &mut Window, cx: &mut App) -> AnyElement {
                 div()
                     .w(px(36.))
                     .h(px(46.))
-                    .rounded(px(12.))
+                    .rounded(twilight_ui::nova::rad(12.))
                     .bg(p.wash)
                     .flex()
                     .items_center()
@@ -764,7 +764,7 @@ fn remote(nz: &Nz, w: &mut Window, cx: &mut App) -> AnyElement {
                 .gap(px(12.))
                 .px(px(16.))
                 .py(px(12.))
-                .rounded(px(20.))
+                .rounded(twilight_ui::nova::rad(20.))
                 .bg(p.wash)
                 .child(
                     div()
@@ -829,7 +829,7 @@ fn remote(nz: &Nz, w: &mut Window, cx: &mut App) -> AnyElement {
                     .pl(px(14.))
                     .pr(px(4.))
                     .py(px(4.))
-                    .rounded(px(18.))
+                    .rounded(twilight_ui::nova::rad(18.))
                     .bg(p.field)
                     .child(
                         div()
@@ -1067,7 +1067,7 @@ fn cast(nz: &Nz, w: &mut Window, cx: &mut App) -> AnyElement {
                 .min_w(px(300.))
                 .px(px(16.))
                 .py(px(14.))
-                .rounded(px(22.))
+                .rounded(twilight_ui::nova::rad(22.))
                 .bg(mix(p.field, p.wash, on))
                 .child(
                     div()

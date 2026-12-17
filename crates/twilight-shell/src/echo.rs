@@ -73,14 +73,22 @@ impl Mo {
     pub fn entrance(id: impl Into<ElementId>, enabled: bool, w: &mut Window, cx: &mut App) -> Self {
         let start = *w.use_keyed_state(id, cx, |_, _| Instant::now()).read(cx);
         let on = enabled && !cx.reduce_motion();
-        let clock = start.elapsed().as_secs_f32();
+        // The look's pace runs the whole page faster or slower; turning the
+        // entrance off starts every page already settled.
+        let clock = start.elapsed().as_secs_f32() * twilight_ui::nova::pace();
         Self {
             on,
             clock,
-            enter: if on { clock } else { 100. },
+            enter: if on && twilight_ui::nova::entrance() { clock } else { 100. },
             vh: w.viewport_size().height.as_f32(),
             want: Rc::new(Cell::new(false)),
         }
+    }
+
+    /// The clock for ambient loops (spinning records, drifting fields); holds
+    /// still when the look turns ambient motion off.
+    pub fn loop_clock(&self) -> f32 {
+        if twilight_ui::nova::ambient() { self.clock } else { 0. }
     }
 
     pub fn schedule(&self, w: &mut Window) {
@@ -134,8 +142,9 @@ pub fn hover(key: impl Into<ElementId>, mo: &Mo, w: &mut Window, cx: &mut App) -
     });
     let touch = w.last_input_was_touch();
     let on = mo.on;
+    let secs = twilight_ui::nova::secs(HOVER_SECS);
     let (value, moving) = state.update(cx, |s, _| {
-        let sample = |s: &Hover| s.from + (s.to - s.from) * quart(s.at.elapsed().as_secs_f32() / HOVER_SECS);
+        let sample = |s: &Hover| s.from + (s.to - s.from) * quart(s.at.elapsed().as_secs_f32() / secs);
         let target = if s.over && !touch { 1. } else { 0. };
         if target != s.to {
             s.from = sample(s);
@@ -145,7 +154,7 @@ pub fn hover(key: impl Into<ElementId>, mo: &Mo, w: &mut Window, cx: &mut App) -
         if !on {
             return (s.to, false);
         }
-        (sample(s), s.at.elapsed().as_secs_f32() < HOVER_SECS && s.from != s.to)
+        (sample(s), s.at.elapsed().as_secs_f32() < secs && s.from != s.to)
     });
     if moving {
         mo.want.set(true);
@@ -175,6 +184,7 @@ pub fn glide(key: impl Into<ElementId>, target: f32, dur: f32, mo: &Mo, w: &mut 
         at: Instant::now(),
     });
     let on = mo.on;
+    let dur = twilight_ui::nova::secs(dur);
     let (v, moving) = state.update(cx, |s, _| {
         let sample = |s: &Glide| s.from + (s.to - s.from) * cubic_io(s.at.elapsed().as_secs_f32() / dur);
         if (target - s.to).abs() > 1e-4 {

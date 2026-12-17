@@ -114,7 +114,7 @@ struct Geo {
 
 fn geometry(width: f32) -> Geo {
     let small = width < 600.;
-    let (gap_x, minimum) = if small { (16., 140.) } else { (26., 172.) };
+    let (gap_x, minimum) = if small { (16., twilight_ui::nova::tile(140.)) } else { (26., twilight_ui::nova::tile(172.)) };
     let columns = (((width + gap_x) / (minimum + gap_x)).floor() as usize).max(1);
     let cover = ((width + gap_x) / columns as f32 - gap_x).max(1.);
     Geo { columns, cover, gap_x, gap_y: if small { 22. } else { 30. } }
@@ -271,11 +271,11 @@ impl LocalPagesView {
         let board = Board { k, tn, mo, locale, preview, filter, swap, run: (run_t, run_delay) };
 
         let vw = w.viewport_size().width.as_f32();
-        let pad = (vw * 0.042).clamp(20., 64.);
+        let pad = twilight_ui::nova::margin((vw * 0.042).clamp(20., 64.));
         let cw = if self.playlist_content_width > 1. && self.playlist_content_width <= vw {
             self.playlist_content_width
         } else {
-            (vw.min(1440.) - pad * 2.).max(1.)
+            (vw.min(twilight_ui::nova::column(1440.)) - pad * 2.).max(1.)
         };
         let stage = board.stage(self, featured, face.as_ref(), &deck, counts, cw, w, cx);
         let tools = board.tools(self, counts, kind, cw, w, cx);
@@ -294,13 +294,13 @@ impl LocalPagesView {
         let scroll = w.use_keyed_state("pl-echo-scroll", cx, |_, _| ScrollHandle::new()).read(cx).clone();
         let weak = cx.entity().downgrade();
         let inner = div()
-            .max_w(px(1440.))
+            .max_w(px(twilight_ui::nova::column(1440.)))
             .mx_auto()
             .w_full()
             .px(px(pad))
-            .pt(px(76.))
+            .pt(px(twilight_ui::nova::space(76.)))
             .pb(px(136.))
-            .font_family(HEI)
+            .font_family(twilight_ui::nova::hei())
             .text_color(k.ink)
             .flex()
             .flex_col()
@@ -321,14 +321,14 @@ impl LocalPagesView {
                 .h(px(0.)),
             )
             .child(stage)
-            .child(div().mt(px(26.)).child(tools))
-            .child(div().mt(px(30.)).flex().flex_col().gap(px(14.)).children(notices).child(body));
+            .child(div().mt(px(twilight_ui::nova::space(26.))).child(tools))
+            .child(div().mt(px(twilight_ui::nova::space(30.))).flex().flex_col().gap(px(14.)).children(notices).child(body));
         let near = scroll.bounds().contains(&w.mouse_position()) && w.mouse_position().x > scroll.bounds().right() - px(18.);
         board.mo.schedule(w);
         div()
             .relative()
             .size_full()
-            .bg(k.page)
+            .bg(twilight_ui::nova::paper(k.page))
             .child(
                 div()
                     .id("lp-playlists-scroll")
@@ -395,7 +395,7 @@ fn band(k: &Kit, tn: &Tone, mark: AnyElement, text: String, action: Option<AnyEl
         .pl(px(22.))
         .pr(px(if action.is_some() { 10. } else { 22. }))
         .py(px(10.))
-        .rounded(px(22.))
+        .rounded(twilight_ui::nova::rad(22.))
         .bg(mix(k.field, solid_wash(k, tn), 0.55))
         .flex()
         .items_center()
@@ -465,16 +465,17 @@ impl Board {
         if counts[3] > 0 {
             figs.push((counts[3], l(locale, "个外部", "imported")));
         }
+        let fig_px = twilight_ui::nova::title(22.);
         if !narrow {
             let width = |(value, unit): &(usize, &'static str)| {
                 let unit_w: f32 = unit.chars().map(|c| if c.is_ascii() { 7.2 } else { 13. }).sum();
-                9. + 8. + grouped(*value as u64).chars().count() as f32 * 12.8 + 8. + unit_w
+                9. + 8. + grouped(*value as u64).chars().count() as f32 * 12.8 * fig_px / 22. + 8. + unit_w
             };
             while figs.len() > 1 && figs.iter().map(width).sum::<f32>() + 22. * (figs.len() - 1) as f32 > text_w {
                 figs.pop();
             }
         }
-        let ts = if narrow { 34. } else { 44. };
+        let ts = twilight_ui::nova::title(if narrow { 34. } else { 44. });
         let head = rise(
             hei(ts, FontWeight::BOLD).line_height(px((ts * 1.15).round())).text_color(k.ink).child(l(locale, "歌单", "Playlists")),
             b.out(0.08, 0.9),
@@ -489,7 +490,7 @@ impl Board {
                 .items_center()
                 .gap(px(8.))
                 .child(posed(glyph(i, set[i % 3].0, 9.), back(b.lin(0.24 + i as f32 * 0.07, 0.6)).max(0.01), 0., 0.))
-                .child(figure(22., FontWeight::SEMIBOLD).text_color(k.ink).child(grouped((live * ck).round() as u64)))
+                .child(figure(fig_px, FontWeight::SEMIBOLD).text_color(k.ink).child(grouped((live * ck).round() as u64)))
                 .child(hei(13., FontWeight::MEDIUM).text_color(k.mute).child(*unit));
             fig_row = fig_row.child(rise(cell, b.out(0.16 + i as f32 * 0.07, 0.9), 14.));
         }
@@ -545,7 +546,7 @@ impl Board {
         if narrow {
             let panel = div()
                 .w_full()
-                .rounded(px(STAGE_RADIUS))
+                .rounded(twilight_ui::nova::rad(STAGE_RADIUS))
                 .bg(tn.paper)
                 .p(px(pad))
                 .flex()
@@ -710,7 +711,7 @@ impl Board {
             .relative()
             .w_full()
             .h(px(stage_h))
-            .rounded(px(STAGE_RADIUS))
+            .rounded(twilight_ui::nova::rad(STAGE_RADIUS))
             .bg(tn.paper)
             .overflow_hidden()
             .on_children_prepainted(record("pl-echo-stage"))
@@ -1173,7 +1174,7 @@ impl Board {
             .w_full()
             .py(px(64.))
             .px(px(32.))
-            .rounded(px(STAGE_RADIUS))
+            .rounded(twilight_ui::nova::rad(STAGE_RADIUS))
             .bg(k.field)
             .flex()
             .flex_col()

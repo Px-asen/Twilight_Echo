@@ -27,7 +27,7 @@ impl AudioWorkspaceView {
             .gap(px(10.))
             .p(px(8.))
             .pl(px(20.))
-            .rounded(px(28.))
+            .rounded(crate::nova::rad(28.))
             .bg(k.card)
             .shadow(lift(k.dark))
             .child(
@@ -85,10 +85,10 @@ impl AudioWorkspaceView {
         let buffer = self.nova_buffer(f, k, pal, locale, w, cx);
         let side = div().flex().flex_col().gap(px(18.)).child(rise(headroom, f.out(0.3, 0.8), f.travel(16.))).child(rise(clamp, f.out(0.36, 0.8), f.travel(16.)));
         div()
-            .px(px(28.))
+            .px(px(crate::nova::margin(28.)))
             .flex()
             .flex_col()
-            .gap(px(18.))
+            .gap(px(crate::nova::space(18.)))
             .child(rise(self.nova_draft_bar(k, locale, "out"), f.out(0.16, 0.7), f.travel(12.)))
             .child(
                 div()
@@ -203,7 +203,7 @@ impl AudioWorkspaceView {
                         div()
                             .w_full()
                             .h(px(tall + 4. * hv))
-                            .rounded(px(12.))
+                            .rounded(crate::nova::rad(12.))
                             .bg(mix(mix(k.well, k.hover, hv), k.deep, s))
                             .when(!chosen && src == Some(hz), |d| d.border_2().border_color(k.tone)),
                     )
@@ -229,7 +229,7 @@ impl AudioWorkspaceView {
                 .flex_shrink_0()
                 .self_stretch()
                 .p(px(14.))
-                .rounded(px(18.))
+                .rounded(crate::nova::rad(18.))
                 .bg(mix(k.well, k.deep, s))
                 .flex()
                 .flex_col()
@@ -408,7 +408,7 @@ impl AudioWorkspaceView {
                     .relative()
                     .w(px(46.))
                     .h(px(gauge_h))
-                    .rounded(px(14.))
+                    .rounded(crate::nova::rad(14.))
                     .bg(k.well)
                     .overflow_hidden()
                     .child(
@@ -418,7 +418,7 @@ impl AudioWorkspaceView {
                             .left_0()
                             .right_0()
                             .h(px(gauge_h * top * grow))
-                            .rounded(px(14.))
+                            .rounded(crate::nova::rad(14.))
                             .bg(gpui::linear_gradient(0., gpui::linear_color_stop(k.deep, 0.), gpui::linear_color_stop(mix(k.deep, k.spark, 0.55), 1.))),
                     )
                     .when(!on, |d| d.child(div().absolute().top(px(4.)).left(px(6.)).right(px(6.)).h(px(4.)).rounded_full().bg(k.red)))
@@ -488,7 +488,7 @@ impl AudioWorkspaceView {
                                     .flex()
                                     .items_baseline()
                                     .gap(px(5.))
-                                    .child(num(div()).text_size(px(34.)).line_height(px(38.)).font_weight(FontWeight::SEMIBOLD).text_color(if on { k.hue } else { k.faint }).child(format!("{:.1}", if g.abs() < 0.05 { 0. } else { g })))
+                                    .child(num(div()).text_size(px(crate::nova::title(34.))).line_height(px(crate::nova::title(38.))).font_weight(FontWeight::SEMIBOLD).text_color(if on { k.hue } else { k.faint }).child(format!("{:.1}", if g.abs() < 0.05 { 0. } else { g })))
                                     .child(div().text_size(px(13.)).text_color(k.muted).child("dB")),
                             )
                             .child(caption(
@@ -572,7 +572,7 @@ impl AudioWorkspaceView {
                     .items_center()
                     .gap(px(10.))
                     .p(px(12.))
-                    .rounded(px(16.))
+                    .rounded(crate::nova::rad(16.))
                     .bg(if clipping { k.red.opacity(0.08) } else { k.well })
                     .child(glyph(Glyph::Gauge, 16., if clipping { k.red } else { k.hue }))
                     .child(div().flex_1().text_size(px(13.)).text_color(k.muted).child(crate::l(locale, "削波计数", "Clip count")))
@@ -661,7 +661,7 @@ impl AudioWorkspaceView {
                         .flex_col()
                         .items_center()
                         .child(div().size(px(6.)).rounded_full().bg(k.green))
-                        .child(num(div()).font_family(HEI).text_size(px(11.)).text_color(k.green).whitespace_nowrap().child(if en { format!("actual {v}") } else { format!("实际 {v}") })),
+                        .child(num(div()).font_family(crate::nova::hei()).text_size(px(11.)).text_color(k.green).whitespace_nowrap().child(if en { format!("actual {v}") } else { format!("实际 {v}") })),
                 ),
             );
         }
@@ -786,7 +786,7 @@ impl AudioWorkspaceView {
                     .items_center()
                     .gap(px(12.))
                     .p(px(14.))
-                    .rounded(px(20.))
+                    .rounded(crate::nova::rad(20.))
                     .bg(k.tone)
                     .child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(k.ink).whitespace_nowrap().child(crate::l(locale, "请求缓冲大小", "Requested Buffer Size")))
                     .child(div().flex_1().min_w(px(180.)).flex().child(select))

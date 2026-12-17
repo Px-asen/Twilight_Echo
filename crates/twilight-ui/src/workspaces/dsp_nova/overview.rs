@@ -102,7 +102,7 @@ impl AudioWorkspaceView {
             .min_w(px(220.))
             .px(px(20.))
             .py(px(18.))
-            .rounded(px(24.))
+            .rounded(crate::nova::rad(24.))
             .bg(if live_dsp { k.deep } else { k.well })
             .flex()
             .items_center()
@@ -139,7 +139,7 @@ impl AudioWorkspaceView {
                             }),
                     ),
             );
-        let tile = |el: Div| div().flex_1().min_w(px(150.)).px(px(20.)).py(px(16.)).rounded(px(24.)).bg(k.card).shadow(lift(k.dark)).child(el);
+        let tile = |el: Div| div().flex_1().min_w(px(150.)).px(px(20.)).py(px(16.)).rounded(crate::nova::rad(24.)).bg(k.card).shadow(lift(k.dark)).child(el);
         let latency = m.output_stage.output_latency_ms;
         let figures = [
             tile(figure(k, ov.process_ms_label(), "ms", crate::l(locale, "处理耗时", "Processing"))),
@@ -231,7 +231,7 @@ impl AudioWorkspaceView {
                                         .flex()
                                         .items_baseline()
                                         .gap(px(6.))
-                                        .child(num(div()).text_size(px(22.)).font_weight(FontWeight::SEMIBOLD).text_color(k.ink).child(active_nodes.to_string()))
+                                        .child(num(div()).text_size(px(crate::nova::title(22.))).font_weight(FontWeight::SEMIBOLD).text_color(k.ink).child(active_nodes.to_string()))
                                         .child(div().text_size(px(13.)).text_color(k.muted).child(if en { "active nodes" } else { "个活跃节点" })),
                                 )
                                 .child(
@@ -331,7 +331,7 @@ impl AudioWorkspaceView {
             .child(rise(tune, f.out(0.36, 0.8), f.travel(16.)).flex_1().min_w_0())
             .child(rise(diag, f.out(0.4, 0.8), f.travel(16.)).flex_1().min_w_0());
 
-        div().px(px(28.)).flex().flex_col().gap(px(18.)).child(strip).child(split).child(folds)
+        div().px(px(crate::nova::margin(28.))).flex().flex_col().gap(px(crate::nova::space(18.))).child(strip).child(split).child(folds)
     }
 
     /// The spectrum card: controls, the live curve on a quiet grid, and the analyser's state.
@@ -616,7 +616,7 @@ impl AudioWorkspaceView {
                 .min_w_0()
                 .px(px(12.))
                 .py(px(10.))
-                .rounded(px(16.))
+                .rounded(crate::nova::rad(16.))
                 .bg(k.well)
                 .flex()
                 .flex_col()
