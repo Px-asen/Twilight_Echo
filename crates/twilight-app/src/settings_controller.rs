@@ -1577,8 +1577,6 @@ impl TwilightDesktopApp {
                         self.load_confirmed_rack(state, ack);
                     }
                     self.refresh_settings_projection();
-                    self.shell
-                        .update(cx, |sh, _| sh.model.hifi.dsp_active = value);
                 }
                 Err(e) => self.report_error(e.to_string(), cx),
             }

@@ -178,13 +178,12 @@ fn prepare(
                 only(e, &["kind", "sceneId", "confirmDsdPcmFallback"])?;
                 let confirm = boolean(&e["confirmDsdPcmFallback"])?;
                 next.scenes[index].set_enabled(true);
-                let dsd = zone == "local"
-                    && rt
-                        .app
-                        .playback()
-                        .native_playback_info()?
-                        .is_some_and(|v| v.is_dsd);
-                if dsd && !confirm {
+                let mut processing = crate::hub::hub_zones::zone_dsp::processing(&next);
+                let needs_pcm = zone == "local"
+                    && rt.app.playback().native_playback_info()?.is_some_and(|info| {
+                        tae::dsp::needs_dsd_pcm_fallback(&info, processing.dsd_output_mode)
+                    });
+                if needs_pcm && !confirm {
                     return Err(Failure("INVALID_REQUEST"));
                 }
                 next.scenes[index]
@@ -194,8 +193,7 @@ fn prepare(
                 next.active_scene_id = Some(id.into());
                 next.dsp_enabled = true;
                 next.direct_mode = false;
-                let mut processing = crate::hub::hub_zones::zone_dsp::processing(&next);
-                if dsd {
+                if needs_pcm {
                     processing.dsd_output_mode = tae::DsdMode::Pcm;
                 }
                 processing.dsp_enabled = true;

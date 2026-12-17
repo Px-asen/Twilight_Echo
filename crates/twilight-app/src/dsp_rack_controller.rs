@@ -921,11 +921,8 @@ impl TwilightDesktopApp {
         } else { rt.app().save_eq_rack(&d.base,next,pref,None) };
         match saved {
             Ok((state, ack)) => {
-                let enabled = state.processing.dsp_enabled && !state.processing.direct_mode;
                 self.load_confirmed_rack(state, ack);
                 self.refresh_settings_projection();
-                self.shell
-                    .update(cx, |sh, _| sh.model.hifi.dsp_active = enabled);
             }
             Err(e) => {
                 let live_eq=self.shared.lock().is_ok_and(|g|g.dsp_workspace.active_tab==AudioWorkspaceTab::Equalizer);

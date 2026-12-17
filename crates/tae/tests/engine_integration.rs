@@ -30,6 +30,9 @@ use tae::vst3::{
 
 static FILE_SEQ: AtomicU64 = AtomicU64::new(1);
 
+#[path = "engine_integration/dsd_eq.rs"]
+mod dsd_eq;
+
 struct TempDirGuard(PathBuf);
 impl TempDirGuard {
     fn new(prefix: &str) -> Self {

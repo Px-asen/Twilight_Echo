@@ -1,5 +1,32 @@
 use super::*;
 use twilight_core::tae::types::*;
+
+#[test]
+fn peq_status_follows_processing_not_the_switch_or_other_effects() {
+    let mut deck = HifiPanelState::default();
+    let p = AudioProcessingSettings { eq_enabled: true, ..Default::default() };
+    let mut info = PlaybackInfo {
+        is_dsd: true,
+        dsd_mode: "pcm".into(),
+        dsp_active: true,
+        ..Default::default()
+    };
+    deck.project_signal(&info, "dsf", &p, false, AppLocale::ZhCn, None, "native");
+    assert!(deck.signal.engaged && !deck.signal.eq_active);
+    info.eq_active = true;
+    deck.project_signal(&info, "dsf", &p, false, AppLocale::ZhCn, None, "native");
+    assert!(deck.signal.eq_active && !deck.signal.dsd_passthrough);
+    for mode in ["native", "dop"] {
+        info.dsd_mode = mode.into();
+        deck.project_signal(&info, "dsf", &p, false, AppLocale::ZhCn, None, "native");
+        assert!(deck.signal.dsd_passthrough && !deck.signal.engaged && !deck.signal.eq_active);
+        assert!(!deck.chips.iter().any(|chip| chip.label == "DSP"));
+    }
+    info.source_bit_depth = 24;
+    deck.project_signal(&info, "flac", &p, false, AppLocale::ZhCn, None, "native");
+    assert!(deck.signal.eq_active && !deck.signal.dsd_passthrough);
+}
+
 #[test]
 fn numbers_and_status_badges_require_measured_evidence() {
     let info:PlaybackInfo=serde_json::from_value(serde_json::json!({

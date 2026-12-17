@@ -3871,12 +3871,13 @@ impl PlaybackCoordinator {
             ref b => b.as_str(),
         };
         let sig = format!(
-            "{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}",
             committed.device_id,
             backend,
             layout,
             source_kind,
-            info.source_sample_rate
+            info.source_sample_rate,
+            info.dsd_mode
         );
         {
             let mut prev = self.last_scene_ctx_sig.lock();
@@ -3893,22 +3894,23 @@ impl PlaybackCoordinator {
             sample_rate_hz: (info.source_sample_rate > 0).then_some(info.source_sample_rate),
             genre: None,
         };
-        let Some(matched) = stack.dsp.resolve_scene_for_context(&ctx) else {
+        let matched = stack.dsp.resolve_scene_for_context(&ctx).filter(|scene| {
+            stack.dsp.pinned_scene_id().as_deref() == Some(scene.id.as_str())
+                || !scene.rules().is_empty()
+                || scene.device_match.is_some()
+                || scene.genre_match.is_some()
+        });
+        let rack = stack.dsp.rack_state();
+        let Some(matched) = matched.filter(|scene| {
+            rack.scene_id.as_deref() != Some(scene.id.as_str()) || stack.dsp.take_active_scene_dirty()
+        }) else {
+            // The same scene can cross from Native/DoP to PCM without a rule change.
+            if let Err(error) = stack.dsp.sync_scene_transport(info) {
+                self.last_scene_ctx_sig.lock().clear();
+                tracing::warn!(%error, "Could not refresh DSP after transport change");
+            }
             return;
         };
-        if stack.dsp.pinned_scene_id().as_deref() != Some(matched.id.as_str())
-            && matched.rules().is_empty()
-            && matched.device_match.is_none()
-            && matched.genre_match.is_none()
-        {
-            return;
-        }
-        let rack = stack.dsp.rack_state();
-        if rack.scene_id.as_deref() == Some(matched.id.as_str())
-            && !stack.dsp.take_active_scene_dirty()
-        {
-            return;
-        }
         stack.dsp.set_active_scene_id(Some(matched.id.clone()));
         let mut proc = rack.processing;
         if let Some(eq_en) = matched.equalizer_enabled {

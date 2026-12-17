@@ -29,6 +29,10 @@ pub struct Readout {
     pub clip_guard: bool,
     pub dsp: bool,
     pub engaged: bool,
+    #[serde(default)]
+    pub eq_active: bool,
+    #[serde(default)]
+    pub dsd_passthrough: bool,
     pub preload: bool,
     pub gapless_reason: String,
     pub gapless_status: String,
@@ -279,6 +283,8 @@ impl HifiPanelState {
         } else {
             format!("未达成：{why}")
         };
+        let passthrough = twilight_core::tae::dsp::dsd_passthrough(info);
+        let engaged = processing.dsp_enabled && info.dsp_active && !passthrough && !o.output_released;
         let mut chips = vec![];
         let mut add = |label: &str, tone: Tone, hint: &str| {
             chips.push(HifiStatusChip {
@@ -363,7 +369,7 @@ impl HifiPanelState {
                     },
                 )
             }
-            if processing.dsp_enabled && info.dsp_active {
+            if engaged {
                 add(
                     "DSP",
                     Tone::Warning,
@@ -588,7 +594,9 @@ impl HifiPanelState {
         sig.gapless = processing.gapless;
         sig.clip_guard = processing.clip_guard;
         sig.dsp = processing.dsp_enabled;
-        sig.engaged = processing.dsp_enabled && info.dsp_active;
+        sig.dsd_passthrough = passthrough;
+        sig.engaged = engaged;
+        sig.eq_active = engaged && info.eq_active;
         sig.out_node = format!(
             "{} · {}",
             if self.output_backend.is_empty() {

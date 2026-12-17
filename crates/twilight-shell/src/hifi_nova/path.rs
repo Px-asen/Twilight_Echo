@@ -203,7 +203,9 @@ fn flow(c: &Ctx, w: &mut Window, cx: &mut App) -> AnyElement {
     let live = c.play.present;
     let depth = if h.bit_depth == 0 { "—".to_owned() } else { format!("{} bit", h.bit_depth) };
     let codec = if h.codec.is_empty() { "—" } else { h.codec.as_str() };
-    let (dsp_val, dsp_tone) = if s.engaged {
+    let (dsp_val, dsp_tone) = if s.dsd_passthrough {
+        (c.t("直通旁路", "Bypassed"), p.good)
+    } else if s.engaged {
         (c.t("处理中", "Processing"), p.warn)
     } else if s.dsp {
         (c.t("待命", "Standby"), p.accent)

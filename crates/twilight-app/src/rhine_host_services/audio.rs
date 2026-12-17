@@ -17,7 +17,7 @@ pub(super) fn scene_state(rt: &TwilightRuntime) -> Result<Value, String> {
         .as_ref()
         .and_then(|id| s.dsp_scenes.iter().find(|s| &s.id == id));
     let (effective_graph, requires, applied) =
-        tae::dsp::project_scene_graph(&rack.processing, &rack.graph, scene, info.is_dsd);
+        tae::dsp::project_scene_graph(&rack.processing, &rack.graph, scene, &info);
     let reason = if rack.processing.direct_mode {
         "Direct mode bypasses the DSP graph and output stage"
     } else if !rack.processing.dsp_enabled {

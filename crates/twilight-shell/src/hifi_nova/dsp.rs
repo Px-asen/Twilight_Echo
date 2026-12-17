@@ -88,7 +88,7 @@ fn pct(x: f64) -> String {
 /// The rack's front: one large switch and a meter that dances while the chain processes.
 fn master(c: &Ctx, w: &mut Window, cx: &mut App) -> AnyElement {
     let (h, d, p) = (c.h, &c.h.dsp, &c.p);
-    let live = d.master && h.dsp_active;
+    let live = d.master && c.play.present && h.signal.engaged;
     let on_k = glide("dsp-master-nova-on", if d.master { 1. } else { 0. }, 0.5, &c.mo, w, cx);
     let live_k = glide("dsp-master-nova-live", if live { 1. } else { 0. }, 0.7, &c.mo, w, cx);
     let phase = drive("dsp-master-nova-phase", 0.9 * live_k.max(0.15 * on_k) * c.amp, &c.mo, w, cx);
@@ -96,8 +96,10 @@ fn master(c: &Ctx, w: &mut Window, cx: &mut App) -> AnyElement {
         c.t("旁路 · 样本直通优先", "Bypass · Bit-exact priority")
     } else if live {
         c.t("处理链正在处理", "Processing active")
+    } else if c.play.present && h.signal.dsd_passthrough {
+        c.t("DSD 直通 · 已旁路", "DSD passthrough · Bypassed")
     } else {
-        c.t("处理链已开启 · 当前直通旁路", "Chain enabled · Currently bypassed")
+        c.t("处理链已开启 · 待命", "Chain enabled · Standby")
     };
     let enabled = allowed(c, "dsp-master");
     let (over, hv) = hover("dsp-master-nova-hover", &c.mo, w, cx);
@@ -226,11 +228,17 @@ fn module(c: &Ctx, kind: usize, title: &str, sub: String, on: bool, switch_el: A
 
 fn modules(c: &Ctx, w: &mut Window, cx: &mut App) -> AnyElement {
     let (d, p) = (&c.h.dsp, &c.p);
-    let eq_sub = if d.eq {
+    let signal = &c.h.signal;
+    let measured = c.play.present && signal.present && !c.h.output_released && !d.pending;
+    let eq_sub = if !d.master || !d.eq {
+        c.t("旁路", "Bypass").to_owned()
+    } else if measured && signal.dsd_passthrough {
+        c.t("DSD 直通 · 已旁路", "DSD passthrough · Bypassed").to_owned()
+    } else if measured && !signal.eq_active {
+        c.t("已开启 · 未处理", "Enabled · Inactive").to_owned()
+    } else {
         let mode = if d.eq_mode == "parametric" { c.t("参数", "Parametric") } else { c.t("图形", "Graphic") };
         format!("{mode} · {} {:.1} dB", c.t("前级", "Preamp"), d.eq_preamp)
-    } else {
-        c.t("旁路", "Bypass").to_owned()
     };
     let eq_switch = toggle(c, "dsp-eq", c.t("均衡器", "Equalizer"), d.master && d.eq, Action::Equalizer(!d.eq), w, cx);
     let eq_open = chip(c, "dsp-eq-page", c.t("打开均衡器", "Open EQ"), c.send(ShellAction::OpenEqualizer), w, cx);
@@ -239,7 +247,7 @@ fn modules(c: &Ctx, w: &mut Window, cx: &mut App) -> AnyElement {
         0,
         c.t("均衡器", "Equalizer"),
         eq_sub,
-        d.master && d.eq,
+        d.master && d.eq && measured && signal.eq_active,
         eq_switch,
         Some(div().flex().child(eq_open).into_any_element()),
         w,
