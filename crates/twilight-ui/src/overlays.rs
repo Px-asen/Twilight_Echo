@@ -7,7 +7,7 @@ use crate::theme_cx::{ActiveThemeState, hsla_from_rgb_u8};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, BoxShadow, ClickEvent, ElementId, Hsla, InteractiveElement as _, IntoElement,
-    KeyDownEvent, MouseButton, ParentElement, Pixels, RenderOnce, SharedString,
+    KeyDownEvent, MouseButton, ParentElement, Pixels, RenderOnce, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, StyleRefinement, Styled, Window, anchored, deferred, div,
     point, px,
 };
@@ -721,15 +721,22 @@ impl RenderOnce for ContextMenuOverlay {
             .map(|t| t.palette.card_border)
             .unwrap_or_else(|| Hsla::white().opacity(0.12));
 
-        let mut list = PopoverSurface::new(ElementId::Name(SharedString::from(format!(
-            "{}-surface",
-            self.id
-        ))))
-        .corner_radius(px(10.0))
-        .padding(px(6.0))
-        .use_glass(false)
-        .min_w(self.min_width)
-        .gap(px(2.0));
+        let scroll = window
+            .use_keyed_state((self.id.clone(), "scroll"), cx, |_, _| ScrollHandle::new())
+            .read(cx)
+            .clone();
+        let margin = px(8.);
+        let padding = px(6.);
+        // The surface padding and 1px border sit outside the scrolling rows.
+        let inset = window.client_inset().unwrap_or_default() + margin + padding + px(1.);
+        let mut list = div()
+            .id(SharedString::from(format!("{}-rows", self.id)))
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .max_h((window.viewport_size().height - inset * 2.).max(px(0.)))
+            .overflow_y_scroll()
+            .track_scroll(&scroll);
 
         for (idx, entry) in self.entries.into_iter().enumerate() {
             match entry {
@@ -770,6 +777,7 @@ impl RenderOnce for ContextMenuOverlay {
                                 }
                             })
                             .id(SharedString::from(format!("{}-submenu-{idx}", self.id)))
+                            .flex_shrink_0()
                             .h(px(30.))
                             .px(px(10.))
                             .rounded(px(7.))
@@ -804,10 +812,18 @@ impl RenderOnce for ContextMenuOverlay {
                     );
                 }
                 ContextMenuEntry::Separator => {
-                    list = list.child(div().h(px(1.0)).mx(px(6.0)).my(px(4.0)).bg(border));
+                    list = list.child(
+                        div()
+                            .flex_shrink_0()
+                            .h(px(1.))
+                            .mx(px(6.))
+                            .my(px(4.))
+                            .bg(border),
+                    );
                 }
                 ContextMenuEntry::SubmenuHeader { label, icon } => {
                     let mut row = div()
+                        .flex_shrink_0()
                         .flex()
                         .items_center()
                         .gap(px(8.0))
@@ -849,6 +865,7 @@ impl RenderOnce for ContextMenuOverlay {
                             }
                         })
                         .id(el_id)
+                        .flex_shrink_0()
                         .flex()
                         .items_center()
                         .justify_between()
@@ -908,6 +925,26 @@ impl RenderOnce for ContextMenuOverlay {
             }
         }
 
+        let scrollbar = crate::OverlayScrollbar::from_scroll_handle(
+            SharedString::from(format!("{}-scrollbar", self.id)),
+            &scroll,
+        )
+        .near(true);
+        let surface = PopoverSurface::new(SharedString::from(format!("{}-surface", self.id)))
+            .corner_radius(px(10.))
+            .padding(padding)
+            .use_glass(false)
+            .min_w(self.min_width)
+            .relative()
+            .child(list)
+            .child(
+                div()
+                    .absolute()
+                    .top(padding)
+                    .bottom(padding)
+                    .right_0()
+                    .child(scrollbar),
+            );
         let dismiss_out = self.on_dismiss.clone();
         let dismiss_key = self.on_dismiss.clone();
         let select_key = self.on_select.clone();
@@ -941,6 +978,7 @@ impl RenderOnce for ContextMenuOverlay {
                         anchored()
                             .attach(row, gpui::Anchor::TopRight)
                             .offset(point(px(2.), px(0.)))
+                            .snap_to_window_with_margin(margin)
                             .child(child),
                     )
                     .with_priority(21)
@@ -1003,6 +1041,7 @@ impl RenderOnce for ContextMenuOverlay {
                             (None, "up") => enabled.len() - 1,
                             (None, _) => 0,
                         };
+                        scroll.scroll_to_item(enabled[next].0);
                         selected.update(cx, |value, cx| {
                             *value = Some(enabled[next].0);
                             cx.notify();
@@ -1032,12 +1071,17 @@ impl RenderOnce for ContextMenuOverlay {
                 }
                 cx.stop_propagation();
             })
-            .child(list)
+            .child(surface)
             .children(child);
         if let Some(position) = self.position {
-            deferred(anchored().position(position).snap_to_window().child(root))
-                .with_priority(20)
-                .into_any_element()
+            deferred(
+                anchored()
+                    .position(position)
+                    .snap_to_window_with_margin(margin)
+                    .child(root),
+            )
+            .with_priority(20)
+            .into_any_element()
         } else {
             root.into_any_element()
         }
