@@ -2174,7 +2174,7 @@ pub fn builtin_settings_search_index() -> Vec<SettingsSearchEntry> {
             "pcm-to-dsd",
             SettingsSection::Playback,
             "PCM 转 DSD",
-            "播放 输出 引擎 DSP 音效 上采样 pcm dsd",
+            "播放 输出 引擎 DSP 音效 上采样 升频 pcm dsd sdm sigma delta",
             Some("dsd-routing"),
         ),
         (
