@@ -1,24 +1,19 @@
 //! Offline end-to-end exercise: real provider VM -> original matcher -> SQLite -> manual
 //! identity confirmation -> authorised provider text. Never uses a developer account.
 use serde_json::{Value, json};
-use std::{fs, process::Command, time::Duration};
+use std::{fs, path::Path, process::Command, sync::Arc, time::Duration};
 use twilight_core::{
-    TwilightRuntime, TwilightRuntimeConfig,
+    LanguagePreference, TwilightRuntime, TwilightRuntimeConfig,
     twilight_db::{
         self,
         music_identity::{self, review},
     },
 };
-#[test]
-fn provider_identification_and_metadata_update() {
+fn offline_test(name: &str, test: impl Future<Output = ()>) {
     if std::env::var_os("TWILIGHT_METADATA_INTEGRATION_CHILD").is_none() {
         assert!(
             Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "provider_identification_and_metadata_update",
-                    "--nocapture"
-                ])
+                .args(["--exact", name, "--nocapture"])
                 .env("TWILIGHT_METADATA_INTEGRATION_CHILD", "1")
                 .env("TWILIGHT_METADATA_ENABLED", "1")
                 .env("TWILIGHT_METADATA_PUBLIC_SERVICE_APPROVED", "0")
@@ -38,7 +33,75 @@ fn provider_identification_and_metadata_update() {
         .worker_threads(3)
         .build()
         .unwrap()
-        .block_on(exercise())
+        .block_on(test)
+}
+
+#[test]
+fn provider_identification_and_metadata_update() {
+    offline_test("provider_identification_and_metadata_update", exercise())
+}
+
+#[test]
+fn archive_retry_uses_current_sources() {
+    offline_test("archive_retry_uses_current_sources", async {
+        let tmp = tempfile::tempdir().unwrap();
+        let (rt, _, entity) = fixture(tmp.path()).await;
+        let retry = || rt.change_metadata_task("retry", json!({"entityId":entity}));
+        let retry_sources = || {
+            rt.app()
+                .db()
+                .read(|db| {
+                    let mut query = db.prepare(
+                        "SELECT json_extract(j.payload, '$.provider') FROM metadata_demands d
+                         JOIN metadata_jobs j ON j.id=d.job_id
+                         WHERE j.entity_id=? AND d.batch_id LIKE 'retry:%' ORDER BY 1",
+                    )?;
+                    Ok(query
+                        .query_map([&entity], |row| row.get::<_, String>(0))?
+                        .collect::<Result<Vec<_>, _>>()?)
+                })
+                .unwrap()
+        };
+        let select = |ids: &[&str]| {
+            rt.app()
+                .update_settings(|s| {
+                    s.language = LanguagePreference::ZhCn;
+                    let prefs = &mut s.music_identification;
+                    prefs.set_scope(false, false);
+                    prefs.set_scope(true, false);
+                    prefs.sources = ids.iter().map(|id| id.to_string()).collect();
+                })
+                .unwrap();
+        };
+
+        // A blocked public source and a songs-only provider cannot identify this album.
+        select(&["musicbrainz", "platform.songsonly"]);
+        let notice = retry().await.unwrap();
+        assert!(retry_sources().is_empty());
+        assert!(notice.contains("可用"), "{notice}");
+        select(&[]);
+        let notice = retry().await.unwrap();
+        assert!(notice.contains("选择资料源"), "{notice}");
+        assert!(retry_sources().is_empty());
+
+        // Both platforms are registered. Only the checked one may join each batch,
+        // even with both automatic scheduling scopes off.
+        select(&[
+            "platform.fixture",
+            "musicbrainz",
+            "discogs",
+            "platform.songsonly",
+        ]);
+        retry().await.unwrap();
+        assert_eq!(retry_sources(), ["platform.fixture"]);
+        select(&["platform.alternate"]);
+        retry().await.unwrap();
+        assert_eq!(retry_sources(), ["platform.alternate", "platform.fixture"]);
+        select(&[]);
+        retry().await.unwrap();
+        assert_eq!(retry_sources(), ["platform.alternate", "platform.fixture"]);
+        rt.shutdown_async().await.unwrap();
+    })
 }
 async fn settled(rt: &TwilightRuntime, entity: &str, kind: &str) -> Value {
     let until = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -62,15 +125,17 @@ async fn settled(rt: &TwilightRuntime, entity: &str, kind: &str) -> Value {
         tokio::time::sleep(Duration::from_millis(30)).await;
     }
 }
-async fn exercise() {
-    let tmp = tempfile::tempdir().unwrap();
-    let plugin = tmp.path().join("plugins/fixture");
+async fn fixture(root: &Path) -> (Arc<TwilightRuntime>, TwilightRuntimeConfig, String) {
+    let plugin = root.join("plugins/fixture");
     fs::create_dir_all(&plugin).unwrap();
     fs::write(plugin.join("plugin.json"),json!({"id":"com.example.metadatafixture","name":"Metadata fixture","version":"1.0.0","description":"Test","author":"Test","license":"MIT","type":["provider"],"main":"index.js","engines":{"twilightEcho":">=0.20.0"},"apiVersion":4,"permissions":["network"]}).to_string()).unwrap();
-    fs::write(plugin.join("index.js"),r#"let reads=0,aborted=0;module.exports={async activate(ctx){await ctx.twilight.mediaProviders.register({id:'fixture',name:'Fixture',capabilities:['search'],async searchAlbums(){return {items:[{id:'edition',name:'Album',artist:'Artist'}],total:1}},async searchSongs(){return {reads,aborted}},async fetchAlbumMetadata(id,context){reads++;if(reads===3)await new Promise(resolve=>context.signal.addEventListener('abort',()=>{aborted++;resolve()},{once:true}));return {status:'ok',metadata:{schemaVersion:1,provider:'fixture',kind:'release',id,name:'Album',texts:[{field:'introduction',value:'Archive notes from fixture',language:'en',url:'https://example.org/edition',revision:'3',attribution:'Publisher',license:'local',licenseUrl:''}]}}}});}}"#).unwrap();
-    let mut config = TwilightRuntimeConfig::isolated(tmp.path().join("profile"), None);
-    config.plugins_dir = Some(tmp.path().join("plugins"));
-    config.bundled_plugins_dir = Some(tmp.path().join("absent"));
+    fs::write(plugin.join("index.js"),r#"let reads=0,aborted=0;module.exports={async activate(ctx){
+        await ctx.twilight.mediaProviders.register({id:'alternate',name:'Alternate',capabilities:['search'],async searchAlbums(){return {items:[],total:0}}});
+        await ctx.twilight.mediaProviders.register({id:'songsonly',name:'Songs only',capabilities:['search'],async searchSongs(){return {items:[],total:0}}});
+        await ctx.twilight.mediaProviders.register({id:'fixture',name:'Fixture',capabilities:['search'],async searchAlbums(){return {items:[{id:'edition',name:'Album',artist:'Artist'}],total:1}},async searchSongs(){return {reads,aborted}},async fetchAlbumMetadata(id,context){reads++;if(reads===3)await new Promise(resolve=>context.signal.addEventListener('abort',()=>{aborted++;resolve()},{once:true}));return {status:'ok',metadata:{schemaVersion:1,provider:'fixture',kind:'release',id,name:'Album',texts:[{field:'introduction',value:'Archive notes from fixture',language:'en',url:'https://example.org/edition',revision:'3',attribution:'Publisher',license:'local',licenseUrl:''}]}}}});}}"#).unwrap();
+    let mut config = TwilightRuntimeConfig::isolated(root.join("profile"), None);
+    config.plugins_dir = Some(root.join("plugins"));
+    config.bundled_plugins_dir = Some(root.join("absent"));
     config.auto_activate_bundled_providers = false;
     let rt = TwilightRuntime::bootstrap(config.clone()).await.unwrap();
     rt.set_plugin_enabled("com.example.metadatafixture", true)
@@ -104,9 +169,26 @@ async fn exercise() {
     .unwrap();
     // This fixture inserts records directly rather than running a scanner transaction.
     // Materialize their catalog identities just as the import/backfill worker does.
-    while !twilight_db::local_catalog::backfill_batch(db,200).unwrap().complete{}
+    while !twilight_db::local_catalog::backfill_batch(db, 200)
+        .unwrap()
+        .complete
+    {}
     let entity:String=db.read(|c|Ok(c.query_row("SELECT release_id FROM catalog_sources WHERE track_id='track' AND availability='indexed'",[],|r|r.get(0))?)).unwrap();
+    (rt, config, entity)
+}
+async fn exercise() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (rt, config, entity) = fixture(tmp.path()).await;
+    let db = rt.app().db();
     let first = rt.identify_requested_entity(&entity).await.unwrap();
+    // Explicit identity searches are independent of the archive's retry policy.
+    assert!(
+        first["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|job| job["provider"] == "platform.alternate")
+    );
     assert!(
         first["jobs"].as_array().is_some_and(|j| j.len() >= 3),
         "{first}"
