@@ -2481,6 +2481,111 @@ bool bufferHasSampleAbove(const std::vector<float>& samples, float threshold) {
   return std::any_of(samples.begin(), samples.end(), [threshold](float sample) { return sample > threshold; });
 }
 
+void testPcmToDsdWireContinuityAndClock() {
+  for (const bool native : {false, true}) {
+    for (const auto mode : {PcmToDsdMode::Dsd64, PcmToDsdMode::Dsd128, PcmToDsdMode::Dsd256}) {
+      const int multiplier = pcmToDsdModeRateMultiplier(mode);
+      const int rate = !native && multiplier == 128 ? 48000 : 44100;
+      const int wireRate = rate * multiplier / (native ? 8 : 16);
+      const auto render = [&](const std::vector<size_t>& blocks) {
+        g_backendRegistry.reset();
+        AudioPipeline pipeline;
+        OutputConfig config;
+        config.pcmToDsdMode = mode;
+        config.dsdMutePreRollFrames = config.dsdMutePostRollFrames = 0;
+        std::string error;
+        assert(pipeline.setOutputConfig(config, &error));
+        assert(pipeline.play(rate == 48000 ? "pcm-48k.flac" : "pcm.flac", 0.0,
+            native ? "asio" : "wasapi-exclusive", "auto", 1.0, "{}", &error) == TAE_RESULT_OK);
+        const auto backend = waitForLatestStartedBackendState();
+        assert(backend && backend->typedStarted);
+        const auto status = pipeline.status();
+        const auto& out = status.outputInfo;
+        assert(status.stream.sourceFormat.sampleRate == rate && status.stream.sourceFormat.bitDepth == 24);
+        assert(status.stream.decodedFormat.sampleRate == rate);
+        assert(out.dsdMode == (native ? "native" : "dop") && out.actualDsdRate == multiplier);
+        assert(out.dsdConversion == "pcm-to-dsd" && out.perfectReasonCode == "pcm_to_dsd");
+        assert(!out.outputPerfect && !out.sourceExact && !out.diagnostics.processingBypassed);
+        assert(out.diagnostics.semanticSampleRate == rate * multiplier);
+        std::vector<uint8_t> all;
+        size_t sent = 0;
+        for (size_t frames : blocks) {
+          const auto bytes = renderBackendTypedBytes(backend, frames);
+          all.insert(all.end(), bytes.begin(), bytes.end());
+          sent += frames;
+          assert(std::abs(pipeline.status().positionSeconds - static_cast<double>(sent) / wireRate) < 1e-9);
+        }
+        pipeline.stop();
+        return all;
+      };
+      const auto aligned = render({256, 256, 256, 256});
+      const auto split = render({1, 2, 255, 7, 257, 502});
+      assert(split == aligned);
+      assert(std::any_of(split.begin(), split.end(), [](uint8_t byte) {
+        return byte != 0x96 && byte != 0x05 && byte != 0xfa;
+      }));
+      if (!native) {
+        for (size_t frame = 0; frame < 1024; ++frame) {
+          const int marker = frame % 2 ? 0xfa : 0x05;
+          assert(split[frame * 6 + 2] == marker && split[frame * 6 + 5] == marker);
+        }
+      }
+    }
+  }
+}
+
+void testPcmToDsdRuntimeControlsAndFallback() {
+  {
+    EngineHarness harness;
+    AudioPipeline pipeline;
+    OutputConfig config;
+    config.routingMode = ChannelRoutingMode::MonoToStereo;
+    config.pcmToDsdMode = PcmToDsdMode::Dsd64;
+    config.dsdMutePreRollFrames = config.dsdMutePostRollFrames = 0;
+    std::string error;
+    assert(pipeline.setOutputConfig(config, &error));
+    assert(pipeline.play("pcm-mono-16.flac", 0.0, "wasapi-exclusive", "auto", 1.0, "{}", &error) == TAE_RESULT_OK);
+    const auto backend = waitForLatestStartedBackendState();
+    assert(backend && backend->outputConfig.routingMode == ChannelRoutingMode::Auto);
+    assert(backend->openedFormat.channelCount == 2 && backend->openedFormat.sampleRate == 192000);
+    assert(pipeline.status().stream.decodedFormat.channelCount == 1);
+    const auto bytes = renderBackendTypedBytes(backend, 1024);
+    for (size_t offset = 0; offset < bytes.size(); offset += 6)
+      assert(std::memcmp(&bytes[offset], &bytes[offset + 3], 3) == 0);
+  }
+  {
+    EngineHarness harness;
+    auto& engine = harness.engine();
+    assert(engine.setOutputConfig(R"({"pcmToDsdMode":"dsd64"})") == TAE_RESULT_OK);
+    assert(engine.play("pcm.flac", 0.0) == TAE_RESULT_OK);
+    assertLatestPlaybackContains(engine, R"("dsdConversion":"pcm-to-dsd")");
+    assert(engine.setVolume(0.7) == TAE_RESULT_OK);
+    assert(engine.setDspConfig(kUnityGainProcessingConfigJson) == TAE_RESULT_OK);
+    assert(g_backendRegistry.snapshots().size() == 1);
+    assertLatestPlaybackContains(engine, R"("perfectReasonCode":"pcm_to_dsd")");
+    assert(engine.setPlaybackRate(1.25) == TAE_RESULT_OK);
+    assertLatestPlaybackContains(engine, R"("dsdConversionReason":"playback_rate_not_unity")");
+    assert(engine.setPlaybackRate(1.0) == TAE_RESULT_OK);
+    assertLatestPlaybackContains(engine, R"("dsdMode":"dop")");
+    assert(engine.setOutputConfig(R"({"pcmToDsdMode":"off"})") == TAE_RESULT_OK);
+    assertLatestPlaybackContains(engine, R"("dsdMode":"pcm")");
+    assertLatestPlaybackContains(engine, R"("dsdConversion":"exact")");
+  }
+  for (const auto failure : {FakeDopBehavior::Proven, FakeDopBehavior::Unproven, FakeDopBehavior::CandidateAfterStart}) {
+    const bool shared = failure == FakeDopBehavior::Proven;
+    EngineHarness harness;
+    auto& engine = harness.engine();
+    if (shared) assert(engine.setOutputBackend("wasapi") == TAE_RESULT_OK);
+    else g_fakeDopBehavior = failure;
+    assert(engine.setOutputConfig(R"({"pcmToDsdMode":"dsd64"})") == TAE_RESULT_OK);
+    assert(engine.play("pcm.flac", 0.0) == TAE_RESULT_OK);
+    assertLatestPlaybackContains(engine, R"("dsdMode":"pcm")");
+    assertLatestPlaybackContains(engine, R"("dsdConversion":"pcm-fallback")");
+    assertLatestPlaybackContains(engine, shared ? "pcm_to_dsd_transport_unavailable" : "DoP backend could not prove");
+    assert(g_backendRegistry.snapshots().size() == (shared ? 1u : 2u));
+  }
+}
+
 void testDsd64StartsOnDop() {
   EngineHarness harness;
   auto& engine = harness.engine();
@@ -6168,6 +6273,8 @@ static void runUsbDirectCases() {
 
 int main() {
   if (std::getenv("TAE_RUNTIME_DSD_ROUTE_ONLY")) {
+    RUN_RUNTIME_CASE(testPcmToDsdWireContinuityAndClock());
+    RUN_RUNTIME_CASE(testPcmToDsdRuntimeControlsAndFallback());
     for (const std::string mode : {"auto", "dop", "native"})
       RUN_RUNTIME_CASE(testDsdKeepsSelectedWasapiDevice(mode));
     RUN_RUNTIME_CASE(testDsdRouteOverrideCarriesNativeDsdOffMainBackend());
@@ -6293,6 +6400,8 @@ int main() {
   RUN_RUNTIME_CASE(testClockSnapshotCannotUndoCompletedDopReroute());
   RUN_RUNTIME_CASE(testIdleClockWakesPromptlyOnPlayAndShutdown());
   RUN_RUNTIME_CASE(testDisabledStateEventsSkipPlaybackSnapshots());
+  RUN_RUNTIME_CASE(testPcmToDsdWireContinuityAndClock());
+  RUN_RUNTIME_CASE(testPcmToDsdRuntimeControlsAndFallback());
   RUN_RUNTIME_CASE(testDsd64StartsOnDop());
   RUN_RUNTIME_CASE(testPcmTypedPassthroughKeepsTypedPathDuringTransientDecoderLag());
   RUN_RUNTIME_CASE(testPcmTypedPassthroughIsOutputPerfect());

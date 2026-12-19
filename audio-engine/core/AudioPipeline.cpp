@@ -201,6 +201,13 @@ bool backendCanAttemptNativeDsd(const std::string& backendId) {
   return backendId == "asio" || backendId == "alsa" || backendId == "usb-direct" || backendId == "bridge-stream";
 }
 
+// The PCM router runs before the modulator. A backend must see the resulting
+// channels as a typed stream, never try to mix the DSD bytes a second time.
+OutputConfig dsdWireConfig(OutputConfig config) {
+  config.routingMode = ChannelRoutingMode::Auto;
+  return config;
+}
+
 bool backendCanTypedPassthrough(const std::string& backendId) {
   return backendId == "asio" || backendId == "wasapi-exclusive" || backendId == "coreaudio-exclusive" || backendId == "usb-direct";
 }
@@ -543,7 +550,7 @@ NativeDsdRuntimeFacts buildNativeDsdAttemptFacts(
 
 int positionSampleRateForStream(const AudioStreamInfo& stream, const AudioFormat& outputFormat) {
   if (stream.isDsd && stream.dsdMode == DsdMode::Native && stream.decodedFormat.sampleRate > 0) {
-    return stream.decodedFormat.sampleRate;
+    return stream.generatedDsdSampleRate > 0 ? stream.generatedDsdSampleRate : stream.decodedFormat.sampleRate;
   }
   return outputFormat.sampleRate;
 }
@@ -3052,6 +3059,7 @@ TAE_Result AudioPipeline::playInternal(
   }
 
   bool pcmToDsdPath = false;
+  std::string pcmToDsdFallbackReason;
   if (!active) {
     active = makeDecodeStream(std::atomic_load(&inputFactory_));
     if (!active->openSource(item, error)) {
@@ -3114,12 +3122,26 @@ TAE_Result AudioPipeline::playInternal(
 
     const int pcmToDsdMultiplier =
         !active->stream.isDsd ? pcmToDsdModeRateMultiplier(outputConfig.pcmToDsdMode) : 0;
-    const bool wantPcmToDsd = pcmToDsdMultiplier > 0 && requestedPcmFormat.sampleRate > 0 &&
-                             requestedPcmFormat.channelCount > 0;
+    bool wantPcmToDsd = pcmToDsdMultiplier > 0;
+    if (wantPcmToDsd) {
+      PcmToDsdModulatorConfig config;
+      config.inputSampleRate = requestedPcmFormat.sampleRate;
+      config.channelCount = requestedPcmFormat.channelCount;
+      config.targetDsdRate = pcmToDsdMultiplier;
+      if (!allowNativeDsd && !allowDop) {
+        // A rejected carrier has already been tried. Do not reopen it recursively.
+        pcmToDsdFallbackReason = forcedDsdFallbackReason;
+        wantPcmToDsd = false;
+      } else if (std::abs(requestedPlaybackRate - 1.0) > kUnityVolumeEpsilon) {
+        pcmToDsdFallbackReason = "playback_rate_not_unity";
+        wantPcmToDsd = false;
+      } else if (!pcmToDsdModulator_.configure(config, &pcmToDsdFallbackReason)) {
+        wantPcmToDsd = false;
+      }
+    }
 
     // PCM->DSD upconversion is a DSD wire path, so it honors the compatibility
     // route when the user opted in. Plain PCM always stays on the main route.
-    // PCM->DSD only uses the separate route when enabled for upconversion.
     const bool pcmToDsdUsesOverride =
         wantPcmToDsd && dsdRouteActive && dsdRoute.applyToPcmToDsd;
     const std::string pcmStageBackendId = pcmToDsdUsesOverride ? dsdBackendId : backendId;
@@ -3134,7 +3156,7 @@ TAE_Result AudioPipeline::playInternal(
       }
       output->setUsbPcmPolicy(usbPcmPolicy_);
       output->setUsbDirectHost(usbDirectHost_);
-      return output->setOutputConfig(outputConfig, error);
+      return output->setOutputConfig(wantPcmToDsd ? dsdWireConfig(outputConfig) : outputConfig, error);
     };
 
     if (!createPcmStageBackend(pcmStageBackendId)) {
@@ -3142,8 +3164,7 @@ TAE_Result AudioPipeline::playInternal(
     }
 
     if (wantPcmToDsd) {
-      const int baseRate = (requestedPcmFormat.sampleRate % 48000 == 0) ? 48000 : 44100;
-      const int dsdSampleRate = baseRate * pcmToDsdMultiplier;
+      const int dsdSampleRate = pcmToDsdModulator_.dsdSampleRate();
       AudioFormat requestedNativeDsd;
       requestedNativeDsd.sampleRate = dsdSampleRate;
       requestedNativeDsd.channelCount = requestedPcmFormat.channelCount;
@@ -3152,7 +3173,7 @@ TAE_Result AudioPipeline::playInternal(
 
       std::string pcmToDsdError;
       bool opened = false;
-      if (backendCanAttemptNativeDsd(pcmStageBackendId) &&
+      if (allowNativeDsd && backendCanAttemptNativeDsd(pcmStageBackendId) &&
           output->open(pcmStageDeviceId, requestedNativeDsd, &pcmToDsdError)) {
         outputFormat = output->outputFormat();
         const NativeDsdRuntimeFacts nativeFacts = output->nativeDsdRuntimeFacts();
@@ -3168,7 +3189,7 @@ TAE_Result AudioPipeline::playInternal(
       if (!opened) {
         const auto dopCarrier =
             dopCarrierFormatForDsd(pcmToDsdMultiplier, dsdSampleRate, requestedPcmFormat.channelCount);
-        if (dopCarrier.has_value() && backendCanAttemptDop(pcmStageBackendId)) {
+        if (allowDop && dopCarrier.has_value() && backendCanAttemptDop(pcmStageBackendId)) {
           AudioFormat requestedDop = *dopCarrier;
           requestedDop.sampleFormat = AudioSampleFormat::Int24Interleaved;
           if (output->open(pcmStageDeviceId, requestedDop, &pcmToDsdError)) {
@@ -3186,12 +3207,15 @@ TAE_Result AudioPipeline::playInternal(
       }
       if (!opened) {
         // Fall through to ordinary PCM open when the device cannot take DSD/DoP.
+        wantPcmToDsd = false;
+        pcmToDsdFallbackReason = !pcmToDsdError.empty() ? pcmToDsdError :
+            (!forcedDsdFallbackReason.empty() ? forcedDsdFallbackReason : "pcm_to_dsd_transport_unavailable");
         pcmToDsdPath = false;
         nativeDsdPath = false;
         dopPath = false;
         // Plain PCM must never be pushed through the compatibility route; the
         // proxy device exists only to carry DSD. Rebuild on the main backend.
-        if (pcmToDsdUsesOverride && pcmStageBackendId != backendId) {
+        if ((pcmToDsdUsesOverride && pcmStageBackendId != backendId) || outputConfig.routingMode != ChannelRoutingMode::Auto) {
           output.reset();
           if (!createPcmStageBackend(backendId)) {
             return output ? TAE_RESULT_INVALID_ARGUMENT : TAE_RESULT_BACKEND_UNAVAILABLE;
@@ -3263,31 +3287,7 @@ TAE_Result AudioPipeline::playInternal(
       return TAE_RESULT_BACKEND_UNAVAILABLE;
     }
     if (pcmToDsdPath) {
-      PcmToDsdModulatorConfig modulatorConfig;
-      modulatorConfig.inputSampleRate = decodeFormat.sampleRate;
-      modulatorConfig.channelCount = decodeFormat.channelCount;
-      modulatorConfig.targetDsdRate = pcmToDsdMultiplier;
-      modulatorConfig.bitOrder = DsdBitOrder::MsbFirst;
-      std::string modulatorError;
-      if (!pcmToDsdModulator_.configure(modulatorConfig, &modulatorError)) {
-        if (error) *error = modulatorError.empty() ? "PCM to DSD modulator configure failed" : modulatorError;
-        output->close();
-        return TAE_RESULT_INTERNAL_ERROR;
-      }
-      if (dopPath) {
-        DopPackerConfig dopConfig;
-        dopConfig.channelCount = decodeFormat.channelCount;
-        dopConfig.dsdRate = pcmToDsdMultiplier;
-        dopConfig.sourceSampleRate = pcmToDsdModulator_.dsdSampleRate();
-        dopConfig.bitOrder = DsdBitOrder::MsbFirst;
-        // process() writes per-channel planar bytes matching DSF planar blocks.
-        dopConfig.packing = DsdPacking::DsfPlanarBlocks;
-        dopConfig.outputFormat = outputFormat.sampleFormat;
-        if (!pcmToDsdDopPacker_.configure(dopConfig, error)) {
-          output->close();
-          return TAE_RESULT_INTERNAL_ERROR;
-        }
-      }
+      active->stream.generatedDsdSampleRate = pcmToDsdModulator_.dsdSampleRate();
       active->stream.dsdMode = nativeDsdPath ? DsdMode::Native : DsdMode::Dop;
       active->stream.isDsd = true;
       active->stream.dsdRate = pcmToDsdMultiplier;
@@ -3488,14 +3488,6 @@ TAE_Result AudioPipeline::playInternal(
       }
       outputInfo_.diagnostics.typedRawPath = dopPath || nativeDsdPath;
       outputInfo_.diagnostics.processingBypassed = dopPath || nativeDsdPath;
-    } else if (pcmToDsdPath) {
-      // PCM->DSD upconversion: the source is PCM, so the DSD branch above is
-      // skipped, but the wire path is still DSD and may use the override route.
-      outputInfo_.diagnostics.dsdRouteOverrideActive = dsdRouteOverrideUsed;
-      if (dsdRouteOverrideUsed) {
-        outputInfo_.diagnostics.dsdRouteBackend = dsdBackendId;
-        outputInfo_.diagnostics.dsdRouteDevice = dsdDeviceId;
-      }
     } else {
       // Plain PCM: only the pipeline knows whether the decoder's integer samples
       // reach the device untouched, so the backend cannot report this on its own.
@@ -3552,27 +3544,30 @@ TAE_Result AudioPipeline::playInternal(
     spectrum_.prepare(decodeFormat_, visualizationFftResolutionForConfig(dspConfig_.fftResolution));
     spectrum_.prepareOscilloscope(2048);
     spectrum_.setEnabled(dspConfig_.fftEnabled && visualizationDemand_);
-    outputMeter_.prepare(pcmToDsdPath ? decodeFormat_ : outputFormat_);
+    AudioFormat meterFormat = pcmToDsdPath ? decodeFormat_ : outputFormat_;
+    meterFormat.channelCount = outputFormat_.channelCount;
+    outputMeter_.prepare(meterFormat);
     gaplessEnabled_ = gaplessEnabled && !dopPath && !nativeDsdPath && !pcmToDsdPath;
     dopPathActive_ = dopPath;
     nativeDsdPathActive_ = nativeDsdPath;
     pcmToDsdPathActive_ = pcmToDsdPath;
+    pcmToDsdFallbackReason_ = std::move(pcmToDsdFallbackReason);
     typedPassthroughActive_ = pcmToDsdPath || activeStream_->typedPassthrough;
     activeUsesPreloadDspChain_ = false;
     const size_t maxRenderFrames = outputInfo_.bufferSizeFrames > 0
                                        ? static_cast<size_t>(outputInfo_.bufferSizeFrames)
                                        : static_cast<size_t>(std::max(1, std::max(1, decodeFormat_.sampleRate) / 100));
     if (pcmToDsdPathActive_) {
-      const size_t channels = static_cast<size_t>(std::max(1, decodeFormat_.channelCount));
+      const size_t channels = static_cast<size_t>(pcmToDsdModulator_.channelCount());
       pcmToDsdFloatScratch_.assign(maxRenderFrames * channels, 0.0f);
-      const size_t bytesPerChannel = pcmToDsdModulator_.outputBytesPerChannel(maxRenderFrames);
+      // Leave one PCM frame of space for a partial packet from the last callback.
+      const size_t bytesPerChannel = pcmToDsdModulator_.outputBytesPerChannel(maxRenderFrames + 1);
       pcmToDsdPlanarBytes_.assign(bytesPerChannel * channels, 0);
       pcmToDsdChannelPtrs_.resize(channels);
       for (size_t channel = 0; channel < channels; ++channel) {
         pcmToDsdChannelPtrs_[channel] = pcmToDsdPlanarBytes_.data() + channel * bytesPerChannel;
       }
-      pcmToDsdModulator_.reset();
-      if (dopPathActive_) pcmToDsdDopPacker_.reset();
+      pcmToDsdPendingBytes_ = 0;
     }
     prepareRenderScratchLocked(maxRenderFrames);
     if (activeStream_) activeStream_->prepareFloatReadScratch(maxRenderFrames);
@@ -4119,6 +4114,7 @@ TAE_Result AudioPipeline::stopUnlocked() {
     dopPathActive_ = false;
     nativeDsdPathActive_ = false;
     pcmToDsdPathActive_ = false;
+    pcmToDsdFallbackReason_.clear();
     typedPassthroughActive_ = false;
     pcmToDsdFloatScratch_.clear();
     pcmToDsdPlanarBytes_.clear();
@@ -4731,7 +4727,7 @@ bool AudioPipeline::setOutputConfig(const OutputConfig& config, std::string* err
   if (!output_ || !outputTopologyChanged(backendId_, previousConfig, config)) {
     outputConfig_ = config;
     applyRoutingLocked(config);
-    if (output_ && !output_->setOutputConfig(config, error)) {
+    if (output_ && !output_->setOutputConfig(pcmToDsdPathActive_ ? dsdWireConfig(config) : config, error)) {
       outputConfig_ = previousConfig;
       applyRoutingLocked(previousConfig);
       return false;
@@ -4797,7 +4793,7 @@ bool AudioPipeline::setOutputConfig(const OutputConfig& config, std::string* err
   const auto reopen = [&](const OutputConfig& nextConfig, std::string* reopenError) {
     output->stop();
     output->close();
-    if (!output->setOutputConfig(nextConfig, reopenError)) return false;
+    if (!output->setOutputConfig(pcmToDsdPathActive_ ? dsdWireConfig(nextConfig) : nextConfig, reopenError)) return false;
     if (!output->open(deviceId, requestedFormat, reopenError)) return false;
     lock.lock();
     refreshOpenedOutputLocked(output);
@@ -5364,7 +5360,17 @@ PipelineStatus AudioPipeline::buildStatusLocked() {
   backendInfo.dsdRatePolicy = outputInfo_.dsdRatePolicy;
   backendInfo.dsdConversion = outputInfo_.dsdConversion;
   backendInfo.dsdConversionReason = outputInfo_.dsdConversionReason;
-  if (stream_.isDsd) {
+  if (pcmToDsdPathActive_) {
+    auto& d = backendInfo.diagnostics;
+    d.dsdTransport = dopPathActive_ ? "dop" : "native";
+    d.dsdSourcePacking.clear();
+    d.dsdSourceBitOrder.clear();
+    d.semanticSampleRate = stream_.generatedDsdSampleRate;
+    if (d.transportSampleRate <= 0)
+      d.transportSampleRate = dopPathActive_ ? outputFormat_.sampleRate : stream_.generatedDsdSampleRate / 8;
+    d.typedRawPath = true;
+    d.processingBypassed = false;
+  } else if (stream_.isDsd) {
     backendInfo.diagnostics.dsdSourceBitOrder = outputInfo_.diagnostics.dsdSourceBitOrder;
     backendInfo.diagnostics.dsdSourcePacking = outputInfo_.diagnostics.dsdSourcePacking;
     if (backendInfo.diagnostics.dsdTransport.empty()) {
@@ -5377,9 +5383,7 @@ PipelineStatus AudioPipeline::buildStatusLocked() {
     backendInfo.diagnostics.typedRawPath = typedPassthroughActive_;
     backendInfo.diagnostics.processingBypassed = typedPassthroughActive_;
   }
-  // The compatibility route is decided by the pipeline; the backend cannot know
-  // it. Copy unconditionally: PCM->DSD upconversion uses the route while its
-  // source stream is PCM (stream_.isDsd == false).
+  // The pipeline, not the backend, selects the DSD compatibility route.
   backendInfo.diagnostics.dsdRouteOverrideActive = outputInfo_.diagnostics.dsdRouteOverrideActive;
   backendInfo.diagnostics.dsdRouteBackend = outputInfo_.diagnostics.dsdRouteBackend;
   backendInfo.diagnostics.dsdRouteDevice = outputInfo_.diagnostics.dsdRouteDevice;
@@ -5633,6 +5637,29 @@ bool AudioPipeline::processingForcesDsdPcmFallback() const {
 
 bool AudioPipeline::needsPcmFallback(std::string* reason) const {
   std::lock_guard lock(mutex_);
+  // Volume and DSP are applied before modulation, so they do not invalidate
+  // generated DSD. Time stretching is available only on the PCM render path.
+  if (pcmToDsdPathActive_) {
+    if (std::abs(loadAtomicDouble(requestedPlaybackRateBits_) - 1.0) > kUnityVolumeEpsilon) {
+      if (reason) *reason = "playback_rate_not_unity";
+      return true;
+    }
+    if (dopPathActive_ && output_) {
+      const auto facts = output_->dopRuntimeFacts();
+      if (dopRuntimeFactsRequirePcmFallback(facts)) {
+        if (reason) *reason = dopPcmFallbackReason(facts);
+        return true;
+      }
+    }
+    if (nativeDsdPathActive_ && output_) {
+      const auto facts = output_->nativeDsdRuntimeFacts();
+      if (nativeDsdRuntimeFactsRequirePcmFallback(facts)) {
+        if (reason) *reason = nativeDsdPcmFallbackReason(facts);
+        return true;
+      }
+    }
+    return false;
+  }
   const bool processingActive =
       dspStatus_.dspActive || dspStatus_.replayGainActive || dspStatus_.eqActive || dspStatus_.convolverActive ||
       dspStatus_.crossfeedActive || dspStatus_.nativeDspActive || dspStatus_.crossfadeActive ||
@@ -5804,8 +5831,8 @@ bool AudioPipeline::updatePerfectLocked() {
   evaluation.decodedFormat = stream_.decodedFormat;
   evaluation.outputFormat = semanticOutputFormat;
   evaluation.sourceLossless = stream_.sourceLossless;
-  evaluation.sourceDsd = stream_.isDsd;
-  if (stream_.isDsd) {
+  evaluation.sourceDsd = stream_.isDsd && !pcmToDsdPathActive_;
+  if (evaluation.sourceDsd) {
     evaluation.dsdMode = stream_.dsdMode;
     evaluation.dsdRate = stream_.dsdRate;
     if (stream_.dsdMode == DsdMode::Dop) {
@@ -5868,8 +5895,17 @@ bool AudioPipeline::updatePerfectLocked() {
   outputInfo_.channelRoutingMode = channelRoutingModeToString(outputConfig_.routingMode);
   outputInfo_.perfectReasonCode = result.perfectReasonCode;
   outputInfo_.perfectReason = result.perfectReason;
-  if (outputInfo_.actualDsdRate > 0 && outputInfo_.dsdRate > 0 &&
-      outputInfo_.actualDsdRate < outputInfo_.dsdRate) {
+  if (pcmToDsdPathActive_) {
+    outputInfo_.sourceExact = false;
+    outputInfo_.resampled = true;
+    outputPerfect_ = outputInfo_.outputPerfect = false;
+    outputInfo_.dsdConversion = "pcm-to-dsd";
+    outputInfo_.perfectReasonCode = "pcm_to_dsd";
+    outputInfo_.perfectReason = "PCM → DSD" + std::to_string(stream_.dsdRate) + " (SDM)";
+  } else if (!pcmToDsdFallbackReason_.empty()) {
+    outputInfo_.dsdConversion = "pcm-fallback";
+    outputInfo_.dsdConversionReason = pcmToDsdFallbackReason_;
+  } else if (dsdDownrated) {
     outputInfo_.sourceExact = false;
     outputInfo_.resampled = true;
     outputInfo_.outputPerfect = false;
@@ -6207,10 +6243,99 @@ void AudioPipeline::prepareRenderScratchLocked(size_t maxFrames) {
   typedVisualizationScratch_.resize(outputSamples);
 
   // WSOLA grain buffers (prepared for current output format on the control path).
-  const int sampleRate = std::max(1, outputFormat_.sampleRate);
+  const int sampleRate = std::max(1, pcmToDsdPathActive_ ? decodeFormat_.sampleRate : outputFormat_.sampleRate);
   rateWsola_.prepare(static_cast<int>(outputChannels), sampleRate, frames);
   rateWsolaReady_ = true;
   resetRateResampler();
+}
+
+void AudioPipeline::renderPcmToDsd(PcmBlock& output, DecodeStream& active) {
+  const bool native = isDsdSampleFormat(output.format.sampleFormat);
+  const size_t frameBytes = audioFormatBytesPerFrame(output.format);
+  const int channels = pcmToDsdModulator_.channelCount();
+  if (!frameBytes || output.frames > output.byteSize / frameBytes) {
+    std::memset(output.data, 0, output.byteSize);
+    renderError_.store(true, std::memory_order_release);
+    return;
+  }
+  if (output.format.channelCount != channels || output.format.sampleFormat != renderOutputFormat_.sampleFormat ||
+      output.format.sampleRate != renderOutputFormat_.sampleRate) {
+    fillDsdTransportIdle(output, &renderDopMarkerIndex_);
+    renderError_.store(true, std::memory_order_release);
+    return;
+  }
+
+  const size_t bytesPerWireFrame = native ? 1 : 2;
+  const size_t bytesPerPcmFrame = pcmToDsdModulator_.outputBytesPerChannel(1);
+  const int inputChannels = renderDecodeFormat_.channelCount;
+  const size_t capacity = std::min(pcmToDsdFloatScratch_.size() / channels, routingScratch_.size() / inputChannels);
+  const auto routing = static_cast<ChannelRoutingMode>(renderRoutingMode_.load(std::memory_order_acquire));
+  const bool route = inputChannels != channels || routing != ChannelRoutingMode::Auto;
+  float* pcm = pcmToDsdFloatScratch_.data();
+  float* decoded = route ? routingScratch_.data() : pcm;
+  DspChain* dsp = renderActiveDspGraph_.load(std::memory_order_acquire);
+  const double volume = loadAtomicDouble(appliedVolumeBits_, std::memory_order_acquire);
+
+  // A callback need not end on a PCM sample boundary. Generate just enough
+  // whole PCM frames, retaining the unused bytes at the head of each plane.
+  size_t sent = 0;
+  while (sent < output.frames) {
+    const size_t remaining = (output.frames - sent) * bytesPerWireFrame;
+    const size_t needed = remaining - std::min(remaining, pcmToDsdPendingBytes_);
+    const size_t want = std::min(capacity, (needed + bytesPerPcmFrame - 1) / bytesPerPcmFrame);
+    const size_t read = want ? active.readFloat(decoded, want) : 0;
+    if (read) {
+      const size_t clips = dsp ? dsp->processAndCountClips(decoded, read) : 0;
+      auditionTransition_.process(decoded, read, inputChannels, renderDecodeFormat_.sampleRate,
+          dsp, dsp && dsp->auditionTransition());
+      if (route) {
+        channelRouter_.beginSource(active.routingSourceToken.load(std::memory_order_acquire));
+        channelRouter_.route(decoded, pcm, read, inputChannels, channels, routing);
+      }
+      if (std::abs(volume - 1.0) > kUnityVolumeEpsilon) {
+        for (size_t i = 0; i < read * channels; ++i) pcm[i] = static_cast<float>(pcm[i] * volume);
+      }
+      pauseFade_.process(pcm, read, channels);
+      outputMeter_.capture(pcm, read, channels, clips);
+      spectrum_.capture(pcm, read, channels);
+
+      std::array<uint8_t*, PcmToDsdModulator::kMaxChannels> dest;
+      for (int ch = 0; ch < channels; ++ch) dest[ch] = pcmToDsdChannelPtrs_[ch] + pcmToDsdPendingBytes_;
+      const size_t written = pcmToDsdModulator_.process(
+          pcm, read, dest.data(), pcmToDsdModulator_.outputBytesPerChannel(read));
+      if (!written) break;
+      pcmToDsdPendingBytes_ += written;
+    } else if (want && !native && pcmToDsdPendingBytes_ == 1 && active.drained()) {
+      // At 8x oversampling an odd final PCM frame supplies half a DoP word.
+      for (auto* plane : pcmToDsdChannelPtrs_) plane[1] = 0x96;
+      ++pcmToDsdPendingBytes_;
+    }
+
+    const size_t copied = render::packGeneratedDsd(
+        pcmToDsdChannelPtrs_.data(), pcmToDsdPendingBytes_, channels, pcmToDsdModulator_.bitOrder(),
+        output.format.sampleFormat, output.data + sent * frameBytes, output.byteSize - sent * frameBytes,
+        output.frames - sent, renderDopMarkerIndex_ + sent);
+    if (!copied && !read) break;
+    sent += copied;
+    const size_t consumed = copied * bytesPerWireFrame;
+    pcmToDsdPendingBytes_ -= consumed;
+    if (pcmToDsdPendingBytes_ && consumed) {
+      for (auto* plane : pcmToDsdChannelPtrs_) std::memmove(plane, plane + consumed, pcmToDsdPendingBytes_);
+    }
+  }
+  // Position counts emitted bits for Native, carrier frames for DoP. Neither
+  // the look-ahead above nor transport idle advances the playback clock.
+  renderedFrames_ += dsdRenderedFrameUnits(sent, output.format);
+  if (native) fillNativeDsdIdle(output, sent);
+  else finalizeDopCarrier(output, sent, &renderDopMarkerIndex_);
+  if (!sent) {
+    if (active.drained() && !pcmToDsdPendingBytes_) {
+      ended_ = true;
+      renderState_.store(pauseAtTrackEnd_.load(std::memory_order_acquire) ? PipelineState::Paused : PipelineState::Stopped,
+                         std::memory_order_release);
+    }
+    spectrum_.tryResetCapture();
+  }
 }
 
 size_t AudioPipeline::renderTyped(PcmBlock& output) {
@@ -6228,6 +6353,10 @@ size_t AudioPipeline::renderTyped(PcmBlock& output) {
   applyPendingControlCommands();
   if (renderDopMarkerResetRequested_.exchange(false, std::memory_order_acq_rel)) {
     renderDopMarkerIndex_ = 0;
+    if (renderPcmToDsdPathActive_.load(std::memory_order_acquire)) {
+      pcmToDsdPendingBytes_ = 0;
+      pcmToDsdModulator_.reset();
+    }
   }
 
   // Sampled before the stream pointers below; published back as the ACK by
@@ -6280,92 +6409,8 @@ size_t AudioPipeline::renderTyped(PcmBlock& output) {
     return typedPassthroughActive ? output.frames : 0;
   }
 
-  if (pcmToDsdPathActive && pcmToDsdModulator_.configured()) {
-    const AudioFormat decodeFormat = renderDecodeFormat_;
-    const int channels = std::max(1, decodeFormat.channelCount);
-    const int upsampleRatio = std::max(1, pcmToDsdModulator_.upsampleRatio());
-    size_t pcmFramesWanted = 0;
-    if (isDsdSampleFormat(output.format.sampleFormat)) {
-      // Backend frame unit is one DSD byte (8 bits) per channel.
-      pcmFramesWanted = (output.frames * 8) / static_cast<size_t>(upsampleRatio);
-    } else {
-      // DoP carrier: each sample packs 16 DSD bits → 2 DSD bytes.
-      pcmFramesWanted = (output.frames * 16) / static_cast<size_t>(upsampleRatio);
-    }
-    if (pcmFramesWanted == 0) {
-      fillDsdTransportIdle(output, &renderDopMarkerIndex_);
-      recordPerformance();
-      return output.frames;
-    }
-    const size_t scratchCapacity =
-        pcmToDsdFloatScratch_.size() / static_cast<size_t>(std::max(1, channels));
-    pcmFramesWanted = std::min(pcmFramesWanted, scratchCapacity);
-    if (pcmFramesWanted == 0 || pcmToDsdChannelPtrs_.size() < static_cast<size_t>(channels)) {
-      fillDsdTransportIdle(output, &renderDopMarkerIndex_);
-      recordPerformance();
-      return output.frames;
-    }
-
-    float* floatScratch = pcmToDsdFloatScratch_.data();
-    size_t filled = 0;
-    size_t clips = 0;
-    while (filled < pcmFramesWanted) {
-      const size_t want = pcmFramesWanted - filled;
-      float* segment = floatScratch + filled * static_cast<size_t>(channels);
-      size_t read = active->readFloat(segment, want);
-      if (read > 0) {
-        DspChain* activeDsp = renderActiveDspGraph_.load(std::memory_order_acquire);
-        if (activeDsp) clips += activeDsp->processAndCountClips(segment, read);
-        auditionTransition_.process(segment, read, decodeFormat.channelCount,
-            decodeFormat.sampleRate, activeDsp, activeDsp && activeDsp->auditionTransition());
-        const double volume = loadAtomicDouble(appliedVolumeBits_, std::memory_order_acquire);
-        if (std::abs(volume - 1.0) > kUnityVolumeEpsilon) {
-          for (size_t i = 0; i < read * static_cast<size_t>(channels); ++i) {
-            segment[i] = static_cast<float>(static_cast<double>(segment[i]) * volume);
-          }
-        }
-        filled += read;
-      }
-      if (read < want) break;
-    }
-
-    if (filled == 0) {
-      fillDsdTransportIdle(output, &renderDopMarkerIndex_);
-      if (active->drained()) {
-        ended_ = true;
-        renderState_.store(pauseAtTrackEnd_.load(std::memory_order_acquire) ? PipelineState::Paused : PipelineState::Stopped, std::memory_order_release);
-      }
-      spectrum_.tryResetCapture();
-      recordPerformance();
-      return output.frames;
-    }
-
-    pauseFade_.process(floatScratch, filled, channels);
-    outputMeter_.capture(floatScratch, filled, channels, clips);
-    spectrum_.capture(floatScratch, filled, channels);
-    const size_t bytesPerChannel = pcmToDsdModulator_.outputBytesPerChannel(filled);
-    const size_t written = pcmToDsdModulator_.process(
-        floatScratch, filled, pcmToDsdChannelPtrs_.data(), bytesPerChannel);
-    if (written == 0) {
-      fillDsdTransportIdle(output, &renderDopMarkerIndex_);
-      recordPerformance();
-      return output.frames;
-    }
-
-    renderedFrames_ += filled;
-    const size_t copyFrames = render::packGeneratedDsd(
-        pcmToDsdChannelPtrs_.data(), written, static_cast<size_t>(channels),
-        pcmToDsdModulator_.bitOrder(), output.format.sampleFormat,
-        static_cast<uint8_t*>(output.data), output.byteSize, output.frames, renderDopMarkerIndex_);
-    if (isDsdSampleFormat(output.format.sampleFormat)) {
-      if (copyFrames < output.frames) {
-        fillNativeDsdIdle(output, copyFrames);
-      }
-      recordPerformance();
-      return output.frames;
-    }
-
-    finalizeDopCarrier(output, copyFrames, &renderDopMarkerIndex_);
+  if (pcmToDsdPathActive) {
+    renderPcmToDsd(output, *active);
     recordPerformance();
     return output.frames;
   }

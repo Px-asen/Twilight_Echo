@@ -1768,7 +1768,14 @@ TAE_Result TwilightAudioEngine::setDspConfig(const std::string& dspJson) {
     if (pipeline_) pipeline_->setDspConfig(dspConfigJson_);
     if (pipeline_ && info_.state != PlaybackState::Stopped && !pausedOutputReleased_) {
       applyPipelineStatusLocked(pipeline_->status());
-      if (info_.isDsd) {
+      if (info_.outputInfo.dsdConversion == "pcm-to-dsd" ||
+          (!info_.isDsd && outputConfig_.pcmToDsdMode != PcmToDsdMode::Off)) {
+        if (!dsdRouteOverrideEquals(previousConfig.dsdRoute, nextConfig.dsdRoute)) {
+          rerouteReason = "PCM to DSD route changed";
+          reroutePosition = info_.positionSeconds;
+          rerouteState = info_.state;
+        }
+      } else if (info_.isDsd) {
         const bool wantsPcm = nextConfig.dsdOutputMode == DsdOutputMode::Pcm;
         const bool wantsNative =
             nextConfig.dsdOutputMode == DsdOutputMode::Auto || nextConfig.dsdOutputMode == DsdOutputMode::Native;
@@ -1901,6 +1908,7 @@ TAE_Result TwilightAudioEngine::applyDspState(
     return TAE_RESULT_INVALID_ARGUMENT;
   }
   const bool ratePolicyChanged = previousOutputConfig.usbPcmPassthrough != nextOutputConfig.usbPcmPassthrough || previousOutputConfig.continuityFirst != nextOutputConfig.continuityFirst ||
+      previousOutputConfig.pcmToDsdMode != nextOutputConfig.pcmToDsdMode ||
       (nextOutputConfig.continuityFirst && previousOutputConfig.continuitySampleRate != nextOutputConfig.continuitySampleRate) ||
       previousOutputConfig.sampleRateFamilySync != nextOutputConfig.sampleRateFamilySync ||
       previousOutputConfig.allowedSampleRates != nextOutputConfig.allowedSampleRates ||
@@ -1974,7 +1982,14 @@ TAE_Result TwilightAudioEngine::applyDspState(
         reroutePosition = info_.positionSeconds;
         rerouteState = info_.state;
       }
-      if (info_.isDsd) {
+      const bool generatedDsd = info_.outputInfo.dsdConversion == "pcm-to-dsd";
+      if (generatedDsd || (!info_.isDsd && outputConfig_.pcmToDsdMode != PcmToDsdMode::Off)) {
+        if (!dsdRouteOverrideEquals(previousConfig.dsdRoute, nextConfig.dsdRoute)) {
+          rerouteReason = "PCM to DSD route changed";
+          reroutePosition = info_.positionSeconds;
+          rerouteState = info_.state;
+        }
+      } else if (info_.isDsd) {
         const bool wantsPcm = nextConfig.dsdOutputMode == DsdOutputMode::Pcm;
         const bool wantsNative =
             nextConfig.dsdOutputMode == DsdOutputMode::Auto || nextConfig.dsdOutputMode == DsdOutputMode::Native;
@@ -2025,11 +2040,11 @@ TAE_Result TwilightAudioEngine::applyDspState(
       const bool exclusiveRateMismatch =
           (info_.outputBackend == "asio" || info_.outputBackend == "wasapi-exclusive" ||
            info_.outputBackend == "coreaudio-exclusive" || info_.outputInfo.exclusive) &&
-          !outputConfig_.continuityFirst &&
+          !outputConfig_.continuityFirst && !generatedDsd &&
           desiredPcmRate > 0 && info_.outputSampleRate > 0 &&
           info_.outputSampleRate != desiredPcmRate;
       if (rerouteReason.empty() &&
-          (!info_.isDsd || info_.dsdMode == "pcm") &&
+          (!info_.isDsd || info_.dsdMode == "pcm" || generatedDsd) &&
           (outputStageChangedForPcmReroute(previousGraphJson, stateJson) || exclusiveRateMismatch)) {
         rerouteReason = "DSP output stage changed";
         reroutePosition = info_.positionSeconds;
@@ -3174,7 +3189,14 @@ bool TwilightAudioEngine::shouldReroutePipelineLocked(
     PlaybackState* state) const {
   if (!pipeline_ || info_.state == PlaybackState::Stopped || pausedOutputReleased_) return false;
   const DspConfig& config = dspConfig_;
-  if (info_.isDsd) {
+  if (!info_.isDsd && info_.outputInfo.dsdConversionReason == "playback_rate_not_unity" &&
+      outputConfig_.pcmToDsdMode != PcmToDsdMode::Off && info_.playbackRate == 1.0) {
+    if (reason) *reason = "Resume PCM to DSD at normal speed";
+    if (position) *position = info_.positionSeconds;
+    if (state) *state = info_.state;
+    return true;
+  }
+  if (info_.isDsd && info_.outputInfo.dsdConversion != "pcm-to-dsd") {
     const bool wantsPcm = config.dsdOutputMode == DsdOutputMode::Pcm;
     const bool wantsNative = config.dsdOutputMode == DsdOutputMode::Auto ||
                              config.dsdOutputMode == DsdOutputMode::Native;

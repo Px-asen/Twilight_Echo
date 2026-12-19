@@ -116,6 +116,8 @@ struct AudioStreamInfo {
   int dsdRate = 0;
   /** Live ICY StreamTitle / container title for radio-style streams. */
   std::string streamTitle;
+  // Nonzero only for generated DSD. The decoder and DSP still run at the PCM rate.
+  int generatedDsdSampleRate = 0;
 };
 
 struct QueueItem {
