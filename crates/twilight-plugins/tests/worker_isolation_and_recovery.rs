@@ -118,6 +118,10 @@ fn make_manager(
     host_services: Option<Arc<dyn HostServices>>,
     mode: PluginIsolationMode,
 ) -> PluginManager {
+    default_manager(tmp, host_services).with_isolation_mode(mode)
+}
+
+fn default_manager(tmp: &TempDir, host_services: Option<Arc<dyn HostServices>>) -> PluginManager {
     let http = ProxyAwareHttpClient::new(ProxyConfig {
         mode: ProxyMode::Off,
         ..Default::default()
@@ -139,7 +143,6 @@ fn make_manager(
         gw,
         host_services,
     )
-    .with_isolation_mode(mode)
 }
 
 #[cfg(windows)]
@@ -596,6 +599,20 @@ module.exports = {
         .with_worker_exe_override(Some(PathBuf::from("nonexistent_twilight_plugin_host.exe")));
     strict_mgr.discover_plugins().await.unwrap();
     let err = strict_mgr.ensure_plugin_active(pid_str).await.unwrap_err();
+    assert!(strict_mgr.eval_ephemeral_js("missing", "1", Duration::from_secs(1)).await.is_err());
+    let status = strict_mgr.worker_diagnostics(Some(pid_str)).await;
+    assert!(!status[0].alive && status[0].pid.is_none());
+    assert!(status[0].last_error.as_deref().unwrap().contains("repair"));
+    let default = default_manager(&tmp, None).with_worker_exe_override(None);
+    if cfg!(debug_assertions) {
+        assert_eq!(default.isolation_mode(), PluginIsolationMode::Auto);
+    } else {
+        assert_eq!(default.isolation_mode(), PluginIsolationMode::StrictWorker);
+        default.discover_plugins().await.unwrap();
+        assert!(default.ensure_plugin_active(pid_str).await.is_err());
+        assert!(default.eval_ephemeral_js("missing", "1", Duration::from_secs(1)).await.is_err());
+    }
+    default.shutdown_all().await;
     assert!(
         matches!(err, PluginError::Runtime(_)),
         "StrictWorker must fail with Runtime when worker binary missing, got: {err}"
