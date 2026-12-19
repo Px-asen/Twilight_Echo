@@ -1162,22 +1162,7 @@ impl DesktopSession {
         let playback_tick = self.playback_tick.take();
         let mut audio_presentation = self.suspend_audio_presentation(cx);
         audio_presentation.extend(self.context.audio_lane.stop());
-        if let Some(task) = &initialization {
-            task.abort();
-        }
-        if let Some(task) = self.update_auto_task.take() {
-            task.abort();
-        }
-        if let Some(task) = self.debug_evidence_task.take() {
-            task.abort();
-        }
-        if let Some(task) = self.telemetry_task.take() {
-            task.abort();
-        }
-        if let Some(updater) = &self.updater {
-            updater.cancel_download();
-        }
-        let discord = self.discord.clone();
+        // on_app_quit owns final teardown. A failed save must leave these services live.
         let context = self.context.clone();
         gpui_tokio::Tokio::spawn(cx, async move {
             if let Some(task) = initialization {
@@ -1189,9 +1174,6 @@ impl DesktopSession {
             for task in audio_presentation {
                 let _ = task.await;
             }
-            let _ = context.telemetry.end_session().await;
-            context.debug_session.flush_on_shutdown();
-            discord.disconnect().await;
             let result = if let Some(runtime) = &context.runtime {
                 runtime.shutdown_async().await.map_err(|e| e.to_string())
             } else {
