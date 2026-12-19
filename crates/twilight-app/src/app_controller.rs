@@ -686,6 +686,7 @@ pub struct TwilightDesktopApp {
     audio_lane: Arc<audio_commands::AudioLane>,
     audio_presentation_suspended: bool,
     spectrum_lease_active: bool,
+    spectrum_presented: bool,
     observed_output_stage: Option<OutputStageStatus>,
     last_output_stage_poll: Option<Instant>,
     cast_playback_info: Option<PlaybackInfo>,
@@ -1141,6 +1142,7 @@ impl TwilightDesktopApp {
             audio_lane: context.as_ref().map(|context| context.audio_lane.clone()).unwrap_or_default(),
             audio_presentation_suspended: false,
             spectrum_lease_active: false,
+            spectrum_presented: false,
             observed_output_stage: None,
             last_output_stage_poll: None,
             cast_playback_info: None,
@@ -4423,7 +4425,7 @@ impl TwilightDesktopApp {
                 if let Some(note)=projection.notice{self.report_error(note,cx);}
                 }
             }
-            // Only the visible compact skyline and the island consume PCM analysis frames.
+            // A busy transport can miss one snapshot. Keep the last projected state in that case.
             let geometry=twilight_shell::player_bar::resolve_player_bar_geometry(&self.shell.read(cx).model);
             let reserve=if geometry.presentation.hidden || (geometry.presentation.auto_hide && !self.shell.read(cx).model.auto_hide_revealed){0.}else{geometry.bounds.height};
             self.playing_music.update(cx,|p,_|p.set_bar_reserve(reserve));
@@ -4433,15 +4435,15 @@ impl TwilightDesktopApp {
             let stage_reacts=stage_visible && !stage_visualizer && playing_stage.stage.backdrop==twilight_core::NowPlayingBackground::Fluid && playing_stage.stage.full_motion && playing_stage.stage.fluid.audio_reactive && playing_stage.model.is_playing;
             let analyzer_running=stage_visualizer && playing_stage.instrument_visible() && playing_stage.model.is_playing;
             let compact_visible = _window.is_visible() && reserve > 0. && geometry.visualizer_stage_height_px > 0.;
-            let spectrum_mode = if analyzer_running && _window.is_visible() {
-                audio_presentation::SpectrumMode::Analyzer
-            } else if self.dynamic_island_win.is_some() {
-                audio_presentation::SpectrumMode::Island
-            } else if (stage_reacts && _window.is_visible()) || compact_visible {
-                audio_presentation::SpectrumMode::Compact
-            } else {
-                audio_presentation::SpectrumMode::Off
-            };
+            let playing = playback.as_ref().map_or(playing_stage.model.is_playing, |state| {
+                state.clock.state == PlaybackTransportState::Playing
+            });
+            let spectrum_mode = audio_presentation::SpectrumMode::for_demand(
+                playing,
+                analyzer_running && _window.is_visible(),
+                self.dynamic_island_win.is_some(),
+                (stage_reacts && _window.is_visible()) || compact_visible,
+            );
             if stage_visualizer && !analyzer_running && self.playing_music.read(cx).instrument_active() {
                 self.playing_music.update(cx,|p,cx|{p.pause_instrument();cx.notify()});
             }
@@ -4459,9 +4461,29 @@ impl TwilightDesktopApp {
             }
             let poll_cast = casting && self.last_cast_info_poll
                 .is_none_or(|last| now.duration_since(last) >= Duration::from_millis(500));
+            let sampling = spectrum_mode != audio_presentation::SpectrumMode::Off;
+            if !sampling && std::mem::take(&mut self.spectrum_presented) {
+                self.island_spectrum_analyzer = None;
+                self.last_island_spectrum_at = None;
+                self.island_wave_energies = [0.; 6];
+                if self.playing_music.read(cx).stage.energy != 0. {
+                    self.playing_music.update(cx, |page, cx| {
+                        page.stage.energy = 0.;
+                        cx.notify();
+                    });
+                }
+                self.shell.update(cx, |shell, cx| {
+                    let playback = &mut shell.model.playback;
+                    playback.spectrum.clear();
+                    playback.waveform.clear();
+                    if compact_visible {
+                        cx.notify();
+                    }
+                });
+            }
             let demand = audio_presentation::Demand {
                 spectrum: spectrum_mode,
-                occurrence: self.shell.read(cx).model.queue.selected_entry_id.clone(),
+                occurrence: if sampling { self.shell.read(cx).model.queue.selected_entry_id.clone() } else { None },
                 clock_epoch: playback.as_ref().map(|state| state.clock.epoch),
             };
             let sample = self.audio_presentation.as_mut().and_then(|audio| audio.take_sample());
@@ -4479,8 +4501,8 @@ impl TwilightDesktopApp {
                 }
             }
             if !self.audio_presentation_suspended
-                && ((spectrum_mode != audio_presentation::SpectrumMode::Off && playback.is_some())
-                    || self.spectrum_lease_active || poll_stage || poll_cast)
+                && ((sampling && playback.is_some()) || (!sampling && self.spectrum_lease_active)
+                    || poll_stage || poll_cast)
             {
                 let audio = self.audio_presentation.get_or_insert_with(|| {
                     audio_presentation::AudioPresentation::new(rt.clone(), cx)
@@ -4495,6 +4517,7 @@ impl TwilightDesktopApp {
                 }
             }
             if let Some(vis) = spectrum {
+                self.spectrum_presented = true;
                 let full_spectrum: Vec<f32> = vis.spectrum.iter().map(|&v| v as f32).collect();
                 let spec: Vec<f32> = if full_spectrum.len() > 256 {
                     (0..256)
@@ -4671,7 +4694,7 @@ impl TwilightDesktopApp {
                         .unwrap_or_else(|| field("source"));
                     let has_track=entry.is_some();
                     let live=self.shell.read(cx).model.hifi.open.then(||{
-                        let settings=rt.app().settings().snapshot();
+                        let settings=rt.app().settings().shared_snapshot();
                         (settings,self.observed_output_stage.as_ref(),rt.app().resolved_locale())
                     });
                     self.shell.update(cx, |sh, _| {
@@ -4728,9 +4751,10 @@ impl TwilightDesktopApp {
                     }
                 }
             }
+            self.project_secondary_windows(playback.as_deref(), cx);
+        } else {
+            self.project_secondary_windows(None, cx);
         }
-
-        self.sync_secondary_windows(cx);
         self.write_audit_state(_window, cx);
     }
 

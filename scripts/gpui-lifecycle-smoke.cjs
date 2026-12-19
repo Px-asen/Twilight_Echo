@@ -86,7 +86,7 @@ const scaleOf = (w) => (w?.dpi > 0 ? w.dpi / 96 : 1.5)
 const scale = () => scaleOf(win)
 async function attach(name, prepare = false) {
   win = await until(
-    () => windows().find((w) => w.visible && w.width > 500 && w.title === 'Twilight Echo'),
+    () => windows().find((w) => w.visible && w.width > 500 && ['Twilight Echo', 'TwilightEcho Nova'].includes(w.title)),
     name
   )
   if (prepare) call([win.hwnd, win.pid, Math.round(1200 * scale()), Math.round(800 * scale()), path.join(output, name + '.png'), '--prepare'])
@@ -155,20 +155,6 @@ async function main() {
     await until(() => session()?.favorite === true, 'taskbar favorite persistence')
     const tray = windows().find((w) => w.title === 'Twilight Echo Tray')
     assert(tray)
-    call(['--tray-event', tray.hwnd, child.pid, 'click'])
-    const flyout = await until(
-      () => windows().find((w) => w.visible && w.title === 'Twilight Echo Tray Player'),
-      'tray flyout'
-    )
-    call([
-      flyout.hwnd,
-      child.pid,
-      flyout.width,
-      flyout.height,
-      path.join(output, 'tray-player.png')
-    ])
-    call(['--key', flyout.hwnd, child.pid, 'escape'])
-    await until(() => !windows().some((w) => w.hwnd === flyout.hwnd && w.visible), 'flyout escape')
 
     await click('tb-settings')
     await click('settings-nav-library')
@@ -240,8 +226,9 @@ async function main() {
     call(['--close', win.hwnd, child.pid])
     await until(() => session()?.phase === 'active' && !session()?.mainHwnd, 'close to afterglow')
     const autoHidden = session()
-    call(['--hotkey', autoHidden.anchorHwnd, child.pid, autoHidden.restoreAccelerator])
-    await until(() => session()?.phase === 'inactive' && session()?.mainHwnd, 'restore auto')
+    call(['--tray-event', tray.hwnd, child.pid, 'click'])
+    await until(() => session()?.phase === 'inactive' && session()?.mainHwnd, 'tray click restored main')
+    assert.equal(session().runtimeIdentity, autoHidden.runtimeIdentity)
     await attach('auto-restored')
     await click('settings-nav-general')
     await click('settings-close-behavior-trigger')

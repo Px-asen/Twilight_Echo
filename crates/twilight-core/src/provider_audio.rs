@@ -8,7 +8,7 @@ use serde_json::Value;
 use std::{
     collections::VecDeque,
     path::PathBuf,
-    sync::{Arc, OnceLock, Weak, atomic::AtomicBool},
+    sync::{Arc, OnceLock, Weak, atomic::{AtomicBool, Ordering}},
 };
 use tae::SeekableInputStream;
 use tokio::sync::{Mutex, watch};
@@ -333,7 +333,7 @@ impl Host {
             .map(|s| s.resolved_locale())
             .unwrap_or(self.slots.resolved_locale())
     }
-    async fn resolve(&self, r: &Record) -> CoreResult<Bytes> {
+    async fn resolve(&self, r: &Record, claim: bool) -> CoreResult<Bytes> {
         let locale = self.resolved_locale();
         let now = super::now_epoch_ms();
         let b = &r.binding;
@@ -349,29 +349,33 @@ impl Host {
                     && p.health.as_ref().is_none_or(|h| h["available"] != false)
             })
             .ok_or_else(|| CoreError::Conflict(crate::i18n::pick(locale, "音源不可用", "Audio source is unavailable").into()))?;
+        let mut cached_media = None;
         let mut refresh = {
             let cache = self.recent.lock().await;
-            if let Some(p) = cache
-                .iter()
-                .find(|p| p.token == b.token && p.context == context && p.refresh_at > now)
-            {
-                return Ok(p.bytes.clone());
+            let prepared = cache.iter().find(|p| p.token == b.token && p.context == context);
+            if let Some(p) = prepared.filter(|p| p.refresh_at > now) {
+                match &p.bytes {
+                    Bytes::Remote(remote) if remote.failed.load(Ordering::Acquire) => {}
+                    Bytes::Remote(remote) if claim && !remote.claim_reader() => {
+                        cached_media = Some(RecordingSource::Remote {
+                            media: remote.media.clone(),
+                            expires_at: Some(p.expires),
+                        });
+                    }
+                    _ => return Ok(p.bytes.clone()),
+                }
             }
-            cache
-                .iter()
-                .any(|p| p.token == b.token && p.context == context)
+            prepared.is_some() && cached_media.is_none()
         };
         let (bytes, expires) = loop {
-            let result = self
-                .pm
-                .resolve_recording(
-                    &registration.plugin_id,
-                    &b.provider_id,
-                    &r.dto,
-                    &b.quality,
-                    refresh,
-                )
-                .await?;
+            // Keep a healthy grant, not the previous decoder's page cache.
+            let reopening = cached_media.is_some();
+            let result = match cached_media.take() {
+                Some(media) => media,
+                None => self.pm.resolve_recording(
+                    &registration.plugin_id, &b.provider_id, &r.dto, &b.quality, refresh,
+                ).await?,
+            };
             match result {
                 RecordingSource::Remote { media, expires_at } => {
                     let expires = expires_at.unwrap_or_else(|| super::now_epoch_ms() + 480_000);
@@ -391,6 +395,10 @@ impl Host {
                     }
                     let reader = match media.open().await {
                         Ok(reader) => reader,
+                        Err(_) if reopening => {
+                            refresh = true;
+                            continue;
+                        }
                         // A cached NCM URL may still be within its TTL when the CDN
                         // fails. Renew once, before any bytes reach the decoder.
                         Err(error) if !refresh
@@ -404,7 +412,8 @@ impl Host {
                     };
                     let ncm_context = (registration.plugin_id == INTERNAL_NCM_PLUGIN_ID)
                         .then(|| context.clone());
-                    break (Bytes::Remote(Arc::new(Remote::new(reader, ncm_context))), expires);
+                    let remote = Remote::new(media, reader, ncm_context, claim);
+                    break (Bytes::Remote(Arc::new(remote)), expires);
                 }
                 RecordingSource::ManagedCache(path) => {
                     let (path, root) = (
@@ -458,7 +467,7 @@ impl Host {
         let restored=record.binding.token.starts_with("restored:");
         let provider=record.binding.provider_id.clone();
         let lookup = record.clone();
-        let bytes=match self.io.run_blocking(async move{host.resolve(&lookup).await})? {
+        let bytes=match self.io.run_blocking(async move{host.resolve(&lookup, true).await})? {
             Ok(b)=>b,
             Err(e)=>{
                 if restored{
@@ -501,7 +510,7 @@ impl Host {
                     "Invalid provider queue entry",
                 ))
             })?;
-        self.resolve(&r).await?;
+        self.resolve(&r, false).await?;
         Ok(())
     }
 }
@@ -529,12 +538,19 @@ impl SeekableInputStream for Stream {
             let n = tokio::select! {
                 biased;
                 _ = stop.wait_for(|s| *s) => return None,
-                result = reader.read(&host, &record, offset, &mut buf) => result?,
+                result = reader.read(&host, &record, offset, &mut buf) => match result {
+                    Some(n) => n,
+                    None => return Some(Err(reader.read_error())),
+                },
             };
             buf.truncate(n);
-            Some(buf)
+            Some(Ok(buf))
         }).flatten();
-        let Some(data) = data else { return -1 };
+        let data = match data {
+            Some(Ok(buf)) => buf,
+            Some(Err(code)) => return code,
+            None => return -1,
+        };
         dst[..data.len()].copy_from_slice(&data);
         data.len() as i32
     }

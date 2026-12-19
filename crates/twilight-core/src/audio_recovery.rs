@@ -215,9 +215,8 @@ impl PlaybackCoordinator {
             self.engine_events.lock().clear();
             self.automix.bind_stack(n, &saved);
             n.dsp.request_playback_rate(clock.rate)?;
-            n.router.set_desired_volume(
-                self.song_gain(*self.volume.read(), *self.sleep_fade_gain.read()),
-            )?;
+            let effective = self.gain.lock().effective();
+            n.router.set_desired_volume(effective)?;
             let info = n.engine.playback_info()?;
             if !info.source.is_empty() || info.state != tae::PlaybackState::Stopped {
                 return Err(CoreError::Conflict(

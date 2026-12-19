@@ -2,9 +2,13 @@
 use super::{
     Host, INTERNAL_NCM_PLUGIN_ID, MediaReader, Record, RecordingSource, media_http_status,
 };
-use std::{io, time::Duration};
+use std::{
+    io,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 use tokio::sync::Mutex;
-use twilight_plugins::mv_media::MediaRangeFailure;
+use twilight_plugins::mv_media::{GrantedMedia, MediaRangeFailure};
 
 // The native decoder's remote read deadline is ten seconds. Leave room for
 // the host callback, a same-offset retry and a single signed URL renewal.
@@ -13,6 +17,9 @@ const RECOVERY_TIMEOUT: Duration = Duration::from_secs(6);
 
 pub(super) struct Remote {
     pub(super) len: u64,
+    pub(super) media: GrantedMedia,
+    pub(super) failed: AtomicBool,
+    claimed: AtomicBool,
     ncm_context: Option<String>,
     // Preload, probe and playback may share this grant. Publish the replacement
     // only once it has delivered the missing range from the same recording.
@@ -20,7 +27,12 @@ pub(super) struct Remote {
 }
 
 impl Remote {
-    pub(super) fn new(reader: MediaReader, ncm_context: Option<String>) -> Self {
+    pub(super) fn new(
+        media: GrantedMedia,
+        reader: MediaReader,
+        ncm_context: Option<String>,
+        claimed: bool,
+    ) -> Self {
         let reader = if ncm_context.is_some() {
             reader.with_range_timeout(PAGE_TIMEOUT)
         } else {
@@ -28,9 +40,28 @@ impl Remote {
         };
         Self {
             len: reader.byte_len(),
+            media,
+            failed: AtomicBool::new(false),
+            claimed: AtomicBool::new(claimed),
             ncm_context,
             reader: Mutex::new(reader),
         }
+    }
+
+    pub(super) fn claim_reader(&self) -> bool {
+        // NCM owns verified range replacement. Other providers only share the
+        // primed reader with the first decoder: a cached packet may be corrupt.
+        self.ncm_context.is_some() || !self.claimed.swap(true, Ordering::AcqRel)
+    }
+
+    pub(super) fn read_error(&self) -> i32 {
+        if self.ncm_context.is_some() {
+            // SeekableInput::kProviderRecoveryExhausted: a decoder reopen must
+            // not bypass NCM's request budget or media verification.
+            return -2;
+        }
+        self.failed.store(true, Ordering::Release);
+        -1
     }
 
     pub(super) async fn read(

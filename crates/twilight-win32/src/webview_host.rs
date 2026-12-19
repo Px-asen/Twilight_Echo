@@ -547,7 +547,6 @@ pub const EXPERIENCE_METHOD_PERMISSIONS: &[(&str, &str)] = &[
     ("host.fullscreen", "ui:inject"),
     ("host.openLink", "ui:inject"),
     ("window.mini", "ui:inject"),
-    ("window.tray", "ui:inject"),
     ("window.lyrics", "ui:inject"),
     ("host.panel", "app:settings"),
     ("plugin.request", "network"),

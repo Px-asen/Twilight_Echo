@@ -53,10 +53,6 @@ use twilight_win32::{
         AssociatedFileEntry, SingleInstanceServer, extract_associated_file_paths,
     },
 };
-use twilight_windows::{
-    common::LogicalRect,
-    tray_player::{TrayNavigationTarget, TrayPlayerCallbacks, TrayPlayerWindow},
-};
 use windows::Win32::{
     Foundation::HWND,
     UI::WindowsAndMessaging::{
@@ -75,14 +71,7 @@ pub enum SessionCommand {
     CloseMain,
     CloseMini,
     EnterMiniPlayer,
-    ShowExperienceTray {
-        theme:twilight_windows::common::ExperienceWindowTheme,
-        reply:Arc<Mutex<Option<tokio::sync::oneshot::Sender<Result<(),String>>>>>,
-    },
     ReturnFromMini,
-    HideTray,
-    DestroyTray,
-    NavigateTray(TrayNavigationTarget),
     EnterAfterglow(AfterglowEntryMode),
     Restore,
     Quit,
@@ -532,9 +521,6 @@ struct DesktopSession {
     media_hotkeys: GlobalHotkeyManager,
     media_fallback: bool,
     hotkey_settings: Option<(bool, GlobalShortcutSettings, BTreeMap<String, bool>)>,
-    tray_player: Option<WindowHandle<TrayPlayerWindow>>,
-    tray_hidden_since: Option<Instant>,
-    display_scale: f32,
     taskbar: Option<TaskbarThumbbar>,
     taskbar_hook: Option<TaskbarWindowHook>,
     tray: SystemTrayHost,
@@ -626,9 +612,6 @@ impl DesktopSession {
             media_hotkeys: GlobalHotkeyManager::new(),
             media_fallback: false,
             hotkey_settings: None,
-            tray_player: None,
-            tray_hidden_since: None,
-            display_scale: 1.,
             taskbar: TaskbarThumbbar::new(None).ok(),
             taskbar_hook: None,
             tray,
@@ -971,7 +954,6 @@ impl DesktopSession {
                 view
             })
         })?;
-        self.display_scale = main.update(cx, |_, window, _| window.scale_factor())?;
         self.main_hwnd = main.update(cx, |_, window, _| {
             crate::capture::extract_window_hwnd(window).map(|h| h.0 as isize)
         })?;
@@ -1054,7 +1036,6 @@ impl DesktopSession {
                 "afterglow_restore_shortcut_unavailable"
             );
             self.companions.close(cx);
-            self.close_tray(cx);
             let show_in_taskbar = mode == AfterglowEntryMode::Minimize;
             self.anchor = Some(AfterglowAnchorWindow::spawn(show_in_taskbar)?);
             self.anchor_has_taskbar = show_in_taskbar;
@@ -1093,6 +1074,10 @@ impl DesktopSession {
             return Ok(());
         }
         let active = self.phase != AfterglowModePhase::Inactive;
+        // A hidden or minimized window still owns its media controls.
+        if !active && self.main.is_some() {
+            return self.open_main(cx);
+        }
         self.phase = AfterglowModePhase::Restoring;
         if let Err(error) = self.open_main(cx) {
             self.phase = if active {
@@ -1177,22 +1162,7 @@ impl DesktopSession {
         let playback_tick = self.playback_tick.take();
         let mut audio_presentation = self.suspend_audio_presentation(cx);
         audio_presentation.extend(self.context.audio_lane.stop());
-        if let Some(task) = &initialization {
-            task.abort();
-        }
-        if let Some(task) = self.update_auto_task.take() {
-            task.abort();
-        }
-        if let Some(task) = self.debug_evidence_task.take() {
-            task.abort();
-        }
-        if let Some(task) = self.telemetry_task.take() {
-            task.abort();
-        }
-        if let Some(updater) = &self.updater {
-            updater.cancel_download();
-        }
-        let discord = self.discord.clone();
+        // on_app_quit owns final teardown. A failed save must leave these services live.
         let context = self.context.clone();
         gpui_tokio::Tokio::spawn(cx, async move {
             if let Some(task) = initialization {
@@ -1204,9 +1174,6 @@ impl DesktopSession {
             for task in audio_presentation {
                 let _ = task.await;
             }
-            let _ = context.telemetry.end_session().await;
-            context.debug_session.flush_on_shutdown();
-            discord.disconnect().await;
             let result = if let Some(runtime) = &context.runtime {
                 runtime.shutdown_async().await.map_err(|e| e.to_string())
             } else {
@@ -1290,6 +1257,7 @@ impl DesktopSession {
     fn schedule_playback_tick(&mut self, runtime: &Arc<TwilightRuntime>, cx: &App) {
         if self.initialization.as_ref().is_some_and(|task| !task.is_finished())
             || self.playback_tick.as_ref().is_some_and(|task| !task.is_finished())
+            || !self.playback_poll.host_tick_due(Instant::now())
         {
             return;
         }
@@ -1314,43 +1282,6 @@ impl DesktopSession {
             let result = match command {
                 SessionCommand::CloseMain => self.close_main(cx),
                 SessionCommand::EnterMiniPlayer=>self.enter_mini(cx),
-                SessionCommand::ShowExperienceTray{theme,reply}=>{
-                    let result=self.show_tray(None,cx).and_then(|()|{
-                        self.tray_player.ok_or_else(||anyhow::anyhow!("托盘播放器未创建"))?.update(cx,|view,_,cx|{view.experience_theme=theme;cx.notify();})
-                    }).map_err(|e|e.to_string());
-                    if let Some(sender)=reply.lock().unwrap_or_else(|e|e.into_inner()).take(){let _=sender.send(result);}
-                    Ok(())
-                },
-                SessionCommand::HideTray => {
-                    self.hide_tray(cx);
-                    Ok(())
-                }
-                SessionCommand::DestroyTray => {
-                    self.close_tray(cx);
-                    Ok(())
-                }
-                SessionCommand::NavigateTray(target) => {
-                    self.hide_tray(cx);
-                    let event = match target {
-                        TrayNavigationTarget::Local => {
-                            AppEvent::Shell(twilight_shell::view_model::ShellAction::SelectPage(
-                                "local-home".into(),
-                            ))
-                        }
-                        TrayNavigationTarget::Streaming => {
-                            AppEvent::Shell(twilight_shell::view_model::ShellAction::SelectPage(
-                                "streaming-home".into(),
-                            ))
-                        }
-                        TrayNavigationTarget::Settings => {
-                            AppEvent::Shell(twilight_shell::view_model::ShellAction::OpenTool(
-                                TitleBarTool::Settings,
-                            ))
-                        }
-                    };
-                    self.show_ui(Some(event), cx);
-                    Ok(())
-                }
                 SessionCommand::CloseMini => {
                     if let Some(main) = self.main {
                         let _ = main.update(cx, |view, _, cx| view.close_mini_player(cx));
@@ -1553,23 +1484,6 @@ impl DesktopSession {
         }
         if let Some(runtime) = self.context.runtime.clone() {
             self.poll_platform(&runtime, cx);
-            if self
-                .tray_hidden_since
-                .is_some_and(|t| t.elapsed() >= Duration::from_secs(15))
-            {
-                self.close_tray(cx);
-            }
-            if let Some(tray) = self.tray_player
-                && self.tray_hidden_since.is_none()
-                && let Some(snap) = crate::app_controller::window_integrations_controller::try_live_mini_snapshot(&runtime)
-            {
-                let _ = tray.update(cx, |view, _, cx| {
-                    if view.state.needs_repaint(&snap) {
-                        view.set_state(snap, now_epoch_ms().max(0) as u64);
-                        cx.notify();
-                    }
-                });
-            }
             if self.main.is_none() {
                 self.poll_companion_commands(cx);
                 self.sync_detached_lyrics(&runtime, cx);
@@ -1889,12 +1803,7 @@ impl DesktopSession {
                         self.fail(error.to_string());
                     }
                 }
-                TrayEvent::RestoreMainWindow | TrayEvent::DoubleClick => self.show_ui(None, cx),
-                TrayEvent::LeftClick { tray_rect } => {
-                    if let Err(error) = self.show_tray(tray_rect, cx) {
-                        self.fail(error.to_string());
-                    }
-                }
+                TrayEvent::RestoreMainWindow => self.show_ui(None, cx),
                 TrayEvent::OpenSettings => self.show_ui(
                     Some(AppEvent::Shell(
                         twilight_shell::view_model::ShellAction::OpenTool(TitleBarTool::Settings),
@@ -2045,100 +1954,6 @@ impl DesktopSession {
             self.restore_accelerator.as_deref().unwrap_or(AFTERGLOW_RESTORE_ACCELERATORS[0]),
             |menu| self.tray.update(menu),
         );
-    }
-
-    fn show_tray(
-        &mut self,
-        rect: Option<twilight_win32::tray::TrayBounds>,
-        cx: &mut Context<Self>,
-    ) -> anyhow::Result<()> {
-        if let Some(tray) = self.tray_player {
-            tray.update(cx, |view, window, cx| {
-                view.show();
-                if let Some(hwnd) = crate::capture::extract_window_hwnd(window) {
-                    unsafe {
-                        let _ = ShowWindow(hwnd, SW_RESTORE);
-                    }
-                }
-                window.activate_window();
-                cx.notify();
-            })?;
-            self.tray_hidden_since = None;
-            return Ok(());
-        }
-        let display = cx
-            .primary_display()
-            .ok_or_else(|| anyhow::anyhow!("未找到显示器"))?
-            .bounds();
-        let work = LogicalRect::new(
-            display.origin.x.as_f32() as i32,
-            display.origin.y.as_f32() as i32,
-            display.size.width.as_f32() as i32,
-            display.size.height.as_f32() as i32,
-        );
-        let scale = self.display_scale;
-        let rect = rect.map(|r| {
-            LogicalRect::new(
-                (r.x as f32 / scale) as i32,
-                (r.y as f32 / scale) as i32,
-                (r.width as f32 / scale) as i32,
-                (r.height as f32 / scale) as i32,
-            )
-        });
-        let commands = self.context.clone();
-        let navigate = commands.clone();
-        let hide = commands.clone();
-        let destroy = commands.clone();
-        let callbacks = TrayPlayerCallbacks {
-            on_command: Some(Arc::new(move |command| {
-                commands.ui(AppEvent::MiniCommand(command))
-            })),
-            on_navigate: Some(Arc::new(move |target| {
-                navigate.send(SessionCommand::NavigateTray(target))
-            })),
-            on_hide: Some(Arc::new(move || hide.send(SessionCommand::HideTray))),
-            on_destroy_idle: Some(Arc::new(move || destroy.send(SessionCommand::DestroyTray))),
-        };
-        self.tray_player = Some(cx.open_window_sync(
-            TrayPlayerWindow::window_options(rect, work),
-            move |window, cx| {
-                window.set_window_title("Twilight Echo Tray Player");
-                cx.new(|cx| {
-                    cx.observe_window_activation(
-                        window,
-                        |view: &mut TrayPlayerWindow, window, _| {
-                            if !window.is_window_active() {
-                                view.hide(Instant::now());
-                            }
-                        },
-                    )
-                    .detach();
-                    TrayPlayerWindow::new(callbacks)
-                })
-            },
-        )?);
-        self.tray_hidden_since = None;
-        Ok(())
-    }
-
-    fn hide_tray(&mut self, cx: &mut Context<Self>) {
-        if let Some(tray) = self.tray_player {
-            let _ = tray.update(cx, |_, window, _| {
-                if let Some(hwnd) = crate::capture::extract_window_hwnd(window) {
-                    unsafe {
-                        let _ = ShowWindow(hwnd, SW_HIDE);
-                    }
-                }
-            });
-            self.tray_hidden_since = Some(Instant::now());
-        }
-    }
-
-    fn close_tray(&mut self, cx: &mut Context<Self>) {
-        if let Some(tray) = self.tray_player.take() {
-            let _ = tray.update(cx, |_, window, _| window.remove_window());
-        }
-        self.tray_hidden_since = None;
     }
 
     fn taskbar_event(&mut self, event: TaskbarEvent, cx: &mut Context<Self>) {

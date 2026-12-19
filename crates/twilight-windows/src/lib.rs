@@ -1,4 +1,4 @@
-//! Secondary companion windows (`desktop-lyrics`, `mini-player`, `tray-player`, `dynamic-island`)
+//! Secondary companion windows (`desktop-lyrics`, `mini-player`, `dynamic-island`)
 //! plus auxiliary native DSP plugin host (`DspEditorWindow`) and renderer-free Afterglow
 //! lifecycle (`AfterglowCoordinator`).
 
@@ -8,7 +8,6 @@ pub mod common;
 pub mod desktop_lyrics;
 pub mod dynamic_island;
 pub mod mini_player;
-pub mod tray_player;
 
 pub use auxiliary::{
     AfterglowCoordinator, AfterglowHooks, AfterglowSecondaryWindowMemory, AfterglowStatus,
@@ -46,10 +45,6 @@ pub use mini_player::{
     MiniPlayerVisibilitySettings, MiniPlayerWindow, PORCELAIN_MINI_PLAYER_STYLE_ID,
     ResolvedMiniPlayerPalette,
 };
-pub use tray_player::{
-    TRAY_FLYOUT_EDGE_GAP, TRAY_FLYOUT_HEIGHT, TRAY_FLYOUT_IDLE_UNLOAD_MS, TRAY_FLYOUT_WIDTH,
-    TrayNavigationTarget, TrayPlayerCallbacks, TrayPlayerLifecycle, TrayPlayerWindow,
-};
 
 use gpui::{Pixels, Size, px, size};
 use twilight_core::CoreRuntimeInfo;
@@ -60,7 +55,6 @@ use twilight_win32::Win32IntegrationConfig;
 pub enum SecondaryWindowKind {
     DesktopLyrics,
     MiniPlayer,
-    TrayPlayer,
     DynamicIsland,
 }
 
@@ -75,7 +69,6 @@ impl SecondaryWindowKind {
                 px(DEFAULT_MINI_PLAYER_WIDTH as f32),
                 px(DEFAULT_MINI_PLAYER_HEIGHT as f32),
             ),
-            Self::TrayPlayer => size(px(TRAY_FLYOUT_WIDTH as f32), px(TRAY_FLYOUT_HEIGHT as f32)),
             Self::DynamicIsland => size(px(372.0), px(176.0)),
         }
     }
@@ -103,11 +96,9 @@ mod tests {
     fn preserves_m0_exports_and_default_companion_sizes() {
         let dl = SecondaryWindowKind::DesktopLyrics.default_size();
         let mp = SecondaryWindowKind::MiniPlayer.default_size();
-        let tp = SecondaryWindowKind::TrayPlayer.default_size();
         let di = SecondaryWindowKind::DynamicIsland.default_size();
         assert_eq!((f32::from(dl.width), f32::from(dl.height)), (960.0, 196.0));
         assert_eq!((f32::from(mp.width), f32::from(mp.height)), (440.0, 184.0));
-        assert_eq!((f32::from(tp.width), f32::from(tp.height)), (360.0, 176.0));
         assert_eq!((f32::from(di.width), f32::from(di.height)), (372.0, 176.0));
 
         let info = CoreRuntimeInfo {

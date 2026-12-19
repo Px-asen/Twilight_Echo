@@ -416,7 +416,7 @@ impl SettingsPageView {
         .into_iter()
         .map(|(id, label)| SelectOption::new(id, label))
         .collect();
-        body=body.child(self.target("pcm-to-dsd",div().border_t_1().border_color(sc.border_c).px(px(20.)).pt(px(14.)).pb(px(20.)).flex().flex_col().gap(px(7.)).text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(sc.muted).child("PCM → DSD").child(self.dsd_select("pcmToDsdMode",&d.pcm_to_dsd,options,144., locale))))
+        body=body.child(self.target("pcm-to-dsd",div().border_t_1().border_color(sc.border_c).px(px(20.)).pt(px(14.)).pb(px(20.)).flex().flex_col().gap(px(7.)).text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(sc.muted).child(crate::l(locale, "SDM 升频 · PCM → DSD", "SDM Upsampling · PCM → DSD")).child(self.dsd_select("pcmToDsdMode",&d.pcm_to_dsd,options,144., locale))))
             .child(div().mt(px(10.)).text_size(px(12.)).line_height(px(20.4)).text_color(sc.muted).child(crate::l(locale, "PCM → DSD 在解码/DSP 之后将 PCM 调制为 DSD，经 Native DSD 或 DoP 输出；源文件已是 DSD 时不受影响。", "PCM → DSD modulates PCM to DSD after decoding/DSP for Native DSD or DoP output; native DSD source files are unaffected.")))
             .when(!m.error.is_empty(),|v|v.child(div().mt(px(12.)).text_size(px(13.)).text_color(rgb(0xfca5a5)).child(m.error.clone())));
         self.target("dsd-routing", card.child(self.present("dsd-routing",body)))

@@ -39,23 +39,7 @@ function findMiniWindow(gpui) {
           w.hwnd !== gpui.hwnd &&
           w.visible !== false &&
           w.title !== 'Twilight Echo Tray' &&
-          w.title !== 'Twilight Echo Tray Player' &&
           (w.title === 'Twilight Echo Mini Player' || (w.width >= 200 && w.height >= 60))
-      ) || null
-  )
-}
-
-function findTrayWindow(gpui, excludeHwnds = []) {
-  const excluded = new Set([gpui.hwnd, ...excludeHwnds].filter(Boolean))
-  return (
-    gpui
-      .listWindows()
-      .find(
-        (w) =>
-          !excluded.has(w.hwnd) &&
-          w.visible !== false &&
-          w.title !== 'Twilight Echo Tray' &&
-          w.title !== 'Twilight Echo Mini Player'
       ) || null
   )
 }
@@ -1285,8 +1269,8 @@ export function registerTests(suite) {
     targets: ['gpui'],
     gate: 'RUNNABLE_NOW (GPUI Core)',
     foreground: false,
-    tags: ['mini-player', 'tray-player', 'player-bar', 'sync'],
-    title: 'MiniPlayerWindow and TrayPlayerWindow stay bidirectionally synced with PlayerBar transport and favorites',
+    tags: ['mini-player', 'tray', 'player-bar', 'sync'],
+    title: 'Tray click restores the main window while MiniPlayer stays synced with PlayerBar transport and favorites',
     timeoutMs: 90000,
     async fn(ctx) {
       const workDir = ctx.allocateDir('t3-13')
@@ -1300,6 +1284,7 @@ export function registerTests(suite) {
       ctx.fixtures.writeGpuiSettings(
         profile.profileDir,
         {
+          welcomeRevision: 1,
           libraryFolders: [profile.musicDir],
           trackActivationMode: 'singleClick',
           softwareVolume: 0
@@ -1321,18 +1306,15 @@ export function registerTests(suite) {
       }, 'MiniPlayer controls mp-play and mp-fav mounted')
 
       await gpui.trayEvent('click')
-      const trayWin = await gpui.waitUntil(
-        () => findTrayWindow(gpui, [miniWin.hwnd]),
-        'TrayPlayer opened'
+      await gpui.waitUntil(
+        () => gpui.listWindows().some((w) => w.hwnd === gpui.hwnd && w.visible),
+        'Tray click restored the main window alongside MiniPlayer'
       )
-      ctx.assert.ok(miniWin && trayWin)
+      ctx.assert.equal(findMiniWindow(gpui)?.hwnd, miniWin.hwnd)
 
       const miniPng = join(workDir, 't3-13-mini.png')
       gpui.captureOwnedSurface(miniWin.hwnd, miniPng)
       ctx.assert.assertPngValid(miniPng)
-      const trayPng = join(workDir, 't3-13-tray.png')
-      gpui.captureOwnedSurface(trayWin.hwnd, trayPng)
-      ctx.assert.assertPngValid(trayPng)
 
       // 1. PlayerBar -> Companion Windows: pause & favorite from main PlayerBar
       await gpui.clickElement('pb-play-pause')
@@ -1359,19 +1341,11 @@ export function registerTests(suite) {
         'MiniPlayer mp-fav unfavorited PlayerBar track'
       )
 
-      // 3. TrayPlayerWindow -> PlayerBar: toggle transport via TrayPlayer Space shortcut & thumbbar
-      let liveTray = findTrayWindow(gpui, [miniWin.hwnd])
-      if (!liveTray) {
-        await gpui.trayEvent('click')
-        liveTray = await gpui.waitUntil(
-          () => findTrayWindow(gpui, [miniWin.hwnd]),
-          'TrayPlayer re-opened'
-        )
-      }
-      await pressOwnedKey(gpui, liveTray, 'space')
+      // 3. MiniPlayer shortcut and taskbar controls also update the main PlayerBar.
+      await pressOwnedKey(gpui, miniWin, 'space')
       await gpui.waitUntil(
         () => gpui.readSession()?.transport === 'Paused',
-        'TrayPlayer space shortcut paused PlayerBar transport'
+        'MiniPlayer space shortcut paused PlayerBar transport'
       )
       await gpui.thumbbar('favorite')
       await gpui.waitUntil(

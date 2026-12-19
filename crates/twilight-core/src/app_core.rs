@@ -227,7 +227,9 @@ impl AppCore {
             &current_settings,
         )?);
         playback.attach_settings(&settings);
-        let _ = playback.restore_playback_session(current_settings.playback_resume_mode);
+        if let Err(error) = playback.restore_playback_session(current_settings.playback_resume_mode) {
+            warn!(%error, "could not restore playback session; continuing startup");
+        }
 
         let lyrics = Arc::new(LyricsSessionController::load_or_default(
             db.clone(),

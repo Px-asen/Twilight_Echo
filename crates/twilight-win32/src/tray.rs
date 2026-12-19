@@ -1,5 +1,4 @@
-//! Windows system tray (`Shell_NotifyIconW`), native context menu (`CreatePopupMenu`),
-//! and `360x176` `TrayPlayer` flyout anchor calculation.
+//! Windows system tray (`Shell_NotifyIconW`) and native context menu (`CreatePopupMenu`).
 
 use std::ffi::c_void;
 use std::path::Path;
@@ -10,12 +9,12 @@ use std::thread::{self, JoinHandle};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_INFO, NIIF_NONE, NIIF_NOSOUND,
     NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NOTIFYICON_VERSION_4, NOTIFYICONDATAW,
-    NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect, Shell_NotifyIconW,
+    Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
@@ -42,10 +41,6 @@ const WM_TRAY_UPDATE: u32 = WM_APP + 11;
 const WM_TRAY_SHUTDOWN: u32 = WM_APP + 12;
 const WM_TRAY_BALLOON: u32 = WM_APP + 13;
 
-pub const TRAY_PLAYER_WIDTH: i32 = 360;
-pub const TRAY_PLAYER_HEIGHT: i32 = 176;
-pub const TRAY_PLAYER_EDGE_GAP: i32 = 10;
-pub const TRAY_PLAYER_IDLE_UNLOAD_MS: u64 = 15_000;
 pub const TRAY_LABEL_MAX_WIDTH: usize = 18;
 
 // Native HMENU command IDs
@@ -215,45 +210,6 @@ pub fn truncate_tray_label(label: &str, max_width: usize) -> String {
 
 pub fn format_restore_accelerator_label(accelerator: &str) -> String {
     accelerator.replace("CommandOrControl", "Ctrl")
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TrayBounds {
-    pub x: i32,
-    pub y: i32,
-    pub width: i32,
-    pub height: i32,
-}
-
-/// Computes the `360x176` `TrayPlayer` flyout bounds anchored near the tray icon and clamped
-/// inside `work_area` with a `10px` edge gap (matching `trayPlayer.ts`).
-pub fn tray_player_flyout_bounds(
-    tray_bounds: Option<TrayBounds>,
-    work_area: TrayBounds,
-) -> TrayBounds {
-    let anchor_x = tray_bounds
-        .map(|b| b.x + b.width / 2)
-        .unwrap_or(work_area.x + work_area.width);
-    let preferred_x = anchor_x - TRAY_PLAYER_WIDTH / 2;
-    let min_x = work_area.x + TRAY_PLAYER_EDGE_GAP;
-    let max_x =
-        (work_area.x + work_area.width - TRAY_PLAYER_WIDTH - TRAY_PLAYER_EDGE_GAP).max(min_x);
-    let x = preferred_x.clamp(min_x, max_x);
-
-    let y = if let Some(tb) = tray_bounds
-        && tb.y < work_area.y + work_area.height / 2
-    {
-        work_area.y + TRAY_PLAYER_EDGE_GAP
-    } else {
-        work_area.y + work_area.height - TRAY_PLAYER_HEIGHT - TRAY_PLAYER_EDGE_GAP
-    };
-
-    TrayBounds {
-        x,
-        y,
-        width: TRAY_PLAYER_WIDTH,
-        height: TRAY_PLAYER_HEIGHT,
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -449,8 +405,6 @@ pub fn build_tray_menu_entries(state: &TrayMenuState) -> Vec<TrayMenuEntry> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrayEvent {
-    LeftClick { tray_rect: Option<TrayBounds> },
-    DoubleClick,
     ToggleAfterglow,
     RestoreMainWindow,
     Previous,
@@ -601,25 +555,6 @@ struct TrayWorkerState {
 }
 
 impl TrayWorkerState {
-    fn query_tray_rect(&self) -> Option<TrayBounds> {
-        if !self.icon_added {
-            return None;
-        }
-        let ident = NOTIFYICONIDENTIFIER {
-            cbSize: std::mem::size_of::<NOTIFYICONIDENTIFIER>() as u32,
-            hWnd: self.hwnd,
-            uID: TRAY_ICON_ID,
-            ..Default::default()
-        };
-        let rect: RECT = unsafe { Shell_NotifyIconGetRect(&ident) }.ok()?;
-        Some(TrayBounds {
-            x: rect.left,
-            y: rect.top,
-            width: rect.right - rect.left,
-            height: rect.bottom - rect.top,
-        })
-    }
-
     fn apply_tooltip(&self) {
         if !self.icon_added {
             return;
@@ -715,13 +650,8 @@ unsafe extern "system" fn tray_wnd_proc(
                 let state = unsafe { &*ptr };
                 let event_code = (lparam.0 & 0xFFFF) as u32;
                 match event_code {
-                    WM_LBUTTONUP => {
-                        let _ = state.tx.send(TrayEvent::LeftClick {
-                            tray_rect: state.query_tray_rect(),
-                        });
-                    }
-                    WM_LBUTTONDBLCLK => {
-                        let _ = state.tx.send(TrayEvent::DoubleClick);
+                    WM_LBUTTONUP | WM_LBUTTONDBLCLK => {
+                        let _ = state.tx.send(TrayEvent::RestoreMainWindow);
                     }
                     WM_RBUTTONUP | WM_CONTEXTMENU => {
                         state.show_context_menu();
@@ -1118,7 +1048,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn truncates_cjk_labels_by_column_width_and_computes_flyout_bounds() {
+    fn truncates_cjk_labels_by_column_width() {
         assert_eq!(truncate_tray_label("Hello", 18), "Hello");
         // 8 CJK chars = 16 columns (within limit 18 - 2 = 16)
         assert_eq!(truncate_tray_label("夜曲周杰伦专辑", 18), "夜曲周杰伦专辑");
@@ -1127,35 +1057,6 @@ mod tests {
             truncate_tray_label("夜曲 - 周杰伦（十一月的萧邦）", 18),
             "夜曲 - 周杰伦（…"
         );
-
-        let work = TrayBounds {
-            x: 0,
-            y: 0,
-            width: 1920,
-            height: 1032,
-        };
-        let tray_bottom = TrayBounds {
-            x: 1750,
-            y: 1040,
-            width: 32,
-            height: 40,
-        };
-        let flyout = tray_player_flyout_bounds(Some(tray_bottom), work);
-        assert_eq!(flyout.width, 360);
-        assert_eq!(flyout.height, 176);
-        assert_eq!(flyout.x, 1920 - 360 - 10);
-        assert_eq!(flyout.y, 1032 - 176 - 10);
-
-        // Top taskbar placement
-        let tray_top = TrayBounds {
-            x: 900,
-            y: 10,
-            width: 32,
-            height: 40,
-        };
-        let flyout_top = tray_player_flyout_bounds(Some(tray_top), work);
-        assert_eq!(flyout_top.y, 10);
-        assert_eq!(flyout_top.x, 916 - 180);
     }
 
     #[test]

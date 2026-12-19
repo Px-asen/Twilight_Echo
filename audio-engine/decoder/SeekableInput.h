@@ -11,6 +11,8 @@ namespace twilight::audio {
 // Each factory invocation owns an independent cursor/cache and cancellation scope.
 class SeekableInput {
  public:
+  // Internal provider streams can exhaust their own verified range recovery.
+  static constexpr int kProviderRecoveryExhausted = -2;
   virtual ~SeekableInput() = default;
   virtual int64_t size() = 0;
   // Positive byte count, 0 at EOF, negative on failure.

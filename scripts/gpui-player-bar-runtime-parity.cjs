@@ -109,9 +109,22 @@ module.exports = async ({
   await until(() => engine().transport === 'Paused', 'native paused')
   assert.equal(bar().spectrumLease, false)
   await hit('pb-cover')
+  move(5)
   await until(
-    () => bar()?.presentation?.mode === 'compact' && bar().spectrumLease,
-    'playing page skyline active',
+    () => bar()?.presentation?.mode === 'compact' && bar().revealed && !bar().spectrumLease,
+    'compact skyline stays idle while paused',
+    8000
+  )
+  await hit('pb-play-pause')
+  await until(
+    () => engine().transport === 'Playing' && bar().spectrumLease,
+    'visible skyline samples during playback',
+    8000
+  )
+  await hit('pb-play-pause')
+  await until(
+    () => engine().transport === 'Paused' && !bar().spectrumLease,
+    'pausing releases the visible skyline tap',
     8000
   )
   move(240)

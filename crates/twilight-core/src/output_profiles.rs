@@ -371,11 +371,10 @@ impl PlaybackCoordinator {
                 Some(p.exclusive_mode),
             )?;
             self.stop_output_test();
-            let previous_volume = *self.volume.read();
-            let vol = previous_volume.min(p.volume_ceiling);
-            let fade = *self.sleep_fade_gain.read();
+            let previous_gain = *self.gain.lock();
+            let gain = previous_gain.for_profile(p.volume_ceiling);
             // Cap before exposing a new DAC. Never restore high gain on an unconfirmed route.
-            n.router.set_desired_volume(self.song_gain(vol, fade))?;
+            n.router.set_desired_volume(gain.effective())?;
             let outcome = (|| -> CoreResult<()> {
                 let ack = n.router.apply_output_config(config.clone())?;
                 if ack.committed_config.device_id != config.device_id
@@ -420,7 +419,7 @@ impl PlaybackCoordinator {
                     s.audio_processing = processing.clone();
                     s.dsp_rack_graph = Some(graph.clone());
                     s.dsp_pinned_scene_id = p.dsp_scene_id.clone();
-                    s.software_volume = vol;
+                    s.software_volume = gain.level;
                     s.audio_device_profiles.volume_ceiling = p.volume_ceiling;
                     s.audio_device_profiles.output_stage_override = Some(p.output_stage.clone());
                     s.audio_device_profiles.active_profile_id = Some(p.id.clone());
@@ -438,7 +437,7 @@ impl PlaybackCoordinator {
                         .is_ok();
                 if restored
                     && n.router
-                        .set_desired_volume(self.song_gain(previous_volume, fade))
+                        .set_desired_volume(previous_gain.effective())
                         .is_ok()
                 {
                     return Err(cause);
@@ -459,8 +458,7 @@ impl PlaybackCoordinator {
                     }
                 }));
             }
-            *self.volume_ceiling.write() = p.volume_ceiling;
-            *self.volume.write() = vol;
+            *self.gain.lock() = gain;
             n.dsp.pin_scene(p.dsp_scene_id.clone());
             *self.route_warning.lock() = None;
         } else {

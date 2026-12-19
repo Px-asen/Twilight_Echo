@@ -41,6 +41,40 @@ fn source(root: &Path, id: &str, sample: i16) -> TrackInput {
     }
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rejected_zone_checkpoint_keeps_the_deck_and_scanner_alive_for_retry() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut cfg = TwilightRuntimeConfig::isolated(root, None);
+    cfg.auto_activate_bundled_providers = false;
+    cfg.bundled_plugins_dir = Some(root.join("no-plugins"));
+    let blocked = cfg.paths.data_dir.join("zones-sessions.json.tmp");
+    let rt = TwilightRuntime::new(cfg.clone()).unwrap();
+    upsert_tracks(rt.app().db(), &[source(root, "Checkpoint", 8192)]).unwrap();
+    let sink = MemoryReceiver::metered(false);
+    let mut peer = server(root, "retry", sink.clone()).await;
+    let uri = peer.uri_for_host("127.0.0.1").to_uri_string();
+    let id = rt.create_zone("Retry", Some(&uri)).await.unwrap().zone_id;
+    rt.zone_load_queue_from_query(&id, "Checkpoint").await.unwrap();
+    rt.zone_transport(&id, Cmd::Play).await.unwrap();
+    until("first PCM", || sink.state.lock().peak > 0.01).await;
+    std::fs::create_dir(&blocked).unwrap();
+    assert!(rt.shutdown_async().await.is_err());
+    let frames = sink.state.lock().lifetime_frames;
+    until("still playing after rejected exit", || sink.state.lock().lifetime_frames > frames).await;
+    assert_eq!(rt.app().scan_service().maintain_files(|| 7).unwrap().0, 7);
+    std::fs::remove_dir(&blocked).unwrap();
+    rt.zone_transport(&id, Cmd::SetVolume(0.25)).await.unwrap();
+    rt.shutdown_async().await.unwrap();
+    drop(rt);
+    let cold = TwilightRuntime::new(cfg).unwrap();
+    let zone = cold.list_zones().await.zones.into_iter().find(|z| z.id == id).unwrap();
+    assert!(!zone.playing);
+    assert_eq!(zone.volume, 0.25);
+    cold.shutdown_async().await.unwrap();
+    peer.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn independent_deck_uses_exact_peer_and_outputs_what_the_controls_select() {
     let t = tempfile::tempdir().unwrap();
     let root = t.path();

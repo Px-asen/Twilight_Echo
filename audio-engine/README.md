@@ -78,6 +78,18 @@ resources/audio-engine/libmcfgthread-2.dll
 
 `windows-mingw-static` 的 static 只针对 vcpkg triplet，libstdc++ / libgcc / mcfgthread 仍是动态链接，所以那三个运行时 DLL 必须和音频引擎 DLL 放在同一目录。`scripts/stage-audio-engine.cjs` 会解析产物的 import table 自动补齐它们，来源优先取构建目录 `CMakeCache.txt` 里记录的编译器所在目录（必须与产物同源：PATH 上另一套 MinGW 的 libstdc++ 会导致 `The specified procedure could not be found`），其次是 `W64DEVKIT_ROOT`；也可用 `--runtime-dir` 或 `TAE_MINGW_RUNTIME_DIR` 指定。缺任何一个都会直接失败而不是暂存出一份不完整的运行时。
 
+## SDM 升频：PCM → DSD
+
+在「设置 → 播放与音效」将播放策略设为「原样优先」，再展开「DSD 播放」，找到「SDM 升频 · PCM → DSD」。默认关闭，桌面端可选 DSD64、DSD128、DSD256。Windows 上选择支持 Native DSD 的 ASIO 驱动，或选择支持 DoP 的 DAC 和 WASAPI 独占。
+
+建议先用一首 44.1 kHz 的 FLAC 和 DSD64 试播。确认 HiFi 控制台显示 `SDM · DSD64 · Native` 或 `SDM · DSD64 · DoP`，再核对 DAC 是否锁定 DSD64。此时 DoP 的 176.4 kHz 是载波速率，每声道的 DSD 位时钟是 2.8224 MHz。
+
+`pcmToDsdMode` 控制 PCM 输出级。引擎在 PCM 上完成 DSP、声道路由和软件音量，再经半带 FIR 插值和五阶 ΣΔ 调制生成 1-bit 码流。目标位时钟为 44.1 或 48 kHz 乘以所选倍率；调制器要求位时钟与输入 PCM 采样率之比为不小于 8 的 2 的整数次幂。原生 DSD 文件仍使用原有的 DSD 直通策略。
+
+- `outputInfo.dsdConversion = "pcm-to-dsd"` 表示正在调制；`actualDsdRate` 给出倍率，`dsdMode` 给出传输方式。格式已改变，因此不标记为比特完美。
+- 对 PCM 音源，`dsdConversion = "pcm-fallback"` 表示当前使用普通 PCM，`dsdConversionReason` 给出原因。变速期间使用 PCM，恢复原速后重新协商。网络桥接输出不启用本地 SDM。
+- 在已配置的 CMake 构建目录运行 `ctest -R "twilight_(pcm_to_dsd|runtime_queue_reroute)_unit" --output-on-failure` 可验证调制器、跨回调码流、进度和回退。以上测试使用模拟后端；实际 DAC 锁定需单独验证。
+
 ## 重采样相位与独立 SoX 库
 
 `TAE_ENABLE_SOXR=ON` 默认构建 `third_party/soxr/` 中锁定的 libsoxr 0.1.3，输出独立 `libtwilight-soxr.dll`／`.so`／`.dylib`。最小相位或显式 `soxrHq`／`soxrVhq` 请求只在速率不同时使用直接 API；普通线性 Native／High／Ultra 继续使用 SWR，同率 typed PCM 不经过 SoX。SWR 在源速率转换声道／表示，实际速率转换只执行一次。

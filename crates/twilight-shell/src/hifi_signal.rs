@@ -273,6 +273,9 @@ impl HifiPanelState {
             }
         };
         let is_en = locale == AppLocale::EnUs;
+        let sdm = o.dsd_conversion == "pcm-to-dsd" && o.actual_dsd_rate > 0;
+        let sdm_fallback = o.dsd_conversion == "pcm-fallback" && !o.is_dsd && !info.is_dsd;
+        let transport = if o.dsd_mode == "dop" { "DoP" } else { "Native" };
         let label = msg("label");
         let why = first(&[&label, o.capability_reason.trim(), raw]);
         let perfect = o.source_exact && o.output_perfect;
@@ -358,7 +361,19 @@ impl HifiPanelState {
                     ])
                 },
             );
-            if o.resampled {
+            if sdm {
+                add(
+                    &format!("SDM · DSD{} · {transport}", o.actual_dsd_rate),
+                    Tone::Success,
+                    if is_en { "PCM modulated to 1-bit DSD" } else { "PCM 已调制为 1-bit DSD" },
+                );
+            } else if sdm_fallback {
+                add(
+                    if is_en { "SDM · PCM fallback" } else { "SDM · 已回退 PCM" },
+                    Tone::Warning,
+                    &o.dsd_conversion_reason,
+                );
+            } else if o.resampled {
                 add(
                     "Resampled",
                     Tone::Warning,
@@ -504,7 +519,9 @@ impl HifiPanelState {
             info.decoded_bit_depth,
             info.decoded_channels,
         );
-        let decoded = if dsd || native_dsd {
+        let decoded = if sdm {
+            format!("{decoded} -> SDM DSD{} ({transport})", o.actual_dsd_rate)
+        } else if dsd || native_dsd {
             match o.dsd_mode.as_str() {
                 "native" => "Native DSD path".into(),
                 "dop" => format!("DoP carrier {decoded}"),
@@ -646,7 +663,15 @@ impl HifiPanelState {
             },
             resampler_for(locale, rq, stage)
         );
-        sig.dsd = if o.native_dsd_runtime_reason.trim().is_empty() {
+        sig.dsd = if sdm_fallback {
+            match (is_en, o.dsd_conversion_reason.as_str()) {
+                (true, "playback_rate_not_unity") => "SDM paused at this playback speed.".into(),
+                (false, "playback_rate_not_unity") => "变速播放期间使用 PCM，恢复原速后重新启用 SDM。".into(),
+                (true, "pcm_to_dsd_transport_unavailable") => "The current output does not support Native DSD or DoP at this rate.".into(),
+                (false, "pcm_to_dsd_transport_unavailable") => "当前输出无法以所选倍率使用 Native DSD 或 DoP。".into(),
+                (_, detail) => format!("PCM → DSD: {detail}"),
+            }
+        } else if o.native_dsd_runtime_reason.trim().is_empty() {
             String::new()
         } else {
             format!("Native DSD: {}", o.native_dsd_runtime_reason.trim())

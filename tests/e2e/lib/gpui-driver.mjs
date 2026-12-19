@@ -724,7 +724,7 @@ export function listWindows(pid, captureExe) {
 export function pickMainWindow(windows) {
   const matches = windows.filter(
     (w) =>
-      /^Twilight\s?Echo(?:\s+GPUI)?$/i.test(String(w.title || '')) &&
+      /^Twilight\s?Echo(?:\s+(?:GPUI|Nova))?$/i.test(String(w.title || '')) &&
       w.visible &&
       w.width > 500 &&
       w.height > 400
