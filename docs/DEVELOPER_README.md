@@ -18,6 +18,20 @@ cargo build --locked -p twilight-app --bin twilight-echo-gpui -p tae --bin twili
 - `crates/twilight-server` 是独立 Rust 服务端。运行 `target/debug/twilight-server.exe --help` 查看命令，给服务端设置独立数据目录。旧 Node 容器部署已退役。
 - `resources/remote` 提供远程控制 Web 页面。插件 API、脚手架和示例见[插件开发导读](./PLUGIN_README.md)。
 
+### 大模块边界
+
+桌面端的高复杂度模块按职责拆在目录中，入口文件只保留公共类型、组装和导出。修改时优先落到对应领域文件，避免把业务重新堆回入口：
+
+- `crates/twilight-core/src/playback.rs` 只负责 `PlaybackCoordinator` 的共享状态与公共 API。时钟、持久化/会话、睡眠定时器、队列绑定与编辑、原生队列同步、原生轮询、监听统计、DSP 处理和投送逻辑分别位于同目录模块。
+- `crates/twilight-core/src/hub.rs` 保留运行时配置、共享状态、服务访问器和导出。`hub/bootstrap.rs` 与 `shutdown.rs` 管理生命周期；网络流读取看 `network_input.rs`，缓存预热与入队看 `network_playback.rs`。插件调用和宿主回调分别在 `plugin_requests.rs` 与 `host_services.rs`，声区切换、远程服务与控制命令分别在 `zone_outputs.rs`、`remote_server.rs` 和 `remote_commands.rs`。
+- `crates/twilight-ui/src/workspaces/dsp_workspace.rs` 只负责工作台元素、局部 UI 状态和模块装配。目录下的 `eq_response.rs`、`model.rs`、`catalog.rs` 处理纯数据与频响计算，各面板文件负责单一 tab 或 inspector 区域。
+- `crates/twilight-shell/src/hub_pages.rs` 只负责共享主题/布局、`ActionBus` 和公共导出。Streaming、Login、Radio、Network、Zones、Plugins、Experience 和 Rhine Archive 各自位于 `hub_pages/` 下；页面内部的重复子视图继续放在对应子目录。
+- `crates/twilight-pages/src/dialogs.rs` 定义 `DialogKind` 和宿主状态。新增弹窗时，在 `dialogs/host.rs` 的 `render_active_dialog` 选择专用视图或通用弹窗；只有使用通用弹窗的视图才在 `modal_shell.rs` 设置标题、按钮和禁用条件。声区草稿和校验在 `zone_draft.rs`，具体视图在 `zone_setup.rs`、`zone_handoff.rs` 和 `sync_groups.rs`。
+- `crates/twilight-app/src/app_controller.rs` 保留 `TwilightDesktopApp` 与共享视图状态。排查桌面交互时，从 `app_controller/events.rs` 的队列与唤醒机制进入 `dispatch.rs`，再看 `shell_actions.rs` 或 `dialog_actions.rs`。播放命令在 `transport.rs`，快照投影在 `playback_projection.rs`，定时刷新和音频采样在 `live_state.rs`。
+- `crates/twilight-plugins/src/runtime/manager.rs` 保留 `PluginManager` 的配置、共享状态与隔离模式选择。`manager/activation.rs` 处理依赖和启动，`lifecycle.rs` 处理休眠、停用与关闭，`health.rs` 处理崩溃、熔断与重启。插件内的 JS 调用与取消在 `sandbox_rpc.rs`，worker 反向调用在 `worker_ipc.rs`，服务注册和安装分别在 `registrations.rs`、`install.rs`。
+
+新文件需要保持原有公开导出和调用入口不变；跨模块访问优先增加窄接口，而不是提升字段可见性。这样可以让 UI、业务状态和原生 I/O 分别演进，也让回归测试能按模块运行。
+
 ## 常用验证
 
 ```powershell
