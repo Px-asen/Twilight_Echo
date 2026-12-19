@@ -80,6 +80,7 @@ async fn selecting_a_cue_sends_only_its_pcm_and_stop_retires_its_url_not_the_ful
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let device_addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
+        let mut position = String::from("0:00:00");
         while let Ok((mut sock, _)) = listener.accept().await {
             let (_, _, headers, body) = read_http_request(&mut sock).await;
             let action = headers
@@ -91,14 +92,25 @@ async fn selecting_a_cue_sends_only_its_pcm_and_stop_retires_its_url_not_the_ful
                 .trim_matches('"')
                 .to_string();
             let error = action == "Stop" && fail.load(Ordering::Acquire);
-            log.lock().push((action, String::from_utf8(body).unwrap()));
+            let body = String::from_utf8(body).unwrap();
+            // This renderer holds the CUE paused at the last acknowledged seek.
+            let response = match action.as_str() {
+                "Seek" => {
+                    position = twilight_bridge::extract_xml_tag(&body, "Target").unwrap();
+                    String::new()
+                }
+                "GetTransportInfo" => "<u:GetTransportInfoResponse><CurrentTransportState>PAUSED_PLAYBACK</CurrentTransportState></u:GetTransportInfoResponse>".into(),
+                "GetPositionInfo" => format!("<u:GetPositionInfoResponse><RelTime>{position}</RelTime><TrackDuration>0:00:01.7</TrackDuration></u:GetPositionInfoResponse>"),
+                _ => String::new(),
+            };
+            log.lock().push((action, body));
             let status = if error {
                 "500 Internal Server Error"
             } else {
                 "200 OK"
             };
             sock.write_all(
-                format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len())
                     .as_bytes(),
             )
             .await
@@ -157,10 +169,9 @@ async fn selecting_a_cue_sends_only_its_pcm_and_stop_retires_its_url_not_the_ful
             .iter()
             .any(|(a, body)| a == "Seek" && body.contains(">0:00:00.125<"))
     );
-    assert_eq!(
-        rt.app().playback().snapshot().clock.state,
-        twilight_core::PlaybackTransportState::Paused
-    );
+    let clock = rt.app().playback().snapshot().clock;
+    assert_eq!(clock.state, twilight_core::PlaybackTransportState::Paused);
+    assert_eq!(clock.position, 0.125);
     let resource = uri.strip_prefix(&format!("http://{addr}")).unwrap();
     let (head, data) = get(addr, resource, "").await;
     assert!(head.starts_with("HTTP/1.1 200"));
@@ -188,6 +199,7 @@ async fn selecting_a_cue_sends_only_its_pcm_and_stop_retires_its_url_not_the_ful
             .iter()
             .any(|(a, body)| a == "Seek" && body.contains(">0:00:01.25<"))
     );
+    assert_eq!(rt.app().playback().snapshot().clock.position, 1.25);
     stop_failure.store(true, Ordering::Release);
     assert!(rt.disconnect_cast().await.is_err());
     assert!(

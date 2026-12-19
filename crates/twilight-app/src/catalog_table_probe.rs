@@ -48,17 +48,29 @@ fn seed(rt: &TwilightRuntime, p: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 pub(super) fn pointer(h: H, i: usize, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    click_row(h, i, gpui::MouseButton::Left, false, cx)
+}
+fn click_row(h: H, i: usize, button: gpui::MouseButton, control: bool, cx: &mut AsyncApp) -> anyhow::Result<()> {
     cx.update_window(h.into(), |_, w, cx| {
         hidden(w)?;
         let b =
             cx.global::<twilight_ui::audit::NativeUiAudit>().elements[&format!("sl-row-{i}")][0];
         let pos = gpui::point(px(b[0] + 8.), px(b[1] + b[3] / 2.));
+        if control || button == gpui::MouseButton::Right {
+            anyhow::ensure!(pos.y > px(40.) && pos.y < w.viewport_size().height - px(90.),
+                "row {i} is covered or outside the viewport: {b:?}");
+        }
+        let modifiers = gpui::Modifiers { control, ..Default::default() };
+        w.dispatch_event(gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+            position: pos, modifiers, ..Default::default()
+        }), cx);
         for down in [true, false] {
             if down {
                 w.dispatch_event(
                     gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
                         position: pos,
-                        button: gpui::MouseButton::Left,
+                        modifiers,
+                        button,
                         click_count: 1,
                         ..Default::default()
                     }),
@@ -68,7 +80,8 @@ pub(super) fn pointer(h: H, i: usize, cx: &mut AsyncApp) -> anyhow::Result<()> {
                 w.dispatch_event(
                     gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
                         position: pos,
-                        button: gpui::MouseButton::Left,
+                        modifiers,
+                        button,
                         click_count: 1,
                         ..Default::default()
                     }),
@@ -300,12 +313,40 @@ async fn file_actions(
         }
         anyhow::bail!("file operation did not report an outcome")
     }
-    pointer(h, 1, cx)?;
+    async fn wait_rows(h: H, total: usize, cx: &mut AsyncApp) -> anyhow::Result<()> {
+        for _ in 0..30 {
+            frame(h, cx).await?;
+            if h.update(cx, |v, _, cx| {
+                let page = v.local_pages.read(cx);
+                page.model.total_library_tracks == total
+                    && page.library_rows.as_ref().is_some_and(|s| s.total == total)
+                    && cx.global::<twilight_ui::audit::NativeUiAudit>().elements.contains_key("sl-row-2")
+            })? {
+                return Ok(());
+            }
+        }
+        anyhow::bail!("catalog did not settle at {total} rows")
+    }
+    // Keep the selection bar and both targets above the player on shorter displays.
+    async fn show_rows(h: H, cx: &mut AsyncApp) -> anyhow::Result<()> {
+        h.update(cx, |v, w, cx| {
+            let b = cx.global::<twilight_ui::audit::NativeUiAudit>().elements["sl-row-2"][0];
+            let scroll = v.local_pages.read(cx).table_scroll.0.borrow().base_handle.clone();
+            let offset = scroll.offset();
+            let bottom = w.viewport_size().height.as_f32() - 180.;
+            scroll.set_offset(gpui::point(offset.x, offset.y - px((b[1] + b[3] - bottom).max(0.))));
+            w.refresh();
+        })?;
+        frame(h, cx).await
+    }
+    wait_rows(h, 12, cx).await?;
+    show_rows(h, cx).await?;
+    click_row(h, 1, gpui::MouseButton::Left, true, cx)?;
     frame(h, cx).await?;
-    key(h, "space", cx)?;
+    click_row(h, 2, gpui::MouseButton::Left, true, cx)?;
     frame(h, cx).await?;
-    pointer(h, 2, cx)?;
-    frame(h, cx).await?;
+    let selected = snap(h, dir, "trash-selection", cx)?;
+    anyhow::ensure!(selected["selected"] == json!([[1, 3]]), "selection: {selected}");
     click(h, "sl-bulk-trash", cx)?;
     frame(h, cx).await?;
     anyhow::ensure!(h.update(cx, |v, _, _| matches!(
@@ -327,19 +368,26 @@ async fn file_actions(
         twilight_db::library::get_track_by_id(rt.app().db(), "a3")?.is_some()
             && twilight_db::library::get_track_by_id(rt.app().db(), "a2")?.is_none()
     );
-    snap(h, dir, "partial-trash", cx)?;
+    wait_rows(h, 11, cx).await?;
+    let partial = snap(h, dir, "partial-trash", cx)?;
+    anyhow::ensure!(partial["ids"][1] == "a3" && !partial["ids"].as_array().unwrap().contains(&json!("a2")), "partial: {partial}");
     click(h, "removal-cancel", cx)?;
     frame(h, cx).await?;
     // Remove the surviving member from the index only. Its temporary file must remain.
     let remaining = twilight_db::library::get_track_by_id(rt.app().db(), "a3")?
         .unwrap()
         .portable_path;
-    pointer(h, 1, cx)?;
+    show_rows(h, cx).await?;
+    click_row(h, 1, gpui::MouseButton::Right, false, cx)?;
     frame(h, cx).await?;
-    key(h, "space", cx)?;
+    snap(h, dir, "local-context", cx)?;
+    anyhow::ensure!(h.update(cx, |v, _, cx| {
+        v.track_context.as_ref().is_some_and(|context| context.clicked.id == "a3")
+            && cx.global::<twilight_ui::audit::NativeUiAudit>().elements.contains_key("library-context-item-reveal")
+    })?, "expected the surviving track's file menu");
+    click(h, "library-context-item-remove-from-library", cx)?;
     frame(h, cx).await?;
-    click(h, "sl-bulk-remove", cx)?;
-    frame(h, cx).await?;
+    anyhow::ensure!(twilight_db::library::get_track_by_id(rt.app().db(), "a3")?.is_some());
     snap(h, dir, "confirm-library", cx)?;
     click(h, "removal-accept", cx)?;
     for _ in 0..40 {
@@ -351,7 +399,10 @@ async fn file_actions(
     anyhow::ensure!(h.update(cx, |v, _, cx| v.removal.surface.is_none()
         && v.local_pages.read(cx).model.catalog_notice.contains("1 首"))?);
     anyhow::ensure!(Path::new(&remaining).is_file());
-    snap(h, dir, "library-success", cx)?;
+    wait_rows(h, 10, cx).await?;
+    show_rows(h, cx).await?;
+    let removed = snap(h, dir, "library-success", cx)?;
+    anyhow::ensure!(removed["ids"] == json!(["a1","a4","a5","a6","a7","a8","a9","a10","a11","a12"]), "library: {removed}");
     click(h, "catalog-tools-trigger", cx)?;
     frame(h, cx).await?;
     click(h, "catalog-tools-已移除", cx)?;

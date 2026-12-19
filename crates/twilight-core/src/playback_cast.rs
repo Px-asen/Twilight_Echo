@@ -102,22 +102,9 @@ impl PlaybackCoordinator {
         } else {
             entry_duration_seconds(&cur)
         };
-        c.current.track_id = cur.track_id.clone();
-        c.current.position = s
-            .position
-            .clamp(0., if duration > 0. { duration } else { f64::MAX });
-        c.current.duration = duration.max(0.);
-        c.current.state = s.state;
-        c.current.source = PlaybackSampleSource::Receiver;
-        c.current.sampled_at_ms = now;
-        c.current.revision += 1;
-        c.current.needs_resync = false;
-        c.anchor_position = c.current.position;
-        c.anchor_at_ms = now;
-        c.last_observed_position = c.current.position;
-        c.last_progress_at_ms = now;
-        c.transition_at_ms = None;
-        let confirmed = c.snapshot().clone();
+        let confirmed = c
+            .accept_receiver_sample(cur.track_id.clone(), s.position, duration, s.state, now)
+            .clone();
         drop(c);
         let prev = self
             .cast_route
