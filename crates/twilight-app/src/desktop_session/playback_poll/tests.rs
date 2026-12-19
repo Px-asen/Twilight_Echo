@@ -38,6 +38,46 @@ struct Media {
     updates: Vec<SmtcUpdate>,
 }
 
+#[test]
+fn only_stable_idle_transport_slows_down_host_ticks() {
+    let start = Instant::now();
+    let mut state = sample();
+    for transport in [PlaybackTransportState::Idle, PlaybackTransportState::Paused, PlaybackTransportState::Ended] {
+        let mut poll = PlaybackPoll::default();
+        state.clock.state = transport;
+        let mut ticks = Vec::new();
+        for ms in (0..1000).step_by(50) {
+            poll.observe(&state);
+            if poll.host_tick_due(start + Duration::from_millis(ms)) {
+                ticks.push(ms);
+            }
+        }
+        assert_eq!(ticks, [0, 200, 400, 600, 800]);
+        state.clock.epoch += 1;
+        poll.observe(&state);
+        assert!(poll.host_tick_due(start + Duration::from_millis(975)));
+        state.volume *= 0.5;
+        poll.observe(&state);
+        assert!(poll.host_tick_due(start + Duration::from_millis(1000)));
+        for active in [PlaybackTransportState::Loading, PlaybackTransportState::Playing, PlaybackTransportState::Stalled] {
+            state.clock.state = active;
+            poll.observe(&state);
+            assert!(poll.host_tick_due(start + Duration::from_millis(1050)));
+            assert!(poll.host_tick_due(start + Duration::from_millis(1100)));
+        }
+    }
+    let mut poll = PlaybackPoll::default();
+    state.clock.state = PlaybackTransportState::Paused;
+    poll.observe(&state);
+    assert!(poll.host_tick_due(start));
+    state.sleep_timer = Some(twilight_core::SleepTimerController::new().configure(
+        twilight_core::SleepTimerMode::Minutes, 1, Default::default(), false, 0,
+    ));
+    poll.observe(&state);
+    assert!(poll.host_tick_due(start + Duration::from_millis(50)));
+    assert!(poll.host_tick_due(start + Duration::from_millis(100)));
+}
+
 impl Media {
     fn step(&mut self, poll: &mut PlaybackPoll, state: &PlaybackCoordinatorState,
             enabled: bool, revision: u64, at: Instant) {

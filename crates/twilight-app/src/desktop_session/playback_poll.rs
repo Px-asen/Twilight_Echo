@@ -20,6 +20,8 @@ mod tests;
 
 #[derive(Default)]
 pub(super) struct PlaybackPoll {
+    idle: Option<(PlaybackTransportState, u64, f64)>,
+    last_tick: Option<Instant>,
     entry: Option<QueueEntryView>,
     snapshot: Option<Value>,
     stream_title: Option<String>,
@@ -54,10 +56,28 @@ pub(super) enum Presence {
 }
 
 impl PlaybackPoll {
+    // Only throttle the blocking host call. Platform commands still run every frame.
+    pub(super) fn host_tick_due(&mut self, now: Instant) -> bool {
+        if self.idle.is_some() && self.last_tick.is_some_and(|last| {
+            now.duration_since(last) < Duration::from_millis(200)
+        }) {
+            return false;
+        }
+        self.last_tick = Some(now);
+        true
+    }
+
     pub(super) fn observe(&mut self, state: &PlaybackCoordinatorState) {
         let entry = state.window.as_ref().and_then(|w| w.current.as_ref());
         let stream_title = state.stream_title.as_deref().map(str::trim).filter(|s| !s.is_empty());
         let changed = self.entry.as_ref() != entry;
+        let idle = (state.sleep_timer.is_none() && matches!(state.clock.state,
+            PlaybackTransportState::Idle | PlaybackTransportState::Paused | PlaybackTransportState::Ended
+        )).then_some((state.clock.state, state.clock.epoch, state.volume));
+        if changed || self.idle != idle {
+            self.idle = idle;
+            self.last_tick = None;
+        }
         if !changed && self.stream_title.as_deref() == stream_title {
             return;
         }

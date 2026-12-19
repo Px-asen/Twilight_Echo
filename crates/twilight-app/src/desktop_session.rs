@@ -1257,6 +1257,7 @@ impl DesktopSession {
     fn schedule_playback_tick(&mut self, runtime: &Arc<TwilightRuntime>, cx: &App) {
         if self.initialization.as_ref().is_some_and(|task| !task.is_finished())
             || self.playback_tick.as_ref().is_some_and(|task| !task.is_finished())
+            || !self.playback_poll.host_tick_due(Instant::now())
         {
             return;
         }
