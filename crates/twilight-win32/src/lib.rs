@@ -2,7 +2,7 @@
 //! - AUMID & Start Menu `.lnk` identity (`app_identity`)
 //! - Dedicated STA WinRT System Media Transport Controls (`smtc`)
 //! - `ITaskbarList3` 4-button thumbnail toolbar (`taskbar`)
-//! - `Shell_NotifyIconW` system tray & native context menu + `TrayPlayer` bounds (`tray`)
+//! - `Shell_NotifyIconW` system tray & native context menu (`tray`)
 //! - `RegisterHotKey` global hotkeys & HKCU `Run` auto-launch (`hotkeys`)
 //! - DWM Acrylic, Desktop Lyrics click-through/taskbar band, Dynamic Island `SetWindowRgn`,
 //!   PowerGuard execution state, and File Association extraction (`window_ops`)

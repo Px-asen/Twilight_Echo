@@ -268,6 +268,8 @@ struct FFmpegDecoder::Impl {
   };
   std::shared_ptr<const SeekableInputFactory> inputFactory;
   std::shared_ptr<SeekableInput> customInput;
+  std::atomic<bool> inputCancelled{false};
+  int inputReadError = 0;
   AudioStreamInfo streamInfo;
   AudioFormat outputFormat;
   bool eof = false;
@@ -297,7 +299,9 @@ struct FFmpegDecoder::Impl {
     const int read = input ? input->readAt(self.inputPosition, bytes, count) : -1;
     if (interruptIo(&self)) return AVERROR_EXIT;
     if (read > 0 && read <= count) { self.inputPosition += read; return read; }
-    return read == 0 ? AVERROR_EOF : AVERROR(EIO);
+    if (read == 0) return AVERROR_EOF;
+    if (!self.inputReadError) self.inputReadError = read;
+    return AVERROR(EIO);
   }
 
   static int64_t seekInput(void* context, int64_t offset, int whence) {
@@ -820,7 +824,10 @@ void FFmpegDecoder::setInputFactory(std::shared_ptr<const SeekableInputFactory> 
 
 bool FFmpegDecoder::cancelInput() {
   auto input = std::atomic_load(&impl_->customInput);
-  if (input) input->cancel();
+  if (input) {
+    impl_->inputCancelled.store(true);
+    input->cancel();
+  }
 #if defined(TAE_HAS_FFMPEG)
   auto dsd = std::atomic_load(&impl_->dsdReader);
   const bool dsdCancelled = dsd && dsd->cancelInput();
@@ -830,11 +837,26 @@ bool FFmpegDecoder::cancelInput() {
 #endif
 }
 
+bool FFmpegDecoder::inputRecoveryExhausted() const {
+  return impl_->inputReadError == SeekableInput::kProviderRecoveryExhausted;
+}
+
 bool FFmpegDecoder::open(const std::string& source, std::string* error) {
   close();
   impl_->remoteIo = source.find("://") != std::string::npos && source.rfind("file://", 0) != 0;
   Impl::IoBudget ioBudget(*impl_, std::chrono::seconds(15));
-  if (impl_->interrupt && impl_->interrupt(impl_->interruptContext)) {
+  impl_->inputCancelled.store(false);
+  if (openOnce(source, error)) return true;
+  if (!impl_->inputReadError || inputRecoveryExhausted() || !source.starts_with("twilight-provider://audio/") ||
+      impl_->inputCancelled.load() || Impl::interruptIo(impl_.get())) return false;
+  DiagnosticLog::instance().append(DiagLevel::Warning, "ffmpeg.probe.retry", "retry interrupted provider probe", "{}");
+  if (error) error->clear();
+  return openOnce(source, error);
+}
+
+bool FFmpegDecoder::openOnce(const std::string& source, std::string* error) {
+  impl_->inputReadError = 0;
+  if (Impl::interruptIo(impl_.get())) {
     if (error) *error = "decode_cancelled";
     return false;
   }
@@ -987,6 +1009,12 @@ bool FFmpegDecoder::open(const std::string& source, std::string* error) {
   }
 
   ret = avformat_find_stream_info(impl_->formatContext, nullptr);
+  // A fragmented MP4 demuxer can publish the duration of just the fragments
+  // preceding a failed range. Do not use that prefix as the recovery timeline.
+  if (impl_->inputReadError && source.starts_with("twilight-provider://audio/")) {
+    if (error) *error = "Audio source read failed during probe";
+    return false;
+  }
   if (ret < 0) {
     if (error) *error = "解析音频信息失败，错误码：" + std::to_string(ret);
     DiagnosticLog::instance().append(DiagLevel::Error, "ffmpeg.probe.failed", "probe failed", "{\"code\":" + std::to_string(ret) + "}");

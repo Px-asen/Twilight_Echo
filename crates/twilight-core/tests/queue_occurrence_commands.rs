@@ -2,6 +2,43 @@ use twilight_core::twilight_db::queue::{QueueInsertItem, read_queue_page};
 use twilight_core::{AppCore, AppCorePaths, PlaybackOrderMode};
 
 #[test]
+fn resume_position_belongs_to_the_saved_occurrence_even_for_duplicate_tracks() {
+    use twilight_core::{PlaybackResumeMode, PlaybackTransportState};
+
+    for next_id in ["A", "B"] {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppCorePaths::isolated(dir.path());
+        let open = || AppCore::bootstrap(paths.clone(), None, false).unwrap();
+        let app = open();
+        app.update_settings(|s| s.playback_resume_mode = PlaybackResumeMode::TrackAndPosition)
+            .unwrap();
+        let items = ["A", next_id].map(|id| QueueInsertItem {
+            track_id: id.into(),
+            snapshot_json: Some(r#"{"duration":180,"source":"test"}"#.into()),
+        });
+        let pb = app.playback();
+        pb.load_tracks(&items, 0, PlaybackOrderMode::Sequential, "test", false).unwrap();
+        pb.seek(42.).unwrap();
+        app.shutdown().unwrap();
+        drop(app);
+
+        let app = open();
+        let pb = app.playback();
+        assert_eq!(pb.snapshot().clock.position, 42.);
+        let next = pb.next(false).unwrap().window.unwrap().current.unwrap();
+        // No shutdown checkpoint: the disk still holds the first occurrence's position.
+        drop(app);
+        let app = open();
+        let state = app.playback().snapshot();
+        assert_eq!(state.window.unwrap().current.unwrap().entry_id, next.entry_id);
+        assert_eq!(state.clock.track_id, next_id);
+        assert_eq!(state.clock.position, 0.);
+        assert_eq!(state.clock.state, PlaybackTransportState::Paused);
+        app.shutdown().unwrap();
+    }
+}
+
+#[test]
 fn play_mode_survives_restart_without_a_queue_or_session() {
     let dir = tempfile::tempdir().unwrap();
     let paths = AppCorePaths::isolated(dir.path());

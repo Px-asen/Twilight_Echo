@@ -2,6 +2,30 @@ use super::*;
 use twilight_core::tae::types::*;
 
 #[test]
+fn sdm_reports_the_wire_format_separately_from_the_pcm_decoder() {
+    let mut deck = HifiPanelState::default();
+    let mut info: PlaybackInfo = serde_json::from_value(serde_json::json!({
+        "codec":"flac", "sourceSampleRate":44100, "sourceBitDepth":24,
+        "decodedSampleFormat":"float32", "decodedChannels":2,
+        "outputInfo":{"dsdMode":"dop", "isDsd":true, "actualDsdRate":128,
+            "dsdConversion":"pcm-to-dsd", "actualOutputFormat":"int24", "actualChannels":2}
+    })).unwrap();
+    let processing = AudioProcessingSettings::default();
+    deck.project_signal(&info, "flac", &processing, true, AppLocale::ZhCn, None, "native");
+    assert!(deck.output_chain_summary.contains("float32 2ch -> SDM DSD128 (DoP)"));
+    assert!(deck.chips.iter().any(|chip| chip.label == "SDM · DSD128 · DoP"));
+    assert!(!deck.signal.dsd_passthrough);
+    info.output_info = serde_json::from_value(serde_json::json!({
+        "dsdMode":"pcm", "dsdConversion":"pcm-fallback",
+        "dsdConversionReason":"pcm_to_dsd_transport_unavailable"
+    })).unwrap();
+    deck.project_signal(&info, "flac", &processing, false, AppLocale::ZhCn, None, "native");
+    assert!(deck.chips.iter().any(|chip| chip.label == "SDM · 已回退 PCM"));
+    assert!(deck.signal.dsd.contains("Native DSD 或 DoP"));
+    assert!(!deck.output_chain_summary.contains("DSD128"));
+}
+
+#[test]
 fn peq_status_follows_processing_not_the_switch_or_other_effects() {
     let mut deck = HifiPanelState::default();
     let p = AudioProcessingSettings { eq_enabled: true, ..Default::default() };

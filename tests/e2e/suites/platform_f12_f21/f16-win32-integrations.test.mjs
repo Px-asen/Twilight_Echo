@@ -421,10 +421,16 @@ export function registerTests(suite) {
 
       const trayCallback = gpui.listWindows().find((w) => w.title === 'Twilight Echo Tray')
       ctx.assert.ok(trayCallback, 'Expected hidden "Twilight Echo Tray" callback HWND')
+      const mainHwnd = gpui.hwnd
+      await gpui.windowState('minimize')
+      await gpui.waitUntil(
+        () => gpui.listWindows().some((w) => w.hwnd === mainHwnd && w.minimized),
+        'Main window minimized during playback'
+      )
       await gpui.trayEvent('click', trayCallback.hwnd)
       await gpui.waitUntil(
-        () => gpui.listWindows().some((w) => /Twilight Echo Tray Player/i.test(String(w.title || '')) && w.visible),
-        'TrayPlayerWindow opened on --tray-event click'
+        () => gpui.listWindows().some((w) => w.hwnd === mainHwnd && w.visible && !w.minimized),
+        'Tray click restored the minimized main window'
       )
 
       await gpui.clickElement('tb-settings')

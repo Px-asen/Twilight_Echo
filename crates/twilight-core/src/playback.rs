@@ -7,6 +7,7 @@
 mod discovery_station_queue;
 #[path = "playing_volume.rs"]
 mod playing_volume;
+pub use playing_volume::MovieSongLease;
 #[path = "queue_entry_actions.rs"]
 mod queue_entry_actions;
 pub use queue_entry_actions::QueueEntryAction;
@@ -1223,14 +1224,8 @@ pub struct PlaybackCoordinator {
     workspace_import_error: Mutex<Option<String>>,
     pending_history: Mutex<Vec<twilight_db::queue_workspace::HistoryEntry>>,
     last_played_entry: Mutex<Option<String>>,
-    volume: RwLock<f64>,
-    last_audible_volume: RwLock<f64>,
-    settings_volume: RwLock<f64>,
+    gain: Mutex<playing_volume::GainState>,
     settings_store: OnceLock<std::sync::Weak<crate::settings::SettingsStore>>,
-    volume_save: Mutex<Option<(f64,Option<std::time::Instant>)>>,
-    volume_ceiling: RwLock<f64>,
-    sleep_fade_gain: RwLock<f64>,
-    companion_mutes: Mutex<usize>,
     previous_action: RwLock<PreviousButtonAction>,
     resume_mode: RwLock<PlaybackResumeMode>,
     native_window: Mutex<Option<NativeWindowCursor>>,
@@ -1266,18 +1261,6 @@ struct ActiveListeningSession {
     last_playing_at_ms: Option<i64>,
     ever_played: bool,
     play_counted: bool,
-}
-
-pub struct MovieSongLease(Arc<PlaybackCoordinator>);
-impl Drop for MovieSongLease {
-    fn drop(&mut self){
-        let p=&self.0;let _serial=p.transport_serial.lock();let mut count=p.companion_mutes.lock();
-        *count-=1;
-        if *count==0 && let Some(native)=p.native()
-            && let Err(e)=native.router.set_desired_volume(*p.volume.read() * *p.sleep_fade_gain.read()){
-            tracing::warn!(error=%e,"could not restore local song output");
-        }
-    }
 }
 
 #[derive(Default)]
@@ -1456,7 +1439,7 @@ impl PlaybackCoordinator {
         settings: &AppSettings,
     ) -> CoreResult<Self> {
         let now = now_epoch_ms();
-        let initial_volume=settings.software_volume.clamp(0.,settings.audio_device_profiles.volume_ceiling);
+        let gain = playing_volume::GainState::new(settings);
         let route_warning = native.as_ref().and_then(|stack| {
             let locale = crate::i18n::resolve_locale(
                 settings.language,
@@ -1474,7 +1457,7 @@ impl PlaybackCoordinator {
             Self::restore_dsp(stack, settings)?;
             // TAE starts at unity. A restored slider and ceiling must already
             // apply to the *decoder* before a queue is allowed to start.
-            stack.router.set_desired_volume(initial_volume)?;
+            stack.router.set_desired_volume(gain.effective())?;
             automix.bind_stack(stack, settings);
             (
                 stack.engine.generation(),
@@ -1527,14 +1510,8 @@ impl PlaybackCoordinator {
             workspace_import_error: Mutex::new(workspace_error),
             pending_history: Mutex::new(Vec::new()),
             last_played_entry: Mutex::new(None),
-            volume: RwLock::new(initial_volume),
-            last_audible_volume: RwLock::new(if initial_volume > 0.0 { initial_volume } else { crate::DEFAULT_SOFTWARE_VOLUME }),
-            settings_volume: RwLock::new(settings.software_volume),
+            gain: Mutex::new(gain),
             settings_store: OnceLock::new(),
-            volume_save: Mutex::new(None),
-            volume_ceiling: RwLock::new(settings.audio_device_profiles.volume_ceiling),
-            sleep_fade_gain: RwLock::new(1.0),
-            companion_mutes: Mutex::new(0),
             previous_action: RwLock::new(settings.previous_button_action),
             resume_mode: RwLock::new(settings.playback_resume_mode),
             native_window: Mutex::new(None),
@@ -1572,8 +1549,8 @@ impl PlaybackCoordinator {
                 stack.dsp.register_ir_asset(id, path);
             }
             Self::restore_dsp(&stack, settings)?;
-            let volume=settings.software_volume.clamp(0.,settings.audio_device_profiles.volume_ceiling);
-            stack.router.set_desired_volume(self.song_gain(volume, *self.sleep_fade_gain.read()))?;
+            let mut gain = *self.gain.lock();
+            stack.router.set_desired_volume(gain.apply_settings(settings))?;
             let _ = self.native.set(stack);
             if let Some(bound) = self.native.get() {
                 self.last_engine_generation
@@ -1607,22 +1584,13 @@ impl PlaybackCoordinator {
     /// Apply live preferences without resetting the active queue's order.
     pub fn apply_settings(&self, settings: &AppSettings) {
         let _transport = self.transport_serial.lock();
-        *self.volume_ceiling.write() = settings.audio_device_profiles.volume_ceiling;
         self.bpm.enable(settings.auto_analyze_bpm);
         *self.previous_action.write() = settings.previous_button_action;
         *self.resume_mode.write() = settings.playback_resume_mode;
         self.provider_slots.set_legacy_quality(settings.ncm_playback_quality);
-        // A setting unrelated to volume must not reset a live slider/remote edit to the
-        // last saved gain. A changed persisted volume (profile/restore) still applies.
-        let mut saved=self.settings_volume.write();
-        let desired=if *saved!=settings.software_volume { self.volume_save.lock().take();settings.software_volume } else { *self.volume.read() };
-        *saved=settings.software_volume;
-        let clamped = desired.clamp(0.0, settings.audio_device_profiles.volume_ceiling);
-        *self.volume.write() = clamped;
-        if clamped > 0.0 { *self.last_audible_volume.write() = clamped; }
+        let effective = self.gain.lock().apply_settings(settings);
         if let Some(stack) = self.native.get() {
-            let eff = self.song_gain(clamped,*self.sleep_fade_gain.read());
-            let _ = stack.router.set_desired_volume(eff);
+            let _ = stack.router.set_desired_volume(effective);
             if stack.dsp.sync_scenes(
                 settings.dsp_scenes.clone(),
                 settings.dsp_pinned_scene_id.clone(),
@@ -2144,6 +2112,16 @@ impl PlaybackCoordinator {
         auto_play: bool,
         start_position_sec: f64,
     ) -> CoreResult<PlaybackCoordinatorState> {
+        self.bind_queue_with_position(queue_id, play_mode, auto_play, |_| start_position_sec)
+    }
+
+    fn bind_queue_with_position(
+        &self,
+        queue_id: &str,
+        play_mode: PlaybackOrderMode,
+        auto_play: bool,
+        position_for: impl FnOnce(&QueueEntryView) -> f64,
+    ) -> CoreResult<PlaybackCoordinatorState> {
         if auto_play {self.ensure_audio_recovered()?;}
         let _transport = self.transport_serial.lock();
         self.stop_output_test();
@@ -2159,6 +2137,7 @@ impl PlaybackCoordinator {
         if let Some(ref w) = win
             && let Some(ref cur) = w.current
         {
+            let start_position_sec = position_for(cur);
             let dur = entry_duration_seconds(cur);
             self.reset_ab_loop_for_entry(Some(cur), Some(dur));
             self.clock.lock().begin(
@@ -2173,11 +2152,7 @@ impl PlaybackCoordinator {
             );
             self.sync_native_window(w, play_mode, auto_play, start_position_sec)?;
             if auto_play {
-                let play_now = now_epoch_ms();
-                self.clock
-                    .lock()
-                    .set_transport(PlaybackTransportState::Playing, None, play_now);
-                self.start_listening_session(cur, play_now, true);
+                self.confirm_queue_start(cur, play_mode);
             }
         } else {
             self.reset_ab_loop_for_entry(None, None);
@@ -2658,11 +2633,7 @@ impl PlaybackCoordinator {
                 now,
             );
             self.sync_native_window(&win, mode, true, 0.0)?;
-            let play_now = now_epoch_ms();
-            self.clock
-                .lock()
-                .set_transport(PlaybackTransportState::Playing, None, play_now);
-            self.start_listening_session(cur, play_now, true);
+            self.confirm_queue_start(cur, mode);
         }
         Ok((self.state_with_window(Some(win)), false))
     }
@@ -2712,34 +2683,6 @@ impl PlaybackCoordinator {
         Ok(())
     }
 
-    /// Sets user master volume clamped `[0.0, volume_ceiling]`.
-    pub fn set_volume(&self, volume: f64) -> CoreResult<f64> {
-        let _transport = self.transport_serial.lock();
-        self.interrupt_desktop_stop()?;
-        let ceiling = *self.volume_ceiling.read();
-        let clamped = if volume.is_finite() {
-            volume.clamp(0.0, ceiling)
-        } else {
-            0.0
-        };
-        if let Some(stack) = self.native.get() {
-            let eff = self.song_gain(clamped,*self.sleep_fade_gain.read());
-            stack.router.set_desired_volume(eff)?;
-        }
-        *self.volume.write()=clamped;
-        if clamped > 0.0 { *self.last_audible_volume.write() = clamped; }
-        self.remember_volume(clamped);
-        Ok(clamped)
-    }
-
-    /// Toggle between silence and the last confirmed audible gain (including slider and remote edits).
-    pub fn toggle_user_mute(&self) -> CoreResult<f64> {
-        let _transport = self.transport_serial.lock();
-        let target = if *self.volume.read() > 0.0 { 0.0 } else { self.last_audible_volume.read().max(0.01) };
-        self.set_volume(target)
-    }
-
-    fn song_gain(&self, volume:f64,fade:f64)->f64{if *self.companion_mutes.lock()>0{0.}else{volume*fade}}
     /// Acquire silence for the local song output only; queue, clock, mute preference and
     /// volume remain live. The final lease restores the user's *current* volume and fade.
     pub fn suppress_song_for_movie(self:&Arc<Self>)->CoreResult<MovieSongLease>{
@@ -2758,10 +2701,7 @@ impl PlaybackCoordinator {
                 .into(),
             ));
         }
-        let mut count=self.companion_mutes.lock();
-        if *count==0{native.router.set_desired_volume(0.)?;}
-        *count+=1;
-        Ok(MovieSongLease(self.clone()))
+        self.acquire_movie_lease(native)
     }
     /// Cycle the same presets as PlayerBar.vue, from the engine's acknowledged rate.
     pub fn cycle_playback_rate(&self) -> CoreResult<f64> {
@@ -2825,7 +2765,7 @@ impl PlaybackCoordinator {
                 .into(),
             ));
         }
-        let previous_gain = *self.sleep_fade_gain.read();
+        let previous_gain = self.gain.lock().fade;
         self.apply_sleep_fade_gain(1.)?;
         let mut timer = self.sleep_timer.lock();
         let previous = timer.clone();
@@ -2955,7 +2895,7 @@ impl PlaybackCoordinator {
         self.flush_listening_progress(now_ms);
         let mut timer = self.sleep_timer.lock();
         let audible = is_playing
-            && (!timer.state().is_some_and(|s| s.desktop_stop) || *self.volume.read() > 0.);
+            && (!timer.state().is_some_and(|s| s.desktop_stop) || self.gain.lock().level > 0.);
         let act = timer.tick(now_ms, audible);
         drop(timer);
         match act {
@@ -3051,12 +2991,18 @@ impl PlaybackCoordinator {
         if let Some(id) = doc.unselected_queue_id {
             self.bind_queue(&id, doc.play_mode, false, 0.)?;
         } else if let Some(qref) = doc.library_queue {
-            let position = if mode == PlaybackResumeMode::TrackAndPosition {
-                doc.position
-            } else {
-                0.
-            };
-            self.bind_queue(&qref.id, doc.play_mode, false, position)?;
+            // SQLite can advance before the next session checkpoint. Compare the actual
+            // bound occurrence, not an index or a revision that also changes on edits.
+            self.bind_queue_with_position(&qref.id, doc.play_mode, false, |current| {
+                if mode == PlaybackResumeMode::TrackAndPosition
+                    && current.entry_id == qref.entry_id
+                    && current.track_id == doc.track_id
+                {
+                    doc.position
+                } else {
+                    0.
+                }
+            })?;
         } else {
             return Ok(None);
         }
@@ -4004,10 +3950,11 @@ impl PlaybackCoordinator {
             // A companion can read during the same frame as the main window.
             // Don't copy either queue slot when both readers see the same sample.
             let state = &previous.state;
+            let gain = *self.gain.lock();
             if state.clock == self.cast_projection(&state.window)
                 && state.play_mode == *self.play_mode.read()
-                && state.volume == *self.volume.read()
-                && state.sleep_fade_gain == *self.sleep_fade_gain.read()
+                && state.volume == gain.level
+                && state.sleep_fade_gain == gain.fade
                 && state.sleep_timer.as_ref() == self.sleep_timer.lock().state()
                 && state.stream_title.as_deref()
                     == active_stream_title(&state.window, &self.stream_title.lock())
@@ -4111,11 +4058,7 @@ impl PlaybackCoordinator {
                 now,
             );
             self.sync_native_window(&win, play_mode, true, 0.0)?;
-            self.clock.lock().set_transport(
-                PlaybackTransportState::Playing,
-                None,
-                now_epoch_ms(),
-            );
+            self.confirm_queue_start(cur, play_mode);
         }
 
         Ok(self.state_with_window(Some(win)))
@@ -4313,11 +4256,7 @@ impl PlaybackCoordinator {
             );
             self.sync_native_window(&win, mode, auto_play, 0.0)?;
             if auto_play {
-                let play_now = now_epoch_ms();
-                self.clock
-                    .lock()
-                    .set_transport(PlaybackTransportState::Playing, None, play_now);
-                self.start_listening_session(cur, play_now, true);
+                self.confirm_queue_start(cur, mode);
             }
         }
         Ok(self.state_with_window(Some(win)))
@@ -4908,14 +4847,21 @@ impl PlaybackCoordinator {
             );
             self.sync_native_window(&win, mode, auto_play, 0.0)?;
             if auto_play {
-                let play_now = now_epoch_ms();
-                self.clock
-                    .lock()
-                    .set_transport(PlaybackTransportState::Playing, None, play_now);
-                self.start_listening_session(cur, play_now, true);
+                self.confirm_queue_start(cur, mode);
             }
         }
         Ok(self.state_with_window(Some(win)))
+    }
+
+    // Newly bound entries stay paused until sync succeeds. History requires a playing
+    // clock and, when attached, a playing decoder. Cast has its own acknowledgement.
+    fn confirm_queue_start(&self, current: &QueueEntryView, mode: PlaybackOrderMode) {
+        let now = now_epoch_ms();
+        self.clock.lock().set_transport(PlaybackTransportState::Playing, None, now);
+        if !self.is_managed_cast() {
+            self.record_played_entry(current, mode, now);
+        }
+        self.start_listening_session(current, now, true);
     }
 
     fn sync_native_window(
@@ -5503,15 +5449,6 @@ impl PlaybackCoordinator {
         Ok(())
     }
 
-    fn apply_sleep_fade_gain(&self, ratio: f64) -> CoreResult<()> {
-        let r = ratio.clamp(0., 1.);
-        if let Some(stack) = self.native.get() {
-            stack.router.set_desired_volume(self.song_gain(*self.volume.read(),r))?;
-        }
-        *self.sleep_fade_gain.write() = r;
-        Ok(())
-    }
-
     fn build_listening_session(
         &self,
         entry: &QueueEntryView,
@@ -5937,12 +5874,13 @@ impl PlaybackCoordinator {
                 stream_title = title.map(str::to_owned);
             }
         }
+        let gain = *self.gain.lock();
         PlaybackCoordinatorState {
             window,
             play_mode: *self.play_mode.read(),
             clock,
-            volume: *self.volume.read(),
-            sleep_fade_gain: *self.sleep_fade_gain.read(),
+            volume: gain.level,
+            sleep_fade_gain: gain.fade,
             sleep_timer: self.sleep_timer.lock().state().cloned(),
             stream_title,
         }

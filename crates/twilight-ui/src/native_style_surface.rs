@@ -237,6 +237,9 @@ pub fn plane(spec: SurfaceSpec, window: &Window, cx: &App) -> AnyElement {
                         )
                     } else if raster {
                         let tile = tile();
+                        if tile.width <= px(0.) || tile.height <= px(0.) {
+                            return (image, None);
+                        }
                         let svg = match &prepared_layer.image {
                             BackgroundImage::Linear { direction, stops } => gradient_svg(
                                 *direction,
@@ -265,8 +268,9 @@ pub fn plane(spec: SurfaceSpec, window: &Window, cx: &App) -> AnyElement {
                             ),
                             _ => unreachable!(),
                         };
-                        std::sync::Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes()))
-                            .use_render_image(window, cx)
+                        // Resizing generates a distinct SVG on each frame. These tiles must
+                        // age out with the other gradients, not live in the generic image cache.
+                        conic::svg_texture(tile, svg, window, cx)
                     } else {
                         None
                     };
@@ -1003,14 +1007,11 @@ mod tests {
             panic!("linear gradient expected")
         };
         let svg = gradient_svg(*direction, stops, 200., 40., metrics(), 1.);
-        let image = SvgRenderer::new(std::sync::Arc::new(()))
-            .render_single_frame(svg.as_bytes(), 1.)
+        let image = conic::render_svg(&SvgRenderer::new(std::sync::Arc::new(())), &svg, [200, 40])
             .unwrap();
         let bytes = image.as_bytes(0).unwrap();
         let width = image.size(0).width.0 as usize;
         let height = image.size(0).height.0 as usize;
-        // SvgRenderer supersamples at 2x and stores its scale factor in the
-        // RenderImage; inspect logical coordinates through the actual raster size.
         let pixel = |x: usize| {
             let index = 4 * ((height / 2) * width + x * width / 200);
             &bytes[index..index + 4]
@@ -1057,8 +1058,7 @@ mod tests {
         };
         assert!(needs_gradient_raster(direction, &stops));
         let svg = gradient_svg(direction, &stops, 200., 40., metrics(), 1.);
-        let image = SvgRenderer::new(std::sync::Arc::new(()))
-            .render_single_frame(svg.as_bytes(), 1.)
+        let image = conic::render_svg(&SvgRenderer::new(std::sync::Arc::new(())), &svg, [200, 40])
             .unwrap();
         let bytes = image.as_bytes(0).unwrap();
         let width = image.size(0).width.0 as usize;
@@ -1082,8 +1082,7 @@ mod tests {
             panic!("linear")
         };
         let svg = gradient_svg(direction, &stops, 200., 40., metrics(), 1.);
-        let image = SvgRenderer::new(std::sync::Arc::new(()))
-            .render_single_frame(svg.as_bytes(), 1.)
+        let image = conic::render_svg(&SvgRenderer::new(std::sync::Arc::new(())), &svg, [200, 40])
             .unwrap();
         let bytes = image.as_bytes(0).unwrap();
         let width = image.size(0).width.0 as usize;

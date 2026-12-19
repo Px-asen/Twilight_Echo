@@ -386,6 +386,7 @@ class AudioPipeline {
   DspChain& spareDspChainLocked();
   size_t render(float* output, size_t frameCount);
   size_t renderTyped(PcmBlock& output);
+  void renderPcmToDsd(PcmBlock& output, DecodeStream& active);
   void recordRenderPerformance(size_t frameCount, int sampleRate, uint64_t elapsedNanoseconds) noexcept;
   void enqueueControlCommand(const ControlCommand& command) noexcept;
   void applyPendingControlCommands() noexcept;
@@ -572,7 +573,9 @@ class AudioPipeline {
   bool pcmToDsdPathActive_ = false;
   bool typedPassthroughActive_ = false;
   PcmToDsdModulator pcmToDsdModulator_;
-  DopPacker pcmToDsdDopPacker_;
+  // Per-channel bytes at the start of each plane not yet sent to the device.
+  size_t pcmToDsdPendingBytes_ = 0;
+  std::string pcmToDsdFallbackReason_;
   DsdMuteGuard dsdMuteGuard_;
   DsdMuteTransport lastDsdMuteTransport_ = DsdMuteTransport::Pcm;
   int lastDsdMuteRate_ = 0;

@@ -70,8 +70,9 @@ const CRASH_LOOP_THRESHOLD: usize = 3;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum PluginIsolationMode {
-    #[default]
+    #[cfg_attr(debug_assertions, default)]
     Auto,
+    #[cfg_attr(not(debug_assertions), default)]
     StrictWorker,
     InProcess,
 }
@@ -2275,6 +2276,18 @@ impl PluginManagerInner {
         }
     }
 
+    fn worker_for(&self, mode: PluginIsolationMode) -> Result<Option<PathBuf>> {
+        match mode {
+            PluginIsolationMode::InProcess => Ok(None),
+            PluginIsolationMode::Auto => Ok(self.resolve_worker_exe()),
+            PluginIsolationMode::StrictWorker => self.resolve_worker_exe().map(Some).ok_or_else(|| {
+                PluginError::Runtime(
+                    "twilight-plugin-host executable not found in StrictWorker isolation mode; repair the Twilight Echo installation and retry".into(),
+                )
+            }),
+        }
+    }
+
     async fn get_or_create_coordinator(&self, plugin_id: &str) -> PluginRpcCoordinator {
         if let Some(existing) = self.coordinators.read().await.get(plugin_id).cloned() {
             return existing;
@@ -2563,7 +2576,7 @@ impl PluginManager {
             health_records: Arc::new(std::sync::Mutex::new(BTreeMap::new())),
             wallpaper_catalog: Arc::new(std::sync::Mutex::new(None)),
             official_tickets: Arc::new(std::sync::Mutex::new(BTreeMap::new())),
-            isolation_mode: Arc::new(std::sync::Mutex::new(PluginIsolationMode::Auto)),
+            isolation_mode: Arc::new(std::sync::Mutex::new(PluginIsolationMode::default())),
             worker_exe_override: Arc::new(std::sync::Mutex::new(None)),
             next_generation: AtomicU64::new(1),
             runtime_revision: AtomicU64::new(1),
@@ -2981,25 +2994,15 @@ impl PluginManager {
         }
 
         let mode = self.inner.effective_isolation_mode();
-        let host_exe = match mode {
-            PluginIsolationMode::InProcess => None,
-            PluginIsolationMode::StrictWorker => Some(self.inner.resolve_worker_exe().ok_or_else(|| {
-                PluginError::Runtime(
-                    "twilight-plugin-host executable not found in StrictWorker isolation mode"
-                        .into(),
-                )
-            })?),
-            PluginIsolationMode::Auto => {
-                let exe = self.inner.resolve_worker_exe();
-                if exe.is_none() {
-                    tracing::warn!(
-                        plugin_id,
-                        "twilight-plugin-host executable not found; falling back to in-process QuickJS runtime"
-                    );
-                }
-                exe
-            }
-        };
+        let host_exe = self.inner.worker_for(mode).inspect_err(|err| {
+            let mut health = self.inner.health_records.lock().unwrap();
+            let record = health.entry(plugin_id.to_string()).or_default();
+            record.last_error = Some(err.to_string());
+            record.health_state = PluginWorkerHealthState::Stopped;
+        })?;
+        if mode == PluginIsolationMode::Auto && host_exe.is_none() {
+            tracing::warn!(plugin_id, "twilight-plugin-host executable not found; falling back to in-process QuickJS runtime");
+        }
 
         let coordinator = self.inner.get_or_create_coordinator(plugin_id).await;
         let generation = self.inner.next_generation.fetch_add(1, Ordering::AcqRel);
@@ -3346,16 +3349,7 @@ impl PluginManager {
         timeout: Duration,
     ) -> Result<Value> {
         let mode = self.inner.effective_isolation_mode();
-        let host_exe = match mode {
-            PluginIsolationMode::InProcess => None,
-            PluginIsolationMode::StrictWorker => Some(self.inner.resolve_worker_exe().ok_or_else(|| {
-                PluginError::Runtime(
-                    "twilight-plugin-host executable not found in StrictWorker isolation mode"
-                        .into(),
-                )
-            })?),
-            PluginIsolationMode::Auto => self.inner.resolve_worker_exe(),
-        };
+        let host_exe = self.inner.worker_for(mode)?;
         if let Some(exe) = host_exe {
             evaluate_ephemeral_js_in_worker(
                 &exe,

@@ -92,6 +92,10 @@ async fn serve_audio(audio: Vec<u8>) -> (
                         let _ = socket.write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
                         return;
                     }
+                    if uri.ends_with("?expires-mid-song") && start >= bytes.len() / 2 {
+                        let _ = socket.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+                        return;
+                    }
                     "audio/wav"
                 };
                 let header = format!(
@@ -125,6 +129,73 @@ fn bridge_output(runtime: &TwilightRuntime) {
     engine.set_output_backend(&config.output).unwrap();
     engine.set_output_device(&config.device_id).unwrap();
     pb.apply_output_config(config).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn provider_renews_a_failed_range_and_keeps_playing_the_same_occurrence() {
+    use twilight_core::tae::PlaybackState;
+    let (proxy, requests, server) = audio_server().await;
+    let temp = tempfile::tempdir().unwrap();
+    let plugins = temp.path().join("plugins");
+    let plugin = "com.example.recovery";
+    let dir = plugins.join(plugin);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("plugin.json"), json!({
+        "id":plugin, "version":"1.0.0", "name":"Recovery", "description":"Playback fixture",
+        "author":"Twilight QA", "license":"MIT", "main":"index.mjs", "type":["provider"],
+        "permissions":["network","library:read"], "engines":{"twilightEcho":">=0.20.0"}, "apiVersion":4
+    }).to_string()).unwrap();
+    fs::write(dir.join("index.mjs"), r#"
+        export async function activate(ctx) {
+          await ctx.twilight.providers.register({
+            id: 'recovery', name: 'Recovery', capabilities: ['playbackUrl', 'library'],
+            async fetchRecommendSongs() {
+              return [{ id: 'recovery:1', source: 'recovery', title: 'Song', artist: 'Artist', duration: 20 }]
+            },
+            async getPlaybackUrl(track, options) {
+              return { streamUrl: 'http://recordings.example/song.wav?' +
+                (options.force ? 'renewed' : 'expires-mid-song') }
+            }
+          })
+        }
+    "#).unwrap();
+    let engine = Arc::new(Engine::new().unwrap());
+    let mut cfg = TwilightRuntimeConfig::isolated(temp.path().join("profile"), Some(engine.clone()));
+    cfg.proxy = Some(proxy);
+    cfg.plugins_dir = Some(plugins);
+    cfg.bundled_plugins_dir = Some(temp.path().join("absent"));
+    cfg.auto_activate_bundled_providers = false;
+    let rt = TwilightRuntime::new(cfg).unwrap();
+    bridge_output(&rt);
+    rt.initialize_async().await.unwrap();
+    rt.set_plugin_enabled(plugin, true).await.unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let page = rt.open_provider_browse(
+        json!({"providerId":"recovery", "method":"fetchRecommendSongs", "args":[]}), &cancel,
+    ).await.unwrap();
+    let current = rt.play_browse_recording(
+        page.scope, 0, "recovery:1".into(), json!({}), false, cancel,
+    ).await.unwrap().window.unwrap().current.unwrap();
+    let source = format!("twilight-provider://audio/{}", current.entry_id);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let info = engine.playback_info().unwrap();
+        assert_eq!(info.source, source);
+        if info.position > 16.0 { break; }
+        assert!(matches!(info.state, PlaybackState::Playing | PlaybackState::Buffering)
+            && std::time::Instant::now() < deadline,
+            "stalled at {}s: {:?}", info.position, engine.diagnostic_log(0, 50));
+        for _ in 0..8 { engine.pull_bridge_audio(2048).unwrap(); }
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    assert!(requests.lock().unwrap().iter().any(|u| u.ends_with("?renewed")));
+    let log = engine.diagnostic_log(0, 50).unwrap();
+    let recovery = log.entries.iter().find(|e| e.category == "decode.reconnect.complete").unwrap();
+    assert_eq!(recovery.details["attempt"], 1);
+    assert!(recovery.details["resumeFrame"].as_u64().unwrap() >= 10 * 48000);
+    assert!(!log.entries.iter().any(|e| e.category == "decode.failed"));
+    rt.shutdown_async().await.unwrap();
+    server.abort();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

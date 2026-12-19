@@ -1140,14 +1140,25 @@ impl TwilightDesktopApp {
     }
 
     pub(super) fn sync_secondary_windows(&self, cx: &mut Context<Self>) {
+        if self.mini_player_win.is_none() && self.dynamic_island_win.is_none() && self.desktop_lyrics_win.is_none() {
+            return;
+        }
+        let playback = self.runtime.as_ref().and_then(|r| r.app().playback().try_shared_snapshot());
+        self.project_secondary_windows(playback.as_deref(), cx);
+    }
+
+    pub(super) fn project_secondary_windows(
+        &self,
+        playback: Option<&twilight_core::PlaybackCoordinatorState>,
+        cx: &mut Context<Self>,
+    ) {
         let show_mini = self.mini_player_win.is_some() || self.dynamic_island_win.is_some();
         if !show_mini && self.desktop_lyrics_win.is_none() {
             return;
         }
         let now_ms = now_epoch_ms().max(0) as u64;
-        let playback = self.runtime.as_ref().and_then(|r| r.app().playback().try_shared_snapshot());
         let snap = if show_mini {
-            match (&self.runtime, &playback) {
+            match (&self.runtime, playback) {
                 (Some(rt), Some(state)) => {
                     let mut snap = mini_snapshot_from_state(rt, state, now_ms);
                     if let Some(color) = self.shell.read(cx).model.hifi.cover_color {
@@ -1163,7 +1174,7 @@ impl TwilightDesktopApp {
         };
         if let (Some(handle), Some(snap)) = (&self.mini_player_win, snap.as_ref()) {
             let s = snap.clone();
-            let motion = self.runtime.as_ref().map(|rt|rt.app().settings().snapshot().motion_preference).unwrap_or_default();
+            let motion = self.runtime.as_ref().map(|rt|rt.app().settings().shared_snapshot().motion_preference).unwrap_or_default();
             let _ = handle.update(cx, |w, _, cx| {
                 let motion_changed = w.set_motion_preference(motion, reduced_motion());
                 if w.state.needs_repaint(&s) {
@@ -1175,7 +1186,7 @@ impl TwilightDesktopApp {
             });
         }
         if let Some(handle) = &self.desktop_lyrics_win
-            && let Some(clock) = playback.as_ref().map(|s| crate::desktop_lyrics_preferences::clock(
+            && let Some(clock) = playback.map(|s| crate::desktop_lyrics_preferences::clock(
                 &s.clock, now_ms)).or_else(|| self.runtime.is_none().then_some(self.seed_bundle.desktop_lyrics_clock))
         {
             let _ = handle.update(cx, |w, _, cx| {

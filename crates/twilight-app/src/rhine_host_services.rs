@@ -163,7 +163,6 @@ pub(super) const METHODS: &[&str] = &[
     "themes.export",
     "themes.apply",
     "window.mini",
-    "window.tray",
     "window.lyrics",
     "host.panel",
     "host.fullscreen",

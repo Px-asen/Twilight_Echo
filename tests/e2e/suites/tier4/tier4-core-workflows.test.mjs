@@ -538,7 +538,7 @@ export function registerTests(suite) {
     gate: 'RUNNABLE_NOW (GPUI Core)',
     foreground: false,
     tags: ['journey', 'companions', 'tray', 'smtc', 'thumbbar', 'close-to-tray', 'bridge-pcm'],
-    title: 'Desktop Companion & Native OS Control Session: MiniPlayer, DesktopLyrics, TrayPlayer, Thumbar, SMTC, and Close-to-Tray',
+    title: 'Desktop Companion & Native OS Control Session: MiniPlayer, DesktopLyrics, Thumbbar, SMTC, and Close-to-Tray',
     timeoutMs: 120000,
     async fn(ctx) {
       const workDir = ctx.allocateDir('t4-04')
@@ -566,7 +566,7 @@ export function registerTests(suite) {
       await playRow(gpui, 0)
       await gpui.verifyBridgePcm({ timeoutMs: 8000 })
 
-      // 1. Open MiniPlayerWindow, DesktopLyricsWindow, and TrayPlayerWindow & capture valid PNGs
+      // 1. Open MiniPlayerWindow and DesktopLyricsWindow and capture valid PNGs
       await gpui.waitForElement('pb-mini', 10000)
       await gpui.clickElement('pb-mini')
       const miniWin = await gpui.waitUntil(
@@ -576,6 +576,11 @@ export function registerTests(suite) {
             .find((w) => w.hwnd !== gpui.hwnd && w.visible !== false) || null,
         'MiniPlayerWindow opened',
         12000
+      )
+      await gpui.trayEvent('click')
+      await gpui.waitUntil(
+        () => gpui.listWindows().some((w) => w.hwnd === gpui.hwnd && w.visible),
+        'Main window restored alongside MiniPlayer'
       )
       await gpui.waitForElement('pb-dlyrics', 10000)
       await gpui.clickElement('pb-dlyrics')
@@ -588,22 +593,7 @@ export function registerTests(suite) {
         'DesktopLyricsWindow opened',
         12000
       )
-      await gpui.trayEvent('click')
-      const trayWin = await gpui.waitUntil(
-        () =>
-          gpui
-            .listWindows()
-            .find(
-              (w) =>
-                w.hwnd !== gpui.hwnd &&
-                w.hwnd !== miniWin.hwnd &&
-                w.hwnd !== dlWin.hwnd &&
-                w.visible !== false
-            ) || null,
-        'TrayPlayerWindow opened',
-        12000
-      )
-      ctx.assert.ok(miniWin && dlWin && trayWin)
+      ctx.assert.ok(miniWin && dlWin)
 
       const miniPng = join(workDir, 't4-mini.png')
       gpui.captureOwnedSurface(miniWin.hwnd, miniPng)
@@ -611,9 +601,6 @@ export function registerTests(suite) {
       const dlPng = join(workDir, 't4-dlyrics.png')
       gpui.captureOwnedSurface(dlWin.hwnd, dlPng)
       ctx.assert.assertPngValid(dlPng)
-      const trayPng = join(workDir, 't4-tray.png')
-      gpui.captureOwnedSurface(trayWin.hwnd, trayPng)
-      ctx.assert.assertPngValid(trayPng)
 
       // 2. Verify SMTC & Thumbar play-pause integration
       const smtcSess = await gpui.waitUntil(() => {
@@ -634,14 +621,14 @@ export function registerTests(suite) {
       await gpui.pressKey('escape')
       await gpui.waitUntil(() => gpui.readUi()?.dialog === null, 'Esc closed CommandPalette')
 
-      // 4. Close main window to tray via tb-close, then restore via tray double-click
+      // 4. Restore the main window with one tray click while companions are open.
       await gpui.waitForElement('tb-close', 10000)
       await gpui.clickElement('tb-close')
       await gpui.waitUntil(
         () => !gpui.listWindows().some((w) => w.hwnd === gpui.hwnd && w.visible !== false),
         'Main window hidden to tray'
       )
-      await gpui.trayEvent('double-click')
+      await gpui.trayEvent('click')
       await gpui.waitUntil(
         () => gpui.listWindows().some((w) => w.hwnd === gpui.hwnd && w.visible !== false),
         'Main window restored from tray'

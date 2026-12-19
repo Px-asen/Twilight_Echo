@@ -17,6 +17,32 @@ pub(super) enum SpectrumMode {
     Analyzer,
 }
 
+impl SpectrumMode {
+    pub(super) fn for_demand(playing: bool, analyzer: bool, island: bool, compact: bool) -> Self {
+        if !playing {
+            Self::Off
+        } else if analyzer {
+            Self::Analyzer
+        } else if island {
+            Self::Island
+        } else if compact {
+            Self::Compact
+        } else {
+            Self::Off
+        }
+    }
+}
+
+#[test]
+fn spectrum_requires_playback_and_a_consumer() {
+    use SpectrumMode::*;
+    assert_eq!(SpectrumMode::for_demand(false, true, true, true), Off);
+    assert_eq!(SpectrumMode::for_demand(true, false, false, false), Off);
+    assert_eq!(SpectrumMode::for_demand(true, false, false, true), Compact);
+    assert_eq!(SpectrumMode::for_demand(true, false, true, true), Island);
+    assert_eq!(SpectrumMode::for_demand(true, true, true, true), Analyzer);
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Demand {
     pub spectrum: SpectrumMode,

@@ -48,8 +48,36 @@ jobs:
   gpui:
     name: GPUI 0.3.0 (Windows)
     runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      CARGO_PROFILE_TEST_OPT_LEVEL: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable
       - run: cargo check --locked -p twilight-app --bins --examples --features official-provider-tests
       - run: cargo test --locked -p twilight-gpu-fx --test shader_contract
+      - name: SQLite migrations, queue and reader budget
+        run: cargo test --locked -p twilight-db --test queue_migration --test library_overview --test reader_budget
+      - name: Plugin isolation and recovery with production defaults
+        run: >-
+          cargo test --locked --config 'profile.test.package.twilight-plugins.debug-assertions=false'
+          -p twilight-plugins --test worker_isolation_and_recovery --
+          auto_mode_falls_back worker_crash_auto_recovers strict_worker_runs_in_distinct_pid --test-threads=1
+      - name: Configure the native DLL for Rust integration tests
+        run: cmake -S audio-engine -B audio-engine/build/rust -DTAE_BUILD_NAPI=OFF
+      - run: cmake --build audio-engine/build/rust --config Release --target twilight_audio_engine
+      - name: Stage the DLL for test binaries and child hosts
+        shell: pwsh
+        run: |
+          Copy-Item audio-engine/build/rust/Release/twilight-audio-engine.dll resources/audio-engine/
+          (Resolve-Path resources/audio-engine).Path >> $env:GITHUB_PATH
+      - name: Audio host crash latch and concurrent restart (no decoder or device required)
+        run: >-
+          cargo test --locked -p tae --test host_isolation_and_capabilities --
+          three_rapid_crashes_trip_fatal_latch concurrent_tight_loop_readers_survive_engine_restart --test-threads=1
+      - name: Playback restore, shutdown retry and volume persistence
+        run: cargo test --locked -p twilight-core --test queue_occurrence_commands --test queue_workspace --test player_volume
+      - name: Desktop playback polling and visualization demand
+        run: cargo test --locked -p twilight-app --lib --features official-provider-tests -- desktop_session::playback_poll audio_presentation
