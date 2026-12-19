@@ -217,7 +217,6 @@ impl RhineView {
                 [
                     ("mini", "迷你播放器"),
                     ("lyrics", "桌面歌词"),
-                    ("tray", "托盘播放器"),
                 ]
                 .into_iter()
                 .map(|(id, label)| {

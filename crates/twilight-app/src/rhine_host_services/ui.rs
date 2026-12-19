@@ -198,7 +198,7 @@ pub(crate) fn handle_ui(
                 }
                 Ok(Value::Null)
             }
-            "window.mini" | "window.lyrics" | "window.tray" => {
+            "window.mini" | "window.lyrics" => {
                 let night = app.rhine.view.as_ref().is_some_and(|v| {
                     v.read(cx).preferences.theme == twilight_gpu_fx::rhine::ArchiveTone::Night
                 });
@@ -209,58 +209,31 @@ pub(crate) fn handle_ui(
                 } else {
                     twilight_windows::common::ExperienceWindowTheme::Rhine
                 };
-                match request.method.as_str() {
-                    "window.mini" => {
-                        app.open_or_focus_mini_player(cx);
-                        let h = app.mini_player_win.ok_or("迷你播放器未能打开")?;
-                        h.update(cx, |v, _, cx| {
-                            v.experience_theme = theme;
-                            cx.notify()
-                        })
+                if request.method == "window.mini" {
+                    app.open_or_focus_mini_player(cx);
+                    let h = app.mini_player_win.ok_or("迷你播放器未能打开")?;
+                    h.update(cx, |v, _, cx| {
+                        v.experience_theme = theme;
+                        cx.notify()
+                    })
+                    .map_err(err)?;
+                } else {
+                    crate::desktop_lyrics_preferences::patch(rt.app(), json!({"enabled":true}))
                         .map_err(err)?;
-                    }
-                    "window.lyrics" => {
-                        crate::desktop_lyrics_preferences::patch(rt.app(), json!({"enabled":true}))
-                            .map_err(err)?;
-                        app.open_or_focus_desktop_lyrics(cx);
-                        let h = app.desktop_lyrics_win.ok_or("桌面歌词未能打开")?;
-                        h.update(cx, |v, _, cx| {
-                            v.experience_theme = theme;
-                            cx.notify()
-                        })
-                        .map_err(err)?;
-                    }
-                    _ => {
-                        let context = cx
-                            .try_global::<crate::desktop_session::SessionContext>()
-                            .cloned()
-                            .ok_or("桌面会话不可用")?;
-                        let (tx, rx) = tokio::sync::oneshot::channel();
-                        context.send(crate::desktop_session::SessionCommand::ShowExperienceTray {
-                            theme,
-                            reply: Arc::new(std::sync::Mutex::new(Some(tx))),
-                        });
-                        let reply = request.clone();
-                        cx.spawn(async move |_, _| {
-                            reply.finish(
-                                rx.await
-                                    .map_err(|_| "托盘会话已关闭".to_string())
-                                    .and_then(|r| r)
-                                    .map(|_| Value::Null),
-                            );
-                        })
-                        .detach();
-                        return Ok(json!({"deferred":true}));
-                    }
+                    app.open_or_focus_desktop_lyrics(cx);
+                    let h = app.desktop_lyrics_win.ok_or("桌面歌词未能打开")?;
+                    h.update(cx, |v, _, cx| {
+                        v.experience_theme = theme;
+                        cx.notify()
+                    })
+                    .map_err(err)?;
                 }
                 Ok(Value::Null)
             }
             _ => Err("未知主线程服务".into()),
         }
     })();
-    if !matches!(&result,Ok(v) if v["deferred"]==true) {
-        request.finish(result);
-    }
+    request.finish(result);
     cx.notify();
 }
 

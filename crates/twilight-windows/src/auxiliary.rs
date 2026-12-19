@@ -444,7 +444,6 @@ pub struct AfterglowSecondaryWindowMemory {
     pub mini_player_was_open: bool,
     pub desktop_lyrics_was_visible: bool,
     pub dynamic_island_was_open: bool,
-    pub tray_player_was_open: bool,
 }
 
 /// Diagnostic snapshot exposed to UI settings & Tray status (`AfterglowModeStatus`).
@@ -463,7 +462,7 @@ pub struct AfterglowStatus {
 /// Lifecycle hooks decoupling `AfterglowCoordinator` from concrete M4 `twilight-app` window handles.
 #[derive(Clone, Default)]
 pub struct AfterglowHooks {
-    /// Drops ALL active GPUI windows (`main`, `mini_player`, `tray_player`, `desktop_lyrics`,
+    /// Drops ALL active GPUI windows (`main`, `mini_player`, `desktop_lyrics`,
     /// `dynamic_island`, `dsp_editor`) so D3D11 swapchains and glyph/texture atlases drop to `<15MB`.
     pub on_drop_all_gpui_windows: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Recreates primary/companion GPUI windows when exiting Afterglow; returns new primary `HWND` raw handle.

@@ -173,7 +173,6 @@ function findMiniWindow(gpui) {
           w.hwnd !== gpui.hwnd &&
           w.visible !== false &&
           w.title !== 'Twilight Echo Tray' &&
-          w.title !== 'Twilight Echo Tray Player' &&
           (w.title === 'Twilight Echo Mini Player' || (w.width >= 200 && w.height >= 60))
       ) || null
   )
@@ -189,7 +188,6 @@ function findDesktopLyricsWindow(gpui, excludeHwnds = []) {
           !excluded.has(w.hwnd) &&
           w.visible !== false &&
           w.title !== 'Twilight Echo Tray' &&
-          w.title !== 'Twilight Echo Tray Player' &&
           w.title !== 'Twilight Echo Mini Player'
       ) || null
   )
@@ -774,27 +772,34 @@ export function registerTests(suite) {
     targets: ['gpui'],
     gate: 'RUNNABLE_NOW (GPUI Core)',
     foreground: false,
-    tags: ['tray-player', 'owned-surface', 'tray-event'],
-    title: 'TrayPlayerWindow opens via tray click event, renders valid owned-surface PNG, and keeps main PID alive',
+    tags: ['tray', 'restore', 'tray-event'],
+    title: 'One tray click restores the original main window and page without opening a second player',
     timeoutMs: 90000,
     async fn(ctx) {
       const workDir = ctx.allocateDir('f11-t1-05')
       const profile = ctx.fixtures.createIsolatedProfile(workDir)
-      ctx.fixtures.writeGpuiSettings(profile.profileDir, { softwareVolume: 0 })
+      ctx.fixtures.writeGpuiSettings(profile.profileDir, {
+        welcomeRevision: 1,
+        closeWindowBehavior: 'tray',
+        unloadHiddenMainWindow: false
+      })
 
       const gpui = await ctx.gpui.launchDesktop({ profileDir: profile.profileDir })
+      const mainHwnd = gpui.hwnd
+      const mainWindow = () => gpui.listWindows().find((w) => w.hwnd === mainHwnd)
+      const originalPage = gpui.readUi().page
+      const close = runCaptureClient(gpui.binaries.captureExe, ['--close', mainHwnd, gpui.pid])
+      ctx.assert.equal(close.status, 0, close.stderr)
+      await gpui.waitUntil(() => mainWindow()?.visible === false, 'Main window hidden to tray')
+
       await gpui.trayEvent('click')
-
-      const trayWin = await gpui.waitUntil(() => {
-        const wins = gpui.listWindows()
-        return wins.find((w) => w.hwnd !== gpui.hwnd && w.visible !== false && w.title !== 'Twilight Echo Tray') || null
-      }, 'TrayPlayerWindow HWND opened')
-      ctx.assert.ok(trayWin.width > 100 && trayWin.height > 80)
-
-      const trayPng = join(workDir, 'tray-player.png')
-      gpui.captureOwnedSurface(trayWin.hwnd, trayPng)
-      ctx.assert.assertPngValid(trayPng)
+      await gpui.waitUntil(() => mainWindow()?.visible, 'Original main window restored')
+      ctx.assert.ok(!gpui.listWindows().some((w) => w.title === 'Twilight Echo Tray Player'))
+      ctx.assert.equal(gpui.readUi()?.page, originalPage)
       ctx.assert.equal(gpui.readUi()?.pid, gpui.pid)
+      const restoredPng = join(workDir, 'tray-restored-main.png')
+      gpui.captureWindow(restoredPng, { prepare: false })
+      ctx.assert.assertPngValid(restoredPng)
     }
   })
 
@@ -961,16 +966,10 @@ export function registerTests(suite) {
     targets: ['gpui'],
     gate: 'RUNNABLE_NOW (GPUI Core)',
     foreground: true,
-    tags: ['mini-player', 'shortcuts', 'tray-player', 'live-stream', 'seek-disable', 'bridge-pcm'],
-    title: 'MiniPlayer keyboard shortcuts control transport/seek/volume/mute/favorite/close and TrayPlayer blocks scrub on live stream',
+    tags: ['mini-player', 'shortcuts', 'bridge-pcm'],
+    title: 'MiniPlayer keyboard shortcuts control transport/seek/volume/mute/favorite/close',
     timeoutMs: 120000,
     async fn(ctx) {
-      const radio = await createRadioIcyServer(ctx, {
-        initialStreamTitle: 'Tray Live Show',
-        seconds: 45,
-        icyChunkCount: 700,
-        chunkIntervalMs: 30
-      })
       const workDir = ctx.allocateDir('f11-t2-04')
       const profile = ctx.fixtures.createIsolatedProfile(workDir)
       ctx.fixtures.writeTaggedWavFixture(join(profile.musicDir, 'Shortcut Track 1.wav'), {
@@ -993,7 +992,6 @@ export function registerTests(suite) {
 
       const gpui = await ctx.gpui.launchDesktop({
         profileDir: profile.profileDir,
-        env: radio.env,
         foreground: true
       })
       await waitLibraryReady(gpui, 2)
@@ -1054,62 +1052,6 @@ export function registerTests(suite) {
       // Escape: returns to main window
       ctx.gpui.sendForegroundHotkey(miniWin.hwnd, 'Escape')
       await gpui.waitUntil(() => !findMiniWindow(gpui), 'Escape returned from MiniPlayer to main window')
-
-      // TrayPlayer is_live seek-disable on live radio stream
-      await openRadioPage(gpui)
-      await enableAllowHttpStreams(gpui)
-      await gpui.clickElement('rp-name-in')
-      await gpui.typeText('Tray Live FM')
-      await gpui.clickElement('rp-url-in')
-      await gpui.typeText(`${radio.baseUrl}/live.wav`)
-      await gpui.clickElement('rp-add-station')
-      await gpui.waitForElement('rp-play-st-0', 15000)
-      await gpui.clickElement('rp-play-st-0')
-      await gpui.waitUntil(() => gpui.readSession()?.transport === 'Playing', 'Tray live radio playing', 20000)
-      await gpui.verifyBridgePcm({ timeoutMs: 8000 })
-
-      await gpui.trayEvent('click')
-      const trayWin = await gpui.waitUntil(
-        () =>
-          gpui
-            .listWindows()
-            .find((w) => w.hwnd !== gpui.hwnd && w.visible !== false && w.title !== 'Twilight Echo Tray') || null,
-        'TrayPlayerWindow opened on live radio'
-      )
-      const trayPng = join(workDir, 'tray-live.png')
-      gpui.captureOwnedSurface(trayWin.hwnd, trayPng, {
-        foreground: true,
-        captureMethod: 'copyFromScreen',
-        focus: false
-      })
-      ctx.assert.assertPngValid(trayPng)
-
-      // Attempt click/drag across TrayPlayer scrub rail area (~42% vertical height)
-      const trayLogical = getMiniLogicalSize(gpui, trayWin)
-      const scrubY = Math.round(trayLogical.height * 0.42)
-      const before = gpui.readSession()
-      const posBefore = before?.native?.position ?? before?.position ?? 0
-      const t0 = Date.now()
-      await clickOwnedPoint(gpui, trayWin, trayLogical.width * 0.85, scrubY, 'tray-scrub live click', true)
-      await dragOwnedPoints(
-        gpui,
-        trayWin,
-        trayLogical.width * 0.2,
-        scrubY,
-        trayLogical.width * 0.88,
-        scrubY,
-        'tray-scrub live drag',
-        true
-      )
-      await sleep(250)
-      const after = gpui.readSession()
-      const posAfter = after?.native?.position ?? after?.position ?? 0
-      const elapsed = (Date.now() - t0) / 1000
-      ctx.assert.equal(after?.transport, 'Playing')
-      ctx.assert.ok(
-        posAfter >= posBefore - 0.15 && posAfter - posBefore <= elapsed + 1.5,
-        `TrayPlayer scrub must not jump on live radio (before=${posBefore.toFixed(2)}s, after=${posAfter.toFixed(2)}s)`
-      )
     }
   })
 

@@ -137,7 +137,7 @@ pub(crate) fn resolve_window_locale(cx: &App, snapshot_locale: AppLocale) -> UiL
         .unwrap_or_else(|| ui_locale_from_app(snapshot_locale))
 }
 
-/// Companion-window track metadata snapshot shared by Mini Player, Tray Player, and Dynamic Island.
+/// Companion-window track metadata snapshot shared by Mini Player and Dynamic Island.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MiniPlayerTrackSnapshot {
@@ -394,7 +394,7 @@ impl MiniPlayerStateSnapshot {
     }
 }
 
-/// Transport/playback commands emitted by Mini Player, Tray Player, and Dynamic Island.
+/// Transport/playback commands emitted by Mini Player and Dynamic Island.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum MiniPlayerCommand {
