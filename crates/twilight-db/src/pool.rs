@@ -1,22 +1,23 @@
 //! Connection architecture for `twilight.sqlite`: one dedicated serialized writer thread
 //! (`BEGIN IMMEDIATE`) and a pool of `SQLITE_OPEN_READ_ONLY` WAL reader connections.
 
+use std::cell::{OnceCell, RefCell};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::{self, JoinHandle};
-use std::{cell::RefCell, rc::Rc};
 
 use crossbeam_channel::{Receiver, Sender, bounded};
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex, ReentrantMutex};
 use rusqlite::backup::Backup;
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 
 use crate::error::{DbError, DbResult};
 use crate::schema::{apply_schema, configure_reader_connection};
 
-/// Default number of pre-warmed / pooled read-only WAL connections.
+/// Default maximum concurrent WAL readers per database handle, including its clones.
 pub const DEFAULT_READER_POOL_SIZE: usize = 4;
 
 type Writer = Rc<RefCell<Connection>>;
@@ -65,12 +66,69 @@ impl PooledReader {
     }
 }
 
+struct ReaderPool {
+    slots: Vec<ReentrantMutex<OnceCell<PooledReader>>>,
+    idle: Mutex<Vec<usize>>,
+    returned: Condvar,
+}
+
+struct ReaderLease<'a> {
+    pool: &'a ReaderPool,
+    index: usize,
+}
+
+impl Drop for ReaderLease<'_> {
+    fn drop(&mut self) {
+        self.pool.idle.lock().push(self.index);
+        self.pool.returned.notify_one();
+    }
+}
+
+impl ReaderPool {
+    fn new(capacity: usize) -> Self {
+        Self {
+            slots: (0..capacity).map(|_| ReentrantMutex::default()).collect(),
+            idle: Mutex::new((0..capacity).rev().collect()),
+            returned: Condvar::new(),
+        }
+    }
+
+    fn read<R>(&self, path: &Path, f: impl FnOnce(&PooledReader) -> DbResult<R>) -> DbResult<R> {
+        // Nested lookups share their caller's WAL snapshot, even with a single slot.
+        if let Some(slot) = self
+            .slots
+            .iter()
+            .find(|slot| slot.is_owned_by_current_thread())
+        {
+            let reader = slot.lock();
+            return f(reader.get().expect("active reader"));
+        }
+        let lease = {
+            let mut idle = self.idle.lock();
+            while idle.is_empty() {
+                self.returned.wait(&mut idle);
+            }
+            ReaderLease {
+                pool: self,
+                index: idle.pop().unwrap(),
+            }
+        };
+        // Unlock before returning the index, including on failed open or unwind.
+        let slot = self.slots[lease.index].lock();
+        if slot.get().is_none() {
+            slot.set(PooledReader::open(path)?)
+                .ok()
+                .expect("vacant reader slot");
+        }
+        f(slot.get().unwrap())
+    }
+}
+
 struct TwilightDbInner {
     db_path: Option<PathBuf>,
     writer_tx: Mutex<Option<Sender<WriteTask>>>,
     writer_handle: Mutex<Option<JoinHandle<()>>>,
-    readers: Mutex<Vec<PooledReader>>,
-    max_readers: usize,
+    readers: ReaderPool,
     memory_connection_id: Option<u64>,
     archive: Mutex<Option<crate::metadata_work::ArchiveReader>>,
 }
@@ -100,9 +158,12 @@ impl TwilightDb {
         apply_schema(&writer_conn)?;
 
         let pool_cap = max_readers.max(1);
-        let mut readers = Vec::with_capacity(pool_cap);
-        for _ in 0..pool_cap.min(2) {
-            readers.push(PooledReader::open(&path)?);
+        let readers = ReaderPool::new(pool_cap);
+        for slot in readers.slots.iter().take(2) {
+            slot.lock()
+                .set(PooledReader::open(&path)?)
+                .ok()
+                .expect("new reader slot");
         }
 
         let (tx, rx) = bounded::<WriteTask>(512);
@@ -115,8 +176,7 @@ impl TwilightDb {
                 writer_tx: Mutex::new(Some(tx)),
                 writer_handle: Mutex::new(Some(handle)),
                 archive: Mutex::default(),
-                readers: Mutex::new(readers),
-                max_readers: pool_cap,
+                readers,
                 memory_connection_id: None,
             }),
         })
@@ -138,8 +198,7 @@ impl TwilightDb {
                 writer_tx: Mutex::new(Some(tx)),
                 writer_handle: Mutex::new(Some(handle)),
                 archive: Mutex::default(),
-                readers: Mutex::new(Vec::new()),
-                max_readers: 0,
+                readers: ReaderPool::new(0),
                 memory_connection_id: Some(NEXT_CONNECTION_ID.fetch_add(1, Ordering::Relaxed)),
             }),
         })
@@ -177,7 +236,9 @@ impl TwilightDb {
         let Some(path) = self.inner.db_path.as_deref() else {
             return self.write_raw(|conn| f(conn));
         };
-        self.with_reader(path, |reader| f(&reader.connection))
+        self.inner
+            .readers
+            .read(path, |reader| f(&reader.connection))
     }
 
     /// Samples the version before loading cached data. A different result requires reloading.
@@ -193,7 +254,7 @@ impl TwilightDb {
                 })
             });
         };
-        self.with_reader(path, |reader| {
+        self.inner.readers.read(path, |reader| {
             let version = reader
                 .connection
                 .prepare_cached("PRAGMA main.data_version")?
@@ -203,27 +264,6 @@ impl TwilightDb {
                 version,
             })
         })
-    }
-
-    fn with_reader<R>(
-        &self,
-        path: &Path,
-        f: impl FnOnce(&PooledReader) -> DbResult<R>,
-    ) -> DbResult<R> {
-        let reader = {
-            let mut pool = self.inner.readers.lock();
-            pool.pop()
-        };
-        let reader = match reader {
-            Some(reader) => reader,
-            None => PooledReader::open(path)?,
-        };
-        let res = f(&reader);
-        let mut pool = self.inner.readers.lock();
-        if pool.len() < self.inner.max_readers {
-            pool.push(reader);
-        }
-        res
     }
 
     /// Runs a serialized `BEGIN IMMEDIATE` write transaction on the dedicated writer thread.
@@ -331,9 +371,12 @@ impl TwilightDb {
             conn.execute_batch("PRAGMA shrink_memory;")?;
             Ok(())
         })?;
-        let readers = self.inner.readers.lock();
-        for reader in readers.iter() {
-            let _ = reader.connection.execute_batch("PRAGMA shrink_memory;");
+        for slot in &self.inner.readers.slots {
+            if let Some(guard) = slot.try_lock()
+                && let Some(reader) = guard.get()
+            {
+                let _ = reader.connection.execute_batch("PRAGMA shrink_memory;");
+            }
         }
         Ok(())
     }
