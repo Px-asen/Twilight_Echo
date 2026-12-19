@@ -1,7 +1,9 @@
-//! Rasterize angular gradients and explicit CSS interpolation on a resolved tile. GPUI's
-//! asset executor builds a BGRA texture; clipping/tiling/layer order stay in the normal painter.
+//! Bounded raster cache for CSS gradient tiles. GPUI's asset executor builds a BGRA
+//! texture; clipping, tiling and layer order stay in the normal painter.
 use super::{StyleMetrics, fix_positions, gradient_angle, radial_geometry, resolve};
-use gpui::{App, Asset, Global, Pixels, RenderImage, Size, Window, prelude::*};
+use gpui::{
+    App, Asset, DevicePixels, Global, Pixels, RenderImage, Size, SvgRenderer, SvgSize, Window,
+};
 use image::{Frame, RgbaImage};
 use std::{collections::VecDeque, future::Future, sync::Arc};
 use twilight_gpu_fx::color::{linear_channel_to_srgb, oklab_to_linear_rgb, srgb_to_oklab};
@@ -31,24 +33,50 @@ struct Key {
 
 const MAX_TILE_TEXELS: f32 = 4_194_304.;
 const CACHE_TEXELS: usize = 8_388_608;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum RasterSource {
+    Computed(Key),
+    Svg { size: [u32; 2], svg: Arc<str> },
+}
+impl RasterSource {
+    fn texels(&self) -> usize {
+        let [w, h] = match self {
+            Self::Computed(key) => key.size,
+            Self::Svg { size, .. } => *size,
+        };
+        w as usize * h as usize
+    }
+}
+
 #[derive(Default)]
-struct Keys(VecDeque<Key>);
+struct Keys {
+    entries: VecDeque<RasterSource>,
+    // The most recently touched suffix belongs to the current draw. Evicting a
+    // pending layer here would restart its load on every frame of a large theme.
+    active: usize,
+}
 impl Global for Keys {}
 impl Keys {
-    fn touch(&mut self, key: &Key) -> Vec<Key> {
-        if self.0.back() == Some(key) {
-            return Vec::new();
+    fn touch(&mut self, key: &RasterSource) {
+        let first_active = self.entries.len() - self.active;
+        if let Some(i) = self.entries.iter().rposition(|k| k == key) {
+            if i >= first_active {
+                return;
+            }
+            self.entries.remove(i);
         }
-        if let Some(i) = self.0.iter().position(|k| k == key) {
-            self.0.remove(i);
-        }
-        self.0.push_back(key.clone());
-        let pixels = |k: &Key| k.size[0] as usize * k.size[1] as usize;
-        let mut total: usize = self.0.iter().map(pixels).sum();
+        self.entries.push_back(key.clone());
+        self.active += 1;
+    }
+
+    fn trim(&mut self) -> Vec<RasterSource> {
+        let active = std::mem::take(&mut self.active);
+        let mut total: usize = self.entries.iter().map(RasterSource::texels).sum();
         let mut stale = Vec::new();
-        while total > CACHE_TEXELS || self.0.len() > 32 {
-            let old = self.0.pop_front().unwrap();
-            total -= pixels(&old);
+        while self.entries.len() > active && (total > CACHE_TEXELS || self.entries.len() > 32) {
+            let old = self.entries.pop_front().unwrap();
+            total -= old.texels();
             stale.push(old);
         }
         stale
@@ -102,17 +130,44 @@ pub(super) fn texture(
             })
             .collect(),
     };
-    cached(key, w, cx)
+    cached(RasterSource::Computed(key), w, cx)
 }
-fn cached(key: Key, w: &mut Window, cx: &mut App) -> Option<Arc<RenderImage>> {
-    cx.default_global::<Keys>();
-    for old in cx.update_global::<Keys, _>(|keys, _| keys.touch(&key)) {
-        if let Some(image) = w.get_asset::<GradientRaster>(&old, cx) {
-            cx.drop_image(image, Some(w));
-        }
-        cx.remove_asset::<GradientRaster>(&old);
+
+pub(super) fn svg_texture(
+    tile: Size<Pixels>,
+    svg: String,
+    w: &mut Window,
+    cx: &mut App,
+) -> Option<Arc<RenderImage>> {
+    let size = tex_size(
+        [tile.width.as_f32(), tile.height.as_f32()],
+        w.scale_factor(),
+    );
+    cached(
+        RasterSource::Svg {
+            size,
+            svg: svg.into(),
+        },
+        w,
+        cx,
+    )
+}
+
+fn cached(key: RasterSource, w: &mut Window, cx: &mut App) -> Option<Arc<RenderImage>> {
+    let keys = cx.default_global::<Keys>();
+    let first = keys.active == 0;
+    keys.touch(&key);
+    if first {
+        cx.defer(|cx| {
+            for old in cx.global_mut::<Keys>().trim() {
+                if let Some(Some(image)) = cx.fetch_asset::<GradientRaster>(&old) {
+                    cx.drop_image(image, None);
+                }
+                cx.remove_asset::<GradientRaster>(&old);
+            }
+        });
     }
-    w.use_asset::<GradientRaster>(&key, cx)
+    w.use_asset::<GradientRaster>(&key, cx).flatten()
 }
 
 fn tex_size(css: [f32; 2], dpi: f32) -> [u32; 2] {
@@ -223,7 +278,7 @@ pub(super) fn explicit_texture(
         explicit: Some((method, colors.to_vec(), current)),
         hints: hints.into_iter().map(|h| h.map(f32::to_bits)).collect(),
     };
-    cached(key, w, cx)
+    cached(RasterSource::Computed(key), w, cx)
 }
 fn fix_hinted_positions(
     stops: Vec<Option<f32>>,
@@ -291,11 +346,36 @@ fn hint_weight(p: f32, hint: Option<f32>, a: f32, b: f32) -> f32 {
 }
 struct GradientRaster;
 impl Asset for GradientRaster {
-    type Source = Key;
-    type Output = Arc<RenderImage>;
-    fn load(k: Key, _: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
-        async move { Arc::new(RenderImage::new(vec![Frame::new(raster(&k))])) }
+    type Source = RasterSource;
+    type Output = Option<Arc<RenderImage>>;
+    fn load(
+        source: RasterSource,
+        cx: &mut App,
+    ) -> impl Future<Output = Self::Output> + Send + 'static {
+        let renderer = cx.svg_renderer();
+        async move {
+            match source {
+                RasterSource::Computed(k) => {
+                    Some(Arc::new(RenderImage::new(vec![Frame::new(raster(&k))])))
+                }
+                RasterSource::Svg { size, svg } => render_svg(&renderer, &svg, size)
+                    .inspect_err(|err| tracing::warn!("CSS gradient: {err}"))
+                    .ok(),
+            }
+        }
     }
+}
+
+pub(super) fn render_svg(
+    renderer: &SvgRenderer,
+    svg: &str,
+    [w, h]: [u32; 2],
+) -> anyhow::Result<Arc<RenderImage>> {
+    // The tile already includes display scaling. The generic SVG decoder would
+    // supersample it again and retain four times the budgeted pixel count.
+    let size = Size::new(DevicePixels(w as i32), DevicePixels(h as i32));
+    let tree = renderer.parse_svg(svg.as_bytes())?;
+    Ok(renderer.render_parsed(&tree, SvgSize::ExactSize(size))?)
 }
 fn premul(c: [u8; 4], perceptual: bool) -> [f32; 4] {
     let [r, g, b, alpha] = c.map(|n| n as f32 / 255.);
@@ -430,6 +510,54 @@ fn raster(k: &Key) -> RgbaImage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sidebar_resize_evicts_old_svg_tiles_by_pixel_cost() {
+        let mut keys = Keys::default();
+        let mut evicted = 0;
+        for width in 960..1200 {
+            let css = [width as f32, 320.];
+            let tile = RasterSource::Svg {
+                size: tex_size(css, 1.75),
+                svg: format!("<svg width='{width}' height='320'/>").into(),
+            };
+            keys.touch(&tile);
+            keys.touch(&tile);
+            evicted += keys.trim().len();
+            assert_eq!(keys.entries.back(), Some(&tile));
+            assert!(keys.entries.iter().map(RasterSource::texels).sum::<usize>() <= CACHE_TEXELS);
+        }
+        assert!(keys.entries.len() < 32);
+        assert_eq!(evicted + keys.entries.len(), 240);
+    }
+
+    #[test]
+    fn visible_layers_survive_until_an_inactive_tile_can_be_evicted() {
+        let mut keys = Keys::default();
+        let layer = |id: &str| RasterSource::Svg {
+            size: [2048, 2048],
+            svg: id.into(),
+        };
+        for _ in 0..2 {
+            for id in ["base", "tint", "accent"] {
+                keys.touch(&layer(id));
+            }
+            assert!(keys.trim().is_empty());
+        }
+        keys.touch(&layer("accent"));
+        keys.touch(&layer("base"));
+        assert_eq!(keys.trim(), [layer("tint")]);
+    }
+
+    #[test]
+    fn gradient_raster_matches_the_budgeted_device_pixels() {
+        let renderer = SvgRenderer::new(Arc::new(()));
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="350" height="70"><rect width="100%" height="100%" fill="red"/></svg>"#;
+        let size = tex_size([200., 40.], 1.75);
+        let img = render_svg(&renderer, svg, size).unwrap();
+        assert_eq!(img.as_bytes(0).unwrap().len(), 350 * 70 * 4);
+    }
+
     fn pie(repeating: bool, to: f32) -> Key {
         Key {
             size: [9, 9],
