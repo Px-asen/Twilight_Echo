@@ -681,13 +681,28 @@ export function registerTests(suite) {
 
       // Exclude "Excluded Track" (sorts before "Kept Track" as sl-row-0) via track context menu
       await navigateLocalPage(gpui, 'allSongs')
-      await gpui.waitForElement('sl-row-0', 10000)
+      const showFirstRow = async () => {
+        for (let i = 0; i < 5; i++) {
+          const rect = await gpui.waitForElement('sl-row-0', 10000)
+          const { width, height } = gpui.readUi()
+          if (rect[1] + rect[3] < height - 100) return
+          await gpui.scrollLogical(Math.round(width / 2), Math.round(height / 2), -240)
+        }
+        throw new Error('First library row is covered by the player')
+      }
+      await showFirstRow()
       await gpui.rightClickElement('sl-row-0')
+      await gpui.waitForElement('library-context-item-reveal', 10000)
       await gpui.waitForElement('library-context-item-remove-from-library', 10000)
       await gpui.clickElement('library-context-item-remove-from-library')
+      await gpui.waitForElement('removal-accept', 10000)
+      ctx.assert.equal(gpui.readUi().libraryCount, 2, 'Opening confirmation must not remove a track')
+      ctx.assert.equal(existsSync(skipWav.filePath), true)
+      await gpui.clickElement('removal-accept')
 
       await gpui.waitUntil(() => {
-        if ((gpui.readUi()?.libraryCount ?? 2) !== 1) return false
+        const ui = gpui.readUi()
+        if (ui?.libraryCount !== 1 || !ui.elements?.['sl-row-0']?.length || ui.elements['sl-row-1']?.length) return false
         const db = new DatabaseSync(profile.dbPath, { open: true })
         try {
           const trackRows = db.prepare('SELECT portable_path FROM tracks').all()
@@ -710,14 +725,12 @@ export function registerTests(suite) {
       ctx.assert.equal(ui1.libraryCount, 1, 'Excluded track must be skipped on subsequent full rescan')
       await closeSettingsAndSettle(gpui)
 
-      // Restore excluded track from ImportDialog exclusion list and verify rescan indexes it again
+      // Restore via Manage Library > Removed and verify the automatic rescan.
       await navigateLocalPage(gpui, 'allSongs')
-      await gpui.waitForElement('sl-import-open', 10000)
-      await gpui.clickElement('sl-import-open')
-      await gpui.waitForElement('import-exclusions-toggle', 10000)
-      await gpui.clickElement('import-exclusions-toggle')
-      await gpui.waitForElement('import-exclusion-restore-0', 10000)
-      await gpui.clickElement('import-exclusion-restore-0')
+      await showFirstRow()
+      await gpui.clickElement('catalog-tools-trigger')
+      await gpui.clickElement('catalog-tools-已移除')
+      await gpui.clickElement('removal-restore-0')
 
       await gpui.waitUntil(() => {
         const cur = gpui.readUi()
@@ -732,9 +745,7 @@ export function registerTests(suite) {
         }
       }, 'Restoring from exclusion list allows rescan to re-index track', 30000)
 
-      await gpui.waitForElement('dlg-cancel', 10000)
-      await gpui.clickElement('dlg-cancel')
-      await gpui.waitUntil(() => !gpui.readUi()?.elements?.['import-exclusions-toggle']?.length, 'ImportDialog closed')
+      await gpui.waitForElement('sl-row-1', 10000)
 
       const ui2 = await triggerAndWaitScan(gpui, 2)
       ctx.assert.equal(ui2.libraryCount, 2, 'Full rescan after restore indexes both tracks')

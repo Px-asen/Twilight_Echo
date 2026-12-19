@@ -101,6 +101,7 @@ enum Projection {
     Folders(Vec<CurationFolderItem>),
     Playlist(Arc<PlaylistSnapshot>, LibraryRowsSource),
     Detail(super::super::search_local_detail::DetailProjection),
+    RemovedCollection,
     Library {
         view: Arc<Mutex<LibraryView>>,
         rows: LibraryRowsSource,
@@ -112,6 +113,7 @@ enum Projection {
 
 pub(super) struct OverviewRequest {
     preserve_selection: bool,
+    refreshed_revision: Option<i64>,
     recent_scope: twilight_core::RecentScope,
     previous_catalog: AlbumViewState,
     shelf_generation: u64,
@@ -124,7 +126,13 @@ impl Query {
         let covers = CoverResolver::new(rt);
         Ok(match self {
             Self::Folders(search) => Projection::Folders(curation::read_folders(rt, &search)?),
-            Self::Detail(request) => Projection::Detail(request.read(rt)?),
+            Self::Detail(request) => match request.read(rt) {
+                Ok(detail) => Projection::Detail(detail),
+                Err(e) if matches!(e.downcast_ref::<twilight_core::CoreError>(),
+                    Some(twilight_core::CoreError::Db(twilight_core::twilight_db::DbError::NotFound(_)))
+                ) => Projection::RemovedCollection,
+                Err(e) => return Err(e),
+            },
             Self::Playlist { id, query, state } => {
                 let view = Arc::new(twilight_core::twilight_db::manual_members::open_view(
                     db, &id, &query, &state,
@@ -173,9 +181,30 @@ impl Query {
 }
 
 impl TwilightDesktopApp {
+    pub(in crate::app_controller) fn refresh_after_removal(
+        &mut self,
+        revision: Option<i64>,
+        cx: &mut Context<Self>,
+    ) {
+        // The old virtual rows can still serve cached records after the transaction commits.
+        // Retire them before closing the confirmation, independently of the summary queries.
+        self.dismiss_track_context(cx);
+        self.library_view = None;
+        self.playlist_view = None;
+        self.local_pages.update(cx, |page, cx| {
+            page.catalog_anchor = None;
+            page.aggregate_view = None;
+            install_rows(page, empty_rows(), false);
+            cx.notify();
+        });
+        self.request_library_overview(false, revision, cx);
+        self.refresh_library_view(cx);
+    }
+
     pub(super) fn request_library_overview(
         &mut self,
         preserve_selection: bool,
+        refreshed_revision: Option<i64>,
         cx: &mut Context<Self>,
     ) {
         if self.runtime.is_none() {
@@ -189,10 +218,11 @@ impl TwilightDesktopApp {
             .overview_load
             .replace(Some(OverviewRequest {
                 preserve_selection,
+                refreshed_revision,
                 recent_scope: model.recent_scope,
                 previous_catalog: model.catalog_view.clone(),
                 shelf_generation: self.local_domain.playlist_shelf_generation,
-            section: curation::SectionRead::active(model),
+                section: curation::SectionRead::active(model),
             }));
         self.start_library_overview(cx);
     }
@@ -290,8 +320,10 @@ impl TwilightDesktopApp {
             }
             cx.notify();
         });
-        self.local_domain.search_refresh.take();
-        self.refresh_library_view_impl(request.preserve_selection, cx);
+        if request.refreshed_revision != Some(revision) {
+            self.local_domain.search_refresh.take();
+            self.refresh_library_view_impl(request.preserve_selection, cx);
+        }
         self.refresh_clean_rating(rating_generation, cx);
     }
 
@@ -359,12 +391,12 @@ impl TwilightDesktopApp {
                     if Owner::current(app, cx) == owner {
                         match result {
                             Ok(Ok(projection)) => {
+                                app.local_domain.library_row_owner = Some(owner);
                                 app.install_background_library_rows(
                                     projection,
                                     preserve_selection,
                                     cx,
                                 );
-                                app.local_domain.library_row_owner = Some(owner);
                             }
                             Ok(Err(error)) => {
                                 app.report_error(format!("读取曲库失败：{error}"), cx)
@@ -389,6 +421,11 @@ impl TwilightDesktopApp {
         cx: &mut Context<Self>,
     ) {
         match projection {
+            Projection::RemovedCollection => {
+                if let Some(target) = self.search_library_target.take() {
+                    self.navigate_page_root(target.kind.as_str(), true, cx);
+                }
+            }
             Projection::Detail(detail) => {
                 self.install_refreshed_detail(detail, preserve_selection, cx)
             }

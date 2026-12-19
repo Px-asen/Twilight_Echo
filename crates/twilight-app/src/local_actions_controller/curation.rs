@@ -2258,9 +2258,7 @@ impl TwilightDesktopApp {
                 }
             }
             TrackInfoCommand::RevealFile => {
-                if !file_path.trim().is_empty() {
-                    cx.reveal_path(Path::new(&file_path));
-                }
+                self.reveal_local_file(file_path, cx);
             }
             TrackInfoCommand::OpenExploration(entity_id) => {
                 self.dialogs_host.update(cx, |dh, cx| {
