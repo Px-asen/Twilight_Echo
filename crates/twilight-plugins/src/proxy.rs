@@ -642,7 +642,8 @@ impl ProxyAwareHttpClient {
                 .await?;
 
             let status = resp.status();
-            if status.is_redirection() {
+            // 304 is the response to a conditional GET, not a redirect.
+            if matches!(status.as_u16(), 301..=303 | 307 | 308) {
                 if hop >= opts.max_redirects {
                     return Err(PluginError::Security(format!(
                         "exceeded max redirects ({})",

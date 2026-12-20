@@ -533,7 +533,7 @@ async fn index_service_etag_cache_redirect_guard_and_fingerprint_pinning_work() 
         "engines": { "twilightEcho": "^0.1.0" },
         "apiVersion": 4,
         "permissions": ["network"],
-        "sourceUrl": format!("{origin}/pkg.tep"),
+        "sourceUrl": "packages/abc123/%E7%81%B5%E5%8A%A8%E5%B2%9B%20Demo-1.0.0.tep",
         "checksumSha256": tep_sha,
         "verified": true
     });
@@ -566,9 +566,9 @@ async fn index_service_etag_cache_redirect_guard_and_fingerprint_pinning_work() 
                 let n = sock.read(&mut buf).await.unwrap_or(0);
                 let req = String::from_utf8_lossy(&buf[..n]);
                 let first_line = req.lines().next().unwrap_or("");
-                if first_line.starts_with("GET /plugins.json") {
+                if first_line.starts_with("GET /catalog/plugins.json") {
                     hits.fetch_add(1, Ordering::SeqCst);
-                    if req.contains("If-None-Match: \"v1-etag\"") {
+                    if req.to_ascii_lowercase().contains("if-none-match: \"v1-etag\"") {
                         let _ = sock
                             .write_all(b"HTTP/1.1 304 Not Modified\r\nContent-Length: 0\r\n\r\n")
                             .await;
@@ -580,7 +580,7 @@ async fn index_service_etag_cache_redirect_guard_and_fingerprint_pinning_work() 
                         );
                         let _ = sock.write_all(resp.as_bytes()).await;
                     }
-                } else if first_line.starts_with("GET /pkg.tep") {
+                } else if first_line.starts_with("GET /catalog/packages/abc123/%E7%81%B5%E5%8A%A8%E5%B2%9B%20Demo-1.0.0.tep") {
                     let hdr = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\n\r\n",
                         pkg_body.len()
@@ -614,7 +614,7 @@ async fn index_service_etag_cache_redirect_guard_and_fingerprint_pinning_work() 
     .unwrap();
 
     let first = svc
-        .fetch_remote_index(&http, &format!("{origin}/plugins.json"))
+        .fetch_remote_index(&http, &format!("{origin}/catalog/plugins.json"))
         .await
         .unwrap();
     assert_eq!(first.len(), 1);
@@ -625,7 +625,7 @@ async fn index_service_etag_cache_redirect_guard_and_fingerprint_pinning_work() 
 
     // Second fetch sends If-None-Match & recovers from cache on 304
     let second = svc
-        .fetch_remote_index(&http, &format!("{origin}/plugins.json"))
+        .fetch_remote_index(&http, &format!("{origin}/catalog/plugins.json"))
         .await
         .unwrap();
     assert_eq!(second.len(), 1);
@@ -645,11 +645,14 @@ async fn index_service_etag_cache_redirect_guard_and_fingerprint_pinning_work() 
         .await;
     assert!(bad_fp_res.is_err());
 
+    let (base, cached_entry) = svc.find_entry_with_index_url("com.example.remote").unwrap().unwrap();
+    assert_eq!(cached_entry, entry);
+    assert_eq!(base, format!("{origin}/catalog/plugins.json"));
     let receipt = svc
         .download_verified_package(
             &http,
-            &entry,
-            &origin,
+            &cached_entry,
+            &base,
             Some(&expected_fp),
             false,
             &tmp.path().join("dl.tep"),

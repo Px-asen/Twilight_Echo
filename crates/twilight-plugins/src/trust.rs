@@ -441,6 +441,8 @@ pub struct CachedIndexEnvelope {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub etag: Option<String>,
     pub index_origin: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index_url: Option<String>,
     pub fetched_at: String,
     pub entries: Vec<Value>,
 }
@@ -503,10 +505,19 @@ impl PluginIndexService {
     pub fn load_cached_or_bundled_raw(
         &self,
     ) -> Result<(String, String, Option<String>, Vec<Value>)> {
+        let (source, url, fetched, entries) = self.load_index_source()?;
+        Ok((source, origin_of_url(&url)?, fetched, entries))
+    }
+
+    fn load_index_source(&self) -> Result<(String, String, Option<String>, Vec<Value>)> {
         if let Some(env) = self.load_cached_raw_envelope() {
+            let url = env.index_url.unwrap_or_else(|| env.index_origin.clone());
+            if origin_of_url(&url)? != env.index_origin {
+                return Err(PluginError::Security("cached index origin mismatch".into()));
+            }
             return Ok((
                 "cache".into(),
-                env.index_origin,
+                url,
                 Some(env.fetched_at),
                 env.entries,
             ));
@@ -516,12 +527,11 @@ impl PluginIndexService {
         {
             let text = fs::read_to_string(bundled)?;
             let raw_entries = parse_index_entries_array(&text)?;
-            let origin = origin_of_url(OFFICIAL_PLUGIN_INDEX_URL)?;
-            return Ok(("bundled".into(), origin, None, raw_entries));
+            return Ok(("bundled".into(), OFFICIAL_PLUGIN_INDEX_URL.into(), None, raw_entries));
         }
         Ok((
             "bundled".into(),
-            origin_of_url(OFFICIAL_PLUGIN_INDEX_URL)?,
+            OFFICIAL_PLUGIN_INDEX_URL.into(),
             None,
             Vec::new(),
         ))
@@ -529,12 +539,18 @@ impl PluginIndexService {
 
     /// Finds the raw JSON entry by plugin ID from the active cached or bundled index.
     pub fn find_raw_entry(&self, plugin_id: &str) -> Result<Option<(String, Value)>> {
-        let (_loaded_from, origin, _fetched_at, raw_entries) =
-            self.load_cached_or_bundled_raw()?;
+        self.find_entry_with_index_url(plugin_id)?
+            .map(|(url, entry)| Ok((origin_of_url(&url)?, entry)))
+            .transpose()
+    }
+
+    /// Read the signed entry and its resolution base from the same snapshot.
+    pub fn find_entry_with_index_url(&self, plugin_id: &str) -> Result<Option<(String, Value)>> {
+        let (_, url, _, raw_entries) = self.load_index_source()?;
         let found = raw_entries
             .into_iter()
             .find(|v| v.get("id").and_then(Value::as_str) == Some(plugin_id));
-        Ok(found.map(|v| (origin, v)))
+        Ok(found.map(|v| (url, v)))
     }
 
     /// Fetches a remote index URL with redirect protection, ETag conditional GET, size limit,
@@ -546,11 +562,12 @@ impl PluginIndexService {
     ) -> Result<Vec<TwilightPluginIndexEntry>> {
         let validated_url = validate_remote_url(index_url, self.allow_loopback_http)?;
         let origin = origin_of_url(validated_url.as_str())?;
-        let cached = self.load_cached_raw_envelope();
+        let cached = self.load_cached_raw_envelope().filter(|env| {
+            env.index_origin == origin && env.index_url.as_deref() == Some(validated_url.as_str())
+        });
 
         let mut extra_headers = Vec::new();
         if let Some(env) = &cached
-            && env.index_origin == origin
             && let Some(etag) = &env.etag
         {
             extra_headers.push(("If-None-Match".to_string(), etag.clone()));
@@ -569,6 +586,7 @@ impl PluginIndexService {
             .await?;
 
         if resp.status == 304
+            && !extra_headers.is_empty()
             && let Some(env) = cached
         {
             return self.annotate_entries(&env.entries, &env.index_origin, Utc::now());
@@ -590,6 +608,7 @@ impl PluginIndexService {
             cache_schema_version: INDEX_CACHE_SCHEMA_VERSION,
             etag: resp.etag,
             index_origin: origin,
+            index_url: Some(validated_url.to_string()),
             fetched_at: Utc::now().to_rfc3339(),
             entries: raw_entries,
         };
@@ -629,14 +648,15 @@ impl PluginIndexService {
         &self,
         http: &ProxyAwareHttpClient,
         raw_entry: &Value,
-        index_origin: &str,
+        index_url: &str,
         expected_entry_fingerprint: Option<&str>,
         allow_untrusted: bool,
         dest_file: &Path,
     ) -> Result<VerifiedDownloadedTep> {
+        let index_origin = origin_of_url(index_url)?;
         let verification = self
             .registry
-            .verify_raw_entry(raw_entry, index_origin, Utc::now());
+            .verify_raw_entry(raw_entry, &index_origin, Utc::now());
         let is_sig_valid = verification.signature_status == TwilightPluginSignatureStatus::Valid;
         if !allow_untrusted && !is_sig_valid {
             return Err(PluginError::Security(format!(
@@ -668,7 +688,16 @@ impl PluginIndexService {
             )));
         }
 
-        let download_url = validate_remote_url(&entry.source_url, self.allow_loopback_http)?;
+        // Resolve only after verifying the unmodified sourceUrl and entry fingerprint.
+        let source = entry.source_url.trim();
+        if source.is_empty() {
+            return Err(PluginError::InvalidInput("empty package sourceUrl".into()));
+        }
+        let base = validate_remote_url(index_url, self.allow_loopback_http)?;
+        let target = base.join(source).map_err(|e| {
+            PluginError::InvalidInput(format!("invalid package sourceUrl: {e}"))
+        })?;
+        let download_url = validate_remote_url(target.as_str(), self.allow_loopback_http)?;
 
         if let Some(parent) = dest_file.parent() {
             fs::create_dir_all(parent)?;
@@ -706,8 +735,8 @@ impl PluginIndexService {
                 } else {
                     "marketplace-index".into()
                 },
-                index_source_url: Some(index_origin.to_string()),
-                configured_index_url: Some(index_origin.to_string()),
+                index_source_url: Some(index_url.to_string()),
+                configured_index_url: Some(index_url.to_string()),
                 loaded_from: "remote".into(),
                 fetched_at: Some(Utc::now().to_rfc3339()),
                 expires_at: None,
