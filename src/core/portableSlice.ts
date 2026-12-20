@@ -704,6 +704,13 @@ interface StoredQueueRecord {
 
 const PORTABLE_ENVELOPE_SCHEMA = 'portable-core/1'
 
+function sessionQueueIds(session: PlaybackSessionData<TrackData> | null | undefined): Set<string> {
+  const ids = new Set<string>()
+  if (session?.libraryQueue?.id) ids.add(session.libraryQueue.id)
+  if (session?.heart?.baseQueue?.id) ids.add(session.heart.baseQueue.id)
+  return ids
+}
+
 interface PersistedEnvelope {
   schema?: typeof PORTABLE_ENVELOPE_SCHEMA
   session: PlaybackSessionData<TrackData> | null
@@ -745,6 +752,8 @@ class PortableQueueAndLibraryStore {
   /** Library membership. Queueing a track never makes it a library row. */
   private readonly libraryIds = new Set<string>()
   private readonly queues = new Map<string, StoredQueueRecord>()
+  private readonly queueOwners = new Map<string, string[]>()
+  private readonly releasedQueues = new Set<string>()
   private readonly buildingQueues = new Map<
     string,
     {
@@ -792,12 +801,36 @@ class PortableQueueAndLibraryStore {
     if (!this.libraryIds.has(track.id)) this.tracks.set(track.id, toTrackRecord(track))
   }
 
-  private pruneDetachedTracks(): void {
+  private pruneDetachedTracks(candidates: Iterable<string> = this.tracks.keys()): void {
     const referenced = new Set<string>()
     for (const queue of this.queues.values())
       for (const row of queue.rows) referenced.add(row.trackId)
-    for (const id of [...this.tracks.keys()])
+    for (const queue of this.buildingQueues.values())
+      for (const row of queue.rows) referenced.add(row.trackId)
+    for (const id of candidates)
       if (!this.libraryIds.has(id) && !referenced.has(id)) this.tracks.delete(id)
+  }
+
+  syncQueueReferences(owner: string, ids: string[]): void {
+    for (const id of this.queueOwners.get(owner) ?? []) this.releasedQueues.add(id)
+    if (ids.length) this.queueOwners.set(owner, ids)
+    else this.queueOwners.delete(owner)
+  }
+
+  // A new queue may not have acquired its first cursor yet. Only collect
+  // detached cursors once their replacement has been saved successfully.
+  retireReleasedQueues(session: PlaybackSessionData<TrackData> | null): void {
+    if (!this.releasedQueues.size) return
+    const keep = sessionQueueIds(session)
+    for (const ids of this.queueOwners.values()) for (const id of ids) keep.add(id)
+    const candidates = new Set<string>()
+    for (const id of this.releasedQueues) {
+      if (keep.has(id)) continue
+      for (const row of this.queues.get(id)?.rows ?? []) candidates.add(row.trackId)
+      this.queues.delete(id)
+      this.releasedQueues.delete(id)
+    }
+    if (candidates.size) this.pruneDetachedTracks(candidates)
   }
 
   /** Library row, remembered queue record, or a persisted queue snapshot. */
@@ -836,12 +869,13 @@ class PortableQueueAndLibraryStore {
     return this.libraryRevisionCounter
   }
 
-  exportState(): Pick<PersistedEnvelope, 'queues' | 'tracks'> {
+  exportState(session: PlaybackSessionData<TrackData> | null): Pick<PersistedEnvelope, 'queues' | 'tracks'> {
+    const ids = sessionQueueIds(session)
     return {
       // Queue rows carry their own snapshots; only small test libraries persist inline.
       tracks: this.persistLibraryTracks && this.libraryIds.size <= LIBRARY_PAGE_SIZE
         ? this.libraryTracks().map((t) => structuredClone(t)) : [],
-      queues: [...this.queues.values()].map((q) => ({
+      queues: [...this.queues.values()].filter((q) => ids.has(q.id)).map((q) => ({
         id: q.id,
         revision: q.revision,
         index: q.index,
@@ -853,7 +887,7 @@ class PortableQueueAndLibraryStore {
     }
   }
 
-  importState(state: Partial<Pick<PersistedEnvelope, 'queues' | 'tracks'>> | null | undefined): void {
+  importState(state: Partial<Pick<PersistedEnvelope, 'queues' | 'tracks' | 'session'>> | null | undefined): void {
     if (!state) return
     if (Array.isArray(state.tracks)) {
       for (const track of state.tracks) {
@@ -867,8 +901,9 @@ class PortableQueueAndLibraryStore {
     }
     if (Array.isArray(state.queues)) {
       this.queues.clear()
+      const ids = sessionQueueIds(state.session)
       for (const q of state.queues) {
-        if (!q || typeof q.id !== 'string' || !Array.isArray(q.rows)) continue
+        if (!q || !ids.has(q.id) || !Array.isArray(q.rows)) continue
         this.queues.set(q.id, {
           id: q.id,
           revision: typeof q.revision === 'number' ? q.revision : 1,
@@ -2131,15 +2166,24 @@ export function createPortableMusicCoreHost(options: PortableHostOptions): Porta
   }
 
   let persistChain: Promise<void> = Promise.resolve()
-  const persistEnvelope = async (): Promise<void> => {
+  const persistEnvelope = async (change?: {
+    session: PlaybackSessionData<TrackData> | null
+    expectedRevision: number
+  }): Promise<void> => {
     const work = persistChain
       .catch(() => undefined)
       .then(async () => {
-        const exported = queueStore.exportState()
+        // Check and commit inside the same lane. Other envelope writes must never
+        // observe a new cursor or revision from a failed session write.
+        if (change && change.expectedRevision !== sessionDataRevision) {
+          throw Object.assign(new Error('Session store revision conflict'), { code: 'STALE_REVISION' })
+        }
+        const session = change ? change.session : currentSessionData
+        const exported = queueStore.exportState(session)
         const envelope: PersistedEnvelope = {
           schema: PORTABLE_ENVELOPE_SCHEMA,
-          session: currentSessionData,
-          ...(!currentSessionData && sleepTimer.persisted() ? { sleepTimer: sleepTimer.persisted() } : {}),
+          session,
+          ...(!session && sleepTimer.persisted() ? { sleepTimer: sleepTimer.persisted() } : {}),
           queues: exported.queues,
           tracks: exported.tracks,
           settings: currentSettings,
@@ -2158,6 +2202,11 @@ export function createPortableMusicCoreHost(options: PortableHostOptions): Porta
           })
         }
         storeRevisionToken = res.revision
+        if (change) {
+          currentSessionData = session
+          sessionDataRevision++
+        }
+        queueStore.retireReleasedQueues(envelope.session)
       })
     persistChain = work
     return work
@@ -2174,27 +2223,13 @@ export function createPortableMusicCoreHost(options: PortableHostOptions): Porta
         data: currentSessionData
       }
     },
-    async save(sessionData, expectedRevision) {
-      if (expectedRevision !== sessionDataRevision) {
-        throw Object.assign(new Error('Session store revision conflict'), {
-          code: 'STALE_REVISION'
-        })
-      }
-      currentSessionData = sessionData
-      sessionDataRevision++
-      await persistEnvelope()
-      return { revision: sessionDataRevision }
+    async save(session, expectedRevision) {
+      await persistEnvelope({ session, expectedRevision })
+      return { revision: expectedRevision + 1 }
     },
     async clear(expectedRevision) {
-      if (expectedRevision !== sessionDataRevision) {
-        throw Object.assign(new Error('Session store revision conflict'), {
-          code: 'STALE_REVISION'
-        })
-      }
-      currentSessionData = null
-      sessionDataRevision++
-      await persistEnvelope()
-      return { revision: sessionDataRevision }
+      await persistEnvelope({ session: null, expectedRevision })
+      return { revision: expectedRevision + 1 }
     }
   }
 
@@ -2579,6 +2614,7 @@ export function createPortableMusicCoreHost(options: PortableHostOptions): Porta
       readQueue: (id, offset, limit, opts) => queueStore.readQueue(id, offset, limit, opts),
       editQueue: (id, rev, edit) => queueStore.editQueue(id, rev, edit),
       deleteQueue: (id, rev) => queueStore.deleteQueue(id, rev),
+      syncQueueReferences: async (owner, ids) => queueStore.syncQueueReferences(owner, ids),
       readNeighbor: (id, rev, idx, dir, wrap) =>
         queueStore.readNeighbor(id, rev, idx, dir, wrap),
       libraryRevision: async () => queueStore.getLibraryRevision(),

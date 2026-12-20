@@ -343,6 +343,106 @@ function sendRequestAndWait(host, requestEnvelope) {
   })
 }
 
+for (const mode of ['trackAndPosition', 'off']) {
+  test(`portable session retries a failed ${mode === 'off' ? 'clear' : 'save'} at the last committed revision`, async () => {
+    const core = loadPortableCoreInIsolatedSandbox()
+    const ports = createFakePorts()
+    const host = core.createPortableMusicCoreHost({ audioEngine: ports.audioEngine, sessionStore: ports.sessionStore,
+      initialSettings: { playbackResumeMode: mode } })
+    await host.initialize()
+    await host.playTracks([{ id: 'a', title: 'Test', filePath: '/a.flac', duration: 210 }])
+    const before = ports.getStoredSession()
+    const save = ports.sessionStore.save
+    ports.sessionStore.save = async () => { throw new Error('temporary IO failure') }
+    await assert.rejects(host.playback.flush(), /temporary IO failure/)
+    assert.equal(ports.getStoredSession(), before)
+    ports.sessionStore.save = save
+    await host.playback.flush()
+    assert.notEqual(ports.getStoredSession().revision, before.revision)
+    assert.equal(JSON.parse(ports.getStoredSession().payloadJson).session?.track.id ?? null, mode === 'off' ? null : 'a')
+    await host.shutdown()
+  })
+}
+
+test('a failed autosave retries on the next save interval and clears its own error', async () => {
+  const core = loadPortableCoreInIsolatedSandbox()
+  const ports = createFakePorts()
+  let now = 10_000
+  const host = core.createPortableMusicCoreHost({ audioEngine: ports.audioEngine, sessionStore: ports.sessionStore,
+    clock: { nowUnixMs: () => now, nowMonotonicMs: () => now }, initialSettings: { playbackResumeMode: 'trackAndPosition' } })
+  await host.initialize()
+  await host.playTracks([{ id: 'a', title: 'Test', filePath: '/a.flac', duration: 210 }])
+  const save = ports.sessionStore.save
+  let attempts = 0
+  ports.sessionStore.save = async (...args) => {
+    if (++attempts === 1) throw new Error('temporary IO failure')
+    return save(...args)
+  }
+  const progress = async position => {
+    await ports.audioEngine.seek(position)
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  now += 5000
+  await progress(5)
+  assert.match(host.getSnapshot().error, /^(Error: )?temporary IO failure$/)
+  for (let i = 1; i <= 12; i++) await progress(5 + i / 4)
+  assert.equal(attempts, 1)
+  now += 5000
+  await progress(10)
+  assert.equal(attempts, 2)
+  assert.equal(host.getSnapshot().error, null)
+  assert.equal(JSON.parse(ports.getStoredSession().payloadJson).session.position, 10)
+  await host.shutdown()
+})
+
+test('portable session cannot overwrite an external store update on retry', async () => {
+  const core = loadPortableCoreInIsolatedSandbox()
+  const ports = createFakePorts()
+  const host = core.createPortableMusicCoreHost({ audioEngine: ports.audioEngine, sessionStore: ports.sessionStore })
+  await host.initialize()
+  await host.playback.flush()
+  const original = ports.getStoredSession()
+  await ports.sessionStore.save('external update', original.revision)
+  for (let i = 0; i < 2; i++) await assert.rejects(host.playback.flush(), /Session store CAS conflict/)
+  assert.equal(ports.getStoredSession().payloadJson, 'external update')
+  await assert.rejects(host.shutdown(), /Session store CAS conflict/)
+})
+
+test('replacing playlist pages retires old queues and restores the selected occurrence', async () => {
+  const core = loadPortableCoreInIsolatedSandbox()
+  const ports = createFakePorts()
+  const create = () => core.createPortableMusicCoreHost({ audioEngine: ports.audioEngine, sessionStore: ports.sessionStore,
+    initialSettings: { playbackResumeMode: 'trackAndPosition' } })
+  const host = create()
+  await host.initialize()
+  const tracks = Array.from({ length: 100 }, (_, i) => ({ id: `song-${i}`, filePath: `/${i}.flac`, title: `Song ${i}`, duration: 210 }))
+  tracks[7] = tracks[1]
+  let previous, firstQueue
+  for (const index of [1, 27, 99, 0, 7]) {
+    await host.playTracks(tracks, index)
+    const saved = JSON.parse(ports.getStoredSession().payloadJson)
+    assert.equal(saved.queues.length, 1)
+    const active = saved.queues[0]
+    assert.equal(active.id, saved.session.libraryQueue.id)
+    assert.equal(active.rows.length, tracks.length)
+    assert.equal(active.rows[index].queueEntryId, saved.session.libraryQueue.entryId)
+    if (previous) await assert.rejects(host.queueStore.getQueue(previous), /not found/)
+    previous = active.id
+    firstQueue ??= active
+  }
+  await host.shutdown()
+  const stored = ports.getStoredSession()
+  const legacy = JSON.parse(stored.payloadJson)
+  legacy.queues.unshift(firstQueue)
+  stored.payloadJson = JSON.stringify(legacy)
+  const next = create()
+  await next.initialize()
+  await assert.rejects(next.queueStore.getQueue(firstQueue.id), /not found/)
+  assert.equal(next.getSnapshot().queue.index, 7)
+  assert.equal(next.getSnapshot().queue.id, previous)
+  await next.shutdown()
+})
+
 test('portable playTracks batches a complete large library without truncating selection or order', async () => {
   const core = loadPortableCoreInIsolatedSandbox()
   const ports = createFakePorts()
@@ -354,6 +454,7 @@ test('portable playTracks batches a complete large library without truncating se
   assert.equal(snapshot.queue.total, 1410)
   assert.equal(snapshot.queue.index, 1007)
   assert.equal(snapshot.track.id, 'large-1007')
+  assert.deepEqual(JSON.parse(ports.getStoredSession().payloadJson).queues, [], 'resume off must not persist the live cursor')
   const page = await sendRequestAndWait(host, { kind: 'query', name: 'queue.page', requestId: 'last-large-page', epoch: host.epoch,
     payload: { id: snapshot.queue.id, revision: snapshot.queue.revision, offset: 1400, limit: 10 } })
   assert.equal(page.ok, true, JSON.stringify(page.error))

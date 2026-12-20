@@ -674,6 +674,32 @@ test('native position-only samples update Core and its business observers withou
   assert.equal(observed.at(-1), 12.5)
   assert.deepEqual(transportCalls(f.engine), calls)
 })
+test('queue maintenance clears a transient mapping error without reloading or replaying it on progress', async (t) => {
+  const f = await fixture(t)
+  await f.session.fromQuery({}, 'a')
+  await tick()
+  const calls = transportCalls(f.engine)
+  const index = f.engine.info.queueIndex
+  f.engine.info.queueIndex = -1
+  await observeAt(f, 19)
+  assert.equal(f.session.snapshot().error, 'afterglow_requires_mappable_current_track')
+
+  f.engine.info.queueIndex = index
+  for (let i = 1; i <= 12; i++) {
+    await observeAt(f, 19 + i / 2)
+    assert.equal(f.session.snapshot().error, null)
+    assert.equal(f.session.snapshot().playback?.state, 'playing')
+  }
+  assert.deepEqual(transportCalls(f.engine), calls)
+  f.engine.info.queueIndex = -1
+  await observeAt(f, 26)
+  assert.equal(f.session.snapshot().error, 'afterglow_requires_mappable_current_track')
+  f.engine.emit('audio-service-crash', { reason: 'Audio service exited' })
+  f.engine.info.queueIndex = index
+  await observeAt(f, 27)
+  assert.equal(f.session.snapshot().error, 'Audio service exited')
+})
+
 test('Core AB rules, soft tolerance and reconnect snapshots retain one owner', async (t) => {
   const f = await fixture(t)
   await f.session.fromQuery({}, 'a')

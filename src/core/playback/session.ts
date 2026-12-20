@@ -179,6 +179,8 @@ export class CorePlaybackSession {
   private currentPrepared: { queueId: string; prepared: PreparedPlaybackSource } | null = null
   private mode: PlayMode = 'sequential'
   private error: string | null = null
+  private maintenanceError: string | null = null
+  private persistenceError: string | null = null
   private startupAudioError: string | null = null
   private intent = 0
   private preview = new AbortController()
@@ -189,7 +191,7 @@ export class CorePlaybackSession {
   private restored = false
   private uncertain = false
   private revision = 0
-  private lastSavedAt = 0
+  private lastSaveAttemptAt = 0
   private persistence: Promise<void> = Promise.resolve()
   private scheduledSave: Promise<void> | null = null
   private stopped = false
@@ -577,7 +579,7 @@ export class CorePlaybackSession {
           this.options.naturalBoundary?.('queueEnd', this.options.now())
       }
       this.publish()
-      if (this.options.now() - this.lastSavedAt >= 5000) this.scheduleSave()
+      if (this.options.now() - this.lastSaveAttemptAt >= 5000) this.scheduleSave()
       if (ended && this.castBoundaryRevision !== revision) {
         this.castBoundaryRevision = revision
         return true
@@ -813,6 +815,7 @@ export class CorePlaybackSession {
     isStreamBuffering: boolean
   } {
     const queue = this.controller.snapshot.value
+    const error = this.error ?? this.persistenceError ?? this.maintenanceError
     return {
       abLoop: { ...this.abLoop },
       loading: this.loadingIntent !== null,
@@ -838,7 +841,7 @@ export class CorePlaybackSession {
             undoLabel: queue.undoLabel ?? null
           }
         : null,
-      error: this.error ? projectCoreError(this.error) : null,
+      error: error ? projectCoreError(error) : null,
       personalized: this.personalized?.state() ?? null,
       heart: this.heart
         ? { ...this.heart.state(), ...(this.detachedHeartTrack ? { available: false } : {}) }
@@ -909,7 +912,7 @@ export class CorePlaybackSession {
         }
       }
       this.publish()
-      if (this.options.now() - this.lastSavedAt >= 5000) this.scheduleSave()
+      if (this.options.now() - this.lastSaveAttemptAt >= 5000) this.scheduleSave()
       void this.maintainer?.tick()
     })
       .then(async () => {
@@ -982,6 +985,7 @@ export class CorePlaybackSession {
     // stop() aborts provider previews immediately and drains dispatched mutations.
     const drain = this.maintainer?.stop()
     this.maintainer = null
+    this.maintenanceError = null
     this.sourcePrefetchQueue?.cancel()
     if (drain) this.mutation = Promise.all([this.mutation.catch(() => {}), drain])
     if (wasLoading) {
@@ -1639,7 +1643,13 @@ export class CorePlaybackSession {
         this.scheduleSave()
       },
       onError: (message) => {
-        this.error = message
+        if (intent !== this.intent || this.maintenanceError === message) return
+        this.maintenanceError = message
+        this.publish()
+      },
+      onHealthy: () => {
+        if (intent !== this.intent || this.maintenanceError === null) return
+        this.maintenanceError = null
         this.publish()
       }
     })
@@ -3665,7 +3675,10 @@ export class CorePlaybackSession {
     if (this.scheduledSave) return
     this.scheduledSave = this.flush()
       .catch((error) => {
-        this.error = errorText(error)
+        this.lastSaveAttemptAt = this.options.now()
+        const message = errorText(error)
+        if (message === this.persistenceError) return
+        this.persistenceError = message
         this.publish()
       })
       .finally(() => {
@@ -3809,15 +3822,15 @@ export class CorePlaybackSession {
     const save = this.persistence.then(async () => {
       const session = await capture
       if (session === undefined) return
-      if (session === null) {
-        const saved = await this.options.repository.clear(this.revision)
-        this.lastSavedAt = this.options.now()
-        this.revision = saved.revision
-        return
-      }
-      const saved = await this.options.repository.save(session, this.revision)
+      const saved = session === null
+        ? await this.options.repository.clear(this.revision)
+        : await this.options.repository.save(session, this.revision)
       this.revision = saved.revision
-      this.lastSavedAt = this.options.now()
+      this.lastSaveAttemptAt = this.options.now()
+      if (this.persistenceError !== null) {
+        this.persistenceError = null
+        this.publish()
+      }
     })
     // A failed write remains visible to its caller, but does not poison explicit retry.
     this.persistence = save.catch(() => {})
