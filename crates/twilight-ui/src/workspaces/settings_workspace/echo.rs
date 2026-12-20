@@ -1056,7 +1056,7 @@ impl SettingsPageView {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(settings_section_icon(key, px(13.), icon)),
+                            .child(helpers::navigation_icon(key, px(13.), icon, window, cx)),
                     )
                     .child(
                         div()

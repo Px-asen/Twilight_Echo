@@ -2,6 +2,27 @@ use super::*;
 use serde_json::Value;
 
 #[test]
+fn large_inline_images_stay_in_the_stylesheet_not_in_inherited_properties() {
+    let image = format!("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB{}", "A".repeat(65536));
+    let css = format!("html {{ --art: url('{image}'); --small: url('data:image/png;base64,aBC='); }}
+        .hero {{ background-image: var(--art); }} /* url('{image}') */");
+    let sheet = NativeStylesheet::parse(&css).unwrap();
+    assert_eq!(sheet.inline_image("te-inline:0"), Some(image.as_str()));
+    assert!(sheet.inline_image("te-inline:1").is_none());
+    let mut tree = ElementTree::default();
+    let parent = tree.push(Element::new("html", &[]), None);
+    let mut cache = ComputedStyleCache::new();
+    for _ in 0..100 {
+        let child = tree.push(Element::new("div", &["hero"]), Some(parent));
+        let style = sheet.compute_shared_with_cache(&tree, child, &IndexMap::new(), None, &mut cache);
+        assert!(style.variables["--art"].len() < 64);
+        assert!(style.variables["--small"].contains("data:image/png"));
+        assert_eq!(style.patch.background_layers.as_ref().unwrap()[0].image,
+            BackgroundImage::Url("te-inline:0".into()));
+    }
+}
+
+#[test]
 fn shared_cache_returns_the_same_leaf_and_ancestors_as_the_owned_cascade() {
     use std::sync::Arc;
     let sheet = NativeStylesheet::parse(

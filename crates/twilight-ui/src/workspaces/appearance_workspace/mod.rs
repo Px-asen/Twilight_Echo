@@ -217,10 +217,17 @@ impl AppearancePageView {
                     .gap(px(if compact {4.}else if width <= 1040. {6.}else{8.}))
                     .child(
                         Control::new(
+                            format!("{}-install-package", self.id),
+                            l(locale, "安装主题包", "Install theme"),
+                            controls, self.actions.on_import_theme.clone(),
+                        ).font(controls.body).icon("upload", true).gap(6.).disabled(busy),
+                    )
+                    .child(
+                        Control::new(
                             format!("{}-export-tep", self.id),
                             l(locale, "导出 .TEP", "Export .TEP"),
                             controls, export,
-                        ).font(controls.body).icon("download", true).disabled(busy),
+                        ).font(controls.body).icon("download", !compact).gap(6.).disabled(busy),
                     )
                     .when(
                         self.model.active_tab != AppearanceWorkspaceTab::Adjust,
@@ -238,13 +245,14 @@ impl AppearancePageView {
                             )
                         },
                     )
-                    .child(
+                    .when(!compact, |d| d.child(
                         div()
                             .max_w(px(180.))
+                            .truncate()
                             .text_size(px(12.))
                             .text_color(pal.fg_muted)
                             .child(self.current_source_label()),
-                    )
+                    ))
                     .child(
                         Control::new(format!("{}-opts-trigger", self.id), l(locale,"主题选项","Theme Options"), controls,
                             Some(Rc::new(move |w, a| {
@@ -1214,8 +1222,8 @@ impl RenderOnce for AppearancePageView {
                     .items_center()
                     .gap(px(12.))
                     .child(l(locale,
-                        "主题工坊仅适配经典版。Nova 只同步播放页、歌词和播放栏的更改。",
-                        "Theme Workshop is for Classic. Only Now Playing, lyrics and the player bar also change in Nova."))
+                        "Nova 同步导航图标、播放页、歌词和播放栏。完整主题布局请使用经典版。",
+                        "Nova uses navigation icons, Now Playing, lyrics and player bar styles. Classic uses the full layout."))
                     .when(cx.has_global::<crate::nova::OpenNovaStudio>(), |d| {
                         let fg = pal.fg;
                         d.child(

@@ -175,7 +175,12 @@ pub fn run(out: PathBuf) -> anyhow::Result<()> {
         std::mem::size_of::<AppearanceWorkspaceModel>(),
         std::mem::size_of::<ActiveThemeState>()
     );
-    fs::create_dir(&out)?;
+    let restart = std::env::var_os("TWILIGHT_GPUI_STUDIO_RESTART").is_some();
+    if restart {
+        anyhow::ensure!(out.join("03-home.json").is_file() && out.join("profile").is_dir());
+    } else {
+        fs::create_dir(&out)?;
+    }
     let profile = out.join("profile");
     unsafe {
         std::env::set_var("TWILIGHT_GPUI_PROFILE", &profile);
@@ -191,13 +196,14 @@ pub fn run(out: PathBuf) -> anyhow::Result<()> {
     }
     eprintln!("appearance probe: preparing isolated runtime");
     let seeded = std::env::var_os("TWILIGHT_GPUI_SEEK_DETAILS").is_some() || std::env::var_os("TWILIGHT_GPUI_CAMERA_CHECK").is_some()
+        || std::env::var_os("TWILIGHT_GPUI_STUDIO_TEP_LIBRARY").is_some()
         || std::env::var_os("TWILIGHT_GPUI_STUDIO_BACKGROUND_CSS").is_some()
         || std::env::var_os("TWILIGHT_GPUI_STUDIO_SHELL_CSS").is_some()
         || std::env::var_os("TWILIGHT_GPUI_HOME_COPY").is_some()
         || std::env::var_os("TWILIGHT_GPUI_STUDIO_CARD_BACKGROUND_CSS").is_some();
     let io = seeded.then(tokio::runtime::Runtime::new).transpose()?;
     let rt=if let Some(io) = &io {
-        super::builtins_probe::init(&profile,ThemeMode::Light,false,io)?
+        super::builtins_probe::init(&profile,ThemeMode::Light,restart,io)?
     }else{
         let mut config=twilight_core::TwilightRuntimeConfig::isolated(profile,None);
         if let Some(source)=std::env::var_os("TWILIGHT_GPUI_OFFLINE_SOURCE") {
@@ -360,11 +366,45 @@ fn exercise(
                 let hwnd=h.update(cx,|_,w,_|{hidden(w)?;Ok::<_,anyhow::Error>(crate::capture::extract_window_hwnd(w).unwrap().0 as usize)})??;
                 cx.background_executor().spawn(async move{super::settings_navigation_probe::size_hidden(hwnd,1264,727)}).await?;
                 eprintln!("appearance probe: main window sized");
+                if std::env::var_os("TWILIGHT_GPUI_STUDIO_RESTART").is_some() {
+                    h.update(cx, |app, _, cx| app.set_active_tool(None, cx))?;
+                    for _ in 0..4 { frame(h, cx).await?; }
+                    let active = rt.app().settings().snapshot().active_theme;
+                    let runtime = appearance_controller::load_selected_workshop(&rt.app().paths().data_dir, &active)
+                        .ok_or_else(|| anyhow::anyhow!("applied theme missing after restart"))?;
+                    let id = cx.update(|cx| cx.global::<ActiveThemeState>().playback_theme()
+                        .workshop_runtime.as_ref().map(|ws| ws.project_id.clone()));
+                    anyhow::ensure!(id.as_ref() == Some(&runtime.project_id), "theme not active after restart");
+                    shot(h, &out, "04-restarted", cx)?;
+                    h.update(cx, |app, _, cx| app.set_active_tool(Some(TitleBarTool::Settings), cx))?;
+                    frame(h, cx).await?;
+                    frame(h, cx).await?;
+                    shot(h, &out, "05-settings", cx)?;
+                    cx.update_window(h.into(), |_, w, _| w.remove_window())?;
+                    rt.app().prepare_shutdown()?;
+                    return Ok(());
+                }
+                if std::env::var_os("TWILIGHT_GPUI_STUDIO_TEP").is_some() {
+                    frame(h, cx).await?;
+                    shot(h, &out, "00-entry", cx)?;
+                    h.update(cx, |app, _, cx| {
+                        let studio = app.shared.lock().unwrap().nova_studio.clone();
+                        if let Some(studio) = studio {
+                            studio.update(cx, |studio, cx| studio.open_classic(false, cx));
+                        }
+                    })?;
+                }
                 if let Err(error)=settle(h,cx).await {
                     let _ = shot(h,&out,"failure-startup",cx);
                     return Err(error);
                 }
                 shot(h,&out,"00-default-overview",cx)?;
+                if let Some(source) = std::env::var_os("TWILIGHT_GPUI_STUDIO_TEP") {
+                    exercise_theme_package(h, &rt, &out, source.into(), cx).await?;
+                    cx.update_window(h.into(), |_, w, _| w.remove_window())?;
+                    rt.app().prepare_shutdown()?;
+                    return Ok(());
+                }
                 if let Ok(source)=std::env::var("TWILIGHT_GPUI_STUDIO_ASSETS") {
                     let preset=match source.as_str(){"default"=>"twilight-echo-default","paper"=>"paper-light",_=>anyhow::bail!("unknown asset preview preset")};
                     let key=format!("preset:builtin:{preset}");
@@ -539,6 +579,59 @@ fn exercise(
             }.await;
             *done.lock().unwrap()=Some(run);cx.update(|cx|cx.quit());
         }).detach();
+}
+
+async fn exercise_theme_package(
+    h: H, rt: &TwilightRuntime, out: &Path, path: PathBuf, cx: &mut AsyncApp,
+) -> anyhow::Result<()> {
+    let start = std::time::Instant::now();
+    let package = cx.background_executor().spawn(async move {
+        appearance_controller::read_theme_package(&path)
+    }).await.map_err(anyhow::Error::msg)?;
+    eprintln!("theme package read: {:?}", start.elapsed());
+    let event = appearance_controller::Event::ThemeImported(Ok(package));
+    action(h, AppEvent::AppearanceDomainEvent(event), cx).await?;
+    eprintln!("theme preview settled: {:?}", start.elapsed());
+    shot(h, out, "01-imported", cx)?;
+    let id = h.update(cx, |app, _, _| {
+        let shared = app.shared.lock().unwrap();
+        let m = &shared.appearance_workspace;
+        anyhow::ensure!(m.active_tab == AppearanceWorkspaceTab::Workshop);
+        anyhow::ensure!(m.workshop.can_finish(), "{:?}", m.workshop.diagnostics);
+        Ok::<_, anyhow::Error>(m.workshop.project.id.clone())
+    })??;
+    let button = cx.update(|cx| cx.global::<twilight_ui::audit::NativeUiAudit>()
+        .elements["appearance-save"][0]);
+    eprintln!("workshop apply button: {button:?}");
+    click(h, "appearance-save", cx)?;
+    eprintln!("theme apply clicked: {:?}", start.elapsed());
+    for _ in 0..40 {
+        frame(h, cx).await?;
+        if h.update(cx, |app, _, _| {
+            let shared = app.shared.lock().unwrap();
+            let m = &shared.appearance_workspace;
+            anyhow::ensure!(m.source_error.is_empty(), "{}", m.source_error);
+            Ok::<_, anyhow::Error>(m.workshop_applied_id.as_ref() == Some(&id))
+        })?? { break; }
+    }
+    eprintln!("theme apply settled: {:?}", start.elapsed());
+    anyhow::ensure!(h.update(cx, |app, _, _| app.shared.lock().unwrap().appearance_workspace.workshop_applied_id.as_ref() == Some(&id))?, "theme apply timed out");
+    shot(h, out, "02-applied", cx)?;
+    let active = rt.app().settings().snapshot().active_theme;
+    let reloaded = appearance_controller::load_selected_workshop(&rt.app().paths().data_dir, &active)
+        .ok_or_else(|| anyhow::anyhow!("applied theme missing after reload"))?;
+    anyhow::ensure!(reloaded.project_id == id);
+    h.update(cx, |app, _, cx| app.set_active_tool(None, cx))?;
+    for _ in 0..4 { frame(h, cx).await?; }
+    shot(h, out, "03-home", cx)?;
+    eprintln!("theme returned home: {:?}", start.elapsed());
+    if !h.update(cx, |app, _, cx| app.shell.read(cx).model.menu_open)? {
+        super::live_route_probe::press(h, "tb-menu", false, cx).await?;
+    }
+    frame(h, cx).await?;
+    anyhow::ensure!(h.update(cx, |app, _, cx| app.shell.read(cx).model.menu_open)?, "sidebar did not open");
+    shot(h, out, "03-sidebar", cx)?;
+    Ok(())
 }
 
 async fn preview_assets(

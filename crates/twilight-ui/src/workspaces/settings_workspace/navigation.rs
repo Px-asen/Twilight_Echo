@@ -423,7 +423,7 @@ impl SettingsPageView {
                                 .bg(pal.primary),
                         )
                     })
-                    .child(settings_section_icon(
+                    .child(helpers::navigation_icon(
                         sec.key,
                         px(16.0),
                         if active {
@@ -431,6 +431,8 @@ impl SettingsPageView {
                         } else {
                             muted.opacity(0.88)
                         },
+                        window,
+                        cx,
                     ))
                     .child(
                         div()

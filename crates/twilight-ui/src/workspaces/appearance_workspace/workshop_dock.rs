@@ -2,6 +2,7 @@ use super::model::*;
 use super::control::{Control, Controls};
 use crate::{
     audit,
+    controls::{BohrButton, BohrButtonSize, BohrButtonVariant},
     locale::{UiLocale, l},
     workspaces::WorkspacePalette,
 };
@@ -168,6 +169,17 @@ pub(super) fn render(
             actions.on_reset_category.clone(),
             controls,
         ));
+    let installed = model.workshop_applied_id.as_ref() == Some(&model.workshop.project.id);
+    let apply_label = if model.workshop_installing {
+        l(locale, "安装中…", "Installing…")
+    } else if installed && !model.dirty && model.source_error.is_empty() {
+        l(locale, "已应用", "Applied")
+    } else if installed {
+        l(locale, "应用主题", "Apply Theme")
+    } else {
+        l(locale, "安装并应用", "Install & Apply")
+    };
+    let apply = actions.on_workshop_apply.clone();
     let save = div()
         .flex()
         .items_center()
@@ -199,15 +211,16 @@ pub(super) fn render(
             })),
             controls,
         ))
-        .child(command(
-            "appearance-save",
-            l(locale, "应用主题", "Apply Theme"),
-            68.,
-            None,
-            !pending && model.workshop.can_finish(),
-            actions.on_workshop_apply.clone(),
-            controls,
-        ));
+        .child(div()
+            .min_w(px(if locale.is_en() { 118. } else { 100. }))
+            .on_children_prepainted(|bounds, _, cx| audit::record("appearance-save".into(), bounds, cx))
+            .child(BohrButton::new("appearance-workshop-apply", apply_label)
+                .variant(BohrButtonVariant::Primary)
+                .size(BohrButtonSize::Md)
+                .disabled(pending || model.workshop_installing || !model.workshop.can_finish())
+                .on_click(move |_, w, cx| {
+                    if let Some(cb) = &apply { cb(w, cx); }
+                })));
     let dock = div()
         .relative()
         .mx(px((window.viewport_size().width.as_f32() * 0.04).min(48.)))

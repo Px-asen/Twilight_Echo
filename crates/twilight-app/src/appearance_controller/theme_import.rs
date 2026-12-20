@@ -48,12 +48,7 @@ pub(super) fn tep_project(bytes: &[u8]) -> Result<ThemeImportPayload, String> {
         .unwrap_or(package.manifest.description);
     project.version = package.manifest.version;
     project.updated_at = chrono::Utc::now().to_rfc3339();
-    Ok(ThemeImportPayload::TepPackage {
-        project,
-        plugin_id: package.manifest.id,
-        theme_id: theme.id.clone(),
-        name: theme.name.clone(),
-    })
+    Ok(ThemeImportPayload::Workshop { project })
 }
 
 #[cfg(test)]
@@ -80,7 +75,7 @@ mod tests {
         project.modes = Some(modes);
         let original = compile_workshop_theme(&project).unwrap();
         let bytes = write_workshop_tep_archive(&project).unwrap();
-        let ThemeImportPayload::TepPackage {
+        let ThemeImportPayload::Workshop {
             project: imported, ..
         } = tep_project(&bytes).unwrap()
         else {

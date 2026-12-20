@@ -287,12 +287,10 @@ impl RenderOnce for LiquidGlassBox {
         let surface_arc = self.surface.unwrap_or(retained_surface);
         surface_arc.update_params(params);
 
-        let mut root = div().relative().rounded(self.corner_radius);
+        // Backgrounds (notably the sidebar) must stay absolute, outside flex layout.
+        let mut root = div();
         *root.style() = self.style;
-        root = root
-            .relative()
-            .overflow_hidden()
-            .rounded(self.corner_radius);
+        root = root.overflow_hidden().rounded(self.corner_radius);
         if self.border_width > px(0.0) {
             root = root.border(self.border_width).border_color(border_color);
         }

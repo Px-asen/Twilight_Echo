@@ -3,6 +3,7 @@ use super::types::SettingsSectionKey;
 use super::super::WorkspacePalette;
 use crate::icons::prime_icon;
 use gpui::prelude::FluentBuilder as _;
+use gpui::StyledImage as _;
 use gpui::{AnyElement, Div, FontWeight, Hsla, IntoElement, ParentElement, Pixels, Rgba, Styled, div, px};
 
 pub(super) const CARD_INSET: f32 = 24.;
@@ -114,6 +115,22 @@ impl SettingsPageView {
             ),
         )
     }
+}
+
+pub(super) fn navigation_icon(
+    key: SettingsSectionKey, size: Pixels, color: Hsla, window: &gpui::Window, cx: &gpui::App,
+) -> AnyElement {
+    if let Some(image) = crate::ActiveThemeState::for_window(window, cx)
+        .and_then(|theme| theme.settings_navigation_image(key))
+    {
+        return gpui::img(image)
+            .size(px(28.))
+            .flex_shrink_0()
+            .object_fit(gpui::ObjectFit::Contain)
+            .with_fallback(move || settings_section_icon(key, size, color))
+            .into_any_element();
+    }
+    settings_section_icon(key, size, color)
 }
 
 pub(super) fn settings_section_icon(key: SettingsSectionKey, size: Pixels, color: Hsla) -> AnyElement {

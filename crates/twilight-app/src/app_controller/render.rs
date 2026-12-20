@@ -556,13 +556,19 @@ fn render_routed_page_inner(
             TitleBarTool::Dsp => {
                 dsp_workspace_controller::render_dsp_workspace(&snap.dsp_workspace, eq)
             }
-            TitleBarTool::Appearance => appearance_controller::render_appearance_workspace(
-                &snap.appearance_workspace,
-                eq,
-                snap.draft_bar.clone().into(),
-                &snap.bar_preview,
-                shell_model,
-            ),
+            TitleBarTool::Appearance => div()
+                .size_full()
+                .min_h_0()
+                .pb(px(geom.player_bar.bottom_clearance_px))
+                .child(appearance_controller::render_appearance_workspace(
+                    &snap.appearance_workspace,
+                    eq,
+                    snap.draft_bar.clone().into(),
+                    &snap.bar_preview,
+                    shell_model,
+                    geom.player_bar.bottom_clearance_px,
+                ))
+                .into_any_element(),
             TitleBarTool::Settings => {
                 let width = if geom.custom_grid.is_none() {
                     shell_model.window.width - geom.frame.content_left_padding

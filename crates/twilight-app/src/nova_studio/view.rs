@@ -625,6 +625,13 @@ impl NovaStudio {
             )
             .child(div().flex_1())
             .child(
+                pill("install-package", p, true)
+                    .bg(p.accent.opacity(0.14))
+                    .child(prime_icon("upload", px(14.), p.ink))
+                    .child("安装主题包")
+                    .on_click(cx.listener(|s, _: &ClickEvent, _, cx| s.open_classic(true, cx))),
+            )
+            .child(
                 div()
                     .id(sid("classic"))
                     .h(px(34.))
@@ -642,7 +649,7 @@ impl NovaStudio {
                     })
                     .child("经典版主题工坊")
                     .child(prime_icon("arrow-right", px(12.), p.mute))
-                    .on_click(cx.listener(|s, _: &ClickEvent, _, cx| s.open_classic(cx))),
+                    .on_click(cx.listener(|s, _: &ClickEvent, _, cx| s.open_classic(false, cx))),
             );
         let notice = self.notice.as_ref().filter(|n| n.at.elapsed().as_secs_f32() <= 5.).map(|n| {
             let color = if n.error { hex(0xd04437) } else { p.accent };

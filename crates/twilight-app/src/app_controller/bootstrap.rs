@@ -571,7 +571,8 @@ impl PageViews {
             cx.new(|_| bar_editor::BarEditor::new(runtime.clone(), event_queue.clone(), false));
         let weak_shared = Arc::downgrade(&self.shared);
         let classic_rt = runtime.clone();
-        let open_classic: std::rc::Rc<dyn Fn(&mut App)> = std::rc::Rc::new(move |cx| {
+        let theme_events = event_queue.clone();
+        let open_classic = std::rc::Rc::new(move |import: bool, cx: &mut App| {
             if let Some(shared) = weak_shared.upgrade()
                 && let Ok(mut g) = shared.lock()
             {
@@ -594,6 +595,9 @@ impl PageViews {
                     m.now_playing_fluid_speed = s.now_playing_fluid.speed;
                     m.now_playing_audio_reactive = s.now_playing_fluid.audio_reactive;
                 }
+            }
+            if import {
+                push_event(&theme_events, AppEvent::AppearanceDomainEvent(appearance_controller::Event::ImportTheme));
             }
             cx.refresh_windows();
         });
