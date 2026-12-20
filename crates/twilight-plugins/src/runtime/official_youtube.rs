@@ -38,7 +38,9 @@ const renderAccountSettingsPage=makeYouTubeAccountSettings({
   command:SETTINGS_ACCOUNT_COMMAND,normalizeCookieInput,getSapisid,saveCookie,saveOAuthClient,getSettingsHelp,
   async invalidateSessionCaches(){
     await getContext().settings.delete(SETTINGS_INNERTUBE_KEY);
-    innertubeConfig=null;playerCache=null;streamUrlCache.clear();playlistTrackCache.clear();
+      innertubeConfig=null;playerCache=null;streamUrlCache.clear();playlistTrackCache.clear();
+      youtubeHomeGeneration++;
+      youtubeHomeRequest=null;
   }
 });
 "#
@@ -48,6 +50,29 @@ const renderAccountSettingsPage=makeYouTubeAccountSettings({
         "command: SETTINGS_HELP_COMMAND",
         "command: SETTINGS_ACCOUNT_COMMAND",
     );
+    // A settings write changes the account epoch while the first browse is in flight.
+    // Keep the transient client configuration in the package's in-memory cache.
+    between(
+        &mut s,
+        "  await saveInnertube(innertubeConfig)",
+        "  return innertubeConfig",
+        "",
+    )?;
+    // Use the package's own browse transport, account context and track normalizer.
+    between(
+        &mut s,
+        "      unifiedLibrary: true",
+        "    searchSongs,",
+        r#"      unifiedLibrary: true,
+      streamingHome: { requiresLogin: false },
+      streamingSections: [{ id: 'ytm-home', title: 'YouTube Music', icon: 'pi pi-youtube',
+        method: 'fetchRecommendSongs', requiresLogin: false }]
+    },
+    fetchRecommendSongs: () => youtubeHomeRail('songs'),
+    fetchRecommendPlaylists: () => youtubeHomeRail('playlists'),
+"#,
+    )?;
+    s.push_str(include_str!("ytmusic_home.mjs"));
     between(
         &mut s,
         "  // Proxy through local server",

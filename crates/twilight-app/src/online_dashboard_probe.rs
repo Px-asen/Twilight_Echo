@@ -2,6 +2,88 @@
 use super::*;
 #[path = "../../twilight-core/tests/fixtures/discovery_audio.rs"]
 mod audio;
+#[cfg(feature = "official-provider-tests")]
+const BILI: &str = "com.twilightecho.provider.bilibili";
+#[cfg(feature = "official-provider-tests")]
+const YTM: &str = "com.twilightecho.provider.ytmusic";
+
+#[cfg(feature = "official-provider-tests")]
+pub(super) fn setup_official(
+    cfg: &mut twilight_core::TwilightRuntimeConfig,
+    root: &Path,
+) -> anyhow::Result<()> {
+    use twilight_core::twilight_plugins::runtime::official_bili_fixture::install_pinned;
+    let bundled = root.join("bundled");
+    install_pinned("bilibili-0.1.18", &bundled.join(BILI))?;
+    install_pinned("ytmusic-1.0.5", &bundled.join(YTM))?;
+    cfg.offline_bilibili_fixture = true;
+    cfg.bundled_plugins_dir = Some(bundled);
+    Ok(())
+}
+
+#[cfg(feature = "official-provider-tests")]
+pub(super) async fn activate_official(rt: &TwilightRuntime) -> anyhow::Result<()> {
+    let manager = rt.plugin_manager();
+    manager.discover_plugins().await?;
+    manager.ensure_plugin_active(BILI).await?;
+    manager.ensure_plugin_active(YTM).await?;
+    manager.settings_repository().set(BILI, "auth", json!({
+        "cookie":"fixture=offline; buvid3=offline; bili_jct=favorite-qa; SESSDATA=offline-bili-qr"
+    }), false)?;
+    rt.app()
+        .update_settings(|s| s.streaming_active_provider = "bili".into())?;
+    Ok(())
+}
+
+#[cfg(feature = "official-provider-tests")]
+pub(super) async fn exercise_official(
+    h: H,
+    out: &Path,
+    rt: &Arc<TwilightRuntime>,
+    cx: &mut AsyncApp,
+) -> anyhow::Result<()> {
+    find(h, "od-song-2", cx).await?;
+    find(h, "od-list-1", cx).await?;
+    async fn shelves(h: H, out: &Path, name: &str, cx: &mut AsyncApp) -> anyhow::Result<Value> {
+        let top = find(h, "od-picker", cx).await?;
+        scroll(h, 64. - top[1], cx).await?;
+        let card = find(h, "od-list-0", cx).await?;
+        anyhow::ensure!(
+            card[1] >= 40. && card[1] + card[3] <= 545.,
+            "{name}: {card:?}"
+        );
+        snapshot(h, out, name, cx)
+    }
+    shelves(h, out, "bili-favorites", cx).await?;
+    click(h, "od-picker", cx).await?;
+    click(h, "od-select-ytm", cx).await?;
+    find(h, "od-login", cx).await?;
+    find(h, "od-song-1", cx).await?;
+    find(h, "od-list-0", cx).await?;
+    let public = shelves(h, out, "youtube-home", cx).await?;
+    anyhow::ensure!(public["controls"]["od-more-library"].is_null());
+    let rt = rt.clone();
+    gpui_tokio::Tokio::spawn(cx, async move {
+        rt.plugin_manager()
+            .invoke_command(
+                YTM,
+                "ytmusic.accountSettings",
+                &[json!({"cookie":"SAPISID=private-library-demo-only"})],
+            )
+            .await
+    })
+    .await??;
+    click(h, "od-refresh", cx).await?;
+    find(h, "od-more-library", cx).await?;
+    find(h, "od-list-1", cx).await?;
+    let library = shelves(h, out, "youtube-library", cx).await?;
+    anyhow::ensure!(library["controls"]["od-song-0"].is_null());
+    click(h, "od-more-library", cx).await?;
+    // The dashboard control is exercised here; the library destination has its
+    // own native probe.
+    Ok(())
+}
+
 pub(super) fn setup(
     cfg: &mut twilight_core::TwilightRuntimeConfig,
     root: &Path,

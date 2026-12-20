@@ -42,9 +42,6 @@ impl Accounts {
         let data = match (p, url.host_str(), url.path()) {
             (Provider::YoutubeMusic, Some("music.youtube.com"), "/youtubei/v1/browse") => {
                 let request: Value = serde_json::from_slice(body.unwrap_or_default())?;
-                if request["browseId"] != "FEmusic_liked_playlists" {
-                    return Ok(None);
-                }
                 // This is the faux private server, using only its deliberately synthetic account.
                 // Let the original package construct authorization; never persist or print headers.
                 let authenticated = headers.iter().any(|(k, v)| {
@@ -52,6 +49,29 @@ impl Accounts {
                         && v.split(';')
                             .any(|s| s.trim() == "SAPISID=private-library-demo-only")
                 });
+                if request["browseId"] == "FEmusic_home" {
+                    // The private library fixture has no home recommendations.
+                    let items = if authenticated { vec![] } else {
+                        let track = json!({"musicTwoRowItemRenderer":{
+                            "title":{"runs":[{"text":"夜航"}]},"subtitle":{"runs":[{"text":"东岸录音组"}]},
+                            "navigationEndpoint":{"watchEndpoint":{"videoId":"offline1234"}}
+                        }});
+                        let playlist = json!({"musicTwoRowItemRenderer":{
+                            "title":{"runs":[{"text":"午后歌单"}]},
+                            "navigationEndpoint":{"browseEndpoint":{"browseId":"VLPL-demo"}}
+                        }});
+                        let row = json!({"musicResponsiveListItemRenderer":{
+                            "flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"潮汐序曲","navigationEndpoint":{"watchEndpoint":{"videoId":"offline5678"}}}]}}}]
+                        }});
+                        vec![json!({"musicCarouselShelfRenderer":{"contents":[track,playlist,track,row]}})]
+                    };
+                    let page = json!({"contents":{"singleColumnBrowseResultsRenderer":{"tabs":[{"tabRenderer":{"content":{"sectionListRenderer":{"contents":items}}}}]}}});
+                    return Ok(Some(SafeHttpResponse { url: url.to_string(), status: 200,
+                        headers: hs, etag: None, body: serde_json::to_vec(&page)? }));
+                }
+                if request["browseId"] != "FEmusic_liked_playlists" {
+                    return Ok(None);
+                }
                 if !authenticated {
                     return Ok(Some(SafeHttpResponse {
                         url: url.to_string(),

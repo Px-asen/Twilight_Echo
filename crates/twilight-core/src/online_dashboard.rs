@@ -6,8 +6,32 @@ pub struct DashboardFeed {
     pub songs: Result<(String, Vec<Value>), String>,
     pub playlists: Result<(String, Vec<Value>), String>,
     pub warning: Option<String>,
+    pub from_library: bool,
 }
 impl DiscoveryContext {
+    pub fn dashboard_uses_favorites(&self) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|p| p.id == "bili" && p.plugin_id == "com.twilightecho.provider.bilibili")
+    }
+
+    pub fn dashboard_library_available(&self) -> bool {
+        self.active.as_ref().is_some_and(|p| {
+            p.capabilities.contains(&Cap::Library)
+                && has(p, "fetchUserLibrary")
+                && p.ui.as_ref().and_then(|ui| ui.streaming_library_tab) != Some(false)
+        })
+    }
+
+    pub fn dashboard_has_recommendations(&self) -> bool {
+        self.active.as_ref().is_some_and(|p| {
+            sections(p).next().is_some()
+                || has(p, "fetchDiscoveryPlaylists")
+                // The pinned Bilibili provider's recommendation methods are empty stubs.
+                || (!self.dashboard_uses_favorites() && has(p, "fetchRecommendPlaylists"))
+        })
+    }
+
     pub fn same_dashboard_owner(&self, other: &Self) -> bool {
         self.active.as_ref().map(|p| &p.id) == other.active.as_ref().map(|p| &p.id)
             && self.stamp == other.stamp
@@ -15,6 +39,27 @@ impl DiscoveryContext {
             && self.logged_in == other.logged_in
     }
 }
+
+// Providers may include the liked playlist both as a separate card and in the
+// ordinary list. Preserve the provider order, including pinned favorite folders.
+fn library_cards(data: &Value) -> Vec<&Value> {
+    let mut seen = std::collections::HashSet::new();
+    let mut cards = Vec::new();
+    let lists = data["playlists"].as_array().into_iter().flatten();
+    let liked = data["likedPlaylists"].as_array().into_iter().flatten();
+    for card in lists.chain(liked).chain([&data["likedPlaylist"]]) {
+        let key = match &card["id"] {
+            Value::String(s) if !s.trim().is_empty() => s.clone(),
+            Value::Number(n) => n.to_string(),
+            _ => continue,
+        };
+        if card["name"].as_str().is_some_and(|s| !s.trim().is_empty()) && seen.insert(key) {
+            cards.push(card);
+        }
+    }
+    cards
+}
+
 impl TwilightRuntime {
     pub async fn online_dashboard_context(
         &self,
@@ -89,6 +134,16 @@ impl TwilightRuntime {
         if !p.capabilities.contains(&Cap::Login) {
             return Ok(false);
         }
+        // A provider may expose a public home rail while still using login for
+        // private library features. Public home tracks must remain playable.
+        if p.ui
+            .as_ref()
+            .and_then(|ui| ui.streaming_home.as_ref())
+            .and_then(|home| home.requires_login)
+            == Some(false)
+        {
+            return Ok(false);
+        }
         let temp = DiscoveryContext {
             active: Some(p),
             options: vec![],
@@ -140,7 +195,7 @@ impl TwilightRuntime {
         };
         let collections = async {
             let mut warning = None;
-            if home && has(p, "fetchRecommendPlaylists") {
+            if home && !c.dashboard_uses_favorites() && has(p, "fetchRecommendPlaylists") {
                 let result = self
                     .discovery_read(c, "fetchRecommendPlaylists", &[], cancel)
                     .await
@@ -193,9 +248,9 @@ impl TwilightRuntime {
                 ))
             }
         };
-        let (songs, lists) = tokio::join!(songs, collections);
+        let (mut songs, lists) = tokio::join!(songs, collections);
         let mut warning = c.warning.clone();
-        let playlists = lists
+        let mut playlists = lists
             .map(|(title, items, w)| {
                 if warning.is_none() {
                     warning = w
@@ -203,10 +258,67 @@ impl TwilightRuntime {
                 (title, items)
             })
             .map_err(|e| e.to_string());
+        // Never fetch private collections for a signed-out account, even if its
+        // provider allows anonymous home recommendations. Use the same identity
+        // and cancellation guard as the primary rails, not a fresh provider pick.
+        let mut from_library = false;
+        if c.logged_in
+            && c.dashboard_library_available()
+            && p.capabilities.contains(&Cap::Playlist)
+            && (has(p, "fetchPlaylistTracksPage") || has(p, "fetchPlaylistTracks"))
+            && !songs.as_ref().is_ok_and(|(_, items)| !items.is_empty())
+            && !playlists.as_ref().is_ok_and(|(_, items)| !items.is_empty())
+        {
+            let result = self
+                .discovery_read(c, "fetchUserLibrary", &[], cancel)
+                .await;
+            match result {
+                Ok(data) => {
+                    from_library = true;
+                    let cards = library_cards(&data);
+                    let bili = c.dashboard_uses_favorites();
+                    if bili
+                        && has(p, "fetchPlaylistTracksPage")
+                        && let Some(folder) = cards.iter().find(|v| {
+                            v["trackCount"].as_u64().is_some_and(|count| count > 0)
+                                || v["trackCount"]
+                                    .as_str()
+                                    .and_then(|count| count.parse::<u64>().ok())
+                                    .is_some_and(|count| count > 0)
+                        })
+                    {
+                        let page = self
+                            .discovery_read(
+                                c,
+                                "fetchPlaylistTracksPage",
+                                &[folder["id"].clone(), json!(0), json!(12), json!(false)],
+                                cancel,
+                            )
+                            .await;
+                        songs = page.and_then(|mut page| {
+                            let label = crate::i18n::pick(locale, "收藏视频", "Saved videos");
+                            let raw = page.get_mut("tracks").map(Value::take).unwrap_or_default();
+                            let mut tracks = array_for(raw, label, locale)?;
+                            tracks.truncate(12);
+                            Ok((label.to_owned(), tracks))
+                        });
+                    }
+                    let title = if bili {
+                        crate::i18n::pick(locale, "我的收藏夹", "My favorites")
+                    } else {
+                        crate::i18n::pick(locale, "我的歌单", "My playlists")
+                    };
+                    warning = warning.or_else(|| playlists.err());
+                    playlists = Ok((title.into(), cards.into_iter().take(6).cloned().collect()));
+                }
+                Err(error) => playlists = Err(error.to_string()),
+            }
+        }
         Ok(DashboardFeed {
             songs: songs.map_err(|e| e.to_string()),
             playlists,
             warning,
+            from_library,
         })
     }
 }
