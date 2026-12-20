@@ -84,10 +84,19 @@ function exerciseRetentionPolicy({
   const unowned = path.join(scratch, 'unowned/twilight-echo-gpui')
   fs.mkdirSync(unowned, { recursive: true })
   fs.writeFileSync(path.join(unowned, 'some-file'), 'unrelated')
-  const empty = path.join(scratch, 'empty', appName)
+  const empty = path.join(scratch, '自选 安装位置', appName)
   fs.mkdirSync(empty, { recursive: true })
+  const linked = path.join(scratch, 'junction')
+  fs.symlinkSync(empty, linked, 'junction')
   const caseMap = {
-    emptyInstall: [empty, empty, 'install', true],
+    emptyInstall: ['', empty, 'install', true],
+    changeLocation: [installed, empty, 'install', true],
+    registeredUpgrade: [installed, installed, 'install', true],
+    unregisteredPayload: ['', installed, 'install', false],
+    movedUninstaller: [empty, installed, 'remove', false],
+    driveRoot: ['', path.parse(scratch).root, 'install', false],
+    linkedFolder: ['', linked, 'install', false],
+    linkedParent: ['', path.join(linked, 'child'), 'install', false],
     managedRemove: [installed, installed, 'remove', true],
     newInstall: [
       path.join(scratch, 'blank', appName),
@@ -132,7 +141,7 @@ ${policy.join('\n')}
 SectionEnd
 `
   fs.writeFileSync(fixture, content)
-  run(compiler, ['-V1', fixture])
+  run(compiler, ['-V1', '-INPUTCHARSET', 'UTF8', fixture])
   for (const [lock, expected] of [
     [true, 2],
     [false, 0]
