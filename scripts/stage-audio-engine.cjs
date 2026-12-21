@@ -259,7 +259,10 @@ function stageWindowsRuntimeDependencies() {
 if (process.platform === 'win32') {
   stageWindowsRuntimeDependencies()
   if (existsSync(join(outputDir, 'twilight-asio-helper-x86.exe'))) {
-    require('./verify-asio-helper-artifacts.cjs').verifyAsioHelperPair(outputDir)
+    const { verifyAsioHelperPair, testAsioHelpers } = require('./verify-asio-helper-artifacts.cjs')
+    // GPUI builds without N-API check the engine via --check-installation.
+    if (existsSync(join(outputDir, 'twilight_audio_node.node'))) verifyAsioHelperPair(outputDir)
+    else testAsioHelpers(outputDir)
   }
 }
 

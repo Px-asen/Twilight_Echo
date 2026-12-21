@@ -1,14 +1,14 @@
-# Twilight Echo · Windows GPUI 便携预览版
+# Twilight Echo · Windows GPUI 便携版
 
 将整个 ZIP 解压到一个新文件夹，双击 `TwilightEcho-GPUI\twilight-echo-gpui.exe`。不用安装 Node、Rust 或 Electron；不要把 EXE 从旁边的 DLL、音频子进程和资源目录中单独移走。此包用于 Windows x64。网页登录和通用 HTML 插件界面按需使用系统的 Microsoft Edge WebView2 Runtime。
 
-首次打开使用独立资料目录 `%LOCALAPPDATA%\TwilightEchoGPUI\portable-preview`。此模式不自动导入 Electron 曲库、不替换开始菜单的 Electron 快捷方式，也不下载或运行 Electron 安装程序。需要改用其他预览资料目录时，在启动前设置 `TWILIGHT_GPUI_PROFILE`。保留包内的 `gpui-preview.txt`：它同时是独立预览模式的标识。
+便携版沿用独立资料目录 `%LOCALAPPDATA%\TwilightEchoGPUI\portable-preview`。此模式不自动导入 Electron 曲库、不替换开始菜单的 Electron 快捷方式，也不下载或运行 Electron 安装程序。需要改用其他资料目录时，在启动前设置 `TWILIGHT_GPUI_PROFILE`。保留包内的 `gpui-preview.txt`：它同时是便携模式的标识。
 
 **导入设置：** 在「设置 → 备份与重置」选择 Electron v2 设置文件，先核对预览，再确认覆盖。打开文件后取消，不会写入设置。「个人音乐数据备份」是另一个入口。
 
 **如果仍在使用旧包：** 早期数据库版本 17 的便携预览包和安装版会在选文件后直接写入，也会在重置播放与音效时改到输出设置。请勿在这两个旧版本上执行这两项操作；先退出并备份整个 GPUI 资料目录，再升级。
 
-**替换或退回预览版：** 完全退出播放器，先备份整个预览资料目录；把新版本解压到另一处。若要退回旧版，请同时恢复旧程序目录及其匹配的资料目录备份，不要让旧版直接读取已升级的数据库。原版客户端和原版资料目录不需要改动。
+**替换或退回便携版：** 完全退出播放器，先备份整个便携版资料目录；把新版本解压到另一处。若要退回旧版，请同时恢复旧程序目录及其匹配的资料目录备份，不要让旧版直接读取已升级的数据库。原版客户端和原版资料目录不需要改动。
 
 **检查安装内容：** 在 PowerShell 运行以下命令，报告目录须尚未存在：
 
@@ -28,6 +28,8 @@ $p.ExitCode
 静默安装时，首次可用 `/S /D=D:\Apps\Twilight Echo` 指定目录，`/D=` 必须是最后一个参数，路径不要加引号。之后用 `/S` 即可在原目录升级；更换已有安装的位置需要在向导中确认。
 
 ## 从仓库制作一份包
+
+Windows x64 发布包同时需要 x64 和 x86 两个 ASIO 助手。配置好 MinGW 音频引擎和 MSVC x86 工具链后，用 `node scripts/run-audio-engine-mingw.cjs build --with-asio-x86` 构建并暂存两者。也可以单独运行 `node scripts/build-asio-helper.cjs --arch x86`，再给音频暂存脚本传入 `--asio-x86-build-dir audio-engine/build/asio-helper-msvc-x86`。不要只把 EXE 放在 `target/release`，能力清单也必须同步生成。
 
 在已配置 Windows x64 工具链、已安装 Node.js 并准备好 `resources/audio-engine` 的移植目录下：
 

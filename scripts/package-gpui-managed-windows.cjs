@@ -5,7 +5,9 @@ const crypto = require('node:crypto')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
-const { stage, checkExtractedApplication, run, executable } = require('./package-gpui-windows.cjs')
+const {
+  stage, checkExtractedApplication, run, executable, versionFromCargo
+} = require('./package-gpui-windows.cjs')
 
 const { writeOwnedInventory, exerciseRetentionPolicy } = require('./gpui-managed-files.cjs')
 
@@ -15,15 +17,6 @@ const appName = path.basename(executable, '.exe')
 const uninstaller = `Uninstall ${appName}.exe`
 const hook = path.join(__dirname, 'gpui-managed-installer.nsh')
 const icon = path.join(root, 'build/icon.ico')
-
-function versionFromCargo() {
-  const manifest = fs.readFileSync(path.join(root, 'Cargo.toml'), 'utf8')
-  const workspace = /^\[workspace\.package\]\s*\n([^[]+)/m.exec(manifest)?.[1]
-  const version = /^version\s*=\s*"([^"]+)"/m.exec(workspace || '')?.[1]
-  if (!version || !/^\d+\.\d+\.\d+(?:[-+][\w.-]+)*$/.test(version))
-    throw new Error('Expected a SemVer workspace.package.version in Cargo.toml.')
-  return version
-}
 
 function full7zip() {
   const candidates = [

@@ -117,7 +117,9 @@ pub fn check(out: PathBuf) -> anyhow::Result<()> {
         ensure!(worker.alive && worker.isolation_mode=="subprocess" && worker.pid.is_some_and(|pid|pid!=std::process::id()),"bundled provider did not start in an isolated worker: {worker:?}");
         let market = rt.load_plugin_market_cached_or_bundled().await?;
         ensure!(!market.entries.is_empty(), "bundled index is empty");
-        let state = json!({"executable":exe, "cwd":env::current_dir()?, "audioHostPid":pid,"audioRoute":info.output_info.actual_backend,"engineVersion":caps.version,"provider":provider.manifest.id,"providerManifest":provider.paths.manifest_path,"pluginHostPid":worker.pid,"pluginIsolation":worker.isolation_mode,"indexedPlugins":market.entries.len(),"temporaryProfile":true});
+        let state = json!({"executable":exe, "cwd":env::current_dir()?, "audioHostPid":pid,"audioRoute":info.output_info.actual_backend,"engineVersion":caps.version,
+            "asioHelperProtocolVersion":caps.features.asio_helper_protocol_version,
+            "provider":provider.manifest.id,"providerManifest":provider.paths.manifest_path,"pluginHostPid":worker.pid,"pluginIsolation":worker.isolation_mode,"indexedPlugins":market.entries.len(),"temporaryProfile":true});
         Ok::<_,anyhow::Error>((rt,state))
     })?;
     let result = Arc::new(Mutex::new(None));
