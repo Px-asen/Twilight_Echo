@@ -242,7 +242,9 @@ impl Render for Library {
             };
         }
         let width = w.viewport_size().width.as_f32();
-        let migrated_detail = self.detail.is_some() && !matches!(self.sections.songs,Some(twilight_core::NcmSongs::Recent(_)));
+        let artist_collection = self.sections.artist_collection();
+        let is_recent = self.detail.is_some() && matches!(self.sections.songs, Some(twilight_core::NcmSongs::Recent(_)));
+        let migrated_detail = self.detail.is_some() && !artist_collection && !is_recent;
         // The selection still changes when item zero (the batch-action
         // toolbar) is outside the virtual window.
         if migrated_detail {
@@ -265,8 +267,7 @@ impl Render for Library {
         } else {
             0.
         };
-        let is_recent = self.detail.is_some() && !migrated_detail;
-        let echo = (migrated_detail || is_recent) && self.echo_list_on(cx);
+        let echo = self.echo_list_on(cx);
         self.echo_prepare(echo, scroll_gutter, w, cx);
         // The library home draws in the Echo language with the default preset.
         let echo_home = self.detail.is_none() && !self.sections.has_frame() && self.echo_theme_on(cx);
@@ -294,7 +295,33 @@ impl Render for Library {
             .text_color(p.fg)
             .when(self.main_recent && !p.is_dark,|d|d.bg(p.card_bg))
             .when_some(echo_page, |d, page| d.bg(twilight_ui::nova::paper(page)));
-        if let Some(d) = &self.detail {
+        if echo {
+            // Both the song list and the cover grid use the actual panel width.
+            let host = self.echo.host_w.clone();
+            body = body.child(
+                gpui::canvas(
+                    move |b, w, _| {
+                        let width = b.size.width.as_f32();
+                        if (host.get() - width).abs() > 0.5 {
+                            host.set(width);
+                            w.request_layout_retry();
+                        }
+                    },
+                    |_, _, _, _| {},
+                ).absolute().inset_0(),
+            );
+        }
+        if artist_collection {
+            let content = if echo {
+                self.echo_header(w, cx)
+            } else {
+                self.social_view(&p, width, cx).into_any_element()
+            };
+            body = body.child(
+                div().id("provider-artist-scroll").size_full().overflow_y_scroll()
+                    .track_scroll(self.sections.frame_scroll().unwrap()).child(content),
+            );
+        } else if let Some(d) = &self.detail {
             let state = d.list.clone();
             let scroll = state.clone();
             let sticky_palette = p.clone();
@@ -338,22 +365,6 @@ impl Render for Library {
                         },
                         |_, _, _, _| {},
                     ).absolute().size_0(),
-                );
-            }
-            if echo {
-                // The Echo list sizes its margins from the page's real width.
-                let host = self.echo.host_w.clone();
-                body = body.child(
-                    gpui::canvas(
-                        move |b, w, _| {
-                            let width = b.size.width.as_f32();
-                            if (host.get() - width).abs() > 0.5 {
-                                host.set(width);
-                                w.request_layout_retry();
-                            }
-                        },
-                        |_, _, _, _| {},
-                    ).absolute().inset_0(),
                 );
             }
             let vh = scroll.viewport_bounds().size.height;
@@ -473,7 +484,8 @@ impl Render for Library {
             }
         };
         div().size_full().relative()
-            .track_focus(&focus).on_key_down(cx.listener(|s,e,w,cx|s.key(e,w,cx)))
+            .track_focus(&focus)
+            .when(!artist_collection, |d| d.on_key_down(cx.listener(|s,e,w,cx|s.key(e,w,cx))))
             .child(panel)
             .children(self.overlays(&p,w.viewport_size(),cx))
             .children(self.ncm_overlay(&p,w,cx))

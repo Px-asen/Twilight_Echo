@@ -749,7 +749,7 @@ impl Library {
         };
         let mo = fr.mo(fr.enter);
         let stage = self.echo_stage(&fr, &mo, w, cx);
-        let toolbar = self.echo_toolbar(&fr, &mo, w, cx);
+        let collection = self.sections.artist_collection();
         let mut col = div()
             .w_full()
             .flex()
@@ -757,10 +757,23 @@ impl Library {
             .pt(px(twilight_ui::nova::space(TOP)))
             .font_family(twilight_ui::nova::hei())
             .text_color(fr.k.ink)
-            .child(stage)
-            .child(div().mt(px(twilight_ui::nova::space(26.))).child(audit("stream-filter", toolbar)));
+            .child(stage);
+        if !collection {
+            let toolbar = self.echo_toolbar(&fr, &mo, w, cx);
+            col = col.child(div().mt(px(twilight_ui::nova::space(26.))).child(audit("stream-filter", toolbar)));
+        }
         if let Some(extra) = self.section_header(&fr.palette, cx) {
             col = col.child(div().mt(px(twilight_ui::nova::space(18.))).child(extra));
+        }
+        if collection {
+            col = col.pb(px(110.)).child(
+                div().mt(px(twilight_ui::nova::space(22.)))
+                    .child(self.section_collection(&fr.palette, fr.cw, cx)),
+            );
+            if fr.on && mo.want.get() && w.is_window_active() {
+                w.request_animation_frame();
+            }
+            return Self::echo_column(&fr, col).into_any_element();
         }
         if !self.error.is_empty() {
             col = col.child(div().mt(px(twilight_ui::nova::space(16.))).child(self.failure(&fr.palette, cx)));
