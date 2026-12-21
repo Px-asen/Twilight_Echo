@@ -159,7 +159,7 @@ pub(crate) fn source(entry: &QueueEntryView) -> Option<String> {
 pub(crate) struct Slots {
     external_queues:RwLock<std::collections::HashMap<String,(twilight_db::TwilightDb,String)>>,
     legacy_quality:RwLock<&'static str>,
-    restore_error:RwLock<Option<(String,String)>>,
+    active_open: parking_lot::Mutex<Option<(String, Option<String>)>>,
     electron_slots:RwLock<Vec<(String,String)>>,
     rows: RwLock<Vec<(String, Record)>>,
     pub(crate) attached: AtomicBool,
@@ -167,7 +167,7 @@ pub(crate) struct Slots {
 }
 impl Slots {
     pub(crate) fn new(quality:crate::settings::NcmPlaybackQuality)->Self{
-        Self{external_queues:Default::default(),rows:Default::default(),attached:Default::default(),restore_error:Default::default(),electron_slots:Default::default(),legacy_quality:RwLock::new(super::ncm_quality_str(quality)),settings:OnceLock::new()}
+        Self{external_queues:Default::default(),rows:Default::default(),attached:Default::default(),active_open:Default::default(),electron_slots:Default::default(),legacy_quality:RwLock::new(super::ncm_quality_str(quality)),settings:OnceLock::new()}
     }
     pub(crate) fn attach_settings(&self, store: &Arc<crate::settings::SettingsStore>) {
         let _ = self.settings.set(Arc::downgrade(store));
@@ -180,23 +180,36 @@ impl Slots {
             .unwrap_or(crate::i18n::AppLocale::ZhCn)
     }
     pub(crate) fn set_legacy_quality(&self,q:crate::settings::NcmPlaybackQuality){*self.legacy_quality.write()=super::ncm_quality_str(q);}
+    // Transport commands are serialized. The synchronous input callback can run on
+    // another thread, and an unrelated preload must not replace this open's error.
+    pub(crate) fn with_open_error(
+        &self,
+        source: &str,
+        open: impl FnOnce() -> tae::TaeResult<()>,
+    ) -> CoreResult<()> {
+        if !source.starts_with(PREFIX) {
+            return Ok(open()?);
+        }
+        *self.active_open.lock() = Some((source.into(), None));
+        let result = open();
+        let failure = self.active_open.lock().take().and_then(|(_, error)| error);
+        result.map_err(|err| failure.map(CoreError::Conflict).unwrap_or_else(|| err.into()))
+    }
     pub(crate) fn legacy_failure(&self,entry:&QueueEntryView)->Option<CoreError>{
         let locale = self.resolved_locale();
         let raw=entry.snapshot_json.as_deref()?;
         match legacy_search::inspect(entry,raw,""){
             legacy_search::Legacy::NotApplicable if self.original_source(entry).is_some()=>Some(CoreError::Conflict(crate::i18n::pick(locale, "原版队列中的音源录音未能加载，请检查该音源登录与权限后重试", "Provider recording in the legacy queue failed to load; please check login and permissions and retry").into())),
-            legacy_search::Legacy::NotApplicable=>None,
+            legacy_search::Legacy::NotApplicable | legacy_search::Legacy::Known(_) => None,
             legacy_search::Legacy::Incomplete=>Some(CoreError::Conflict(crate::i18n::pick(locale, "旧队列中缺少可核实的录音标识，请从音源重新选择这首歌", "Legacy queue is missing a verifiable recording ID; please re-select this song from the provider").into())),
-            legacy_search::Legacy::Known(_)=>{
-                let uri=format!("{PREFIX}{}",entry.entry_id);
-                let mut f=self.restore_error.write();
-                if f.as_ref().is_some_and(|(key,_)|key==&uri){Some(CoreError::Conflict(f.take()?.1))}else{None}
-            }
         }
     }
     pub(crate) fn bind(&self, win: &QueuePlaybackWindow) {
+        self.bind_next(win, win.next.as_ref());
+    }
+    pub(crate) fn bind_next(&self, win: &QueuePlaybackWindow, next: Option<&QueueEntryView>) {
         let mut rows=Vec::with_capacity(2);let mut originals=Vec::new();let q=*self.legacy_quality.read();
-        for e in win.current.iter().chain(win.next.iter()){
+        for e in win.current.iter().chain(next){
             let Some(raw)=e.snapshot_json.as_deref()else{continue};
             let rec=if let Some(record)=raw.contains("\"nativeProviderAudio\"").then(||Record::read(raw)).flatten(){Some(record)}
                 else{match legacy_search::inspect(e,raw,q){
@@ -355,6 +368,8 @@ impl Host {
             let prepared = cache.iter().find(|p| p.token == b.token && p.context == context);
             if let Some(p) = prepared.filter(|p| p.refresh_at > now) {
                 match &p.bytes {
+                    // The managed cache can be cleared while a paused item is still primed.
+                    Bytes::File(path) if !path.is_file() => {}
                     Bytes::Remote(remote) if remote.failed.load(Ordering::Acquire) => {}
                     Bytes::Remote(remote) if claim && !remote.claim_reader() => {
                         cached_media = Some(RecordingSource::Remote {
@@ -399,11 +414,11 @@ impl Host {
                             refresh = true;
                             continue;
                         }
-                        // A cached NCM URL may still be within its TTL when the CDN
-                        // fails. Renew once, before any bytes reach the decoder.
+                        // A signed URL can be rejected before its advertised expiry,
+                        // including on the very first range of a restored occurrence.
                         Err(error) if !refresh
                             && registration.plugin_id == INTERNAL_NCM_PLUGIN_ID
-                            && matches!(media_http_status(&error), Some(500 | 502 | 503 | 504)) =>
+                            && matches!(media_http_status(&error), Some(401 | 403 | 404 | 408 | 410 | 500 | 502 | 503 | 504)) =>
                         {
                             refresh = true;
                             continue;
@@ -460,36 +475,61 @@ impl Host {
         });
         Ok(bytes)
     }
+    fn open_failed(&self, source: &str, provider: Option<&str>, stage: &str, message: String) {
+        if let Some((active, error)) = self.slots.active_open.lock().as_mut()
+            && active == source
+        {
+            *error = Some(message);
+        }
+        if let Some(path) = self.diagnostics.get() {
+            // No raw plugin exceptions, file paths or signed URLs in diagnostics.
+            crate::audio_diagnostics::record_recovery(path, "provider.audio.open", serde_json::json!({
+                "phase": "failed", "provider": provider, "stage": stage,
+            }));
+        }
+    }
+
     pub(super) fn open(self: &Arc<Self>, source: &str) -> Option<Box<dyn SeekableInputStream>> {
         let locale = self.resolved_locale();
-        let record = Arc::new(self.slots.find(source)?);
+        let Some(record) = self.slots.find(source) else {
+            self.open_failed(source, None, "binding", crate::i18n::pick(
+                locale, "队列中的音源信息已失效，请重新选择这首歌", "The queue binding is no longer available. Select the song again.",
+            ).into());
+            return None;
+        };
+        let record = Arc::new(record);
         let host = self.clone();
-        let restored=record.binding.token.starts_with("restored:");
-        let provider=record.binding.provider_id.clone();
+        let provider = record.binding.provider_id.as_str();
         let lookup = record.clone();
-        let bytes=match self.io.run_blocking(async move{host.resolve(&lookup, true).await})? {
-            Ok(b)=>b,
-            Err(e)=>{
-                if restored{
-                    let reason=e.to_string();
-                    let lower = reason.to_ascii_lowercase();
-                    let hint=if reason.contains("登录")||lower.contains("login")||lower.contains("sign in"){
-                        crate::i18n::pick(locale, "请登录该音源后重试", "Please sign in to this provider and retry")
-                    }else if reason.contains("授权")||reason.contains("权限")||lower.contains("auth")||lower.contains("permission")||lower.contains("expired"){
-                        crate::i18n::pick(locale, "请检查音源授权后重试", "Please check provider authorization and retry")
-                    }else{
-                        crate::i18n::pick(locale, "请检查音源是否启用、账号权限和网络，然后重试", "Please check that the provider is enabled, account permissions, and network, then retry")
-                    };
-                    *self.slots.restore_error.write()=Some((source.into(),match locale{
-                        crate::i18n::AppLocale::ZhCn => format!("无法恢复 {provider} 的录音：{hint}"),
-                        crate::i18n::AppLocale::EnUs => format!("Failed to restore {provider} recording: {hint}"),
-                    }));
-                }
+        let bytes = match self.io.run_blocking(async move { host.resolve(&lookup, true).await }) {
+            Some(Ok(bytes)) => bytes,
+            Some(Err(CoreError::Conflict(message))) => {
+                self.open_failed(source, Some(provider), "resolve", message);
+                return None;
+            }
+            failure => {
+                let reason = failure.and_then(Result::err).map(|e| e.to_string().to_ascii_lowercase()).unwrap_or_default();
+                let (stage, hint) = if reason.contains("登录") || reason.contains("login") || reason.contains("sign in") {
+                    ("login", crate::i18n::pick(locale, "请登录该音源后重试", "Please sign in to this provider and retry"))
+                } else if ["授权", "权限", "auth", "permission", "expired"].iter().any(|s| reason.contains(s)) {
+                    ("authorization", crate::i18n::pick(locale, "请检查音源授权后重试", "Please check provider authorization and retry"))
+                } else {
+                    ("resolve", crate::i18n::pick(locale, "请检查音源是否启用、账号权限和网络，然后重试", "Please check that the provider is enabled, account permissions, and network, then retry"))
+                };
+                self.open_failed(source, Some(provider), stage, format!("{provider}: {hint}"));
                 return None;
             }
         };
         match bytes {
-            Bytes::File(p) => Some(Box::new(LocalFileSeekableStream::open(p).ok()?)),
+            Bytes::File(p) => match LocalFileSeekableStream::open(p) {
+                Ok(stream) => Some(Box::new(stream)),
+                Err(_) => {
+                    self.open_failed(source, Some(provider), "cache", crate::i18n::pick(
+                        locale, "无法读取缓存的音频文件，请检查缓存目录后重试", "Cannot read the cached song. Check the cache directory and retry.",
+                    ).into());
+                    None
+                }
+            },
             Bytes::Remote(reader) => Some(Box::new(Stream {
                 reader,
                 host: self.clone(),

@@ -86,11 +86,14 @@ impl PlaybackCoordinator {
             stack.engine.load_queue(&items, 0)?;
             stack.engine.set_play_mode(native_mode)?;
         }
-        if auto_play {
-            stack.engine.play(&items[0].source, start_position_sec)?;
-        } else {
-            stack.engine.load(&items[0].source, start_position_sec)?;
-        }
+        let source = &items[0].source;
+        self.provider_slots.with_open_error(source, || {
+            if auto_play {
+                stack.engine.play(source, start_position_sec)
+            } else {
+                stack.engine.load(source, start_position_sec)
+            }
+        })?;
         let info = stack.engine.playback_info()?;
         if stack.engine.generation() != gen_start {
             *self.native_window.lock() = None;
@@ -157,7 +160,6 @@ impl PlaybackCoordinator {
         is_auto: bool,
         base_items: &mut NativeBaseItems,
     ) -> Vec<TaeQueueItem> {
-        self.provider_slots.bind(win);
         base_items.refresh(&self.db);
         let mut items = Vec::with_capacity(2);
         let mut add_item = |entry: &QueueEntryView, logical_end: bool| {
@@ -168,6 +170,7 @@ impl PlaybackCoordinator {
             items.push(item);
         };
         if !is_auto {
+            self.provider_slots.bind(win);
             for entry in win.current.iter().chain(win.next.iter().filter(|next| {
                 win.current
                     .as_ref()
@@ -201,6 +204,8 @@ impl PlaybackCoordinator {
                 .filter(|next| win.current.as_ref().is_none_or(|c| c.entry_id != next.entry_id))
         };
 
+        // A skipped row must not occupy the provider slot used by native preload.
+        self.provider_slots.bind_next(win, next_eligible.as_ref());
         if let Some(current) = &win.current {
             add_item(
                 current,

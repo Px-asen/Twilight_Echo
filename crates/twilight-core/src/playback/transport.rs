@@ -34,7 +34,7 @@ impl PlaybackCoordinator {
                     self.sync_native_window(w, *self.play_mode.read(), true, pos)
                 } else {
                     let src = self.native_record_item(cur).source;
-                    let res = stack.engine.play(&src, pos).map_err(Into::into);
+                    let res = self.provider_slots.with_open_error(&src, || stack.engine.play(&src, pos));
                     if res.is_ok() {
                         self.reapply_active_ab_loop(stack);
                     }
@@ -282,9 +282,9 @@ impl PlaybackCoordinator {
                     && let Some(ref cur) = w.current
                 {
                     let src = self.native_record_item(cur).source;
-                    if let Err(err) = stack.engine.play(&src, target_pos) {
+                    if let Err(err) = self.provider_slots.with_open_error(&src, || stack.engine.play(&src, target_pos)) {
                         self.demote_active_transport_to_paused();
-                        return Err(err.into());
+                        return Err(err);
                     }
                     self.reapply_active_ab_loop(stack);
                     if let Some(cursor) = self.native_window.lock().as_mut() {

@@ -867,6 +867,13 @@ bool FFmpegDecoder::openOnce(const std::string& source, std::string* error) {
   std::unique_ptr<Impl, decltype(cleanup)> failedOpen(impl_.get(), cleanup);
   const auto inputSource = parseSacdSource(source).path;
   if (impl_->inputFactory) std::atomic_store(&impl_->customInput, (*impl_->inputFactory)(inputSource));
+  // A provider URI identifies a host-owned stream, never an FFmpeg protocol.
+  if (inputSource.starts_with("twilight-provider://audio/") && !std::atomic_load(&impl_->customInput)) {
+    if (error) *error = "音源未能打开音频流，请检查音源登录状态和网络后重试";
+    DiagnosticLog::instance().append(DiagLevel::Error, "provider.input.unavailable",
+        "provider input unavailable", impl_->inputFactory ? R"({"factory":true})" : R"({"factory":false})");
+    return false;
+  }
   const auto extension = sacdIsoExtensionOf(inputSource);
   if (extension == "iso" || extension == "dff" || std::atomic_load(&impl_->customInput)) {
     SeekableInputStream probeInput;

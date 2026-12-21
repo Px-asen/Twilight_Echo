@@ -1,4 +1,5 @@
 use super::*;
+use twilight_core::twilight_db::queue::QueueInsertItem;
 use twilight_core::twilight_plugins::INTERNAL_NCM_PLUGIN_ID as ID;
 
 // Mono 48 kHz, 16-bit verbatim subframes. Each block has a distinct level,
@@ -54,7 +55,7 @@ pub(super) async fn inject_fault(
         events.push(key);
         first
     };
-    if uri.ends_with("?expired") && start == PAGE {
+    if uri.ends_with("?expired") && start == PAGE || uri.ends_with("?denied") {
         socket
             .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
             .await
@@ -112,7 +113,22 @@ struct Fixture {
     server: tokio::task::JoinHandle<()>,
 }
 
-async fn play(old: &str, new: &str) -> Fixture {
+fn ncm_item(id: u32) -> QueueInsertItem {
+    QueueInsertItem {
+        track_id: format!("ncm:{id}"),
+        snapshot_json: Some(
+            json!({
+                "id":format!("ncm:{id}"), "ncmSongId":id, "source":"ncm", "duration":7.68,
+                "playlistSourceSnapshot":true,
+                "nativeProviderAudio":{"providerId":"ncm", "pluginId":ID,
+                    "quality":"standard", "token":format!("test-{id}")}
+            })
+            .to_string(),
+        ),
+    }
+}
+
+async fn setup(old: &str, new: &str, restore: bool) -> Fixture {
     let (proxy, requests, server) = serve_audio(flac()).await;
     let temp = tempfile::tempdir().unwrap();
     let bundled = temp.path().join("bundled");
@@ -131,6 +147,8 @@ async fn play(old: &str, new: &str) -> Fixture {
               return [{id:'ncm:1', ncmSongId:1, source:'ncm', title:'Ranges', artist:'Test', duration:7.68}]
             },
             async getPlaybackUrl(track, options) {
+              if (track.testFile && !options.force) return {streamUrl: track.testFile}
+              if (track.loginRequired) throw new Error('请登录后重试 https://recordings.example/private-ticket')
               return {streamUrl: 'http://recordings.example/song.flac?' + (options.force ? 'new-signed' : 'old-signed')}
             }
           })
@@ -143,9 +161,44 @@ async fn play(old: &str, new: &str) -> Fixture {
     cfg.auto_activate_bundled_providers = true;
     cfg.proxy = Some(proxy);
     let log = cfg.paths.data_dir.join("audio-recovery.jsonl");
+    if restore {
+        // A paused occurrence has no primed grant on desktop startup.
+        let mut seed = cfg.clone();
+        seed.native_engine = None;
+        let rt = TwilightRuntime::new(seed).unwrap();
+        rt.app()
+            .update_settings(|s| {
+                s.playback_resume_mode = twilight_core::PlaybackResumeMode::TrackAndPosition;
+            })
+            .unwrap();
+        rt.app()
+            .playback()
+            .load_tracks(
+                &[ncm_item(1)],
+                0,
+                twilight_core::PlaybackOrderMode::Sequential,
+                "streaming",
+                false,
+            )
+            .unwrap();
+        rt.shutdown_async().await.unwrap();
+    }
     let rt = TwilightRuntime::new(cfg).unwrap();
     bridge_output(&rt);
     rt.initialize_async().await.unwrap();
+    Fixture {
+        _temp: temp,
+        rt,
+        engine,
+        log,
+        requests,
+        server,
+    }
+}
+
+async fn play(old: &str, new: &str) -> Fixture {
+    let f = setup(old, new, false).await;
+    let rt = &f.rt;
     let cancel = Arc::new(AtomicBool::new(false));
     let page = rt
         .open_provider_browse(
@@ -157,14 +210,7 @@ async fn play(old: &str, new: &str) -> Fixture {
     rt.play_browse_recording(page.scope, 0, "ncm:1".into(), json!({}), false, cancel)
         .await
         .unwrap();
-    Fixture {
-        _temp: temp,
-        rt,
-        engine,
-        log,
-        requests,
-        server,
-    }
+    f
 }
 
 async fn assert_complete_flac(f: &Fixture) -> Vec<String> {
@@ -207,12 +253,174 @@ async fn assert_complete_flac(f: &Fixture) -> Vec<String> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ncm_fm_binds_the_actual_lookahead_after_skipping_a_missing_track() {
+    use twilight_core::tae::InputProvider;
+    use twilight_core::twilight_db::queue::{QueueOrder, create_library_queue, read_queue_page};
+    let f = setup("healthy", "renewed", false).await;
+    let db = f.rt.app().db();
+    let missing = QueueInsertItem {
+        track_id: "deleted-local".into(),
+        snapshot_json: None,
+    };
+    let queue = create_library_queue(
+        db,
+        None,
+        &[ncm_item(1), missing, ncm_item(3)],
+        QueueOrder::Original,
+        None,
+        Some(0),
+        "streaming",
+        Some(r#"{"providerId":"ncm","personalized":{"key":"fm"}}"#),
+    )
+    .unwrap();
+    let third = read_queue_page(db, &queue.id, 2, 1)
+        .unwrap()
+        .items
+        .remove(0);
+    let source = format!("twilight-provider://audio/{}", third.entry_id);
+    f.rt.app()
+        .playback()
+        .bind_queue(
+            &queue.id,
+            twilight_core::PlaybackOrderMode::Sequential,
+            true,
+            0.,
+        )
+        .unwrap();
+    assert_eq!(
+        f.engine
+            .playback_info()
+            .unwrap()
+            .upcoming_track
+            .unwrap()
+            .source,
+        source
+    );
+    let stream =
+        f.rt.network_input_provider()
+            .open(&source)
+            .expect("lookahead must be bound");
+    let mut magic = [0; 4];
+    assert_eq!(stream.read_at(0, &mut magic), 4);
+    assert_eq!(&magic, b"fLaC");
+    f.rt.shutdown_async().await.unwrap();
+    f.server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ncm_reopens_from_the_provider_after_cache_eviction() {
+    let f = setup("old", "fresh", false).await;
+    let cache = f.rt.app().paths().cache_dir.join("ncm-cache");
+    fs::create_dir_all(&cache).unwrap();
+    let path = cache.join("cached.flac");
+    fs::write(&path, flac()).unwrap();
+    let mut item = ncm_item(2);
+    let mut dto: serde_json::Value =
+        serde_json::from_str(item.snapshot_json.as_deref().unwrap()).unwrap();
+    dto["testFile"] = json!(path);
+    item.snapshot_json = Some(dto.to_string());
+    let pb = f.rt.app().playback();
+    pb.load_tracks(
+        &[item],
+        0,
+        twilight_core::PlaybackOrderMode::Sequential,
+        "streaming",
+        true,
+    )
+    .unwrap();
+    pb.stop().unwrap();
+    assert!(f.requests.lock().unwrap().is_empty());
+    fs::rename(&path, cache.join("evicted.flac")).unwrap();
+    pb.play().unwrap();
+    assert_eq!(f.requests.lock().unwrap()[0], "fresh:0");
+    f.rt.shutdown_async().await.unwrap();
+    f.server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ncm_login_failure_survives_open_without_exposing_the_plugin_exception() {
+    let f = setup("old", "fresh", false).await;
+    let mut item = ncm_item(2);
+    let mut dto: serde_json::Value =
+        serde_json::from_str(item.snapshot_json.as_deref().unwrap()).unwrap();
+    dto["loginRequired"] = true.into();
+    item.snapshot_json = Some(dto.to_string());
+    let pb = f.rt.app().playback();
+    let error = pb
+        .load_tracks(
+            &[item],
+            0,
+            twilight_core::PlaybackOrderMode::Sequential,
+            "streaming",
+            true,
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("登录") || error.contains("sign in"),
+        "{error}"
+    );
+    let log = fs::read_to_string(&f.log).unwrap();
+    assert!(
+        log.contains("provider.audio.open") && log.contains("\"stage\":\"login\""),
+        "{log}"
+    );
+    for text in [error, log] {
+        assert!(!text.contains("private-ticket") && !text.contains("recordings.example"));
+    }
+    assert!(f.requests.lock().unwrap().is_empty());
+    f.rt.shutdown_async().await.unwrap();
+    f.server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ncm_resume_renews_a_rejected_first_range_before_decoding() {
+    let f = setup("denied", "fresh", true).await;
+    let pb = f.rt.app().playback();
+    let current = pb.snapshot().window.unwrap().current.unwrap();
+    assert!(f.requests.lock().unwrap().is_empty());
+    let playing = pb.play().unwrap();
+    assert_eq!(
+        playing.window.unwrap().current.unwrap().entry_id,
+        current.entry_id
+    );
+    let events = assert_complete_flac(&f).await;
+    assert_eq!(
+        events,
+        ["denied:0", "fresh:0", "fresh:262144", "fresh:524288"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ncm_resume_reports_persistent_denial_without_leaking_the_grant() {
+    let f = setup("denied", "denied", true).await;
+    let pb = f.rt.app().playback();
+    let err = pb.play().unwrap_err().to_string();
+    assert!(
+        err.contains("HTTP 403") && !err.contains("-1330794744"),
+        "{err}"
+    );
+    assert!(!err.contains("recordings.example") && !err.contains("twilight-provider:"));
+    assert_eq!(*f.requests.lock().unwrap(), ["denied:0", "denied:0"]);
+    assert_eq!(
+        pb.snapshot().clock.state,
+        twilight_core::PlaybackTransportState::Paused
+    );
+    f.rt.shutdown_async().await.unwrap();
+    f.server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ncm_flac_ignores_non_gmt_if_range_without_renewing() {
     let f = play("local-time-old", "local-time-new").await;
     let events = assert_complete_flac(&f).await;
     assert_eq!(
         events,
-        ["local-time-old:0", "local-time-old:262144", "local-time-old:524288"]
+        [
+            "local-time-old:0",
+            "local-time-old:262144",
+            "local-time-old:524288"
+        ]
     );
     let text = fs::read_to_string(&f.log).unwrap_or_default();
     assert!(!text.contains("provider.audio.read"), "{text}");
