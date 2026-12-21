@@ -56,6 +56,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable
+      - name: Keep companion windows independent of the runtime
+        shell: pwsh
+        run: |
+          $tree = cargo tree --locked -p twilight-windows --prefix none
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $runtime = $tree -match '^(twilight-core|twilight-plugins|tae) '
+          if ($runtime) { throw "Unexpected twilight-windows dependencies: $runtime" }
       - run: cargo check --locked -p twilight-app --bins --examples --features official-provider-tests
       - run: cargo test --locked -p twilight-gpu-fx --test shader_contract
       - name: SQLite migrations, queue and reader budget
@@ -65,6 +72,8 @@ jobs:
           cargo test --locked --config 'profile.test.package.twilight-plugins.debug-assertions=false'
           -p twilight-plugins --test worker_isolation_and_recovery --
           auto_mode_falls_back worker_crash_auto_recovers strict_worker_runs_in_distinct_pid --test-threads=1
+      - name: Activate marketplace audio providers in isolated workers
+        run: cargo test --locked -p twilight-plugins --features provider-fixtures --test market_provider_compat --test qq_qr_login
       - name: Configure the native DLL for Rust integration tests
         run: cmake -S audio-engine -B audio-engine/build/rust -DTAE_BUILD_NAPI=OFF
       - run: cmake --build audio-engine/build/rust --config Release --target twilight_audio_engine
@@ -80,4 +89,6 @@ jobs:
       - name: Playback restore, shutdown retry and volume persistence
         run: cargo test --locked -p twilight-core --test queue_occurrence_commands --test queue_workspace --test player_volume
       - name: Desktop playback polling and visualization demand
-        run: cargo test --locked -p twilight-app --lib --features official-provider-tests -- desktop_session::playback_poll audio_presentation
+        run: cargo test --locked -p twilight-app --lib --features official-provider-tests -- desktop_session::playback_poll audio_presentation mini_preferences::tests
+      - name: Shared preferences, lyric presets and Nova bar sessions
+        run: cargo test --locked -p twilight-model -p twilight-lyric-editor -p twilight-nova-studio --lib --tests

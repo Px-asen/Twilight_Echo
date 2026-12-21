@@ -133,7 +133,7 @@ impl PluginManager {
                 manifest.engines.twilight_echo, self.inner.config.host_version
             ));
         }
-        let compatibility_note = inspect_official_plugin_compatibility(&manifest.id)
+        let compatibility_note = inspect_manifest_compatibility(manifest)
             .map(|(badge, note)| format!("{badge}：{note}"));
 
         Ok(TwilightPluginInstallPreview {

@@ -92,6 +92,28 @@ pub(super) fn commit(
 mod tests {
     use super::*;
     use serde_json::json;
+    use twilight_windows::MiniPlayerLayoutPreference;
+
+    #[test]
+    fn portable_window_profile_reaches_the_companion_without_a_size_reset() {
+        let mut v = effective_mini(&Default::default());
+        v["profiles"]["aurora-glass"]["layout"]["preference"] = json!("poster");
+        v["windowWidth"] = json!(714);
+        v["windowHeight"] = json!(401);
+        let native: MiniPlayerSettings = serde_json::from_value(v).unwrap();
+        assert_eq!(native.window_width, 714);
+        assert_eq!(native.window_height, 401);
+        assert_eq!(
+            native.profiles["aurora-glass"].layout_preference,
+            MiniPlayerLayoutPreference::Poster
+        );
+        let wire = serde_json::to_value(native).unwrap();
+        assert_eq!(
+            wire["profiles"]["aurora-glass"]["layout"]["preference"],
+            "poster"
+        );
+    }
+
     #[test]
     fn merge_form_without_overwriting_unrelated_changes() {
         let b = json!({"width":440.0,"pinned":false,"skin":{"opacity":62.0}});

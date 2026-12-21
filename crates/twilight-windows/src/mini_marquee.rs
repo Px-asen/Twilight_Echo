@@ -7,7 +7,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use twilight_core::MotionPreference;
+use twilight_model::MotionPreference;
 use twilight_ui::tracked_glyphs::tracked_layout;
 
 #[cfg(feature = "visual-tests")]

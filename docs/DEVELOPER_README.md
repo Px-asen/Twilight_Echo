@@ -3,7 +3,7 @@
 本分支的桌面目标是 Windows x64。使用 Rust stable 和 Visual Studio C++ 工具链。运行桌面程序前，先把 C++ 音频运行时暂存到 `resources/audio-engine`。
 
 ```powershell
-cargo build --locked -p twilight-app --bin twilight-echo-gpui -p tae --bin twilight-audio-host -p twilight-plugins --bin twilight-plugin-host -p twilight-server --bin twilight-server
+cargo desktop
 .\target\debug\twilight-echo-gpui.exe
 ```
 
@@ -11,9 +11,32 @@ cargo build --locked -p twilight-app --bin twilight-echo-gpui -p tae --bin twili
 
 正式构建默认使用 `StrictWorker`。缺少 `twilight-plugin-host.exe` 时，插件和临时脚本都会拒绝运行；请修复安装或重新构建同版本的宿主。开启调试断言的开发构建默认使用 `Auto`，找不到宿主时允许进程内运行。
 
+## 改一处，先检查一个包
+
+在仓库根目录运行 `cargo check-module <包名>`，只检查这个包及其依赖，不链接整个桌面程序。例如修改音源后先检查插件，再运行对应的离线测试：
+
+```powershell
+cargo check-module twilight-plugins
+cargo test --locked -p twilight-plugins --features provider-fixtures --test market_provider_compat --test qq_qr_login
+```
+
+歌词编辑器和外观工作室分别用 `cargo check-module twilight-lyric-editor` 和 `cargo check-module twilight-nova-studio`。修改跨包接口后，运行 `cargo check-module twilight-app --bin twilight-echo-gpui` 检查桌面调用方。
+
+| 用途 | 命令 | 输出目录 |
+| --- | --- | --- |
+| 日常开发，保留调试断言和增量编译 | `cargo desktop` | `target/debug` |
+| 本地验证发行行为，关闭 LTO，开启增量编译，限制为一个 Cargo 任务 | `cargo desktop-fast` | `target/release-fast` |
+| 正式发行，沿用 ThinLTO 和单代码生成单元 | `cargo desktop --release` | `target/release` |
+
+三个桌面命令都会构建主程序、音频宿主、插件宿主和服务端。首次切换配置需要单独编译依赖，反复调试时沿用同一配置。快速版用于本地验证，不用于正式打包或性能基准。打包流程见[构建和打包指南](./GPUI_PORTABLE.md)。
+
+以上 Cargo 别名都启用 `--timings`。用 `Invoke-Item .\target\cargo-timings\cargo-timing.html` 打开最近一次报告。比较同一命令和缓存状态下的耗时；`check` 只反映检查成本，生成机器码和链接的成本要看 `build` 报告。
+
 ## 源码
 
 - `crates/twilight-app` 是桌面入口。页面、窗口、主题和 GPU 特效分别由 `twilight-pages`、`twilight-windows`、`twilight-theme` 和 `twilight-gpu-fx` 维护。
+- `twilight-lyric-editor` 管理歌词样式和预设；`twilight-nova-studio` 管理 Nova 外观和背景资源。主程序通过 `full` 特性接入两者，并向工作室提供播放栏视图和重新编辑的回调。
+- `twilight-model` 共享语言、动效、播放顺序和版本信息。`twilight-core` 保留这些类型的原有导出路径；`twilight-windows` 直接依赖共享类型，不加载核心层或插件运行时。
 - `patches/gpui-0.3.0` 保存基于官方 0.3.0 发布包的 Twilight 补丁。其余 GPUI crate 由 Cargo 从 crates.io 解析。
 - `crates/twilight-server` 是独立 Rust 服务端。运行 `target/debug/twilight-server.exe --help` 查看命令，给服务端设置独立数据目录。旧 Node 容器部署已退役。
 - `resources/remote` 提供远程控制 Web 页面。插件 API、脚手架和示例见[插件开发导读](./PLUGIN_README.md)。

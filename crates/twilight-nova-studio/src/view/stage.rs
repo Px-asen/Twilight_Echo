@@ -1,7 +1,7 @@
 //! 播放页与歌词: the now-playing backdrop, the cover on stage and how the lyrics are set.
 
 use super::*;
-use crate::nova_studio::{scope_pair, set_lyric_align, set_lyric_leading, set_lyric_size, set_lyric_weight, set_translation_size};
+use crate::{scope_pair, set_lyric_align, set_lyric_leading, set_lyric_size, set_lyric_weight, set_translation_size};
 use twilight_core::NowPlayingBackground;
 use twilight_pages::playing_music::{LyricsAlign, LyricsAppearanceSettings};
 use twilight_theme::{AppBackgroundKind, AppBackgroundPage};

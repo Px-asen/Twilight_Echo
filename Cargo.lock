@@ -7995,6 +7995,8 @@ dependencies = [
  "tracing-subscriber",
  "twilight-core",
  "twilight-gpu-fx",
+ "twilight-lyric-editor",
+ "twilight-nova-studio",
  "twilight-pages",
  "twilight-shell",
  "twilight-theme",
@@ -8064,6 +8066,7 @@ dependencies = [
  "twilight-bridge",
  "twilight-db",
  "twilight-media",
+ "twilight-model",
  "twilight-network",
  "twilight-plugins",
  "twilight-theme",
@@ -8120,6 +8123,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "twilight-lyric-editor"
+version = "1.0.0"
+dependencies = [
+ "gpui",
+ "serde",
+ "serde_json",
+ "twilight-core",
+ "twilight-pages",
+ "twilight-ui",
+ "twilight-windows",
+ "uuid",
+]
+
+[[package]]
 name = "twilight-media"
 version = "1.0.0"
 dependencies = [
@@ -8143,6 +8160,15 @@ dependencies = [
  "thiserror 2.0.21",
  "unicode-normalization",
  "url",
+]
+
+[[package]]
+name = "twilight-model"
+version = "1.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tae",
 ]
 
 [[package]]
@@ -8176,6 +8202,23 @@ dependencies = [
  "url",
  "uuid",
  "windows 0.62.2",
+]
+
+[[package]]
+name = "twilight-nova-studio"
+version = "1.0.0"
+dependencies = [
+ "chrono",
+ "gpui",
+ "image",
+ "serde_json",
+ "tempfile",
+ "twilight-core",
+ "twilight-pages",
+ "twilight-theme",
+ "twilight-ui",
+ "twilight-win32",
+ "twilight-windows",
 ]
 
 [[package]]
@@ -8364,8 +8407,8 @@ dependencies = [
  "serde",
  "serde_json",
  "tracing",
- "twilight-core",
  "twilight-gpu-fx",
+ "twilight-model",
  "twilight-theme",
  "twilight-ui",
  "twilight-win32",

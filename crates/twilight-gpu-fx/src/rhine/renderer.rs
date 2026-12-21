@@ -1,5 +1,5 @@
 use super::{
-    ArchiveFrame, ArchiveTone, CaseAsset,
+    ArchiveFrame, ArchiveTone, CaseAsset, CoverBitmap,
     asset::{Mesh, Vertex},
 };
 use crate::dx11::{self, CommonPipelineObjects, OffscreenTarget, UploadedTexture};
@@ -8,11 +8,13 @@ use glam::{Mat4, Vec3};
 use gpui::{ContentMask, CustomGpuSurface, Dx11SurfaceContext};
 use parking_lot::Mutex;
 use std::{collections::HashMap, sync::Arc};
+mod covers;
+use covers::{Atlas, CoverKey, CoverScaler, PrintTextures};
 use windows::Win32::Graphics::{Direct3D::*, Direct3D11::*, Dxgi::Common::*};
 use windows_core::s;
 
 #[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 struct Params {
     view_projection: [[f32; 4]; 4],
     light_projection: [[f32; 4]; 4],
@@ -36,7 +38,7 @@ struct Params {
     row_options: [f32; 4],
 }
 #[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 struct InstanceData {
     pose: [f32; 4],
     atlas: [f32; 4],
@@ -243,10 +245,27 @@ impl DepthTarget {
         Ok(())
     }
 }
+/// The reader's text and transport animate independently of the settled 3D scene.
 #[derive(Debug)]
-struct AtlasPage {
-    keys: Vec<(String, u64)>,
-    texture: Option<UploadedTexture>,
+struct Still {
+    params: Params,
+    frame: ArchiveFrame,
+    output: OffscreenTarget,
+}
+impl Still {
+    fn matches(&self, frame: &ArchiveFrame, params: &Params, width: u32, height: u32) -> bool {
+        let old = &self.frame;
+        self.output.width == width
+            && self.output.height == height
+            && self.params == *params
+            && old.quality == frame.quality
+            && old.tone == frame.tone
+            && Arc::ptr_eq(&old.covers, &frame.covers)
+            && Arc::ptr_eq(&old.selected_covers, &frame.selected_covers)
+            && old.default_cover.as_ref().map(CoverKey::from)
+                == frame.default_cover.as_ref().map(CoverKey::from)
+            && old.instances == frame.instances
+    }
 }
 
 /// The renderer uses GPUI's D3D11 device. Headless capture uses the exact same
@@ -262,6 +281,8 @@ pub struct Dx11ArchiveRenderer {
     shadow_ps: ID3D11PixelShader,
     quad_vs: ID3D11VertexShader,
     present_ps: ID3D11PixelShader,
+    copy_ps: ID3D11PixelShader,
+    still: Option<Still>,
     ao_ps: ID3D11PixelShader,
     smaa_edges_ps: ID3D11PixelShader,
     smaa_weights_ps: ID3D11PixelShader,
@@ -285,7 +306,8 @@ pub struct Dx11ArchiveRenderer {
     shadow: Option<OffscreenTarget>,
     depth: Option<DepthTarget>,
     shadow_depth: Option<DepthTarget>,
-    atlas: Vec<AtlasPage>,
+    atlas: Atlas,
+    scaler: CoverScaler,
     prints: HashMap<String, PrintTextures>,
     ao: Option<OffscreenTarget>,
     post: Option<OffscreenTarget>,
@@ -296,13 +318,6 @@ pub struct Dx11ArchiveRenderer {
     environment: Option<UploadedTexture>,
     dfg: Option<UploadedTexture>,
     ltc: [Option<UploadedTexture>; 2],
-}
-#[derive(Default, Debug)]
-struct PrintTextures {
-    ready_since: f32,
-    key: Option<(u64, u64)>,
-    actual: Option<UploadedTexture>,
-    jacket: Option<UploadedTexture>,
 }
 impl Dx11ArchiveRenderer {
     pub fn new(device: &ID3D11Device, asset: Arc<CaseAsset>) -> Result<Self> {
@@ -448,6 +463,8 @@ impl Dx11ArchiveRenderer {
             shadow_ps: dx11::create_pixel_shader(device, RHINE_SHADOW_PS)?,
             quad_vs: dx11::create_vertex_shader(device, RHINE_QUAD_VS)?,
             present_ps: dx11::create_pixel_shader(device, RHINE_PRESENT_PS)?,
+            copy_ps: dx11::create_pixel_shader(device, RHINE_COPY_PS)?,
+            still: None,
             ao_ps: dx11::create_pixel_shader(device, RHINE_AO_PS)?,
             smaa_edges_ps: dx11::create_pixel_shader(device, RHINE_SMAA_EDGES_PS)?,
             smaa_weights_ps: dx11::create_pixel_shader(device, RHINE_SMAA_WEIGHTS_PS)?,
@@ -471,7 +488,8 @@ impl Dx11ArchiveRenderer {
             shadow: None,
             depth: None,
             shadow_depth: None,
-            atlas: Vec::new(),
+            atlas: Atlas::default(),
+            scaler: CoverScaler::new(device)?,
             prints: HashMap::new(),
             ao: None,
             post: None,
@@ -532,6 +550,35 @@ impl Dx11ArchiveRenderer {
         let w = (region[2] * ratio).round().clamp(1., 8192.) as u32;
         let h = (region[3] * ratio).round().clamp(1., 8192.) as u32;
         let ss = frame.quality.shadow_size.clamp(256, 4096);
+        let initial = parameters(frame, w, h, ss);
+        let (pw, ph) = (region[2] as u32, region[3] as u32);
+        let cacheable = !frame.idle_wave
+            && region.iter().all(|v| v.fract() == 0.)
+            && (1..=8192).contains(&pw)
+            && (1..=8192).contains(&ph);
+        let present_still = |renderer: &Self, image: &OffscreenTarget| {
+            let mut p = initial;
+            p.region = region;
+            p.viewport[2] = target_w as f32;
+            p.viewport[3] = target_h as f32;
+            renderer.quad(
+                ctx,
+                &renderer.copy_ps,
+                &p,
+                &[Some(image.srv.clone())],
+                target,
+                target_w,
+                target_h,
+                clip,
+            )
+        };
+        if cacheable
+            && let Some(still) = &self.still
+            && still.matches(frame, &initial, pw, ph)
+        {
+            return present_still(self, &still.output);
+        }
+        let previous = self.still.take();
         if self.environment.is_none() {
             UploadedTexture::upload(
                 &mut self.environment,
@@ -623,74 +670,16 @@ impl Dx11ArchiveRenderer {
         .clone();
         DepthTarget::ensure(&mut self.depth, &self.device, w, h)?;
         DepthTarget::ensure(&mut self.shadow_depth, &self.device, ss, ss)?;
-        let atlas_lookup = self.update_atlases(ctx, frame)?;
-        self.prints.retain(|album, _| {
-            frame
-                .instances
-                .iter()
-                .any(|i| i.print_reveal.is_some() && i.album == *album)
-        });
-        for instance in frame.instances.iter().filter(|i| i.print_reveal.is_some()) {
-            let print = self.prints.entry(instance.album.clone()).or_default();
-            // A retiring physical disc owns its loaded print even if rapid
-            // navigation evicts its high-resolution bitmap from the UI's LRU.
-            if !instance.selected && print.key.is_some() {
-                continue;
-            }
-
-            let key = (
-                frame
-                    .selected_covers
-                    .get(&instance.album)
-                    .or_else(|| frame.covers.get(&instance.album))
-                    .map_or(0, |c| c.revision),
-                frame.default_cover.as_ref().map_or(0, |c| c.revision),
-            );
-            if print.key.as_ref() != Some(&key) {
-                if print.key.is_none_or(|(revision, _)| revision != key.0) {
-                    print.ready_since = frame.elapsed;
-                }
-
-                let bitmap = paint_cover(
-                    frame
-                        .selected_covers
-                        .get(&instance.album)
-                        .or_else(|| frame.covers.get(&instance.album))
-                        .map(|b| b.pixels.as_ref()),
-                    1024,
-                );
-                UploadedTexture::upload(
-                    &mut print.actual,
-                    &self.device,
-                    ctx,
-                    1024,
-                    1024,
-                    DXGI_FORMAT_R8G8B8A8_UNORM,
-                    bitmap.as_raw(),
-                    4096,
-                )?;
-                let base = paint_cover(
-                    frame
-                        .default_cover
-                        .as_ref()
-                        .or_else(|| frame.covers.get(&instance.album))
-                        .map(|b| b.pixels.as_ref()),
-                    1024,
-                );
-                UploadedTexture::upload(
-                    &mut print.jacket,
-                    &self.device,
-                    ctx,
-                    1024,
-                    1024,
-                    DXGI_FORMAT_R8G8B8A8_UNORM,
-                    base.as_raw(),
-                    4096,
-                )?;
-                print.key = Some(key);
-            }
-        }
-        let mut params = parameters(frame, w, h, ss);
+        self.update_covers(ctx, frame)?;
+        // A default jacket can still be fading into a newly arrived print even
+        // after all transforms are identical. Never freeze that short reveal.
+        let cacheable = cacheable
+            && (frame.default_cover.is_none()
+                || self
+                    .prints
+                    .values()
+                    .all(|p| frame.elapsed - p.ready_since >= 0.24));
+        let mut params = initial;
         let all = frame
             .instances
             .iter()
@@ -755,7 +744,7 @@ impl Dx11ArchiveRenderer {
                 ]),
             );
         }
-        self.draw_opaque(ctx, frame, &mut params, &atlas_lookup)?;
+        self.draw_opaque(ctx, frame, &mut params)?;
 
         // The transmission target has its own rasterization and depth at the
         // requested resolution. Scaling the main scene loses subpixel coverage.
@@ -786,7 +775,7 @@ impl Dx11ArchiveRenderer {
             transmission.width as f32,
             transmission.height as f32,
         ];
-        self.draw_opaque(ctx, frame, &mut transmission_params, &atlas_lookup)?;
+        self.draw_opaque(ctx, frame, &mut transmission_params)?;
         transmission.resolve(ctx);
         self.bind_mesh_pipeline(
             ctx,
@@ -812,6 +801,19 @@ impl Dx11ArchiveRenderer {
             );
         }
         self.upload_instances(ctx, &all)?;
+        // The glass materials read the opaque transmission texture, not prior
+        // glass fragments. Resolve visibility first so occluded layers don't
+        // each run the full clearcoat, environment and refraction shader.
+        unsafe {
+            ctx.PSSetShader(None, None);
+        }
+        for mesh in &self.meshes {
+            self.draw_mesh(ctx, mesh, all.len());
+        }
+        unsafe {
+            ctx.PSSetShader(&self.mesh_ps, None);
+            ctx.OMSetDepthStencilState(&self.read_only_depth, 0);
+        }
         for mesh in &self.meshes {
             let material = &self.asset.materials[mesh.material];
             let day = frame.tone == ArchiveTone::Day;
@@ -866,14 +868,8 @@ impl Dx11ArchiveRenderer {
         let ao_ratio = frame.quality.ao_resolution.clamp(0.5, 1.);
         let aw = (w as f32 * ao_ratio).round().max(1.) as u32;
         let ah = (h as f32 * ao_ratio).round().max(1.) as u32;
-        let ao = OffscreenTarget::ensure(
-            &mut self.ao,
-            &self.device,
-            aw,
-            ah,
-            DXGI_FORMAT_R8G8B8A8_UNORM,
-        )?
-        .clone();
+        let ao = OffscreenTarget::ensure(&mut self.ao, &self.device, aw, ah, DXGI_FORMAT_R8_UNORM)?
+            .clone();
         let mut ao_params = params;
         ao_params.viewport[2] = aw as f32;
         ao_params.viewport[3] = ah as f32;
@@ -893,6 +889,19 @@ impl Dx11ArchiveRenderer {
             ah,
             None,
         )?;
+        let mut saved = previous.map(|s| s.output);
+        let (target, target_w, target_h, region, clip) = if cacheable {
+            let surface = OffscreenTarget::ensure(
+                &mut saved,
+                &self.device,
+                pw,
+                ph,
+                DXGI_FORMAT_R8G8B8A8_UNORM,
+            )?;
+            (&surface.rtv, pw, ph, [0., 0., pw as f32, ph as f32], None)
+        } else {
+            (target, target_w, target_h, region, clip)
+        };
         if frame.quality.antialias == "smaa" {
             let post = OffscreenTarget::ensure(
                 &mut self.post,
@@ -1020,6 +1029,14 @@ impl Dx11ArchiveRenderer {
                 clip,
             )?;
         }
+        if cacheable && let Some(output) = saved {
+            present_still(self, &output)?;
+            self.still = Some(Still {
+                params: initial,
+                frame: frame.clone(),
+                output,
+            });
+        }
         Ok(())
     }
     fn draw_opaque(
@@ -1027,7 +1044,6 @@ impl Dx11ArchiveRenderer {
         ctx: &ID3D11DeviceContext,
         frame: &ArchiveFrame,
         params: &mut Params,
-        atlas_lookup: &HashMap<String, (usize, usize)>,
     ) -> Result<()> {
         params.optical[0] = 2.;
         params.material = params.floor;
@@ -1045,34 +1061,15 @@ impl Dx11ArchiveRenderer {
         params.optical[1] = 0.;
         params.material = [1.; 4];
         dx11::update_constant_buffer(ctx, &self.cb, params)?;
-        for (page_index, page) in self.atlas.iter().enumerate() {
-            let instances = frame
-                .instances
-                .iter()
-                .filter(|i| i.print_reveal.is_none())
-                .filter_map(|i| {
-                    let &(page, slot) = atlas_lookup.get(&i.album)?;
-                    (page == page_index).then(|| {
-                        InstanceData::from_instance(
-                            i,
-                            [
-                                (slot % 16) as f32 / 16.,
-                                (slot / 16) as f32 / 16.,
-                                1. / 16.,
-                                1. / 16.,
-                            ],
-                        )
-                    })
-                })
-                .collect::<Vec<_>>();
-            if instances.is_empty() {
+        for page in &self.atlas.pages {
+            if page.instances.is_empty() {
                 continue;
             }
-            self.upload_instances(ctx, &instances)?;
+            self.upload_instances(ctx, &page.instances)?;
             unsafe {
-                ctx.PSSetShaderResources(0, Some(&[page.texture.as_ref().map(|t| t.srv.clone())]));
+                ctx.PSSetShaderResources(0, Some(&[Some(page.texture.srv.clone())]));
             }
-            self.draw_mesh(ctx, &self.paper, instances.len());
+            self.draw_mesh(ctx, &self.paper, page.instances.len());
         }
         for (instance, reveal) in frame
             .instances
@@ -1101,7 +1098,10 @@ impl Dx11ArchiveRenderer {
             )?;
             let print = &self.prints[&instance.album];
             unsafe {
-                ctx.PSSetShaderResources(0, Some(&[print.jacket.as_ref().map(|t| t.srv.clone())]));
+                ctx.PSSetShaderResources(
+                    0,
+                    Some(&[self.scaler.jacket.as_ref().map(|(_, t)| t.srv.clone())]),
+                );
                 ctx.PSSetShaderResources(4, Some(&[print.actual.as_ref().map(|t| t.srv.clone())]));
             }
             self.draw_mesh(ctx, &self.paper, 1);
@@ -1145,74 +1145,6 @@ impl Dx11ArchiveRenderer {
             ctx.OMSetRenderTargets(None, None);
         }
         Ok(())
-    }
-    fn update_atlases(
-        &mut self,
-        ctx: &ID3D11DeviceContext,
-        frame: &ArchiveFrame,
-    ) -> Result<HashMap<String, (usize, usize)>> {
-        let mut keys = frame
-            .instances
-            .iter()
-            .filter(|i| !i.selected)
-            .map(|i| {
-                (
-                    i.album.clone(),
-                    frame
-                        .default_cover
-                        .as_ref()
-                        .or_else(|| frame.covers.get(&i.album))
-                        .map_or(0, |c| c.revision),
-                )
-            })
-            .collect::<Vec<_>>();
-        keys.sort();
-        keys.dedup();
-        let mut lookup = HashMap::new();
-        for (page_index, chunk) in keys.chunks(256).enumerate() {
-            if self.atlas.len() <= page_index {
-                self.atlas.push(AtlasPage {
-                    keys: Vec::new(),
-                    texture: None,
-                });
-            }
-            let page = &mut self.atlas[page_index];
-            if page.keys != chunk {
-                let mut bitmap = image::RgbaImage::new(4096, 4096);
-                for (slot, (id, _)) in chunk.iter().enumerate() {
-                    let tile = paint_cover(
-                        frame
-                            .default_cover
-                            .as_ref()
-                            .or_else(|| frame.covers.get(id))
-                            .map(|b| b.pixels.as_ref()),
-                        256,
-                    );
-                    image::imageops::replace(
-                        &mut bitmap,
-                        &tile,
-                        ((slot % 16) * 256) as i64,
-                        ((slot / 16) * 256) as i64,
-                    );
-                }
-                UploadedTexture::upload(
-                    &mut page.texture,
-                    &self.device,
-                    ctx,
-                    4096,
-                    4096,
-                    DXGI_FORMAT_R8G8B8A8_UNORM,
-                    bitmap.as_raw(),
-                    16384,
-                )?;
-                page.keys = chunk.to_vec();
-            }
-            for (slot, (id, _)) in chunk.iter().enumerate() {
-                lookup.insert(id.clone(), (page_index, slot));
-            }
-        }
-        self.atlas.truncate(keys.len().div_ceil(256));
-        Ok(lookup)
     }
     fn upload_instances(&self, ctx: &ID3D11DeviceContext, values: &[InstanceData]) -> Result<()> {
         anyhow::ensure!(values.len() <= 1024, "莱茵可见实例超过GPU批次容量");
@@ -1436,6 +1368,7 @@ fn floor_mesh() -> Mesh {
         material: 0,
     }
 }
+#[cfg(test)]
 fn paint_cover(image: Option<&image::RgbaImage>, size: u32) -> image::RgbaImage {
     let mut canvas = image::RgbaImage::new(size, size);
     if let Some(image) = image {

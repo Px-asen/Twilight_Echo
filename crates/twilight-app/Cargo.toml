@@ -93,7 +93,10 @@ workspace = true
 [features]
 official-provider-tests = ["visual-tests","twilight-core/provider-fixtures"]
 default = ["full"]
-full = ["dep:twilight-pages", "dep:twilight-win32", "dep:twilight-windows", "gpui_platform/window-readback"]
+full = [
+    "dep:twilight-lyric-editor", "dep:twilight-nova-studio", "dep:twilight-pages",
+    "dep:twilight-win32", "dep:twilight-windows", "gpui_platform/window-readback",
+]
 visual-tests = ["full", "gpui_platform/test-support", "twilight-windows/visual-tests", "twilight-core/visual-tests", "twilight-win32/visual-tests"]
 
 [[example]]
@@ -178,6 +181,8 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 twilight-core.workspace = true
 twilight-gpu-fx.workspace = true
+twilight-lyric-editor = { workspace = true, optional = true }
+twilight-nova-studio = { workspace = true, optional = true }
 twilight-pages = { workspace = true, optional = true }
 twilight-shell.workspace = true
 twilight-theme.workspace = true

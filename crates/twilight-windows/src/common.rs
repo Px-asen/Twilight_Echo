@@ -12,8 +12,7 @@ use gpui::{
 use serde::{Deserialize, Serialize};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
-use twilight_core::PlaybackOrderMode;
-use twilight_core::i18n::AppLocale;
+use twilight_model::{AppLocale, PlaybackOrderMode};
 use twilight_theme::{
     ThemeIconSlot, ThemeRgbColor, mix_theme_colors, parse_theme_rgb, theme_contrast_ratio,
     theme_relative_luminance, theme_rgb_to_hex,

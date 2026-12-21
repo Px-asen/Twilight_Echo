@@ -201,11 +201,6 @@ function withQrLoginParams(path) {
   return appendQueryParams(path, { ua: QR_PC_UA, crypto: 'eapi' })
 }
 
-function shouldUsePcUa(path) {
-  if (path.startsWith('/song/url')) return false
-  return !path.startsWith('/login/')
-}
-
 function normalizeApiMessage(data, fallback) {
   const message = data?.message ?? data?.msg ?? data?.data?.message ?? data?.body?.message
   return typeof message === 'string' && message.trim() ? message.trim() : fallback
@@ -586,7 +581,12 @@ async function request(path, cookie, requestContext) {
   const priority =
     requestContext?.priority ?? (isHighPriorityRequestPath(path) ? 'high' : 'normal')
   await acquireRequestToken(requestContext?.signal, priority)
-  const data = await ncmApi.request(shouldUsePcUa(path) ? withPcUa(path) : path, cookie, {
+  const playback = path.startsWith('/song/url')
+  const requestPath = playback || path.startsWith('/login/') ? path : withPcUa(path)
+  // The gateway defaults os to pc and keeps the last cookie value. Request the
+  // generic CDN for playback only: some PC nodes reject subsequent ranges.
+  const requestCookie = playback ? `${cookie.replace(/;\s*$/, '')}; os=` : cookie
+  const data = await ncmApi.request(requestPath, requestCookie, {
     signal: requestContext?.signal,
     idempotencyKey: requestContext?.idempotencyKey
   })

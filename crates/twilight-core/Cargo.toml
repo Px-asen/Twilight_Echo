@@ -42,6 +42,7 @@ tracing.workspace = true
 twilight-bridge.workspace = true
 twilight-db.workspace = true
 twilight-media.workspace = true
+twilight-model = { workspace = true, features = ["audio-runtime"] }
 twilight-network.workspace = true
 twilight-plugins.workspace = true
 twilight-theme.workspace = true

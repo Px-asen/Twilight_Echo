@@ -80,7 +80,12 @@ fn main() {
     let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
     let profile_dir = cargo_profile_dir(&out_dir).expect("Cargo profile directory");
-    let profile = env::var("PROFILE").unwrap_or_else(|_| "debug".to_string());
+    // Cargo reports PROFILE=release even for profiles inheriting release.
+    // Use the actual output directory for the nested host build as well.
+    let profile = profile_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("Cargo profile directory name");
     let target = env::var("TARGET").unwrap_or_default();
     let host = env::var("HOST").unwrap_or_default();
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
@@ -105,20 +110,7 @@ fn main() {
         .arg(&host_target_dir)
         .arg("--locked")
         .arg("--offline");
-    let profile_subdir = match profile.as_str() {
-        "debug" | "dev" => {
-            cmd.arg("--profile").arg("dev");
-            "debug"
-        }
-        "release" => {
-            cmd.arg("--release");
-            "release"
-        }
-        custom => {
-            cmd.arg("--profile").arg(custom);
-            custom
-        }
-    };
+    cmd.arg("--profile").arg(if profile == "debug" { "dev" } else { profile });
     let cross_target = !target.is_empty() && !host.is_empty() && target != host;
     if cross_target {
         cmd.arg("--target").arg(&target);
@@ -138,10 +130,10 @@ fn main() {
     let built_exe = if cross_target {
         host_target_dir
             .join(&target)
-            .join(profile_subdir)
+            .join(profile)
             .join(exe_name)
     } else {
-        host_target_dir.join(profile_subdir).join(exe_name)
+        host_target_dir.join(profile).join(exe_name)
     };
     if !built_exe.is_file() {
         panic!(

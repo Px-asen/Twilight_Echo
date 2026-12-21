@@ -682,7 +682,29 @@ pub struct TwilightPluginInstallPreview {
     pub staged_path: Option<PathBuf>,
 }
 
-/// Explicit runtime adapter / compatibility report for official plugins that have native host bridges.
+/// Show the same reviewed versions in the install preview and the installed plugin list.
+/// Entry bytes are verified separately at activation; this is not a permission grant.
+pub fn inspect_manifest_compatibility(
+    manifest: &TwilightPluginManifest,
+) -> Option<(&'static str, &'static str)> {
+    use crate::runtime::{official_bili, official_qq};
+    let pins = match manifest.id.as_str() {
+        official_bili::ID => official_bili::PINS,
+        QQMUSIC_PLUGIN_ID => official_qq::PINS,
+        id => return inspect_official_plugin_compatibility(id),
+    };
+    if !pins.iter().any(|(version, _)| *version == manifest.version) {
+        return Some(("版本未适配", "当前播放器尚未适配此版本，请使用已适配的官方插件包。"));
+    }
+    if manifest.main.as_deref() != Some("index.mjs")
+        || !manifest.permissions.contains(&TwilightPluginPermission::Network)
+    {
+        return Some(("插件包不匹配", "入口或网络权限与官方插件不符，请重新安装官方插件包。"));
+    }
+    inspect_official_plugin_compatibility(&manifest.id)
+}
+
+/// ID-level description for callers without an installed manifest.
 pub fn inspect_official_plugin_compatibility(plugin_id: &str) -> Option<(&'static str, &'static str)> {
     match plugin_id {
         "com.twilightecho.tool.wallpaper-engine" => Some((
@@ -693,8 +715,8 @@ pub fn inspect_official_plugin_compatibility(plugin_id: &str) -> Option<(&'stati
             "原生全功能",
             "0.3.0 已在隔离运行时原生支持免责确认、公开搜索、扫码登录、推荐/私人歌单、KRC 歌词与流媒体授权（可选连接本机回环 externalBaseUrl 服务）；私人曲库与播放需登录酷狗账号。",
         )),
-         "com.twilightecho.provider.bilibili" => Some(("原生流媒体","固定版 0.1.18 使用原生媒体传输；搜索和播放保留 Bilibili 登录要求。")),
-        "com.twilightecho.provider.qqmusic" => Some(("原生流媒体","固定版 0.3.2 保留免责声明确认和账号要求；媒体传输不启动本地 HTTP 服务。")),
+        crate::runtime::official_bili::ID => Some(("原生流媒体", "搜索和播放需要登录 Bilibili。")),
+        QQMUSIC_PLUGIN_ID => Some(("原生流媒体", "首次使用需确认免责声明，播放需要登录 QQ 音乐。")),
         "com.twilightecho.provider.ytmusic" => Some((
             "原生流媒体",
             "1.0.5 原生支持搜索、OAuth 与 Cookie 账号边界、直链播放及隔离 QuickJS 播放器脚本签名与 n 参数解析。",

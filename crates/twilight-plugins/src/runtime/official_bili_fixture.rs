@@ -55,7 +55,9 @@ pub(crate) fn api(
                     "unexpected native QQ vkey request".into(),
                 ));
             }
-            json!({"code":0,"req_0":{"code":0,"data":{"sip":["https://dl.stream.qqmusic.qq.com/"],"midurlinfo":[{"songmid":"TESTQQMID","purl":"fixture.wav"}]}}})
+            let hires = req["param"]["filename"][0].as_str().is_some_and(|s| s.starts_with("RS01"));
+            let path = if hires { "unavailable.flac" } else { "fixture.wav" };
+            json!({"code":0,"req_0":{"code":0,"data":{"sip":["http://dl.stream.qqmusic.qq.com/"],"midurlinfo":[{"songmid":"TESTQQMID","purl":path}]}}})
         }
         "/soso/fcgi-bin/client_search_cp" if scoped == Some(Provider::QqMusic) => {
             if url.query_pairs().any(|(k, v)| k == "w" && v == "离线故障") {
@@ -176,6 +178,17 @@ pub(crate) fn media(url: &Url, headers: &[(String, String)]) -> Result<reqwest::
         _=>None,
     };
     let qq = qq_shelf.is_some() || url.as_str() == "https://dl.stream.qqmusic.qq.com/fixture.wav";
+    let unavailable = url.as_str() == "https://dl.stream.qqmusic.qq.com/unavailable.flac";
+    if (qq || unavailable) && headers.iter().any(|(k, v)| k == "Range" && v == "bytes=0-0") {
+        if headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("cookie")) {
+            return Err(PluginError::Security("unexpected cookie on QQ probe".into()));
+        }
+        return Ok(http::Response::builder()
+            .status(if unavailable { 404 } else { 206 })
+            .header("content-type", "audio/flac")
+            .body(reqwest::Body::from("probe bytes must stay native"))
+            .unwrap().into());
+    }
     let folder_hz=if url.host_str()==Some("test-audio.bilivideo.com") {match url.path(){"/collection/8401.wav"=>Some(392.),"/collection/8402.wav"=>Some(784.),"/collection/8501.wav"=>Some(523.),_=>None}}else{None};
     let youtube = url.host_str()==Some("fixture.googlevideo.com") && url.path()=="/fixture.wav";
     if youtube && url.query_pairs().any(|(k,v)|k=="protected" && v=="1") {
@@ -306,7 +319,9 @@ pub fn install_pinned(package: &str, destination: &std::path::Path) -> Result<()
     use std::io::Read as _;
     let raw: &[u8] = match package {
         "bilibili-0.1.18" => include_bytes!("../../tests/fixtures/bilibili-0.1.18/provider.tep"),
+        "bilibili-0.2.1" => include_bytes!("../../tests/fixtures/bilibili-0.2.1/provider.tep"),
         "qqmusic-0.3.2" => include_bytes!("../../tests/fixtures/qqmusic-0.3.2/provider.tep"),
+        "qqmusic-0.4.7" => include_bytes!("../../tests/fixtures/qqmusic-0.4.7/provider.tep"),
         "kugou-0.3.0" => include_bytes!("../../tests/fixtures/kugou-0.3.0/provider.tep"),
         "ytmusic-1.0.5" => include_bytes!("../../tests/fixtures/ytmusic-1.0.5/provider.tep"),
         _ => return Err(PluginError::InvalidInput("unknown archive fixture".into())),

@@ -1,0 +1,22 @@
+[package]
+name = "twilight-model"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Shared desktop value types for core and companion windows"
+
+[lints]
+workspace = true
+
+[features]
+# Only the runtime needs to query the native engine for the default version.
+audio-runtime = ["dep:tae"]
+
+[dependencies]
+serde.workspace = true
+tae = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json.workspace = true

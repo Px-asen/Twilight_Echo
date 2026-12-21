@@ -2,7 +2,7 @@
 //! still-visible leaving source in paint order; playback state always advances.
 use super::*;
 use gpui::App;
-use twilight_core::MotionPreference as Mode;
+use twilight_model::MotionPreference as Mode;
 use twilight_ui::CubicBezier;
 use twilight_ui::surface_motion::WindowMotionExt as _;
 

@@ -20,7 +20,7 @@ pub enum ArrayMode {
     Filled,
     Realistic,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct RenderQuality {
     pub scale: f32,
@@ -105,7 +105,7 @@ impl ArchiveCamera {
         })
     }
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct Instance {
     pub album: String,
     pub cell: ArchiveCell,
@@ -145,7 +145,8 @@ pub struct ArchiveFrame {
     pub(super) light_column: Vec3,
     pub lighting: super::Lighting,
     pub(super) row_column: Vec3,
-    pub(super) instances: Vec<Instance>,
+    pub(super) instances: Arc<[Instance]>,
+    pub(super) idle_wave: bool,
 }
 impl ArchiveFrame {
     pub fn visible_cells(&self) -> usize {
@@ -755,7 +756,8 @@ impl ArchiveScene {
             covers: self.covers.clone(),
             selected_covers: self.selected_covers.clone(),
             default_cover: self.default_cover.clone(),
-            instances,
+            instances: instances.into(),
+            idle_wave: !self.reduced_motion && detail <= 0.01,
         }
     }
 }

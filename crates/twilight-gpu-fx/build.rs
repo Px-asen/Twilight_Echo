@@ -30,6 +30,7 @@ const SHADERS: &[ShaderEntry] = &[
     ShaderEntry { file: "shaders/rhine.hlsl", entry: "rhine_quad_vs", target: "vs_4_1", const_name: "RHINE_QUAD_VS" },
     ShaderEntry { file: "shaders/rhine.hlsl", entry: "rhine_present_ps", target: "ps_4_1", const_name: "RHINE_PRESENT_PS" },
     ShaderEntry { file: "shaders/rhine.hlsl", entry: "rhine_copy_ps", target: "ps_4_1", const_name: "RHINE_COPY_PS" },
+    ShaderEntry { file: "shaders/rhine.hlsl", entry: "rhine_cover_ps", target: "ps_4_1", const_name: "RHINE_COVER_PS" },
     ShaderEntry { file: "shaders/rhine.hlsl", entry: "rhine_ao_ps", target: "ps_4_1", const_name: "RHINE_AO_PS" },
     ShaderEntry { file: "shaders/rhine_smaa.hlsl", entry: "rhine_smaa_edges_ps", target: "ps_4_1", const_name: "RHINE_SMAA_EDGES_PS" },
     ShaderEntry { file: "shaders/rhine_smaa.hlsl", entry: "rhine_smaa_weights_ps", target: "ps_4_1", const_name: "RHINE_SMAA_WEIGHTS_PS" },

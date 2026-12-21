@@ -1,0 +1,4 @@
+Unmodified com.twilightecho.provider.qqmusic 0.4.7 by Px-asen, from the official
+resources/plugin-index/plugins.json entry. License: Apache-2.0 (see LICENSE).
+Source: https://github.com/Px-asen/Twilight-Echo-plugins
+See THIRD_PARTY_NOTICES.md in provider.tep. Tests use synthetic accounts and media.

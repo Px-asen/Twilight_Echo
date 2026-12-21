@@ -4,3 +4,14 @@ jobs = 2
 
 [target.x86_64-pc-windows-msvc]
 rustflags = []
+
+[alias]
+check-module = "check --locked --timings -p"
+desktop = [
+    "build", "--locked", "--timings",
+    "-p", "twilight-app", "--bin", "twilight-echo-gpui",
+    "-p", "tae", "--bin", "twilight-audio-host",
+    "-p", "twilight-plugins", "--bin", "twilight-plugin-host",
+    "-p", "twilight-server", "--bin", "twilight-server",
+]
+desktop-fast = "desktop --profile release-fast -j 1"

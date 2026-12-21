@@ -103,7 +103,7 @@ mod metadata_consent_controller;
 mod onboarding_controller;
 #[path="welcome_controller.rs"] mod welcome_controller;
 pub(crate) use onboarding_controller::reduced_motion;
-#[path="background_assets.rs"]pub(crate) mod background_assets;
+pub(crate) use twilight_nova_studio::background_assets;
 #[path="mini_preferences.rs"] pub(crate) mod mini_preferences;
 #[path="bar_preferences.rs"]mod bar_preferences;
 #[path="bar_editor.rs"]pub(crate) mod bar_editor;

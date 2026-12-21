@@ -60,7 +60,7 @@ use crate::trust::hex_sha256;
 use crate::types::{
     TwilightMediaProviderRegistration, TwilightPluginDescriptor, TwilightPluginInstallPreview,
     TwilightPluginManifest, TwilightPluginSource, TwilightPluginStateRecord, TwilightPluginStatus,
-    TwilightPluginType, TwilightUiContribution, inspect_official_plugin_compatibility,
+    TwilightPluginType, TwilightUiContribution, inspect_manifest_compatibility,
 };
 use crate::version::{PluginDependencyRecord, PluginStartupPlan, plan_plugin_startup};
 use rquickjs::{

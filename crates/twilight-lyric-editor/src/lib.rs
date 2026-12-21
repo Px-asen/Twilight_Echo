@@ -132,7 +132,7 @@ const GLOW_SWATCHES: [&str; 6] = [
 
 /// Records the first-run hint as seen without touching the rest of the
 /// preset collection.
-pub(super) fn mark_intro_seen(rt: &TwilightRuntime) {
+pub fn mark_intro_seen(rt: &TwilightRuntime) {
     let _ = rt.app().update_settings(|s| {
         let mut value = s
             .lyrics_presets
@@ -144,7 +144,7 @@ pub(super) fn mark_intro_seen(rt: &TwilightRuntime) {
     });
 }
 
-pub(super) struct Editor {
+pub struct Editor {
     page: Entity<PlayingMusicView>,
     runtime: Option<Arc<TwilightRuntime>>,
     signal: Arc<dyn Fn(Signal) + Send + Sync>,
@@ -195,7 +195,7 @@ pub(super) struct Editor {
 }
 
 impl Editor {
-    pub(super) fn new(
+    pub fn new(
         page: Entity<PlayingMusicView>,
         runtime: Option<Arc<TwilightRuntime>>,
         signal: Arc<dyn Fn(Signal) + Send + Sync>,
@@ -286,7 +286,10 @@ impl Editor {
             words,
         }
     }
-    pub(super) fn save(&mut self) -> bool {
+
+    /// Flush pending appearance and preset edits together. A failed write
+    /// leaves the draft dirty so the host can keep the editor open for retry.
+    pub fn save(&mut self) -> bool {
         if !self.dirty {
             return true;
         }

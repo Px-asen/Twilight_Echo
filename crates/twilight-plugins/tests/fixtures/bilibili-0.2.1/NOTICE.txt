@@ -1,0 +1,4 @@
+Unmodified com.twilightecho.provider.bilibili 0.2.1 by Px-asen, from the official
+resources/plugin-index/plugins.json entry. License: Apache-2.0 (see LICENSE).
+Source: https://github.com/Px-asen/Twilight-Echo-plugins
+The desktop tests use synthetic account, API and media data.

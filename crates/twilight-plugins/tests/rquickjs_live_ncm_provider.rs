@@ -108,6 +108,8 @@ async fn live_ncm_provider_mjs_activates_and_executes_all_core_flows() {
     let scrobble_ref = scrobble_parts.clone();
     let searches = Arc::new(AtomicUsize::new(0));
     let searches_for_server = searches.clone();
+    let cookies = Arc::new(Mutex::new(Vec::new()));
+    let cookies_for_server = cookies.clone();
     let server = tokio::spawn(async move {
         loop {
             let Ok((mut sock, _)) = listener.accept().await else {
@@ -117,6 +119,7 @@ async fn live_ncm_provider_mjs_activates_and_executes_all_core_flows() {
             let on_close = on_close.clone();
             let scrobble_parts = scrobble_ref.clone();
             let searches = searches_for_server.clone();
+            let cookies = cookies_for_server.clone();
             tokio::spawn(async move {
                 let mut buf = Vec::new();
                 let mut tmp_b = [0u8; 4096];
@@ -152,6 +155,14 @@ async fn live_ncm_provider_mjs_activates_and_executes_all_core_flows() {
                 let he = header_end.unwrap_or(buf.len());
                 let hdr_text = String::from_utf8_lossy(&buf[..he]);
                 let path_line = hdr_text.lines().next().unwrap_or("");
+                let playback = path_line.contains("/eapi/song/enhance/player/url/v1");
+                if playback || path_line.contains("/weapi/w/nuser/account/get") {
+                    let cookie = hdr_text.lines().find_map(|line| {
+                        let (key, value) = line.split_once(':')?;
+                        key.eq_ignore_ascii_case("cookie").then(|| value.trim().to_owned())
+                    });
+                    cookies.lock().await.push((playback, cookie.unwrap_or_default()));
+                }
                 if path_line.contains("/weapi/v1/album/9003") {
                     on_start.notify_one();
                     if let Ok(0) = sock.read(&mut [0u8; 1]).await {
@@ -169,6 +180,7 @@ async fn live_ncm_provider_mjs_activates_and_executes_all_core_flows() {
                 } else if path_line.contains("/login/qrcode/client/login") {
                     extra_headers.push_str("Set-Cookie: MUSIC_U=live+token/abc==; Path=/\r\n");
                     extra_headers.push_str("Set-Cookie: __csrf=csrf+1; Path=/\r\n");
+                    extra_headers.push_str("Set-Cookie: os=pc; Path=/\r\n");
                     json!({ "code": 803, "message": "授权登陆成功" })
                         .to_string()
                         .into_bytes()
@@ -571,6 +583,14 @@ async fn live_ncm_provider_mjs_activates_and_executes_all_core_flows() {
         .unwrap();
     assert_eq!(play_url["streamUrl"], "https://m7.example/3001.flac");
     assert_eq!(play_url["providerSource"]["actualQuality"], "lossless");
+    let seen = cookies.lock().await.clone();
+    for (playback, expected) in [(false, "os=pc"), (true, "os=")] {
+        let (_, cookie) = seen.iter().rev().find(|(p, _)| *p == playback).unwrap();
+        let fields: Vec<_> = cookie.split(';').map(str::trim).collect();
+        assert!(fields.contains(&"MUSIC_U=live+token/abc=="));
+        assert!(fields.contains(&"__csrf=csrf+1"));
+        assert_eq!(fields.into_iter().filter(|v| v.starts_with("os=")).collect::<Vec<_>>(), [expected]);
+    }
     assert!(matches!(
         search().await,
         Err(twilight_plugins::PluginError::CircuitOpen(_))

@@ -400,6 +400,29 @@ QuadOutput rhine_quad_vs(uint id:SV_VertexID) {
 }
 float linear_depth(float d) { return 1500./(300.-295.*d); }
 float4 rhine_copy_ps(QuadOutput i):SV_Target { return cover_texture.SampleLevel(linear_sampler,i.uv,0); }
+// Separable Lanczos3 in encoded RGBA, vertical first, matching imageops::resize.
+// The second draw replaces the entire tile, including the transparent margin.
+float4 rhine_cover_ps(QuadOutput i):SV_Target {
+    bool vertical = optical.x > 0;
+    int2 p = int2(i.position.xy - region.xy) - int2(material_color.xy);
+    if (any(p < 0) || any(p >= int2(material_color.zw))) return 0;
+    float lengthIn = vertical ? viewport.y : viewport.x;
+    float ratio = lengthIn / (vertical ? material_color.w : material_color.z);
+    float center = ((vertical ? p.y : p.x) + .5) * ratio - .5;
+    float stretch = max(1., ratio);
+    int first = max(0, (int)ceil(center - 3. * stretch));
+    int last = min((int)lengthIn - 1, (int)floor(center + 3. * stretch));
+    float4 sum = 0;
+    float norm = 0;
+    [loop] for (int k = first; k <= last; ++k) {
+        float x = (k - center) * 3.14159265 / stretch;
+        float weight = abs(x) < .0001 ? 1. : 3. * sin(x) * sin(x / 3.) / (x * x);
+        int2 src = vertical ? int2(p.x, k) : int2(k, p.y);
+        sum += cover_texture.Load(int3(src, 0)) * weight;
+        norm += weight;
+    }
+    return sum / norm;
+}
 float4 rhine_ao_ps(QuadOutput i):SV_Target {
     float d=depth_texture.SampleLevel(linear_sampler,i.uv,0);
     float eye=linear_depth(d);

@@ -919,7 +919,7 @@ pub struct MiniPlayerWindow {
     volume_focus_handle: Option<gpui::FocusHandle>,
     pub state: MiniPlayerStateSnapshot,
     pub state_received_at_ms: u64,
-    motion_mode: twilight_core::MotionPreference,
+    motion_mode: twilight_model::MotionPreference,
     equalizer_started:std::cell::Cell<Option<u64>>,
     equalizer_fade:Option<equalizer::Fade>,
     favorite_visual:favorite::State,
@@ -976,7 +976,7 @@ impl MiniPlayerWindow {
             volume_focus_handle: None,
             state: MiniPlayerStateSnapshot::default(),
             state_received_at_ms: 0,
-            motion_mode: twilight_core::MotionPreference::Full,
+            motion_mode: twilight_model::MotionPreference::Full,
             equalizer_started:Default::default(),
             equalizer_fade:None,
             favorite_visual:Default::default(),
@@ -1038,7 +1038,7 @@ impl MiniPlayerWindow {
     }
 
     /// Uses the same global preference and OS reduction as the main window.
-    pub fn set_motion_preference(&mut self, preference: twilight_core::MotionPreference, os_prefers_reduced: bool) -> bool {
+    pub fn set_motion_preference(&mut self, preference: twilight_model::MotionPreference, os_prefers_reduced: bool) -> bool {
         let mode = preference.resolve(os_prefers_reduced);
         if mode == self.motion_mode {
             return false;
@@ -1050,11 +1050,11 @@ impl MiniPlayerWindow {
 
     /// MiniPlayer.css removes the paused artwork transform in reduced and off tiers.
     pub fn artwork_scale(&self) -> f32 {
-        if !self.state.is_playing && self.motion_mode == twilight_core::MotionPreference::Full { 0.93 } else { 1.0 }
+        if !self.state.is_playing && self.motion_mode == twilight_model::MotionPreference::Full { 0.93 } else { 1.0 }
     }
 
     fn equalizer_heights(&self, now_ms: u64) -> [f32; 3] {
-        if self.state.is_playing && self.motion_mode == twilight_core::MotionPreference::Full {
+        if self.state.is_playing && self.motion_mode == twilight_model::MotionPreference::Full {
             let start=self.equalizer_started.get().unwrap_or(now_ms);self.equalizer_started.set(Some(start));
             equalizer::sample(now_ms.saturating_sub(start) as f32)
         }else{self.equalizer_started.set(None);equalizer::PAUSED}
@@ -1733,7 +1733,7 @@ impl Render for MiniPlayerWindow {
                 .child(if self.state.is_loading {
                     let spinner = gpui::svg().data(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="none" stroke="black" stroke-width="2.5" stroke-linecap="round" d="M12 3a9 9 0 1 1-9 9"/></svg>"#)
                         .size(px((play_size_px * 0.42).clamp(15.0, 21.0))).text_color(play_glyph_color);
-                    if self.motion_mode == twilight_core::MotionPreference::Off { spinner.into_any_element() }
+                    if self.motion_mode == twilight_model::MotionPreference::Off { spinner.into_any_element() }
                     else { spinner.with_animation("mini-loading-spinner", gpui::Animation::new(Duration::from_secs(2)).repeat(), |icon, progress| {
                         icon.with_transformation(gpui::Transformation::rotate(gpui::radians(progress * std::f32::consts::TAU)))
                     }).into_any_element() }
@@ -2062,10 +2062,10 @@ impl Render for MiniPlayerWindow {
             let mut eq = div().h(px(10.0)).flex().items_end().gap(px(2.0));
             let bar_ratios = if vis.equalizer {self.equalizer_heights(now_ms)} else {equalizer::PAUSED};
             #[cfg(feature="visual-tests")]
-            let bar_ratios=if self.state.is_playing && self.motion_mode==twilight_core::MotionPreference::Full {
+            let bar_ratios=if self.state.is_playing && self.motion_mode==twilight_model::MotionPreference::Full {
                 cx.try_global::<EqualizerCaptureTime>().map(|t|equalizer::sample(t.0)).unwrap_or(bar_ratios)
             }else{bar_ratios};
-            let alpha=equalizer::Fade::sample(&mut self.equalizer_fade,self.state.is_playing,self.motion_mode==twilight_core::MotionPreference::Full,now_ms);
+            let alpha=equalizer::Fade::sample(&mut self.equalizer_fade,self.state.is_playing,self.motion_mode==twilight_model::MotionPreference::Full,now_ms);
             if (alpha-if self.state.is_playing{1.}else{0.5}).abs()>0.001 && window.is_visible(){window.request_animation_frame();}
             let kicker_fg = pal.faint;
             for (i,ratio) in bar_ratios.into_iter().enumerate(){
@@ -2711,25 +2711,6 @@ mod tests {
         assert!(w.save_error.is_some());
     }
     #[test]
-    fn portable_window_profile_reaches_the_companion_without_a_size_reset() {
-        let mut v = twilight_core::onboarding::effective_mini(&Default::default());
-        v["profiles"]["aurora-glass"]["layout"]["preference"] = serde_json::json!("poster");
-        v["windowWidth"] = serde_json::json!(714);
-        v["windowHeight"] = serde_json::json!(401);
-        let native: MiniPlayerSettings = serde_json::from_value(v).unwrap();
-        assert_eq!(native.window_width, 714);
-        assert_eq!(native.window_height, 401);
-        assert_eq!(
-            native.profiles["aurora-glass"].layout_preference,
-            MiniPlayerLayoutPreference::Poster
-        );
-        let wire = serde_json::to_value(native).unwrap();
-        assert_eq!(
-            wire["profiles"]["aurora-glass"]["layout"]["preference"],
-            "poster"
-        );
-    }
-    #[test]
     fn mini_player_forms_bounds_and_corner_resize() {
         let work = LogicalRect::new(0, 0, 1920, 1032);
         let defaults = MiniPlayerSettings::default();
@@ -2849,7 +2830,7 @@ mod tests {
 
     #[test]
     fn mini_artwork_respects_full_reduced_off_and_system_motion() {
-        use twilight_core::MotionPreference as Motion;
+        use twilight_model::MotionPreference as Motion;
         let mut win = MiniPlayerWindow::new(
             MiniPlayerSettings::default(), LogicalRect::new(0, 0, 1920, 1080), MiniPlayerCallbacks::default(),
         );

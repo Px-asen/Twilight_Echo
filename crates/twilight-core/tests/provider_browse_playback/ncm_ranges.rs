@@ -167,16 +167,8 @@ async fn play(old: &str, new: &str) -> Fixture {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn ncm_flac_continues_across_short_read_and_expired_cdn() {
-    let Fixture {
-        _temp,
-        rt,
-        engine,
-        log,
-        requests,
-        server,
-    } = play("old-signed", "new-signed").await;
+async fn assert_complete_flac(f: &Fixture) -> Vec<String> {
+    let engine = &f.engine;
     let mut levels = Vec::new();
     let deadline = std::time::Instant::now() + Duration::from_secs(8);
     while std::time::Instant::now() < deadline {
@@ -193,7 +185,9 @@ async fn ncm_flac_continues_across_short_read_and_expired_cdn() {
         tokio::time::sleep(Duration::from_millis(2)).await;
     }
     let info = engine.playback_info().unwrap();
-    let events = requests.lock().unwrap().clone();
+    let events = f.requests.lock().unwrap().clone();
+    f.rt.shutdown_async().await.unwrap();
+    f.server.abort();
     assert_eq!(info.codec, "flac");
     assert!(
         info.position >= 7.67,
@@ -209,6 +203,25 @@ async fn ncm_flac_continues_across_short_read_and_expired_cdn() {
             "frame {k} got {level}"
         );
     }
+    events
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ncm_flac_ignores_non_gmt_if_range_without_renewing() {
+    let f = play("local-time-old", "local-time-new").await;
+    let events = assert_complete_flac(&f).await;
+    assert_eq!(
+        events,
+        ["local-time-old:0", "local-time-old:262144", "local-time-old:524288"]
+    );
+    let text = fs::read_to_string(&f.log).unwrap_or_default();
+    assert!(!text.contains("provider.audio.read"), "{text}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ncm_flac_continues_across_short_read_and_expired_cdn() {
+    let f = play("old-signed", "new-signed").await;
+    let events = assert_complete_flac(&f).await;
     for (key, count) in [
         ("old-signed:262144", 2),
         ("old-signed:524288", 2),
@@ -221,7 +234,7 @@ async fn ncm_flac_continues_across_short_read_and_expired_cdn() {
             "{events:?}"
         );
     }
-    let text = fs::read_to_string(log).unwrap();
+    let text = fs::read_to_string(&f.log).unwrap();
     assert!(!text.contains("signed") && !text.contains("recordings.example"));
     let rows = text
         .lines()
@@ -239,8 +252,6 @@ async fn ncm_flac_continues_across_short_read_and_expired_cdn() {
             && r["httpStatus"] == 503),
         "{text}"
     );
-    rt.shutdown_async().await.unwrap();
-    server.abort();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

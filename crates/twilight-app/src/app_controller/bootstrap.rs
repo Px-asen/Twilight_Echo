@@ -602,7 +602,12 @@ impl PageViews {
             cx.refresh_windows();
         });
         let studio = cx.new(|_| {
-            crate::nova_studio::NovaStudio::new(runtime.clone(), studio_bar, open_classic)
+            crate::nova_studio::NovaStudio::new(
+                runtime.clone(),
+                studio_bar,
+                bar_editor::BarEditor::begin,
+                open_classic,
+            )
         });
         if let Ok(mut g) = self.shared.lock() {
             g.nova_studio = Some(studio);

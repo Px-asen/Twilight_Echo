@@ -21,7 +21,7 @@ use twilight_plugins::{
     TwilightPluginInstallPreview, TwilightPluginManifest, TwilightUiContribution,
     TwilightUiContributionKind, compare_semver,
     compute_index_entry_fingerprint, extract_settings_schema,
-    inspect_official_plugin_compatibility, is_compatible_version_range,
+    inspect_manifest_compatibility, is_compatible_version_range,
     normalize_plugin_settings_values, origin_of_url,
 };
 
@@ -445,7 +445,7 @@ impl TwilightRuntime {
                     .cloned()
                     .collect();
                 let (compatibility_badge, compatibility_note) =
-                    match inspect_official_plugin_compatibility(&pid) {
+                    match inspect_manifest_compatibility(&descriptor.manifest) {
                         Some((b, n)) => (Some(b.to_string()), Some(n.to_string())),
                         None => (None, None),
                     };
