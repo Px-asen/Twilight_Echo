@@ -1,6 +1,7 @@
 //! Move only the reviewed package's loopback forwarding into the native media reader.
 //! The original plugin still authenticates, signs, searches and negotiates its audio URLs.
 //! There is no HTTP server (real or virtual), arbitrary header API, or change to the ESM denylist.
+use super::official_transport::Provider;
 use crate::{
     PluginError, Result, TwilightPluginManifest, mv_media::GrantedMedia,
     proxy::ProxyAwareHttpClient,
@@ -14,10 +15,10 @@ use std::{
 };
 use url::Url;
 
-const ID: &str = "com.twilightecho.provider.bilibili";
-const VERSION: &str = "0.1.18";
+pub(crate) const ID: &str = "com.twilightecho.provider.bilibili";
+// Both archives ship the same desktop entry.
 const MAIN_DIGEST: &str = "52225d5a1ab85017c23ead9906d3e280e43a03d0ac8d00f54ff8e3233052bd16";
-use super::official_transport::Provider;
+pub(crate) const PINS: &[(&str, &str)] = &[("0.1.18", MAIN_DIGEST), ("0.2.1", MAIN_DIGEST)];
 const PREFIX: &str = "twilight-provider-media:";
 pub(super) struct Entry {
     pub path: PathBuf,
@@ -36,8 +37,11 @@ pub(super) fn between(s: &mut String, from: &str, to: &str, replacement: &str) -
     Ok(())
 }
 pub(super) fn entry(m: &TwilightPluginManifest, root: &Path) -> Result<Option<Entry>> {
+    let Some(&(version, digest)) = PINS.iter().find(|(v, _)| *v == m.version) else {
+        return Ok(None);
+    };
     let Some((path, mut s)) =
-        super::official_transport::pinned_entry(m, root, ID, VERSION, MAIN_DIGEST)?
+        super::official_transport::pinned_entry(m, root, ID, version, digest)?
     else {
         return Ok(None);
     };
@@ -203,9 +207,16 @@ mod tests {
     use serde_json::json;
     #[tokio::test]
     async fn the_pinned_plugin_searches_enriches_and_plays_without_a_listener() {
+        exercise_provider("bilibili-0.1.18").await;
+    }
+    #[tokio::test]
+    async fn market_bilibili_searches_and_plays_without_a_listener() {
+        exercise_provider("bilibili-0.2.1").await;
+    }
+    async fn exercise_provider(package: &str) {
         let temp = tempfile::tempdir().unwrap();
         crate::runtime::official_bili_fixture::install_pinned(
-            "bilibili-0.1.18",
+            package,
             &temp.path().join("bundled/bili"),
         )
         .unwrap();
@@ -227,6 +238,7 @@ mod tests {
             PureRustNcmGateway::new(http, NcmGatewayConfig::default()),
             None,
         );
+        let m = m.with_isolation_mode(crate::PluginIsolationMode::InProcess);
         m.discover_plugins().await.unwrap();
         m.ensure_plugin_active(ID).await.unwrap();
         assert!(

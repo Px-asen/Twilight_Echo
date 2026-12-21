@@ -9,8 +9,12 @@ use twilight_plugins::{
 };
 
 async fn start(tmp: &tempfile::TempDir) -> PluginManager {
+    start_package(tmp, "qqmusic-0.3.2").await
+}
+
+async fn start_package(tmp: &tempfile::TempDir, package: &str) -> PluginManager {
     let root = tmp.path();
-    install_pinned("qqmusic-0.3.2", &root.join("bundled/qq")).unwrap();
+    install_pinned(package, &root.join("bundled/qq")).unwrap();
     let http = ProxyAwareHttpClient::new(Default::default())
         .unwrap()
         .with_offline_bili();
@@ -65,8 +69,17 @@ async fn poll(m: &PluginManager, key: &Value) -> Value {
 
 #[tokio::test]
 async fn approval_before_ticket_does_not_consume_the_qr() {
+    check_approval_before_ticket("qqmusic-0.3.2").await;
+}
+
+#[tokio::test]
+async fn market_qq_accepts_separate_approval_and_ticket() {
+    check_approval_before_ticket("qqmusic-0.4.7").await;
+}
+
+async fn check_approval_before_ticket(package: &str) {
     let tmp = tempfile::tempdir().unwrap();
-    let m = start(&tmp).await;
+    let m = start_package(&tmp, package).await;
     let key = &call(&m, "getQrLogin", &[]).await["key"];
     m.fixture_qq_phone("scanned").unwrap();
     m.fixture_qq_phone("approval-only").unwrap();

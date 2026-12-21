@@ -46,6 +46,23 @@ node scripts/package-gpui-windows.cjs release dist/gpui-candidate
 
 `verification/server-check.json` 另外记录同包服务端在系统 PATH、独立资料和 Bridge PCM 下的启动、健康检查、正常停止及备份恢复。它不使用播放器资料，也不注册服务。
 
+## 验证市场音源
+
+发布前，从仓库根目录运行以下命令，指定解压成品中的 `twilight-plugin-host.exe`。测试会用临时资料目录安装随包索引对应的 Bilibili 和 QQ 音乐原包，检查独立进程注册、搜索、媒体读取、QQ 音质降级，以及旧版启动失败后的恢复。账号和媒体响应均为离线样例。
+
+```powershell
+$previousHost = $env:TWILIGHT_PLUGIN_HOST_EXE
+try {
+    $env:TWILIGHT_PLUGIN_HOST_EXE = (Resolve-Path -ErrorAction Stop 'dist/gpui-candidate/TwilightEcho-GPUI/twilight-plugin-host.exe').Path
+    cargo test --locked -p twilight-plugins --features provider-fixtures --test market_provider_compat --test qq_qr_login
+    if ($LASTEXITCODE) { throw '市场音源验证失败' }
+} finally {
+    $env:TWILIGHT_PLUGIN_HOST_EXE = $previousHost
+}
+```
+
+更新这两个市场条目时，把对应 `.tep` 原包放入 `crates/twilight-plugins/tests/fixtures/<音源>-<版本>/provider.tep`，核对索引校验值，审核桌面入口并更新对应适配器的 `PINS`。保留旧版回归样例。`provider-fixtures` 只用于测试，不用于构建发布包。
+
 ## 便携包与安装版从哪里更新
 
 便携版从发布页取得完整 GPUI ZIP，解压到新目录。普通 GPUI 桌面构建在共享发布列表中只接受同架构的 `TwilightEcho-GPUI-<版本>-<架构>-setup.exe` 安装程序；不会选 Electron 安装程序、音频助手或便携压缩包。更新器使用 GPUI 专用缓存，从旧缓存只继承自动检查开关、频道和间隔。正式安装程序尚未发布时，更新服务会说明没有匹配的软件包。
