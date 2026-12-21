@@ -12,6 +12,7 @@ const { writeOwnedInventory, exerciseRetentionPolicy } = require('./gpui-managed
 const root = path.resolve(__dirname, '..')
 const appId = 'com.TwilightEcho.gpui'
 const appName = path.basename(executable, '.exe')
+const uninstaller = `Uninstall ${appName}.exe`
 const hook = path.join(__dirname, 'gpui-managed-installer.nsh')
 const icon = path.join(root, 'build/icon.ico')
 
@@ -53,7 +54,7 @@ async function makeInstaller(profile, scratch, delivery, compiler) {
   writeOwnedInventory(
     path.join(projectDir, 'gpui-owned-files.nsh'),
     filesUnder(prepackaged),
-    'Uninstall ' + appName + '.exe'
+    uninstaller
   )
   const compiled = {
     APP_ID: appId,
@@ -126,8 +127,12 @@ async function main(profile, delivery, mode) {
       ? path.join(container, '$_OUTDIR')
       : container
     fs.mkdirSync(installed, { recursive: true })
+    // 7-Zip can expose WriteUninstaller under its installed name or a generic alias.
     const members = filesUnder(payload).filter(
-      (name) => !name.startsWith('$PLUGINSDIR' + path.sep) && !/^uninstall(?:er)?\.exe$/i.test(name)
+      (name) =>
+        !name.startsWith('$PLUGINSDIR' + path.sep) &&
+        name !== uninstaller &&
+        !/^uninstall(?:er)?\.exe$/i.test(name)
     )
     assert.deepEqual(members, expected, 'Setup contents differ from staged native payload')
     for (const file of members) {
