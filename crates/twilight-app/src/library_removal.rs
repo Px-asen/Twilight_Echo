@@ -48,6 +48,7 @@ pub(crate) struct State {
 struct Outcome {
     warnings: Vec<String>,
     removed: usize,
+    revision: Option<i64>,
     failures: Vec<(String, String)>,
 }
 fn authorized(roots: &[PathBuf], path: &Path) -> anyhow::Result<PathBuf> {
@@ -416,6 +417,11 @@ impl TwilightDesktopApp {
                         .scan_service()
                         .maintain_files(move || execute(&core, mode, files, recycle))?;
                     let mut out = outcome?;
+                    if out.removed > 0 {
+                        out.revision = twilight_core::twilight_db::library::get_browse_revision(
+                            rt.app().db(), "library",
+                        ).ok();
+                    }
                     if let Some(warning) = warning {
                         out.warnings.push(warning);
                     }
@@ -430,7 +436,8 @@ impl TwilightDesktopApp {
                     "移到回收站"
                 };
                 let recent_ticket=v.removal.recent_ticket.take();
-                let applied=result.is_ok();
+                let applied = result.as_ref().is_ok_and(|out| out.removed > 0);
+                let revision = result.as_ref().ok().and_then(|out| out.revision);
                 let (message, failures, success) = match result {
                     Ok(out) => {
                         let failure_count = out.failures.len();
@@ -439,7 +446,7 @@ impl TwilightDesktopApp {
                         } else {
                             format!("{label} {} 首，{failure_count} 项失败", out.removed)
                         };
-                        if recent_ticket.is_none() && v.local_pages.read(cx).selection.lease_id == v.removal.selection_lease {
+                        if applied && recent_ticket.is_none() && v.local_pages.read(cx).selection.lease_id == v.removal.selection_lease {
                             v.local_pages.update(cx, |p, cx| {
                                 p.selection.clear();
                                 cx.notify();
@@ -463,7 +470,11 @@ impl TwilightDesktopApp {
                     });
                 }
                 v.removal.surface = (!success).then_some(Surface::Report { message, failures });
-                v.refresh_library(cx);
+                if applied && v.local_pages.read(cx).model.route == LocalPageRoute::SongList {
+                    v.refresh_after_removal(revision, cx);
+                } else {
+                    v.refresh_library_preserving_selection(cx);
+                }
                 cx.notify();
             });
         })

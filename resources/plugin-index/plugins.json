@@ -18,7 +18,7 @@
       "permissions": ["ui:inject", "settings"],
       "repository": "https://github.com/Px-asen/Twilight-Echo-plugins",
       "homepage": "https://github.com/Px-asen/Twilight-Echo-plugins/tree/main/plugins/dynamic-island",
-      "sourceUrl": "https://plugins.aaapi.fun/packages/com.bad0rang3.dynamic-island-1.0.0-56b760c31a0d4df570ff5929651a925903da2dd546e5c9e75115095308f5c5bb.tep",
+      "sourceUrl": "https://plugins.aaapi.fun/packages/56b760c31a0d4df570ff5929651a925903da2dd546e5c9e75115095308f5c5bb/%E7%81%B5%E5%8A%A8%E5%B2%9B-1.0.0.tep",
       "checksumSha256": "56b760c31a0d4df570ff5929651a925903da2dd546e5c9e75115095308f5c5bb",
       "tags": ["tool", "ui"],
       "verified": true
@@ -26,7 +26,7 @@
     {
       "id": "com.github.iris-sci.playlist-bridge",
       "name": "歌单文件桥接",
-      "version": "2.0.0",
+      "version": "2.0.1",
       "description": "把任意播放器保存的 m3u8 / m3u / pls / xspf / wpl / asx / fpl / fplite 歌单导入为本地歌单。配置：设置 → 系统与关于 → 插件设置 → 歌单文件桥接。",
       "author": "IRIS-SCI",
       "license": "MIT",
@@ -38,10 +38,144 @@
       "apiVersion": 3,
       "permissions": ["filesystem:read", "settings", "library:write", "ui:inject"],
       "repository": "https://github.com/IRIS-SCI/twilight-playlist-bridge",
-      "sourceUrl": "https://plugins.aaapi.fun/packages/com.github.iris-sci.playlist-bridge-2.0.0-43d178001180c9b2ad2dc22b63406a39f134a2836cf09eb46c5f6eaa56b02f94.tep",
-      "checksumSha256": "43d178001180c9b2ad2dc22b63406a39f134a2836cf09eb46c5f6eaa56b02f94",
+      "sourceUrl": "https://plugins.aaapi.fun/packages/1e0093715eba4565ebea4f35189e9f05a8fa8b72c5c03612397b626c9adc2cff/%E6%AD%8C%E5%8D%95%E6%96%87%E4%BB%B6%E6%A1%A5%E6%8E%A5-2.0.1.tep",
+      "checksumSha256": "1e0093715eba4565ebea4f35189e9f05a8fa8b72c5c03612397b626c9adc2cff",
       "tags": ["ui", "foobar2000", "m3u8", "playlist", "twilight-echo", "community"],
       "verified": false
+    },
+    {
+      "id": "com.mrwoods1692.provider.voicehub",
+      "name": "VoiceHub 音源",
+      "version": "0.3.0",
+      "description": "把自建 VoiceHub 点歌台的哔哩哔哩 / 咪咕 / QQ / 网易云音源接入 Twilight Echo：搜索、歌词，某个音源取不到播放链接时自动换源播放同一首歌。",
+      "author": "MrWoods1692",
+      "license": "MIT",
+      "icon": "icon.png",
+      "homepage": "https://github.com/MrWoods1692/te-plugin-voicehub",
+      "repository": "https://github.com/MrWoods1692/te-plugin-voicehub",
+      "type": ["provider", "ui"],
+      "main": "index.mjs",
+      "engines": {
+        "twilightEcho": ">=2.0.0"
+      },
+      "apiVersion": 1,
+      "permissions": ["network", "settings", "ui:inject"],
+      "sourceUrl": "https://plugins.aaapi.fun/packages/89ed2b9e214b3724333c7661d1e8cede50bd1912080ea2b1de871399064f28db/VoiceHub%20%E9%9F%B3%E6%BA%90-0.3.0.tep",
+      "checksumSha256": "89ed2b9e214b3724333c7661d1e8cede50bd1912080ea2b1de871399064f28db",
+      "tags": [
+        "provider",
+        "ui",
+        "music-provider",
+        "plugin",
+        "twilight-echo",
+        "voicehub",
+        "community"
+      ],
+      "verified": false
+    },
+    {
+      "id": "com.sh1rotr1.powerpulse",
+      "name": "PowerPulse 设备电量",
+      "version": "0.2.0",
+      "description": "读取本机电池、Razer 2.4G 无线外设与蓝牙设备的电量；标题栏面板、设置页与播放栏按钮同步显示设备电量。",
+      "author": "sh1rotr1",
+      "license": "MIT",
+      "type": ["tool", "ui"],
+      "main": "index.mjs",
+      "engines": {
+        "twilightEcho": ">=1.4.0-perview"
+      },
+      "apiVersion": 4,
+      "permissions": ["settings", "ui:inject", "network"],
+      "repository": "https://github.com/Sh1rotr1/twilight-echo-powerpulse",
+      "contributes": {
+        "experiences": [
+          {
+            "id": "powerpulse-panel",
+            "name": "设备电量",
+            "entry": "ui/panel.html",
+            "bridgeVersion": 2,
+            "launch": "panel"
+          }
+        ]
+      },
+      "sourceUrl": "https://plugins.aaapi.fun/packages/deeb77c165d5ba91a3dcff366630b0c9b11b2e6304a3ac996f39b444b49a4ae5/PowerPulse%20%E8%AE%BE%E5%A4%87%E7%94%B5%E9%87%8F-0.2.0.tep",
+      "checksumSha256": "deeb77c165d5ba91a3dcff366630b0c9b11b2e6304a3ac996f39b444b49a4ae5",
+      "tags": ["tool", "ui", "community"],
+      "verified": false
+    },
+    {
+      "id": "com.twilightecho.assistant.echo",
+      "name": "回声助手",
+      "version": "0.2.0",
+      "description": "音乐助手：在插件面板内完成本地曲库体检、重复对比和 AI 跟进，支持角色提示词、快捷指令、主题歌单及确认后修改设置与元数据。可接入 OpenAI Chat/Responses、Claude 及兼容 API。",
+      "author": "Pxasen",
+      "license": "Apache-2.0",
+      "type": ["ui", "tool"],
+      "main": "gateway.mjs",
+      "runtimeFiles": ["agent", "ui-dist"],
+      "engines": {
+        "twilightEcho": ">=1.3.1"
+      },
+      "apiVersion": 4,
+      "permissions": [
+        "network",
+        "ui:inject",
+        "settings",
+        "app:settings",
+        "library:read",
+        "library:write",
+        "player:observe",
+        "player:control"
+      ],
+      "contributes": {
+        "experiences": [
+          {
+            "id": "chat",
+            "name": "回声助手",
+            "entry": "ui-dist/index.html",
+            "bridgeVersion": 2,
+            "launch": "panel"
+          }
+        ]
+      },
+      "repository": "https://github.com/Px-asen/Twilight-Echo-plugins",
+      "homepage": "https://github.com/Px-asen/Twilight-Echo-plugins/tree/main/plugins/echo-assistant",
+      "sourceUrl": "https://plugins.aaapi.fun/packages/c2c84c487c5fbdd6d1d1a8221238601508461396ff8eed6e280ad57583783d59/%E5%9B%9E%E5%A3%B0%E5%8A%A9%E6%89%8B-0.2.0.tep",
+      "checksumSha256": "c2c84c487c5fbdd6d1d1a8221238601508461396ff8eed6e280ad57583783d59",
+      "tags": ["ui", "tool"],
+      "verified": true
+    },
+    {
+      "id": "com.twilightecho.experience.album-wall",
+      "name": "专辑墙",
+      "version": "0.2.0",
+      "icon": "icon.png",
+      "description": "在可拖动的封面拼贴中浏览本地曲库，聚焦专辑、选曲播放，跟随音乐显示同步歌词。",
+      "author": "Twilight Echo contributors",
+      "license": "Apache-2.0",
+      "type": ["ui"],
+      "apiVersion": 4,
+      "engines": {
+        "twilightEcho": ">=1.4.0-0"
+      },
+      "permissions": ["ui:inject", "library:read", "player:observe", "player:control", "settings"],
+      "contributes": {
+        "experiences": [
+          {
+            "id": "album-wall",
+            "name": "专辑墙",
+            "entry": "ui/index.html",
+            "bridgeVersion": 2,
+            "launch": "page"
+          }
+        ]
+      },
+      "runtimeFiles": ["ui", "README.md"],
+      "sourceUrl": "https://plugins.aaapi.fun/packages/f4e16e501caa5d592d7796f8b11df10eb89fd93efc4918bee00dfec3a61c1429/%E4%B8%93%E8%BE%91%E5%A2%99-0.2.0.tep",
+      "checksumSha256": "f4e16e501caa5d592d7796f8b11df10eb89fd93efc4918bee00dfec3a61c1429",
+      "tags": ["ui"],
+      "verified": true
     },
     {
       "id": "com.twilightecho.experience.rhine-lab",
@@ -89,7 +223,7 @@
         "docs/PERFORMANCE_0.2.4.md",
         "docs/LYRICS-0.2.8.md"
       ],
-      "sourceUrl": "https://plugins.aaapi.fun/packages/com.twilightecho.experience.rhine-lab-0.2.9-6c3d06f65a278551b529d1e856968e27da0bc8fe53537a639d01b4f9c4869470.tep",
+      "sourceUrl": "https://plugins.aaapi.fun/packages/6c3d06f65a278551b529d1e856968e27da0bc8fe53537a639d01b4f9c4869470/%E8%8E%B1%E8%8C%B5%E7%94%9F%E5%91%BD%20%C2%B7%20%E9%9F%B3%E4%B9%90%E6%A1%A3%E6%A1%88%E9%A6%86-0.2.9.tep",
       "checksumSha256": "6c3d06f65a278551b529d1e856968e27da0bc8fe53537a639d01b4f9c4869470",
       "tags": ["ui"],
       "verified": true
@@ -97,7 +231,7 @@
     {
       "id": "com.twilightecho.provider.bilibili",
       "name": "Bilibili 收藏夹音源",
-      "version": "0.1.18",
+      "version": "0.2.1",
       "description": "在流媒体页的 Bilibili 入口中搜索视频并播放收藏夹音频。支持搜索、多 P 展开、Cookie 静默刷新与 DASH 高音质播放。",
       "author": "Px-asen",
       "license": "Apache-2.0",
@@ -108,17 +242,30 @@
       },
       "apiVersion": 1,
       "permissions": ["network", "settings", "ui:inject", "library:read"],
+      "androidRuntime": {
+        "apiVersion": 2,
+        "entry": "android/provider.js",
+        "permissions": ["network", "settings"],
+        "networkHosts": ["api.bilibili.com", "passport.bilibili.com", "www.bilibili.com"],
+        "mediaHosts": [
+          "*.bilivideo.com",
+          "*.bilivideo.cn",
+          "*.szbdyd.com",
+          "upos-hz-mirrorakam.akamaized.net",
+          "*.hdslb.com"
+        ]
+      },
       "repository": "https://github.com/Px-asen/Twilight-Echo-plugins",
       "homepage": "https://github.com/Px-asen/Twilight-Echo-plugins",
-      "sourceUrl": "https://plugins.aaapi.fun/packages/com.twilightecho.provider.bilibili-0.1.18-cc70d0b7a2a5c5714ba0647d4537e523b3bcf708167434345b68d73ea1549c7b.tep",
-      "checksumSha256": "cc70d0b7a2a5c5714ba0647d4537e523b3bcf708167434345b68d73ea1549c7b",
+      "sourceUrl": "https://plugins.aaapi.fun/packages/5d3c18711645a130927b1e597cb65d74c1cca97c60c1cfa5336bd19ff00c9d57/Bilibili%20%E6%94%B6%E8%97%8F%E5%A4%B9%E9%9F%B3%E6%BA%90-0.2.1.tep",
+      "checksumSha256": "5d3c18711645a130927b1e597cb65d74c1cca97c60c1cfa5336bd19ff00c9d57",
       "tags": ["provider", "ui", "bilibili"],
       "verified": true
     },
     {
       "id": "com.twilightecho.provider.jellyfin",
       "name": "Jellyfin 音源",
-      "version": "0.1.1",
+      "version": "0.2.1",
       "description": "连接自己的 Jellyfin 音乐服务器，搜索歌曲、浏览音乐库和歌单。",
       "author": "Px-asen",
       "license": "Apache-2.0",
@@ -128,18 +275,26 @@
         "twilightEcho": ">=1.2.2"
       },
       "apiVersion": 1,
-      "permissions": ["network", "settings", "library:read"],
+      "permissions": ["network", "settings", "library:read", "filesystem:write"],
+      "androidRuntime": {
+        "apiVersion": 2,
+        "entry": "android/provider.js",
+        "permissions": ["network", "settings"],
+        "networkHosts": [],
+        "mediaHosts": [],
+        "userServer": true
+      },
       "repository": "https://github.com/Px-asen/Twilight-Echo-plugins",
-      "sourceUrl": "https://plugins.aaapi.fun/packages/com.twilightecho.provider.jellyfin-0.1.1-98d0c0f1a7219187ffbd47704ddddc27964c2436bebd5cb5dc65c30b7598059e.tep",
-      "checksumSha256": "98d0c0f1a7219187ffbd47704ddddc27964c2436bebd5cb5dc65c30b7598059e",
+      "sourceUrl": "https://plugins.aaapi.fun/packages/236638a0de45f9ea8e4034f64a547b157eef758c62d56676aae2f0c317b9cb35/Jellyfin%20%E9%9F%B3%E6%BA%90-0.2.1.tep",
+      "checksumSha256": "236638a0de45f9ea8e4034f64a547b157eef758c62d56676aae2f0c317b9cb35",
       "tags": ["provider"],
       "verified": true
     },
     {
       "id": "com.twilightecho.provider.kugou",
       "name": "酷狗音乐音源",
-      "version": "0.3.0",
-      "description": "酷狗每日推荐、私人 FM、飙升榜与 Hi-Res 歌单，支持搜索、播放、歌词和扫码登录；API 服务内置并仅监听本机。",
+      "version": "0.4.2",
+      "description": "酷狗每日推荐、私人 FM、飙升榜与 Hi-Res 歌单，支持歌手主页、专辑、搜索、播放、歌词和扫码登录；API 服务内置并仅监听本机。",
       "author": "Px-asen",
       "license": "Apache-2.0",
       "type": ["provider", "ui"],
@@ -149,17 +304,36 @@
       },
       "apiVersion": 1,
       "permissions": ["network", "settings", "ui:inject", "library:read"],
+      "androidRuntime": {
+        "apiVersion": 2,
+        "entry": "android/provider.js",
+        "permissions": ["network", "settings"],
+        "networkHosts": [
+          "gateway.kugou.com",
+          "login-user.kugou.com",
+          "userservice.kugou.com",
+          "lyrics.kugou.com",
+          "songsearch.kugou.com",
+          "msearchcdn.kugou.com"
+        ],
+        "mediaHosts": ["*.kugou.com", "*.kgimg.com"],
+        "cleartextHosts": [
+          "msearchcdn.kugou.com",
+          "fs.youthandroid.kugou.com",
+          "fs.youthandroid2.kugou.com"
+        ]
+      },
       "repository": "https://github.com/Px-asen/Twilight-Echo-plugins",
       "homepage": "https://github.com/Px-asen/Twilight-Echo-plugins",
-      "sourceUrl": "https://plugins.aaapi.fun/packages/com.twilightecho.provider.kugou-0.3.0-b1de88864aa44545f4729062525ef7b281577b328997ab9b65bc38d067ae2783.tep",
-      "checksumSha256": "b1de88864aa44545f4729062525ef7b281577b328997ab9b65bc38d067ae2783",
+      "sourceUrl": "https://plugins.aaapi.fun/packages/ff597b1c32e7f83404538da92c80670ad50ba49ec6d633e5421cdc90f0b4b249/%E9%85%B7%E7%8B%97%E9%9F%B3%E4%B9%90%E9%9F%B3%E6%BA%90-0.4.2.tep",
+      "checksumSha256": "ff597b1c32e7f83404538da92c80670ad50ba49ec6d633e5421cdc90f0b4b249",
       "tags": ["provider", "ui", "kugou"],
       "verified": true
     },
     {
       "id": "com.twilightecho.provider.navidrome",
       "name": "Navidrome 音源",
-      "version": "1.0.0",
+      "version": "1.1.1",
       "description": "连接 Navidrome 音乐服务器，提供搜索、播放、封面、歌词和歌单功能。",
       "author": "Px-asen",
       "license": "Apache-2.0",
@@ -170,17 +344,25 @@
       },
       "apiVersion": 1,
       "permissions": ["network", "settings", "library:read"],
+      "androidRuntime": {
+        "apiVersion": 2,
+        "entry": "android/provider.js",
+        "permissions": ["network", "settings"],
+        "networkHosts": [],
+        "mediaHosts": [],
+        "userServer": true
+      },
       "repository": "https://github.com/Px-asen/Twilight-Echo-plugins",
       "homepage": "https://github.com/Px-asen/Twilight-Echo-plugins/tree/main/plugins/navidrome-provider",
-      "sourceUrl": "https://plugins.aaapi.fun/packages/com.twilightecho.provider.navidrome-1.0.0-1fb14c9cd25a39814eff0e2b9337da240089836ab4fc6c8ae4d6ea5b21caf3b9.tep",
-      "checksumSha256": "1fb14c9cd25a39814eff0e2b9337da240089836ab4fc6c8ae4d6ea5b21caf3b9",
+      "sourceUrl": "https://plugins.aaapi.fun/packages/dd5452a5b1f43e1d0092f3ef55296b9b465e5c40013709a94849f38ec68812fc/Navidrome%20%E9%9F%B3%E6%BA%90-1.1.1.tep",
+      "checksumSha256": "dd5452a5b1f43e1d0092f3ef55296b9b465e5c40013709a94849f38ec68812fc",
       "tags": ["provider"],
       "verified": true
     },
     {
       "id": "com.twilightecho.provider.qishui",
       "name": "汽水音乐音源",
-      "version": "0.4.6",
+      "version": "0.5.1",
       "description": "汽水音乐原生 Provider：发现主页、推荐歌单、个人音乐库、搜索、封面、歌词与播放音源；支持宿主安全扫码登录。",
       "author": "OpenAI",
       "license": "Apache-2.0",
@@ -198,18 +380,35 @@
       },
       "apiVersion": 1,
       "permissions": ["network", "settings", "ui:inject", "library:read"],
+      "androidRuntime": {
+        "apiVersion": 2,
+        "entry": "android/provider.js",
+        "permissions": ["network", "settings"],
+        "networkHosts": ["api.qishui.com", "beta-luna.douyin.com", "music.douyin.com"],
+        "mediaHosts": [
+          "*.qishui.com",
+          "*.douyin.com",
+          "*.byteplusapi.com",
+          "*.volcengineapi.com",
+          "*.bytedanceapi.com",
+          "*.douyinvod.com",
+          "*.douyinpic.com",
+          "*.douyinstatic.com",
+          "*.zjcdn.com"
+        ]
+      },
       "repository": "https://github.com/Px-asen/Twilight-Echo-plugins",
       "homepage": "https://github.com/Px-asen/Twilight-Echo-plugins",
-      "sourceUrl": "https://plugins.aaapi.fun/packages/com.twilightecho.provider.qishui-0.4.6-62f51f0ff8f75d6d7723a57e8e4189e30d32fbff2493e6d4e02adc93634019b1.tep",
-      "checksumSha256": "62f51f0ff8f75d6d7723a57e8e4189e30d32fbff2493e6d4e02adc93634019b1",
+      "sourceUrl": "https://plugins.aaapi.fun/packages/08e1769ccfde372863a675f7c90dfafb969bcf6c7f724e9bac266154b765e535/%E6%B1%BD%E6%B0%B4%E9%9F%B3%E4%B9%90%E9%9F%B3%E6%BA%90-0.5.1.tep",
+      "checksumSha256": "08e1769ccfde372863a675f7c90dfafb969bcf6c7f724e9bac266154b765e535",
       "tags": ["provider", "ui"],
       "verified": true
     },
     {
       "id": "com.twilightecho.provider.qqmusic",
       "name": "QQ 音乐音源",
-      "version": "0.3.2",
-      "description": "QQ 音乐每日推荐、巅峰飙升榜、热歌榜与精选歌单，支持发现分类、搜索、歌词、原生扫码登录和用户歌单。",
+      "version": "0.4.7",
+      "description": "QQ 音乐每日推荐、巅峰飙升榜、热歌榜与精选歌单，支持歌手主页、专辑、搜索、歌词、官方窗口登录和用户歌单。",
       "author": "Px-asen",
       "license": "Apache-2.0",
       "type": ["provider", "ui"],
@@ -219,17 +418,36 @@
       },
       "apiVersion": 1,
       "permissions": ["network", "settings", "ui:inject", "library:read"],
+      "androidRuntime": {
+        "apiVersion": 2,
+        "entry": "android/provider.js",
+        "permissions": ["network", "settings"],
+        "networkHosts": [
+          "u.y.qq.com",
+          "c.y.qq.com",
+          "y.qq.com",
+          "mu.y.qq.com",
+          "api.tencentmusic.com"
+        ],
+        "mediaHosts": [
+          "*.stream.qqmusic.qq.com",
+          "y.gtimg.cn",
+          "qpic.y.qq.com",
+          "*.qpic.cn",
+          "*.qlogo.cn"
+        ]
+      },
       "repository": "https://github.com/Px-asen/Twilight-Echo-plugins",
       "homepage": "https://github.com/Px-asen/Twilight-Echo-plugins",
-      "sourceUrl": "https://plugins.aaapi.fun/packages/com.twilightecho.provider.qqmusic-0.3.2-670693c62ba0eb6cd6ae1b7ee1af46fd8700bfdf032fce22022211dbb849fcd8.tep",
-      "checksumSha256": "670693c62ba0eb6cd6ae1b7ee1af46fd8700bfdf032fce22022211dbb849fcd8",
+      "sourceUrl": "https://plugins.aaapi.fun/packages/556bd39bb21ceca742e37e5812731566c56afdc3bd646a21f323740758563321/QQ%20%E9%9F%B3%E4%B9%90%E9%9F%B3%E6%BA%90-0.4.7.tep",
+      "checksumSha256": "556bd39bb21ceca742e37e5812731566c56afdc3bd646a21f323740758563321",
       "tags": ["provider", "ui", "qq-music"],
       "verified": true
     },
     {
       "id": "com.twilightecho.provider.ytmusic",
       "name": "YouTube Music 音源",
-      "version": "1.0.5",
+      "version": "1.1.1",
       "description": "在 Twilight Echo 流媒体区搜索和播放 YouTube Music 曲库。基于 ytmusicapi 解析逻辑重构，支持搜索、播放、歌词、歌单和用户媒体库。",
       "author": "Px-asen",
       "license": "Apache-2.0",
@@ -240,40 +458,49 @@
       },
       "apiVersion": 1,
       "permissions": ["network", "settings", "ui:inject", "library:read"],
+      "androidRuntime": {
+        "apiVersion": 2,
+        "entry": "android/provider.js",
+        "permissions": ["network", "settings"],
+        "networkHosts": [
+          "music.youtube.com",
+          "www.youtube.com",
+          "www.googleapis.com",
+          "oauth2.googleapis.com"
+        ],
+        "mediaHosts": [
+          "*.googlevideo.com",
+          "*.ytimg.com",
+          "*.ggpht.com",
+          "*.googleusercontent.com"
+        ]
+      },
       "repository": "https://github.com/Px-asen/Twilight-Echo-plugins",
       "homepage": "https://github.com/Px-asen/Twilight-Echo-plugins",
-      "sourceUrl": "https://plugins.aaapi.fun/packages/com.twilightecho.provider.ytmusic-1.0.5-314f0cd1c0ce1c915f872d2c088f72fcaace1232ad1491f7c02ec995a3c2d196.tep",
-      "checksumSha256": "314f0cd1c0ce1c915f872d2c088f72fcaace1232ad1491f7c02ec995a3c2d196",
+      "sourceUrl": "https://plugins.aaapi.fun/packages/bce55eb65a64565205b5a95db3ac1397d9ccd1341b803cfecbded5faff095b61/YouTube%20Music%20%E9%9F%B3%E6%BA%90-1.1.1.tep",
+      "checksumSha256": "bce55eb65a64565205b5a95db3ac1397d9ccd1341b803cfecbded5faff095b61",
       "tags": ["provider", "ui", "youtube-music"],
       "verified": true
     },
     {
       "id": "com.twilightecho.tool.wallpaper-engine",
       "name": "Wallpaper Engine 动态背景",
-      "version": "2.1.0",
-      "description": "在外观页选择本机 Wallpaper Engine 壁纸、画质与填充；视频/网页播放，场景由 WebWallGL 实时渲染，自动静音，网页可交互；读取壁纸属性并实时调整。",
+      "version": "3.0.2",
+      "description": "适配 Twilight Echo 2.0.2 官方渲染桥（v5，不修改本体）：在外观页选择本机 Wallpaper Engine 壁纸与画质/填充/暗化/缩放，视频/网页播放，场景由 WebWallGL 实时渲染，自动静音，网页可交互；读取壁纸属性并实时调整。",
       "author": "Matsuki",
       "license": "MIT",
       "type": ["tool", "ui"],
       "main": "index.mjs",
-      "runtimeFiles": [
-        "package.json",
-        "lib",
-        "README.md",
-        "docs/TE-PATCH.md",
-        "bridge/we-background.js"
-      ],
       "engines": {
-        "twilightEcho": ">=1.2.0"
+        "twilightEcho": ">=2.0.0"
       },
       "apiVersion": 3,
-      "permissions": ["filesystem:read", "settings", "ui:inject"],
-      "repository": "https://github.com/Px-asen/Twilight-Echo-plugins",
-      "homepage": "https://github.com/Px-asen/Twilight-Echo-plugins/tree/main/plugins/wallpaper-engine",
-      "sourceUrl": "https://plugins.aaapi.fun/packages/com.twilightecho.tool.wallpaper-engine-2.1.0-82df3343cb458cf0ead46071f862c2def86d03e96bf886d17c163ff2c5a77bc3.tep",
-      "checksumSha256": "82df3343cb458cf0ead46071f862c2def86d03e96bf886d17c163ff2c5a77bc3",
-      "tags": ["tool", "ui"],
-      "verified": true
+      "permissions": ["filesystem:read", "filesystem:write", "settings", "ui:inject"],
+      "repository": "https://github.com/Sh1rotr1/twilight-echo-wallpaper-engine",
+      "sourceUrl": "https://plugins.aaapi.fun/packages/2eedf852fac6d301ef1aad7c687c4476dcfdfcc2bc41d0ac5129f70f3ba225a7/Wallpaper%20Engine%20%E5%8A%A8%E6%80%81%E8%83%8C%E6%99%AF-3.0.2.tep",
+      "checksumSha256": "2eedf852fac6d301ef1aad7c687c4476dcfdfcc2bc41d0ac5129f70f3ba225a7",
+      "tags": ["tool", "ui", "community"],
+      "verified": false
     }
   ]
 }

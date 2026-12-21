@@ -57,6 +57,7 @@ async function makeInstaller(profile, scratch, delivery, compiler) {
   )
   const compiled = {
     APP_ID: appId,
+    PRODUCT_FILENAME: appName,
     APP_FILENAME: appName,
     APP_EXECUTABLE_FILENAME: executable,
     VERSION: version
@@ -70,6 +71,8 @@ async function makeInstaller(profile, scratch, delivery, compiler) {
   }
   run(compiler, [
     '-V2',
+    '-INPUTCHARSET',
+    'UTF8',
     ...(profile === 'debug' ? ['-DSTORE_PAYLOAD'] : []),
     ...Object.entries(definitions).map(([key, value]) => `-D${key}=${value}`),
     path.join(__dirname, 'gpui-managed-setup.nsi')

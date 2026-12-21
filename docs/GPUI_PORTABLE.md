@@ -19,6 +19,14 @@ $p.ExitCode
 
 成功返回 0，生成 `installation-check\installation-check.json`。程序使用临时资料、不可见的 GPUI 窗口和内存音频输出；会实际启动音频子进程，并在包内的独立插件子进程中加载内置网易云插件、读取本地插件索引。报告中的 `audioHostPid`、`pluginHostPid` 和 `pluginIsolation: "subprocess"` 可用于核对。Windows 构建会保存 `window.png`：它来自应用自身的 GPU 画面，不会截取桌面。这项检查不播放音乐，也不验证声卡、真实账号或硬件直通。
 
+## 选择或更换安装目录
+
+使用 Windows 安装版时，运行 `TwilightEcho-GPUI-<版本>-x64-setup.exe`，在「选择安装位置」页输入路径，或点「浏览」选择文件夹。首次安装可使用默认位置，也可以指定可写的本地空目录，例如 `D:\音乐软件\Twilight Echo`。不要选择磁盘根目录、目录链接或存放音乐的文件夹。
+
+升级前完全退出播放器。安装程序会记住上次的位置；保留原路径即可原地更新。要换盘，选择新目录并确认迁移。只有程序文件会迁移，曲库和设置仍保留在原资料目录。
+
+静默安装时，首次可用 `/S /D=D:\Apps\Twilight Echo` 指定目录，`/D=` 必须是最后一个参数，路径不要加引号。之后用 `/S` 即可在原目录升级；更换已有安装的位置需要在向导中确认。
+
 ## 从仓库制作一份包
 
 在已配置 Windows x64 工具链、已安装 Node.js 并准备好 `resources/audio-engine` 的移植目录下：

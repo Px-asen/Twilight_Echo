@@ -260,7 +260,7 @@ pub struct Notice {
 pub struct NovaStudio {
     rt: Option<Arc<TwilightRuntime>>,
     pub(crate) bar: Entity<BarEditor>,
-    open_classic: Rc<dyn Fn(&mut App)>,
+    open_classic: Rc<dyn Fn(bool, &mut App)>,
     pub(crate) look: NovaLook,
     /// The window background, global and per page.
     pub(crate) bg: AppBackgroundSettings,
@@ -296,7 +296,7 @@ pub struct NovaStudio {
 }
 
 impl NovaStudio {
-    pub(crate) fn new(rt: Option<Arc<TwilightRuntime>>, bar: Entity<BarEditor>, open_classic: Rc<dyn Fn(&mut App)>) -> Self {
+    pub(crate) fn new(rt: Option<Arc<TwilightRuntime>>, bar: Entity<BarEditor>, open_classic: Rc<dyn Fn(bool, &mut App)>) -> Self {
         let (snap, mine) = Self::stored(rt.as_ref());
         Self {
             rt,
@@ -390,8 +390,8 @@ impl NovaStudio {
         !self.future.is_empty()
     }
 
-    pub fn open_classic(&self, cx: &mut App) {
-        (self.open_classic)(cx)
+    pub fn open_classic(&self, import: bool, cx: &mut App) {
+        (self.open_classic)(import, cx)
     }
 
     pub fn select(&mut self, section: Section, cx: &mut Context<Self>) {

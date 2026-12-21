@@ -201,7 +201,13 @@ impl TwilightDesktopApp {
         project.revision = 0;
         project.last_applied = None;
         match workshop_store::save_draft(&runtime.app().paths().data_dir, &project) {
-            Ok(saved) => self.adopt_workshop_project(saved, cx),
+            Ok(saved) => {
+                let notice = format!("正在预览：{}", saved.name);
+                self.adopt_workshop_project(saved, cx);
+                if let Ok(mut shared) = self.shared.lock() {
+                    shared.appearance_workspace.source_notice = notice;
+                }
+            }
             Err(error) => {
                 if let Ok(mut shared) = self.shared.lock() {
                     shared.appearance_workspace.source_error = format!("导入项目失败：{error}");

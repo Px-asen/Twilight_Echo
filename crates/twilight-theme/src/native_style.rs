@@ -45,6 +45,8 @@ use lightningcss::{
     properties::{Property, PropertyId, custom::CustomPropertyName},
     rules::CssRule,
     stylesheet::{ParserFlags, ParserOptions, PrinterOptions, StyleSheet},
+    visit_types,
+    visitor::{Visit, VisitTypes, Visitor},
 };
 pub use media::MediaEnvironment;
 pub use properties::{Color, LayoutPatch, Length, StylePatch};
@@ -55,6 +57,7 @@ use value::{Expression, Variables};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NativeStylesheet {
+    inline_images: InlineImages,
     rules: Vec<Rule>,
     rule_index: RuleIndex,
     capabilities: SheetCapabilities,
@@ -62,6 +65,31 @@ pub struct NativeStylesheet {
     prefix_sensitive: Vec<Selector>,
     /// Features outside the native mapping remain visible to the author.
     pub unsupported: BTreeSet<String>,
+}
+
+// A copied custom-property map must not duplicate megabytes of artwork per node.
+// Visit parsed URLs only. The authored CSS used for export stays unchanged.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct InlineImages(Vec<String>);
+
+impl<'i> Visitor<'i> for InlineImages {
+    type Error = std::convert::Infallible;
+
+    fn visit_types(&self) -> VisitTypes {
+        visit_types!(URLS)
+    }
+
+    fn visit_url(&mut self, url: &mut lightningcss::values::url::Url<'i>) -> Result<(), Self::Error> {
+        let source = url.url.trim();
+        if source.len() >= 32 * 1024 && source.starts_with("data:image/")
+            && crate::assets::is_theme_image_source(source)
+        {
+            let index = self.0.len();
+            self.0.push(source.to_owned());
+            url.url = format!("te-inline:{index}").into();
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -383,6 +411,11 @@ impl NativeStylesheet {
     pub fn has_container_rules(&self) -> bool {
         self.capabilities.container
     }
+    pub fn inline_image(&self, handle: &str) -> Option<&str> {
+        let index = handle.strip_prefix("te-inline:")?.parse::<usize>().ok()?;
+        self.inline_images.0.get(index).map(String::as_str)
+    }
+
     pub fn parse_cached(css: &str) -> Result<std::sync::Arc<Self>, String> {
         static LAST: std::sync::Mutex<Option<(String, std::sync::Arc<NativeStylesheet>)>> =
             std::sync::Mutex::new(None);
@@ -446,11 +479,14 @@ impl NativeStylesheet {
         };
         let sheet = StyleSheet::parse(css, options()).map_err(|e| e.to_string())?;
         lowered = nesting::lower(&sheet)?;
-        let sheet = match lowered.as_deref() {
+        let mut sheet = match lowered.as_deref() {
             Some(flat) => StyleSheet::parse(flat, options()).map_err(|e| e.to_string())?,
             None => sheet,
         };
         let mut out = Self::default();
+        if css.len() >= 32 * 1024 {
+            let _ = sheet.visit(&mut out.inline_images);
+        }
         let mut layers = LayerOrder::default();
         let mut order = 0;
         let globals = StyleSheet::parse(

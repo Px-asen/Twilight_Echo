@@ -6,14 +6,14 @@ impl TwilightDesktopApp {
     /// Appearance editor's window; companion windows keep the confirmed theme.
     pub(crate) fn sync_appearance_window_theme(&mut self, window: &Window, cx: &mut Context<Self>) {
         let model = self.shared.lock().ok().and_then(|shared| {
+            let workspace = &shared.appearance_workspace;
             (self.appearance_domain.session_active
                 && shared.active_tool == Some(TitleBarTool::Appearance)
-                && !shared.nova_studio_shown())
-            .then(|| shared.appearance_workspace.clone())
+                && !shared.nova_studio_shown()
+                && (workspace.active_tab != AppearanceWorkspaceTab::Workshop || workspace.workshop_live_preview))
+            .then(|| workspace.clone())
         });
-        let Some(model) = model.filter(|m| {
-            m.active_tab != AppearanceWorkspaceTab::Workshop || m.workshop_live_preview
-        }) else {
+        let Some(model) = model else {
             if self.appearance_domain.preview_cache.take().is_some() {
                 ActiveThemeState::remove_window_theme(window.window_handle().window_id(), cx);
                 self.shell

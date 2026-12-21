@@ -147,6 +147,7 @@ impl TwilightDesktopApp {
                 shared.draft_bar.clone().into(),
                 &shared.bar_preview,
                 &shell.model,
+                0.,
             ),
             Some(TitleBarTool::Zones) => {
                 network_controller::render_zones_view(&shared.zones, queue.clone(), &geom)

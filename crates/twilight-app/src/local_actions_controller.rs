@@ -710,7 +710,7 @@ impl TwilightDesktopApp {
     }
 
     pub(super) fn refresh_library(&mut self, cx: &mut Context<Self>) {
-        self.request_library_overview(false, cx);
+        self.request_library_overview(false, None, cx);
     }
 
     pub(super) fn refresh_library_view(&mut self, cx: &mut Context<Self>) {
@@ -845,7 +845,7 @@ impl TwilightDesktopApp {
     }
 
     pub(super) fn refresh_library_preserving_selection(&mut self, cx: &mut Context<Self>) {
-        self.request_library_overview(true, cx);
+        self.request_library_overview(true, None, cx);
     }
 
     fn debounce_library_search(&mut self, cx: &mut Context<Self>) {
@@ -916,6 +916,29 @@ impl TwilightDesktopApp {
                 cx.notify();
             }
         });
+    }
+
+    fn reveal_local_file(&mut self, path: String, cx: &mut Context<Self>) {
+        use twilight_ui::overlays::{GlobalNoticeRequest, ToastKind};
+        use twilight_win32::error::Win32Error;
+
+        let en = twilight_ui::ActiveLocaleState::current(cx).is_en();
+        let work = cx.background_executor().spawn(async move {
+            twilight_win32::window_ops::reveal_file_in_explorer(std::path::Path::new(&path))
+        });
+        cx.spawn(async move |weak, cx| {
+            let Err(error) = work.await else { return };
+            let message = match error {
+                Win32Error::Io(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    if en { "The audio file was moved or deleted." } else { "找不到音频文件，可能已被移动或删除。" }.to_owned()
+                }
+                e if en => format!("Could not show the file in Explorer: {e}"),
+                e => format!("无法打开文件所在位置：{e}"),
+            };
+            let _ = weak.update(cx, |app, cx| {
+                app.push_global_notice(GlobalNoticeRequest::new(ToastKind::Warning, message), cx);
+            });
+        }).detach();
     }
 
     pub(super) fn handle_local_action(&mut self, action: LocalPagesAction, cx: &mut Context<Self>) {
@@ -1030,7 +1053,7 @@ impl TwilightDesktopApp {
                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(context.copy_text()))
                     }
                     "reveal" => {
-                        cx.reveal_path(std::path::Path::new(&context.clicked.portable_path))
+                        self.reveal_local_file(context.clicked.portable_path.clone(), cx);
                     }
                     "album" => self.handle_local_action(
                         LocalPagesAction::OpenAlbum(context.clicked.album_key.clone()),

@@ -79,6 +79,7 @@ impl TwilightDesktopApp {
         if let Ok(mut shared) = self.shared.lock() {
             shared.appearance_workspace.source_error.clear();
             shared.appearance_workspace.source_notice = "正在安装工坊主题…".into();
+            shared.appearance_workspace.workshop_installing = true;
         }
         let task = gpui_tokio::Tokio::spawn(cx, async move {
             let bytes = write_workshop_tep_archive(&candidate).map_err(|e| e.to_string())?;
@@ -121,6 +122,9 @@ impl TwilightDesktopApp {
         let Some(candidate) = self.appearance_domain.installing_workshop.take() else {
             return;
         };
+        if let Ok(mut shared) = self.shared.lock() {
+            shared.appearance_workspace.workshop_installing = false;
+        }
         let result = result.and_then(|()| {
             let current = self.shared.lock().map_err(|e| e.to_string())?;
             let model = &current.appearance_workspace;

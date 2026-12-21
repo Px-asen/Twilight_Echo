@@ -7,7 +7,9 @@ use super::{
 };
 use gpui::{prelude::*, *};
 use serde_json::Value;
-use twilight_ui::{ActiveLocaleState, ActiveThemeState, CoverImg, UiLocale, l, ui_svg_icon, ui_svgs};
+use twilight_ui::{
+    ActiveLocaleState, ActiveThemeState, CoverImg, UiLocale, l, ui_svg_icon, ui_svgs,
+};
 fn control(id: String, d: Div) -> Stateful<Div> {
     let mark = id.clone();
     d.relative()
@@ -102,6 +104,7 @@ struct DisplayFeed {
     recent_error: String,
     songs: (String, Vec<Value>),
     lists: (String, Vec<Value>),
+    from_library: bool,
     hero: Option<Value>,
     loading: bool,
     error: String,
@@ -167,6 +170,7 @@ impl LocalPagesView {
             recent_error: live.recent_error.clone(),
             songs: live.songs.clone(),
             lists: live.lists.clone(),
+            from_library: live.from_library,
             hero: live.hero(),
             loading: live.loading,
             error: live.error.clone(),
@@ -208,10 +212,9 @@ impl LocalPagesView {
         let has = |m: &str| scope.is_some_and(|c| c.supports(m));
         let discover = has("fetchDiscoveryPlaylists");
         let search = has("searchSongs");
-        let library = has("fetchUserLibrary")
-            && p.and_then(|p| p.ui.as_ref())
-                .and_then(|u| u.streaming_library_tab)
-                != Some(false);
+        let library = scope.is_some_and(|c| c.dashboard_library_available());
+        let recommendations = scope.is_some_and(|c| c.dashboard_has_recommendations());
+        let bili = scope.is_some_and(|c| c.dashboard_uses_favorites());
         let login = scope.is_some_and(|c| c.active.is_some() && !c.logged_in);
         let id = p.map(|p| p.id.clone()).unwrap_or_default();
         let primary = if p.is_none() {
@@ -231,6 +234,16 @@ impl LocalPagesView {
                     UiLocale::EnUs => format!("Sign in to {label}"),
                 },
                 A::OpenOnlineLogin(id.clone()),
+            )
+        } else if library && feed.from_library {
+            (
+                if bili {
+                    l(locale, "全部收藏夹", "All favorites")
+                } else {
+                    l(locale, "我的音乐库", "My library")
+                }
+                .into(),
+                A::NavigatePage("library".into()),
             )
         } else if search {
             (
@@ -377,6 +390,8 @@ impl LocalPagesView {
                             }
                         } else if location.is_some_and(|(r, _)| r == Rail::Recent) {
                             l(locale, "最近播放", "Recently played")
+                        } else if feed.from_library && bili {
+                            l(locale, "收藏视频", "Saved videos")
                         } else {
                             l(locale, "推荐歌曲", "Recommended")
                         }),
@@ -437,7 +452,9 @@ impl LocalPagesView {
                 pill().bg(ink).text_color(card),
             ));
         }
-        if search {
+        if search
+            && (hero.is_some() || !matches!(&primary.1, A::NavigatePage(id) if id == "search"))
+        {
             buttons = buttons.child(action(
                 "search",
                 l(locale, "搜一首歌", "Search tracks").into(),
@@ -478,8 +495,19 @@ impl LocalPagesView {
                 .border_1()
                 .border_color(line)
                 .relative()
-                .child(gpui::canvas(|b, _, cx| twilight_ui::audit::record("appearance-home-card".into(), vec![b], cx), |_, _, _, _| {}).absolute().inset_0())
-                .child(twilight_ui::appearance_skin::AppearanceSkin::new(twilight_theme::AppearanceLayerScope::Card))
+                .child(
+                    gpui::canvas(
+                        |b, _, cx| {
+                            twilight_ui::audit::record("appearance-home-card".into(), vec![b], cx)
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+                .child(twilight_ui::appearance_skin::AppearanceSkin::new(
+                    twilight_theme::AppearanceLayerScope::Card,
+                ))
                 .child(copy.child(buttons))
                 .when(!narrow, |d| {
                     d.child(record::stage(
@@ -487,7 +515,11 @@ impl LocalPagesView {
                         art,
                         hero.is_some(),
                         card,
-                        theme.runtime.css_variables.get("--te-card-bg-solid").and_then(|v|twilight_ui::parse_css_color(v)),
+                        theme
+                            .runtime
+                            .css_variables
+                            .get("--te-card-bg-solid")
+                            .and_then(|v| twilight_ui::parse_css_color(v)),
                         ink,
                         accent,
                         muted,
@@ -787,7 +819,8 @@ impl LocalPagesView {
                 }
                 section = section.child(opts);
             }
-            if login {
+            let has_content = !feed.songs.1.is_empty() || !feed.lists.1.is_empty();
+            if login && has_content {
                 section = section.child(
                     linehead()
                         .child(match locale {
@@ -804,7 +837,7 @@ impl LocalPagesView {
                         )),
                 );
             }
-            if !feed.error.is_empty() {
+            if !feed.error.is_empty() && has_content {
                 section = section.child(
                     div()
                         .text_size(px(13.))
@@ -821,7 +854,11 @@ impl LocalPagesView {
                             .gap(px(8.))
                             .text_size(px(14.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(feed.songs.0.clone())
+                            .child(if provider.id == "ytm" && feed.songs.0 == "YouTube Music" {
+                                l(locale, "为你推荐", "For you").to_owned()
+                            } else {
+                                feed.songs.0.clone()
+                            })
                             .child(
                                 div()
                                     .text_size(px(10.))
@@ -838,7 +875,19 @@ impl LocalPagesView {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(feed.lists.0.clone()),
                 );
-                if discover {
+                if feed.from_library {
+                    h = h.child(action(
+                        "more-library",
+                        if bili {
+                            l(locale, "全部收藏夹  →", "All favorites  →")
+                        } else {
+                            l(locale, "我的音乐库  →", "My library  →")
+                        }
+                        .into(),
+                        A::NavigatePage("library".into()),
+                        link(),
+                    ))
+                } else if discover {
                     h = h.child(action(
                         "more-playlists",
                         l(locale, "更多歌单  →", "More playlists  →").into(),
@@ -866,6 +915,13 @@ impl LocalPagesView {
                     let count = v["trackCount"].as_u64().unwrap_or(0);
                     let sub = if feed.pending == val(v, "id") {
                         l(locale, "正在准备播放…", "Preparing playback…").into()
+                    } else if bili && feed.from_library {
+                        match locale {
+                            UiLocale::ZhCn => format!("{count} 个视频"),
+                            UiLocale::EnUs => {
+                                format!("{count} video{}", if count == 1 { "" } else { "s" })
+                            }
+                        }
                     } else if count > 0 {
                         match locale {
                             UiLocale::ZhCn => format!("{count} 首歌曲"),
@@ -911,18 +967,71 @@ impl LocalPagesView {
                 }
                 section = section.child(h).child(g);
             }
-            if feed.songs.1.is_empty() && feed.lists.1.is_empty() {
+            if !has_content {
                 section = section.child(if feed.loading {
-                    div()
-                        .text_color(muted)
-                        .child(match locale {
-                            UiLocale::ZhCn => format!("正在加载 {label} 的在线内容…"),
-                            UiLocale::EnUs => format!("Loading online content from {label}…"),
-                        })
+                    div().text_color(muted).child(match locale {
+                        UiLocale::ZhCn => format!("正在加载 {label} 的在线内容…"),
+                        UiLocale::EnUs => format!("Loading online content from {label}…"),
+                    })
+                } else if !feed.error.is_empty() {
+                    let retry = e.clone();
+                    linehead()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .text_size(px(13.))
+                                .text_color(muted)
+                                .child(feed.error.clone()),
+                        )
+                        .child(
+                            control(
+                                "od-retry".into(),
+                                pill()
+                                    .flex_none()
+                                    .border_1()
+                                    .border_color(line)
+                                    .child(l(locale, "重试", "Retry")),
+                            )
+                            .on_click(move |_, _, cx| retry.update(cx, |s, cx| s.reload(cx))),
+                        )
                 } else {
                     linehead()
-                        .child(if login {
+                        .child(if login && bili {
+                            l(
+                                locale,
+                                "登录后查看收藏夹和收藏视频",
+                                "Sign in to see your saved videos and folders",
+                            )
+                        } else if login && library && !recommendations {
+                            l(
+                                locale,
+                                "登录后查看我的歌单",
+                                "Sign in to see your playlists",
+                            )
+                        } else if login && library && scope.is_some_and(|c| !c.home_locked()) {
+                            l(
+                                locale,
+                                "暂无公开推荐，登录后可查看我的歌单",
+                                "No public recommendations. Sign in for your playlists.",
+                            )
+                        } else if login && recommendations {
                             l(locale, "登录后查看推荐", "Sign in to view recommendations")
+                        } else if feed.from_library && bili {
+                            l(locale, "还没有收藏夹", "No favorites folders yet")
+                        } else if feed.from_library {
+                            l(
+                                locale,
+                                "音乐库中还没有歌单",
+                                "No playlists in your library yet",
+                            )
+                        } else if !recommendations && search {
+                            l(locale, "搜索歌曲或歌手", "Search for a song or artist")
+                        } else if !recommendations {
+                            l(
+                                locale,
+                                "此音源不提供首页推荐",
+                                "This source has no home feed",
+                            )
                         } else {
                             l(locale, "暂无推荐内容", "No recommendations yet")
                         })

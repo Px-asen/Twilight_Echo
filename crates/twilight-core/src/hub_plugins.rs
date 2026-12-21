@@ -648,9 +648,9 @@ impl TwilightRuntime {
         plugin_id: &str,
     ) -> CoreResult<TwilightPluginInstallPreview> {
         let locale = self.app().resolved_locale();
-        let (origin, raw_entry) = self
+        let (index_url, raw_entry) = self
             .plugin_index
-            .find_raw_entry(plugin_id)?
+            .find_entry_with_index_url(plugin_id)?
             .ok_or_else(|| {
                 CoreError::Plugin(PluginError::NotFound(match locale {
                     crate::i18n::AppLocale::ZhCn => format!("插件市场中未找到 `{plugin_id}`"),
@@ -677,7 +677,7 @@ impl TwilightRuntime {
             .download_verified_package(
                 &self.http,
                 &raw_entry,
-                &origin,
+                &index_url,
                 Some(&expected_fp),
                 true,
                 &dest_tep,
@@ -743,7 +743,7 @@ impl TwilightRuntime {
                 raw_entry
                     .get("sourceUrl")
                     .and_then(Value::as_str)
-                    .unwrap_or(&origin)
+                    .unwrap_or(&index_url)
                     .to_string(),
                 Some(verified.sha256),
                 sig_status,

@@ -1279,22 +1279,82 @@ pub fn open_directory_in_explorer(dir: &Path) -> Win32Result<()> {
     Ok(())
 }
 
-/// Reveals an existing file or directory in Windows Explorer (`explorer.exe /select,<path>`).
+/// Use one absolute shell item so commas and spaces are never command-line separators.
 pub fn reveal_file_in_explorer(path: &Path) -> Win32Result<()> {
-    if !path.exists() {
-        return Err(Win32Error::InvalidArgument(format!(
-            "path does not exist: {}",
-            path.display()
-        )));
+    use windows::Win32::UI::Shell::SHOpenFolderAndSelectItems;
+
+    let path = std::path::absolute(path)?;
+    if path.metadata()?.is_dir() {
+        return open_directory_in_explorer(&path);
     }
-    if path.is_dir() {
-        return open_directory_in_explorer(path);
+    // With no child array, the shell opens this item's parent and selects the item.
+    with_shell_item(&path, |item| unsafe { SHOpenFolderAndSelectItems(item, None, 0) })?;
+    // A newly created Explorer view can drop the selection while enumerating files.
+    // Never wait for it on a UI thread or reopen the directory.
+    let _ = thread::Builder::new().name("explorer-selection".into()).spawn(move || {
+        thread::sleep(Duration::from_millis(350));
+        let _ = with_shell_item(&path, |item| unsafe { settle_explorer_selection(item) });
+    });
+    Ok(())
+}
+
+unsafe fn settle_explorer_selection(
+    item: *const windows::Win32::UI::Shell::Common::ITEMIDLIST,
+) -> windows_core::Result<()> {
+    use windows::Win32::{
+        System::Com::{CLSCTX_LOCAL_SERVER, CoCreateInstance, CoTaskMemFree, IServiceProvider},
+        UI::Shell::{
+            IFolderView, ILFindLastID, ILIsParent, IPersistFolder2, IShellBrowser, IShellWindows,
+            SID_STopLevelBrowser, SVGIO_ALLVIEW, SVGIO_SELECTION, SVSI_ENSUREVISIBLE, SVSI_FOCUSED,
+            SVSI_SELECT, ShellWindows,
+        },
+    };
+    use windows_core::Interface;
+
+    // Shell automation may be unavailable even when the original request succeeded.
+    let windows: IShellWindows = unsafe { CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER)? };
+    let select = |i: i32| -> windows_core::Result<bool> {
+        unsafe {
+            let provider: IServiceProvider = windows.Item(&i.into())?.cast()?;
+            let browser: IShellBrowser = provider.QueryService(&SID_STopLevelBrowser)?;
+            let view = browser.QueryActiveShellView()?;
+            let folder: IFolderView = view.cast()?;
+            let parent = folder.GetFolder::<IPersistFolder2>()?.GetCurFolder()?;
+            let matches = ILIsParent(parent, item, true).as_bool();
+            CoTaskMemFree(Some(parent.cast()));
+            if !matches || folder.ItemCount(SVGIO_ALLVIEW)? == 0 {
+                return Ok(false);
+            }
+            if folder.ItemCount(SVGIO_SELECTION)? == 0 {
+                let flags = SVSI_SELECT.0 | SVSI_FOCUSED.0 | SVSI_ENSUREVISIBLE.0;
+                view.SelectItem(ILFindLastID(item), flags as u32)?;
+            }
+            Ok(true)
+        }
+    };
+    for delay in [0, 300, 600, 900] {
+        thread::sleep(Duration::from_millis(delay));
+        let count = unsafe { windows.Count()? };
+        if (0..count).rev().any(|i| select(i).unwrap_or(false)) {
+            break;
+        }
     }
-    std::process::Command::new("explorer.exe")
-        .arg(format!("/select,{}", path.display()))
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| Win32Error::Message(format!("failed to launch explorer.exe: {e}")))
+    Ok(())
+}
+
+fn with_shell_item(
+    path: &Path,
+    select: impl FnOnce(*const windows::Win32::UI::Shell::Common::ITEMIDLIST) -> windows_core::Result<()>,
+) -> Win32Result<()> {
+    use windows::Win32::{System::Com::CoTaskMemFree, UI::Shell::SHParseDisplayName};
+
+    let _com = crate::error::ComApartmentGuard::init_sta()?;
+    let name = windows_core::HSTRING::from(path.as_os_str());
+    let mut item = std::ptr::null_mut();
+    unsafe { SHParseDisplayName(&name, None, &mut item, 0, None)? };
+    let result = select(item);
+    unsafe { CoTaskMemFree(Some(item.cast())) };
+    Ok(result?)
 }
 
 #[cfg(test)]
@@ -1309,6 +1369,22 @@ mod tests {
         UnregisterClassW, WINDOW_EX_STYLE, WINDOW_STYLE, WNDCLASSW,
     };
     use windows_core::PCWSTR;
+
+    #[test]
+    fn explorer_resolves_portable_audio_path_as_one_shell_item() {
+        use windows::Win32::UI::Shell::SHGetPathFromIDListW;
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("曲目 01, [live] #1.wav");
+        std::fs::write(&file, []).unwrap();
+        let portable = file.to_string_lossy().replace('\\', "/");
+        let path = std::path::absolute(portable).unwrap();
+        let mut buffer = [0u16; 260];
+        with_shell_item(&path, |item| unsafe {
+            SHGetPathFromIDListW(item, &mut buffer).ok()
+        }).unwrap();
+        let resolved = PathBuf::from(crate::error::wide_buf_to_string(&buffer));
+        assert_eq!(resolved.canonicalize().unwrap(), file.canonicalize().unwrap());
+    }
 
     unsafe extern "system" fn test_wnd_proc(
         hwnd: HWND,

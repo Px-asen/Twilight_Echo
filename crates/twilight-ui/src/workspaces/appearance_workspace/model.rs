@@ -1230,6 +1230,7 @@ pub struct AppearanceWorkspaceModel {
     pub workshop_history_epoch: u64,
     pub workshop_delete: Option<(String, u64, String)>,
     pub workshop_applied_id: Option<String>,
+    pub workshop_installing: bool,
 }
 
 impl Default for AppearanceWorkspaceModel {
@@ -1304,6 +1305,7 @@ impl Default for AppearanceWorkspaceModel {
             workshop_history_epoch: 0,
             workshop_delete: None,
             workshop_applied_id: None,
+            workshop_installing: false,
         }
     }
 }

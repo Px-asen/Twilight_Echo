@@ -29,6 +29,21 @@ use twilight_ui::{
     ActiveLocaleState, ActiveThemeState, CoverImg, HeroDeckVariant, ThemeIcon, UiLocale,
     hero_deck_image_source, hsla_from_rgb_u8, l, resolve_image_source, ui_svg_icon, ui_svgs,
 };
+
+// Fit old CSS backdrop art into the space between the native title and album
+// cover. The fades keep the track text legible on both light and dark cards.
+fn feature_backdrop(
+    image: Arc<gpui::Image>, center: f32, height: f32, paper: gpui::Hsla, dark: bool,
+) -> gpui::Div {
+    let width = height * 1.23;
+    let fade = |angle, end| div().absolute().inset_0().bg(linear_gradient(
+        angle, linear_color_stop(paper, 0.), linear_color_stop(paper.opacity(0.), end),
+    ));
+    div().absolute().top_0().left(px(center - width / 2.)).w(px(width)).h(px(height))
+        .child(img(image).size_full().object_fit(ObjectFit::Contain).opacity(if dark { 0.68 } else { 0.96 }))
+        .child(fade(90., 0.29)).child(fade(270., 0.20)).child(fade(0., 0.12))
+}
+
 #[derive(Default)]
 struct HomeCssMeasurements {
     sheet: usize,
@@ -501,18 +516,22 @@ impl LocalPagesView {
                     }
                     let card_h=if container_w>720.{(pad_y*2.+side*1.16).max(310.)+2.}else{(side*1.16).max(201.)+2.*pad_y+2.};
                     let art=if default{twilight_ui::local_record::artwork(track.cover_url.clone(),dark,side,card_w,card_h,home_line,hctx.home_soft,window,cx)}else{None};
+                    let feature = ActiveThemeState::for_window(window, cx).and_then(ActiveThemeState::home_feature_image);
                     let record_hover=window.use_keyed_state("local-hero-record-hover",cx,|_,_|false);
                     div()
                         .id("local-hero-card")
                         .relative()
                         .child(gpui::canvas(|b,_,_|b,|b,_,_,cx|twilight_ui::audit::record("appearance-local-home-card".into(),vec![b],cx)).absolute().inset_0())
-                        .when(default,|d|d.relative().overflow_hidden())
+                        .when(default || feature.is_some(),|d|d.relative().overflow_hidden())
                         .on_hover({let hover=record_hover.clone();move|v,w,cx|{hover.update(cx,|h,_|*h=*v);w.refresh();}})
                         .rounded(px(24.0))
                         .bg(if default { home_card.into() } else { hero_bg })
                         .border_1()
                         .border_color(border_subtle)
-                        .when_some(art.as_ref(),|d,print|d.child(print.backdrop()))
+                        .when_some(art.as_ref().filter(|_| feature.is_none()),|d,print|d.child(print.backdrop()))
+                        .when_some(feature, |d, image| d.child(feature_backdrop(
+                            image, card_w * 0.53, card_h.min(card_w * 0.4), home_card, dark,
+                        )))
                         .child(div().relative().flex().flex_row().items_center().justify_between()
                             .when(default, |mut d| { d.style().preserve_fractional_padding=Some(true); d })
                             .gap(px(gap)).px(px(pad_x)).py(px(if default{0.}else{pad_y}))

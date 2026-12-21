@@ -39,6 +39,7 @@ pub(super) struct Feed {
     rev: [i64; 2],
     pub songs: (String, Vec<Value>),
     pub lists: (String, Vec<Value>),
+    pub from_library: bool,
     pub loading: bool,
     pub error: String,
     pub pending: String,
@@ -93,6 +94,7 @@ impl Feed {
             rev: [-1, -1],
             songs: Default::default(),
             lists: Default::default(),
+            from_library: false,
             loading: false,
             error: String::new(),
             pending: String::new(),
@@ -113,6 +115,7 @@ impl Feed {
         self.ctx = None;
         self.songs = Default::default();
         self.lists = Default::default();
+        self.from_library = false;
     }
     pub fn select(&mut self, id: String, cx: &mut Context<Self>) {
         self.picker = false;
@@ -264,6 +267,11 @@ impl Feed {
                     Err(e) => s.error = e,
                     Ok(r) => {
                         let mut err = r.warning;
+                        if s.from_library != r.from_library {
+                            s.songs = Default::default();
+                            s.lists = Default::default();
+                        }
+                        s.from_library = r.from_library;
                         match r.songs {
                             Ok(v) => s.songs = v,
                             Err(e) => {

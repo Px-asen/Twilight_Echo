@@ -302,10 +302,8 @@ impl TrackContext {
             if self.source_count > 1 {
                 entries.push(ContextMenuEntry::action("source-picker", l(locale, "切换播放来源…", "Switch Playback Source…")));
             }
-            if self.clicked.source == "local" {
-                entries.push(ContextMenuEntry::action("reveal", l(locale, "打开文件所在位置", "Show in Folder")));
-            }
             if self.clicked.source == "local" && !self.clicked.portable_path.is_empty() {
+                entries.push(ContextMenuEntry::action("reveal", l(locale, "打开文件所在位置", "Show in Folder")));
                 entries.push(ContextMenuEntry::action("remove-from-library", l(locale, "从音乐库移除", "Remove from Library")));
                 entries.push(ContextMenuEntry::action("move-to-trash", l(locale, "移到回收站", "Move to Recycle Bin")).danger(true));
             }

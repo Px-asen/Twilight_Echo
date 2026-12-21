@@ -55,7 +55,7 @@ use twilight_theme::{
 use twilight_ui::theme_cx::{UiDensityMode, WindowTransparencyFx, WorkshopRuntimeState};
 use twilight_ui::workspaces::appearance_workspace::model::default_shell_layout;
 use twilight_ui::workspaces::appearance_workspace::{
-    PluginThemeSummary, ThemeProfileHistorySummary, ThemeProfileSummary, ThemeStudioDomain,
+    ThemeProfileHistorySummary, ThemeProfileSummary, ThemeStudioDomain,
     WorkshopMode, WorkshopPreviewState, WorkshopProjectSummaryItem, WorkshopTool, builtin_preset_source_key,
     resolve_builtin_preset_from_key,
 };
@@ -75,15 +75,26 @@ pub enum ThemeImportPayload {
         profile: ThemeProfileV2,
         assets: Vec<(String, Vec<u8>)>,
     },
-    TepPackage {
-        project: WorkshopProject,
-        plugin_id: String,
-        theme_id: String,
-        name: String,
-    },
-    WorkshopJson {
+    Workshop {
         project: WorkshopProject,
     },
+}
+
+pub(super) fn read_theme_package(path: &Path) -> Result<ThemeImportPayload, String> {
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let ext = path.extension().and_then(|s| s.to_str()).unwrap_or_default();
+    match ext.to_ascii_lowercase().as_str() {
+        "tep" => theme_import::tep_project(&bytes),
+        "teworkshop" | "json" => parse_teworkshop_bytes(&bytes)
+            .map_err(|e| e.to_string())
+            .map(|project| ThemeImportPayload::Workshop { project }),
+        _ => parse_theme_archive_bytes(&bytes)
+            .map_err(|e| e.to_string())
+            .map(|parsed| ThemeImportPayload::UserArchive {
+                profile: parsed.profile,
+                assets: parsed.asset_bytes.into_iter().collect(),
+            }),
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1639,10 +1650,10 @@ impl TwilightDesktopApp {
                     _ => None,
                 });
             load_profile_into_workspace(profile_ref, m);
-            let projects = &self.appearance_domain.workshop_projects;
-            if let Some(first_ws) = projects.iter().find(|p| workshop_install::selection(&p.id) == active_selection)
-                .or_else(|| projects.first()).cloned() {
-                m.workshop.project = first_ws;
+            // Loading the library must not compile an arbitrary (possibly broken) draft.
+            if editing.is_none() && let Some(applied) = self.appearance_domain.applied_workshop.as_ref()
+                && workshop_install::selection(&applied.id) == active_selection {
+                m.workshop.project = applied.clone();
                 m.workshop.recompute_diagnostics();
             }
             sync_background_customizer_from_draft(m);
@@ -2346,6 +2357,9 @@ impl TwilightDesktopApp {
                 });
             }
             Event::ImportTheme => {
+                if let Ok(mut g) = self.shared.lock() {
+                    g.appearance_workspace.open_dropdown = None;
+                }
                 let picker = cx.prompt_for_paths(gpui::PathPromptOptions {
                     files: true,
                     directories: false,
@@ -2353,32 +2367,12 @@ impl TwilightDesktopApp {
                     prompt: Some("导入主题包 (.tetheme / .tep / .teworkshop)".into()),
                 });
                 let q = self.event_queue.clone();
-                cx.spawn(async move |_, _| {
+                cx.spawn(async move |_, cx| {
                     if let Ok(Ok(Some(paths))) = picker.await
                         && let Some(path) = paths.into_iter().next()
                     {
-                        let ext = path
-                            .extension()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or("")
-                            .to_ascii_lowercase();
-                        let res =
-                            std::fs::read(&path)
-                                .map_err(|e| e.to_string())
-                                .and_then(|bytes| match ext.as_str() {
-                                    "tep" => theme_import::tep_project(&bytes),
-                                    "teworkshop" | "json" => parse_teworkshop_bytes(&bytes)
-                                        .map_err(|e| e.to_string())
-                                        .map(|project| ThemeImportPayload::WorkshopJson {
-                                            project,
-                                        }),
-                                    _ => parse_theme_archive_bytes(&bytes)
-                                        .map_err(|e| e.to_string())
-                                        .map(|parsed| ThemeImportPayload::UserArchive {
-                                            profile: parsed.profile,
-                                            assets: parsed.asset_bytes.into_iter().collect(),
-                                        }),
-                                });
+                        let res = cx.background_executor()
+                            .spawn(async move { read_theme_package(&path) }).await;
                         push_event(
                             &q,
                             AppEvent::AppearanceDomainEvent(Event::ThemeImported(res)),
@@ -2416,30 +2410,7 @@ impl TwilightDesktopApp {
                             m.source_error.clear();
                         });
                     }
-                    ThemeImportPayload::TepPackage {
-                        project,
-                        plugin_id,
-                        theme_id,
-                        name,
-                    } => {
-                        self.mutate_appearance_with_undo(cx, |m, _| {
-                            let key = format!("plugin:{plugin_id}:{theme_id}");
-                            if !m.plugin_themes.iter().any(|p| p.key == key) {
-                                m.plugin_themes.push(PluginThemeSummary {
-                                    key,
-                                    plugin_id,
-                                    theme_id,
-                                    name: name.clone(),
-                                });
-                            }
-                            m.workshop.project = project;
-                            m.workshop.recompute_diagnostics();
-                            m.active_tab = AppearanceWorkspaceTab::Workshop;
-                            m.source_notice = format!("已导入 .TEP 主题插件: {name}");
-                            m.source_error.clear();
-                        });
-                    }
-                    ThemeImportPayload::WorkshopJson { project } => {
+                    ThemeImportPayload::Workshop { project } => {
                         self.import_workshop_project(project, cx)
                     }
                 }
@@ -3844,6 +3815,7 @@ pub(super) fn render_appearance_workspace(
     editor: gpui::AnyView,
     bar: &bar_preferences::EditorValue,
     shell: &ShellViewModel,
+    bottom_clearance: f32,
 ) -> AnyElement {
     let q_tab = eq.clone();
     let q_tone = eq.clone();
@@ -4038,7 +4010,7 @@ pub(super) fn render_appearance_workspace(
         })
         .native_preview(std::rc::Rc::new(
             move |model, actions, tools, window, cx| {
-                native_preview::render(model, actions, &native_bar, tools, window, cx)
+                native_preview::render(model, actions, &native_bar, tools, bottom_clearance, window, cx)
             },
         ))
         .actions(actions)
@@ -4305,7 +4277,7 @@ mod tests {
     fn select_source_plugin_timed_tone_and_import_rollback_work() {
         let mut dom = DomainState::default();
         let mut m = AppearanceWorkspaceModel::default();
-        m.plugin_themes.push(PluginThemeSummary {
+        m.plugin_themes.push(twilight_ui::workspaces::appearance_workspace::PluginThemeSummary {
             key: "plugin:com.twilight.neon:cyber".into(),
             plugin_id: "com.twilight.neon".into(),
             theme_id: "cyber".into(),
@@ -4821,7 +4793,7 @@ mod tests {
         plug_dom.library.profiles.push(colliding_user);
 
         let mut plug_model = AppearanceWorkspaceModel::default();
-        plug_model.plugin_themes.push(PluginThemeSummary {
+        plug_model.plugin_themes.push(twilight_ui::workspaces::appearance_workspace::PluginThemeSummary {
             key: "plugin:com.acme:paper-light".into(),
             plugin_id: "com.acme".into(),
             theme_id: "paper-light".into(),

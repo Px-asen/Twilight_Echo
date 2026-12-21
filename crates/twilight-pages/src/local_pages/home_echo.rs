@@ -522,6 +522,7 @@ impl LocalPagesView {
         .absolute()
         .inset_0();
 
+        let feature = t.and_then(|_| ActiveThemeState::for_window(w, cx)?.home_feature_image());
         let mut el = div()
             .relative()
             .w(px(g.w))
@@ -531,7 +532,16 @@ impl LocalPagesView {
             .on_children_prepainted(record("echo-stage"))
             .child(probe)
             .child(div().absolute().inset_0().rounded(px(g.r)).bg(tn.paper).opacity(card_k))
-            .child(paint);
+            .when(feature.is_none(), |el| el.child(paint))
+            .when_some(feature, |el, image| {
+                let (center, height) = if g.stacked {
+                    (g.cover.0 * 0.55, (g.cover.0 * 1.1).min(g.ty - 16.))
+                } else {
+                    let gap = g.cover.0 - (g.tx + g.tw);
+                    (g.cover.0 - gap * 0.5, g.h.min(gap * 1.65))
+                };
+                el.child(super::feature_backdrop(image, center, height, tn.paper, dark).opacity(card_k))
+            });
 
         let cover_k = b.out(0.18, 1.1);
         el = match t {

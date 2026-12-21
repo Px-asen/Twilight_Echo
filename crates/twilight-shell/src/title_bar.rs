@@ -771,10 +771,9 @@ pub(super) fn shell_caption(
         // Render the changed caption immediately, keeping the same entity ID.
         return caption.into_any_element();
     }
-    if w.is_a11y_active() {
+    if w.is_a11y_active() || cx.try_global::<twilight_ui::audit::NativeUiAudit>().is_some() {
         // Keep the same Caption entity ID so element hover/tooltip state is never
-        // dropped when a11y frames interleave with cached frames, while still
-        // emitting fresh a11y nodes uncached.
+        // dropped while emitting fresh accessibility nodes and per-frame audit bounds.
         return caption.into_any_element();
     }
     caption.cached(gpui::StyleRefinement::default().size_full()).into_any_element()

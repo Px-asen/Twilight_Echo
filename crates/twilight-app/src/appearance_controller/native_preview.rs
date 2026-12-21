@@ -902,6 +902,7 @@ pub(super) fn render(
     actions: &AppearanceWorkspaceActions,
     bar: &bar_preferences::EditorValue,
     tools: Option<AnyElement>,
+    bottom_clearance: f32,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
@@ -925,11 +926,13 @@ pub(super) fn render(
         }
     }
     let drag_layer = canvas_edit::apply_transient(&state, model, &mut theme, window, cx);
-    let mut preview_draft=DomainState::capture_snapshot(model);
-    if model.active_tab==AppearanceWorkspaceTab::Workshop {
+    let mut preview_draft = DomainState::capture_snapshot(model);
+    if model.active_tab == AppearanceWorkspaceTab::Workshop
+        && let Some(base) = &model.workshop.candidate
+    {
         // Candidate changes affect the rendered source while the persisted project
         // deliberately retains its old base until adoption.
-        preview_draft.workshop_project=Box::new(model.workshop.preview_project());
+        preview_draft.workshop_project.base = base.clone();
     }
     let key = SceneKey {
         locale: match twilight_ui::ActiveLocaleState::current(cx) {
@@ -985,7 +988,7 @@ pub(super) fn render(
         // Workshop reserves 40px chrome, 32px page top, a 35px heading,
         // 16px gap, 56px footer, 8px canvas bottom and 64px camera margins.
         // At 760px the footer wraps, adding a second 34px row and an 8px gap.
-        (window.viewport_size().height.as_f32() - notice_height - if workshop {
+        (window.viewport_size().height.as_f32() - bottom_clearance - notice_height - if workshop {
             if window.viewport_size().width.as_f32() <= 760. { 293. } else { 251. }
         } else { 215. }).max(160.);
     let height = if workshop {

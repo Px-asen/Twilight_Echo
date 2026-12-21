@@ -450,26 +450,108 @@ impl UiDensityMode {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq)]
+struct LegacyArtwork {
+    navigation: IndexMap<ThemeIconSlot, String>,
+    settings: IndexMap<crate::workspaces::settings_workspace::SettingsSectionKey, std::sync::Arc<gpui::Image>>,
+    home: Option<std::sync::Arc<gpui::Image>>,
+}
+
 /// Active Theme Workshop live trial / installed theme overlay injected into [`ActiveThemeState`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct WorkshopRuntimeState {
     pub asset_data: std::sync::Arc<IndexMap<String,String>>,
+    artwork: std::sync::Arc<[LegacyArtwork; 2]>,
     pub native_stylesheet: std::sync::Arc<twilight_theme::native_style::NativeStylesheet>,
     pub project_id: String,
     pub is_preview: bool,
-    pub compiled: WorkshopCompiledTheme,
+    pub compiled: std::sync::Arc<WorkshopCompiledTheme>,
     pub pure_white_layers: IndexMap<WorkshopSurface, Vec<WorkshopLayer>>,
     pub dark_layers: IndexMap<WorkshopSurface, Vec<WorkshopLayer>>,
     pub font_overrides: IndexMap<String, String>,
 }
 
 impl WorkshopRuntimeState {
+    // Resolve legacy CSS against the original semantic elements, without applying
+    // the old page layout to Nova. Both tones share decoded image payloads.
+    fn legacy_artwork(
+        sheet: &twilight_theme::native_style::NativeStylesheet, tone: ThemeTone,
+        images: &mut IndexMap<String, std::sync::Arc<gpui::Image>>,
+    ) -> LegacyArtwork {
+        use crate::workspaces::settings_workspace::SettingsSectionKey as Key;
+        use twilight_theme::native_style::{BackgroundImage, ComputedStyleCache, Element, ElementTree, PseudoElement};
+        let mut tree = ElementTree::default();
+        let root = tree.push(Element::new("html", &[]).attribute("data-theme", tone.as_str()), None);
+        let menu = tree.push(Element::new("nav", &["side-menu"]), Some(root));
+        let mut nodes = Vec::new();
+        for info in twilight_theme::modes::THEME_ICON_SLOT_REGISTRY {
+            if !info.id.starts_with("navigation.") { continue; }
+            let classes: &[&str] = if info.slot == ThemeIconSlot::NavigationNetwork {
+                &["menu-item", "menu-item-network"]
+            } else {
+                &["menu-item"]
+            };
+            let row = tree.push(Element::new("button", classes), Some(menu));
+            let icon = Element::new("span", &["item-icon"]).attribute("data-theme-icon-slot", info.id);
+            nodes.push((info.slot, tree.push(icon, Some(row))));
+        }
+        let settings = tree.push(Element::new("nav", &["settings-preview-nav"]), Some(root));
+        let mut sections = Vec::new();
+        for (key, class) in [
+            (Key::General, "pi-sliders-h"), (Key::Playback, "pi-volume-up"),
+            (Key::Appearance, "pi-palette"), (Key::Lyrics, "pi-align-left"),
+            (Key::Storage, "pi-database"), (Key::Hotkeys, "pi-key"),
+            (Key::System, "pi-bolt"), (Key::Updates, "pi-info-circle"),
+        ] {
+            let row = tree.push(Element::new("button", &["preview-nav-item"]), Some(settings));
+            // Older packages targeted the desktop-lyrics shortcut directly.
+            let mut classes = vec!["pi", class];
+            if key == Key::Lyrics {
+                classes.push("pi-window-maximize");
+            }
+            let icon = tree.push(Element::new("i", &classes), Some(row));
+            sections.push((key, tree.push(Element::pseudo(PseudoElement::After), Some(icon))));
+        }
+        let home = tree.push(Element::new("main", &["home"]), Some(root));
+        let card = tree.push(Element::new("section", &["feature-card"]), Some(home));
+        let backdrop = tree.push(Element::new("div", &["feature-backdrop"]), Some(card));
+        let hero = tree.push(Element::pseudo(PseudoElement::Before), Some(backdrop));
+        let mut cache = ComputedStyleCache::new();
+        let defaults = IndexMap::new();
+        let mut background = |node| {
+            let style = sheet.compute_shared_with_cache(&tree, node, &defaults, None, &mut cache);
+            let layer = style.patch.background_layers.as_ref()?.first()?;
+            let BackgroundImage::Url(url) = &layer.image else { return None };
+            (sheet.inline_image(url).is_some() || (url.starts_with("data:image/")
+                && twilight_theme::assets::is_theme_image_source(url))).then(|| url.clone())
+        };
+        let navigation = nodes.into_iter().filter_map(|(slot, node)| Some((slot, background(node)?))).collect();
+        let mut image = |node| {
+            let url = background(node)?;
+            if let Some(cached) = images.get(&url) {
+                return Some(cached.clone());
+            }
+            let (format, bytes) = crate::icons::decode_data_uri_asset(sheet.inline_image(&url).unwrap_or(&url))?;
+            let image = std::sync::Arc::new(gpui::Image::from_bytes(format, bytes));
+            images.insert(url, image.clone());
+            Some(image)
+        };
+        let settings = sections.into_iter().filter_map(|(key, node)| Some((key, image(node)?))).collect();
+        LegacyArtwork { navigation, settings, home: image(hero) }
+    }
+
     pub fn from_project(project:&twilight_theme::WorkshopProject,is_preview:bool)->Option<Self>{
         let compiled=twilight_theme::compile_workshop_theme(project).ok()?;
         let layers=project.layers.clone().unwrap_or_default();
-        let native_stylesheet=twilight_theme::native_style::NativeStylesheet::parse_cached(&compiled.css).ok()?;
+        let native_stylesheet = twilight_theme::native_style::NativeStylesheet::parse_cached(&compiled.css).ok()?;
+        let artwork = if ["data-theme-icon-slot", "menu-item-network", "settings-preview-nav", "feature-backdrop"]
+            .iter().any(|selector| compiled.css.contains(selector)) {
+            let mut images = IndexMap::new();
+            [ThemeTone::PureWhite, ThemeTone::Dark].map(|tone| Self::legacy_artwork(&native_stylesheet, tone, &mut images))
+        } else { Default::default() };
         Some(Self{project_id:project.id.clone(),is_preview,
-            native_stylesheet,compiled,
+            artwork: std::sync::Arc::new(artwork),
+            native_stylesheet, compiled: std::sync::Arc::new(compiled),
             asset_data:std::sync::Arc::new(project.assets.iter().flatten().filter(|a|a.r#type==twilight_theme::ThemeAssetType::Image).map(|a|(a.id.clone(),a.data_url.clone())).collect()),
             pure_white_layers:layers.pure_white,dark_layers:layers.dark,font_overrides:project.fonts.clone().unwrap_or_default()})
     }
@@ -1188,18 +1270,39 @@ impl ActiveThemeState {
             .unwrap_or_default()
     }
 
+    fn legacy_artwork(&self) -> Option<&LegacyArtwork> {
+        let runtime = self.playback_theme().workshop_runtime.as_ref()?;
+        Some(&runtime.artwork[usize::from(self.tone == ThemeTone::Dark)])
+    }
+
+    pub fn home_feature_image(&self) -> Option<std::sync::Arc<gpui::Image>> {
+        self.legacy_artwork()?.home.clone()
+    }
+
+    pub(crate) fn settings_navigation_image(
+        &self, key: crate::workspaces::settings_workspace::SettingsSectionKey,
+    ) -> Option<std::sync::Arc<gpui::Image>> {
+        self.legacy_artwork()?.settings.get(&key).cloned()
+    }
+
     /// Resolves any custom icon URL (`theme-asset://` or `data:`) bound to `slot` in the active profile.
     pub fn custom_icon_url(&self, slot: ThemeIconSlot, _asset_base_url: &str) -> Option<String> {
+        let workshop = if slot.as_str().starts_with("navigation.") {
+            self.playback_theme().workshop_runtime.as_ref()
+        } else {
+            self.workshop_runtime.as_ref()
+        };
         if let Some(twilight_theme::StructuredPluginTheme::V3 {
             icon_assets: Some(assets),
             ..
-        }) = self
-            .workshop_runtime
-            .as_ref()
-            .map(|runtime| &runtime.compiled.structured)
+        }) = workshop.map(|runtime| &runtime.compiled.structured)
             && let Some(source) = assets.get(&slot)
         {
             return self.native_asset_url(source);
+        }
+        if let Some(url) = self.legacy_artwork().and_then(|art| art.navigation.get(&slot))
+        {
+            return self.native_asset_url(url);
         }
         let profile = self.user_profile.as_ref()?;
         let url = resolve_theme_icon_url(Some(profile), slot);
@@ -1211,6 +1314,10 @@ impl ActiveThemeState {
     }
 
     pub fn native_asset_url(&self, source: &str) -> Option<String> {
+        if source.starts_with("te-inline:") {
+            return self.playback_theme().workshop_runtime.as_ref()?
+                .native_stylesheet.inline_image(source).map(str::to_owned);
+        }
         self.native_assets
             .as_ref()
             .map_or_else(|| Some(source.to_string()), |assets| assets.resolve(source))
@@ -1957,6 +2064,40 @@ mod theme_cx_m4_tests {
     }
 
     #[test]
+    fn nova_resolves_legacy_navigation_art_by_tone_and_clears_it_on_reset() {
+        use crate::workspaces::settings_workspace::SettingsSectionKey as Key;
+        let mut project = create_workshop_template("ws-icons", "minimal").unwrap();
+        let light = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB";
+        let dark = format!("{light}{}", "A".repeat(65536));
+        project.base.css = format!(
+            ".side-menu [data-theme-icon-slot='navigation.home'] {{ background-image: var(--icon, url('{light}')); }}
+             html[data-theme='dark'] .side-menu [data-theme-icon-slot='navigation.home'] {{ background-image: url('{dark}'); }}
+             .settings-preview-nav > .preview-nav-item > .pi-window-maximize::after {{ background-image: url('{light}'); }}
+             html .home .feature-card .feature-backdrop::before {{ background-image: url('{dark}'); }}"
+        );
+        let mut state = ActiveThemeState::default();
+        state.selection = ThemeSelection::Plugin {
+            plugin_id: format!("com.twilightecho.theme.user-{}", project.id), theme_id: "custom".into(),
+        };
+        state.workshop_runtime = WorkshopRuntimeState::from_project(&project, false);
+        state.recompute_for_edition(false);
+        let home = |state: &ActiveThemeState| state.custom_icon_url(ThemeIconSlot::NavigationHome, "");
+        state.set_mode(ThemeMode::Light, false);
+        assert_eq!(home(&state).as_deref(), Some(light));
+        assert!(state.settings_navigation_image(Key::Lyrics).is_some());
+        assert!(state.settings_navigation_image(Key::General).is_none());
+        let feature = state.home_feature_image().unwrap();
+        state.set_mode(ThemeMode::Dark, false);
+        assert_eq!(home(&state).as_deref(), Some(dark.as_str()));
+        assert!(std::sync::Arc::ptr_eq(&feature, &state.home_feature_image().unwrap()));
+        state.set_preset(BuiltInThemePresetId::TwilightEchoDefault);
+        assert!(home(&state).is_none());
+        assert!(state.home_feature_image().is_none());
+        assert!(state.settings_navigation_image(Key::Lyrics).is_none());
+        assert!(state.native_asset_url("te-inline:0").is_none());
+    }
+
+    #[test]
     fn nova_layout_scopes_installed_workshop_to_playback_across_edition_changes() {
         let mut project = create_workshop_template("ws-scoped", "glass").unwrap();
         project.tokens.dark.insert("color.primary.500".into(), "#12ab89".into());
@@ -2106,9 +2247,10 @@ mod theme_cx_m4_tests {
         let mut state = ActiveThemeState::default();
         state.set_workshop_runtime(Some(WorkshopRuntimeState {
             project_id: project.id.clone(),
+            artwork: Default::default(),
             asset_data:Default::default(),native_stylesheet:twilight_theme::native_style::NativeStylesheet::parse_cached(&compiled.css).unwrap(),
             is_preview: true,
-            compiled,
+            compiled: compiled.into(),
             pure_white_layers: IndexMap::new(),
             dark_layers: IndexMap::new(),
             font_overrides: IndexMap::new(),
@@ -2227,9 +2369,10 @@ mod theme_cx_m4_tests {
         let compiled = compile_workshop_theme(&project).expect("compile layout");
         state.set_workshop_runtime(Some(WorkshopRuntimeState {
             project_id: project.id,
+            artwork: Default::default(),
             asset_data:Default::default(),native_stylesheet:twilight_theme::native_style::NativeStylesheet::parse_cached(&compiled.css).unwrap(),
             is_preview: true,
-            compiled,
+            compiled: compiled.into(),
             pure_white_layers: IndexMap::new(),
             dark_layers: IndexMap::new(),
             font_overrides: IndexMap::new(),

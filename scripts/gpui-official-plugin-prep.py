@@ -9,17 +9,28 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+from urllib.parse import unquote
 import zipfile
 
 source, out = (Path(s).resolve() for s in sys.argv[1:])
 out.mkdir(parents=True, exist_ok=False)
 index = Path(__file__).resolve().parents[1] / "resources/plugin-index/plugins.json"
 rows = []
+catalog = source / "plugins.json"
+local_packages = {
+    (p["id"], p["version"], p["checksumSha256"]): unquote(p["sourceUrl"][len("packages/"):])
+    for p in (json.loads(catalog.read_text(encoding="utf-8"))["plugins"] if catalog.exists() else [])
+    if p["sourceUrl"].startswith("packages/")
+}
 for entry in json.loads(index.read_text(encoding="utf-8"))["plugins"]:
     name = f"{entry['id']}-{entry['version']}.tep"
     expected = entry["checksumSha256"]
     data = None
-    for path in [source / "packages" / name, source / "dist/r2/packages" / f"{name[:-4]}-{expected}.tep"]:
+    paths = [source / "packages" / name, source / "dist/r2/packages" / f"{name[:-4]}-{expected}.tep"]
+    local = local_packages.get((entry['id'], entry['version'], expected))
+    if local and Path(local).name == local and local.endswith('.tep') and ':' not in local:
+        paths[:0] = [source / 'packages' / local, source / 'dist/r2/packages' / expected / local]
+    for path in paths:
         if path.is_file():
             data = path.read_bytes()
             break

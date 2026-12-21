@@ -424,7 +424,7 @@ fn spinner(color: Hsla, side: f32, angle: f32) -> Canvas<()> {
 fn icon(slot: ThemeIconSlot, custom: Option<&str>, side: f32, color: Hsla) -> AnyElement {
     custom
         .map(|class| twilight_ui::icons::contribution_icon(class, px(side), color))
-        .unwrap_or_else(|| twilight_ui::ThemeIcon::new(slot).size(px(side)).color(color).into_any_element())
+        .unwrap_or_else(|| twilight_ui::ThemeIcon::new(slot).size(px(28.)).glyph_size(px(side)).color(color).into_any_element())
 }
 
 // ---------------------------------------------------------------------------------------------
