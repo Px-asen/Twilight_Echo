@@ -372,7 +372,9 @@ impl RhineView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = Palette::from_tone(self.preferences.theme);
-        let Some(album) = self.selected_album().cloned() else {
+        let Some((index, album)) = self.scene.album_at(self.scene.selected).and_then(|id| {
+            self.albums.iter().enumerate().find(|(_, a)| a.id == id)
+        }) else {
             return div()
                 .absolute()
                 .left(px(if w <= 700. { 25. } else { w * 0.2 }))
@@ -436,11 +438,6 @@ impl RhineView {
                 .lane
                 .rem_euclid(self.scene.columns.len() as i32) as usize,
         );
-        let index = self
-            .albums
-            .iter()
-            .position(|a| a.id == album.id)
-            .unwrap_or(0);
         let metrics = super::shelf_layout::Callout::new(w, h, portrait);
         let artist_height = super::title_layout::text_height(
             &album.artist,
@@ -510,7 +507,7 @@ impl RhineView {
             if self.demo.active {
                 "DEMO".into()
             } else {
-                formats(&album)
+                formats(album)
             },
             style(9., metrics.rule_line, 1., 400., p.muted),
             None,
@@ -1241,7 +1238,7 @@ impl Render for RhineView {
             .opening
             .entering()
             .then(|| (self.opening.entry - 1.8).max(0.));
-        if let Some(album) = self.selected_album().cloned() {
+        if let Some(album) = self.selected_album() {
             if !self.scene.selected_covers.contains_key(&album.id)
                 && self
                     .scene
@@ -1255,9 +1252,9 @@ impl Render for RhineView {
                     &album.artist,
                     window,
                 );
-                Arc::make_mut(&mut self.scene.covers)
-                    .insert(album.id.clone(), cover.thumbnail(256));
-                self.set_selected_cover(album.id, cover, cx);
+                let id = album.id.clone();
+                Arc::make_mut(&mut self.scene.covers).insert(id.clone(), cover.thumbnail(256));
+                self.set_selected_cover(id, cover, cx);
             }
         }
         let mut frame = self.scene.frame(w, h, dt);
