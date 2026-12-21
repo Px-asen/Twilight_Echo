@@ -64,11 +64,45 @@ fn invalid(s: &'static str) -> io::Error {
 fn field<'a>(r: &'a Response, key: &str) -> Option<&'a str> {
     r.headers().get(key)?.to_str().ok()
 }
-fn validator(r: &Response) -> Option<String> {
-    field(r, "etag")
-        .filter(|s| s.starts_with('"'))
-        .or_else(|| field(r, "last-modified"))
-        .map(str::to_owned)
+fn strong_etag(value: &str) -> bool {
+    value
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .is_some_and(|s| s.bytes().all(|b| matches!(b, b'!' | b'#'..=b'~')))
+}
+
+fn http_date(value: &str) -> Option<chrono::NaiveDateTime> {
+    const FORMAT: &str = "%a, %d %b %Y %H:%M:%S GMT";
+    let date = chrono::NaiveDateTime::parse_from_str(value, FORMAT).ok()?;
+    (date.format(FORMAT).to_string() == value).then_some(date)
+}
+
+struct RangeValidator {
+    value: String,
+    send_if_range: bool,
+}
+impl RangeValidator {
+    fn response_value(r: &Response) -> Option<&str> {
+        field(r, "etag")
+            .filter(|v| strong_etag(v))
+            .or_else(|| field(r, "last-modified"))
+    }
+
+    fn from_response(r: &Response) -> Option<Self> {
+        let value = Self::response_value(r)?;
+        // Some NCM CDNs return a local-time Last-Modified but answer 200 if
+        // it is echoed in If-Range. Keep it for comparison, not as a condition.
+        let send_if_range = match field(r, "etag") {
+            Some(tag) => strong_etag(tag),
+            None => http_date(value)
+                .zip(field(r, "date").and_then(http_date))
+                .is_some_and(|(modified, date)| date - modified >= chrono::Duration::seconds(60)),
+        };
+        Some(Self {
+            value: value.into(),
+            send_if_range,
+        })
+    }
 }
 struct Page {
     start: u64,
@@ -115,7 +149,7 @@ impl Spool {
 enum Storage {
     Ranges {
         pages: VecDeque<Page>,
-        validator: Option<String>,
+        validator: Option<RangeValidator>,
     },
     Spool(Spool),
 }
@@ -126,6 +160,11 @@ pub struct MediaReader {
     storage: Mutex<Storage>,
 }
 impl GrantedMedia {
+    /// Check availability without returning headers or media bytes to the plugin.
+    pub(crate) async fn probe_status(&self) -> io::Result<reqwest::StatusCode> {
+        self.request(0, 0, None).await.map(|response| response.status())
+    }
+
     async fn request(&self, start: u64, end: u64, version: Option<&str>) -> io::Result<Response> {
         let mut url = self.url.clone();
         for hop in 0..=5 {
@@ -244,7 +283,7 @@ impl MediaReader {
         let response = grant.request(0, PAGE - 1, None).await?;
         let limit = grant.kind.max();
         let (len, store) = if response.status().as_u16() == 206 {
-            let ver = validator(&response);
+            let ver = RangeValidator::from_response(&response);
             let mut received = 0;
             let (first, len) = page(response, 0, PAGE - 1, limit, &mut received).await?;
             (
@@ -308,11 +347,15 @@ impl MediaReader {
                 .find(|p| p.start + p.bytes.len() as u64 == offset)
                 .or_else(|| pages.back())
                 .ok_or_else(|| invalid("no media range to verify"))?;
-            (anchor.start, anchor.bytes.clone(), validator.clone())
+            (
+                anchor.start,
+                anchor.bytes.clone(),
+                validator.as_ref().map(|v| v.value.clone()),
+            )
         };
         if let Some(tag) = version.as_deref() {
             let storage = self.storage.lock().await;
-            if !matches!(&*storage, Storage::Ranges { validator, .. } if validator.as_deref() == Some(tag)) {
+            if !matches!(&*storage, Storage::Ranges { validator: Some(v), .. } if v.value == tag) {
                 return Err(invalid("renewed media validator changed"));
             }
         }
@@ -324,15 +367,18 @@ impl MediaReader {
         Ok(())
     }
 
-    async fn fetch_page(&self, start: u64, version: Option<&str>) -> io::Result<Page> {
+    async fn fetch_page(&self, start: u64, version: Option<&RangeValidator>) -> io::Result<Page> {
         let end = (start + PAGE - 1).min(self.len - 1);
         let mut status = None;
         let mut received = 0;
         let fetch = async {
-            let r = self.grant.request(start, end, version).await?;
+            let condition = version.filter(|v| v.send_if_range).map(|v| v.value.as_str());
+            let r = self.grant.request(start, end, condition).await?;
             status = Some(r.status().as_u16());
             if status != Some(206)
-                || version.is_some() && validator(&r).as_deref().is_some_and(|v| Some(v) != version)
+                || version
+                    .zip(RangeValidator::response_value(&r))
+                    .is_some_and(|(old, new)| old.value != new)
             {
                 return Err(invalid("media representation changed during playback"));
             }
@@ -384,7 +430,7 @@ impl MediaReader {
                 let target = if let Some(index) = idx {
                     pages.remove(index).unwrap()
                 } else {
-                    self.fetch_page(offset, version.as_deref()).await?
+                    self.fetch_page(offset, version.as_ref()).await?
                 };
                 let i = (offset - target.start) as usize;
                 let take = n.min(target.bytes.len() - i);

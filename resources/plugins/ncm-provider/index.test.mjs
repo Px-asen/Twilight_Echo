@@ -1168,7 +1168,7 @@ test('level-based playback uses eapi without needing an xeapi key or the classic
   const provider = await activateProvider(async (path, cookie) => {
     requests.push(path)
     const url = parseRequest(path)
-    assert.equal(cookie, 'MUSIC_U=test;')
+    assert.equal(cookie, 'MUSIC_U=test; os=')
     if (url.pathname !== '/song/url/v1' || url.searchParams.get('crypto') !== 'eapi') {
       return { code: 404, msg: 'xeapi public key is missing', data: null }
     }
@@ -1302,8 +1302,11 @@ test('premium-only tracks return no URL when official and unlock fallbacks are u
 test('gray tracks use song URL matching only after every official endpoint fails', async () => {
   const requests = []
   const cachedSongs = []
+  const login = 'os=pc; MUSIC_U=abc+/==; __csrf=token'
+  const settings = new Map([['cookie', login]])
   const provider = await activateProvider(
-    async (path) => {
+    async (path, cookie) => {
+      assert.equal(cookie, `${login}; os=`)
       requests.push(path)
       const url = parseRequest(path)
       if (url.pathname === '/song/url/match') {
@@ -1316,7 +1319,7 @@ test('gray tracks use song URL matching only after every official endpoint fails
         data: [{ id: 82, url: null, code: 404, fee: 1, msg: 'copyright unavailable' }]
       }
     },
-    undefined,
+    settings,
     {
       ncm: {
         cacheSong: async (songId, url, fileName) => {
@@ -1337,6 +1340,7 @@ test('gray tracks use song URL matching only after every official endpoint fails
       requests.map((path) => parseRequest(path).pathname),
       ['/song/url/v1', '/song/url', '/song/url/match']
     )
+    assert.equal(settings.get('cookie'), login)
     assert.deepEqual(cachedSongs, [
       { songId: 82, url: 'https://unblock.example/82.flac', fileName: 'gray-track.flac' }
     ])

@@ -98,8 +98,25 @@ async fn serve_audio(audio: Vec<u8>) -> (
                     }
                     "audio/wav"
                 };
+                let modified = if uri.contains("?local-time-") {
+                    // This CDN supports ranges but treats its own non-GMT timestamp
+                    // in If-Range as a mismatch, even on a fresh signed URL.
+                    if req.lines().any(|s| s.to_ascii_lowercase().starts_with("if-range:")) {
+                        events.lock().unwrap().push(format!("200:{start}"));
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            bytes.len()
+                        );
+                        let _ = socket.write_all(header.as_bytes()).await;
+                        let _ = socket.write_all(&bytes).await;
+                        return;
+                    }
+                    "Last-Modified: Sun, 06 Nov 1994 16:49:37 +0800\r\n"
+                } else {
+                    ""
+                };
                 let header = format!(
-                    "HTTP/1.1 206 Partial Content\r\nContent-Type: {mime}\r\nContent-Range: bytes {start}-{end}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    "HTTP/1.1 206 Partial Content\r\nContent-Type: {mime}\r\n{modified}Content-Range: bytes {start}-{end}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     bytes.len(),
                     end - start + 1
                 );

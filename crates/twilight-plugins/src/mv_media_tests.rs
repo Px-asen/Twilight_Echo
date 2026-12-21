@@ -109,6 +109,63 @@ async fn reads_exact_ranges_and_refreshes_cdns_referer_on_redirect() {
     server.abort();
 }
 #[tokio::test]
+async fn only_strong_validators_are_sent_in_if_range() {
+    let gmt = "Sun, 06 Nov 1994 08:49:37 GMT";
+    for (modified, etag, expected) in [
+        (gmt, "", Some("sun, 06 nov 1994 08:49:37 gmt")),
+        (gmt, "ETag: W/\"one\"\r\n", None),
+        (gmt, "ETag: \"unclosed\r\n", None),
+        ("Sun, 06 Nov 1994 16:49:37 +0800", "", None),
+        ("Sun, 06 Nov 1994 16:49:37 CST", "ETag: \"one\"\r\n", Some("\"one\"")),
+        ("Sun, 06 Nov 1994 08:50:36 GMT", "", None),
+        ("Sun, 31 Nov 1994 08:49:37 GMT", "", None),
+    ] {
+        let (http, log, server) = fixture(Arc::new(move |h| {
+            let start = usize::from(h.contains("range: bytes=1-1"));
+            response(
+                "206 Partial Content",
+                &format!("Content-Range: bytes {start}-{start}/2\r\nContent-Length: 1\r\n{etag}Last-Modified: {modified}\r\nDate: Sun, 06 Nov 1994 08:50:37 GMT\r\n"),
+                &[start as u8],
+            )
+        })).await;
+        let grant = GrantedMedia::song(&http, "http://cdn.example/song", None).unwrap();
+        let reader = grant.open().await.unwrap();
+        let mut byte = [0];
+        assert_eq!(reader.read_at(1, &mut byte).await.unwrap(), 1);
+        assert_eq!(byte, [1]);
+        let requests = log.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        let condition = requests[1].lines().find_map(|s| s.strip_prefix("if-range: "));
+        assert_eq!(condition, expected, "{modified} {etag}");
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn rejects_changed_ranges_even_without_a_usable_if_range() {
+    for status in [200, 206] {
+        let (http, log, server) = fixture(Arc::new(move |h| {
+            if h.contains("range: bytes=0-") {
+                return response("206 Partial Content", "Content-Range: bytes 0-0/2\r\nLast-Modified: Sun, 06 Nov 1994 16:49:37 +0800\r\n", b"A");
+            }
+            if status == 200 {
+                return response("200 OK", "Content-Length: 2\r\n", b"AB");
+            }
+            response("206 Partial Content", "Content-Range: bytes 1-1/2\r\nLast-Modified: Sun, 06 Nov 1994 17:49:37 +0800\r\n", b"X")
+        })).await;
+        let grant = GrantedMedia::song(&http, "http://cdn.example/song", None).unwrap();
+        let reader = grant.open().await.unwrap();
+        let mut out = [0];
+        let error = reader.read_at(1, &mut out).await.unwrap_err();
+        let failure = MediaRangeFailure::from_io(&error).unwrap();
+        assert_eq!((failure.status, failure.received), (Some(status), 0));
+        assert_eq!(out, [0]);
+        assert_eq!(log.lock().unwrap().len(), 2);
+        server.abort();
+    }
+}
+
+#[tokio::test]
 async fn unknown_length_sequential_media_spools_once_and_can_seek_back() {
     let (http, log, server) = fixture(Arc::new(|_| {
         response("200 OK", "Content-Type: video/mp4\r\n", b"ABCDEFGHIJKL")
