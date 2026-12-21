@@ -1,7 +1,7 @@
 //! 背景与壁纸: the window background under Nova's paper, global or per page.
 
 use super::*;
-use crate::nova_studio::{effect_of, scope_pair, scope_pair_mut};
+use crate::{effect_of, scope_pair, scope_pair_mut};
 use twilight_theme::{AppBackgroundEffect, AppBackgroundKind, AppBackgroundPage};
 use twilight_ui::icons::resolve_image_source;
 
@@ -51,7 +51,7 @@ impl NovaStudio {
             .filter(|u| !u.starts_with("background://") && !u.starts_with("app-background://"))
             .or_else(|| {
                 self.runtime()
-                    .and_then(|rt| crate::app_controller::background_assets::pref_path(rt, image))
+                    .and_then(|rt| crate::background_assets::pref_path(rt, image))
                     .map(|p| p.to_string_lossy().into_owned())
             })
     }
@@ -191,7 +191,7 @@ impl NovaStudio {
         // The paper on top.
         let d = NovaLook::default();
         let sheet = self.slider("sheet", p, self.look.sheet, r::SHEET, d.sheet, |v| format!("{:.0}%", v * 100.), false, |l, v| l.sheet = v, compact, window, cx);
-        let shows = crate::nova_studio::custom_background(&self.bg);
+        let shows = crate::custom_background(&self.bg);
         let note = if shows && self.look.sheet > 0.97 {
             "纸面现在完全不透明，背景被盖住了。往左拖一些就能透出来。"
         } else {

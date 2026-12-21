@@ -13,10 +13,13 @@ members = [
     "crates/twilight-plugins",
     "crates/twilight-bridge",
     "crates/twilight-win32",
+    "crates/twilight-model",
     "crates/twilight-core",
     "crates/twilight-shell",
     "crates/twilight-pages",
     "crates/twilight-windows",
+    "crates/twilight-lyric-editor",
+    "crates/twilight-nova-studio",
     "crates/twilight-app",
     "crates/twilight-server",
 ]
@@ -43,10 +46,13 @@ twilight-network = { path = "crates/twilight-network" }
 twilight-plugins = { path = "crates/twilight-plugins" }
 twilight-bridge = { path = "crates/twilight-bridge" }
 twilight-win32 = { path = "crates/twilight-win32" }
+twilight-model = { path = "crates/twilight-model" }
 twilight-core = { path = "crates/twilight-core" }
 twilight-shell = { path = "crates/twilight-shell" }
 twilight-pages = { path = "crates/twilight-pages" }
 twilight-windows = { path = "crates/twilight-windows" }
+twilight-lyric-editor = { path = "crates/twilight-lyric-editor" }
+twilight-nova-studio = { path = "crates/twilight-nova-studio" }
 
 # GPUI release baseline. Local platform patches are shared across the dependency graph.
 gpui = { version = "=0.3.0", default-features = false }
@@ -107,6 +113,16 @@ split-debuginfo = "unpacked"
 debug = "limited"
 
 [profile.dev.package]
+# Keep the frequently edited desktop code cheap to rebuild without changing
+# the optimization level of GPUI, the renderers or the audio engine.
+twilight-app = { opt-level = 0, codegen-units = 64 }
+twilight-lyric-editor = { opt-level = 0 }
+twilight-nova-studio = { opt-level = 0 }
+twilight-windows = { opt-level = 0 }
+twilight-pages = { opt-level = 0, codegen-units = 64 }
+twilight-shell = { opt-level = 0 }
+twilight-core = { opt-level = 0, codegen-units = 32 }
+twilight-plugins = { opt-level = 0, codegen-units = 32 }
 gpui-macros = { opt-level = 3 }
 gpui_derive_refineable = { opt-level = 3 }
 quote = { opt-level = 3 }
@@ -131,6 +147,15 @@ rustfft = { opt-level = 3 }
 debug = "limited"
 lto = "thin"
 codegen-units = 1
+
+# Exercise release-only behavior locally without paying the shipping LTO cost.
+[profile.release-fast]
+inherits = "release"
+opt-level = 1
+debug = 0
+lto = "off"
+codegen-units = 32
+incremental = true
 
 [workspace.lints.rust]
 unexpected_cfgs = { level = "allow" }

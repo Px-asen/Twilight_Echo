@@ -2,7 +2,7 @@
 //! playback snapshots. The image slot stays fixed; only the stock glyph pops.
 use super::*;
 use gpui::{AnyElement, BorrowAppContext as _};
-use twilight_core::MotionPreference;
+use twilight_model::MotionPreference;
 
 #[cfg(feature = "visual-tests")]
 pub struct FavoriteCaptureClock(pub f64);

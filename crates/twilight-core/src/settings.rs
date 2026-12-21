@@ -13,6 +13,7 @@ use tae::types::{AudioProcessingSettings, AutoMixMode, OutputBackend, OutputConf
 use twilight_media::atomic_json::{
     JsonFileLoadResult, JsonFileOptions, load_json_file_with_backup, write_json_value_atomic,
 };
+pub use twilight_model::{MotionPreference, PlaybackOrderMode};
 use twilight_theme::{
     AppBackgroundSettings, AppearanceLayersSettings, CardAppearanceSettings, LiquidGlassSettings,
     SurfaceMaterial, ThemeMode, ThemeSelection, ThemeWindowInheritance, default_appearance_layers,
@@ -103,37 +104,6 @@ pub enum TrackActivationMode {
     DoubleClick,
 }
 
-/// Motion / spring animation policy (`system | full | reduced | off`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum MotionPreference {
-    /// Follow host OS reduced-motion accessibility preference.
-    #[default]
-    System,
-    /// Enable all spring transitions and parallax shaders.
-    Full,
-    /// Subtle fades only.
-    Reduced,
-    /// Disable animated transitions completely.
-    Off,
-}
-
-impl MotionPreference {
-    /// Resolves [`MotionPreference`] given whether the host OS prefers reduced motion.
-    pub const fn resolve(self, os_prefers_reduced: bool) -> Self {
-        match self {
-            Self::System => {
-                if os_prefers_reduced {
-                    Self::Reduced
-                } else {
-                    Self::Full
-                }
-            }
-            other => other,
-        }
-    }
-}
-
 /// UI list/table row density.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -201,23 +171,6 @@ pub enum PreviousButtonAction {
     Restart,
     /// Always jump directly to the previous queue entry.
     Previous,
-}
-
-/// Default playback order mode stored in settings (`sequential | listLoop | repeat | shuffle | heart`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum PlaybackOrderMode {
-    /// Linear playback stopping at end of queue.
-    #[default]
-    Sequential,
-    /// Wrap continuously at queue boundaries.
-    ListLoop,
-    /// Repeat active track indefinitely.
-    Repeat,
-    /// Shuffled queue order.
-    Shuffle,
-    /// Personalized Heartbeat / AI DJ mode.
-    Heart,
 }
 
 /// NetEase streaming preferred bitrate tier.

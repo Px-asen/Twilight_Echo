@@ -47,7 +47,7 @@ pub use mini_player::{
 };
 
 use gpui::{Pixels, Size, px, size};
-use twilight_core::CoreRuntimeInfo;
+use twilight_model::CoreRuntimeInfo;
 use twilight_ui::LiquidGlassProfile;
 use twilight_win32::Win32IntegrationConfig;
 

@@ -13,7 +13,7 @@ pub mod plugin_island;
 #[cfg(feature = "full")]
 pub mod app_controller;
 #[cfg(feature = "full")]
-pub mod nova_studio;
+pub use twilight_nova_studio as nova_studio;
 #[cfg(feature = "full")]
 pub mod command_palette;
 #[cfg(feature = "full")]
@@ -25,7 +25,7 @@ mod playing_lyrics;
 #[cfg(feature="full")]
 mod playing_movie;
 #[cfg(feature="full")]
-mod lyric_editor;
+use twilight_lyric_editor as lyric_editor;
 #[cfg(feature="full")]
 mod lyric_deck;
 #[cfg(feature="full")]

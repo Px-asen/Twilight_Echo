@@ -1,7 +1,7 @@
 //! Vue's keyed out-in metadata transition. Replacing an in-flight destination
 //! keeps only the latest requested song, never a queue of stale titles.
 use std::time::Instant;
-use twilight_core::MotionPreference;
+use twilight_model::MotionPreference;
 use twilight_ui::CubicBezier;
 
 #[derive(Clone, Default, PartialEq)]

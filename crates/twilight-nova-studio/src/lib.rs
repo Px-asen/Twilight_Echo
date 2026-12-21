@@ -6,10 +6,10 @@
 //! Discrete edits save straight away; a slider saves when it is let go. Undo and redo
 //! walk the edits made since the page opened.
 
+pub mod background_assets;
 mod view;
 
-use crate::app_controller::bar_editor::BarEditor;
-use gpui::{App, BorrowAppContext, ClipboardItem, Context, Entity, SharedString};
+use gpui::{AnyView, App, BorrowAppContext, ClipboardItem, Context, Entity, Render, SharedString};
 use serde_json::json;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -259,7 +259,8 @@ pub struct Notice {
 
 pub struct NovaStudio {
     rt: Option<Arc<TwilightRuntime>>,
-    pub(crate) bar: Entity<BarEditor>,
+    bar: AnyView,
+    begin_bar: Box<dyn Fn(&mut App)>,
     open_classic: Rc<dyn Fn(bool, &mut App)>,
     pub(crate) look: NovaLook,
     /// The window background, global and per page.
@@ -296,11 +297,24 @@ pub struct NovaStudio {
 }
 
 impl NovaStudio {
-    pub(crate) fn new(rt: Option<Arc<TwilightRuntime>>, bar: Entity<BarEditor>, open_classic: Rc<dyn Fn(bool, &mut App)>) -> Self {
+    /// The desktop owns the bar editor and its event queue. Studio only embeds
+    /// its view and starts a fresh edit when the bar section is opened.
+    pub fn new<B: Render + 'static>(
+        rt: Option<Arc<TwilightRuntime>>,
+        bar: Entity<B>,
+        begin: fn(&mut B),
+        open_classic: Rc<dyn Fn(bool, &mut App)>,
+    ) -> Self {
         let (snap, mine) = Self::stored(rt.as_ref());
         Self {
             rt,
-            bar,
+            bar: bar.clone().into(),
+            begin_bar: Box::new(move |cx| {
+                bar.update(cx, |bar, cx| {
+                    begin(bar);
+                    cx.notify();
+                });
+            }),
             open_classic,
             look: snap.look,
             bg: snap.bg,
@@ -375,10 +389,7 @@ impl NovaStudio {
         self.notice = None;
         self.opened_at = Instant::now();
         self.section_at = Instant::now();
-        self.bar.update(cx, |b, cx| {
-            b.begin();
-            cx.notify()
-        });
+        (self.begin_bar)(cx);
         cx.notify();
     }
 
@@ -403,10 +414,7 @@ impl NovaStudio {
             self.picker_hsl = None;
             self.font_menu = None;
             if section == Section::Bar {
-                self.bar.update(cx, |b, cx| {
-                    b.begin();
-                    cx.notify()
-                });
+                (self.begin_bar)(cx);
             }
         }
         cx.notify();
@@ -674,7 +682,7 @@ impl NovaStudio {
                 s.importing = true;
                 cx.notify()
             });
-            let imported = crate::app_controller::background_assets::import_picture(&rt, &path).map_err(|e| e.to_string());
+            let imported = background_assets::import_picture(&rt, &path).map_err(|e| e.to_string());
             let palette = match &imported {
                 Ok(handle) => {
                     let handle = handle.clone();

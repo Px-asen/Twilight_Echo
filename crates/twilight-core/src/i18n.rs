@@ -2,10 +2,10 @@
 //! ported verbatim from `src/shared/i18n/{locale,translate}.ts` and `messages/{zh-CN,en-US}.ts`.
 
 use std::collections::{BTreeMap, HashMap};
-use std::fmt;
 use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
+pub use twilight_model::AppLocale;
 
 const ZH_CN_JSON: &str = include_str!("i18n_zh_cn.json");
 const EN_US_JSON: &str = include_str!("i18n_en_us.json");
@@ -16,61 +16,12 @@ static ZH_CN_MAP: LazyLock<HashMap<String, String>> =
 static EN_US_MAP: LazyLock<HashMap<String, String>> =
     LazyLock::new(|| serde_json::from_str(EN_US_JSON).expect("valid embedded i18n_en_us.json"));
 
-/// Shipped application locales (`zh-CN` is the baseline / source of truth).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-pub enum AppLocale {
-    /// Simplified Chinese (`zh-CN`, baseline fallback).
-    #[default]
-    #[serde(rename = "zh-CN")]
-    ZhCn,
-    /// US English (`en-US`).
-    #[serde(rename = "en-US")]
-    EnUs,
-}
-
-impl AppLocale {
-    /// Canonical BCP-47 locale tag (`"zh-CN"` or `"en-US"`).
-    pub const fn tag(self) -> &'static str {
-        match self {
-            Self::ZhCn => "zh-CN",
-            Self::EnUs => "en-US",
-        }
-    }
-
-    /// All supported locales.
-    pub const ALL: [Self; 2] = [Self::ZhCn, Self::EnUs];
-
-    /// Encodes this locale into a compact integer for lock-free atomic storage.
-    #[inline]
-    pub const fn to_u8(self) -> u8 {
-        match self {
-            Self::ZhCn => 0,
-            Self::EnUs => 1,
-        }
-    }
-
-    /// Decodes a locale from [`Self::to_u8`], defaulting to [`Self::ZhCn`].
-    #[inline]
-    pub const fn from_u8(raw: u8) -> Self {
-        match raw {
-            1 => Self::EnUs,
-            _ => Self::ZhCn,
-        }
-    }
-}
-
 /// Selects a static string literal for `locale` (`zh-CN` baseline vs `en-US`).
 #[inline]
 pub const fn pick(locale: AppLocale, zh: &'static str, en: &'static str) -> &'static str {
     match locale {
         AppLocale::ZhCn => zh,
         AppLocale::EnUs => en,
-    }
-}
-
-impl fmt::Display for AppLocale {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.tag())
     }
 }
 
