@@ -25,7 +25,7 @@ use tae::types::{
     OutputStageConfig, PlaybackState, ResamplerQuality, TargetSampleRate, TargetSampleRateMode,
 };
 use tae::vst3::{
-    ASIO_HELPER_EXE, VST3_HOST_EXE, VST3_SCANNER_EXE, locate_helper_binary, run_helper_self_test,
+    ASIO_HELPER_EXE, VST3_HOST_EXE, VST3_SCANNER_EXE, run_helper_self_test,
 };
 
 static TEST_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -391,14 +391,25 @@ fn native_capability_matrix_helpers_soxr_ebur128_wasapi_dsd_and_hotplug_probe() 
         PathBuf::from("../../resources/audio-engine"),
     ];
 
-    // 1. ASIO helper x64 --self-test (protocolVersion 7) + verify x86 helper is not staged
+    // 1. ASIO helper x64/x86 --self-test (protocolVersion 7)
     let asio_res = run_helper_self_test(ASIO_HELPER_EXE, &dirs, Duration::from_secs(10))
         .expect("twilight-asio-helper.exe --self-test");
     assert!(asio_res.ok, "ASIO self-test failed: {asio_res:?}");
     assert_eq!(asio_res.protocol_version, Some(7));
-    assert!(
-        locate_helper_binary("twilight-asio-helper-x86.exe", &dirs).is_none(),
-        "twilight-asio-helper-x86.exe is expected absent in current staging"
+    let asio_x86_res = run_helper_self_test(
+        "twilight-asio-helper-x86.exe",
+        &dirs,
+        Duration::from_secs(10),
+    )
+    .expect("twilight-asio-helper-x86.exe --self-test");
+    assert!(asio_x86_res.ok, "ASIO x86 self-test failed: {asio_x86_res:?}");
+    assert_eq!(asio_x86_res.protocol_version, Some(7));
+    assert_eq!(
+        asio_x86_res
+            .raw_json
+            .get("architecture")
+            .and_then(Value::as_str),
+        Some("x86")
     );
 
     // 2. VST3 scanner & host --self-test

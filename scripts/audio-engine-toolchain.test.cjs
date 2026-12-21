@@ -992,6 +992,8 @@ test('MinGW scripts preflight CMake and CTest with the prepared environment', ()
     /validateMingwBuildCommands\(\{\s*env: preflight\.environment,\s*commands: \['cmake', 'ctest'\]\s*\}\)/
   )
   assert.match(runnerScript, /validateMingwCTestRegistration/)
+  assert.match(runnerScript, /--asio-x86-build-dir/)
+  assert.match(runnerScript, /twilight-asio-helper-x86\.exe/)
   assert.match(
     runnerScript,
     /if \(!ctestRegistration\.ok\)[\s\S]*process\.exit\(ctestRegistration\.status \|\| 1\)/

@@ -1,5 +1,6 @@
 const { spawnSync } = require('node:child_process')
-const { resolve } = require('node:path')
+const { existsSync } = require('node:fs')
+const { join, resolve } = require('node:path')
 const {
   prepareMingwCmakeEnvironment,
   prepareMingwBuildLayout,
@@ -72,6 +73,17 @@ const result = spawnSync(command[0], command[1], {
 if ((result.status ?? 1) !== 0) process.exit(result.status ?? 1)
 if (action === 'build') {
   const stageArgs = [resolve(__dirname, 'stage-audio-engine.cjs'), '--build-dir', layout.buildDir]
+  const asioX86BuildDir = resolve(
+    process.env.TAE_ASIO_X86_BUILD_DIR ||
+      join(root, 'audio-engine', 'build', 'asio-helper-msvc-x86')
+  )
+  if (process.argv.includes('--with-asio-x86')) {
+    const { buildAsioHelper } = require('./build-asio-helper.cjs')
+    buildAsioHelper({ arch: 'x86', buildDir: asioX86BuildDir, tests: false })
+  }
+  if (process.env.TAE_ASIO_X86_BUILD_DIR || existsSync(join(asioX86BuildDir, 'twilight-asio-helper-x86.exe'))) {
+    stageArgs.push('--asio-x86-build-dir', asioX86BuildDir)
+  }
   // Explicit isolated staging lets validation run while the app owns its DLL.
   // The default still stages into resources/audio-engine for normal builds.
   if (process.env.TAE_AUDIO_ENGINE_STAGE_DIR) {
