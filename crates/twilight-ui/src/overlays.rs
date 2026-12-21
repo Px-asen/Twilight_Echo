@@ -409,7 +409,7 @@ pub struct PopoverSurface {
     id: ElementId,
     radius: Pixels,
     padding: Pixels,
-    use_glass: bool,
+    use_glass: Option<bool>,
     position: Option<gpui::Point<Pixels>>,
     style: StyleRefinement,
     children: Vec<AnyElement>,
@@ -421,7 +421,7 @@ impl PopoverSurface {
             id: id.into(),
             radius: px(12.0),
             padding: px(8.0),
-            use_glass: true,
+            use_glass: None,
             position: None,
             style: StyleRefinement::default(),
             children: Vec::new(),
@@ -439,7 +439,7 @@ impl PopoverSurface {
     }
 
     pub fn use_glass(mut self, use_glass: bool) -> Self {
-        self.use_glass = use_glass;
+        self.use_glass = Some(use_glass);
         self
     }
 
@@ -491,7 +491,10 @@ impl RenderOnce for PopoverSurface {
             content = content.child(child);
         }
 
-        let card = if self.use_glass {
+        let use_glass = self.use_glass.unwrap_or_else(|| {
+            theme.is_some_and(|t| t.surface_material == twilight_theme::SurfaceMaterial::LiquidGlass)
+        });
+        let card = if use_glass {
             LiquidGlassBox::new()
                 .id(SharedString::from(format!("{pop_id}-glass")))
                 .corner_radius(self.radius)

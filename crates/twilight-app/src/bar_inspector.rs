@@ -39,7 +39,7 @@ const MODES: [(Mode, &str); 4] = [
     (Mode::Theme, "跟随主题"),
     (Mode::Solid, "纯色"),
     (Mode::Frosted, "毛玻璃"),
-    (Mode::LiquidGlass, "液态玻璃"),
+    (Mode::LiquidGlass, "液态玻璃 · Beta"),
 ];
 #[derive(Clone, Copy)]
 enum Cmd {
@@ -274,7 +274,7 @@ impl BarEditor {
                         .iter()
                         .map(|(v, l)| (prefs::wire(v), *l, Cmd::Mode(*v)))
                         .collect(),
-                    116.,
+                    148.,
                     cx,
                 ),
             )

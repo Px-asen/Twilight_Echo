@@ -19,6 +19,7 @@ pub(crate) const MANAGED_MUSIC_CACHE_DIRS: [&str; 5] = [
 
 #[derive(Debug, Clone)]
 pub enum Event {
+    OpenAppearancePart(AppearancePartId),
     ToggleQuickSetup(bool),
     DesktopLyrics(twilight_ui::workspaces::settings_workspace::DesktopLyricsCommand),
     PlayingLyrics(twilight_ui::workspaces::settings_workspace::PlayingLyricsCommand),
@@ -520,6 +521,34 @@ impl TwilightDesktopApp {
         cx: &mut Context<Self>,
     ) {
         match event {
+            Event::OpenAppearancePart(part) => {
+                self.set_active_tool(Some(TitleBarTool::Appearance), cx);
+                if part == AppearancePartId::Controls {
+                    let studio = {
+                        let Ok(mut g) = self.shared.lock() else { return };
+                        g.appearance_classic = false;
+                        g.nova_studio.clone()
+                    };
+                    if let Some(studio) = studio {
+                        studio.update(cx, |s, cx| s.select(crate::nova_studio::Section::LiquidGlass, cx));
+                        cx.refresh_windows();
+                        return;
+                    }
+                }
+                let studio = {
+                    let Ok(g) = self.shared.lock() else { return };
+                    if g.active_tool != Some(TitleBarTool::Appearance) { return; }
+                    g.nova_studio.clone().filter(|_| g.nova_studio_shown())
+                };
+                // The part inspectors belong to the workshop, not Nova's preset gallery.
+                if let Some(studio) = studio {
+                    studio.update(cx, |s, cx| s.open_classic(false, cx));
+                }
+                self.dispatch_appearance_event(AppEvent::AppearanceTab(AppearanceWorkspaceTab::Adjust), cx);
+                if self.shared.lock().is_ok_and(|g| g.appearance_workspace.active_tab == AppearanceWorkspaceTab::Adjust) {
+                    self.dispatch_appearance_event(AppEvent::AppearancePart(part), cx);
+                }
+            }
             Event::Playback(command)=>{
                 if self.audio_recovery_command(command.clone(),_window,cx){
                     if matches!(
@@ -2564,7 +2593,11 @@ fn render_settings_view(
     let bridge_rate_open_q = eq.clone();
     let bridge_host_q = eq.clone();
     let bridge_copy_q = eq.clone();
+    let part_queue = eq.clone();
     let actions = SettingsPageActions {
+        on_open_appearance_part: Some(std::rc::Rc::new(move |part, _, _| {
+            push_event(&part_queue, AppEvent::SettingsDomainEvent(Event::OpenAppearancePart(part)));
+        })),
         on_playback:Some(std::rc::Rc::new(move|command,_,_|push_event(&playback_queue,AppEvent::SettingsDomainEvent(Event::Playback(command))))),
         on_playing_lyrics: Some(std::rc::Rc::new(move |command, _, _| {
             push_event(&playing_lyrics_queue, AppEvent::SettingsDomainEvent(Event::PlayingLyrics(command)));

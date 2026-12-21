@@ -432,7 +432,7 @@ impl Default for ShellViewModel {
             runtime_label: "Twilight Echo GPUI".to_string(),
             theme_mode: ThemeMode::Dark,
             preset_id: BuiltInThemePresetId::TwilightEchoDefault,
-            liquid_glass_chrome: true,
+            liquid_glass_chrome: false,
             title_surface: TitleSurfaceKind::Default,
             window: ShellWindowState::default(),
             custom_layout: None,

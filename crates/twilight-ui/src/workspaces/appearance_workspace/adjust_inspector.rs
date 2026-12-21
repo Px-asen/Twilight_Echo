@@ -2,7 +2,7 @@
 //! `BackgroundAppearanceCustomizer`, `LiquidGlassSettings`, `CardAppearanceSettings`,
 //! `FontRenderingSettings`, `UiDensity`, `PlayerBar`, `PlayerPage`, `GlobalFont`, `AppearanceTheme`).
 
-use super::super::{WorkspacePalette, labeled_slider_row, labeled_switch_row, section_heading};
+use super::super::{WorkspacePalette, badge_pill, labeled_slider_row, labeled_switch_row, section_heading};
 use super::background_customizer::BackgroundAppearanceCustomizer;
 use super::model::{
     AppearancePartId, AppearanceWorkspaceActions, AppearanceWorkspaceModel, AppearanceWorkspaceTab,
@@ -395,17 +395,17 @@ fn render_surface_material_panel(
     locale: UiLocale,
     body: gpui::Div,
 ) -> gpui::Div {
-    let modes: [(SurfaceMaterial, &str, &str); 3] = [
-        (SurfaceMaterial::Standard, "标准", "Standard"),
-        (SurfaceMaterial::Transparent, "通透", "Transparent"),
-        (SurfaceMaterial::LiquidGlass, "液态玻璃", "Liquid Glass"),
+    let modes = [
+        (SurfaceMaterial::Standard, "标准", l(locale, "标准", "Standard")),
+        (SurfaceMaterial::Transparent, "通透", l(locale, "通透", "Transparent")),
+        (SurfaceMaterial::LiquidGlass, "液态玻璃", l(locale, "液态玻璃 · Beta", "Liquid Glass · Beta")),
     ];
     let mut row = div().flex().flex_wrap().gap(px(6.0));
-    for (mat, id_key, en) in modes {
+    for (mat, id_key, label) in modes {
         let active = model.surface_material == mat;
         let on_mat = actions.on_set_surface_material.clone();
         row = row.child(
-            BohrButton::new(format!("{id}-surf-mat-{id_key}"), l(locale, id_key, en))
+            BohrButton::new(format!("{id}-surf-mat-{id_key}"), label)
                 .variant(if active {
                     BohrButtonVariant::Primary
                 } else {
@@ -601,11 +601,19 @@ fn render_liquid_glass_panel(
                 .flex()
                 .items_center()
                 .justify_between()
-                .child(section_heading(
-                    l(locale, "液态玻璃光学参数", "Liquid Glass Optics"),
-                    "",
-                    pal,
-                ))
+                .flex_wrap()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.fg)
+                        .child(l(locale, "液态玻璃光学参数", "Liquid Glass Optics"))
+                        .child(badge_pill("Beta", pal.primary, pal.primary_soft)),
+                )
                 .child(
                     BohrButton::new(
                         format!("{id}-lg-reset"),
@@ -1155,15 +1163,15 @@ pub(super) fn render_layer_scope_panel(
     };
 
     let mut mode_row = div().flex().flex_wrap().gap(px(4.0));
-    for (m, id_key, en) in [
-        (ComponentMaterialMode::Theme, "跟随主题", "Follow Theme"),
-        (ComponentMaterialMode::Solid, "实色", "Solid"),
-        (ComponentMaterialMode::Frosted, "磨砂", "Frosted"),
-        (ComponentMaterialMode::LiquidGlass, "液态玻璃", "Liquid Glass"),
+    for (m, id_key, label) in [
+        (ComponentMaterialMode::Theme, "跟随主题", l(locale, "跟随主题", "Follow Theme")),
+        (ComponentMaterialMode::Solid, "实色", l(locale, "实色", "Solid")),
+        (ComponentMaterialMode::Frosted, "磨砂", l(locale, "磨砂", "Frosted")),
+        (ComponentMaterialMode::LiquidGlass, "液态玻璃", l(locale, "液态玻璃 · Beta", "Liquid Glass · Beta")),
     ] {
         let on_mode = actions.on_update_material_mode.clone();
         mode_row = mode_row.child(
-            BohrButton::new(format!("{id}-layer-mat-{scope:?}-{id_key}"), l(locale, id_key, en))
+            BohrButton::new(format!("{id}-layer-mat-{scope:?}-{id_key}"), label)
                 .variant(if cur.material.mode == m {
                     BohrButtonVariant::Primary
                 } else {

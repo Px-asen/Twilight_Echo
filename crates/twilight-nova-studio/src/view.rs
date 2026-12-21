@@ -741,6 +741,7 @@ impl NovaStudio {
                 Section::Sidebar => "objects-column",
                 Section::Stage => "microphone",
                 Section::Bar => "sliders-h",
+                Section::LiquidGlass => "objects-column",
                 Section::Motion => "bolt",
             };
             let disc_bg = mix(p.field, p.ink, lit);
@@ -833,6 +834,7 @@ impl NovaStudio {
             Section::Stage => self.stage_section(p, compact, window, cx),
             Section::Motion => self.motion(p, compact, window, cx),
             Section::Bar => self.player_bar(p),
+            Section::LiquidGlass => self.liquid_glass(p, compact, window, cx),
         };
         div()
             .relative()
@@ -2067,6 +2069,277 @@ impl NovaStudio {
             row(p, "预览", "用当前设置重新播放这一页的入场动画。", replay).into_any_element(),
         ];
         stack(p, rows).into_any_element()
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // 液态玻璃
+    // -----------------------------------------------------------------------------------------
+
+    fn liquid_glass(&mut self, p: &Pal, compact: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let lg = self.liquid_glass;
+        let dark = self.editing_dark(cx);
+        let theme = if dark { lg.dark } else { lg.light };
+        let stock = if dark { LiquidGlassSettings::default().dark } else { LiquidGlassSettings::default().light };
+        let bounds = twilight_theme::LIQUID_GLASS_BOUNDS;
+
+        let material = self.segmented(
+            "glass-material",
+            p,
+            self.surface_material,
+            &[
+                (SurfaceMaterial::Standard, "标准"),
+                (SurfaceMaterial::Transparent, "透明"),
+                (SurfaceMaterial::LiquidGlass, "液态玻璃"),
+            ],
+            Rc::new(|s: &mut NovaStudio, v: SurfaceMaterial, cx: &mut Context<NovaStudio>| {
+                s.edit_all(true, |x| x.surface_material = v, cx)
+            }),
+            cx,
+        );
+        let tone = self.segmented(
+            "glass-tone",
+            p,
+            dark,
+            &[(false, "浅色参数"), (true, "深色参数")],
+            Rc::new(|s: &mut NovaStudio, v: bool, cx: &mut Context<NovaStudio>| {
+                s.tone = Some(v);
+                cx.notify();
+            }),
+            cx,
+        );
+
+        let theme_set = |set: fn(&mut twilight_theme::LiquidGlassTheme, f64), dark: bool| {
+            Rc::new(move |s: &mut Snap, v: f32| {
+                let target = if dark { &mut s.liquid_glass.dark } else { &mut s.liquid_glass.light };
+                set(target, v as f64);
+            }) as Rc<dyn Fn(&mut Snap, f32)>
+        };
+        let optics = vec![
+            row(
+                p,
+                "折射位移强度",
+                "曲面把背景拉开的程度。",
+                self.knob(
+                    "glass-displacement",
+                    p,
+                    theme.displacement_scale as f32,
+                    (bounds.displacement_scale.min as f32, bounds.displacement_scale.max as f32),
+                    stock.displacement_scale as f32,
+                    1.,
+                    |v| format!("{v:.0}"),
+                    false,
+                    theme_set(|t, v| t.displacement_scale = v, dark),
+                    compact,
+                    window,
+                    cx,
+                ),
+            )
+            .into_any_element(),
+            row(
+                p,
+                "光学模糊",
+                "玻璃背后的柔化程度。",
+                self.knob(
+                    "glass-blur",
+                    p,
+                    theme.blur_amount as f32,
+                    (bounds.blur_amount.min as f32, bounds.blur_amount.max as f32),
+                    stock.blur_amount as f32,
+                    0.5,
+                    |v| format!("{v:.1} px"),
+                    false,
+                    theme_set(|t, v| t.blur_amount = v, dark),
+                    compact,
+                    window,
+                    cx,
+                ),
+            )
+            .into_any_element(),
+            row(
+                p,
+                "色彩饱和度",
+                "折射后颜色的浓度。",
+                self.knob(
+                    "glass-saturation",
+                    p,
+                    theme.saturation as f32,
+                    (bounds.saturation.min as f32, bounds.saturation.max as f32),
+                    stock.saturation as f32,
+                    1.,
+                    |v| format!("{v:.0}%"),
+                    false,
+                    theme_set(|t, v| t.saturation = v, dark),
+                    compact,
+                    window,
+                    cx,
+                ),
+            )
+            .into_any_element(),
+            row(
+                p,
+                "边缘色散",
+                "边缘的彩色折射强度。",
+                self.knob(
+                    "glass-aberration",
+                    p,
+                    theme.aberration_intensity as f32,
+                    (bounds.aberration_intensity.min as f32, bounds.aberration_intensity.max as f32),
+                    stock.aberration_intensity as f32,
+                    0.1,
+                    |v| format!("{v:.1}"),
+                    false,
+                    theme_set(|t, v| t.aberration_intensity = v, dark),
+                    compact,
+                    window,
+                    cx,
+                ),
+            )
+            .into_any_element(),
+            row(
+                p,
+                "阻尼弹性",
+                "指针跟随高光的缓冲感。",
+                self.knob(
+                    "glass-elasticity",
+                    p,
+                    theme.elasticity as f32,
+                    (bounds.elasticity.min as f32, bounds.elasticity.max as f32),
+                    stock.elasticity as f32,
+                    1.,
+                    |v| format!("{v:.0}%"),
+                    false,
+                    theme_set(|t, v| t.elasticity = v, dark),
+                    compact,
+                    window,
+                    cx,
+                ),
+            )
+            .into_any_element(),
+            row(
+                p,
+                "高光强度",
+                "边缘高光的亮度。",
+                self.knob(
+                    "glass-specular",
+                    p,
+                    theme.specular_opacity as f32,
+                    (bounds.specular_opacity.min as f32, bounds.specular_opacity.max as f32),
+                    stock.specular_opacity as f32,
+                    1.,
+                    |v| format!("{v:.0}%"),
+                    false,
+                    theme_set(|t, v| t.specular_opacity = v, dark),
+                    compact,
+                    window,
+                    cx,
+                ),
+            )
+            .into_any_element(),
+            row(
+                p,
+                "玻璃染色透明度",
+                "玻璃自身色调的覆盖程度。",
+                self.knob(
+                    "glass-tint",
+                    p,
+                    theme.tint_opacity as f32,
+                    (bounds.tint_opacity.min as f32, bounds.tint_opacity.max as f32),
+                    stock.tint_opacity as f32,
+                    1.,
+                    |v| format!("{v:.0}%"),
+                    false,
+                    theme_set(|t, v| t.tint_opacity = v, dark),
+                    compact,
+                    window,
+                    cx,
+                ),
+            )
+            .into_any_element(),
+        ];
+
+        let switches = vec![
+            row(
+                p,
+                "导航栏液态玻璃",
+                "侧边导航和胶囊使用折射玻璃。",
+                self.toggle(
+                    "glass-navigation",
+                    p,
+                    lg.navigation_enabled,
+                    Rc::new(|s: &mut Snap, v| s.liquid_glass.navigation_enabled = v),
+                    cx,
+                ),
+            )
+            .into_any_element(),
+            row(
+                p,
+                "播放栏液态玻璃",
+                "底部播放栏使用玻璃材质。",
+                self.toggle(
+                    "glass-playbar",
+                    p,
+                    lg.playbar_enabled,
+                    Rc::new(|s: &mut Snap, v| s.liquid_glass.playbar_enabled = v),
+                    cx,
+                ),
+            )
+            .into_any_element(),
+            row(
+                p,
+                "设置页分类栏玻璃",
+                "设置页侧栏使用独立玻璃层。",
+                self.toggle(
+                    "glass-settings-navigation",
+                    p,
+                    lg.settings_navigation_enabled,
+                    Rc::new(|s: &mut Snap, v| s.liquid_glass.settings_navigation_enabled = v),
+                    cx,
+                ),
+            )
+            .into_any_element(),
+            row(
+                p,
+                "背景亮度自适应",
+                "根据壁纸亮度切换高光和暗调。",
+                self.toggle(
+                    "glass-adaptive-tone",
+                    p,
+                    lg.adaptive_tone,
+                    Rc::new(|s: &mut Snap, v| s.liquid_glass.adaptive_tone = v),
+                    cx,
+                ),
+            )
+            .into_any_element(),
+            row(
+                p,
+                "指针跟随高光",
+                "鼠标悬浮时计算曲面光泽偏移。",
+                self.toggle(
+                    "glass-follow-pointer",
+                    p,
+                    lg.follow_pointer,
+                    Rc::new(|s: &mut Snap, v| s.liquid_glass.follow_pointer = v),
+                    cx,
+                ),
+            )
+            .into_any_element(),
+        ];
+
+        div()
+            .id(sid("liquid-glass-panel"))
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(group_label(p, "全局材质"))
+            .child(stack(p, vec![row(p, "窗口材质", "液态玻璃关闭时，应用保持标准材质。", material).into_any_element()]))
+            .child(group_label(p, "功能开关"))
+            .child(stack(p, switches))
+            .child(group_label(p, "编辑哪一组光学参数"))
+            .child(stack(p, vec![row(p, "色调参数", "浅色和深色可以分别调校。", tone).into_any_element()]))
+            .child(group_label(p, "光学参数"))
+            .child(stack(p, optics))
+            .into_any_element()
     }
 
     // -----------------------------------------------------------------------------------------

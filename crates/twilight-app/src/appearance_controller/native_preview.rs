@@ -834,7 +834,7 @@ fn scene_model(key: &SceneKey, theme: &ActiveThemeState) -> ShellViewModel {
         .apply_shell(&mut model, preset.default_player_bar_mode);
     model.player_bar_materials = Some(key.bar.materials.clone());
     model.player_bar_visibility = twilight_shell::player_bar::PlayerBarVisibility::Visible;
-    model.liquid_glass_chrome = key.workshop_surface.is_none() && preset.use_liquid_glass_chrome;
+    model.liquid_glass_chrome = key.workshop_surface.is_none() && theme.liquid_glass.playbar_enabled;
     model.playback.track_id = Some("appearance-sample-0".into());
     model.playback.title = twilight_core::pick(key.locale, "夜空中的旋律", "Midnight Melody").into();
     model.playback.artist = twilight_core::pick(key.locale, "示例歌手", "Sample Artist").into();
