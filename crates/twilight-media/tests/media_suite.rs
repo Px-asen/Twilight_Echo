@@ -893,6 +893,23 @@ fn lyrics_inline_word_times_are_distinct_from_repeated_line_prefixes() {
 }
 
 #[test]
+fn lyrics_netease_untimed_credits_preserve_the_song_and_layer_alignment() {
+    let credit = r#"{"c":[{"tx":"作曲: "},{"tx":"Paperman","li":"cover.jpg","or":"orpheus://artist"}]}"#;
+    let raw = format!("{credit}\n{}\nFirst line\n{{chorus}}", credit.replace("作曲", "编曲"));
+    let lines = build_lyric_lines(Some(&raw), Some("曲\n编\n第一行\n副歌"), None);
+    assert!(lines.iter().all(|line| !line.timed && line.time.is_none()));
+    assert_eq!(
+        lines.iter().map(|line| line.text.as_str()).collect::<Vec<_>>(),
+        ["作曲: Paperman", "编曲: Paperman", "First line", "{chorus}"]
+    );
+    assert_eq!(lines[2].translation.as_deref(), Some("第一行"));
+
+    let timed = parse_timed_lrc(&format!("[00:02.50]{credit}\n[00:04]Verse"));
+    assert_eq!(timed[0].text, "作曲: Paperman");
+    assert_eq!(timed[0].time, 2.5);
+}
+
+#[test]
 fn lyrics_multi_format_ttml_qrc_yrc_alignment_and_resolver_work() {
     // 1. Encoding cascade
     assert!(decode_lyrics(&vec![b'a'; MAX_LYRICS_BYTES + 1]).is_err());

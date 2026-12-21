@@ -152,12 +152,11 @@ struct NeteaseCreditChunk {
 
 #[derive(Debug, Deserialize)]
 struct NeteaseJsonLine {
-    t: i64,
-    #[serde(default)]
+    t: Option<i64>,
     c: Vec<NeteaseCreditChunk>,
 }
 
-pub fn parse_netease_json_lyric_line(line: &str) -> Option<TimedLyricEntry> {
+fn netease_credit(line: &str) -> Option<(Option<i64>, String)> {
     let trimmed = line.trim();
     if !trimmed.starts_with('{') || !trimmed.ends_with('}') {
         return None;
@@ -173,11 +172,13 @@ pub fn parse_netease_json_lyric_line(line: &str) -> Option<TimedLyricEntry> {
     if clean.is_empty() {
         return None;
     }
-    let time = if parsed.t < 0 {
-        0.0
-    } else {
-        parsed.t as f64 / 1000.0
-    };
+    Some((parsed.t, clean))
+}
+
+pub fn parse_netease_json_lyric_line(line: &str) -> Option<TimedLyricEntry> {
+    // Inventing a timestamp here would make the builder discard untimed lyrics.
+    let (time_ms, clean) = netease_credit(line)?;
+    let time = time_ms?.max(0) as f64 / 1000.0;
     Some(TimedLyricEntry {
         time,
         end_time: None,
@@ -312,7 +313,10 @@ pub fn parse_timed_lrc(raw: &str) -> Vec<TimedLyricEntry> {
         };
 
         let (voice, without_voice) = extract_lyric_voice_tag(body_raw);
-        let (clean_text, words) = parse_enhanced_words(&without_voice, line_time);
+        let (clean_text, words) = match netease_credit(&without_voice) {
+            Some((_, text)) => (text, None),
+            None => parse_enhanced_words(&without_voice, line_time),
+        };
         let end_time = words.as_ref().and_then(|w| w.last()?.end_time);
 
         for ts in timestamps {
@@ -366,6 +370,7 @@ pub fn parse_plain_lyric_lines(raw: &str) -> Vec<PlainLyricLine> {
             ANGLE_WORD_TS_RE.replace_all(trimmed, "")
         };
         let (voice, text) = extract_lyric_voice_tag(&cleaned);
+        let text = netease_credit(&text).map_or(text, |(_, credit)| credit);
         if text.is_empty() && voice.is_none() {
             continue;
         }
