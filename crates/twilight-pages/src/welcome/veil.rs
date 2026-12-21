@@ -1,7 +1,5 @@
-//! Frosted glass over the whole window. The app underneath is blurred in two passes, washed
-//! with the theme's tint, then four soft lights in the wordmark's colours drift through it and
-//! a final wide pass melts them into the glass. The tint is kept faint and close to neutral.
-//! A chosen accent can be dropped into the glass, where it blooms out and fades like dye.
+//! An opaque welcome background independent of the running app's surface materials.
+//! The soft lights and accent follow the selected theme, including during setup replay.
 use gpui::{Bounds, Hsla, Pixels, Point, Window, WindowsSurfaceSource, fill, point, px, rgb, size};
 use std::sync::Arc;
 use twilight_gpu_fx::backdrop_blur::{BackdropBlurCache, BackdropBlurSurface};
@@ -9,10 +7,10 @@ use twilight_gpu_fx::backdrop_blur::{BackdropBlurCache, BackdropBlurSurface};
 use super::lettering::ramp;
 
 #[derive(Clone, Default)]
-pub(super) struct Caches([BackdropBlurCache; 3]);
+pub(super) struct Caches(BackdropBlurCache);
 
 pub(super) struct Veil<'a> {
-    /// 0 is clear glass, 1 fully frosted.
+    /// 0 reveals the app, 1 covers it completely.
     pub frost: f32,
     /// Strength of the drifting lights.
     pub lights: f32,
@@ -24,8 +22,6 @@ pub(super) struct Veil<'a> {
     /// A drop of colour spreading through the glass: centre, radius and colour.
     pub dye: Option<(Point<Pixels>, f32, Hsla)>,
 }
-
-const SIGMA: [f32; 3] = [7., 16., 30.];
 
 fn blur(w: &mut Window, bounds: Bounds<Pixels>, sigma: f32, saturation: f32, cache: &BackdropBlurCache) {
     if sigma < 0.3 && saturation == 1. {
@@ -43,11 +39,9 @@ pub(super) fn paint(w: &mut Window, bounds: Bounds<Pixels>, veil: Veil, caches: 
         return;
     }
     w.paint_transformed_layer(gpui::Point::default(), 1., gpui::Point::default(), |w| {
-        blur(w, bounds, SIGMA[0] * f, 1., &caches.0[0]);
-        blur(w, bounds, SIGMA[1] * f, 1., &caches.0[1]);
         let n = veil.night.clamp(0., 1.);
         let tint: Hsla = super::cards::mix(rgb(0xf7f7fa), rgb(0x0d0d12), n).into();
-        w.paint_quad(fill(bounds, tint.opacity(f * (0.62 + 0.06 * n))));
+        w.paint_quad(fill(bounds, tint.opacity(f)));
         paint_lights(w, bounds, &veil, f);
         if let Some((at, r, color)) = veil.dye {
             // Stacked discs, softened by the wide pass below into a bloom with no edge.
@@ -59,7 +53,7 @@ pub(super) fn paint(w: &mut Window, bounds: Bounds<Pixels>, veil: Veil, caches: 
                 }
             }
         }
-        blur(w, bounds, SIGMA[2] * f, 1. + 0.06 * f, &caches.0[2]);
+        blur(w, bounds, 30. * f, 1. + 0.06 * f, &caches.0);
     });
 }
 

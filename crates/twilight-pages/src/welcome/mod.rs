@@ -1,10 +1,9 @@
 //! Welcome and setup, as one continuous experience.
 //!
-//! The window frosts over, the wordmark writes itself across the glass, then glides up to make
-//! room for the first question: which interface to use. The app behind the glass follows the
-//! selection as it changes, so the choice previews itself before it is confirmed.
+//! The wordmark glides up to make room for the interface choice. The welcome has its own
+//! theme-tinted background, independent of any optical materials enabled in the app.
 //!
-//! On a fresh install, or when replayed from Settings, the same glass then carries the setup
+//! On a fresh install, or when replayed from Settings, the same background carries the setup
 //! chapters. The wordmark docks into a quiet rail of chapter names and each chapter slides in
 //! beside it. Appearance changes land on the app underneath straight away; the glass recolours
 //! itself with the theme, and a newly chosen accent drops into it like dye. The last chapter
