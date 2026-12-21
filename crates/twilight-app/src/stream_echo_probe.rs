@@ -137,6 +137,12 @@ fn library_script() -> String {
  async fetchSavedAlbums(){const R=['专辑','EP','Single','专辑','专辑','EP','专辑','Single','专辑','EP','专辑','专辑'];
   return ['夜航','潮汐备忘录','一个人的海','北纬三十度','旧唱片','风的形状','白昼航线','纸月亮','山谷回声','玻璃城','慢车时刻表','冬眠计划'].map((name,i)=>({id:3000+i,name,artist:T[i%T.length][1],cover:cover((i*5+2)%16),releaseType:R[i]}))},
  async fetchSavedArtists(){return ['岛屿列车','夏川','暮色四重奏','林间小路','Neon Bloom','白鸽乐队','程野','苏晚','雾港','玻璃海'].map((name,i)=>({id:7100+i,name,picUrl:cover((i*7+1)%16)}))},
+ async fetchArtistTopSongs(){return Array.from({length:30},(_,i)=>track(i,3,2))},
+ async fetchArtistAlbums(){return Array.from({length:113},(_,i)=>({id:8100+i,name:T[i%T.length][0]+' · '+(i+1),cover:cover(i),releaseType:i%3?'专辑':'EP'}))},
+ async fetchAlbumTracks(){return [track(1,3,2),track(2,3,2)]},
+ async fetchArtistPlaylists(){return [lists[0]]},
+ async fetchArtistIntro(){return '夏川，独立音乐人。'},
+ async fetchArtistFollowState(){return true},
  async fetchIntelligenceList(){return []},
  async createPlaylist(){return {}},
  async deletePlaylist(){return {}},",
@@ -417,6 +423,82 @@ async fn library_ready(h: H, cx: &mut AsyncApp) -> anyhow::Result<()> {
     anyhow::bail!("the library never settled: {state}")
 }
 
+async fn artist_click(h: H, id: &str, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    for _ in 0..40 {
+        frame(h, cx).await?;
+        let (rect, height) = h.update(cx, |_, w, cx| {
+            let audit = cx.global::<twilight_ui::audit::NativeUiAudit>();
+            (audit.elements.get(id).and_then(|v| v.first().copied()), w.viewport_size().height.as_f32())
+        })?;
+        if let Some([x, y, width, size]) = rect {
+            let mid = y + size / 2.;
+            if mid > 44. && mid < height - 92. {
+                click_at(h, (x + width / 2., mid), cx)?;
+                return frames(h, 6, cx).await;
+            }
+            scroll(h, (height * 0.5 - mid).clamp(-500., 500.), cx).await?;
+        } else {
+            cx.background_executor().timer(std::time::Duration::from_millis(30)).await;
+        }
+    }
+    let state = h.update(cx, |v, _, cx| v.provider_library.read(cx).observed())?;
+    anyhow::bail!("could not reach {id}: {state}")
+}
+
+async fn artist_flow(h: H, out: &Path, tag: &str, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    let nova = tag != "lib-artist-classic";
+    let check = |name: &str, cx: &mut AsyncApp| -> anyhow::Result<Value> {
+        let view = shoot(h, out, &format!("{tag}-{name}"), cx)?;
+        let controls = &view["controls"];
+        anyhow::ensure!(controls["stream-echo-stage"].is_array() == nova, "{name}: wrong artist header");
+        anyhow::ensure!(controls["ncm-stage-follow"].is_array(), "{name}: no follow action");
+        Ok(view)
+    };
+    artist_click(h, "ncm-saved-Artists", cx).await?;
+    artist_click(h, "ncm-artist-7101", cx).await?;
+    for _ in 0..80 {
+        let s = h.update(cx, |app, _, cx| app.provider_library.read(cx).observed())?;
+        if s["sections"]["stage"]["rows"] == 113 && s["count"] == 30 { break; }
+        cx.background_executor().timer(std::time::Duration::from_millis(30)).await;
+        frame(h, cx).await?;
+    }
+    check("songs", cx)?;
+    artist_click(h, "ncm-artist-Albums", cx).await?;
+    let top = check("albums", cx)?;
+    let last = "ncm-album-8212";
+    anyhow::ensure!(top["controls"][last][0][1].as_f64().unwrap_or_default() > 727., "missing long album grid");
+    scroll(h, -12000., cx).await?;
+    let end = shoot(h, out, &format!("{tag}-end"), cx)?;
+    let at = centre(&end, last, 0).ok_or_else(|| anyhow::anyhow!("last album unreachable"))?;
+    click_at(h, at, cx)?;
+    frames(h, 6, cx).await?;
+    h.update(cx, |app, _, cx| app.provider_library.update(cx, |lib, cx| {
+        anyhow::ensure!(lib.observed()["sections"]["songs"] == "Album", "nested album did not open");
+        anyhow::ensure!(lib.back(cx), "back failed");
+        Ok::<_, anyhow::Error>(())
+    }))??;
+    frames(h, 5, cx).await?;
+    let restored = shoot(h, out, &format!("{tag}-back"), cx)?;
+    anyhow::ensure!(centre(&restored, last, 0) == Some(at), "album position changed on return");
+    scroll(h, 12000., cx).await?;
+    artist_click(h, "ncm-artist-Playlists", cx).await?;
+    let lists = check("playlists", cx)?;
+    anyhow::ensure!(lists["controls"]["ncm-playlist-900"].is_array(), "artist playlist missing");
+    artist_click(h, "ncm-playlist-900", cx).await?;
+    h.update(cx, |app, _, cx| app.provider_library.update(cx, |lib, cx| {
+        anyhow::ensure!(lib.observed()["detail"] == 900, "nested playlist did not open");
+        anyhow::ensure!(lib.back(cx), "playlist back failed");
+        Ok::<_, anyhow::Error>(())
+    }))??;
+    frames(h, 5, cx).await?;
+    let restored = check("playlists-back", cx)?;
+    anyhow::ensure!(restored["controls"]["ncm-playlist-900"].is_array(), "lost artist playlist tab");
+    artist_click(h, "ncm-artist-Songs", cx).await?;
+    let songs = check("songs-back", cx)?;
+    anyhow::ensure!(songs["controls"]["stream-filter"].is_array(), "song toolbar not restored");
+    Ok(())
+}
+
 async fn library_flow(h: H, out: &Path, tag: &str, motion: bool, cx: &mut AsyncApp) -> anyhow::Result<()> {
     if motion {
         h.update(cx, |app, _, cx| {
@@ -437,6 +519,9 @@ async fn library_flow(h: H, out: &Path, tag: &str, motion: bool, cx: &mut AsyncA
         return Ok(());
     }
     library_ready(h, cx).await?;
+    if tag.starts_with("lib-artist") {
+        return artist_flow(h, out, tag, cx).await;
+    }
     if tag == "lib-classic" {
         h.update(cx, |app, _, cx| {
             if !app.shell.read(cx).model.menu_open {
@@ -679,6 +764,56 @@ fn mid(state: &Value, id: &str) -> Option<(f32, f32)> {
     (v.len() == 4 && v[2] > 0.).then(|| (v[0] + v[2] / 2., v[1] + v[3] / 2.))
 }
 
+async fn glass_flow(h: H, out: &Path, tag: &str, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    let enabled = tag.ends_with("-enabled");
+    let material = if enabled { twilight_theme::SurfaceMaterial::LiquidGlass } else { twilight_theme::SurfaceMaterial::Standard };
+    h.update(cx, |v, _, cx| {
+        let theme = cx.global::<twilight_ui::ActiveThemeState>();
+        let glass = theme.liquid_glass;
+        anyhow::ensure!(theme.surface_material == material, "wrong initial surface");
+        anyhow::ensure!(glass.playbar_enabled == enabled && glass.navigation_enabled == enabled
+            && glass.settings_navigation_enabled == enabled, "wrong initial optics");
+        anyhow::ensure!(v.shell.read(cx).model.liquid_glass_chrome == enabled, "wrong playbar material");
+        Ok::<_, anyhow::Error>(())
+    })??;
+    if !enabled {
+        let first = shoot(h, out, tag, cx)?;
+        let at = mid(&first, "settings-nav-appearance").ok_or_else(|| anyhow::anyhow!("appearance tab missing"))?;
+        click_at(h, at, cx)?;
+        frames(h, 10, cx).await?;
+        let link = "settings-appearance-glass-link";
+        for _ in 0..6 {
+            let state = shoot(h, out, &format!("{tag}-link"), cx)?;
+            if let Some(at) = centre(&state, link, 0) {
+                click_at(h, at, cx)?;
+                frames(h, 12, cx).await?;
+                shoot(h, out, &format!("{tag}-editor"), cx)?;
+                let editor = h.update(cx, |v, _, cx| {
+                    let g = v.shared.lock().unwrap();
+                    g.nova_studio_shown()
+                        && g.nova_studio.as_ref().is_some_and(|studio| {
+                            studio.read(cx).section() == crate::nova_studio::Section::LiquidGlass
+                        })
+                })?;
+                anyhow::ensure!(editor, "glass link did not open the Nova liquid glass section");
+                return Ok(());
+            }
+            scroll(h, -320., cx).await?;
+        }
+        anyhow::bail!("glass link unreachable");
+    }
+    h.update(cx, |v, w, cx| v.open_welcome(twilight_pages::welcome::WelcomeReason::Replay, w, cx))?;
+    cx.background_executor().timer(std::time::Duration::from_secs(5)).await;
+    frames(h, 4, cx).await?;
+    shoot(h, out, &format!("{tag}-welcome"), cx)?;
+    h.update(cx, |v, _, _| {
+        anyhow::ensure!(v.welcome_active(), "setup did not open");
+        let saved = v.runtime.as_ref().unwrap().app().settings().snapshot();
+        anyhow::ensure!(saved.surface_material == material && saved.liquid_glass.playbar_enabled, "setup changed saved optics");
+        Ok::<_, anyhow::Error>(())
+    })?
+}
+
 /// Walks every settings section through its rail, shooting the top of each and one screen
 /// further down.
 async fn settings_flow(h: H, out: &Path, tag: &str, motion: bool, cx: &mut AsyncApp) -> anyhow::Result<()> {
@@ -686,6 +821,10 @@ async fn settings_flow(h: H, out: &Path, tag: &str, motion: bool, cx: &mut Async
         v.refresh_settings_projection();
         v.set_active_tool(Some(TitleBarTool::Settings), cx);
     })?;
+    if tag.starts_with("settings-glass") {
+        frames(h, 10, cx).await?;
+        return glass_flow(h, out, tag, cx).await;
+    }
     if motion {
         let start = std::time::Instant::now();
         for i in 0..10 {
@@ -755,6 +894,21 @@ pub(super) fn run(out: PathBuf, stage: &str) -> anyhow::Result<()> {
     }
     let io = tokio::runtime::Runtime::new()?;
     let rt = if library || recent || settings { init_with(dir.path(), dark, &library_script(), &io)? } else { init(dir.path(), dark, &io)? };
+    if stage.starts_with("stream-lib-artist") {
+        rt.app().update_settings(|s| s.frontend_edition = if stage.ends_with("-classic") {
+            twilight_core::FrontendEdition::Classic
+        } else {
+            twilight_core::FrontendEdition::Nova
+        })?;
+    }
+    if stage == "stream-settings-glass-enabled" {
+        rt.app().update_settings(|s| {
+            s.surface_material = twilight_theme::SurfaceMaterial::LiquidGlass;
+            s.liquid_glass.playbar_enabled = true;
+            s.liquid_glass.navigation_enabled = true;
+            s.liquid_glass.settings_navigation_enabled = true;
+        })?;
+    }
     let seeded = if recent { seed_history(&rt)? } else { 0 };
     let tag = stage.trim_start_matches("stream-").to_string();
     let ret = Arc::new(Mutex::new(None));
@@ -795,7 +949,10 @@ pub(super) fn run(out: PathBuf, stage: &str) -> anyhow::Result<()> {
                 }
                 if settings {
                     pointer(h, 640., 60., cx)?;
-                    return settings_flow(h, &out, &tag, motion, cx).await;
+                    let result = settings_flow(h, &out, &tag, motion, cx).await;
+                    cx.update(|cx| gpui_tokio::Tokio::spawn(cx, async move { rt.shutdown_async().await })).await??;
+                    h.update(cx, |v, w, _| { v.runtime = None; w.remove_window(); })?;
+                    return result;
                 }
                 route(h, cx).await?;
                 pointer(h, 70., 700., cx)?;
