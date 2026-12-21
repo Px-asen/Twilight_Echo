@@ -133,22 +133,35 @@ impl TwilightDesktopApp {
         }
         if self.in_advanced_workshop() {
             if !self.persist_workshop_draft(cx) {
+                self.reveal_appearance_workshop(cx);
                 return false;
             }
             self.end_appearance_session(cx);
             return true;
         }
-        if let Ok(mut g) = self.shared.lock() {
-            if g.appearance_workspace.dirty || g.draft_bar.read(cx).dirty() {
-                self.appearance_domain.pending_leave = Some(next);
-                g.appearance_workspace.pending_leave = true;
-                g.appearance_workspace.open_dropdown = None;
-                cx.notify();
-                return false;
-            }
+        let dirty = self.shared.lock().is_ok_and(|g| {
+            g.appearance_workspace.dirty || g.draft_bar.read(cx).dirty()
+        });
+        if dirty {
+            self.appearance_domain.pending_leave = Some(next);
+            self.reveal_appearance_workshop(cx);
+            return false;
         }
         self.end_appearance_session(cx);
         true
+    }
+
+    // The workshop owns the draft prompt and save errors. Neither the Nova editor
+    // nor full-window preview renders it, including after a draft is restored.
+    fn reveal_appearance_workshop(&mut self, cx: &mut Context<Self>) {
+        if let Ok(mut g) = self.shared.lock() {
+            g.appearance_classic = true;
+            g.appearance_workspace.pending_leave = self.appearance_domain.pending_leave.is_some();
+            g.appearance_workspace.full_window_preview = false;
+            g.appearance_workspace.open_dropdown = None;
+        }
+        self.sync_shell_chrome(cx);
+        cx.notify();
     }
 
     pub(super) fn save_appearance_recovery(&self, cx: &App) {
@@ -251,19 +264,20 @@ impl TwilightDesktopApp {
     }
 
     pub(super) fn resolve_appearance_leave(&mut self, discard: bool, cx: &mut Context<Self>) {
-        let target = self.appearance_domain.pending_leave.take();
+        let Some(target) = self.appearance_domain.pending_leave.take() else {
+            return;
+        };
         if let Ok(mut g) = self.shared.lock() {
             g.appearance_workspace.pending_leave = false;
         }
         if !discard {
+            self.sync_shell_chrome(cx);
             cx.notify();
             return;
         }
         self.discard_appearance_draft(cx);
         self.end_appearance_session(cx);
-        if let Some(target) = target {
-            target.resume(self, cx);
-        }
+        target.resume(self, cx);
     }
 
     pub(super) fn discard_appearance_draft(&mut self, cx: &mut Context<Self>) {

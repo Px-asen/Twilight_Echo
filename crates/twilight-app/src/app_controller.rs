@@ -382,6 +382,7 @@ impl RenderSharedState {
             && !self.playing_page_open
             && self.active_tool == Some(TitleBarTool::Appearance)
             && !self.appearance_classic
+            && !self.appearance_workspace.pending_leave
             && self.nova_studio.is_some()
             && twilight_ui::nova::live()
     }

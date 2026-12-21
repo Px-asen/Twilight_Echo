@@ -347,6 +347,70 @@ pub fn run(out: PathBuf) -> anyhow::Result<()> {
         .ok_or_else(|| anyhow::anyhow!("appearance probe unfinished"))?
 }
 
+async fn exercise_nova_leave(h: H, rt: &TwilightRuntime, out: &Path, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    let back = |app: &mut TwilightDesktopApp, w: &mut Window, cx: &mut Context<TwilightDesktopApp>| {
+        app.handle_shell_action(ShellAction::NavigateBack, w, cx);
+    };
+    let nova = |app: &mut TwilightDesktopApp, _: &mut Window, _: &mut Context<TwilightDesktopApp>| {
+        app.shared.lock().unwrap().nova_studio_shown()
+    };
+    frame(h, cx).await?;
+    anyhow::ensure!(h.update(cx, nova)?, "expected the Nova editor on entry");
+    h.update(cx, back)?;
+    anyhow::ensure!(h.update(cx, |a, _, _| a.shared.lock().unwrap().active_tool.is_none())?, "clean exit blocked");
+    h.update(cx, |a, _, cx| {
+        a.set_active_tool(Some(TitleBarTool::Appearance), cx);
+        let studio = a.shared.lock().unwrap().nova_studio.clone().unwrap();
+        studio.update(cx, |s, cx| s.open_classic(false, cx));
+    })?;
+    action(h, AppEvent::AppearanceDomainEvent(appearance_controller::Event::SetToken(
+        ThemeTone::PureWhite, "color.primary.500".into(), "#a43e6d".into(),
+    )), cx).await?;
+    let path = rt.app().paths().data_dir.join("appearance-recovery.json");
+    let recovery = fs::read(&path)?;
+    cx.update(|cx| {
+        let open = cx.global::<twilight_ui::nova::OpenNovaStudio>().0.clone();
+        open(cx);
+    });
+    frame(h, cx).await?;
+    anyhow::ensure!(h.update(cx, nova)?, "draft did not return to Nova");
+    shot(h, out, "01-nova-draft", cx)?;
+    h.update(cx, back)?;
+    frame(h, cx).await?;
+    shot(h, out, "02-leave-prompt", cx)?;
+    click(h, "theme-switch-cancel", cx)?;
+    frame(h, cx).await?;
+    anyhow::ensure!(h.update(cx, |a, _, _| {
+        let g = a.shared.lock().unwrap();
+        g.active_tool == Some(TitleBarTool::Appearance) && !g.nova_studio_shown()
+            && g.appearance_workspace.dirty && !g.appearance_workspace.pending_leave
+    })? && fs::read(&path)? == recovery, "cancel lost the editable draft");
+    h.update(cx, |a, _, cx| a.handle_appearance_domain_event(appearance_controller::Event::ToggleFullPreview(true), cx))?;
+    frame(h, cx).await?;
+    h.update(cx, |a, _, cx| a.set_active_tool(Some(TitleBarTool::Settings), cx))?;
+    frame(h, cx).await?;
+    click(h, "theme-switch-discard", cx)?;
+    frame(h, cx).await?;
+    anyhow::ensure!(h.update(cx, |a, _, _| a.shared.lock().unwrap().active_tool == Some(TitleBarTool::Settings))?
+        && !path.exists(), "discard did not resume Settings from full preview");
+
+    // Restore the file from the first edit, as on the next launch after an interruption.
+    fs::write(path.with_extension("json.bak"), &recovery)?;
+    fs::write(&path, recovery)?;
+    h.update(cx, |a, _, cx| a.set_active_tool(Some(TitleBarTool::Appearance), cx))?;
+    frame(h, cx).await?;
+    anyhow::ensure!(h.update(cx, nova)? && h.update(cx, |a, _, _| a.shared.lock().unwrap().appearance_workspace.dirty)?);
+    h.update(cx, back)?;
+    frame(h, cx).await?;
+    shot(h, out, "03-recovered-prompt", cx)?;
+    click(h, "theme-switch-discard", cx)?;
+    frame(h, cx).await?;
+    anyhow::ensure!(h.update(cx, |a, _, _| a.shared.lock().unwrap().active_tool.is_none())?
+        && !path.exists() && !path.with_extension("json.bak").exists(), "recovered draft blocked Back");
+    shot(h, out, "04-returned", cx)?;
+    Ok(())
+}
+
 fn exercise(
     h: H,
     rt: Arc<TwilightRuntime>,
@@ -366,6 +430,12 @@ fn exercise(
                 let hwnd=h.update(cx,|_,w,_|{hidden(w)?;Ok::<_,anyhow::Error>(crate::capture::extract_window_hwnd(w).unwrap().0 as usize)})??;
                 cx.background_executor().spawn(async move{super::settings_navigation_probe::size_hidden(hwnd,1264,727)}).await?;
                 eprintln!("appearance probe: main window sized");
+                if std::env::var_os("TWILIGHT_GPUI_NOVA_LEAVE").is_some() {
+                    exercise_nova_leave(h, &rt, &out, cx).await?;
+                    cx.update_window(h.into(), |_, w, _| w.remove_window())?;
+                    rt.app().prepare_shutdown()?;
+                    return Ok(());
+                }
                 if std::env::var_os("TWILIGHT_GPUI_STUDIO_RESTART").is_some() {
                     h.update(cx, |app, _, cx| app.set_active_tool(None, cx))?;
                     for _ in 0..4 { frame(h, cx).await?; }
