@@ -6,11 +6,13 @@ const { readPeImports, readPeMachine, classifyImports } = require('./pe-imports.
 
 const ASIO_HELPER_PROTOCOL_VERSION = 7
 
-function verifyAsioHelperPair(nativeDir, { spawn = spawnSync } = {}) {
-  for (const [file, architecture, machine] of [
-    ['twilight-asio-helper.exe', 'x64', 0x8664],
-    ['twilight-asio-helper-x86.exe', 'x86', 0x14c]
-  ]) {
+const ASIO_HELPERS = [
+  ['twilight-asio-helper.exe', 'x64', 0x8664],
+  ['twilight-asio-helper-x86.exe', 'x86', 0x14c]
+]
+
+function verifyAsioHelperFiles(nativeDir) {
+  for (const [file, architecture, machine] of ASIO_HELPERS) {
     const binary = join(nativeDir, file)
     assert.ok(existsSync(binary), `Missing required ASIO ${architecture} helper: ${binary}`)
     assert.equal(readPeMachine(binary), machine, `${file} must be a Windows ${architecture} PE`)
@@ -27,7 +29,15 @@ function verifyAsioHelperPair(nativeDir, { spawn = spawnSync } = {}) {
         'The x86 helper must not depend on a shared VC runtime'
       )
     }
-    const result = spawn(binary, ['--self-test'], {
+  }
+}
+
+function testAsioHelpers(nativeDir, { spawn = spawnSync, cwd, env } = {}) {
+  verifyAsioHelperFiles(nativeDir)
+  return ASIO_HELPERS.map(([file, architecture]) => {
+    const result = spawn(join(nativeDir, file), ['--self-test'], {
+      cwd,
+      env,
       encoding: 'utf8',
       windowsHide: true,
       timeout: 5000
@@ -46,7 +56,12 @@ function verifyAsioHelperPair(nativeDir, { spawn = spawnSync } = {}) {
       ASIO_HELPER_PROTOCOL_VERSION,
       `${file} is stale; rebuild and stage the engine and both ASIO helpers together`
     )
-  }
+    return info
+  })
+}
+
+function verifyAsioHelperPair(nativeDir, { spawn = spawnSync } = {}) {
+  testAsioHelpers(nativeDir, { spawn })
   const addon = join(nativeDir, 'twilight_audio_node.node')
   assert.ok(existsSync(addon), `Missing audio addon for ASIO protocol validation: ${addon}`)
   const engine = spawn(
@@ -72,4 +87,10 @@ function verifyAsioHelperPair(nativeDir, { spawn = spawnSync } = {}) {
   return { architectures: ['x64', 'x86'], protocolVersion: ASIO_HELPER_PROTOCOL_VERSION }
 }
 
-module.exports = { ASIO_HELPER_PROTOCOL_VERSION, verifyAsioHelperPair }
+module.exports = {
+  ASIO_HELPER_PROTOCOL_VERSION,
+  ASIO_HELPERS,
+  verifyAsioHelperFiles,
+  testAsioHelpers,
+  verifyAsioHelperPair
+}

@@ -7,6 +7,11 @@ const path = require('node:path')
 const os = require('node:os')
 const { spawn, spawnSync } = require('node:child_process')
 const { prepareStemZipDecoder } = require('./prepare-automix-stem-zip-decoder.cjs')
+const {
+  ASIO_HELPERS,
+  verifyAsioHelperFiles,
+  testAsioHelpers
+} = require('./verify-asio-helper-artifacts.cjs')
 
 const root = path.resolve(__dirname, '..')
 const product = 'TwilightEcho-GPUI'
@@ -20,7 +25,7 @@ const native = [
   'msvcp140.dll',
   'vcruntime140.dll',
   'vcruntime140_1.dll',
-  'twilight-asio-helper.exe',
+  ...ASIO_HELPERS.map(([file]) => file),
   'twilight-vst3-scanner.exe',
   'twilight-vst3-host.exe',
   'twilight-crash-helper.exe',
@@ -34,6 +39,14 @@ const fonts = {
   'misans/LICENSE': 'MiSans-Apache-2.0.txt',
   'PrimeIcons-LICENSE': 'PrimeIcons-MIT.txt',
   'Phosphor-LICENSE': 'Phosphor-MIT.txt'
+}
+function versionFromCargo() {
+  const manifest = fs.readFileSync(path.join(root, 'Cargo.toml'), 'utf8')
+  const workspace = /^\[workspace\.package\]\s*\n([^[]+)/m.exec(manifest)?.[1]
+  const version = /^version\s*=\s*"([^"]+)"/m.exec(workspace || '')?.[1]
+  if (!version || !/^\d+\.\d+\.\d+(?:[-+][\w.-]+)*$/.test(version))
+    throw new Error('Expected a SemVer workspace.package.version in Cargo.toml.')
+  return version
 }
 function requireFile(file) {
   const stat = fs.statSync(file, { throwIfNoEntry: false })
@@ -74,12 +87,26 @@ function stackReserveBytes(file) {
     : header.readUInt32LE(optional + 72)
 }
 
+function stageNativeAudio(audio, dest) {
+  verifyAsioHelperFiles(audio)
+  const manifest = JSON.parse(fs.readFileSync(path.join(audio, 'audio-capabilities.json'), 'utf8'))
+  for (const [file] of ASIO_HELPERS) {
+    const entry = manifest.nativeArtifacts.find((item) => item.path === file)
+    if (entry?.bytes !== fs.statSync(path.join(audio, file)).size)
+      throw new Error(`Missing or stale audio capability entry: ${file}`)
+  }
+  // Use the same staged runtime as the manifest, not older profile-root copies.
+  const files = new Set([...native, ...fs.readdirSync(audio).filter((n) => /\.(dll|exe)$/i.test(n))])
+  for (const name of files) copyFile(path.join(audio, name), path.join(dest, name))
+}
+
 async function stage(profile, dest, { portable = true } = {}) {
   const res = path.join(root, 'resources')
   const audio = path.join(profile, 'resources', 'audio-engine')
   // Models must stay next to the loaded DLL, not beside the shortcut or the CWD.
   for (const name of models) requireFile(path.join(profile, 'automix-native', name))
-  for (const name of [executable, host, pluginHost, server, ...native])
+  stageNativeAudio(audio, dest)
+  for (const name of [executable, host, pluginHost, server])
     copyFile(path.join(profile, name), path.join(dest, name))
   const reserve = stackReserveBytes(path.join(dest, executable))
   if (reserve < 8 * 1024 * 1024)
@@ -88,10 +115,6 @@ async function stage(profile, dest, { portable = true } = {}) {
         'the release build exits with STATUS_STACK_OVERFLOW before its first window. ' +
         'Rebuild so crates/twilight-app/build.rs can apply /STACK:33554432.'
     )
-  for (const name of fs
-    .readdirSync(audio)
-    .filter((n) => /\.(dll|exe)$/i.test(n) && !native.includes(n)))
-    copyFile(path.join(profile, name), path.join(dest, name))
   fs.cpSync(path.join(profile, 'automix-native'), path.join(dest, 'automix-native'), {
     recursive: true
   })
@@ -234,7 +257,8 @@ async function checkExtractedApplication(tested, clean, out) {
   env.APPDATA = path.join(clean, 'roaming')
   fs.mkdirSync(env.LOCALAPPDATA)
   fs.mkdirSync(env.APPDATA)
-  const helpers = ['twilight-asio-helper', 'twilight-vst3-scanner', 'twilight-vst3-host'].map(
+  const asio = testAsioHelpers(tested, { cwd, env })
+  const vst3 = ['twilight-vst3-scanner', 'twilight-vst3-host'].map(
     (name) => {
       const reply = JSON.parse(
         run(path.join(tested, name + '.exe'), ['--self-test'], { cwd, env, timeout: 10000 })
@@ -257,6 +281,8 @@ async function checkExtractedApplication(tested, clean, out) {
     timeout: 120000
   })
   const receipt = JSON.parse(fs.readFileSync(path.join(out, 'installation-check.json'), 'utf8'))
+  if (receipt.asioHelperProtocolVersion !== asio[0].protocolVersion)
+    throw new Error('The extracted audio engine and ASIO helpers use different protocols')
   verifyShaderDelivery(receipt)
   if (
     !receipt.hiddenWindowDrawn ||
@@ -270,7 +296,7 @@ async function checkExtractedApplication(tested, clean, out) {
   }
   if (receipt.screenshot) requireFile(path.join(out, receipt.screenshot))
   await checkExtractedServer(tested, clean, out, cwd, env)
-  return { helpers, receipt }
+  return { helpers: [...asio, ...vst3], receipt }
 }
 function verifyShaderDelivery(receipt) {
   if (receipt.shaderDelivery !== 'embedded-dxbc') {
@@ -306,7 +332,13 @@ async function packageWindows(profile, output, { manualAcceptance = false } = {}
   fs.mkdirSync(parent, { recursive: true })
   const work = fs.mkdtempSync(path.join(parent, '.gpui-package-'))
   const appDir = path.join(work, product)
-  const zip = path.join(work, product + '-windows-x64-preview.zip')
+  const version = versionFromCargo()
+  const zip = path.join(
+    work,
+    path.basename(profile) === 'release'
+      ? `${product}-${version}-x64-portable.zip`
+      : `${product}-windows-x64-preview.zip`
+  )
   const system32 = path.join(process.env.SystemRoot, 'System32')
   const tar = path.join(system32, 'tar.exe')
   await stage(profile, appDir)
@@ -321,14 +353,17 @@ async function packageWindows(profile, output, { manualAcceptance = false } = {}
     const out = path.join(work, 'verification')
     // In the normal check, --check-installation creates its own fresh directory.
     if (manualAcceptance) fs.mkdirSync(out)
-    const helpers = manualAcceptance
+    const checked = manualAcceptance
       ? null
-      : (await checkExtractedApplication(tested, clean, out)).helpers
+      : await checkExtractedApplication(tested, clean, out)
+    if (checked && (checked.receipt.appVersion !== version || !checked.receipt.previewPackage))
+      throw new Error('Extracted portable application version or profile mode does not match the package')
     fs.writeFileSync(
       path.join(out, 'archive.json'),
       JSON.stringify(
         {
           profile: path.basename(profile),
+          version,
           archive: path.basename(zip),
           sizeBytes: fs.statSync(zip).size,
           files: payloadFiles,
@@ -338,7 +373,7 @@ async function packageWindows(profile, output, { manualAcceptance = false } = {}
           acceptance: manualAcceptance ? 'pending-manual' : 'development-check-passed',
           applicationExecuted: !manualAcceptance,
           systemOnlyPath: !manualAcceptance,
-          helpers
+          helpers: checked?.helpers ?? null
         },
         null,
         2
@@ -379,7 +414,9 @@ if (require.main === module) {
 }
 
 module.exports = {
+  versionFromCargo,
   stage,
+  stageNativeAudio,
   checkExtractedApplication,
   checkExtractedServer,
   run,
