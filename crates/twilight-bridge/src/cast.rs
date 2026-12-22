@@ -807,6 +807,54 @@ pub fn build_mdns_ptr_query(service: &str) -> Vec<u8> {
     pkt
 }
 
+const TWILIGHT_CORE_SERVICE: &str = "_twilight-core._tcp.local";
+
+/// Service instance and host names a Core is advertised under.
+fn twilight_core_mdns_names(server_id: &str) -> (String, String) {
+    let short_id = &server_id[..server_id.len().min(8)];
+    (
+        format!("Twilight {short_id}.{TWILIGHT_CORE_SERVICE}"),
+        format!("twilight-{server_id}.local"),
+    )
+}
+
+/// Whether an mDNS packet asks for a record of [`build_twilight_core_mdns_response`].
+///
+/// Responses never do. They carry the same names, and a host also receives its own multicasts,
+/// so answering a response would never end.
+#[must_use]
+pub(crate) fn is_twilight_core_mdns_query(msg: &[u8], server_id: &str) -> bool {
+    // The response bit and the opcode are zero in a standard query.
+    if msg.len() < 12 || msg[2] & 0xf8 != 0 {
+        return false;
+    }
+    let (instance_name, host_name) = twilight_core_mdns_names(server_id);
+    let mut offset = 12;
+    for _ in 0..u16::from_be_bytes([msg[4], msg[5]]) {
+        let (name, after_name) = read_dns_name(msg, offset);
+        let Some(&[type_hi, type_lo, class_hi, class_lo]) =
+            msg.get(after_name..).and_then(|rest| rest.first_chunk::<4>())
+        else {
+            return false;
+        };
+        offset = after_name + 4;
+        let qtype = u16::from_be_bytes([type_hi, type_lo]);
+        // The top bit of the class only asks for a unicast reply.
+        let qclass = u16::from_be_bytes([class_hi, class_lo]) & 0x7fff;
+        let asks_for = |owner: &str, types: &[u16]| {
+            name.eq_ignore_ascii_case(owner) && (qtype == 255 || types.contains(&qtype))
+        };
+        if matches!(qclass, 1 | 255)
+            && (asks_for(TWILIGHT_CORE_SERVICE, &[12 /* PTR */])
+                || asks_for(&instance_name, &[16 /* TXT */, 33 /* SRV */])
+                || asks_for(&host_name, &[1 /* A */]))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Builds an mDNS authoritative response packet announcing `_twilight-core._tcp.local` with
 /// PTR + SRV + TXT (`id`, `name`, `v=1`, `bridge=1`, `pair=<pairing_mode>`) + A record.
 #[must_use]
@@ -817,10 +865,7 @@ pub fn build_twilight_core_mdns_response(
     pairing_mode: &str,
     ipv4: Ipv4Addr,
 ) -> Vec<u8> {
-    let service_type = "_twilight-core._tcp.local";
-    let short_id = &server_id[..server_id.len().min(8)];
-    let instance_name = format!("Twilight {short_id}.{service_type}");
-    let host_name = format!("twilight-{server_id}.local");
+    let (instance_name, host_name) = twilight_core_mdns_names(server_id);
 
     let mut pkt = Vec::with_capacity(256);
     pkt.extend_from_slice(&[
@@ -833,7 +878,7 @@ pub fn build_twilight_core_mdns_response(
     ]);
 
     // 1. PTR
-    write_dns_rr_header(&mut pkt, service_type, 12, 0x0001, 120);
+    write_dns_rr_header(&mut pkt, TWILIGHT_CORE_SERVICE, 12, 0x0001, 120);
     let mut ptr_rdata = Vec::new();
     write_dns_name(&mut ptr_rdata, &instance_name);
     pkt.extend_from_slice(&(ptr_rdata.len() as u16).to_be_bytes());
