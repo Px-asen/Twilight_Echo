@@ -1238,20 +1238,27 @@ pub struct LiquidGlassSurface {
     params: Mutex<LiquidGlassSurfaceParams>,
     #[cfg(windows)]
     renderer: Mutex<Option<Dx11LiquidGlassRenderer>>,
-    dx11_sampled_luminance: Mutex<Option<f64>>,
+    backdrop_luminance: Arc<Mutex<Option<f64>>>,
     #[cfg(windows)]
     last_backdrop_sample: Mutex<Option<std::time::Instant>>,
+    #[cfg(not(windows))]
+    adaptation: Arc<crate::portable::liquid_glass::GlassAdaptation>,
 }
 
 impl LiquidGlassSurface {
     pub fn new(params: LiquidGlassSurfaceParams) -> Self {
+        let backdrop_luminance = Arc::new(Mutex::new(None));
         Self {
             params: Mutex::new(params),
             #[cfg(windows)]
             renderer: Mutex::new(None),
-            dx11_sampled_luminance: Mutex::new(None),
             #[cfg(windows)]
             last_backdrop_sample: Mutex::new(None),
+            #[cfg(not(windows))]
+            adaptation: Arc::new(crate::portable::liquid_glass::GlassAdaptation::new(
+                backdrop_luminance.clone(),
+            )),
+            backdrop_luminance,
         }
     }
 
@@ -1264,7 +1271,7 @@ impl LiquidGlassSurface {
         self.params
             .lock()
             .sampled_luminance
-            .or(*self.dx11_sampled_luminance.lock())
+            .or(*self.backdrop_luminance.lock())
     }
 
     /// Evaluates sampled backdrop environment classification from RGBA8 backdrop pixels.
@@ -1275,7 +1282,7 @@ impl LiquidGlassSurface {
         } else {
             let env = analyze_liquid_glass_pixels(rgba_pixels, is_dark);
             self.params.lock().sampled_luminance = Some(env.luminance);
-            *self.dx11_sampled_luminance.lock() = Some(env.luminance);
+            *self.backdrop_luminance.lock() = Some(env.luminance);
             env
         }
     }
@@ -1283,18 +1290,13 @@ impl LiquidGlassSurface {
 
 #[cfg(not(windows))]
 impl gpui::CustomGpuSurface for LiquidGlassSurface {
+    fn needs_backdrop(&self) -> bool {
+        true
+    }
+
     fn paint_gpui(&self, w: &mut gpui::Window, bounds: gpui::Bounds<gpui::Pixels>, corners: gpui::Corners<gpui::Pixels>) {
-        use gpui::{Rgba, fill, linear_color_stop, linear_gradient};
-        let params = self.params.lock();
-        let (tone, theme) = params.settings.resolve_active_theme(params.app_tone, params.sampled_luminance);
-        let [r, g, b] = params.tint_override.unwrap_or(if tone == MaterialTone::Light { [1.; 3] } else { [0.08, 0.09, 0.11] });
-        let tint = Rgba { r, g, b, a: (0.46 + theme.tint_opacity / 100.).min(1.) };
-        let sheen = theme.specular_opacity / 100.;
-        let angle = if params.settings.follow_pointer { params.pointer.highlight_angle_deg() } else { DEFAULT_SPECULAR_ANGLE_DEG };
-        w.paint_quad(fill(bounds, tint).corner_radii(corners));
-        w.paint_quad(fill(bounds, linear_gradient(angle, linear_color_stop(gpui::hsla(0.,0.,1.,0.16 * sheen), 0.),
-            linear_color_stop(gpui::hsla(0.,0.,1.,0.), 0.72))).corner_radii(corners)
-            .border_widths(gpui::px(1. / w.scale_factor())).border_color(gpui::hsla(0.,0.,1.,0.33 * sheen)));
+        let params = self.params.lock().clone();
+        crate::portable::liquid_glass::paint(&params, &self.adaptation, w, bounds, corners);
     }
 }
 
@@ -1335,7 +1337,7 @@ impl CustomGpuSurface for LiquidGlassSurface {
             .is_none_or(|r| !same_com_device(&r.device, ctx.device));
         if recreate {
             *renderer_guard = Some(Dx11LiquidGlassRenderer::new(&device)?);
-            *self.dx11_sampled_luminance.lock() = None;
+            *self.backdrop_luminance.lock() = None;
             *self.last_backdrop_sample.lock() = None;
         }
         let renderer = renderer_guard.as_mut().expect("renderer initialized");
@@ -1349,7 +1351,7 @@ impl CustomGpuSurface for LiquidGlassSurface {
                         rgba.as_raw(),
                         params.app_tone == MaterialTone::Dark,
                     );
-                    *self.dx11_sampled_luminance.lock() = Some(env.luminance);
+                    *self.backdrop_luminance.lock() = Some(env.luminance);
                 }
             } else {
                 let mut last = self.last_backdrop_sample.lock();
@@ -1358,7 +1360,7 @@ impl CustomGpuSurface for LiquidGlassSurface {
                     let _ = renderer.submit_backdrop_sample(&context, &backdrop_srv, ctx);
                 }
             }
-            *self.dx11_sampled_luminance.lock()
+            *self.backdrop_luminance.lock()
         } else {
             None
         };

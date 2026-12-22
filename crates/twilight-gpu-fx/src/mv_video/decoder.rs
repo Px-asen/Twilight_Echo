@@ -27,10 +27,11 @@ unsafe extern "C" fn read_at(source:*mut c_void,offset:i64,buffer:*mut u8,len:c_
     -1
 }
 unsafe extern "C" {
-    fn te_movie_open(movie:*mut *mut c_void,source:*mut c_void,read:unsafe extern "C" fn(*mut c_void,i64,*mut u8,c_int)->c_int,length:i64,width:*mut c_int,height:*mut c_int,duration:*mut f64)->c_int;
+    fn te_movie_open(movie:*mut *mut c_void,source:*mut c_void,read:unsafe extern "C" fn(*mut c_void,i64,*mut u8,c_int)->c_int,length:i64,hardware:c_int,width:*mut c_int,height:*mut c_int,duration:*mut f64)->c_int;
     fn te_movie_close(movie:*mut c_void);
     fn te_movie_next(movie:*mut c_void,width:*mut c_int,height:*mut c_int,pts:*mut f64,duration:*mut f64)->c_int;
     fn te_movie_seek(movie:*mut c_void,seconds:f64)->c_int;
+    fn te_movie_accelerator(movie:*const c_void)->*const c_char;
     fn te_movie_bgra(movie:*mut c_void,dst:*mut u8,len:usize)->c_int;
     fn av_strerror(code:c_int,text:*mut c_char,length:usize)->c_int;
 }
@@ -46,8 +47,12 @@ impl Drop for MvVideoDecoder {
 }
 impl std::fmt::Debug for MvVideoDecoder {
     fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result {
-        f.debug_struct("MvVideoDecoder").field("width",&self.width).field("height",&self.height).field("duration_seconds",&self.duration_seconds).finish_non_exhaustive()
+        f.debug_struct("MvVideoDecoder").field("width",&self.width).field("height",&self.height).field("duration_seconds",&self.duration_seconds).field("is_hardware_accelerated",&self.is_hardware_accelerated).finish_non_exhaustive()
     }
+}
+/// `TWILIGHT_VIDEO_DECODER=software` keeps a faulty graphics driver out of playback.
+fn hardware_allowed()->bool {
+    std::env::var_os("TWILIGHT_VIDEO_DECODER").is_none_or(|mode|mode!="software")
 }
 impl MvVideoDecoder {
     fn check(&mut self,code:i32)->Result<()> {
@@ -74,7 +79,7 @@ impl MvVideoDecoder {
         ensure!(len>0,"empty video stream");
         let mut d=Self{movie:std::ptr::null_mut(),source:Box::new(Source{stream,failure:None}),width:0,height:0,stride:0,duration_seconds:0.,is_hardware_accelerated:false};
         let (mut w,mut h)=(0,0);
-        let code=unsafe{te_movie_open(&mut d.movie,std::ptr::from_mut(&mut *d.source).cast(),read_at,len,&mut w,&mut h,&mut d.duration_seconds)};
+        let code=unsafe{te_movie_open(&mut d.movie,std::ptr::from_mut(&mut *d.source).cast(),read_at,len,c_int::from(hardware_allowed()),&mut w,&mut h,&mut d.duration_seconds)};
         d.check(code).context("opening movie")?;
         d.set_dimensions(w,h)?;
         Ok(d)
@@ -90,6 +95,17 @@ impl MvVideoDecoder {
         self.check(code).context("decoding movie")?;
         if code==0{return Ok(None);}
         self.set_dimensions(w,h)?;
+        let accelerator=unsafe{te_movie_accelerator(self.movie)};
+        let accelerated=!accelerator.is_null();
+        if accelerated!=self.is_hardware_accelerated {
+            self.is_hardware_accelerated=accelerated;
+            if accelerated {
+                let name=unsafe{CStr::from_ptr(accelerator)}.to_string_lossy();
+                tracing::info!(%name,width=w,height=h,"decoding video on the GPU");
+            } else {
+                tracing::warn!("the GPU stopped decoding this video, continuing on the CPU");
+            }
+        }
         let len=(self.stride*self.height) as usize;
         // libswscale SIMD kernels can write a few extra bytes past the final scanline.
         let mut data=Arc::<[u8]>::new_uninit_slice(len+64);

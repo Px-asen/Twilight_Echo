@@ -79,6 +79,8 @@ pub fn check(out: PathBuf) -> anyhow::Result<()> {
         tae::automix::resolve_7za_exe(),
         &res.join("automix-stems").join(if cfg!(windows) { "7za.exe" } else { "7zz" }),
     )?;
+    #[cfg(target_os = "linux")]
+    ensure!(root.join("twilight-webview").is_file(), "the embedded browser helper is missing from the package");
     for name in [
         "plugin-index/plugins.json",
         "plugin-index/trusted-publishers.json",
@@ -203,6 +205,7 @@ pub fn check(out: PathBuf) -> anyhow::Result<()> {
     {
         report["shaderDelivery"] = json!(if cfg!(target_os = "macos") { "embedded-metallib" } else { "embedded-wgsl" });
     }
+    report["embeddedBrowser"] = json!(twilight_win32::webview_host::is_webview2_available());
     report["screenshot"] = json!("window.png");
     fs::write(
         out.join("installation-check.json"),

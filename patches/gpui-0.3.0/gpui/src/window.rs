@@ -4515,7 +4515,7 @@ impl Window {
                 if custom.needs_follow_up_frame())
         }));
         #[cfg(not(target_os = "windows"))]
-        self.needs_present.set(false);
+        self.needs_present.set(self.rendered_frame.scene.is_adapting_to_backdrop());
         profiling::finish_frame!();
     }
 
@@ -6586,7 +6586,7 @@ impl Window {
         bounds: Bounds<Pixels>,
         image_buffer: CFRetained<CVPixelBuffer>,
     ) {
-        use crate::PaintSurface;
+        use crate::{PaintSurface, PaintSurfaceSource};
 
         self.invalidator.debug_assert_paint();
 
@@ -6596,7 +6596,41 @@ impl Window {
             order: 0,
             bounds,
             content_mask,
-            image_buffer,
+            corner_radii: Corners::default(),
+            source: PaintSurfaceSource::CoreVideo(image_buffer),
+        });
+    }
+
+    /// Replaces the pixels already painted within `bounds` with an effect
+    /// computed from them. Lengths in `effect` are device pixels.
+    ///
+    /// This method should only be called as part of the paint phase of element drawing.
+    #[cfg(not(target_os = "windows"))]
+    pub fn paint_backdrop(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        effect: crate::BackdropEffect,
+    ) {
+        use crate::{PaintBackdrop, PaintSurface, PaintSurfaceSource};
+
+        self.invalidator.debug_assert_paint();
+
+        if bounds.size.width <= Pixels::ZERO || bounds.size.height <= Pixels::ZERO {
+            return;
+        }
+        let opacity = self.element_opacity();
+        let corner_radii = corner_radii
+            .clamp_radii_for_quad_size(bounds.size)
+            .scale(self.scale_factor());
+        let bounds = self.snap_bounds(bounds);
+        let content_mask = self.snapped_content_mask();
+        self.next_frame.scene.insert_primitive(PaintSurface {
+            order: 0,
+            bounds,
+            content_mask,
+            corner_radii,
+            source: PaintSurfaceSource::Backdrop(PaintBackdrop { effect, opacity }),
         });
     }
 

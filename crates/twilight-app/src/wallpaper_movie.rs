@@ -214,6 +214,19 @@ impl Drop for ActiveWebWallpaper {
     }
 }
 
+impl ActiveWebWallpaper {
+    /// The newest decoded picture: width, height, pixels and whether they are BGRA.
+    fn latest_pixels(&self) -> Option<(u32, u32, Arc<[u8]>, bool)> {
+        let decoded = self.decode_rx.try_iter().last().map(|(w, h, pixels)| (w, h, pixels, false));
+        // The interface shows an interactive page itself; the wallpaper keeps its last picture.
+        #[cfg(unix)]
+        if !self.interactive && let Some(frame) = self.handle.take_frame() {
+            return Some((frame.width, frame.height, frame.bgra, true));
+        }
+        decoded
+    }
+}
+
 fn spawn_png_decoder_worker() -> (mpsc::SyncSender<Vec<u8>>, mpsc::Receiver<(u32, u32, Arc<[u8]>)>) {
     let (in_tx, in_rx) = mpsc::sync_channel::<Vec<u8>>(1);
     let (out_tx, out_rx) = mpsc::sync_channel::<(u32, u32, Arc<[u8]>)>(1);
@@ -395,11 +408,15 @@ impl TwilightDesktopApp {
             if local {let toggles=take_wallpaper_coverage_toggles();if !toggles.is_empty(){let values:serde_json::Map<String,serde_json::Value>=toggles.into_iter().map(|v|match v{WallpaperCoverageToggle::MiniCover(v)=>("miniCover".into(),v.into()),WallpaperCoverageToggle::PlaybackBg(v)=>("playbackBg".into(),v.into())}).collect();if let Some(rt)=self.runtime.clone(){gpui_tokio::Tokio::spawn(cx,async move{let _=rt.invoke_plugin_command(twilight_core::twilight_plugins::runtime::wallpaper::ID,"we.appearance.coverage",&[values.into()]).await;}).detach();}}}
             if native_page::tick(self,cx) {
                 self.plugins_domain.wallpaper=None;
+                #[cfg(target_os="linux")]
+                self.sync_wallpaper_page(cx);
                 return;
             }
             if let Some(clip)=self.runtime.as_ref().and_then(|r|r.plugin_manager().wallpaper_snapshot()).flatten(){
                 self.tick_local_video_coverage(&clip,cx);
             }else{self.tick_wallpaper_engine_bridge(cx);}
+            #[cfg(target_os="linux")]
+            self.sync_wallpaper_page(cx);
         }
 
         let Some(snap) = self
@@ -507,6 +524,70 @@ impl TwilightDesktopApp {
         let video=self.plugins_domain.wallpaper.as_ref().filter(|v|v.layout.as_ref().is_some_and(|l|l.mini_cover)).map(|v|v.surface.clone());
         let surface=native_page::surface().or(video).or_else(||WE_BRIDGE.with(|c|{let b=c.borrow();b.webview.as_ref().filter(|w|w.has_frame&&b.confirmed_mini_cover).map(|w|w.surface.clone())}));
         let _=handle.update(cx,|mini,_,cx|{if mini.update_wallpaper(surface.as_ref()){cx.notify()}});
+    }
+    /// Lets the interface draw and drive the wallpaper page while the user works in it.
+    #[cfg(target_os = "linux")]
+    fn sync_wallpaper_page(&mut self, cx: &mut Context<Self>) {
+        let view = native_page::interactive_view().or_else(|| {
+            WE_BRIDGE.with(|cell| {
+                let state = cell.borrow();
+                state.webview.as_ref().filter(|w| w.interactive && w.visible).map(|w| w.handle.view().clone())
+            })
+        });
+        let shown = self.shell.read(cx).wallpaper_page.as_ref().map(|(page, _)| page.clone());
+        let current = match (&view, &shown) {
+            (None, None) => true,
+            (Some(view), Some(page)) => page.shows(view),
+            _ => false,
+        };
+        if !current {
+            self.shell.update(cx, |shell, cx| {
+                shell.wallpaper_page =
+                    view.map(|view| (twilight_shell::remote_page::RemotePage::new(view), cx.focus_handle()));
+                cx.notify();
+            });
+        }
+    }
+    /// Moves the wallpaper page into the window while the user works in it, and back afterwards.
+    #[cfg(target_os = "macos")]
+    pub(super) fn sync_wallpaper_page(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        use twilight_win32::webview_host::NativePage;
+        thread_local! {static SHOWN: RefCell<Option<Arc<NativePage>>> = const { RefCell::new(None) };}
+        if self.is_tour_mode {
+            return;
+        }
+        let page = native_page::interactive_page().or_else(|| {
+            WE_BRIDGE.with(|cell| {
+                let state = cell.borrow();
+                state.webview.as_ref().filter(|w| w.interactive && w.visible).map(|w| w.handle.page().clone())
+            })
+        });
+        let shown = SHOWN.with(|shown| shown.borrow().clone());
+        if page.as_ref().map(|p| p.id()) == shown.as_ref().map(|p| p.id()) {
+            return;
+        }
+        // The view has to leave the window before its host takes it back.
+        self.shell.update(cx, |shell, cx| {
+            shell.wallpaper_page = None;
+            cx.notify();
+        });
+        if let Some(shown) = shown {
+            shown.give_back();
+        }
+        let view = page.as_ref().and_then(|page| page.lend()).and_then(|view| {
+            // SAFETY: The page was just taken out of its host's window, and the host leaves it
+            // alone until it is given back above.
+            unsafe { gpui::NativeView::new(view, window, cx) }
+                .inspect_err(|error| tracing::warn!(%error, "interactive wallpaper cannot be shown"))
+                .ok()
+        });
+        if let Some(view) = view {
+            self.shell.update(cx, |shell, cx| {
+                shell.wallpaper_page = Some(view);
+                cx.notify();
+            });
+        }
+        SHOWN.with(|shown| *shown.borrow_mut() = page);
     }
     fn tick_wallpaper_engine_bridge(&mut self, cx: &mut Context<Self>) {
         let mut need_notify = false;
@@ -923,19 +1004,16 @@ impl TwilightDesktopApp {
                         let _ = tx.try_send(png_bytes);
                     }
 
-                    let mut latest_rgba: Option<(u32, u32, Arc<[u8]>)> = None;
-                    while let Ok(decoded) = active_web.decode_rx.try_recv() {
-                        latest_rgba = Some(decoded);
-                    }
-                    let got_new_frame = latest_rgba.is_some();
-                    if let Some((w, h, pixels)) = latest_rgba {
+                    let latest = active_web.latest_pixels();
+                    let got_new_frame = latest.is_some();
+                    if let Some((w, h, pixels, is_bgra)) = latest {
                         active_web
                             .surface
                             .set_picture(Some(MvDecodedPixels::Rgba(SurfaceRgbaFrame {
                                 width: w,
                                 height: h,
                                 pixels,
-                                is_bgra: false,
+                                is_bgra,
                                 opacity: 1.0,
                                 uv_origin: [0.0, 0.0],
                                 uv_size: [1.0, 1.0],

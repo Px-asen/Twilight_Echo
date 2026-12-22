@@ -1970,6 +1970,7 @@ checksum = "1e0e367e4e7da84520dedcac1901e4da967309406d1e51017ae1abfb97adbd38"
 dependencies = [
  "bitflags 2.13.2",
  "block2 0.6.2",
+ "libc",
  "objc2 0.6.5",
 ]
 
@@ -5429,6 +5430,7 @@ dependencies = [
  "block2 0.6.2",
  "objc2 0.6.5",
  "objc2-core-foundation",
+ "objc2-core-graphics",
  "objc2-foundation 0.3.2",
  "objc2-quartz-core 0.3.2",
  "objc2-uniform-type-identifiers",
@@ -5655,6 +5657,20 @@ dependencies = [
  "bitflags 2.13.2",
  "block2 0.6.2",
  "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+]
+
+[[package]]
+name = "objc2-web-kit"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b2e5aaab980c433cf470df9d7af96a7b46a9d892d521a2cbbb2f8a4c16751e7f"
+dependencies = [
+ "bitflags 2.13.2",
+ "block2 0.6.2",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
  "objc2-foundation 0.3.2",
 ]
 
@@ -9260,6 +9276,7 @@ dependencies = [
  "twilight-gpu-fx",
  "twilight-theme",
  "twilight-ui",
+ "twilight-win32",
 ]
 
 [[package]]
@@ -9301,18 +9318,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "twilight-webview"
+version = "1.0.0"
+dependencies = [
+ "cc",
+ "pkg-config",
+]
+
+[[package]]
 name = "twilight-win32"
 version = "1.0.0"
 dependencies = [
  "ashpd 0.13.13",
  "base64 0.22.1",
+ "block2 0.6.2",
  "crossbeam-channel",
+ "dispatch2",
  "futures-util",
  "global-hotkey",
  "hex",
  "image",
  "ksni",
  "libc",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-foundation 0.3.2",
+ "objc2-web-kit",
  "parking_lot",
  "reqwest",
  "serde",

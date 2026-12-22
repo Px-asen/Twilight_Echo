@@ -65,6 +65,8 @@ impl TwilightDesktopApp {
         self.tick_shell_notices(cx);
         wallpaper_movie::webview_experience::tick(self, window, cx);
         self.tick_wallpaper_movie(cx);
+        #[cfg(target_os = "macos")]
+        self.sync_wallpaper_page(window, cx);
         if !self.is_tour_mode
             && let Some(rt) = self.runtime.as_ref()
             && (self.dynamic_island_win.is_some() || rt.experience_host().overlay_visible())

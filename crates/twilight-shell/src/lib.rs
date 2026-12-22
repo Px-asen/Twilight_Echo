@@ -12,6 +12,8 @@ pub mod hifi_output;
 mod hifi_surface;
 pub mod hub_pages;
 pub mod html_experience;
+#[cfg(target_os = "linux")]
+pub mod remote_page;
 pub mod metrics;
 pub mod player_bar;
 pub mod shell_grid;
@@ -120,6 +122,11 @@ pub struct AppShellView {
     pub default_home_ambient_allowed:bool,
     pub background_image: Option<String>,
     pub wallpaper_video:Option<Arc<twilight_gpu_fx::MvVideoSurface>>,
+    /// The interactive wallpaper, placed over the content exactly where Windows puts its child window.
+    #[cfg(target_os="linux")]
+    pub wallpaper_page:Option<(std::rc::Rc<remote_page::RemotePage>,gpui::FocusHandle)>,
+    #[cfg(target_os="macos")]
+    pub wallpaper_page:Option<gpui::NativeView>,
     pub background_bitmap: Option<WallpaperImageBitmap>,
     pub background_effect: twilight_theme::AppBackgroundEffect,
     sidebar_motion: sidebar_motion::SidebarMotion,
@@ -198,6 +205,8 @@ impl AppShellView {
             background_color: None,default_home_ambient_allowed:true,
             background_image: None,
             wallpaper_video:None,
+            #[cfg(any(target_os="linux",target_os="macos"))]
+            wallpaper_page:None,
             background_bitmap: None,
             background_effect: twilight_theme::AppBackgroundEffect::default(),
             sidebar_motion: Default::default(),
@@ -1162,6 +1171,19 @@ impl Render for AppShellView {
         }
 
         // Fixed 40px custom chrome TitleBar at top edge (or custom Workshop grid slot).
+        #[cfg(target_os="linux")]
+        if let Some((page,focus))=&self.wallpaper_page {
+            let picture=remote_page::picture(page,focus,window,cx);
+            root=root.child(remote_page::keyboard(div().id("wallpaper-page").track_focus(focus).absolute()
+                .left(px(geom.content_rect.x)).top(px(geom.content_rect.y)).w(px(geom.content_rect.width)).h(px(geom.content_rect.height))
+                .occlude().child(picture),page));
+        }
+        #[cfg(target_os="macos")]
+        if let Some(page)=&self.wallpaper_page {
+            root=root.child(div().absolute()
+                .left(px(geom.content_rect.x)).top(px(geom.content_rect.y)).w(px(geom.content_rect.width)).h(px(geom.content_rect.height))
+                .child(page.clone()));
+        }
         let show_titlebar = !self.model.window.hides_chrome();
         if show_titlebar && self.model.active_page_id != "workshop-preview-player" && show_layer(ShellPreviewLayer::Title) {
             if let Some(ref grid) = geom.custom_grid

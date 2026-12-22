@@ -185,53 +185,60 @@ mod apple_build {
             OsString::from(sdk)
         };
 
-        let shader_path = "./src/shaders.metal";
         let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
-        let air_output_path = out_dir.join("shaders.air");
         let metallib_output_path = out_dir.join("shaders.metallib");
-        println!("cargo:rerun-if-changed={}", shader_path);
+        let compile = |name: &str, header: Option<&Path>| {
+            let shader_path = format!("./src/{name}.metal");
+            println!("cargo:rerun-if-changed={shader_path}");
 
-        // The metal compiler records the resolved absolute path of its input
-        // unconditionally. Compile a copy staged in OUT_DIR so the recorded
-        // location is the build's canonical output directory, never the
-        // checkout (corgi rejects artifacts that embed the build path).
-        let staged_shader_path = out_dir.join("shaders.metal");
-        std::fs::copy(shader_path, &staged_shader_path).unwrap();
+            // The metal compiler records the resolved absolute path of its input
+            // unconditionally. Compile a copy staged in OUT_DIR so the recorded
+            // location is the build's canonical output directory, never the
+            // checkout (corgi rejects artifacts that embed the build path).
+            let staged_shader_path = out_dir.join(format!("{name}.metal"));
+            std::fs::copy(shader_path, &staged_shader_path).unwrap();
 
-        // When targeting macOS 12+, both `metal` and `metallib` also record
-        // their working directory in the metallib. Run them from OUT_DIR so
-        // that path isn't the checkout either.
-        let output = Command::new("xcrun")
-            .current_dir(&out_dir)
-            .arg("-sdk")
-            .arg(&sdk)
-            .args([
-                "metal",
-                "-gline-tables-only",
-                minimum_version_argument,
-                "-MO",
-                "-c",
-            ])
-            .arg(&staged_shader_path)
-            .args(["-include", header_path.to_str().unwrap(), "-o"])
-            .arg(&air_output_path)
-            .output()
-            .unwrap();
-
-        if !output.status.success() {
-            println!(
-                "cargo::error=metal shader compilation failed:\n{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            process::exit(1);
-        }
+            // When targeting macOS 12+, both `metal` and `metallib` also record
+            // their working directory in the metallib. Run them from OUT_DIR so
+            // that path isn't the checkout either.
+            let air_output_path = out_dir.join(format!("{name}.air"));
+            let mut command = Command::new("xcrun");
+            command
+                .current_dir(&out_dir)
+                .arg("-sdk")
+                .arg(&sdk)
+                .args([
+                    "metal",
+                    "-gline-tables-only",
+                    minimum_version_argument,
+                    "-MO",
+                    "-c",
+                ])
+                .arg(&staged_shader_path);
+            if let Some(header) = header {
+                command.arg("-include").arg(header);
+            }
+            let output = command.arg("-o").arg(&air_output_path).output().unwrap();
+            if !output.status.success() {
+                println!(
+                    "cargo::error=metal shader compilation failed:\n{}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                process::exit(1);
+            }
+            air_output_path
+        };
+        let air_output_paths = [
+            compile("shaders", Some(header_path)),
+            compile("backdrop", None),
+        ];
 
         let output = Command::new("xcrun")
             .current_dir(&out_dir)
             .arg("-sdk")
             .arg(&sdk)
             .arg("metallib")
-            .arg(&air_output_path)
+            .args(&air_output_paths)
             .arg("-o")
             .arg(metallib_output_path)
             .output()
@@ -245,7 +252,9 @@ mod apple_build {
             process::exit(1);
         }
 
-        // Nothing reads the .air intermediate after this point.
-        std::fs::remove_file(&air_output_path).unwrap();
+        // Nothing reads the .air intermediates after this point.
+        for air_output_path in &air_output_paths {
+            std::fs::remove_file(air_output_path).unwrap();
+        }
     }
 }

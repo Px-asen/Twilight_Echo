@@ -13,6 +13,7 @@ members = [
     "crates/twilight-plugins",
     "crates/twilight-bridge",
     "crates/twilight-win32",
+    "crates/twilight-webview",
     "crates/twilight-model",
     "crates/twilight-core",
     "crates/twilight-shell",

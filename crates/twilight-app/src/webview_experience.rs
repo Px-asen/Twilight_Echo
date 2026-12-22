@@ -235,6 +235,13 @@ pub(in crate::app_controller) fn tick(app: &mut TwilightDesktopApp, window:&mut 
     });
 }
 
+/// On macOS the page's own view is what takes the keyboard.
+#[cfg(target_os = "macos")]
+fn focus_native(mount:&Mount,window:&mut Window,cx:&mut Context<TwilightDesktopApp>) {
+    use gpui::Focusable;
+    if let Some(page)=mount.native.borrow().as_ref(){window.focus(&page.focus_handle(cx),cx);}
+}
+
 fn set_mount_status(mount:&Mount,plugin_id:&str,experience_id:&str,status:HtmlBridgeSessionStatus) {
     *mount.status.borrow_mut()=status.clone();
     set_html_bridge_status(plugin_id,experience_id,status);
@@ -277,6 +284,8 @@ fn tick_mount(app:&mut TwilightDesktopApp,window:&mut Window,cx:&mut Context<Twi
                         && let Some(handle) = sess.handle.as_ref()
                     {
                         handle.send(WebViewHostCommand::Focus);
+                        #[cfg(target_os = "macos")]
+                        focus_native(mount,window,cx);
                     }
                 }
                 "relaunch" => {
@@ -298,7 +307,14 @@ fn tick_mount(app:&mut TwilightDesktopApp,window:&mut Window,cx:&mut Context<Twi
                     &plugin_id,
                     &experience_id,
                     HtmlBridgeSessionStatus::Unavailable(
-                        "系统未安装 WebView2 运行时，无法打开隔离 HTML 体验".into(),
+                        if cfg!(windows) {
+                            "系统未安装 WebView2 运行时，无法打开隔离 HTML 体验"
+                        } else if cfg!(target_os = "macos") {
+                            "网页内容已通过环境变量停用，无法打开 HTML 体验"
+                        } else {
+                            "需要安装 WebKitGTK 4.1 才能打开 HTML 体验"
+                        }
+                        .into(),
                     ),
                 );
                 *guard = Some(ActiveHtmlSession {
@@ -415,6 +431,21 @@ fn tick_mount(app:&mut TwilightDesktopApp,window:&mut Window,cx:&mut Context<Twi
                     };
                     match spawn_isolated_experience_webview(spec) {
                         Ok(handle) => {
+                            #[cfg(target_os = "linux")]
+                            {
+                                *mount.remote.borrow_mut() =
+                                    Some(twilight_shell::remote_page::RemotePage::new(handle.view().clone()));
+                            }
+                            #[cfg(target_os = "macos")]
+                            {
+                                *mount.native.borrow_mut() = handle.page().lend().and_then(|view| {
+                                    // SAFETY: A new page is in no window yet, and its host leaves it
+                                    // alone from now on.
+                                    unsafe { gpui::NativeView::new(view, window, cx) }
+                                        .inspect_err(|error| tracing::warn!(%error, "plugin page cannot be shown"))
+                                        .ok()
+                                });
+                            }
                             sess.handle = Some(handle);
                             set_mount_status(mount,
                                 &sess.plugin_id,
@@ -452,7 +483,11 @@ fn tick_mount(app:&mut TwilightDesktopApp,window:&mut Window,cx:&mut Context<Twi
         if sess.placement != Some(placement) {
             handle.send(WebViewHostCommand::Place(placement));sess.placement=Some(placement);
         }
-        if let Some(backward)=mount.focus_request.take(){handle.send(WebViewHostCommand::FocusFromTab{backward});}
+        if let Some(backward)=mount.focus_request.take(){
+            handle.send(WebViewHostCommand::FocusFromTab{backward});
+            #[cfg(target_os = "macos")]
+            focus_native(mount,window,cx);
+        }
         let mut closed_by_host = false;
         while let Some(ev) = handle.try_recv() {
             match ev {

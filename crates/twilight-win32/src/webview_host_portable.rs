@@ -1,9 +1,28 @@
-//! Browser host selection for Unix desktops.
+//! Browser host selection for Unix desktops: WebKitGTK in a helper process on Linux, `WKWebView`
+//! on macOS. Both serve the same policy as WebView2 does on Windows.
+use crate::error::Win32Result;
 pub use crate::webview_protocol::*;
-use crate::error::{Win32Error, Win32Result};
-use crate::locale::active_locale;
-pub fn is_webview2_available() -> bool { false }
-pub fn open_external_https_url(raw: &str) -> bool { validate_external_https_url(raw) && crate::window_ops::open_external_url(raw).is_ok() }
-pub fn find_current_thread_main_window() -> Option<isize> { None }
-pub fn spawn_isolated_experience_webview(_spec: IsolatedWebViewSpec) -> Win32Result<IsolatedWebViewHandle> { Err(Win32Error::InvalidState(active_locale().l("当前平台没有可用的原生 WebView", "No native WebView backend is available on this platform").into())) }
-pub fn spawn_wallpaper_webview(_spec: WallpaperWebViewSpec) -> Win32Result<WallpaperWebViewHandle> { Err(Win32Error::InvalidState(active_locale().l("当前平台没有可用的原生 WebView", "No native WebView backend is available on this platform").into())) }
+#[cfg(target_os = "macos")]
+pub use crate::webview_macos::NativePage;
+#[cfg(target_os = "linux")]
+use crate::webview_linux as host;
+#[cfg(target_os = "macos")]
+use crate::webview_macos as host;
+
+/// Whether this system can show embedded web content.
+pub fn is_webview2_available() -> bool {
+    host::available()
+}
+pub fn open_external_https_url(raw: &str) -> bool {
+    validate_external_https_url(raw) && crate::window_ops::open_external_url(raw).is_ok()
+}
+/// The shell shows an interactive wallpaper itself, so the host needs no window to put it in.
+pub fn find_current_thread_main_window() -> Option<isize> {
+    None
+}
+pub fn spawn_isolated_experience_webview(spec: IsolatedWebViewSpec) -> Win32Result<IsolatedWebViewHandle> {
+    host::experience(spec)
+}
+pub fn spawn_wallpaper_webview(spec: WallpaperWebViewSpec) -> Win32Result<WallpaperWebViewHandle> {
+    host::wallpaper(spec)
+}

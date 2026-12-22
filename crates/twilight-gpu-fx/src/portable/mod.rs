@@ -3,6 +3,8 @@ use gpui::{Bounds, Corners, Pixels, RenderImage, Window, point, px, size};
 use image::{Frame, Rgba, RgbaImage};
 use std::sync::Arc;
 
+pub(crate) mod liquid_glass;
+
 pub(crate) fn texture(mut rgba: RgbaImage) -> Arc<RenderImage> {
     for pixel in rgba.pixels_mut() {
         pixel.0.swap(0, 2);

@@ -58,6 +58,12 @@ fn convert(frame: &MvDecodedPixels, max_height: u32) -> Option<Arc<RenderImage>>
 }
 
 impl MvVideoSurface {
+    /// Gives the uploaded picture back when the surface leaves the interface for good.
+    pub fn release(&self, cx: &mut gpui::App) {
+        if let Some((_, _, image)) = self.texture.lock().take() {
+            cx.drop_image(image, None);
+        }
+    }
     fn draw(
         &self,
         w: &mut Window,

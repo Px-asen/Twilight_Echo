@@ -48,7 +48,15 @@ pub mod smtc;
 #[cfg(windows)] pub mod tray;
 pub mod updater;
 pub mod wallpaper_engine;
+mod sign_in_policy;
 mod webview_protocol;
+#[cfg(any(target_os = "linux", target_os = "macos"))] mod webview_page;
+#[cfg(target_os = "linux")] mod webview_linux;
+#[cfg(target_os = "linux")] pub mod remote_view;
+#[cfg(target_os = "macos")] mod webview_macos;
+#[cfg(unix)]
+#[path = "provider_sign_in_unix.rs"]
+pub mod provider_sign_in;
 #[cfg(windows)] pub mod webview_host;
 #[cfg(unix)]
 #[path = "webview_host_portable.rs"]

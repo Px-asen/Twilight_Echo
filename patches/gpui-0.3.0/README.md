@@ -18,6 +18,29 @@ Each crate retains its upstream license and source revision metadata.
 - `gpui_renderer_wgpu`: sprite shader layout shared with the patched scene,
   Linux window readback with the live atlas, and X11 adapter detection.
 
+## Backdrop effects
+
+`Window::paint_backdrop` blurs or refracts what a window has already drawn below
+a rounded rectangle. It is available on every platform but Windows, where the
+custom surfaces of `gpui_renderer_d3d11` do the same work.
+
+- `gpui/src/backdrop.rs` plans each effect: the area it reads, the size of every
+  scratch texture, the passes over them, and all shader constants. It splits a
+  frame into segments so that an effect sees everything below it and nothing
+  above it. The renderers only execute the plan.
+- `gpui_renderer_wgpu/src/backdrop.wgsl` is the only shader source.
+- `gpui_platform_apple/src/backdrop.metal` is generated from it by Naga. After
+  changing the WGSL, or updating Naga, write it again with
+
+  ```bash
+  TE_BLESS_SHADERS=1 cargo test --locked -p twilight-gpu-fx --test shader_contract
+  ```
+
+  The same test fails when the two no longer match, or when the constants do not
+  have the layout the plan writes.
+
+## Upgrading
+
 For an upgrade, start from the new published crates and rebase these changes
 against the current 0.3.0 release sources. Run the application example check,
 shader contracts and the Windows installation check before shipping.

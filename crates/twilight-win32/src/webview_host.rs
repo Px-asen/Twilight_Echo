@@ -38,7 +38,6 @@ use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
 
 use crate::error::{ComApartmentGuard, Win32Error, Win32Result};
 use crate::locale::active_locale;
-use crate::wallpaper_engine::{ClampedWallpaperLayout, WallpaperFit, WallpaperQuality};
 
 pub use crate::webview_protocol::*;
 /// Probes whether WebView2 Runtime is installed and enabled.
@@ -1016,26 +1015,6 @@ fn apply_wallpaper_window_mode(
         });
         let _ = controller.SetIsVisible(true);
     }
-}
-
-fn wallpaper_page_script(layout:&ClampedWallpaperLayout,scene:bool,interactive:bool,props:&Value,paused:bool)->String{
-    let mut css=layout.clone();if !interactive{css.scrim=0.;css.offset_x=0.;css.offset_y=0.;css.offset_z=0.;css.zoom=100.;}
-    let base=build_wallpaper_layout_script(&css,scene);
-    let data=serde_json::to_string(props).unwrap_or_else(|_|"{}".into());
-    let fit=match layout.fit{WallpaperFit::Cover=>"cover",WallpaperFit::Contain=>"contain",WallpaperFit::Fill=>"stretch"};
-    let exit_label = active_locale().l("退出交互", "Exit interactive");
-    format!(r#"{base}
-(()=>{{
-const data={data},flat={{}},wire={{}};
-for(const p of data.props||[])if(!['group','text'].includes(p.ptype)&&p.value!=null)flat[p.name]=p.value;
-Object.assign(flat,data.overrides||{{}});for(const [k,value]of Object.entries(flat))wire[k]={{value}};
-const preview=document.querySelector('img[data-twilight-preview]');if(preview)preview.style.objectFit='{fit}'==='stretch'?'fill':'{fit}';
-try{{const sent=JSON.stringify(wire);if(window.__twilightAppliedProps!==sent){{window.wallpaperPropertyListener?.applyUserProperties?.(wire);window.dispatchEvent(new CustomEvent('te-wallpaper-properties',{{detail:wire}}));window.__wp?.updateWebProps?.(wire);window.__twilightAppliedProps=sent;}}window.__wp?.setFit?.('{fit}');}}catch(e){{}}
-if({paused}){{window.__wp?.pause?.();for(const m of document.querySelectorAll('video,audio'))m.pause();}}else{{window.__wp?.resume?.();for(const m of document.querySelectorAll('video')){{m.muted=true;m.play().catch(()=>{{}});}}}}
-let exit=document.getElementById('__twilight_we_exit');
-if({interactive}&&!exit){{exit=document.createElement('button');exit.id='__twilight_we_exit';exit.textContent='{exit_label}';exit.style.cssText='all:initial;box-sizing:border-box;display:block;position:fixed;left:auto;bottom:auto;transform:none;right:16px;top:16px;z-index:2147483647;border:1px solid #ffffff55;border-radius:9px;padding:9px 16px;color:white;background:#181818e8;font:14px sans-serif;cursor:pointer';exit.onclick=()=>window.chrome?.webview?.postMessage('twilight-wallpaper-exit');document.documentElement.append(exit);}}
-if(!{interactive})exit?.remove();
-}})();"#)
 }
 
 fn run_wallpaper_webview_sta(

@@ -3,6 +3,10 @@
 fn main() {}
 
 #[cfg(unix)]
+#[path = "unix_projection/backdrop.rs"]
+mod backdrop;
+
+#[cfg(unix)]
 fn main() {
     use gpui::{prelude::*, *};
     use image::{Frame, Rgba, RgbaImage};
@@ -156,6 +160,8 @@ fn main() {
             );
         })
         .unwrap();
+        let output = std::env::args_os().nth(1).map(std::path::PathBuf::from);
+        backdrop::check(cx, output.map(|path| path.with_extension("backdrop.png")).as_deref());
         cx.spawn(async move |cx| {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(20))

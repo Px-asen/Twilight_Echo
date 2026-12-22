@@ -101,7 +101,9 @@ impl PaintTransform {
             }
             Primitive::Surface(q) => {
                 q.bounds = self.bounds(q.bounds); q.content_mask = self.mask(q.content_mask);
-                #[cfg(target_os = "windows")] { q.corner_radii = q.corner_radii.map(|v| *v * s); }
+                q.corner_radii = q.corner_radii.map(|v| *v * s);
+                #[cfg(not(target_os = "windows"))]
+                if let PaintSurfaceSource::Backdrop(backdrop) = &mut q.source { backdrop.effect.scale(s); }
             }
             Primitive::NativeView(q) => {
                 q.bounds = self.bounds(q.bounds);
@@ -239,6 +241,20 @@ impl Scene {
 
     pub fn len(&self) -> usize {
         self.paint_operations.len()
+    }
+
+    /// Whether a surface is still adapting to its backdrop, which takes another
+    /// present of the same scene.
+    #[cfg(not(target_os = "windows"))]
+    pub(crate) fn is_adapting_to_backdrop(&self) -> bool {
+        self.surfaces.iter().any(|surface| {
+            #[cfg_attr(not(any(target_os = "macos", target_os = "ios")), allow(irrefutable_let_patterns))]
+            if let PaintSurfaceSource::Backdrop(backdrop) = &surface.source {
+                backdrop.effect.observer().is_some_and(|observer| observer.needs_present())
+            } else {
+                false
+            }
+        })
     }
 
     pub(crate) fn begin_css_stacking(&mut self,style:Option<crate::CssStackingStyle>,isolate:bool)->bool {
@@ -486,7 +502,16 @@ impl Scene {
                 Primitive::MonochromeSprite(s) => s.color.a *= alpha,
                 Primitive::SubpixelSprite(s) => s.color.a *= alpha,
                 Primitive::PolychromeSprite(s) => s.opacity *= alpha,
-                Primitive::NativeView(_) | Primitive::Surface(_) => {}
+                #[cfg(not(target_os = "windows"))]
+                Primitive::Surface(s) => {
+                    #[cfg_attr(not(any(target_os = "macos", target_os = "ios")), allow(irrefutable_let_patterns))]
+                    if let PaintSurfaceSource::Backdrop(backdrop) = &mut s.source {
+                        backdrop.opacity *= alpha;
+                    }
+                }
+                #[cfg(target_os = "windows")]
+                Primitive::Surface(_) => {}
+                Primitive::NativeView(_) => {}
             }
         }
         let kind=primitive.kind();
@@ -594,7 +619,7 @@ impl Scene {
             sort_in_place(&mut self.polychrome_sprites,&mut scratch,|p|(p.order,0));
             self.surfaces.sort_by_key(|p|p.order);
             self.primitive_bounds.clear();
-            let mut indices=[0usize;8];
+            let mut indices=[0usize;PrimitiveKind::COUNT];
             for (_,kind,index) in &mut self.primitive_order {
                 *index=indices[*kind as usize];indices[*kind as usize]+=1;
                 macro_rules! batch {($list:expr)=>{{let p=&mut $list[*index];p.order=self.primitive_bounds.insert(p.bounds.intersect(&p.content_mask.bounds),*kind,kind.max_shared_kind());}};}
@@ -767,6 +792,8 @@ pub(crate) enum PrimitiveKind {
 }
 
 impl PrimitiveKind {
+    const COUNT: usize = Self::NativeView as usize + 1;
+
     /// We guarantee that overlapping primitives are drawn in paint order.
     /// But, to improve GPU draw batching, the renderer sorts primitives that
     /// share a draw order by kind, then by atlas texture, and only then in
@@ -1692,16 +1719,26 @@ pub enum WindowsSurfaceSource {
     Custom(Arc<dyn CustomGpuSurface>),
 }
 
+/// Content backing a [`PaintSurface`] primitive outside of Windows.
+#[cfg(not(target_os = "windows"))]
+#[derive(Clone, Debug)]
+pub enum PaintSurfaceSource {
+    /// A video frame.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    CoreVideo(objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>),
+    /// An effect computed from the pixels already painted below the surface.
+    Backdrop(crate::PaintBackdrop),
+}
+
 #[derive(Clone, Debug)]
 #[allow(missing_docs)]
 pub struct PaintSurface {
     pub order: DrawOrder,
     pub bounds: Bounds<ScaledPixels>,
     pub content_mask: ContentMask<ScaledPixels>,
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    pub image_buffer: objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>,
-    #[cfg(target_os = "windows")]
     pub corner_radii: Corners<ScaledPixels>,
+    #[cfg(not(target_os = "windows"))]
+    pub source: PaintSurfaceSource,
     #[cfg(target_os = "windows")]
     pub source: WindowsSurfaceSource,
 }

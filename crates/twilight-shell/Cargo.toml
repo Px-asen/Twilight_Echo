@@ -18,3 +18,6 @@ twilight-core.workspace = true
 twilight-gpu-fx.workspace = true
 twilight-theme.workspace = true
 twilight-ui.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+twilight-win32.workspace = true

@@ -90,13 +90,6 @@ pub mod crash_capture {
         None
     }
 }
-pub mod provider_sign_in {
-    pub fn available() -> bool { false }
-    pub fn open(_: tokio::sync::oneshot::Receiver<()>) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send>> {
-        Box::pin(async {Err("Native sign-in requires an embedded browser".into())})
-    }
-    pub use open as open_qqmusic;
-}
 pub mod taskbar {
     use std::time::Instant;
     #[derive(Debug, Clone, PartialEq, Eq)] pub enum TaskbarEvent { Created, Command(ThumbbarCommand), BrowserHistory { forward: bool, at: Instant } }

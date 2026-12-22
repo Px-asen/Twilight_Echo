@@ -909,6 +909,27 @@ pub fn build_wallpaper_layout_script(
 }})();"#
     )
 }
+/// Brings a loaded wallpaper page in step with its settings; safe to run again at any time.
+pub(super) fn wallpaper_page_script(layout:&ClampedWallpaperLayout,scene:bool,interactive:bool,props:&Value,paused:bool)->String{
+    let mut css=layout.clone();if !interactive{css.scrim=0.;css.offset_x=0.;css.offset_y=0.;css.offset_z=0.;css.zoom=100.;}
+    let base=build_wallpaper_layout_script(&css,scene);
+    let data=serde_json::to_string(props).unwrap_or_else(|_|"{}".into());
+    let fit=match layout.fit{WallpaperFit::Cover=>"cover",WallpaperFit::Contain=>"contain",WallpaperFit::Fill=>"stretch"};
+    let exit_label = active_locale().l("退出交互", "Exit interactive");
+    format!(r#"{base}
+(()=>{{
+const data={data},flat={{}},wire={{}};
+for(const p of data.props||[])if(!['group','text'].includes(p.ptype)&&p.value!=null)flat[p.name]=p.value;
+Object.assign(flat,data.overrides||{{}});for(const [k,value]of Object.entries(flat))wire[k]={{value}};
+const preview=document.querySelector('img[data-twilight-preview]');if(preview)preview.style.objectFit='{fit}'==='stretch'?'fill':'{fit}';
+try{{const sent=JSON.stringify(wire);if(window.__twilightAppliedProps!==sent){{window.wallpaperPropertyListener?.applyUserProperties?.(wire);window.dispatchEvent(new CustomEvent('te-wallpaper-properties',{{detail:wire}}));window.__wp?.updateWebProps?.(wire);window.__twilightAppliedProps=sent;}}window.__wp?.setFit?.('{fit}');}}catch(e){{}}
+if({paused}){{window.__wp?.pause?.();for(const m of document.querySelectorAll('video,audio'))m.pause();}}else{{window.__wp?.resume?.();for(const m of document.querySelectorAll('video')){{m.muted=true;m.play().catch(()=>{{}});}}}}
+let exit=document.getElementById('__twilight_we_exit');
+if({interactive}&&!exit){{exit=document.createElement('button');exit.id='__twilight_we_exit';exit.textContent='{exit_label}';exit.style.cssText='all:initial;box-sizing:border-box;display:block;position:fixed;left:auto;bottom:auto;transform:none;right:16px;top:16px;z-index:2147483647;border:1px solid #ffffff55;border-radius:9px;padding:9px 16px;color:white;background:#181818e8;font:14px sans-serif;cursor:pointer';exit.onclick=()=>window.chrome?.webview?.postMessage('twilight-wallpaper-exit');document.documentElement.append(exit);}}
+if(!{interactive})exit?.remove();
+}})();"#)
+}
+
 #[derive(Debug, Clone)]
 pub struct IsolatedWebViewSpec {
     pub title: String,
@@ -993,11 +1014,27 @@ pub enum WebViewHostEvent {
 pub struct IsolatedWebViewHandle {
     pub(super) cmd_tx: Sender<WebViewHostCommand>,
     pub(super) event_rx: Receiver<WebViewHostEvent>,
+    #[cfg(target_os = "linux")]
+    pub(super) view: Arc<crate::remote_view::RemoteView>,
+    #[cfg(target_os = "macos")]
+    pub(super) page: Arc<crate::webview_macos::NativePage>,
     pub(super) shutdown: Arc<AtomicBool>,
     pub(super) join: Option<std::thread::JoinHandle<()>>,
 }
 
 impl IsolatedWebViewHandle {
+    /// The page as a native view, placed by the shell.
+    #[cfg(target_os = "macos")]
+    pub fn page(&self) -> &Arc<crate::webview_macos::NativePage> {
+        &self.page
+    }
+
+    /// The page as a picture with its input, painted by the shell.
+    #[cfg(target_os = "linux")]
+    pub fn view(&self) -> &Arc<crate::remote_view::RemoteView> {
+        &self.view
+    }
+
     pub fn send(&self, cmd: WebViewHostCommand) -> bool {
         self.cmd_tx.send(cmd).is_ok()
     }
@@ -1079,14 +1116,47 @@ pub enum WallpaperWebViewEvent {
     Closed,
 }
 
+/// Opaque BGRA pixels of a page, tightly packed.
+#[cfg(unix)]
+#[derive(Clone)]
+pub struct PageFrame {
+    pub width: u32,
+    pub height: u32,
+    pub bgra: Arc<[u8]>,
+}
+
 pub struct WallpaperWebViewHandle {
     pub(super) cmd_tx: Sender<WallpaperWebViewCommand>,
     pub(super) event_rx: Receiver<WallpaperWebViewEvent>,
+    #[cfg(target_os = "macos")]
+    pub(super) frames: Arc<parking_lot::Mutex<Option<PageFrame>>>,
+    #[cfg(target_os = "macos")]
+    pub(super) page: Arc<crate::webview_macos::NativePage>,
+    #[cfg(target_os = "linux")]
+    pub(super) view: Arc<crate::remote_view::RemoteView>,
     pub(super) shutdown: Arc<AtomicBool>,
     pub(super) join: Option<std::thread::JoinHandle<()>>,
 }
 
 impl WallpaperWebViewHandle {
+    /// The newest picture since the last call. Windows sends `FramePng` events instead.
+    #[cfg(target_os = "linux")]
+    pub fn take_frame(&self) -> Option<PageFrame> {
+        self.view.take_frame()
+    }
+    #[cfg(target_os = "macos")]
+    pub fn take_frame(&self) -> Option<PageFrame> {
+        self.frames.lock().take()
+    }
+    #[cfg(target_os = "macos")]
+    pub fn page(&self) -> &Arc<crate::webview_macos::NativePage> {
+        &self.page
+    }
+    #[cfg(target_os = "linux")]
+    pub fn view(&self) -> &Arc<crate::remote_view::RemoteView> {
+        &self.view
+    }
+
     pub fn send(&self, cmd: WallpaperWebViewCommand) -> bool {
         self.cmd_tx.send(cmd).is_ok()
     }
