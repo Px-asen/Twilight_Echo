@@ -678,6 +678,7 @@ struct MonochromeSpriteFragmentInput {
   float4 color [[flat]];
   float4 clip_distance;
   float4 opacity_ramp [[flat]];
+  float4 tile_limits [[flat]];
 };
 
 vertex MonochromeSpriteFragmentInput monochrome_sprite_vertex(
@@ -695,13 +696,18 @@ vertex MonochromeSpriteFragmentInput monochrome_sprite_vertex(
                                                  sprite.content_mask.bounds, sprite.transformation);
   float2 tile_position = to_tile_position(unit_vertex, sprite.tile, atlas_size);
   float4 color = hsla_to_rgba(sprite.color);
+  float2 tile_origin =
+      float2(sprite.tile.bounds.origin.x, sprite.tile.bounds.origin.y);
+  float2 tile_size =
+      float2(sprite.tile.bounds.size.width, sprite.tile.bounds.size.height);
   return MonochromeSpriteFragmentInput{
       device_position,
       tile_position,
       color,
       clip_distance,
       float4(sprite.opacity_ramp[0], sprite.opacity_ramp[1],
-             sprite.opacity_ramp[2], sprite.opacity_ramp[3])};
+             sprite.opacity_ramp[2], sprite.opacity_ramp[3]),
+      float4(tile_origin + 0.5, tile_origin + tile_size - 0.5)};
 }
 
 fragment float4 monochrome_sprite_fragment(
@@ -714,10 +720,19 @@ fragment float4 monochrome_sprite_fragment(
 
   constexpr sampler atlas_texture_sampler(mag_filter::linear,
                                           min_filter::linear);
+  // Sample as if transparent texels surrounded the tile. A scaled glyph is
+  // sampled between texel centers, where the filter would blend in the
+  // neighboring glyphs.
+  float2 atlas_size =
+      float2(atlas_texture.get_width(), atlas_texture.get_height());
+  float2 texel = input.tile_position * atlas_size;
+  float2 nearest = clamp(texel, input.tile_limits.xy, input.tile_limits.zw);
+  float2 inside = saturate(1. - abs(texel - nearest));
   float4 sample =
-      atlas_texture.sample(atlas_texture_sampler, input.tile_position);
+      atlas_texture.sample(atlas_texture_sampler, nearest / atlas_size);
   float4 color = input.color;
-  color.a *= sample.a * glyph_opacity(input.position.x, input.opacity_ramp);
+  color.a *= sample.a * inside.x * inside.y *
+      glyph_opacity(input.position.x, input.opacity_ramp);
   return color;
 }
 
