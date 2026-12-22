@@ -1277,9 +1277,21 @@ struct MonochromeSpriteFragmentInput {
     nointerpolation float4 color: COLOR;
     float4 clip_distance: SV_ClipDistance;
     nointerpolation float4 opacity_ramp : TEXCOORD4;
+    nointerpolation float4 tile_limits : TEXCOORD5;
 };
 
 StructuredBuffer<MonochromeSprite> mono_sprites: register(t1);
+
+// Samples a glyph as if transparent texels surrounded its tile. A scaled glyph is sampled
+// between texel centers, where the filter would blend in the neighboring glyphs.
+float4 sample_glyph(float2 tile_position, float4 tile_limits) {
+    float2 atlas_size;
+    t_sprite.GetDimensions(atlas_size.x, atlas_size.y);
+    float2 texel = tile_position * atlas_size;
+    float2 nearest = clamp(texel, tile_limits.xy, tile_limits.zw);
+    float2 inside = saturate(1.0 - abs(texel - nearest));
+    return t_sprite.Sample(s_sprite, nearest / atlas_size) * (inside.x * inside.y);
+}
 
 MonochromeSpriteFragmentInput monochrome_sprite_vertex(uint vertex_id: SV_VertexID, uint instance_id: SV_InstanceID) {
     float2 unit_vertex = float2(float(vertex_id & 1u), 0.5 * float(vertex_id & 2u));
@@ -1295,6 +1307,8 @@ MonochromeSpriteFragmentInput monochrome_sprite_vertex(uint vertex_id: SV_Vertex
     output.opacity_ramp=sprite.opacity_ramp;
     output.position = device_position;
     output.tile_position = tile_position;
+    float2 tile_origin = float2(sprite.tile.bounds.origin);
+    output.tile_limits = float4(tile_origin + 0.5, tile_origin + float2(sprite.tile.bounds.size) - 0.5);
     output.color = color;
     output.clip_distance = clip_distance;
     return output;
@@ -1351,7 +1365,7 @@ float3 apply_contrast_and_gamma_correction3(float3 sample, float3 color, float e
 }
 
 float4 monochrome_sprite_fragment(MonochromeSpriteFragmentInput input): SV_Target {
-    float sample = t_sprite.Sample(s_sprite, input.tile_position).r;
+    float sample = sample_glyph(input.tile_position, input.tile_limits).r;
     float alpha_corrected = apply_contrast_and_gamma_correction(sample, input.color.rgb, grayscale_enhanced_contrast, gamma_ratios);
     return float4(input.color.rgb, glyph_opacity(input.position.x,input.opacity_ramp) * input.color.a * alpha_corrected);
 }
@@ -1361,7 +1375,7 @@ MonochromeSpriteFragmentInput subpixel_sprite_vertex(uint vertex_id: SV_VertexID
 }
 
 SubpixelSpriteFragmentOutput subpixel_sprite_fragment(MonochromeSpriteFragmentInput input) {
-    float3 sample = t_sprite.Sample(s_sprite, input.tile_position).rgb;
+    float3 sample = sample_glyph(input.tile_position, input.tile_limits).rgb;
     if (is_bgr) {
         sample = sample.bgr;
     }

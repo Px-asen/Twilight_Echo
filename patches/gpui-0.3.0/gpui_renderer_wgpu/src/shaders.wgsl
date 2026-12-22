@@ -1394,6 +1394,17 @@ struct MonoSpriteVarying {
     @location(1) @interpolate(flat) color: vec4<f32>,
     @location(3) clip_distances: vec4<f32>,
     @location(4) @interpolate(flat) opacity_ramp: vec4<f32>,
+    @location(5) @interpolate(flat) tile_limits: vec4<f32>,
+}
+
+// Samples a glyph as if transparent texels surrounded its tile. A scaled glyph is sampled
+// between texel centers, where the filter would blend in the neighboring glyphs.
+fn sample_glyph(tile_position: vec2<f32>, tile_limits: vec4<f32>) -> vec4<f32> {
+    let atlas_size = vec2<f32>(textureDimensions(t_sprite, 0));
+    let texel = tile_position * atlas_size;
+    let nearest = clamp(texel, tile_limits.xy, tile_limits.zw);
+    let inside = saturate(vec2<f32>(1.0) - abs(texel - nearest));
+    return textureSample(t_sprite, s_sprite, nearest / atlas_size) * (inside.x * inside.y);
 }
 
 @vertex
@@ -1406,6 +1417,10 @@ fn vs_mono_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
     out.position = to_device_position_transformed(unit_vertex, sprite.bounds, sprite.transformation);
 
     out.tile_position = to_tile_position(unit_vertex, sprite.tile);
+    let tile_origin = vec2<f32>(sprite.tile.bounds.origin);
+    out.tile_limits = vec4<f32>(
+        tile_origin + vec2<f32>(0.5),
+        tile_origin + vec2<f32>(sprite.tile.bounds.size) - vec2<f32>(0.5));
     out.color = hsla_to_rgba(sprite.color);
     out.clip_distances = distance_from_clip_rect_transformed(unit_vertex, sprite.bounds, sprite.content_mask, sprite.transformation);
     return out;
@@ -1413,7 +1428,7 @@ fn vs_mono_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
 
 @fragment
 fn fs_mono_sprite(input: MonoSpriteVarying) -> @location(0) vec4<f32> {
-    let sample = textureSample(t_sprite, s_sprite, input.tile_position).r;
+    let sample = sample_glyph(input.tile_position, input.tile_limits).r;
     let alpha_corrected = apply_contrast_and_gamma_correction(sample, input.color.rgb, gamma_params.grayscale_enhanced_contrast, gamma_params.gamma_ratios);
 
     // Alpha clip after using the derivatives.

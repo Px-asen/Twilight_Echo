@@ -6247,7 +6247,8 @@ impl Window {
                 texture_coordinates: Bounds::new(point(0., 0.), size(1., 1.)),
                 corner_bounds: bounds,
                 order: 0,
-                clamp_to_edge: 0,
+                // A zoomed emoji would otherwise blend in its neighbors in the atlas.
+                clamp_to_edge: 1,
                 grayscale: false.into(),
                 bounds,
                 corner_radii: Default::default(),
