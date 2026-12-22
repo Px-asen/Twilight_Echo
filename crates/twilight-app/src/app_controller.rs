@@ -15,6 +15,10 @@ mod dialog_actions;
 mod dispatch;
 mod events;
 mod live_state;
+#[cfg(feature = "frame-metrics")]
+mod motion_tour;
+#[cfg(feature = "frame-metrics")]
+pub use motion_tour::run_motion_tour;
 mod navigation;
 mod playback_projection;
 mod playlist_dialogs;
@@ -206,6 +210,8 @@ pub mod recording_rating_probe;
 #[path="provider_collection_probe.rs"] pub mod provider_collection_probe;
 #[path="wallpaper_movie.rs"] mod wallpaper_movie;
 #[cfg(feature="visual-tests")] #[path="playing_credits_probe.rs"] pub mod playing_credits_probe;
+#[cfg(all(windows,feature="visual-tests"))]
+#[path="playing_layout_probe.rs"] pub mod playing_layout_probe;
 #[cfg(feature="visual-tests")] #[path="default_home_probe.rs"] pub mod default_home_probe;
 #[cfg(feature="visual-tests")] #[path="builtins_probe.rs"] pub mod builtins_probe;
 #[cfg(feature="visual-tests")] #[path="compact_bar_probe.rs"] pub mod compact_bar_probe;

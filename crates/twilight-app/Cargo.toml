@@ -16,6 +16,22 @@ name = "companion_native_frame"
 required-features = ["visual-tests"]
 
 [[example]]
+name = "color_picker"
+required-features = ["full"]
+
+[[example]]
+name = "unix_projection"
+required-features = ["full"]
+
+[[example]]
+name = "desktop_overlays"
+required-features = ["full"]
+
+[[example]]
+name = "motion_tour"
+required-features = ["frame-metrics"]
+
+[[example]]
 name = "notice_motion"
 required-features = ["visual-tests"]
 
@@ -91,6 +107,7 @@ path = "src/main.rs"
 workspace = true
 
 [features]
+frame-metrics = ["full", "gpui/profiler"]
 official-provider-tests = ["visual-tests","twilight-core/provider-fixtures"]
 default = ["full"]
 full = [
@@ -253,6 +270,10 @@ required-features=["visual-tests"]
 
 [[example]]
 name="playing_credits"
+required-features=["visual-tests"]
+
+[[example]]
+name="playing_layout"
 required-features=["visual-tests"]
 
 [[example]]

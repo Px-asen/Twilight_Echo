@@ -132,7 +132,8 @@ impl TwilightDesktopApp {
             return true;
         }
         if self.in_advanced_workshop() {
-            if !self.persist_workshop_draft(cx) {
+            // The screenshot tour has only a seeded, in-memory project and no store.
+            if !self.is_tour_mode && !self.persist_workshop_draft(cx) {
                 self.reveal_appearance_workshop(cx);
                 return false;
             }

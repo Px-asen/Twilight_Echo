@@ -14,8 +14,17 @@ impl TwilightDesktopApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let app = Self::build_session(tour_out_dir.is_some(), window, cx);
+        if let Some(out_dir) = tour_out_dir {
+            let scenes = if extra_tour { EXTRA_TOUR_SCENES } else { TOUR_SCENES };
+            app.spawn_screenshot_tour(out_dir, scenes, window, cx);
+        }
+        app
+    }
+
+    pub(super) fn build_session(is_tour_mode: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         ActiveThemeState::init_global(cx);
-        if tour_out_dir.is_some() {
+        if is_tour_mode {
             ActiveThemeState::update_global(cx, |theme| {
                 theme.set_preset(BuiltInThemePresetId::TwilightEchoDefault);
                 theme.set_mode(ThemeMode::Dark, true);
@@ -27,7 +36,6 @@ impl TwilightDesktopApp {
             _ => BuiltInThemePresetId::TwilightEchoDefault,
         };
 
-        let is_tour_mode = tour_out_dir.is_some();
         let pid = std::process::id();
         let temp_tour_dir = is_tour_mode.then(|| {
             std::env::temp_dir().join(format!("twilight-gpui-tour-{pid}-{}", now_epoch_ms()))
@@ -258,14 +266,7 @@ impl TwilightDesktopApp {
             app.report_error(err, cx);
         }
         app.spawn_background_ticker(window, cx);
-        if let Some(out_dir) = tour_out_dir {
-            let scenes = if extra_tour {
-                EXTRA_TOUR_SCENES
-            } else {
-                TOUR_SCENES
-            };
-            app.spawn_screenshot_tour(out_dir, scenes, window, cx);
-        } else {
+        if !is_tour_mode {
             window.focus(&app.focus_handle, cx);
             app.focus_welcome(window, cx);
         }

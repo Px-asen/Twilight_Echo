@@ -1,5 +1,10 @@
 use super::*;
 
+/// Only installed by the screenshot tour. The preview source boots after route entry.
+#[derive(Default)]
+pub(super) struct PreviewFrame(pub Option<Result<(), String>>);
+impl gpui::Global for PreviewFrame {}
+
 impl TwilightDesktopApp {
     pub(super) fn spawn_screenshot_tour(
         &self,
@@ -26,16 +31,20 @@ impl TwilightDesktopApp {
             let mut failures = Vec::new();
 
             for (idx, spec) in scenes.iter().enumerate() {
+                let needs_preview = matches!(spec.id, TourSceneId::AppearanceAdjust | TourSceneId::ThemeStudio | TourSceneId::ThemeWorkshop);
                 let applied = weak_app.update_in(cx, |app, win, cx| {
+                    if needs_preview {
+                        cx.set_global(PreviewFrame::default());
+                    }
                     app.apply_tour_scene(spec.id, win, cx);
                     cx.notify();
                 });
-                if applied.is_err() {
+                if let Err(error) = applied {
+                    failures.push(format!("{}: scene setup failed: {error}", spec.filename));
                     break;
                 }
 
-                // Two-pass settle: frame 1 spawns GPUI asset/image decodes & GPU uploads,
-                // second notify + wait guarantees decoded textures & DX11 surfaces paint before capture.
+                // Give asset decodes and companion windows a frame to start.
                 cx.background_executor()
                     .timer(Duration::from_millis(120))
                     .await;
@@ -52,16 +61,51 @@ impl TwilightDesktopApp {
                     .timer(Duration::from_millis(settle_ms))
                     .await;
 
+                if needs_preview {
+                    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+                    loop {
+                        let status = weak_app.update_in(cx, |_, _, cx| {
+                            let status = cx.global::<PreviewFrame>().0.clone();
+                            if status.is_none() { cx.notify(); }
+                            status
+                        });
+                        match status {
+                            Ok(Some(Ok(()))) => break,
+                            Ok(None) if std::time::Instant::now() < deadline => {
+                                cx.background_executor().timer(Duration::from_millis(32)).await;
+                            }
+                            other => {
+                                failures.push(format!("{}: preview not ready: {other:?}", spec.filename));
+                                break;
+                            }
+                        }
+                    }
+                }
+
                 let out_path = out_dir.join(spec.filename);
-                let hwnd_res = weak_app.update_in(cx, |app, win, cx| {
-                    app.resolve_tour_target_hwnd_raw(spec.target, win, cx)
+                let target = weak_app.update_in(cx, |app, win, cx| {
+                    #[cfg(windows)]
+                    return app.resolve_tour_target_hwnd_raw(spec.target, win, cx);
+                    #[cfg(unix)]
+                    app.tour_frame(spec.target, win, cx)
                 });
-                match hwnd_res {
-                    Ok(Ok(hwnd_raw)) => {
+                match target {
+                    Ok(Ok(frame)) => {
                         let out_clone = out_path.clone();
                         let cap_res = cx
                             .background_executor()
-                            .spawn(async move { capture_hwnd_raw_to_png(hwnd_raw, &out_clone) })
+                            .spawn(async move {
+                                #[cfg(windows)]
+                                return capture_hwnd_raw_to_png(frame, &out_clone);
+                                #[cfg(unix)]
+                                {
+                                    let stats = crate::capture::validate_non_blank_rgba(
+                                        frame.as_raw(), frame.width(), frame.height(), false,
+                                    )?;
+                                    frame.save(out_clone)?;
+                                    Ok::<_, anyhow::Error>(stats)
+                                }
+                            })
                             .await;
                         match cap_res {
                             Ok(stats) => {
@@ -82,7 +126,7 @@ impl TwilightDesktopApp {
                         }
                     }
                     Ok(Err(err)) => {
-                        tracing::error!("Capture HWND error on {}: {err}", spec.filename);
+                        tracing::error!("Window capture failed on {}: {err}", spec.filename);
                         failures.push(format!("{}: {err}", spec.filename));
                     }
                     Err(err) => {
@@ -116,7 +160,23 @@ impl TwilightDesktopApp {
         .detach();
     }
 
-    #[allow(unused_variables)]
+    #[cfg(unix)]
+    fn tour_frame(&self, target: TourCaptureTarget, window: &Window, cx: &mut Context<Self>) -> anyhow::Result<image::RgbaImage> {
+        match target {
+            TourCaptureTarget::MainWindow => window.render_to_image(),
+            TourCaptureTarget::MiniPlayerWindow => self.mini_player_win.as_ref()
+                .ok_or_else(||anyhow::anyhow!("mini player is not open"))?
+                .update(cx, |_, w, _| w.render_to_image())?,
+            TourCaptureTarget::DesktopLyricsWindow => self.desktop_lyrics_win.as_ref()
+                .ok_or_else(||anyhow::anyhow!("desktop lyrics are not open"))?
+                .update(cx, |_, w, _| w.render_to_image())?,
+            TourCaptureTarget::DynamicIslandWindow => self.dynamic_island_win.as_ref()
+                .ok_or_else(||anyhow::anyhow!("dynamic island is not open"))?
+                .update(cx, |_, w, _| w.render_to_image())?,
+        }
+    }
+
+    #[cfg(windows)]
     fn resolve_tour_target_hwnd_raw(
         &self,
         target: TourCaptureTarget,
@@ -163,10 +223,6 @@ impl TwilightDesktopApp {
                 }
             };
             Ok(hwnd.0 as isize)
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            anyhow::bail!("tour capture requires Windows HWND");
         }
     }
 
@@ -521,6 +577,13 @@ impl TwilightDesktopApp {
             }
         }
 
+        // These scenes exercise three different tabs of the classic editor. The
+        // Nova editor is a separate view and does not reflect active_tab.
+        if matches!(scene, TourSceneId::AppearanceAdjust | TourSceneId::ThemeStudio | TourSceneId::ThemeWorkshop)
+            && let Ok(mut state) = self.shared.lock()
+        {
+            state.appearance_classic = true;
+        }
         self.apply_theme_and_menu(preset, theme_mode, menu_open, cx);
         self.sync_shell_chrome(cx);
     }
