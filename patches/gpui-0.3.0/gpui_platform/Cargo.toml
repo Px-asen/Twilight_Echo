@@ -27,7 +27,7 @@ repository = "https://github.com/zed-industries/gpui"
 resolver = "2"
 
 [features]
-window-readback = ["gpui/window-readback", "gpui_platform_windows/window-readback"]
+window-readback = ["gpui/window-readback", "gpui_platform_windows/window-readback", "gpui_renderer_wgpu/window-readback", "gpui_platform_linux/window-readback", "gpui_platform_macos/test-support"]
 bench-support = [
     "gpui/bench-support",
     "gpui_platform_macos/bench-support",

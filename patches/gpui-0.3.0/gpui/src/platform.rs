@@ -1324,6 +1324,10 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn scale_factor(&self) -> f32;
     fn appearance(&self) -> WindowAppearance;
     fn display(&self) -> Option<Rc<dyn PlatformDisplay>>;
+    /// Window-specific cadence when one platform display spans multiple monitors (X11).
+    fn monitor_refresh_interval(&self) -> Option<Duration> {
+        None
+    }
     fn mouse_position(&self) -> Point<Pixels>;
     fn modifiers(&self) -> Modifiers;
     fn capslock(&self) -> Capslock;
@@ -1497,6 +1501,13 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     #[cfg(all(target_os = "linux", feature = "wayland"))]
     fn set_exclusive_edge(&self, _edge: layer_shell::Anchor) {}
     fn set_input_region(&self, _region: Option<&[Bounds<Pixels>]>) {}
+    fn compositor_positions_window(&self) -> bool {
+        false
+    }
+    fn set_overlay_bounds(&mut self, bounds: Bounds<Pixels>) {
+        self.resize(bounds.size);
+    }
+    fn set_overlay_level(&self, _above: bool, _taskbar: bool) {}
     fn window_decorations(&self) -> Decorations {
         Decorations::Server
     }
@@ -1566,6 +1577,12 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     /// to capture what would be rendered without displaying it or requiring the window to be visible.
     #[cfg(any(test, feature = "test-support", feature = "window-readback"))]
     fn render_to_image(&self, _scene: &Scene) -> Result<RgbaImage> {
+        #[cfg(all(target_os = "linux", feature = "window-readback"))]
+        {
+            let size = self.content_size().map(|v| DevicePixels((v.as_f32() * self.scale_factor()).round() as i32));
+            self.sprite_atlas().render_to_image(_scene, size)
+        }
+        #[cfg(not(all(target_os = "linux", feature = "window-readback")))]
         anyhow::bail!("render_to_image not implemented for this platform")
     }
 }
@@ -1934,6 +1951,12 @@ impl From<RenderImageParams> for AtlasKey {
 
 #[expect(missing_docs)]
 pub trait PlatformAtlas {
+    /// Render a scene referencing tiles from this window's atlas, on the device owning the tiles.
+    #[cfg(all(target_os = "linux", feature = "window-readback"))]
+    fn render_to_image(self: Arc<Self>, _scene: &Scene, _size: Size<DevicePixels>) -> Result<RgbaImage> {
+        anyhow::bail!("this atlas has no readback renderer")
+    }
+
     /// The builder runs with the atlas locked and must not re-enter the same atlas.
     fn get_or_insert_with<'a>(
         &self,
@@ -3087,6 +3110,16 @@ pub enum WindowKind {
     /// A window that appears above all other windows, usually used for alerts or popups
     /// use sparingly!
     PopUp,
+
+    /// An independent frameless desktop surface. Use layer-shell where available,
+    /// otherwise let the window manager handle a regular undecorated window.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    DesktopOverlay {
+        /// Request placement above regular windows.
+        above: bool,
+        /// Include the surface in the desktop task list where supported.
+        taskbar: bool,
+    },
 
     /// A parent-anchored, platform-native popup window for menus, comboboxes, context menus and
     /// tooltips. Unlike [`WindowKind::PopUp`], it is positioned relative to a parent window.

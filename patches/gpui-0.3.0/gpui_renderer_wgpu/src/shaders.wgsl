@@ -508,6 +508,11 @@ fn background_color(prepared: PreparedBackground, background: Background, bounds
             let y_index = floor(relative_position.y / cell_size);
             color.a *= saturate((x_index + y_index) % 2.0);
         }
+        case 4u: {
+            let radius = length(2.0 * (position - bounds.origin) / bounds.size - 1.0);
+            let alpha = color.a * (1.0 - smoothstep(0.0, 1.0, radius));
+            color.a = saturate(alpha + dither_offset(position) * min(alpha, 0.5 / 255.0));
+        }
         default: {}
     }
 
@@ -1433,6 +1438,9 @@ struct PolychromeSprite {
     opacity_ramp: vec4<f32>,
     texture_coordinates: Bounds,
     corner_bounds: Bounds,
+    projected_x: vec4<f32>,
+    projected_y: vec4<f32>,
+    projected_w: vec4<f32>,
 }
 
 
@@ -1443,6 +1451,7 @@ struct PolySpriteVarying {
     @location(2) @interpolate(flat) opacity: f32,
     @location(4) @interpolate(flat) opacity_ramp: vec4<f32>,
     @location(5) @interpolate(flat) tile_limits: vec4<f32>,
+    @location(6) local: vec2<f32>,
 }
 
 @vertex
@@ -1454,8 +1463,15 @@ fn vs_poly_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
     out.opacity_ramp=sprite.opacity_ramp;
     let clipped = clip_to_mask(unit_vertex, sprite.bounds, sprite.content_mask);
     out.position = to_device_position_impl(clipped.position);
+    out.local = clipped.unit_vertex;
+    let projected = sprite.projected_w.x > 0.0;
+    if (projected) {
+        let p = vec2<f32>(sprite.projected_x[vertex_id], sprite.projected_y[vertex_id]);
+        out.position = to_device_position(p, sprite.bounds) * sprite.projected_w[vertex_id];
+        out.local = unit_vertex;
+    }
     out.tile_position = to_tile_position(
-        sprite.texture_coordinates.origin + clipped.unit_vertex * sprite.texture_coordinates.size,
+        sprite.texture_coordinates.origin + out.local * sprite.texture_coordinates.size,
         sprite.tile);
     let atlas_size = vec2<f32>(textureDimensions(t_sprite, 0));
     let source_min = vec2<f32>(sprite.tile.bounds.origin) + sprite.texture_coordinates.origin * vec2<f32>(sprite.tile.bounds.size);
@@ -1467,7 +1483,7 @@ fn vs_poly_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
     if (sprite.clamp_to_edge == 0u) {
         out.tile_limits = vec4<f32>(-1.0, -1.0, 2.0, 2.0);
     }
-    let simple = !has_rounded_corners(sprite.corner_radii) && sprite.grayscale == 0u;
+    let simple = !projected && !has_rounded_corners(sprite.corner_radii) && sprite.grayscale == 0u;
     out.sprite_id = instance_id | select(0u, SIMPLE_PRIMITIVE_FLAG, simple);
     out.opacity = sprite.opacity;
     return out;
@@ -1485,7 +1501,12 @@ fn fs_poly_sprite(input: PolySpriteVarying) -> @location(0) vec4<f32> {
     if (sprite.grayscale != 0u) {
         color = vec4<f32>(vec3<f32>(dot(color.rgb, GRAYSCALE_FACTORS)), color.a);
     }
-    let distance = quad_sdf(input.position.xy, sprite.corner_bounds, sprite.corner_radii);
+    var point = input.position.xy;
+    if (sprite.projected_w.x > 0.0) {
+        if (any(distance_from_clip_rect_impl(point, sprite.content_mask) < vec4<f32>(0.0))) { discard; }
+        point = sprite.corner_bounds.origin + input.local * sprite.corner_bounds.size;
+    }
+    let distance = quad_sdf(point, sprite.corner_bounds, sprite.corner_radii);
     return blend_color(color, input.opacity * saturate(0.5 - distance));
 }
 

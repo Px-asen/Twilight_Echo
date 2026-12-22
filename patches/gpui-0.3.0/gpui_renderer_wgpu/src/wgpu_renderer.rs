@@ -228,7 +228,7 @@ struct WgpuRendererCore {
     /// Read by the headless renderer to create its render target.
     #[cfg(all(
         not(target_family = "wasm"),
-        any(test, feature = "bench-support", feature = "test-support")
+        any(test, feature = "bench-support", feature = "test-support", feature = "window-readback")
     ))]
     target_format: wgpu::TextureFormat,
     max_texture_size: u32,
@@ -269,6 +269,8 @@ pub struct WgpuRenderer {
     observed_error_generation: u64,
     last_surface_error: Option<String>,
     needs_redraw: bool,
+    #[cfg(all(target_os = "linux", feature = "window-readback"))]
+    software_overlay: Option<Box<WgpuHeadlessRenderer>>,
 }
 
 impl WgpuRenderer {
@@ -522,6 +524,8 @@ impl WgpuRenderer {
             observed_error_generation: 0,
             last_surface_error: None,
             needs_redraw: false,
+            #[cfg(all(target_os = "linux", feature = "window-readback"))]
+            software_overlay: None,
         })
     }
 }
@@ -1087,6 +1091,24 @@ impl WgpuRenderer {
         self.max_texture_size
     }
 
+    /// Mesa 22 lavapipe cannot present to X11 ARGB windows. Retain the render target,
+    /// pipelines and live glyph atlas across frames and bypass that swapchain only.
+    #[cfg(all(target_os = "linux", feature = "window-readback"))]
+    pub fn draw_software_overlay(&mut self, scene: &Scene) -> anyhow::Result<image::RgbaImage> {
+        let size = self.viewport_size();
+        if self.software_overlay.is_none() {
+            let context = self.context.as_ref().and_then(|ctx| ctx.borrow().clone())
+                .context("X11 overlay GPU context unavailable")?;
+            let format = context.color_texture_format();
+            self.software_overlay = Some(Box::new(WgpuHeadlessRenderer::with_atlas(
+                context, self.atlas.clone(), format,
+            )));
+        }
+        let renderer = self.software_overlay.as_mut().unwrap();
+        renderer.render(scene, size, false, wgpu::Color::TRANSPARENT)?;
+        renderer.read_image()
+    }
+
     pub fn draw(&mut self, scene: &Scene) -> bool {
         #[cfg(target_family = "wasm")]
         if self.device_lost() {
@@ -1303,7 +1325,7 @@ impl WgpuRendererCore {
             depth_texture: None,
             #[cfg(all(
                 not(target_family = "wasm"),
-                any(test, feature = "bench-support", feature = "test-support")
+                any(test, feature = "bench-support", feature = "test-support", feature = "window-readback")
             ))]
             target_format,
             max_texture_size,
@@ -2269,7 +2291,7 @@ impl WgpuRenderer {
 
 #[cfg(all(
     not(target_family = "wasm"),
-    any(test, feature = "bench-support", feature = "test-support")
+    any(test, feature = "bench-support", feature = "test-support", feature = "window-readback")
 ))]
 struct HeadlessRenderTarget {
     texture: wgpu::Texture,
@@ -2278,7 +2300,7 @@ struct HeadlessRenderTarget {
 
 #[cfg(all(
     not(target_family = "wasm"),
-    any(test, feature = "bench-support", feature = "test-support")
+    any(test, feature = "bench-support", feature = "test-support", feature = "window-readback")
 ))]
 impl HeadlessRenderTarget {
     fn size(&self) -> Size<DevicePixels> {
@@ -2291,7 +2313,7 @@ impl HeadlessRenderTarget {
 
 #[cfg(all(
     not(target_family = "wasm"),
-    any(test, feature = "bench-support", feature = "test-support")
+    any(test, feature = "bench-support", feature = "test-support", feature = "window-readback")
 ))]
 pub struct WgpuHeadlessRenderer {
     context: WgpuContext,
@@ -2517,17 +2539,32 @@ impl QueryPool {
 
 #[cfg(all(
     not(target_family = "wasm"),
-    any(test, feature = "bench-support", feature = "test-support")
+    any(test, feature = "bench-support", feature = "test-support", feature = "window-readback")
 ))]
 impl WgpuHeadlessRenderer {
+    #[cfg(all(target_os = "linux", feature = "window-readback"))]
+    pub(crate) fn capture_window(
+        context: WgpuContext, atlas: Arc<WgpuAtlas>, scene: &Scene, size: Size<DevicePixels>,
+    ) -> anyhow::Result<image::RgbaImage> {
+        let format = context.color_texture_format();
+        let mut renderer = Self::with_atlas(context, atlas, format);
+        renderer.render(scene, size, false, wgpu::Color::TRANSPARENT)?;
+        renderer.read_image()
+    }
+
+    #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
     pub fn new() -> anyhow::Result<Self> {
         let (context, target_format) = WgpuContext::new_headless()?;
+        let atlas = Arc::new(WgpuAtlas::from_context(&context));
+        Ok(Self::with_atlas(context, atlas, target_format))
+    }
+
+    fn with_atlas(context: WgpuContext, atlas: Arc<WgpuAtlas>, target_format: wgpu::TextureFormat) -> Self {
         // The device may be shared with earlier renderers; observe only errors raised from
         // here on, including any while this renderer builds its pipelines.
         let observed_error_generation = context.errors().current_generation();
         #[cfg(feature = "bench-support")]
         let gpu_frame_profiler = GpuFrameProfiler::new(&context.device, &context.queue);
-        let atlas = Arc::new(WgpuAtlas::from_context(&context));
         let core = WgpuRendererCore::new(
             &context,
             atlas,
@@ -2535,14 +2572,14 @@ impl WgpuHeadlessRenderer {
             wgpu::CompositeAlphaMode::Opaque,
         );
 
-        Ok(Self {
+        Self {
             context,
             core,
             render_target: None,
             observed_error_generation,
             #[cfg(feature = "bench-support")]
             gpu_frame_profiler,
-        })
+        }
     }
 
     fn ensure_render_target(&mut self, size: Size<DevicePixels>) -> anyhow::Result<()> {
@@ -2608,6 +2645,7 @@ impl WgpuHeadlessRenderer {
         scene: &Scene,
         size: Size<DevicePixels>,
         time_on_gpu: bool,
+        clear_color: wgpu::Color,
     ) -> anyhow::Result<()> {
         self.check_gpu_errors()?;
         self.ensure_render_target(size)?;
@@ -2635,7 +2673,7 @@ impl WgpuHeadlessRenderer {
         };
         let result = self
             .core
-            .render_frame(scene, &view, size, wgpu::Color::BLACK, queries);
+            .render_frame(scene, &view, size, clear_color, queries);
         #[cfg(feature = "bench-support")]
         if result.is_err() && recorded_frame {
             if let Some(profiler) = &mut self.gpu_frame_profiler {
@@ -2769,12 +2807,12 @@ impl gpui::PlatformHeadlessRenderer for WgpuHeadlessRenderer {
         scene: &Scene,
         size: Size<DevicePixels>,
     ) -> anyhow::Result<image::RgbaImage> {
-        self.render(scene, size, false)?;
+        self.render(scene, size, false, wgpu::Color::BLACK)?;
         self.read_image()
     }
 
     fn render_scene(&mut self, scene: &Scene, size: Size<DevicePixels>) -> anyhow::Result<()> {
-        self.render(scene, size, true)
+        self.render(scene, size, true, wgpu::Color::BLACK)
     }
 
     fn sprite_atlas(&self) -> Arc<dyn gpui::PlatformAtlas> {
@@ -3135,7 +3173,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<Underline>(), 16 * 4);
         assert_eq!(std::mem::size_of::<MonochromeSprite>(), 32 * 4);
         assert_eq!(std::mem::size_of::<SubpixelSprite>(), 32 * 4);
-        assert_eq!(std::mem::size_of::<PolychromeSprite>(), 36 * 4);
+        assert_eq!(std::mem::size_of::<PolychromeSprite>(), 48 * 4);
     }
 
     #[test]

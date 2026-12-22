@@ -19,5 +19,4 @@ twilight-pages.workspace = true
 twilight-ui.workspace = true
 uuid = { version = "1.29.3", features = ["v4"] }
 
-[target.'cfg(windows)'.dependencies]
 twilight-windows.workspace = true

@@ -39,6 +39,8 @@ windows = { version = "0.62", features = [
 ] }
 
 [build-dependencies]
+cc = "1"
+pkg-config = "0.3"
 windows-registry = "0.6.0"
 
 [dev-dependencies]

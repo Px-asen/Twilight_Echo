@@ -21,9 +21,10 @@ twilight-pages.workspace = true
 twilight-theme.workspace = true
 twilight-ui.workspace = true
 
+twilight-windows.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 twilight-win32.workspace = true
-twilight-windows.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }

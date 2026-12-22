@@ -14,7 +14,6 @@ workspace = true
 visual-tests = []
 
 [dependencies]
-webview2-com = "=0.39.1"
 tempfile = "3.27"
 base64 = "0.22.1"
 crossbeam-channel = "0.5"
@@ -28,13 +27,34 @@ thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 url.workspace = true
-windows-core = "0.62"
-windows-registry = "0.6.0"
 
-[dev-dependencies]
+[target.'cfg(unix)'.dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
+global-hotkey = "0.7"
+souvlaki = "0.8.3"
+libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ashpd = { version = "0.13", default-features = false, features = ["async-io", "global_shortcuts"] }
+futures-util = "0.3"
+ksni = { version = "0.3", features = ["blocking"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+tray-icon = {version="0.21",default-features=false}
+
+[target.'cfg(windows)'.dev-dependencies]
 windows = { workspace = true, features = ["Graphics_Imaging", "Media_Control"] }
 
-[dependencies.windows]
+[target.'cfg(target_os = "windows")'.dependencies.webview2-com]
+version = "=0.39.1"
+
+[target.'cfg(target_os = "windows")'.dependencies.windows-core]
+version = "0.62"
+
+[target.'cfg(target_os = "windows")'.dependencies.windows-registry]
+version = "0.6.0"
+
+[target.'cfg(target_os = "windows")'.dependencies.windows]
 workspace = true
 features = [
     "Data_Xml_Dom",

@@ -415,6 +415,11 @@ impl CosmicTextSystemState {
             let allowed_bad_font_names = [
                 "SegoeFluentIcons", // NOTE: Segoe fluent icons postscript name is inconsistent
                 "Segoe Fluent Icons",
+                // Explicit icon runs are not editor text and use private-use glyphs.
+                "primeicons",
+                "Phosphor",
+                "Phosphor-Bold",
+                "Phosphor-Fill",
             ];
 
             // This only decides whether a face can be a primary font. The

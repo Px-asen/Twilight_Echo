@@ -47,6 +47,8 @@ struct ReclaimPollState {
 }
 
 pub struct WgpuAtlas {
+    #[cfg(all(target_os = "linux", feature = "window-readback"))]
+    capture_context: Option<WgpuContext>,
     state: Mutex<AtlasState<WgpuAtlasTextures>>,
     glyphs_invalidated: AtlasInvalidationFlag,
 }
@@ -105,17 +107,26 @@ impl WgpuAtlas {
         });
         let glyphs_invalidated = state.glyphs_invalidated_flag();
         WgpuAtlas {
+            #[cfg(all(target_os = "linux", feature = "window-readback"))]
+            capture_context: None,
             state: Mutex::new(state),
             glyphs_invalidated,
         }
     }
 
     pub fn from_context(context: &WgpuContext) -> Self {
-        Self::new(
+        let atlas = Self::new(
             context.device.clone(),
             context.queue.clone(),
             context.color_texture_format(),
-        )
+        );
+        #[cfg(all(target_os = "linux", feature = "window-readback"))]
+        let atlas = {
+            let mut atlas = atlas;
+            atlas.capture_context = Some(context.clone());
+            atlas
+        };
+        atlas
     }
 
     pub fn before_frame(&self) {
@@ -272,6 +283,12 @@ impl WgpuAtlas {
 }
 
 impl PlatformAtlas for WgpuAtlas {
+    #[cfg(all(target_os = "linux", feature = "window-readback"))]
+    fn render_to_image(self: Arc<Self>, scene: &gpui::Scene, size: Size<DevicePixels>) -> Result<image::RgbaImage> {
+        let context = self.capture_context.clone().context("window GPU context unavailable")?;
+        crate::wgpu_renderer::WgpuHeadlessRenderer::capture_window(context, self, scene, size)
+    }
+
     fn get_or_insert_with<'a>(
         &self,
         key: AtlasKey,

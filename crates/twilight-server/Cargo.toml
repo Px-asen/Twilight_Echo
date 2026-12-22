@@ -21,6 +21,7 @@ rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 hex = "0.4"
+sha2 = "0.10"
 subtle = "2.6"
 getrandom = "0.4"
 thiserror.workspace = true
@@ -35,6 +36,7 @@ twilight-bridge.workspace = true
 twilight-core.workspace = true
 twilight-db.workspace = true
 twilight-plugins.workspace = true
+twilight-network.workspace = true
 twilight-win32.workspace = true
 
 [target.'cfg(windows)'.dependencies]
@@ -45,4 +47,11 @@ windows = { workspace = true, features = [
     "Win32_System_Services",
     "Win32_System_Threading",
 ] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+oo7 = { version = "0.7.3", default-features = false, features = ["async-std", "native_crypto"] }
+futures-lite = "2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3.7.0"
 
