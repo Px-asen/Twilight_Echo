@@ -240,7 +240,7 @@ pub fn validate_server_package(app_dir: &Path) -> ServerResult<ValidatedServerPa
                     "server-package.json field `{key}` must be a relative file path"
                 )))?;
                 let candidate = package_file(&canonical, Path::new(rel))?;
-                let executable = candidate.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"));
+                let executable = is_executable_file(&candidate);
                 if key == "binary" && !executable {
                     return Err(ServerError::InvalidArgument("declared server binary must be an executable".into()));
                 }
@@ -256,11 +256,17 @@ pub fn validate_server_package(app_dir: &Path) -> ServerResult<ValidatedServerPa
         });
     }
 
-    let binary_path = if canonical.join("twilight-server.exe").is_file() {
-        Some(package_file(&canonical, Path::new("twilight-server.exe"))?)
-    } else {
-        None
-    };
+    let mut binary_path = None;
+    for name in ["twilight-server", "twilight-server.exe"] {
+        let candidate = canonical.join(name);
+        if candidate.is_file() {
+            let path = package_file(&canonical, Path::new(name))?;
+            if is_executable_file(&path) {
+                binary_path = Some(path);
+                break;
+            }
+        }
+    }
     Ok(ValidatedServerPackage {
         application: canonical,
         application_version: pkg_version.unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string()),
@@ -284,17 +290,44 @@ fn package_file(root: &Path, relative: &Path) -> ServerResult<PathBuf> {
     Ok(path)
 }
 
+fn is_executable_file(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path)
+            .is_ok_and(|meta| meta.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        path.is_file()
+    }
+}
+
 fn package_executable(pkg: &ValidatedServerPackage) -> ServerResult<PathBuf> {
     if let Some(bin) = &pkg.binary_path {
         return Ok(bin.clone());
     }
-    for rel in ["twilight-server.exe", "bin/twilight-server.exe", "out/server-service/twilight-server.exe"] {
+    for rel in [
+        "twilight-server",
+        "twilight-server.exe",
+        "bin/twilight-server",
+        "bin/twilight-server.exe",
+        "out/server-service/twilight-server",
+        "out/server-service/twilight-server.exe",
+    ] {
         if pkg.application.join(rel).is_file() {
-            return package_file(&pkg.application, Path::new(rel));
+            let path = package_file(&pkg.application, Path::new(rel))?;
+            if is_executable_file(&path) {
+                return Ok(path);
+            }
         }
     }
     Err(ServerError::NotFound(format!(
-        "missing twilight-server.exe in candidate package {}", pkg.application.display()
+        "missing executable twilight-server in candidate package {}", pkg.application.display()
     )))
 }
 
@@ -659,8 +692,15 @@ mod package_tests {
         let app = temp.path().join("candidate");
         fs::create_dir_all(app.join("bin")).unwrap();
         assert!(resolve_candidate_executable(&app).is_err());
-        let exe = app.join("bin/twilight-server.exe");
+        let exe = app.join(format!("bin/twilight-server{}", std::env::consts::EXE_SUFFIX));
         fs::write(&exe, []).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&exe, fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(resolve_candidate_executable(&app).is_err());
+            fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+        }
         assert_eq!(resolve_candidate_executable(&app).unwrap(), fs::canonicalize(exe).unwrap());
         let manifest = app.join("server-package.json");
         fs::write(&manifest, "{}").unwrap();
