@@ -9,7 +9,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -24,7 +24,9 @@ use tokio::task::JoinHandle;
 use tokio_rustls::TlsAcceptor;
 use url::Url;
 
-use crate::cast::{MDNS_MULTICAST_ADDR, build_twilight_core_mdns_response};
+use crate::cast::{
+    MDNS_MULTICAST_ADDR, build_twilight_core_mdns_response, is_twilight_core_mdns_query,
+};
 use crate::error::{BridgeError, BridgeResult};
 use crate::tls::{RemoteTlsIdentity, constant_time_eq_str, remote_pairing_code};
 use crate::wire::BoxFuture;
@@ -2698,6 +2700,50 @@ async fn stream_file_range<W: AsyncWrite + Unpin>(
     Ok(())
 }
 
+/// How often a discovery responder checks whether it should stop.
+const DISCOVERY_POLL: Duration = Duration::from_millis(250);
+/// RFC 6762 allows a record to be multicast once per second, however many hosts ask for it.
+const DISCOVERY_ANSWER_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Multicasts `response` to `group` when a query on `socket` asks for it, until told to stop.
+///
+/// The announcement is expected to have been sent already. Queries that arrive while an answer
+/// is waiting to be sent share it.
+fn answer_discovery_queries(
+    socket: &UdpSocket,
+    group: SocketAddr,
+    server_id: &str,
+    response: &[u8],
+    stop: &AtomicBool,
+) {
+    let mut buf = [0u8; 2048];
+    let mut last_sent = Instant::now();
+    let mut due: Option<Instant> = None;
+    while !stop.load(Ordering::Acquire) {
+        let now = Instant::now();
+        if due.is_some_and(|at| at <= now) {
+            let _ = socket.send_to(response, group);
+            last_sent = now;
+            due = None;
+        }
+        // A zero timeout is an error.
+        let wait = due
+            .map_or(DISCOVERY_POLL, |at| at.duration_since(now))
+            .clamp(Duration::from_millis(1), DISCOVERY_POLL);
+        let _ = socket.set_read_timeout(Some(wait));
+        if let Ok((len, _)) = socket.recv_from(&mut buf)
+            && due.is_none()
+            && is_twilight_core_mdns_query(&buf[..len], server_id)
+        {
+            // Hosts answering the same query spread out over 20-120 ms.
+            let mut jitter = [0u8; 1];
+            let _ = getrandom::fill(&mut jitter);
+            let delay = Duration::from_millis(20 + u64::from(jitter[0]) % 101);
+            due = Some((Instant::now() + delay).max(last_sent + DISCOVERY_ANSWER_INTERVAL));
+        }
+    }
+}
+
 /// Pure-Rust UDP multicast responder advertising `_twilight-core._tcp.local` on LAN.
 pub struct CoreDiscoveryAdvertiser {
     shutdown: Arc<AtomicBool>,
@@ -2720,7 +2766,6 @@ impl CoreDiscoveryAdvertiser {
                 sock.bind(&SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0).into())
             })?;
         let _ = sock.join_multicast_v4(&Ipv4Addr::new(224, 0, 0, 251), &Ipv4Addr::UNSPECIFIED);
-        sock.set_read_timeout(Some(Duration::from_millis(250)))?;
         let std_sock: UdpSocket = sock.into();
 
         let response = build_twilight_core_mdns_response(
@@ -2735,15 +2780,13 @@ impl CoreDiscoveryAdvertiser {
         let shutdown = Arc::new(AtomicBool::new(false));
         let stop_bg = Arc::clone(&shutdown);
         let task = tokio::task::spawn_blocking(move || {
-            let mut buf = [0u8; 2048];
-            let needle = b"_twilight-core";
-            while !stop_bg.load(Ordering::Acquire) {
-                if let Ok((len, _)) = std_sock.recv_from(&mut buf) {
-                    if buf[..len].windows(needle.len()).any(|w| w == needle) {
-                        let _ = std_sock.send_to(&response, MDNS_MULTICAST_ADDR);
-                    }
-                }
-            }
+            answer_discovery_queries(
+                &std_sock,
+                MDNS_MULTICAST_ADDR,
+                &server_id,
+                &response,
+                &stop_bg,
+            );
         });
 
         Ok(Self {
@@ -2855,6 +2898,106 @@ mod m5b_remote_tests {
         let short = MediaStreamGrantStore::new(1000);
         let token = short.issue_phone_stream("fixture.flac", "phone".into(), "version".into(), None).unwrap();
         assert!(short.resolve(&token).unwrap().expires_at <= now_epoch_ms()+1000);
+    }
+
+    const SERVER_ID: &str = "12345678-90ab-cdef-1234-567890abcdef";
+
+    fn discovery_response() -> Vec<u8> {
+        build_twilight_core_mdns_response(
+            SERVER_ID,
+            "Desk",
+            9443,
+            "approval-v2",
+            Ipv4Addr::new(192, 168, 1, 50),
+        )
+    }
+
+    #[test]
+    fn discovery_answers_only_questions_about_its_own_records() {
+        let query = |name: &str, qtype: u8, qclass_hi: u8| {
+            let mut packet = crate::cast::build_mdns_ptr_query(name);
+            let tail = packet.len() - 4;
+            packet[tail + 1] = qtype;
+            packet[tail + 2] = qclass_hi;
+            packet
+        };
+        let asks = |packet: &[u8]| is_twilight_core_mdns_query(packet, SERVER_ID);
+        let service = "_twilight-core._tcp.local";
+        let instance = "Twilight 12345678._twilight-core._tcp.local";
+        let host = format!("twilight-{SERVER_ID}.local");
+
+        assert!(asks(&query(service, 12, 0)));
+        assert!(asks(&query("_Twilight-Core._TCP.local", 12, 0)));
+        assert!(asks(&query(service, 255, 0)));
+        assert!(asks(&query(service, 12, 0x80)), "unicast replies are only a preference");
+        assert!(asks(&query(instance, 33, 0)));
+        assert!(asks(&query(instance, 16, 0)));
+        assert!(asks(&query(&host, 1, 0)));
+
+        assert!(!asks(&discovery_response()));
+        assert!(!asks(&query("_googlecast._tcp.local", 12, 0)));
+        assert!(!asks(&query("Twilight 87654321._twilight-core._tcp.local", 33, 0)));
+        assert!(!asks(&query(service, 28, 0)));
+
+        // Another host browsing for something else can list this service as a known answer.
+        let mut known_answer = query("_googlecast._tcp.local", 12, 0);
+        known_answer[7] = 1;
+        known_answer.extend_from_slice(&discovery_response()[12..]);
+        assert!(!asks(&known_answer));
+
+        // The question after an unrelated one still counts.
+        let mut second = query("_googlecast._tcp.local", 12, 0);
+        second[5] = 2;
+        second.extend_from_slice(&query(service, 12, 0)[12..]);
+        assert!(asks(&second));
+
+        let complete = query(service, 12, 0);
+        for len in 0..complete.len() {
+            assert!(!asks(&complete[..len]), "truncated to {len} bytes");
+        }
+    }
+
+    #[test]
+    fn discovery_does_not_answer_its_own_multicasts() {
+        let responder = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let responder_addr = responder.local_addr().unwrap();
+        // Stands in for the multicast group, which returns every packet to its sender.
+        let group = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let group_addr = group.local_addr().unwrap();
+        group.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let started = Instant::now();
+        let thread = std::thread::spawn(move || {
+            answer_discovery_queries(
+                &responder,
+                group_addr,
+                SERVER_ID,
+                &discovery_response(),
+                &stop_bg,
+            );
+        });
+
+        let query = crate::cast::build_mdns_ptr_query("_twilight-core._tcp.local");
+        for _ in 0..20 {
+            group.send_to(&query, responder_addr).unwrap();
+        }
+        let mut answers = Vec::new();
+        let mut buf = [0u8; 2048];
+        while started.elapsed() < Duration::from_millis(3500) {
+            if let Ok((len, _)) = group.recv_from(&mut buf) {
+                answers.push(started.elapsed());
+                assert_eq!(buf[..len], discovery_response());
+                group.send_to(&buf[..len], responder_addr).unwrap();
+            }
+        }
+        stop.store(true, Ordering::Release);
+        thread.join().unwrap();
+
+        // One answer for all the queries, a second after the announcement.
+        assert_eq!(answers.len(), 1, "{answers:?}");
+        assert!(answers[0] >= Duration::from_millis(950), "{answers:?}");
     }
 
     async fn read_sse_until(stream: &mut (impl AsyncRead + Unpin), needle: &str) -> String {
