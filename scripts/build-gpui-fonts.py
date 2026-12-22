@@ -70,6 +70,22 @@ def archive_display_face():
             "characters": len(face.getBestCmap()), "sources": [source.relative_to(ROOT).as_posix()]}
 
 
+def space_grotesk_fonts():
+    source = SOURCE / "SpaceGrotesk-latin-wght-normal.woff2"
+    manifest = []
+    for style, weight in [("Regular", 400), ("Medium", 500), ("SemiBold", 600), ("DemiBold", 650), ("Bold", 700)]:
+        face = TTFont(source, recalcTimestamp=False)
+        expected = set(face.getBestCmap())
+        instantiateVariableFont(face, {"wght": weight}, inplace=True)
+        normalize_names(face, "Space Grotesk", style, weight)
+        destination = OUTPUT / f"SpaceGrotesk-{weight}.ttf"
+        face.save(destination)
+        assert expected == set(TTFont(destination).getBestCmap())
+        manifest.append({"file": destination.name, "family": "Space Grotesk", "weight": weight,
+                         "characters": len(expected), "sources": [source.relative_to(ROOT).as_posix()]})
+    return manifest
+
+
 def deck_fonts():
     """Use the same mono digits and Phosphor Regular glyphs as HiFiSidebar.css."""
     import shutil
@@ -117,6 +133,7 @@ def main():
             manifest.append({"file": destination.name, "family": "MiSans", "weight": weight,
                              "characters": len(expected), "sources": [str(p.relative_to(ROOT)).replace('\\', '/') for p in inputs]})
     manifest.extend(inter_fonts())
+    manifest.extend(space_grotesk_fonts())
     manifest.extend(deck_fonts())
     manifest.append(archive_display_face())
     archive_caption()
