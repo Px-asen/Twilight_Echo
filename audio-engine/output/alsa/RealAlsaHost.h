@@ -22,6 +22,7 @@ class RealAlsaHost final : public IAlsaHost {
   int hwParamsAny() override;
   int hwParamsSetAccess(AlsaPcmAccess access) override;
   int hwParamsTestFormat(AlsaPcmFormat format) override;
+  bool supportsExactFormat(AlsaPcmFormat format, unsigned rate, unsigned channels) override;
   int hwParamsSetFormat(AlsaPcmFormat format) override;
   int hwParamsSetRateNear(unsigned* rate, int* dir) override;
   int hwParamsSetChannelsNear(unsigned* channels) override;

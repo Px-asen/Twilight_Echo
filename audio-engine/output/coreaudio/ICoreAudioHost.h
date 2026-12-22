@@ -82,6 +82,12 @@ struct CoreAudioBufferList {
 using CoreAudioRenderCallback = std::function<size_t(uint32_t frameCount, CoreAudioBufferList& ioData)>;
 using CoreAudioDeviceLostCallback = std::function<void(const std::string& message)>;
 
+struct CoreAudioRouteWatch {
+  CoreAudioAudioUnit unit = 0;
+  bool integerStream = false;
+  std::function<void()> recheck;
+};
+
 class ICoreAudioHost {
  public:
   virtual ~ICoreAudioHost() = default;
@@ -101,8 +107,11 @@ class ICoreAudioHost {
       CoreAudioDeviceID deviceId,
       CoreAudioStreamBasicDescription* out,
       std::string* error) = 0;
+  virtual bool physicalOutputFormat(CoreAudioDeviceID deviceId, CoreAudioStreamBasicDescription* out) = 0;
+  virtual bool audioUnitFormat(CoreAudioAudioUnit unit, bool client, CoreAudioStreamBasicDescription* out) = 0;
   virtual bool hogModeOwnerPid(CoreAudioDeviceID deviceId, int32_t* ownerPid, std::string* error) = 0;
   virtual bool acquireHogMode(CoreAudioDeviceID deviceId, int32_t* existingOwnerPid, std::string* error) = 0;
+  virtual bool ownsHogMode(CoreAudioDeviceID deviceId) = 0;
   virtual void releaseHogMode(CoreAudioDeviceID deviceId) = 0;
 
   virtual bool findHalOutputUnit(std::string* error) = 0;
@@ -127,7 +136,8 @@ class ICoreAudioHost {
   virtual CoreAudioListenerToken addDeviceLostListener(
       CoreAudioDeviceID deviceId,
       CoreAudioDeviceLostCallback callback,
-      std::string* error) = 0;
+      std::string* error,
+      CoreAudioRouteWatch route = {}) = 0;
   virtual void removeDeviceLostListener(CoreAudioDeviceID deviceId, CoreAudioListenerToken token) = 0;
 };
 

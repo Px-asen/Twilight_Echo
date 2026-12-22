@@ -7,6 +7,10 @@
 #include "../output/wasapi/WasapiExclusiveBackend.h"
 #include "../output/wasapi/WasapiSharedBackend.h"
 
+#include <atomic>
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include <cassert>
 #include <chrono>
 #include <cstdlib>
@@ -163,7 +167,8 @@ int main() {
     AlsaBackend backend;
     assert(std::string(backend.id()) == "alsa");
     std::string error;
-    if (backend.open("null", pcm(), &error)) {
+    if (alsaBackendAvailable()) {
+      assert(backend.open("null", pcm(), &error));
       const OutputInfo info = backend.outputInfo();
       assert(info.actualBackend == "alsa");
       assert(!info.actualDeviceName.empty());
@@ -172,9 +177,15 @@ int main() {
       assert(!info.outputPerfect);
       assert(!info.perfectReason.empty());
       assert(info.perfectReason.find("null") != std::string::npos);
-      assert(backend.start([](float*, size_t frames) { return frames; }, nullptr, &error));
-      std::this_thread::sleep_for(std::chrono::milliseconds(30));
-      backend.stop();
+      for (int attempt = 0; attempt < 2; ++attempt) {
+        std::atomic<unsigned> rendered{0};
+        assert(backend.start([&](float*, size_t frames) { ++rendered; return frames; }, nullptr, &error));
+        for (int wait = 0; wait < 100 && rendered.load() < 2; ++wait) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        backend.stop();
+        assert(rendered.load() >= 2);
+      }
       backend.close();
     }
   }

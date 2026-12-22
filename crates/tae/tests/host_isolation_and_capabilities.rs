@@ -116,6 +116,12 @@ impl InputProvider for MockMemoryProvider {
     }
 }
 
+#[cfg(unix)]
+fn force_kill_pid(pid: u32) {
+    assert!(pid > 1 && pid != std::process::id());
+    assert!(Command::new("kill").arg("-KILL").arg(pid.to_string()).status().unwrap().success());
+}
+
 #[cfg(windows)]
 fn force_kill_pid(pid: u32) {
     use std::ffi::c_void;
@@ -383,6 +389,7 @@ fn analysis_pool_isolates_worker_crashes_and_tracks_execution_counts() {
     pool.shutdown();
 }
 
+#[cfg(windows)]
 #[test]
 fn native_capability_matrix_helpers_soxr_ebur128_wasapi_dsd_and_hotplug_probe() {
     let _test_guard = lock_isolation_test();

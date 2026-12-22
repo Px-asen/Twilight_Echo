@@ -62,6 +62,16 @@ inline void writeLe32(uint8_t* out, int32_t value) {
   out[3] = static_cast<uint8_t>((raw >> 24) & 0xffu);
 }
 
+// Engine int24-in-32 is MSB aligned. SND_PCM_FORMAT_S24_LE uses the low 24 bits.
+inline void alignS24Le(uint8_t* data, size_t samples) {
+  for (size_t i = 0; i < samples; ++i, data += 4) {
+    data[0] = data[1];
+    data[1] = data[2];
+    data[2] = data[3];
+    data[3] = (data[2] & 0x80) ? 0xff : 0;
+  }
+}
+
 inline size_t pcmBytesPerSample(AudioSampleFormat format) {
   switch (format) {
     case AudioSampleFormat::Int16Interleaved:

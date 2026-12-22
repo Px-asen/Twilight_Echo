@@ -194,7 +194,8 @@ AudioFormat actualOutputFormat(const AudioFormat& fallback, const OutputInfo& in
 }
 
 bool backendCanAttemptDop(const std::string& backendId) {
-  return backendId == "asio" || backendId == "wasapi-exclusive" || backendId == "coreaudio-exclusive" || backendId == "usb-direct" || backendId == "bridge-stream";
+  return backendId == "asio" || backendId == "wasapi-exclusive" || backendId == "coreaudio-exclusive" ||
+         backendId == "alsa" || backendId == "usb-direct" || backendId == "bridge-stream";
 }
 
 bool backendCanAttemptNativeDsd(const std::string& backendId) {
@@ -3189,7 +3190,9 @@ TAE_Result AudioPipeline::playInternal(
       if (!opened) {
         const auto dopCarrier =
             dopCarrierFormatForDsd(pcmToDsdMultiplier, dsdSampleRate, requestedPcmFormat.channelCount);
-        if (allowDop && dopCarrier.has_value() && backendCanAttemptDop(pcmStageBackendId)) {
+        const bool dopAllowed = (pcmStageBackendId != "alsa" && pcmStageBackendId != "coreaudio-exclusive") ||
+                                requestedDspConfig.dsdOutputMode == DsdOutputMode::Dop;
+        if (allowDop && dopAllowed && dopCarrier.has_value() && backendCanAttemptDop(pcmStageBackendId)) {
           AudioFormat requestedDop = *dopCarrier;
           requestedDop.sampleFormat = AudioSampleFormat::Int24Interleaved;
           if (output->open(pcmStageDeviceId, requestedDop, &pcmToDsdError)) {
@@ -3242,10 +3245,11 @@ TAE_Result AudioPipeline::playInternal(
     // so the decoder can fill the device buffer directly. Requiring an identical
     // sample-format enum here sent every 24-bit track through Float32 on devices
     // that only accept the 32-bit container.
+    const bool alsaDirect = backendId == "alsa" && output->outputInfo().exclusive;
     const bool canUseTypedPassthrough =
         requestedAutoMixMode_.load(std::memory_order_acquire) == TA_AM_OFF &&
         !outputConfig.continuityFirst && !pcmToDsdPath && !active->stream.isDsd && !processingRequiresPcm &&
-        (backendCanTypedPassthrough(backendId) || (backendId == "oboe" && outputConfig.usbPcmPassthrough)) && formatCanTypedPassthrough(active->stream.sourceFormat) &&
+        (alsaDirect || backendCanTypedPassthrough(backendId) || (backendId == "oboe" && outputConfig.usbPcmPassthrough)) && formatCanTypedPassthrough(active->stream.sourceFormat) &&
         (pcmFormatsSemanticallyMatch(active->stream.sourceFormat, outputFormat) ||
           ((backendId == "asio" || backendId == "usb-direct") &&
             pcmFormatsPreserveSource(active->stream.sourceFormat, outputFormat)));
@@ -3779,9 +3783,9 @@ bool AudioPipeline::shouldAttemptDopForCurrentConfig(
     std::optional<bool> graphProcessingActive) const {
   if (!dsdProbe.has_value()) return false;
   if (!dsdOutputModeRequestsDop(dspConfig.dsdOutputMode)) return false;
-  // UAC PCM formats do not advertise a DoP decoder. On USB direct, only an
-  // explicit DoP choice is the caller's confirmation that its DAC supports it.
-  if (backendId == "usb-direct" && dspConfig.dsdOutputMode != DsdOutputMode::Dop) return false;
+  // An integer PCM format does not prove the DAC has a DoP decoder.
+  if ((backendId == "usb-direct" || backendId == "alsa" || backendId == "coreaudio-exclusive") &&
+      dspConfig.dsdOutputMode != DsdOutputMode::Dop) return false;
   const double playbackRate = loadAtomicDouble(requestedPlaybackRateBits_);
   if (dspConfigProcessingRequiresPcm(dspConfig, outputConfig, volume, playbackRate, graphProcessingActive)) {
     return false;

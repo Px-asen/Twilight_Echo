@@ -252,9 +252,10 @@ std::string enumeratePlatformDevicesJson() {
   coreaudio::defaultOutputDevice(&defaultDevice, nullptr);
   const bool defaultHog = coreaudio::supportsHogMode(defaultDevice);
   json << "[{\"id\":\"auto\",\"label\":\"\\u7cfb\\u7edf\\u9ed8\\u8ba4\",\"isDefault\":true,"
-       << "\"supportsExclusive\":" << (defaultHog ? "true" : "false")
+       << "\"backend\":\"coreaudio\",\"supportsExclusive\":" << (defaultHog ? "true" : "false")
        << ",\"supportsHogMode\":" << (defaultHog ? "true" : "false") << ",\"supportsDirectHw\":false,"
-       << "\"supportsDop\":false,\"supportsNativeDsd\":false,\"supportedDsdRates\":[],"
+       << "\"dopSupportState\":\"" << (defaultHog ? "runtime-probed" : "unsupported")
+       << "\",\"supportsNativeDsd\":false,\"supportedDsdRates\":[],"
        << "\"pathKind\":\"hal\",\"capabilityReason\":\"CoreAudio HAL; exclusive requires device Hog Mode support and ownership\"}";
 
   AudioObjectPropertyAddress address{
@@ -275,10 +276,11 @@ std::string enumeratePlatformDevicesJson() {
         if (label.empty()) label = uid;
         const bool supportsHog = coreaudio::supportsHogMode(devices[i]);
         json << ",{\"id\":\"" << escapeJson(uid) << "\",\"label\":\"" << escapeJson(label)
-             << "\",\"isDefault\":" << (uid == defaultUid ? "true" : "false")
+             << "\",\"backend\":\"coreaudio\",\"isDefault\":" << (uid == defaultUid ? "true" : "false")
              << ",\"supportsExclusive\":" << (supportsHog ? "true" : "false")
              << ",\"supportsHogMode\":" << (supportsHog ? "true" : "false") << ",\"supportsDirectHw\":false,"
-             << "\"supportsDop\":false,\"supportsNativeDsd\":false,\"supportedDsdRates\":[],"
+             << "\"dopSupportState\":\"" << (supportsHog ? "runtime-probed" : "unsupported")
+             << "\",\"supportsNativeDsd\":false,\"supportedDsdRates\":[],"
              << "\"pathKind\":\"hal\",\"capabilityReason\":\"CoreAudio HAL; exclusive requires device Hog Mode support and ownership\"}";
       }
     }
@@ -288,7 +290,7 @@ std::string enumeratePlatformDevicesJson() {
 #elif defined(__linux__) && defined(TAE_ENABLE_ALSA)
   std::ostringstream json;
   json << "[{\"id\":\"auto\",\"label\":\"\\u7cfb\\u7edf\\u9ed8\\u8ba4\",\"isDefault\":true,"
-       << "\"supportsExclusive\":false,\"supportsHogMode\":false,\"supportsDirectHw\":false,"
+       << "\"backend\":\"alsa\",\"supportsExclusive\":false,\"supportsHogMode\":false,\"supportsDirectHw\":false,"
        << "\"supportsDop\":false,\"supportsNativeDsd\":false,\"supportedDsdRates\":[],"
        << "\"pathKind\":\"default\",\"capabilityReason\":\"ALSA default route may include plugin or mixer stages\"}";
   void** hints = nullptr;
@@ -309,12 +311,14 @@ std::string enumeratePlatformDevicesJson() {
                                                  ? "ALSA hw: direct device; native DSD probed at runtime via DSD_U8/U16_LE/U32_LE"
                                                  : (plugHw ? "plughw may insert format conversion"
                                                            : "ALSA default route may include plugin or mixer stages");
-        json << ",{\"id\":\"" << escapeJson(name) << "\",\"label\":\"" << escapeJson(label)
+        if (directHw || plugHw) label += " (" + name + ")";
+        json << ",{\"backend\":\"alsa\",\"id\":\"" << escapeJson(name) << "\",\"label\":\"" << escapeJson(label)
              << "\",\"isDefault\":" << (name == "default" ? "true" : "false")
-             << ",\"supportsExclusive\":false,\"supportsHogMode\":false,\"supportsDirectHw\":"
-             << boolJson(directHw) << ",\"supportsDop\":false,\"supportsNativeDsd\":"
-             << boolJson(directHw) << ",\"supportedDsdRates\":"
-             << (directHw ? "[2822400,5644800,11289600,22579200]" : "[]")
+             << ",\"supportsExclusive\":" << boolJson(directHw)
+             << ",\"supportsHogMode\":false,\"supportsDirectHw\":" << boolJson(directHw)
+             << ",\"dopSupportState\":\"" << (directHw ? "runtime-probed" : "unsupported")
+             << "\",\"nativeDsdSupportState\":\""
+             << (directHw ? "runtime-probed" : "unsupported") << "\",\"supportedDsdRates\":[]"
              << ",\"pathKind\":\"" << pathKind
              << "\",\"capabilityReason\":\"" << escapeJson(capabilityReason) << "\"}";
       }

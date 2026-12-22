@@ -163,16 +163,17 @@ inline bool findOutputDevice(const std::string& requested, AudioDeviceID* out, s
   return false;
 }
 
-inline void applyBufferSize(AudioDeviceID deviceId, uint32_t preferredBufferSize) {
-  if (preferredBufferSize == 0 || deviceId == kAudioObjectUnknown) return;
+inline bool applyBufferSize(AudioDeviceID deviceId, uint32_t preferredBufferSize, std::string* error) {
+  if (preferredBufferSize == 0 || deviceId == kAudioObjectUnknown) return false;
   AudioObjectPropertyAddress address{
       kAudioDevicePropertyBufferFrameSize,
       kAudioDevicePropertyScopeOutput,
       kAudioObjectPropertyElementMain};
   Boolean writable = false;
-  if (AudioObjectIsPropertySettable(deviceId, &address, &writable) != noErr || writable == 0) return;
+  if (AudioObjectIsPropertySettable(deviceId, &address, &writable) != noErr || writable == 0) return false;
   UInt32 frames = preferredBufferSize;
-  AudioObjectSetPropertyData(deviceId, &address, 0, nullptr, sizeof(frames), &frames);
+  return ok(AudioObjectSetPropertyData(deviceId, &address, 0, nullptr, sizeof(frames), &frames),
+            error, "无法设置 CoreAudio 缓冲区帧数");
 }
 
 inline uint32_t currentBufferFrameSize(AudioDeviceID deviceId) {
@@ -266,20 +267,24 @@ inline bool supportsHogMode(AudioDeviceID id) {
          AudioObjectIsPropertySettable(id, &address, &writable) == noErr && writable;
 }
 
-inline void releaseHogMode(AudioDeviceID id) {
-  if (id == kAudioObjectUnknown) return;
+inline bool ownsHogMode(AudioDeviceID id) {
+  if (id == kAudioObjectUnknown) return false;
   const auto address = hogModeAddress();
   pid_t owner = -1;
   UInt32 size = sizeof(owner);
+  return AudioObjectGetPropertyData(id, &address, 0, nullptr, &size, &owner) == noErr && owner == getpid();
+}
+
+inline void releaseHogMode(AudioDeviceID id) {
   // Hog Mode is a toggle. Never write it unless this process still owns it.
-  if (AudioObjectGetPropertyData(id, &address, 0, nullptr, &size, &owner) == noErr && owner == getpid()) {
+  if (ownsHogMode(id)) {
+    const auto address = hogModeAddress();
+    pid_t owner = getpid();
     AudioObjectSetPropertyData(id, &address, 0, nullptr, sizeof(owner), &owner);
   }
 }
 
-inline bool deviceOutputStreamFormat(AudioDeviceID id, AudioStreamBasicDescription* out, std::string* error) {
-  if (!out) return false;
-  *out = {};
+inline bool outputStreams(AudioDeviceID id, std::vector<AudioStreamID>& streams, std::string* error) {
   AudioObjectPropertyAddress streamAddress{
       kAudioDevicePropertyStreams,
       kAudioDevicePropertyScopeOutput,
@@ -289,20 +294,33 @@ inline bool deviceOutputStreamFormat(AudioDeviceID id, AudioStreamBasicDescripti
     if (error) *error = "无法读取 CoreAudio 输出流列表";
     return false;
   }
-  std::vector<AudioStreamID> streams(size / sizeof(AudioStreamID));
-  if (AudioObjectGetPropertyData(id, &streamAddress, 0, nullptr, &size, streams.data()) != noErr || streams.empty()) {
+  if (size % sizeof(AudioStreamID) != 0) return false;
+  streams.resize(size / sizeof(AudioStreamID));
+  if (AudioObjectGetPropertyData(id, &streamAddress, 0, nullptr, &size, streams.data()) != noErr ||
+      size != streams.size() * sizeof(AudioStreamID)) {
     if (error) *error = "无法读取 CoreAudio 输出流";
     return false;
   }
 
+  return true;
+}
+
+inline bool deviceOutputStreamFormat(AudioDeviceID id, AudioStreamBasicDescription* out, std::string* error,
+                                     bool physical = false) {
+  if (!out) return false;
+  *out = {};
+  std::vector<AudioStreamID> streams;
+  if (!outputStreams(id, streams, error) || (physical && streams.size() != 1)) return false;
   AudioObjectPropertyAddress formatAddress{
-      kAudioStreamPropertyVirtualFormat,
+      physical ? kAudioStreamPropertyPhysicalFormat : kAudioStreamPropertyVirtualFormat,
       kAudioObjectPropertyScopeGlobal,
       kAudioObjectPropertyElementMain};
   UInt32 formatSize = sizeof(*out);
   const OSStatus status = AudioObjectGetPropertyData(streams[0], &formatAddress, 0, nullptr, &formatSize, out);
-  return ok(status, error, "无法读取 CoreAudio 流虚拟格式");
+  return ok(status, error, "无法读取 CoreAudio 输出流格式") && formatSize == sizeof(*out);
 }
+
+#endif
 
 inline int32_t floatToSignedInt(float sample, int bits) {
   const double clamped = std::clamp(static_cast<double>(sample), -1.0, 1.0);
@@ -371,6 +389,7 @@ inline void packFloatToPcm(
   }
 }
 
+#if defined(__APPLE__) && defined(TAE_ENABLE_COREAUDIO)
 inline AudioFormat dopCandidateForRequestedFormat(const AudioFormat& requestedFormat) {
   if (isDopCarrierFormat(requestedFormat)) return requestedFormat;
 

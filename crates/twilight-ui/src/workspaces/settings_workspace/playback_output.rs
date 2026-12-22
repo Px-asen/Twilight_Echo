@@ -105,6 +105,8 @@ impl SettingsPageView {
             .unwrap_or(match m.backend.as_str() {
                 "wasapi" => "WASAPI",
                 "asio" => "ASIO",
+                "alsa" => "ALSA",
+                "coreaudio" => "CoreAudio",
                 _ => &m.backend,
             });
         let mut body = div()
@@ -267,7 +269,12 @@ impl SettingsPageView {
                 (
                     "exclusive-mode",
                     crate::l(locale, "独占模式", "Exclusive mode"),
-                    crate::l(locale, "尝试绕过系统混音器以获得更直接的输出链路。", "Bypass the OS mixer for a more direct output path."),
+                    match m.backend.as_str() {
+                        "alsa" if !m.exclusive_available => crate::l(locale, "选择 hw: 设备直连硬件，选择系统默认恢复共享输出。", "Select hw: for direct hardware access or System Default for shared output."),
+                        "alsa" => crate::l(locale, "在同一设备的 hw: 直连和 plughw: 格式转换路径间切换。", "Switch between direct hw: and format-converting plughw: on this device."),
+                        "coreaudio" => crate::l(locale, "使用 CoreAudio Hog Mode 独占支持此功能的设备。", "Use CoreAudio Hog Mode on supported devices."),
+                        _ => crate::l(locale, "尝试绕过系统混音器以获得更直接的输出链路。", "Bypass the OS mixer for a more direct output path."),
+                    },
                     m.exclusive,
                     !m.exclusive_available,
                     Command::Exclusive(!m.exclusive),
@@ -281,7 +288,7 @@ impl SettingsPageView {
                         crate::l(locale, "暂停时释放音频设备，继续播放时重新获取。", "Release audio device when paused and re-acquire on resume.")
                     },
                     m.auto_release,
-                    !m.exclusive_available || !m.exclusive,
+                    (!m.exclusive_available && m.backend != "alsa") || !m.exclusive,
                     Command::AutoRelease(!m.auto_release),
                 ),
             ] {

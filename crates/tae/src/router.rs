@@ -309,6 +309,16 @@ pub fn resolve_compatible_device(
         });
     }
     let pool = device_options_for_output(&effective_backend, devices);
+    if effective_backend == OutputBackend::Alsa && requested.exclusive
+        && !crate::types::alsa_direct(&requested.device_id)
+    {
+        return Err(TaeError::BackendNotReady("ALSA exclusive output requires hw:".into()));
+    }
+    if effective_backend == OutputBackend::CoreaudioExclusive
+        && pool.iter().any(|d| d.id == requested.device_id && !d.supports_hog_mode)
+    {
+        return Err(TaeError::BackendNotReady("CoreAudio device does not support Hog Mode".into()));
+    }
     let host_arch = DeviceArch::host_arch();
 
     // Exact ID match within compatible backend slice (preferring matching host arch if duplicated).
@@ -326,6 +336,11 @@ pub fn resolve_compatible_device(
                 option: Some(picked),
                 used_default_fallback: false,
             });
+        }
+        if !is_default_device_alias(&requested.device_id)
+            && matches!(effective_backend, OutputBackend::Alsa | OutputBackend::CoreaudioExclusive | OutputBackend::Coreaudio)
+        {
+            return Err(TaeError::DeviceNotFound(requested.device_id.clone()));
         }
         // WASAPI can enumerate "auto" directly; ASIO must resolve it to a concrete driver below.
         if effective_backend.is_asio() && !is_default_device_alias(&requested.device_id) {
@@ -441,8 +456,13 @@ pub fn verify_output_ready_ack(
     };
 
     let released_pause = info.state == PlaybackState::Paused && info.output_info.output_released;
-    let dsd_route =
-        info.output_info.diagnostics.dsd_route_override_active || target.dsd_route_enabled;
+    let dsd_route = info.output_info.diagnostics.dsd_route_override_active;
+    let access_matches = match target.output {
+        OutputBackend::Alsa => info.output_info.exclusive == crate::types::alsa_direct(&target.device_id),
+        OutputBackend::CoreaudioExclusive => info.output_info.exclusive,
+        OutputBackend::Coreaudio => !info.output_info.exclusive,
+        _ => true,
+    };
 
     let route_matches = if released_pause {
         info.output_backend
@@ -450,7 +470,7 @@ pub fn verify_output_ready_ack(
             && (is_default_device_alias(&target.device_id)
                 || info.output_device == target.device_id)
     } else {
-        (actual_backend.eq_ignore_ascii_case(target.output.as_str()) && actual_device_matches)
+        (actual_backend.eq_ignore_ascii_case(target.output.as_str()) && actual_device_matches && access_matches)
             || dsd_route
     };
 
@@ -876,6 +896,27 @@ mod tests {
                 ..Default::default()
             },
         ]
+    }
+
+    #[test]
+    fn unix_exclusive_routes_require_the_right_device_and_confirmed_access() {
+        for (backend, id) in [(OutputBackend::CoreaudioExclusive, "usb:uid"), (OutputBackend::Alsa, "hw:1,0")] {
+            let request = OutputConfig { output: backend.clone(), device_id: id.into(), exclusive: true,
+                dsd_route_enabled: true, ..Default::default() };
+            let mut option = AudioDeviceOption { id: id.into(), backend: backend.family().into(), ..Default::default() };
+            assert!(resolve_compatible_device(&request, &[], &[]).is_err());
+            if backend == OutputBackend::CoreaudioExclusive {
+                assert!(resolve_compatible_device(&request, &[], &[option.clone()]).is_err());
+                option.supports_hog_mode = true;
+            }
+            assert!(resolve_compatible_device(&request, &[], &[option]).is_ok());
+            let mut info = PlaybackInfo { state: PlaybackState::Playing, ..Default::default() };
+            info.output_info.actual_backend = backend.to_string();
+            info.output_info.actual_device_id = id.into();
+            assert!(verify_output_ready_ack(&request, &info, None, None).is_err());
+            info.output_info.exclusive = true;
+            assert!(verify_output_ready_ack(&request, &info, None, None).is_ok());
+        }
     }
 
     #[test]

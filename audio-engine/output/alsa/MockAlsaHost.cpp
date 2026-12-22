@@ -49,6 +49,11 @@ int MockAlsaHost::hwParamsTestFormat(AlsaPcmFormat format) {
   return std::find(acceptedFormats.begin(), acceptedFormats.end(), format) != acceptedFormats.end() ? 0 : -1;
 }
 
+bool MockAlsaHost::supportsExactFormat(AlsaPcmFormat format, unsigned rate, unsigned channels) {
+  return hwParamsTestFormat(format) == 0 && (!negotiatedRate || rate == negotiatedRate) &&
+         (!negotiatedChannels || channels == negotiatedChannels);
+}
+
 int MockAlsaHost::hwParamsSetFormat(AlsaPcmFormat format) {
   setFormats.push_back(format);
   return 0;

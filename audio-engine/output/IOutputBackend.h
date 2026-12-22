@@ -81,6 +81,21 @@ inline bool isDopCarrierFormat(const AudioFormat& format) {
          effectivePcmBitDepth(format) == 24 && isDopCarrierSampleFormat(format.sampleFormat);
 }
 
+// The engine's interleaved DoP carriers are little-endian, with the marker in the high byte.
+inline bool validDopMarkers(const uint8_t* data, size_t frames, size_t channels, size_t sampleBytes,
+                            uint8_t& expected) {
+  if (!data || frames == 0 || channels == 0 || (sampleBytes != 3 && sampleBytes != 4)) return false;
+  if (!expected) expected = data[sampleBytes - 1];
+  if (expected != 0x05 && expected != 0xfa) return false;
+  for (size_t frame = 0; frame < frames; ++frame) {
+    for (size_t channel = 0; channel < channels; ++channel, data += sampleBytes) {
+      if (data[sampleBytes - 1] != expected) return false;
+    }
+    expected ^= 0xff;
+  }
+  return true;
+}
+
 class IOutputBackend {
  public:
   virtual ~IOutputBackend() = default;

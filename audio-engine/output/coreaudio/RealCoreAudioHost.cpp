@@ -8,6 +8,7 @@
 #include <AudioUnit/AudioUnit.h>
 #include <CoreAudio/CoreAudio.h>
 #include <CoreFoundation/CoreFoundation.h>
+#include <dispatch/dispatch.h>
 
 #include <algorithm>
 #include <cstring>
@@ -22,10 +23,21 @@ namespace {
 constexpr size_t kMaxCoreAudioCallbackBuffers = 32;
 
 struct DeviceLostListener {
-  CoreAudioListenerToken token = 0;
+  // Removal waits for in-flight checks, but an event handler may close its own route.
+  std::recursive_mutex gate;
   CoreAudioDeviceID deviceId = 0;
   CoreAudioDeviceLostCallback callback;
+  CoreAudioRouteWatch route;
+  std::vector<AudioStreamID> streams;
+  std::vector<std::pair<AudioObjectID, AudioObjectPropertyAddress>> properties;
+  bool watchingUnit = false;
 };
+
+// HAL can deliver queued notifications after removal. Pass an opaque generation,
+// never a backend or listener pointer, to the native callbacks.
+std::mutex listenerMutex;
+CoreAudioListenerToken nextListenerToken = 1;
+std::unordered_map<CoreAudioListenerToken, std::shared_ptr<DeviceLostListener>> listeners;
 
 CoreAudioStreamBasicDescription toHostDescription(const AudioStreamBasicDescription& format) {
   CoreAudioStreamBasicDescription out;
@@ -119,29 +131,45 @@ bool coreAudioDeviceAlive(AudioDeviceID deviceId) {
   return status == noErr && alive != 0;
 }
 
-void notifyCoreAudioDeviceLostIfNeeded(DeviceLostListener* listener) {
-  if (!listener || !listener->callback) return;
-  const AudioDeviceID deviceId = static_cast<AudioDeviceID>(listener->deviceId);
-  if (coreAudioDeviceExists(deviceId) && coreAudioDeviceAlive(deviceId)) return;
-  const auto callback = listener->callback;
-  callback("CoreAudio output device was removed or became unavailable");
+void checkDeviceRoute(void* context) {
+  std::shared_ptr<DeviceLostListener> listener;
+  {
+    std::lock_guard lock(listenerMutex);
+    const auto it = listeners.find(reinterpret_cast<uintptr_t>(context));
+    if (it == listeners.end()) return;
+    listener = it->second;
+  }
+  std::lock_guard lock(listener->gate);
+  const auto notify = listener->callback;
+  if (!notify) return;
+  const AudioDeviceID deviceId = listener->deviceId;
+  if (!coreAudioDeviceExists(deviceId) || !coreAudioDeviceAlive(deviceId)) {
+    notify("CoreAudio output device was removed or became unavailable");
+  } else if (listener->route.recheck) {
+    std::vector<AudioStreamID> streams;
+    if (!coreaudio::outputStreams(deviceId, streams, nullptr) || streams != listener->streams) {
+      notify("CoreAudio output streams were replaced");
+      return;
+    }
+    listener->route.recheck();
+  }
+}
+
+void scheduleRouteCheck(void* context) {
+  dispatch_async_f(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), context, checkDeviceRoute);
 }
 
 OSStatus coreAudioDeviceLostListenerProc(
     AudioObjectID,
-    UInt32 numberAddresses,
-    const AudioObjectPropertyAddress* addresses,
+    UInt32,
+    const AudioObjectPropertyAddress*,
     void* clientData) {
-  auto* listener = static_cast<DeviceLostListener*>(clientData);
-  if (!listener) return noErr;
-  for (UInt32 index = 0; index < numberAddresses; ++index) {
-    const AudioObjectPropertySelector selector = addresses[index].mSelector;
-    if (selector == kAudioDevicePropertyDeviceIsAlive || selector == kAudioHardwarePropertyDevices) {
-      notifyCoreAudioDeviceLostIfNeeded(listener);
-      break;
-    }
-  }
+  scheduleRouteCheck(clientData);
   return noErr;
+}
+
+void unitFormatChanged(void* context, AudioUnit, AudioUnitPropertyID, AudioUnitScope, AudioUnitElement element) {
+  if (element == 0) scheduleRouteCheck(context);
 }
 
 }  // namespace
@@ -154,14 +182,14 @@ struct RealCoreAudioHost::Impl {
 
   CoreAudioRenderCallback renderCallback;
   CoreAudioBufferList callbackBufferList;
-  std::mutex listenerMutex;
-  CoreAudioListenerToken nextListenerToken = 1;
-  std::unordered_map<CoreAudioListenerToken, std::unique_ptr<DeviceLostListener>> deviceLostListeners;
+  std::vector<CoreAudioListenerToken> tokens;
 };
 
 RealCoreAudioHost::RealCoreAudioHost() : impl_(std::make_unique<Impl>()) {}
 
-RealCoreAudioHost::~RealCoreAudioHost() = default;
+RealCoreAudioHost::~RealCoreAudioHost() {
+  while (!impl_->tokens.empty()) removeDeviceLostListener(0, impl_->tokens.back());
+}
 
 bool RealCoreAudioHost::findOutputDevice(const std::string& requestedDeviceId, CoreAudioDeviceID* outDeviceId, std::string* error) {
   AudioDeviceID deviceId = kAudioObjectUnknown;
@@ -209,6 +237,24 @@ bool RealCoreAudioHost::deviceOutputStreamFormat(
   return true;
 }
 
+bool RealCoreAudioHost::physicalOutputFormat(CoreAudioDeviceID deviceId, CoreAudioStreamBasicDescription* out) {
+  AudioStreamBasicDescription native{};
+  if (!out || !coreaudio::deviceOutputStreamFormat(deviceId, &native, nullptr, true)) return false;
+  *out = toHostDescription(native);
+  return true;
+}
+
+bool RealCoreAudioHost::audioUnitFormat(CoreAudioAudioUnit unit, bool client, CoreAudioStreamBasicDescription* out) {
+  AudioStreamBasicDescription native{};
+  UInt32 size = sizeof(native);
+  // Both scopes belong to output element zero. Element one captures microphone input.
+  if (!out || AudioUnitGetProperty(reinterpret_cast<AudioUnit>(unit), kAudioUnitProperty_StreamFormat,
+          client ? kAudioUnitScope_Input : kAudioUnitScope_Output, 0, &native, &size) != noErr ||
+      size != sizeof(native)) return false;
+  *out = toHostDescription(native);
+  return true;
+}
+
 bool RealCoreAudioHost::hogModeOwnerPid(CoreAudioDeviceID deviceId, int32_t* ownerPid, std::string* error) {
   const auto address = coreaudio::hogModeAddress();
   if (!coreaudio::supportsHogMode(deviceId)) {
@@ -249,6 +295,10 @@ bool RealCoreAudioHost::acquireHogMode(CoreAudioDeviceID deviceId, int32_t* exis
   coreaudio::releaseHogMode(deviceId);
   if (error) *error = "CoreAudio Hog Mode 未取得设备所有权";
   return false;
+}
+
+bool RealCoreAudioHost::ownsHogMode(CoreAudioDeviceID deviceId) {
+  return coreaudio::ownsHogMode(deviceId);
 }
 
 void RealCoreAudioHost::releaseHogMode(CoreAudioDeviceID deviceId) {
@@ -309,9 +359,7 @@ bool RealCoreAudioHost::bindDevice(CoreAudioAudioUnit unit, CoreAudioDeviceID de
 }
 
 bool RealCoreAudioHost::applyBufferSize(CoreAudioDeviceID deviceId, uint32_t preferredBufferSize, std::string* error) {
-  (void)error;
-  coreaudio::applyBufferSize(deviceId, preferredBufferSize);
-  return true;
+  return coreaudio::applyBufferSize(deviceId, preferredBufferSize, error);
 }
 
 uint32_t RealCoreAudioHost::currentBufferFrameSize(CoreAudioDeviceID deviceId) {
@@ -388,75 +436,89 @@ void RealCoreAudioHost::disposeAudioUnit(CoreAudioAudioUnit unit) {
 CoreAudioListenerToken RealCoreAudioHost::addDeviceLostListener(
     CoreAudioDeviceID deviceId,
     CoreAudioDeviceLostCallback callback,
-    std::string* error) {
+    std::string* error,
+    CoreAudioRouteWatch route) {
   if (!callback) {
     if (error) *error = "CoreAudio device lost callback is empty";
     return 0;
   }
 
-  auto listener = std::make_unique<DeviceLostListener>();
-  {
-    std::lock_guard lock(impl_->listenerMutex);
-    listener->token = impl_->nextListenerToken++;
-  }
+  auto listener = std::make_shared<DeviceLostListener>();
   listener->deviceId = deviceId;
-  listener->callback = std::move(callback);
-  auto* rawListener = listener.get();
-
-  AudioObjectPropertyAddress aliveAddress = deviceAlivePropertyAddress();
-  OSStatus status = AudioObjectAddPropertyListener(
-      static_cast<AudioDeviceID>(deviceId),
-      &aliveAddress,
-      coreAudioDeviceLostListenerProc,
-      rawListener);
-  if (!coreaudio::ok(status, error, "无法监听 CoreAudio 设备在线状态")) return 0;
-
-  AudioObjectPropertyAddress devicesAddress = hardwareDevicesPropertyAddress();
-  status = AudioObjectAddPropertyListener(
-      kAudioObjectSystemObject,
-      &devicesAddress,
-      coreAudioDeviceLostListenerProc,
-      rawListener);
-  if (!coreaudio::ok(status, error, "无法监听 CoreAudio 设备列表变化")) {
-    AudioObjectRemovePropertyListener(
-        static_cast<AudioDeviceID>(deviceId),
-        &aliveAddress,
-        coreAudioDeviceLostListenerProc,
-        rawListener);
+  listener->route = std::move(route);
+  const bool exclusive = static_cast<bool>(listener->route.recheck);
+  if (exclusive && !coreaudio::outputStreams(deviceId, listener->streams, error)) return 0;
+  CoreAudioListenerToken token;
+  {
+    std::lock_guard lock(listenerMutex);
+    token = nextListenerToken++;
+    listeners.emplace(token, listener);
+  }
+  impl_->tokens.push_back(token);
+  auto* context = reinterpret_cast<void*>(static_cast<uintptr_t>(token));
+  const auto watch = [&](AudioObjectID object, AudioObjectPropertyAddress address) {
+    const OSStatus status = AudioObjectAddPropertyListener(object, &address, coreAudioDeviceLostListenerProc, context);
+    if (!coreaudio::ok(status, error, "无法监听 CoreAudio 设备属性")) return false;
+    listener->properties.emplace_back(object, address);
+    return true;
+  };
+  const auto global = [](AudioObjectPropertySelector selector) {
+    return AudioObjectPropertyAddress{selector, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+  };
+  bool installed = watch(deviceId, deviceAlivePropertyAddress()) &&
+                   watch(kAudioObjectSystemObject, hardwareDevicesPropertyAddress());
+  if (installed && exclusive) {
+    installed = watch(deviceId, coreaudio::hogModeAddress()) &&
+                watch(deviceId, global(kAudioDevicePropertyNominalSampleRate)) &&
+                watch(deviceId, {kAudioDevicePropertyStreams, kAudioDevicePropertyScopeOutput, kAudioObjectPropertyElementMain});
+    for (const auto stream : listener->streams) {
+      installed = installed && watch(stream, global(kAudioStreamPropertyVirtualFormat)) &&
+          (!listener->route.integerStream || watch(stream, global(kAudioStreamPropertyPhysicalFormat)));
+    }
+    if (installed) {
+      const OSStatus status = AudioUnitAddPropertyListener(reinterpret_cast<AudioUnit>(listener->route.unit),
+          kAudioUnitProperty_StreamFormat, unitFormatChanged, context);
+      installed = listener->watchingUnit = coreaudio::ok(status, error, "无法监听 CoreAudio AudioUnit 流格式");
+    }
+  }
+  if (!installed) {
+    removeDeviceLostListener(deviceId, token);
     return 0;
   }
-
-  const CoreAudioListenerToken token = listener->token;
   {
-    std::lock_guard lock(impl_->listenerMutex);
-    impl_->deviceLostListeners[token] = std::move(listener);
+    std::lock_guard lock(listener->gate);
+    listener->callback = std::move(callback);
   }
+  // A property may have changed before the last observer was installed.
+  checkDeviceRoute(context);
   if (error) error->clear();
   return token;
 }
 
-void RealCoreAudioHost::removeDeviceLostListener(CoreAudioDeviceID deviceId, CoreAudioListenerToken token) {
-  std::unique_ptr<DeviceLostListener> listener;
+void RealCoreAudioHost::removeDeviceLostListener(CoreAudioDeviceID, CoreAudioListenerToken token) {
+  const auto owned = std::find(impl_->tokens.begin(), impl_->tokens.end(), token);
+  if (owned == impl_->tokens.end()) return;
+  impl_->tokens.erase(owned);
+  std::shared_ptr<DeviceLostListener> listener;
   {
-    std::lock_guard lock(impl_->listenerMutex);
-    auto it = impl_->deviceLostListeners.find(token);
-    if (it == impl_->deviceLostListeners.end()) return;
+    std::lock_guard lock(listenerMutex);
+    auto it = listeners.find(token);
+    if (it == listeners.end()) return;
     listener = std::move(it->second);
-    impl_->deviceLostListeners.erase(it);
+    listeners.erase(it);
   }
-
-  AudioObjectPropertyAddress aliveAddress = deviceAlivePropertyAddress();
-  AudioObjectRemovePropertyListener(
-      static_cast<AudioDeviceID>(deviceId),
-      &aliveAddress,
-      coreAudioDeviceLostListenerProc,
-      listener.get());
-  AudioObjectPropertyAddress devicesAddress = hardwareDevicesPropertyAddress();
-  AudioObjectRemovePropertyListener(
-      kAudioObjectSystemObject,
-      &devicesAddress,
-      coreAudioDeviceLostListenerProc,
-      listener.get());
+  {
+    std::lock_guard lock(listener->gate);
+    listener->callback = nullptr;
+  }
+  auto* context = reinterpret_cast<void*>(static_cast<uintptr_t>(token));
+  if (listener->watchingUnit) {
+    AudioUnitRemovePropertyListenerWithUserData(reinterpret_cast<AudioUnit>(listener->route.unit),
+        kAudioUnitProperty_StreamFormat, unitFormatChanged, context);
+  }
+  for (const auto& [object, address] : listener->properties) {
+    AudioObjectRemovePropertyListener(object, &address, coreAudioDeviceLostListenerProc, context);
+  }
 }
 
 std::unique_ptr<ICoreAudioHost> createRealCoreAudioHost() {

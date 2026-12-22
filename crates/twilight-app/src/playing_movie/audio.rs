@@ -98,7 +98,7 @@ impl Audio {
                 tokio::task::spawn_blocking(move||->anyhow::Result<()>{
                     let e=Engine::new()?;
                     e.set_volume(0.)?;
-                    e.set_output_config(&OutputConfig{output:OutputBackend::Wasapi,exclusive:false,..Default::default()})?;
+                    e.set_output_config(&OutputConfig{output:OutputBackend::desktop_default(),exclusive:false,..Default::default()})?;
                     e.set_input_provider(Some(Arc::new(Input{reader:Arc::new(reader),rt:handle.clone(),stop:stop.clone()})))?;
                     e.load(ADDRESS,plans.borrow().clock.now().max(0.))?;
                     let current=rt.app().playback().snapshot();

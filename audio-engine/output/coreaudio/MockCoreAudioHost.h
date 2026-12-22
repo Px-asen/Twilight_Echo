@@ -18,6 +18,7 @@ class MockCoreAudioHost final : public ICoreAudioHost {
     double nominalSampleRate = 48000.0;
     std::vector<double> availableSampleRates = {44100.0, 48000.0, 96000.0};
     CoreAudioStreamBasicDescription streamFormat{};
+    CoreAudioStreamBasicDescription physicalFormat{};
     uint32_t bufferFrameSize = 512;
     uint32_t outputLatencyFrames = 128;
   };
@@ -28,6 +29,7 @@ class MockCoreAudioHost final : public ICoreAudioHost {
   CoreAudioAudioUnit lastAudioUnit = 0;
   CoreAudioRenderCallback renderCallback;
   CoreAudioDeviceLostCallback deviceLostCallback;
+  CoreAudioRouteWatch routeWatch;
   CoreAudioListenerToken deviceLostListenerToken = 0;
   CoreAudioDeviceID deviceLostListenerDeviceId = 0;
   CoreAudioDeviceID ownerPidDeviceId = 0;
@@ -38,7 +40,12 @@ class MockCoreAudioHost final : public ICoreAudioHost {
   bool failSetRenderCallback = false;
   bool failAudioUnitInitialize = false;
   bool failAudioUnitStart = false;
+  bool rejectIntegerClient = false;
+  CoreAudioStreamBasicDescription clientFormat{};
+  CoreAudioStreamBasicDescription unitOutputOverride{};
   bool deviceLostOnNextRender = false;
+  bool deviceLostOnRegistration = false;
+  bool deviceLostOnStart = false;
   uint32_t shortRenderFrameCount = 0;
   std::vector<std::string> callLog;
   int findOutputDeviceCalls = 0;
@@ -78,7 +85,10 @@ class MockCoreAudioHost final : public ICoreAudioHost {
       CoreAudioStreamBasicDescription* out,
       std::string* error) override;
   bool hogModeOwnerPid(CoreAudioDeviceID deviceId, int32_t* ownerPid, std::string* error) override;
+  bool physicalOutputFormat(CoreAudioDeviceID deviceId, CoreAudioStreamBasicDescription* out) override;
+  bool audioUnitFormat(CoreAudioAudioUnit unit, bool client, CoreAudioStreamBasicDescription* out) override;
   bool acquireHogMode(CoreAudioDeviceID deviceId, int32_t* existingOwnerPid, std::string* error) override;
+  bool ownsHogMode(CoreAudioDeviceID deviceId) override;
   void releaseHogMode(CoreAudioDeviceID deviceId) override;
 
   bool findHalOutputUnit(std::string* error) override;
@@ -103,7 +113,8 @@ class MockCoreAudioHost final : public ICoreAudioHost {
   CoreAudioListenerToken addDeviceLostListener(
       CoreAudioDeviceID deviceId,
       CoreAudioDeviceLostCallback callback,
-      std::string* error) override;
+      std::string* error,
+      CoreAudioRouteWatch route = {}) override;
   void removeDeviceLostListener(CoreAudioDeviceID deviceId, CoreAudioListenerToken token) override;
 
   size_t triggerRender(uint32_t frameCount);

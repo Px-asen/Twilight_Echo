@@ -45,11 +45,7 @@ pub fn project(app: &AppCore, m: &mut Model) {
         .unwrap()
         .into();
     m.engine_available = app.playback().native().is_some();
-    m.backend = match s.audio_output {
-        OutputBackend::WasapiExclusive | OutputBackend::WasapiShared => "wasapi",
-        ref b => b.as_str(),
-    }
-    .into();
+    m.backend = s.audio_output.family().into();
     m.device = if twilight_core::tae::router::is_default_device_alias(&s.audio_device) {
         "auto".into()
     } else {
@@ -211,8 +207,15 @@ pub fn read(app: &AppCore) -> CoreResult<Model> {
     model.backends = c
         .backends
         .into_iter()
-        .filter(|b| b.available && matches!(b.id.as_str(), "wasapi" | "asio"))
-        .map(|b| (b.id, b.label))
+        .filter(|b| b.available && OutputBackend::from_wire(&b.id).is_desktop_choice())
+        .map(|b| {
+            let label = match b.id.as_str() {
+                "coreaudio" => "CoreAudio".into(),
+                "alsa" => "ALSA".into(),
+                _ => b.label,
+            };
+            (b.id, label)
+        })
         .collect();
     if let Some(n) = app.playback().native() {
         let info = n.engine.playback_info()?;
@@ -516,11 +519,7 @@ pub fn apply(app: &AppCore, command: &Command) -> CoreResult<()> {
                 .edit_output(app.settings(), Some(value), None)?
         }
         Command::Select(key, value) if key == "backend" => {
-            let b = match value.as_str() {
-                "wasapi" => OutputBackend::Wasapi,
-                "asio" => OutputBackend::Asio,
-                _ => return Err(CoreError::invalid_arg("此平台没有该输出后端")),
-            };
+            let b = OutputBackend::from_wire(value);
             app.playback()
                 .edit_output_parameter(app.settings(), OutputChange::Backend(b))?;
         }

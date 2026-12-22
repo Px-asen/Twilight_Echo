@@ -146,6 +146,9 @@ impl TwilightDesktopApp {
                         if kind == Kind::Engine {
                             return Ok(());
                         }
+                        #[cfg(unix)]
+                        return Err(twilight_core::tae::TaeError::EngineOperation("Windows Audio is not available on this platform".into()));
+                        #[cfg(windows)]
                         twilight_win32::audio_recovery::restart_services().map_err(|e| match e {
                             twilight_win32::audio_recovery::ServiceRecoveryError::Cancelled => {
                                 twilight_core::tae::TaeError::Cancelled

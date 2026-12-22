@@ -26,7 +26,10 @@ class RealCoreAudioHost final : public ICoreAudioHost {
       CoreAudioStreamBasicDescription* out,
       std::string* error) override;
   bool hogModeOwnerPid(CoreAudioDeviceID deviceId, int32_t* ownerPid, std::string* error) override;
+  bool physicalOutputFormat(CoreAudioDeviceID deviceId, CoreAudioStreamBasicDescription* out) override;
+  bool audioUnitFormat(CoreAudioAudioUnit unit, bool client, CoreAudioStreamBasicDescription* out) override;
   bool acquireHogMode(CoreAudioDeviceID deviceId, int32_t* existingOwnerPid, std::string* error) override;
+  bool ownsHogMode(CoreAudioDeviceID deviceId) override;
   void releaseHogMode(CoreAudioDeviceID deviceId) override;
 
   bool findHalOutputUnit(std::string* error) override;
@@ -51,7 +54,8 @@ class RealCoreAudioHost final : public ICoreAudioHost {
   CoreAudioListenerToken addDeviceLostListener(
       CoreAudioDeviceID deviceId,
       CoreAudioDeviceLostCallback callback,
-      std::string* error) override;
+      std::string* error,
+      CoreAudioRouteWatch route = {}) override;
   void removeDeviceLostListener(CoreAudioDeviceID deviceId, CoreAudioListenerToken token) override;
 
  private:

@@ -125,6 +125,25 @@ pub enum OutputBackend {
 }
 
 impl OutputBackend {
+    /// Native shared route for desktop playback and secondary sound effects.
+    pub const fn desktop_default() -> Self {
+        if cfg!(target_os = "macos") { Self::Coreaudio }
+        else if cfg!(target_os = "linux") { Self::Alsa }
+        else { Self::Wasapi }
+    }
+
+    pub fn family(&self) -> &str {
+        match self {
+            Self::WasapiExclusive | Self::WasapiShared => "wasapi",
+            Self::CoreaudioExclusive => "coreaudio",
+            _ => self.as_str(),
+        }
+    }
+
+    pub fn is_desktop_choice(&self) -> bool {
+        matches!(self, Self::Wasapi | Self::Asio | Self::Coreaudio | Self::Alsa)
+    }
+
     /// Parses a wire string into an [`OutputBackend`].
     #[must_use]
     pub fn from_wire(raw: &str) -> Self {
@@ -1087,6 +1106,10 @@ pub fn device_option_is_asio(option: &AudioDeviceOption) -> bool {
         || option.id.to_ascii_lowercase().starts_with("asio:")
 }
 
+pub fn alsa_direct(id: &str) -> bool {
+    id.strip_prefix("alsa:").unwrap_or(id).starts_with("hw:")
+}
+
 /// Narrows `EnumerateDevices` output to devices openable by `output`.
 #[must_use]
 pub fn device_options_for_output(
@@ -1102,7 +1125,9 @@ pub fn device_options_for_output(
     } else {
         options
             .iter()
-            .filter(|o| !device_option_is_asio(o))
+            .filter(|o| !device_option_is_asio(o) && (o.backend.is_empty()
+                || *output == OutputBackend::Auto
+                || OutputBackend::from_wire(&o.backend).family() == output.family()))
             .cloned()
             .collect()
     }

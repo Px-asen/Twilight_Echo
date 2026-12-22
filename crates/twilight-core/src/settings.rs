@@ -737,7 +737,7 @@ impl Default for AppSettings {
             ncm_listening_sync_enabled: true,
             play_mode: PlaybackOrderMode::Sequential,
             software_volume: DEFAULT_SOFTWARE_VOLUME,
-            audio_output: OutputBackend::Wasapi,
+            audio_output: OutputBackend::desktop_default(),
             audio_device: "auto".to_string(),
             audio_exclusive_mode: false,
             audio_exclusive_auto_release: false,
@@ -836,6 +836,9 @@ impl AppSettings {
             self.audio_device = "auto".to_string();
         } else {
             self.audio_device = self.audio_device.trim().to_string();
+        }
+        if self.audio_output == OutputBackend::Alsa {
+            self.audio_exclusive_mode = tae::types::alsa_direct(&self.audio_device);
         }
 
         // Deduplicate & trim library folders preserving order

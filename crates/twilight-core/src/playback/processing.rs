@@ -311,16 +311,11 @@ impl PlaybackCoordinator {
         stack.dsp.set_scenes(settings.dsp_scenes.clone());
         stack.dsp.pin_scene(settings.dsp_pinned_scene_id.clone());
         let committed = stack.router.committed_config();
-        let backend = match committed.output {
-            tae::types::OutputBackend::WasapiExclusive
-            | tae::types::OutputBackend::WasapiShared => "wasapi",
-            ref b => b.as_str(),
-        }
-        .to_string();
+        let backend = committed.output.family();
         let device_id = committed.device_id;
         stack.dsp.resolve_scene_for_context(&tae::DspSceneContext {
             device_id: Some(device_id.as_str()),
-            backend: Some(backend.as_str()),
+            backend: Some(backend),
             channel_layout,
             source_kind,
             sample_rate_hz,
@@ -337,11 +332,7 @@ impl PlaybackCoordinator {
             _ => "stereo",
         };
         let committed = stack.router.committed_config();
-        let backend = match committed.output {
-            tae::types::OutputBackend::WasapiExclusive
-            | tae::types::OutputBackend::WasapiShared => "wasapi",
-            ref b => b.as_str(),
-        };
+        let backend = committed.output.family();
         let sig = format!(
             "{}|{}|{}|{}|{}|{}",
             committed.device_id,

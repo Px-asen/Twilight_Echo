@@ -2,6 +2,7 @@
 
 #include "IAlsaHost.h"
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -37,7 +38,7 @@ class MockAlsaHost final : public IAlsaHost {
   int prepareCalls = 0;
   int drainCalls = 0;
   int dropCalls = 0;
-  int writeCalls = 0;
+  std::atomic<int> writeCalls{0};
   int resumeCalls = 0;
   int hwParamsApplyCalls = 0;
   int hwParamsAnyCalls = 0;
@@ -61,6 +62,7 @@ class MockAlsaHost final : public IAlsaHost {
   int hwParamsAny() override;
   int hwParamsSetAccess(AlsaPcmAccess access) override;
   int hwParamsTestFormat(AlsaPcmFormat format) override;
+  bool supportsExactFormat(AlsaPcmFormat format, unsigned rate, unsigned channels) override;
   int hwParamsSetFormat(AlsaPcmFormat format) override;
   int hwParamsSetRateNear(unsigned* rate, int* dir) override;
   int hwParamsSetChannelsNear(unsigned* channels) override;

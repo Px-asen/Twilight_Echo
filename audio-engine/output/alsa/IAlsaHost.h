@@ -25,6 +25,7 @@ enum class AlsaPcmAccess {
 constexpr int kAlsaErrEpipe = -32;
 constexpr int kAlsaErrEstrpipe = -86;
 constexpr int kAlsaErrEagain = -11;
+constexpr int kAlsaErrEinval = -22;
 
 class IAlsaHost {
  public:
@@ -39,6 +40,7 @@ class IAlsaHost {
   virtual int hwParamsAny() = 0;
   virtual int hwParamsSetAccess(AlsaPcmAccess access) = 0;
   virtual int hwParamsTestFormat(AlsaPcmFormat format) = 0;
+  virtual bool supportsExactFormat(AlsaPcmFormat format, unsigned rate, unsigned channels) = 0;
   virtual int hwParamsSetFormat(AlsaPcmFormat format) = 0;
   virtual int hwParamsSetRateNear(unsigned* rate, int* dir) = 0;
   virtual int hwParamsSetChannelsNear(unsigned* channels) = 0;

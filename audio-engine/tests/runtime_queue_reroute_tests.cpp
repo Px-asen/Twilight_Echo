@@ -1156,7 +1156,8 @@ class FakeOutputBackend final : public IOutputBackend {
     state_->openedFormat = opened;
 
     OutputInfo info;
-    info.exclusive = state_->backendId == "wasapi-exclusive" || state_->backendId == "usb-direct";
+    info.exclusive = state_->backendId == "wasapi-exclusive" || state_->backendId == "usb-direct" ||
+                     (state_->backendId == "alsa" && deviceId.starts_with("hw:"));
     info.supportsOutputPerfect =
         state_->backendId == "wasapi-exclusive" || state_->backendId == "asio" || state_->backendId == "alsa";
     info.backend = state_->backendId;
@@ -3347,6 +3348,38 @@ void testAlsaNativeDsdAcceptsTransportFrameRate() {
   assertLatestPlaybackContains(engine, "\"outputPerfect\":true");
 }
 
+void testUnixDoPRequiresExplicitSelection() {
+  for (const std::string backend : {"alsa", "coreaudio-exclusive"}) {
+    for (const std::string mode : {"auto", "dop"}) {
+      EngineHarness harness;
+      auto& engine = harness.engine();
+      assert(engine.setOutputBackend(backend) == TAE_RESULT_OK);
+      assert(engine.setOutputDevice(backend == "alsa" ? "hw:0,0" : "core-test") == TAE_RESULT_OK);
+      assert(engine.setDspConfig("{\"dsdOutputMode\":\"" + mode + "\"}") == TAE_RESULT_OK);
+      g_fakeNativeDsdBehavior = FakeNativeDsdBehavior::Unsupported;
+      g_fakeDopBehavior = FakeDopBehavior::CandidateUntilStart;
+      assert(engine.play(harness.dsdPath(), 0.0) == TAE_RESULT_OK);
+      const size_t expected = mode == "auto" && backend == "alsa" ? 2 : 1;
+      assert(waitForStartedBackendCount(expected));
+      const auto snapshots = g_backendRegistry.snapshots();
+      if (mode == "dop") {
+        assert(snapshots.size() == 1 && snapshots.front().typedStarted);
+        assert(snapshots.front().requestedFormat.dopEncoded);
+        assertLatestPlaybackContains(engine, "\"dsdMode\":\"dop\"");
+      } else {
+        assert(snapshots.size() == expected);
+        if (backend == "alsa") {
+          assert(!snapshots.front().started && snapshots.front().closed);
+          assert(formatLooksDsdSourceRequest(snapshots.front().requestedFormat));
+        }
+        assertFormatLooksDsdPcmFallbackRequest(snapshots.back().requestedFormat);
+        for (const auto& snapshot : snapshots) assert(!snapshot.requestedFormat.dopEncoded);
+        assertLatestPlaybackContains(engine, "\"dsdMode\":\"pcm\"");
+      }
+    }
+  }
+}
+
 void testAsioDopModeDoesNotTryNativeDsd() {
   EngineHarness harness;
   auto& engine = harness.engine();
@@ -4148,10 +4181,11 @@ void testPausedSettingsFallbackBeforeResume() {
 }
 
 void testExclusiveAutoReleasePreservesPauseAcrossBackends() {
-  for (const std::string backendId : {"wasapi-exclusive", "asio", "coreaudio-exclusive"}) {
+  for (const std::string backendId : {"wasapi-exclusive", "asio", "coreaudio-exclusive", "alsa"}) {
     EngineHarness harness;
     auto& engine = harness.engine();
     assert(engine.setOutputBackend(backendId) == TAE_RESULT_OK);
+    if (backendId == "alsa") assert(engine.setOutputDevice("hw:0,0") == TAE_RESULT_OK);
     assert(engine.setOutputConfig("{\"releaseExclusiveOnPause\":true}") == TAE_RESULT_OK);
     assert(engine.loadQueue("[{\"id\":\"track\",\"source\":\"exclusive-release.flac\"}]", 0) == TAE_RESULT_OK);
     assert(engine.setVolume(0.4) == TAE_RESULT_OK);
@@ -6272,6 +6306,12 @@ static void runUsbDirectCases() {
 }
 
 int main() {
+  if (std::getenv("TAE_RUNTIME_UNIX_AUDIO_ONLY")) {
+    RUN_RUNTIME_CASE(testAlsaNativeDsdAcceptsTransportFrameRate());
+    RUN_RUNTIME_CASE(testUnixDoPRequiresExplicitSelection());
+    RUN_RUNTIME_CASE(testExclusiveAutoReleasePreservesPauseAcrossBackends());
+    return 0;
+  }
   if (std::getenv("TAE_RUNTIME_DSD_ROUTE_ONLY")) {
     RUN_RUNTIME_CASE(testPcmToDsdWireContinuityAndClock());
     RUN_RUNTIME_CASE(testPcmToDsdRuntimeControlsAndFallback());
@@ -6434,6 +6474,7 @@ int main() {
   for (const std::string mode : {"auto", "dop", "native"})
     RUN_RUNTIME_CASE(testDsdKeepsSelectedWasapiDevice(mode));
   RUN_RUNTIME_CASE(testAlsaNativeDsdAcceptsTransportFrameRate());
+  RUN_RUNTIME_CASE(testUnixDoPRequiresExplicitSelection());
   RUN_RUNTIME_CASE(testAsioDopModeDoesNotTryNativeDsd());
   RUN_RUNTIME_CASE(testAsioDopCandidateIsProvenAfterStart());
   RUN_RUNTIME_CASE(testAsioDopCandidateAfterStartFallsBackToPcm());

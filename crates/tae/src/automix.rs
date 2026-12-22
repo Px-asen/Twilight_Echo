@@ -1986,7 +1986,37 @@ pub fn resolve_automix_stems_resource_dir() -> Option<PathBuf> {
         .find(|d| d.join("worker.py").is_file() && d.join("probe.py").is_file())
 }
 
+#[cfg(unix)]
+fn unix_decoder(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.metadata().is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(unix)]
+fn decoder_in(dir: &Path) -> Option<PathBuf> {
+    ["7zz", "7z", "7za"].into_iter().map(|name| dir.join(name)).find(|path| unix_decoder(path))
+}
+
+/// Prefer the packaged decoder over a system install. Never search the working directory.
+#[cfg(unix)]
+#[must_use]
+pub fn resolve_7za_exe() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("TWILIGHT_7ZA_EXE").map(PathBuf::from).filter(|p| unix_decoder(p)) {
+        return Some(path);
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+        && let Some(decoder) = decoder_in(&dir.join("resources/automix-stems"))
+    {
+        return Some(decoder);
+    }
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .filter(|dir| dir.is_absolute())
+        .find_map(|dir| decoder_in(&dir))
+}
+
 /// Resolves `7za.exe` dynamically without storing `.exe` binaries inside the repo.
+#[cfg(windows)]
 #[must_use]
 pub fn resolve_7za_exe() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("TWILIGHT_7ZA_EXE") {
@@ -4112,6 +4142,22 @@ mod tests {
     use std::sync::atomic::AtomicU64;
 
     static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+    #[cfg(unix)]
+    #[test]
+    fn decoder_requires_executable_and_prefers_7zz() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("decoder");
+        let preferred = dir.join("7zz");
+        let alternate = dir.join("7z");
+        fs::write(&preferred, "").unwrap();
+        fs::write(&alternate, "").unwrap();
+        fs::set_permissions(&alternate, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(decoder_in(&dir), Some(alternate));
+        fs::set_permissions(&preferred, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(decoder_in(&dir), Some(preferred));
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     fn temp_dir(prefix: &str) -> PathBuf {
         let id = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
