@@ -26,6 +26,26 @@ fn backup_keeps_valid_player_backgrounds_and_defaults_unknown_values_to_blur() {
     }
 }
 #[test]
+fn the_chosen_playing_page_survives_restored_backups_and_a_restart() {
+    use twilight_core::NowPlayingLayout::{AppleMusic, Classic};
+    let (dir, store) = setup();
+    assert_eq!(store.snapshot().now_playing_layout, Classic);
+    let classic_backup = store.export_portable().unwrap();
+    store
+        .update(|s| s.now_playing_layout = AppleMusic)
+        .unwrap();
+    for text in [classic_backup.as_str(), r#"{"theme":"dark"}"#] {
+        let prepared = store.prepare_portable(text, &PluginThemes::new()).unwrap();
+        store.commit_portable(prepared).unwrap();
+        assert_eq!(store.snapshot().now_playing_layout, AppleMusic);
+    }
+    drop(store);
+    let reopened =
+        SettingsStore::load_or_default(dir.path().join("settings.json"), dir.path().join("cache"))
+            .unwrap();
+    assert_eq!(reopened.snapshot().now_playing_layout, AppleMusic);
+}
+#[test]
 fn electron_v2_with_themes_and_flat_patches_round_trip_after_restart() {
     let (d, s) = setup();
     let mut original: Value =

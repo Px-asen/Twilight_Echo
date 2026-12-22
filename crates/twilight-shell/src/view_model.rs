@@ -66,6 +66,9 @@ pub struct ShellWindowState {
     pub scroll_behind_caption: bool,
     pub mv_cinema_active: bool,
     pub mv_cinema_revealed: bool,
+    /// The playing page brings its own transport and window buttons.
+    #[serde(default)]
+    pub page_owns_chrome: bool,
     pub has_player_bar: bool,
     pub player_bar_hidden_flag: bool,
     /// Right edge of a docked sidebar the floating player bar keeps clear of, in px. Zero
@@ -87,10 +90,19 @@ impl Default for ShellWindowState {
             scroll_behind_caption: false,
             mv_cinema_active: false,
             mv_cinema_revealed: true,
+            page_owns_chrome: false,
             has_player_bar: true,
             player_bar_hidden_flag: false,
             player_inset_left: 0.0,
         }
+    }
+}
+
+impl ShellWindowState {
+    /// Neither the title bar nor the player bar is drawn over the playing page.
+    pub fn hides_chrome(&self) -> bool {
+        self.immersive
+            && (self.page_owns_chrome || self.mv_cinema_active && !self.mv_cinema_revealed)
     }
 }
 

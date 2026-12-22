@@ -404,6 +404,7 @@ impl PageViews {
                     }),
                 );
                 page.stage.loader = Some(Arc::new(crate::cover_accent::fluid_cover));
+                page.stage.drift_loader = Some(Arc::new(crate::cover_accent::drift_cover));
                 page.stage.material_loader = Some(Arc::new(crate::playing_material::render));
                 page
             })

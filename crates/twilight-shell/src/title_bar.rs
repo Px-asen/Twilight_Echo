@@ -829,8 +829,7 @@ pub fn render_title_bar_with_theme(
     }
     let close_only = model.window.close_only;
     let preview = model.titlebar_preview || model.appearance_reference_preview;
-    let hidden_cinema =
-        model.window.immersive && model.window.mv_cinema_active && !model.window.mv_cinema_revealed;
+    let hidden_cinema = model.window.hides_chrome();
 
     let mut root = div()
         .id("title-bar")

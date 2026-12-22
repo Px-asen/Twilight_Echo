@@ -154,17 +154,24 @@ fn style_text(mut el: Div, style: &LyricsTextStyle, scale: f64, default: Hsla) -
         LyricsAlign::Right => el.text_right(),
         LyricsAlign::Center => el.text_center(),
     };
-    match style.font_family {
-        LyricsFontFamily::Custom if !style.custom_font_family.is_empty() => {
-            el.font_family(style.custom_font_family.clone())
-        }
-        LyricsFontFamily::Inter => el.font_family("Inter"),
-        LyricsFontFamily::System => el.font_family("Segoe UI"),
-        LyricsFontFamily::Lxgw => el.font_family("LXGW WenKai"),
-        LyricsFontFamily::Sarasa => el.font_family("Sarasa Gothic SC"),
-        LyricsFontFamily::Comic => el.font_family("Comic Sans MS"),
-        _ => el,
+    match chosen_font(style) {
+        Some(family) => el.font_family(family),
+        None => el,
     }
+}
+/// The face picked for a lyric layer, or none when it follows the interface.
+pub(super) fn chosen_font(style: &LyricsTextStyle) -> Option<gpui::SharedString> {
+    Some(match style.font_family {
+        LyricsFontFamily::Custom if !style.custom_font_family.is_empty() => {
+            style.custom_font_family.clone().into()
+        }
+        LyricsFontFamily::Inter => "Inter".into(),
+        LyricsFontFamily::System => "Segoe UI".into(),
+        LyricsFontFamily::Lxgw => "LXGW WenKai".into(),
+        LyricsFontFamily::Sarasa => "Sarasa Gothic SC".into(),
+        LyricsFontFamily::Comic => "Comic Sans MS".into(),
+        _ => return None,
+    })
 }
 
 fn tracked(text: &str, style: &LyricsTextStyle) -> Div {
@@ -293,6 +300,7 @@ pub(super) fn singing_label(
         height: (em * style.line_height) as f32,
         tracking: (em * (style.letter_spacing + 0.012)) as f32,
         scale: 1.,
+        feel: Default::default(),
     });
     decorate(id, text, style, 1., Hsla::white(), letters, true)
 }
@@ -363,6 +371,7 @@ fn primary(
                     0.
                 })) as f32,
         scale: scale as f32,
+        feel: Default::default(),
     });
     lyric_css::text(decorate(id, text, style, scale, ink, letters, active), node, audit).into_any_element()
 }

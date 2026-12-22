@@ -2,7 +2,7 @@
 use super::*;
 use gpui::{AnyElement, Context, Div, FontWeight, Hsla, ObjectFit, Window, div, px, rgb, rgba};
 use std::time::Instant;
-use twilight_core::{NowPlayingBackground, NowPlayingFluidSettings};
+use twilight_core::{NowPlayingBackground, NowPlayingFluidSettings, NowPlayingLayout};
 use twilight_gpu_fx::{
     FluidCoverTransition, FluidPhaseIntegrator, FluidPhaseStepInput, MasteredFluidCover,
     create_fallback_fluid_cover,
@@ -64,6 +64,11 @@ struct Key {
     fallback: u32,
 }
 pub struct PlayingStage {
+    /// Which of the two playing pages is shown.
+    pub layout: NowPlayingLayout,
+    pub volume: f64,
+    pub muted: bool,
+    pub drift_loader: Option<apple::DriftLoader>,
     pub lyrics: LyricReadState,
     pub is_ttml: bool,
     pub lyric_editor_resume: Option<(LyricsStyleTarget, String)>,
@@ -96,6 +101,10 @@ impl Default for PlayingStage {
     fn default() -> Self {
         let cover = Arc::new(create_fallback_fluid_cover("#1a73e8", MaterialTone::Dark));
         Self {
+            layout: Default::default(),
+            volume: 1.,
+            muted: false,
+            drift_loader: None,
             lyrics: Default::default(),
             is_ttml: false,
             lyric_editor_resume: None,
@@ -772,15 +781,15 @@ impl PlayingMusicView {
                         } else {
                             let m = &self.model.movie;
                             if !m.active_track {
-                                96.
+                                132.
                             } else if !m.available {
-                                212.
+                                248.
                             } else if !m.enabled {
-                                252.
+                                288.
                             } else if m.offset != 0. {
-                                396.
+                                432.
                             } else {
-                                360.
+                                396.
                             }
                         }),
                 )
@@ -834,6 +843,11 @@ impl PlayingMusicView {
                 "pm-edit-appearance",
                 twilight_ui::l(locale, "定制此区域外观", "Customize Area Appearance").into(),
                 Some(PlayingMusicAction::OpenPlayerAppearance),
+            ));
+            items.push((
+                "pm-apple-page",
+                twilight_ui::l(locale, "切换到 Apple Music 风格", "Switch to Apple Music Style").into(),
+                Some(PlayingMusicAction::SetLayout(NowPlayingLayout::AppleMusic)),
             ));
             let m = &self.model.movie;
             if m.active_track {
@@ -948,6 +962,7 @@ impl PlayingMusicView {
             let glyph = match id {
                 "pm-edit-lyrics" => '\u{e6ee}',
                 "pm-edit-appearance" => '\u{e6c8}',
+                "pm-apple-page" => '\u{e660}',
                 "pm-mv-cinema" if self.model.mv_mode == twilight_gpu_fx::MvDisplayMode::Cinema => {
                     '\u{e1ce}'
                 }

@@ -306,10 +306,12 @@ impl TwilightDesktopApp {
                 }
                 page.stage.backdrop = live_np_backdrop;
                 page.stage.fluid = live_np_fluid;
+                page.stage.layout = s.now_playing_layout;
                 page.stage.full_motion = motion_ms == 280;
                 page.stage.motion_off = motion_ms == 0;
             });
         }
+        let page_owns_chrome = playing_open && self.playing_music.read(cx).shows_apple_page();
         let custom_layout = theme_snapshot.effective_shell_layout().cloned();
         let nav_style_override = theme_snapshot
             .runtime
@@ -330,6 +332,7 @@ impl TwilightDesktopApp {
             sh.model.appearance_live_window = appearance_live_window;
             sh.model.secondary_page = secondary_page;
             sh.model.window.has_player_bar = !hide_player_bar;
+            sh.model.window.page_owns_chrome = page_owns_chrome;
             sh.model.player_bar_mode = bar_mode;
             sh.model.bar_motion_ms = motion_ms;
             sh.model.system_reduced_motion = system_reduced;

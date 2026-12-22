@@ -434,6 +434,7 @@ impl TwilightDesktopApp {
             };
         let hifi = &self.shell.read(cx).model.hifi;
         let lyric_rate = hifi.playback_rate;
+        let volume = f64::from(playback.volume);
         let accent = if hifi.use_cover_theme {
             hifi.cover_color.unwrap_or(0x1a73e8)
         } else {
@@ -449,6 +450,7 @@ impl TwilightDesktopApp {
             }
             page.stage.fallback_color = accent;
             page.stage.playback_rate = lyric_rate;
+            (page.stage.volume, page.stage.muted) = (volume, volume <= 0.0001);
             let model = &mut page.model;
             model.track_title = playback.title.clone();
             model.track_artist = playback.artist.clone();
@@ -582,9 +584,10 @@ impl TwilightDesktopApp {
                 }
             });
         }
-        if clock_changed || rate_changed {
+        if clock_changed || controls_changed || rate_changed {
             self.playing_music.update(cx, |page, cx| {
                 page.stage.playback_rate = rate;
+                (page.stage.volume, page.stage.muted) = (display.volume, display.volume <= 0.0001);
                 if page.model.is_playing && !display.is_playing {
                     page.pause_instrument();
                 }

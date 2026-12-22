@@ -567,6 +567,7 @@ pub fn localized_search_title(item: &SettingsSearchItem, locale: crate::UiLocale
         "font-rendering" => "Font Rendering",
         "ui-density" => "UI Density",
         "playing-lyrics" => "Player Page Lyrics",
+        "lyrics-page-style" => "Now Playing Style",
         "lyrics-word-highlight" => "Word-by-Word Highlight",
         "appearance-editor-84" => "Card & Background Customization",
         "appearance-editor-85" => "Enable Custom Appearance",

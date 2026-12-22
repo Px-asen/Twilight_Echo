@@ -130,6 +130,17 @@ pub enum NowPlayingBackground {
     Solid,
 }
 
+/// Which full-screen now-playing page is shown (`classic | appleMusic`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NowPlayingLayout {
+    /// Twilight Echo's own playing page.
+    #[default]
+    Classic,
+    /// Cover panel beside a spring-driven lyric column, after Apple Music's full-screen player.
+    AppleMusic,
+}
+
 /// Parameters controlling the GPU fluid now-playing shader.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -560,6 +571,8 @@ pub struct AppSettings {
     pub liquid_glass: LiquidGlassSettings,
     /// Now-playing full-screen background renderer (`fluid | blur | solid`).
     pub now_playing_background: NowPlayingBackground,
+    /// Full-screen playing page the user last chose.
+    pub now_playing_layout: NowPlayingLayout,
     /// GPU fluid flow parameters.
     pub now_playing_fluid: NowPlayingFluidSettings,
     /// Startup playback restore policy.
@@ -725,6 +738,7 @@ impl Default for AppSettings {
             surface_material: SurfaceMaterial::Standard,
             liquid_glass: LiquidGlassSettings::default(),
             now_playing_background: NowPlayingBackground::default(),
+            now_playing_layout: NowPlayingLayout::default(),
             now_playing_fluid: NowPlayingFluidSettings::default(),
             playback_resume_mode: PlaybackResumeMode::Off,
             previous_button_action: PreviousButtonAction::Restart,

@@ -21,6 +21,18 @@ pub(crate) fn fluid_cover(
     let im = read(url)?.into_rgba8();
     twilight_gpu_fx::master_fluid_cover_cached(url, Some(&im), tone, "#3567b5").ok()
 }
+/// Backdrop colours of the Apple Music style page. A track without a cover uses the same artwork
+/// that page draws in its place.
+pub(crate) fn drift_cover(url: Option<&str>) -> Option<twilight_gpu_fx::cover_drift::DriftCover> {
+    let image = match url.filter(|s| !s.is_empty()) {
+        Some(url) => read(url)?,
+        None => {
+            let art = twilight_pages::playing_music::stage::default_cover_bytes(false);
+            image::load_from_memory(art).ok()?
+        }
+    };
+    Some(twilight_gpu_fx::cover_drift::DriftCover::from_rgba(&image.into_rgba8()))
+}
 pub(crate) fn dominant_color(url: &str) -> Option<u32> {
     let image = read(url)?;
     let pixels = resize(&image.to_rgba8(), 50, 50, FilterType::Triangle);

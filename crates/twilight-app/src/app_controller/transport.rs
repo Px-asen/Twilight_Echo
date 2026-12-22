@@ -314,6 +314,12 @@ impl TwilightDesktopApp {
             sh.model.playback.muted = v <= 0.0001;
             cx.notify();
         });
+        self.playing_music.update(cx, |page, cx| {
+            (page.stage.volume, page.stage.muted) = (v, v <= 0.0001);
+            if page.shows_apple_page() {
+                cx.notify();
+            }
+        });
     }
 
     pub(crate) fn toggle_favorite(&mut self, cx: &mut Context<Self>) {

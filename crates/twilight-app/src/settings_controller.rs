@@ -866,6 +866,10 @@ impl TwilightDesktopApp {
                         }
                     } }
                     C::RetrySave => { let _ = self.flush_lyrics_settings(cx); }
+                    C::ApplePage(on) => {
+                        use twilight_core::NowPlayingLayout::{AppleMusic, Classic};
+                        self.set_playing_layout(if on { AppleMusic } else { Classic }, cx);
+                    }
                     C::OpenEditor => { if self.lyric_editor.is_none() { self.handle_playing_action(PlayingMusicAction::ToggleCustomizer, cx); } }
                     C::Color(key) => {
                         let current = serde_json::to_value(&self.playing_music.read(cx).model.appearance).unwrap_or_default();
@@ -2803,6 +2807,7 @@ pub(super) fn project_settings(runtime: &TwilightRuntime, model: &mut SettingsPa
     let settings = runtime.app().settings().snapshot();
     crate::playback_settings::project(runtime.app(),&mut model.playback);
     model.online_lyrics_fallback = settings.online_lyrics_fallback;
+    model.apple_lyrics_page = settings.now_playing_layout == twilight_core::NowPlayingLayout::AppleMusic;
     if !model.playing_lyrics_pending {
         model.playing_lyrics = serde_json::to_value(twilight_pages::playing_music::LyricsAppearanceSettings::from_stored(settings.lyrics_appearance.as_ref())).unwrap_or_default();
     }

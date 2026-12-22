@@ -772,7 +772,25 @@ impl TwilightDesktopApp {
     }
     pub(super) fn close_lyric_editor(&mut self,cx:&mut Context<Self>){
         if let Some(editor)=&self.lyric_editor && !editor.update(cx,|e,cx|{let ok=e.save();cx.notify();ok}){return}
-        self.lyric_editor=None;self.refresh_settings_projection();self.shell.update(cx,|sh,cx|{sh.hifi_hidden_for_lyrics=false;cx.notify()});self.playing_music.update(cx,|p,cx|{p.model.customizer_open=false;cx.notify();});cx.notify();
+        self.lyric_editor=None;self.refresh_settings_projection();self.shell.update(cx,|sh,cx|{sh.hifi_hidden_for_lyrics=false;cx.notify()});self.playing_music.update(cx,|p,cx|{p.model.customizer_open=false;cx.notify();});self.sync_shell_chrome(cx);cx.notify();
+    }
+
+    pub(super) fn set_playing_layout(&mut self, layout: twilight_core::NowPlayingLayout, cx: &mut Context<Self>) {
+        if let Some(rt) = &self.runtime
+            && let Err(e) = rt.app().update_settings(|s| s.now_playing_layout = layout)
+        {
+            return self.report_error(e.to_string(), cx);
+        }
+        self.playing_music.update(cx, |p, cx| {
+            p.stage.layout = layout;
+            p.model.visualizer_open = false;
+            p.stop_instrument();
+            p.dismiss_stage_menu();
+            cx.notify();
+        });
+        self.refresh_settings_projection();
+        self.sync_shell_chrome(cx);
+        cx.notify();
     }
 
     pub(super) fn handle_playing_action(&mut self, action: PlayingMusicAction, cx: &mut Context<Self>) {
@@ -811,6 +829,7 @@ impl TwilightDesktopApp {
                     let queue=self.event_queue.clone();let page=self.playing_music.clone();let rt=self.runtime.clone();
                     self.lyric_editor=Some(cx.new(|cx|crate::lyric_editor::Editor::new(page,rt,Arc::new(move|s|push_event(&queue,AppEvent::LyricEditor(s))),cx)));
                     self.playing_music.update(cx,|p,_|{p.model.customizer_open=true;p.lyric_hint.pending=false;});
+                    self.sync_shell_chrome(cx);
                     cx.notify();
                 }
             }
@@ -838,6 +857,28 @@ impl TwilightDesktopApp {
                 }
             }
             PlayingMusicAction::ToggleFavorite => self.toggle_favorite(cx),
+            PlayingMusicAction::SetVolume(volume) => self.set_volume(volume, cx),
+            PlayingMusicAction::ToggleMute => self.toggle_user_mute(cx),
+            action @ (PlayingMusicAction::ToggleTranslation | PlayingMusicAction::ToggleRomanization) => {
+                let translation = action == PlayingMusicAction::ToggleTranslation;
+                let m = &self.playing_music.read(cx).model;
+                let mut shown = (m.show_translation, m.show_romanization);
+                if let Some(rt) = &self.runtime {
+                    if let Err(e) = rt.app().lyrics().toggle_display_layer(if translation { 1 } else { 2 }) {
+                        return self.report_error(e.to_string(), cx);
+                    }
+                    shown = rt.app().lyrics().display_preferences();
+                } else if translation {
+                    shown.0 = !shown.0;
+                } else {
+                    shown.1 = !shown.1;
+                }
+                self.playing_music.update(cx, |p, cx| {
+                    p.show_lyric_layers(shown.0, shown.1);
+                    cx.notify();
+                });
+            }
+            PlayingMusicAction::SetLayout(layout) => self.set_playing_layout(layout, cx),
             PlayingMusicAction::ToggleMvOriginalAudio => {
                 if let Some(rt)=self.runtime.as_ref()&&let Err(e)=self.movie.toggle_audio(rt){self.report_error(e.to_string(),cx);}
             }

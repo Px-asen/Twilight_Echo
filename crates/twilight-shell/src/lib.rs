@@ -237,9 +237,7 @@ impl AppShellView {
         let custom_pb_opt = geom.custom_grid.as_ref().map(|g| g.player_bar);
         !geom.player_bar.presentation.hidden
             && self.model.window.has_player_bar
-            && !(self.model.window.immersive
-                && self.model.window.mv_cinema_active
-                && !self.model.window.mv_cinema_revealed)
+            && !self.model.window.hides_chrome()
             && custom_pb_opt.is_none_or(|pb| pb.is_some())
     }
 
@@ -262,11 +260,7 @@ impl AppShellView {
             model.playing_page_visibility,
             model.window.immersive,
         );
-        if presentation.hidden
-            || (model.window.immersive
-                && model.window.mv_cinema_active
-                && !model.window.mv_cinema_revealed)
-        {
+        if presentation.hidden || model.window.hides_chrome() {
             return false;
         }
         if self
@@ -1103,9 +1097,7 @@ impl Render for AppShellView {
         let custom_pb_opt = geom.custom_grid.as_ref().map(|g| g.player_bar);
         let show_player_bar = !geom.player_bar.presentation.hidden
             && self.model.window.has_player_bar
-            && !(self.model.window.immersive
-                && self.model.window.mv_cinema_active
-                && !self.model.window.mv_cinema_revealed)
+            && !self.model.window.hides_chrome()
             && custom_pb_opt.is_none_or(|pb| pb.is_some());
         let bar_region = show_player_bar.then(|| {
             let mut rect=custom_pb_opt.flatten().unwrap_or(geom.player_bar.bounds);
@@ -1170,9 +1162,7 @@ impl Render for AppShellView {
         }
 
         // Fixed 40px custom chrome TitleBar at top edge (or custom Workshop grid slot).
-        let show_titlebar = !(self.model.window.immersive
-            && self.model.window.mv_cinema_active
-            && !self.model.window.mv_cinema_revealed);
+        let show_titlebar = !self.model.window.hides_chrome();
         if show_titlebar && self.model.active_page_id != "workshop-preview-player" && show_layer(ShellPreviewLayer::Title) {
             if let Some(ref grid) = geom.custom_grid
                 && grid.title_bar.is_non_empty()
