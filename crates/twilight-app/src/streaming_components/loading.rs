@@ -169,7 +169,6 @@ impl RenderOnce for Spin {
             sprite_svg(self.kind, &a, &c, &i, &p).into_bytes(),
         )));
         let original = if self.kind == "orbit" { 168. } else { 122. };
-        #[cfg(windows)]
         {
             let cache = w
                 .use_keyed_state(
@@ -218,10 +217,6 @@ impl RenderOnce for Spin {
             .absolute()
             .inset_0()
             .into_any_element()
-        }
-        #[cfg(not(windows))]
-        {
-            img(source).size_full().into_any_element()
         }
     }
 }

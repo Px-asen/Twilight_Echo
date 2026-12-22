@@ -168,6 +168,15 @@ fn display_cover(s:&Pages,card:&Value)->Option<String>{s.rt.as_deref().and_then(
         )?;
         resolver.display(&origin, twilight_core::ArtworkSize::Grid)
     })}
+/// The card's cover for anything larger than a row, where the provider's thumbnail would blur.
+fn large_cover(s: &Pages, card: &Value, size: twilight_core::ArtworkSize) -> Option<String> {
+    crate::library_projection::CoverResolver::new(s.rt.as_deref()?).picture(card, size)
+}
+/// `large_cover` in the size a square `side` wide takes up on this window's screen.
+fn cover_for(s: &Pages, card: &Value, side: f32, w: &Window) -> Option<String> {
+    use twilight_core::ArtworkSize::{Full, Grid};
+    large_cover(s, card, if side * w.scale_factor() <= 256. { Grid } else { Full })
+}
 fn artwork(s: &Pages, card: &Value, p: &BohrPalette, icon: &str, radius: f32) -> Div {
     let uri=display_cover(s,card);
     row()
@@ -291,7 +300,7 @@ impl Render for Pages {
         } else {
             (vw - 2. * gutter - 78.).max(200.)
         };
-        self.request_hero(width,p.is_dark,p.card_bg,cfg!(windows)&&twilight_ui::cover_sampling::cover_mipmap_enabled(w),cx);
+        self.request_hero(width,p.is_dark,p.card_bg,twilight_ui::cover_sampling::projected_cover_enabled(w),cx);
         // The original stacks the switcher for a narrow window or a narrow
         // streaming container (e.g. when the queue drawer is open).
         let narrow = vw <= 900. || width + 2. * gutter + 10. <= 900.;

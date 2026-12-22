@@ -371,6 +371,9 @@ impl PageViews {
                 if let Some(rt) = runtime {
                     let covers = crate::library_projection::CoverResolver::new(rt);
                     view.online_artwork = Some(Arc::new(move |row, size| {
+                        if size != twilight_core::ArtworkSize::Row {
+                            return covers.picture(row, size);
+                        }
                         let origin = covers.provider_reference(
                             row,
                             &[

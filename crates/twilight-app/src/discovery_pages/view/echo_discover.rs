@@ -463,7 +463,7 @@ impl Pages {
         };
         let key = format!("disc-card-{}", id(v));
         let (state, hv) = hover("sd-hv-spot", mo, w, cx);
-        let url = display_cover(self, v);
+        let url = cover_for(self, v, s, w);
         let hue = url.as_deref().and_then(|u| cover_info(u, w, cx).ok()).and_then(|i| i.hues.first().copied()).unwrap_or(e.hues[0]);
         let plate = at(hue, if k.dark { 0.66 } else { 0.62 } + if sunny(hue) { 0.1 } else { 0. }, 0.13);
         let face = |v: &Value, url: Option<String>| -> AnyElement {
@@ -514,7 +514,7 @@ impl Pages {
             .on_click(cx.listener(move |st, _, _, cx| st.show_detail(card.clone(), None, cx)));
         if wipe_in >= 0.995 {
             if let Some(p) = prev {
-                sleeve = sleeve.child(face(p, display_cover(self, p)));
+                sleeve = sleeve.child(face(p, cover_for(self, p, s, w)));
             }
             let (alpha, dx) = if prev.is_some() { (sk, 28. * (1. - sk)) } else { (1., 0.) };
             sleeve = sleeve.child(posed(div().absolute().inset_0().opacity(alpha).child(face(v, url)), 1., dx, 0.));

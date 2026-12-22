@@ -198,7 +198,7 @@ fn shoot(h: H, out: &Path, name: &str, cx: &mut AsyncApp) -> anyhow::Result<Valu
         let controls = cx.global::<twilight_ui::audit::NativeUiAudit>().elements.clone();
         let ours = controls
             .iter()
-            .filter(|(k, _)| k.starts_with("disc-") || k.starts_with("legacy-") || k.starts_with("stream-") || k.starts_with("ncm-") || k.starts_with("recent-") || k.starts_with("settings-"))
+            .filter(|(k, _)| k.starts_with("disc-") || k.starts_with("legacy-") || k.starts_with("stream-") || k.starts_with("ncm-") || k.starts_with("recent-") || k.starts_with("settings-") || k.starts_with("od-"))
             .map(|(k, v)| (k.clone(), json!(v)))
             .collect::<serde_json::Map<_, _>>();
         let state = json!({
@@ -869,14 +869,150 @@ async fn settings_flow(h: H, out: &Path, tag: &str, motion: bool, cx: &mut Async
     Ok(())
 }
 
+/// The stand-in for the landing page: two more sources to choose from, and the ways a source can
+/// fail to bring anything.
+fn dash_script(stage: &str) -> String {
+    let more = r"for(const [id,name,color] of [['ytm','YouTube Music','#ff0033'],['qq','QQ 音乐','#31c27c']])await ctx.twilight.providers.register({id,name,capabilities:['search'],ui:{icon:'pi pi-cloud',color},
+ async checkLogin(){return {loggedIn:false}},async searchSongs(){return {tracks:[],total:0}}});
+ await ctx.twilight.providers.register({id:'ncm',";
+    let mut script = SCRIPT.replace("await ctx.twilight.providers.register({id:'ncm',", more);
+    let songs = "async fetchRecommendSongs(){return ";
+    if stage.contains("-login") {
+        script = script.replace("return {loggedIn:true,profile:{userId:42,nickname:'暮色听众'}}", "return {loggedIn:false}");
+    } else if stage.contains("-loading") {
+        script = script.replace(songs, "async fetchRecommendSongs(){await new Promise(()=>{});return ");
+    } else if stage.contains("-error") {
+        script = script
+            .replace(songs, "async fetchRecommendSongs(){throw new Error('网络连接超时，请检查网络后重试');return ")
+            .replace("async fetchRecommendPlaylists(){return lists}", "async fetchRecommendPlaylists(){throw new Error('网络连接超时，请检查网络后重试')}")
+            .replace("async fetchDiscoveryPlaylists(){", "async fetchDiscoveryPlaylists(){throw new Error('网络连接超时，请检查网络后重试');");
+    } else if stage.contains("-en") {
+        script = script
+            .replace("['晚风信笺','岛屿列车']", "['Letters on the Wind','Island Line']")
+            .replace("['雾港','夏川']", "['Harbour','Natsukawa']")
+            .replace("['旧城散步','程野 / 苏晚']", "['Walking Home Through the Old Town (Live at Union Chapel)','Cheng Ye / Su Wan']");
+    }
+    script
+}
+
+/// Pretends a song shown on the landing page is playing.
+fn fake_dash_playback(h: H, id: Option<&str>, playing: bool, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    h.update(cx, |app, _, cx| {
+        app.local_pages.update(cx, |p, cx| {
+            p.model.active_track_id = id.map(Into::into);
+            p.model.playback.is_playing = playing;
+            p.model.playback.position_sec = 71.;
+            p.model.playback.duration_sec = 203.;
+            cx.notify();
+        });
+    })
+}
+
+async fn dash_flow(h: H, out: &Path, tag: &str, motion: bool, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    h.update(cx, |app, _, cx| {
+        app.set_active_tool(None, cx);
+        app.navigate_page_root("local-home", false, cx);
+    })?;
+    let clock = std::time::Instant::now();
+    if motion {
+        for i in 0..18 {
+            shoot(h, out, &format!("{tag}-{i:02}"), cx)?;
+            eprintln!("{tag}-{i:02} at {}ms", clock.elapsed().as_millis());
+            cx.background_executor().timer(std::time::Duration::from_millis(if i < 12 { 60 } else { 160 })).await;
+        }
+        fake_dash_playback(h, None, false, cx)?;
+        cx.background_executor().timer(std::time::Duration::from_millis(1800)).await;
+        let state = shoot(h, out, &format!("{tag}-ready"), cx)?;
+        // Turning the stage to the next song.
+        if let Some(at) = mid(&state, "od-next") {
+            click_at(h, at, cx)?;
+            for i in 0..10 {
+                shoot(h, out, &format!("{tag}-turn-{i:02}"), cx)?;
+                cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
+            }
+        }
+        fake_dash_playback(h, Some("ncm:50008"), true, cx)?;
+        for i in 0..4 {
+            shoot(h, out, &format!("{tag}-live-{i}"), cx)?;
+            cx.background_executor().timer(std::time::Duration::from_millis(220)).await;
+        }
+        let mut cost = Vec::new();
+        for _ in 0..90 {
+            cx.background_executor().timer(std::time::Duration::from_millis(12)).await;
+            cost.push(cx.update_window(h.into(), |_, w, cx| {
+                w.refresh();
+                let at = std::time::Instant::now();
+                w.draw(cx).clear(cx);
+                at.elapsed().as_secs_f32() * 1000.
+            })?);
+        }
+        cost.sort_by(f32::total_cmp);
+        eprintln!("{tag} frame ms: median {:.2}, p95 {:.2}, worst {:.2}", cost[45], cost[85], cost[89]);
+        for part in ["lists", "songs"] {
+            scroll(h, -620., cx).await?;
+            for i in 0..8 {
+                shoot(h, out, &format!("{tag}-{part}-{i}"), cx)?;
+                cx.background_executor().timer(std::time::Duration::from_millis(130)).await;
+            }
+        }        return Ok(());
+    }
+    for _ in 0..60 {
+        frame(h, cx).await?;
+        cx.background_executor().timer(std::time::Duration::from_millis(30)).await;
+    }
+    pointer(h, 70., 700., cx)?;
+    frames(h, 4, cx).await?;
+    let first = shoot(h, out, &format!("{tag}-0"), cx)?;
+    fake_dash_playback(h, None, false, cx)?;
+    frames(h, 12, cx).await?;
+    let first = shoot(h, out, &format!("{tag}-idle"), cx)?;
+    if let Some(at) = mid(&first, "od-next") {
+        click_at(h, at, cx)?;
+        frames(h, 6, cx).await?;
+        shoot(h, out, &format!("{tag}-next"), cx)?;
+    }    if tag.ends_with("-login") || tag.ends_with("-loading") || tag.ends_with("-error") || tag.ends_with("-none") {
+        scroll(h, -600., cx).await?;
+        shoot(h, out, &format!("{tag}-1"), cx)?;
+        return Ok(());
+    }
+    if let Some(at) = mid(&first, "od-picker") {
+        click_at(h, at, cx)?;
+        frames(h, 6, cx).await?;
+        let open = shoot(h, out, &format!("{tag}-picker"), cx)?;
+        anyhow::ensure!(open["controls"]["od-select-ytm"].is_array(), "no source menu");
+        click_at(h, (400., 420.), cx)?;
+        frames(h, 4, cx).await?;
+    }
+    fake_dash_playback(h, Some(if tag.ends_with("-dark") { "ncm:60002" } else { "ncm:50003" }), true, cx)?;
+    frames(h, 3, cx).await?;
+    pointer(h, 70., 700., cx)?;
+    shoot(h, out, &format!("{tag}-playing"), cx)?;
+    for i in 1..=7 {
+        scroll(h, -380., cx).await?;
+        frames(h, 3, cx).await?;
+        let state = shoot(h, out, &format!("{tag}-{i}"), cx)?;
+        for (id, name) in [("od-song-7", "song"), ("od-recent-2", "recent"), ("od-list-3", "list"), ("od-disc", "disc"), ("od-radio", "door")] {
+            let name = format!("{tag}-{name}");
+            if out.join(format!("{name}.png")).exists() {
+                continue;
+            }
+            if let Some(at) = centre(&state, id, 0) {
+                hover_shot(h, out, &name, at, cx).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn run(out: PathBuf, stage: &str) -> anyhow::Result<()> {
     let list = stage.starts_with("stream-list");
     let library = stage.starts_with("stream-lib-") || stage == "stream-lib";
     let recent = stage.starts_with("stream-recent");
     let settings = stage.starts_with("stream-settings");
+    let dash = stage.starts_with("stream-dash");
     let dark = stage.ends_with("-dark");
     let motion = stage.ends_with("-motion");
-    let size = if stage.ends_with("-narrow") { (820., 760.) } else { (1264., 727.) };
+    let size = if stage.ends_with("-narrow") { (820., 760.) } else if stage.ends_with("-wide") { (1440., 860.) } else { (1264., 727.) };
     fs::create_dir_all(&out)?;
     let dir = tempfile::tempdir_in(&out)?;
     unsafe {
@@ -893,7 +1029,25 @@ pub(super) fn run(out: PathBuf, stage: &str) -> anyhow::Result<()> {
         windows::Win32::UI::HiDpi::SetThreadDpiAwarenessContext(windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_UNAWARE);
     }
     let io = tokio::runtime::Runtime::new()?;
-    let rt = if library || recent || settings { init_with(dir.path(), dark, &library_script(), &io)? } else { init(dir.path(), dark, &io)? };
+    let rt = if library || recent || settings {
+        init_with(dir.path(), dark, &library_script(), &io)?
+    } else if dash {
+        init_with(dir.path(), dark, &dash_script(stage), &io)?
+    } else {
+        init(dir.path(), dark, &io)?
+    };
+    if dash {
+        rt.app().update_settings(|s| {
+            s.home_page_mode = twilight_core::HomePageMode::Streaming;
+            s.frontend_edition = twilight_core::FrontendEdition::Nova;
+            if stage.contains("-en") {
+                s.language = twilight_core::LanguagePreference::EnUs;
+            }
+        })?;
+        if stage.contains("-none") {
+            io.block_on(rt.set_plugin_enabled(PLUGIN, false))?;
+        }
+    }
     if stage.starts_with("stream-lib-artist") {
         rt.app().update_settings(|s| s.frontend_edition = if stage.ends_with("-classic") {
             twilight_core::FrontendEdition::Classic
@@ -909,7 +1063,8 @@ pub(super) fn run(out: PathBuf, stage: &str) -> anyhow::Result<()> {
             s.liquid_glass.settings_navigation_enabled = true;
         })?;
     }
-    let seeded = if recent { seed_history(&rt)? } else { 0 };
+    let bare = ["-login", "-loading", "-error", "-none"].iter().any(|s| stage.contains(s));
+    let seeded = if recent || dash && !bare { seed_history(&rt)? } else { 0 };
     let tag = stage.trim_start_matches("stream-").to_string();
     let ret = Arc::new(Mutex::new(None));
     let done = ret.clone();
@@ -946,6 +1101,15 @@ pub(super) fn run(out: PathBuf, stage: &str) -> anyhow::Result<()> {
                 if recent {
                     pointer(h, 70., 700., cx)?;
                     return recent_flow(h, &out, &tag, seeded, motion, cx).await;
+                }
+                if dash {
+                    pointer(h, 70., 700., cx)?;
+                    let result = dash_flow(h, &out, &tag, motion, cx).await;
+                    if !tag.contains("-loading") {
+                        cx.update(|cx| gpui_tokio::Tokio::spawn(cx, async move { rt.shutdown_async().await })).await??;
+                    }
+                    h.update(cx, |v, w, _| { v.runtime = None; w.remove_window(); })?;
+                    return result;
                 }
                 if settings {
                     pointer(h, 640., 60., cx)?;

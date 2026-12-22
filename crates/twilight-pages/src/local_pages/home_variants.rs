@@ -9,7 +9,7 @@ mod shortcuts;
 #[path="home_recent.rs"]
 mod recent;
 #[path="home_echo.rs"]
-mod echo;
+pub(super) mod echo;
 use super::LocalPagesView;
 use super::home_css;
 use twilight_ui::native_style_scope::NativeStyleElement as _;
@@ -313,6 +313,14 @@ impl LocalPagesView {
             let content_width=(host_width.min(twilight_ui::nova::column(1440.))-side*2.).max(280.);
             let page=self.render_echo_home(&hctx,content_width,window,cx)
                 .w_full().max_w(px(twilight_ui::nova::column(1440.))).mx_auto().px(px(side)).pt(px(twilight_ui::nova::space(76.))).pb(px(136.));
+            return self.home_locator.wrap(page,self.home_chrome,self.appearance_preview,cx);
+        }
+        // The same preset's streaming home. It draws to the edges, so it lays out its own margins.
+        if variant==HomeVariant::OnlineHome && self.online_feed.is_some() && m.preset_id==BuiltInThemePresetId::TwilightEchoDefault
+            && !self.appearance_preview && css_measurements.is_none() && !twilight_ui::classic_frontend(cx)
+        {
+            let host_width=(self.home_host_width.unwrap_or(viewport_width)-10.).max(0.);
+            let page=self.render_online_echo(greeting,now,host_width,window,cx);
             return self.home_locator.wrap(page,self.home_chrome,self.appearance_preview,cx);
         }
         let page_content = match variant {

@@ -34,6 +34,14 @@ fn format_badge(file_name: &str, codec: &str) -> String {
     codec
 }
 
+/// NetEase scales a cover to the size named in its address, and never above the original. Its
+/// addresses arrive naming 600 px or nothing, which the loader reads as 500.
+fn largest(origin: &str) -> String {
+    let bare = origin.split('?').next().unwrap_or(origin);
+    let host = bare.split("//").nth(1).and_then(|rest| rest.split('/').next()).unwrap_or("");
+    if host.ends_with(".music.126.net") { format!("{bare}?param=1024y1024") } else { origin.to_owned() }
+}
+
 #[derive(Clone)]
 pub struct CoverResolver {
     roots: Vec<PathBuf>,
@@ -81,6 +89,12 @@ impl CoverResolver {
     }
     pub fn display(&self,reference:&str,size:twilight_core::ArtworkSize)->Option<String>{
         if reference.starts_with("https://")||reference.starts_with("http://")||reference.starts_with("//")||reference.starts_with("twilight-media://image/native-"){self.artwork.as_ref()?.observe(reference,size).map(|s|s.to_string())}else{Some(reference.into())}
+    }
+    /// A provider card's picture for something drawn large. Providers name a thumbnail next to
+    /// the full picture (NetEase's is 140 px wide), and that one only does for rows.
+    pub fn picture(&self, dto: &serde_json::Value, size: twilight_core::ArtworkSize) -> Option<String> {
+        let origin = self.provider_reference(dto, &["cover", "coverSource", "coverUrl", "picUrl", "coverSmallSource", "coverSmall"])?;
+        if size == twilight_core::ArtworkSize::Scene { self.display(&largest(&origin), size) } else { self.display(&origin, size) }
     }
     pub fn playback_cover(&self, track: Option<&TrackRecord>, dto: Option<&serde_json::Value>, size: twilight_core::ArtworkSize) -> Option<String> {
         self.playback_cover_with(track, dto, |v| self.display(v, size))
@@ -1175,6 +1189,25 @@ pub fn queue_source(
 #[cfg(test)]
 mod search_cover_tests {
     use super::*;
+    #[test]
+    fn only_netease_covers_are_asked_for_by_size() {
+        let raw = "https://p1.music.126.net/abc==/109.jpg";
+        for from in [raw.to_owned(), format!("{raw}?param=600y600")] {
+            assert_eq!(largest(&from), format!("{raw}?param=1024y1024"));
+        }
+        for other in ["https://img.example.com/a.jpg?param=1", "//img.example.com/a.jpg", "twilight-media://image/native-1", "data:image/png;base64,AA?"] {
+            assert_eq!(largest(other), other);
+        }
+    }
+    #[test]
+    fn large_pictures_skip_the_thumbnail() {
+        let resolver = CoverResolver { roots: vec![], artwork: None };
+        let full = "data:image/png;base64,FULL";
+        let small = "data:image/png;base64,SMALL";
+        let size = twilight_core::ArtworkSize::Full;
+        assert_eq!(resolver.picture(&serde_json::json!({"cover": full, "coverSmall": small, "coverSmallSource": small}), size).as_deref(), Some(full));
+        assert_eq!(resolver.picture(&serde_json::json!({"cover": "", "coverSmall": small}), size).as_deref(), Some(small));
+    }
     #[test]
     fn m4a_badges_distinguish_saved_codecs_and_legacy_containers() {
         for (name, codec, expected) in [
