@@ -1,0 +1,179 @@
+name: Package Unix Desktop
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Which desktop package to build
+        required: true
+        type: choice
+        options:
+          - both
+          - linux
+          - macos
+        default: both
+      profile:
+        description: Cargo profile used for the packaged binaries
+        required: true
+        type: choice
+        options:
+          - release-fast
+          - release
+        default: release-fast
+      automix_release:
+        description: Existing release that supplies the locked public AutoMix graphs
+        required: true
+        type: string
+        default: v1.0.0+nova.official
+
+permissions:
+  contents: read
+
+concurrency:
+  group: package-unix-${{ github.ref }}-${{ inputs.platform }}
+  cancel-in-progress: false
+
+jobs:
+  select-platforms:
+    name: Select requested platforms
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.matrix.outputs.value }}
+    steps:
+      - id: matrix
+        shell: bash
+        run: |
+          case '${{ inputs.platform }}' in
+            linux)
+              echo 'value={"include":[{"platform":"linux","runner":"ubuntu-24.04","artifact_suffix":"linux-x86_64"}]}' >> "$GITHUB_OUTPUT"
+              ;;
+            macos)
+              echo 'value={"include":[{"platform":"macos","runner":"macos-14","artifact_suffix":"macos-arm64"}]}' >> "$GITHUB_OUTPUT"
+              ;;
+            both)
+              echo 'value={"include":[{"platform":"linux","runner":"ubuntu-24.04","artifact_suffix":"linux-x86_64"},{"platform":"macos","runner":"macos-14","artifact_suffix":"macos-arm64"}]}' >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "Unsupported platform: ${{ inputs.platform }}" >&2
+              exit 2
+              ;;
+          esac
+
+  package:
+    needs: select-platforms
+    name: ${{ matrix.platform }} desktop package
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.select-platforms.outputs.matrix) }}
+    env:
+      CARGO_TERM_COLOR: always
+      TE_PROFILE: ${{ inputs.profile }}
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Update stable Rust
+        run: rustup update stable
+
+      - name: Cache Rust and native build outputs
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+            audio-engine/build/desktop
+          key: ${{ runner.os }}-${{ runner.arch }}-unix-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-unix-
+
+      - name: Install Linux dependencies
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            cmake pkg-config clang lld patchelf unzip 7zip \
+            libasound2-dev libebur128-dev \
+            ffmpeg libavformat-dev libavcodec-dev libavutil-dev libswresample-dev libswscale-dev \
+            libdbus-1-dev libfontconfig1-dev libxkbcommon-x11-dev libxcb1-dev libx11-dev \
+            libwayland-dev libssl-dev libvulkan1 mesa-vulkan-drivers \
+            libwebkit2gtk-4.1-dev bubblewrap xdg-dbus-proxy \
+            xvfb xauth dbus-daemon
+
+      - name: Install macOS dependencies
+        if: matrix.platform == 'macos'
+        run: brew install cmake pkgconf ffmpeg@7 libebur128 sevenzip
+
+      - name: Configure macOS dependency paths
+        if: matrix.platform == 'macos'
+        run: |
+          ffmpeg="$(brew --prefix ffmpeg@7)"
+          ebur="$(brew --prefix libebur128)"
+          echo "$ffmpeg/bin" >> "$GITHUB_PATH"
+          echo "PKG_CONFIG_PATH=$ffmpeg/lib/pkgconfig:$ebur/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" >> "$GITHUB_ENV"
+          echo "CMAKE_PREFIX_PATH=$ffmpeg:$ebur:$(brew --prefix)${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}" >> "$GITHUB_ENV"
+          xcrun -sdk macosx metal --version
+
+      - name: Configure the standalone 7-Zip decoder
+        shell: bash
+        run: |
+          set -euo pipefail
+          decoder="$(command -v 7zz || command -v 7z)"
+          test -x "$decoder"
+          echo "TWILIGHT_7ZA_EXE=$decoder" >> "$GITHUB_ENV"
+          echo "TE_7ZIP_LICENSE=$GITHUB_WORKSPACE/resources/automix-stems/7zip-LICENSE.txt" >> "$GITHUB_ENV"
+
+      - name: Stage locked AutoMix graphs from a published package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/automix-release"
+          mkdir -p "$root/download" "$root/extract" "$root/models"
+          release='${{ inputs.automix_release }}'
+          asset="$(gh release view "$release" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[] | select(.name | endswith("-portable.zip")) | .name' | head -n 1)"
+          test -n "$asset"
+          gh release download "$release" --repo "$GITHUB_REPOSITORY" --pattern "$asset" --dir "$root/download"
+          unzip -q "$root/download/$asset" -d "$root/extract"
+          beat="$(find "$root/extract" -type f -name beat-this.tamg -print -quit)"
+          yamnet="$(find "$root/extract" -type f -name yamnet.tamg -print -quit)"
+          test -n "$beat" -a -n "$yamnet"
+          cp "$beat" "$root/models/beat-this.tamg"
+          cp "$yamnet" "$root/models/yamnet.tamg"
+          echo "TE_AUTOMIX_MODELS=$root/models" >> "$GITHUB_ENV"
+
+      - name: Build and test the Unix desktop
+        run: bash scripts/desktop-unix.sh test
+
+      - name: Package the Unix desktop
+        shell: bash
+        run: |
+          set -euo pipefail
+          package="$RUNNER_TEMP/twilight-echo-gpui"
+          archive="$RUNNER_TEMP/TwilightEcho-GPUI-${{ matrix.artifact_suffix }}-${GITHUB_SHA}.tar.gz"
+          rm -rf "$package"
+          bash scripts/desktop-unix.sh build
+          node scripts/package-gpui-unix.cjs "$package"
+          test -x "$package/twilight-echo-gpui"
+          test -f "$package/automix-native/beat-this.tamg"
+          test -f "$package/automix-native/yamnet.tamg"
+          tar -C "$package" -czf "$archive" .
+          if command -v sha256sum >/dev/null; then
+            sha256sum "$archive" > "$archive.sha256"
+          else
+            shasum -a 256 "$archive" > "$archive.sha256"
+          fi
+
+      - name: Upload Unix package
+        uses: actions/upload-artifact@v4
+        with:
+          name: TwilightEcho-GPUI-${{ matrix.artifact_suffix }}-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/TwilightEcho-GPUI-${{ matrix.artifact_suffix }}-${{ github.sha }}.tar.gz
+            ${{ runner.temp }}/TwilightEcho-GPUI-${{ matrix.artifact_suffix }}-${{ github.sha }}.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 14

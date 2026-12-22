@@ -8,6 +8,7 @@ const { stage } = require('./stage-automix-native-assets.cjs')
 const root = path.resolve(__dirname, '..')
 const mac = process.platform === 'darwin'
 const names = ['twilight-echo-gpui', 'twilight-audio-host', 'twilight-plugin-host', 'twilight-server']
+  .concat(mac ? [] : ['twilight-webview'])
 const ext = mac ? 'dylib' : 'so'
 const libraries = [`libtwilight-audio-engine.${ext}`, `libtwilight-soxr.${ext}`]
 

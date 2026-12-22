@@ -14,7 +14,8 @@ TWILIGHT_GPUI_PROFILE="$HOME/TwilightEcho-test" bash scripts/desktop-unix.sh run
 sudo apt-get install build-essential cmake pkg-config clang lld libasound2-dev libebur128-dev \
   ffmpeg libavformat-dev libavcodec-dev libavutil-dev libswresample-dev libswscale-dev \
   libdbus-1-dev libfontconfig1-dev libxkbcommon-x11-dev libxcb1-dev libx11-dev \
-  libwayland-dev libssl-dev libvulkan1 dbus-daemon
+  libwayland-dev libssl-dev libvulkan1 dbus-daemon \
+  libwebkit2gtk-4.1-dev bubblewrap xdg-dbus-proxy
 ```
 
 macOS 使用完整 Xcode，确保 `xcrun -sdk macosx metal --version` 可用。用 Homebrew 安装 `pkgconf cmake ffmpeg@7 libebur128`。若系统还安装了其他 FFmpeg 版本，先指定同一套头文件、库和测试命令：
@@ -53,6 +54,12 @@ cd "$HOME"
 
 报告目录须为新路径。检查在图形会话中用临时曲库启动音频和插件子进程，读取包内资源并回读隐藏窗口，生成 `installation-check.json` 和 `window.png`。检查使用内存音频桥，不会抢占声卡。候选目录仍需要构建时匹配的系统 FFmpeg、libebur128 和图形运行库。macOS 目录用于本地调试，不是已公证的应用安装包。
 
+## 手动打包 CI
+
+在 GitHub 的 **Actions → Package Unix Desktop → Run workflow** 中按需执行。`Platform` 选择 `both` 会并行生成 Linux x86_64 和 macOS Apple Silicon 两个包，也可以只选择其中一端。`Profile` 默认使用较快的 `release-fast`；需要接近发行构建时选择 `release`。
+
+工作流会从 `Automix release` 指定的已有 GitHub Release 便携包中取出两个经过锁定哈希校验的 AutoMix 图；默认使用 `v1.0.0+nova.official`。它不会把模型提交进仓库，也不会创建 Release，只在本次运行中上传两个保存 Unix 可执行权限的 `.tar.gz` Artifact 和对应的 SHA-256 文件。Linux 包还包含 `twilight-webview`，运行时需要 WebKitGTK 4.1；macOS 包使用系统 `WKWebView`。Artifact 默认保留 14 天。
+
 ## 服务端凭据
 
 Linux 服务端默认将凭据写入当前桌面的 Secret Service，macOS 使用登录钥匙串。备份保存的是系统凭据引用；在同一账户下恢复资料目录时保留 `server.json` 的资料 ID。迁移到另一台机器或另一平台时需要重新登录。没有桌面凭据服务的独立服务器可显式设置 `TWILIGHT_SERVER_CREDENTIALS_BACKEND=machine` 使用机器绑定的兼容存储。系统钥匙串不可用时不会自动切换。
@@ -69,9 +76,19 @@ Wayland 通过桌面 Portal 请求全局快捷键权限。系统批准后，设�
 
 在有合成器的图形会话运行 `bash scripts/desktop-unix.sh overlays`，会打开三个伴随窗口，一分钟后自动退出。锁定的歌词应允许点击下方应用。将鼠标移到横排歌词窗口顶部中央（竖排时为左侧中央），悬停半秒后点击解锁。解锁后拖动歌词和迷你播放器，检查灵动岛展开与收起时透明区域的点击穿透。Wayland 上层协议可用时，置顶且不进任务栏的窗口使用 layer-shell；普通 xdg-toplevel 的位置、堆叠和任务栏显示由合成器管理。macOS Dock 以应用为单位，单个窗口的显示选项对应“窗口”菜单。
 
+## 网页内容
+
+插件的 HTML 界面、网页和场景壁纸，以及网易云、QQ 音乐的官方登录窗口使用系统浏览器引擎。每个页面都使用不落盘的独立会话，资源、权限和跳转规则与 Windows 相同。
+
+Linux 使用 WebKitGTK 4.1（2.40 或以上，运行库包名 `libwebkit2gtk-4.1-0`）。它在独立进程 `twilight-webview` 中运行，须与主程序放在同一目录；页面画面经共享内存交给主程序绘制，X11 和 Wayland 行为一致。没有安装 WebKitGTK 时主程序照常启动，打开网页内容时会提示安装。系统允许 bubblewrap 创建用户命名空间时启用 WebKit 沙箱，否则页面在没有这层沙箱的情况下运行，日志会注明。
+
+macOS 使用系统自带的 `WKWebView`，不需要额外安装。插件页面和正在交互的壁纸直接合成在界面之下，弹窗和菜单会正常盖住它们；其他壁纸在屏幕外运行，按帧取回画面。
+
+设置 `TWILIGHT_DISABLE_WEBVIEW2=1` 可停用全部网页内容。Linux 的 WebKit 沙箱、真实输入法组字和高分屏，以及整个 macOS 实现都还没有经过实机验证。macOS 需要重点检查：插件页面加载与重新连接、Tab 键进出页面、复制粘贴、壁纸动画帧率和交互切换、登录窗口。
+
 ## 实机核验
 
-运行 `bash scripts/desktop-unix.sh pixels /tmp/te-projection.png` 可直接核验字体、旋转圆角、透视插值、内容遮罩、视频裁切与偏移。此项需要图形会话，输出图片便于定位差异。
+运行 `bash scripts/desktop-unix.sh pixels /tmp/te-projection.png` 可直接核验字体、旋转圆角、透视插值、内容遮罩、视频裁切与偏移，以及背景模糊和液态玻璃的采样范围、折射与明暗自适应。此项需要图形会话，输出图片便于定位差异；同目录的 `te-projection.backdrop.png` 和 `te-projection.backdrop.adapted.png` 是玻璃测试图的前后两帧。
 
 在图形会话中以 `bash scripts/desktop-unix.sh run --screenshot-tour /path/to/new-report` 检查页面、滚动区域和预览图。要比较流畅度，应在相同分辨率、缩放、刷新率和曲库下，分别记录 Windows 和目标平台的播放页切换、歌词滚动、封面动效和窗口缩放的呈现帧间隔及掉帧；软件 Vulkan 截图不能代替 GPU 性能测量。
 
@@ -81,4 +98,6 @@ Linux 的 ALSA 直连仅接受真实 `hw:` 设备。Native DSD 需要匹配格�
 
 先用共享输出播放，再切到独占，检查实际后端、设备和采样率，验证第二个客户端不能同时独占。依次切换 44.1/96 kHz、暂停释放并恢复、切回共享、拔插设备并退出，确认设备可被其他应用重新打开。DSD/DoP 需用兼容 DAC 核对设备指示和实际传输格式。
 
-Linux 已在软件 Vulkan 桌面上跑过页面巡检。macOS 的 Metal、设备独占与恢复、两端的硬件帧时间仍需实机验收。内嵌网页登录、部分玻璃和唱片效果与 Windows 仍有差异。
+Linux 已在软件 Vulkan 桌面上跑过页面巡检。macOS 的 Metal、设备独占与恢复、两端的硬件帧时间仍需实机验收。唱片三维效果与 Windows 仍有差异。
+
+视频优先由显卡解码（macOS 用 VideoToolbox，Linux 依次尝试 VAAPI、NVDEC 和 Vulkan），画面仍会拷回内存再上传。没有可用驱动、格式不受支持或驱动中途出错时改用 CPU，从同一画面继续。日志会写明所用的解码方式。遇到驱动问题可设置 `TWILIGHT_VIDEO_DECODER=software` 强制软件解码。显卡解码尚未在真实硬件上验证。

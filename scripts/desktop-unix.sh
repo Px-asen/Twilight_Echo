@@ -38,9 +38,28 @@ fi
 if [[ $mode == overlays ]]; then
   exec cargo run --locked -p twilight-app --example desktop_overlays -- "$@"
 fi
-cargo desktop
+profile=${TE_PROFILE:-debug}
+build_args=(build --locked --timings)
+if [[ $profile != debug ]]; then
+  build_args+=(--profile "$profile")
+fi
+build_args+=(
+  -p twilight-app --bin twilight-echo-gpui
+  -p tae --bin twilight-audio-host
+  -p twilight-plugins --bin twilight-plugin-host
+  -p twilight-server --bin twilight-server
+)
+cargo "${build_args[@]}"
+if [[ $(uname -s) == Linux ]]; then
+  # Web pages run in a helper of their own, so the application starts without WebKitGTK too.
+  if [[ $mode == test ]] || pkg-config --exists webkit2gtk-4.1; then
+    cargo build --locked -p twilight-webview
+  else
+    echo 'libwebkit2gtk-4.1-dev is missing: building without embedded web pages.' >&2
+  fi
+fi
 if [[ $mode == run ]]; then
-  exec "${CARGO_TARGET_DIR:-target}/debug/twilight-echo-gpui" "$@"
+  exec "${CARGO_TARGET_DIR:-target}/$profile/twilight-echo-gpui" "$@"
 fi
 if [[ $mode == test ]]; then
   cmake --build "$native" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-4}" --target \
@@ -53,13 +72,22 @@ if [[ $mode == test ]]; then
   cargo test --locked -p tae --test host_isolation_and_capabilities -- --test-threads=1
   cargo test --locked -p tae --lib -- router:: decoder_requires_executable
   cargo test --locked -p twilight-core --lib -- output_edit::
-  cargo test --locked -p twilight-win32 --lib
   if [[ $(uname -s) == Linux ]]; then
     cargo test --locked -p twilight-win32 --test wayland_shortcuts
+    target=$(cd "${CARGO_TARGET_DIR:-target}" && pwd)
+    session=(env TWILIGHT_REQUIRE_WEBVIEW=1 TWILIGHT_WEBVIEW_HELPER="$target/debug/twilight-webview")
+    if [[ -z ${DISPLAY:-}${WAYLAND_DISPLAY:-} ]]; then
+      session+=(xvfb-run -a -s '-screen 0 1600x1000x24' dbus-run-session --)
+    fi
+    "${session[@]}" cargo test --locked -p twilight-win32 --lib --test webview_linux -- --test-threads=2
+    cargo test --locked -p twilight-shell --lib -- remote_page::
+  else
+    cargo test --locked -p twilight-win32 --lib
   fi
   cargo test --locked -p twilight-server --lib -- admin::tests upgrade::package_tests credentials::tests
   cargo test --locked -p twilight-server --test server_suite -- --test-threads=1
-  cargo test --locked -p twilight-gpu-fx --lib --test gpu_fx_suite
+  cargo test --locked -p twilight-gpu-fx --lib --test gpu_fx_suite \
+    --test portable_backdrop --test shader_contract
   cargo test --locked -p twilight-windows --lib
   cargo test --locked -p twilight-app --lib -- unix_profile:: portable_profile_keeps_lan_binding
   cargo test --locked -p twilight-app --test gpui_paint_transform

@@ -38,7 +38,8 @@ jobs:
           sudo apt-get install -y cmake pkg-config clang lld libasound2-dev libebur128-dev \
             ffmpeg libavformat-dev libavcodec-dev libavutil-dev libswresample-dev libswscale-dev \
             libdbus-1-dev libfontconfig1-dev libxkbcommon-x11-dev libxcb1-dev libx11-dev \
-            libwayland-dev libssl-dev mesa-vulkan-drivers xvfb xauth dbus-daemon
+            libwayland-dev libssl-dev mesa-vulkan-drivers xvfb xauth dbus-daemon \
+            libwebkit2gtk-4.1-dev bubblewrap xdg-dbus-proxy
           echo 'RUSTFLAGS=-C link-arg=-fuse-ld=lld' >> "$GITHUB_ENV"
       - name: Install macOS desktop dependencies
         if: runner.os == 'macOS'
