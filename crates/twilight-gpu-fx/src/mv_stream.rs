@@ -19,12 +19,7 @@ use windows::{
     core::{HRESULT, Ref, Result, implement},
 };
 
-/// Random access to one already-authorized movie. May block on a bounded network read.
-/// Implementations must return no more than the requested bytes, and zero only at EOF.
-pub trait MvReadAt: Send + Sync + 'static {
-    fn byte_len(&self) -> u64;
-    fn read_at(&self, offset: u64, output: &mut [u8]) -> io::Result<usize>;
-}
+pub use crate::mv_video::MvReadAt;
 
 #[implement(IStream)]
 struct Input {

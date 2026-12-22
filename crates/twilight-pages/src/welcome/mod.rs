@@ -21,19 +21,22 @@ use gpui::{
     AnyElement, App, Bounds, BoxShadow, ClickEvent, Context, ContentMask, Element, ElementId, EventEmitter,
     FocusHandle, Focusable, FontWeight, GlobalElementId, Hsla, InspectorElementId, InteractiveElement, IntoElement,
     KeyDownEvent, LayoutId, MouseButton, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Task, Window, WindowControlArea, WindowsSurfaceSource, canvas, div,
+    StatefulInteractiveElement, Styled, Task, Window, WindowControlArea, canvas, div,
     linear_color_stop, linear_gradient, point, prelude::FluentBuilder, px, rgb, svg,
 };
 use std::{
     cell::Cell,
     collections::HashMap,
     rc::Rc,
-    sync::Arc,
     time::{Duration, Instant},
 };
 use twilight_core::onboarding::Scene;
+use twilight_gpu_fx::backdrop_blur::BackdropBlurCache;
+#[cfg(windows)]
+use std::sync::Arc;
+#[cfg(windows)]
 use twilight_gpu_fx::{
-    backdrop_blur::{BackdropBlurCache, BackdropBlurSurface},
+    backdrop_blur::BackdropBlurSurface,
     lyric_viewport_mask::GroupOpacitySurface,
 };
 use twilight_ui::{ActiveLocaleState, ActiveThemeState, CubicBezier, UiLocale, l, surface_motion::WindowMotionExt};
@@ -1745,22 +1748,26 @@ impl Element for Posed {
         if clip.is_empty() {
             return;
         }
+        #[cfg(windows)]
         let cache = self.cache.clone();
         w.with_content_mask(Some(ContentMask { bounds: clip }), |w| {
-            if p.blur <= 0.05 {
+            if !cfg!(windows) || p.blur <= 0.05 {
                 w.paint_opacity_layer(p.alpha, |w| {
                     w.paint_transformed_layer(center, p.scale, offset, |w| child.paint(w, cx))
                 });
                 return;
             }
+            #[cfg(windows)]
+            {
             let [begin, end] = GroupOpacitySurface::filtered_pair(p.alpha);
             let blur = BackdropBlurSurface::new(p.blur * w.scale_factor(), cache).clamp_to_bounds(true);
             w.paint_transformed_layer(Point::default(), 1., Point::default(), |w| {
-                w.paint_surface(clip, WindowsSurfaceSource::Custom(begin));
+                twilight_ui::paint_gpu_surface(w, clip, Default::default(), begin);
                 w.paint_transformed_layer(center, p.scale, offset, |w| child.paint(w, cx));
-                w.paint_surface(clip, WindowsSurfaceSource::Custom(Arc::new(blur)));
-                w.paint_surface(clip, WindowsSurfaceSource::Custom(end));
+                twilight_ui::paint_gpu_surface(w, clip, Default::default(), Arc::new(blur));
+                twilight_ui::paint_gpu_surface(w, clip, Default::default(), end);
             });
+            }
         });
     }
 }

@@ -99,6 +99,10 @@ impl WindowMotionExt for Window {
         if opacity >= 1. {
             return draw(self);
         }
+        #[cfg(not(windows))]
+        return self.with_element_opacity(Some(opacity.clamp(0., 1.)), draw);
+        #[cfg(windows)]
+        {
         let [before, after] =
             twilight_gpu_fx::lyric_viewport_mask::GroupOpacitySurface::pair(opacity);
         let bounds = self.content_mask().bounds;
@@ -108,6 +112,7 @@ impl WindowMotionExt for Window {
             w.paint_surface(bounds, gpui::WindowsSurfaceSource::Custom(after));
             result
         })
+        }
     }
     fn paint_snapshot_with_opacity(
         &mut self,

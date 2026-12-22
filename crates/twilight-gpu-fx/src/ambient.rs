@@ -1,15 +1,21 @@
 //! Native Gaussian circle washes with rounded clipping and source CSS timing.
 //! A radial convolution is cached once; each displayed pixel needs two lookups.
 
+#[cfg(windows)]
 use crate::dx11::{
     CommonPipelineObjects, clone_borrowed_com, compiled_shaders, content_mask_to_scissor,
     create_constant_buffer, create_pixel_shader, create_rgba_texture, create_vertex_shader,
     draw_quad_pass, same_com_device, update_constant_buffer,
 };
+#[cfg(windows)]
 use anyhow::{Context, Result};
+#[cfg(windows)]
 use bytemuck::{Pod, Zeroable};
-use gpui::{CustomGpuSurface, Dx11SurfaceContext};
+use gpui::CustomGpuSurface;
+#[cfg(windows)]
+use gpui::Dx11SurfaceContext;
 use parking_lot::Mutex;
+#[cfg(windows)]
 use windows::Win32::Graphics::Direct3D11::{
     ID3D11Buffer, ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader, ID3D11RenderTargetView,
     ID3D11ShaderResourceView, ID3D11VertexShader,
@@ -41,6 +47,7 @@ impl AmbientSurface {
     }
 }
 
+#[cfg(windows)]
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Uniforms {
@@ -53,6 +60,7 @@ struct Uniforms {
     color_b: [f32; 4],
 }
 
+#[cfg(windows)]
 #[derive(Debug)]
 struct Renderer {
     device: ID3D11Device,
@@ -61,6 +69,13 @@ struct Renderer {
     ps: ID3D11PixelShader,
     uniforms: ID3D11Buffer,
     profiles: [Option<ID3D11ShaderResourceView>; 2],
+}
+
+#[cfg(not(windows))]
+#[derive(Debug)]
+struct Renderer {
+    colors: [[f32; 4]; 2],
+    disks: [std::sync::Arc<gpui::RenderImage>; 2],
 }
 
 // Gaussian CDF approximation, adequate to substantially finer than the 16-bit
@@ -114,6 +129,27 @@ fn drift(seconds: f32, period: f32) -> f32 {
 }
 
 impl CustomGpuSurface for AmbientSurface {
+    #[cfg(not(windows))]
+    fn paint_gpui(&self, w: &mut gpui::Window, b: gpui::Bounds<gpui::Pixels>, corners: gpui::Corners<gpui::Pixels>) {
+        use crate::portable::{disk, paint_disk};
+        let s = *self.state.lock();
+        let colors = [s.accent, s.cyan];
+        let mut cache = self.renderer.lock();
+        if cache.as_ref().is_none_or(|r| r.colors != colors) {
+            let disks = std::array::from_fn(|i| {
+                let profile = radial_profile([170., 150.][i], 54.);
+                disk(colors[i], |d| profile[(d * 1023.).round() as usize * 4] as f32 / 255.)
+            });
+            *cache = Some(Renderer { colors, disks });
+        }
+        let disks = &cache.as_ref().unwrap().disks;
+        let da = drift(s.seconds, 12.);
+        let db = drift(s.seconds, 14.);
+        paint_disk(w, b, corners, &disks[0], [80. + 34. * da, 40. + 20. * da], 386., 1.);
+        paint_disk(w, b, corners, &disks[1], [b.size.width.as_f32() - 70. - 28. * db, b.size.height.as_f32() - 30. - 18. * db], 366., 1.);
+    }
+
+    #[cfg(windows)]
     fn paint_dx11(&self, ctx: &Dx11SurfaceContext) -> Result<()> {
         // GPUI lends these interfaces for this synchronous paint operation.
         let device: ID3D11Device =

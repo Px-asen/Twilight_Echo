@@ -6,6 +6,10 @@
 mod asset;
 mod generated_cover;
 mod lighting;
+#[cfg(windows)]
+mod renderer;
+#[cfg(not(windows))]
+#[path="portable/rhine_renderer.rs"]
 mod renderer;
 mod scene;
 mod transfers;
@@ -13,7 +17,9 @@ pub use generated_cover::generated_album_cover;
 pub use lighting::Lighting;
 
 pub use asset::{CaseAsset, CaseMaterial};
-pub use renderer::{ArchiveGpuCache, ArchiveSurface, Dx11ArchiveRenderer};
+pub use renderer::{ArchiveGpuCache, ArchiveSurface};
+#[cfg(windows)]
+pub use renderer::Dx11ArchiveRenderer;
 pub use scene::{
     ArchiveCamera, ArchiveCell, ArchiveColumn, ArchiveFrame, ArchiveOverviewColumn, ArchiveScene,
     ArchiveTone, ArrayMode, CoverBitmap, RenderQuality,

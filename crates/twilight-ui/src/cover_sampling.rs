@@ -27,7 +27,12 @@ pub fn cover_raster_bounds(bounds: gpui::Bounds<gpui::Pixels>, scale: f32, trans
 /// Non-DX11 and headless windows retain the existing image path. The explicit
 /// opt-out also allows the legacy renderer to be inspected during a regression.
 pub fn cover_mipmap_enabled(w: &Window) -> bool {
-    cfg!(target_os = "windows") && w.gpu_specs().is_some()
+    cfg!(target_os = "windows") && projected_cover_enabled(w)
+}
+
+/// The Vulkan and Metal renderers can project a cached image without a DX11 mip chain.
+pub fn projected_cover_enabled(w: &Window) -> bool {
+    (cfg!(unix) || w.gpu_specs().is_some())
         && std::env::var_os("TWILIGHT_GPUI_LEGACY_COVER_SAMPLING").is_none()
 }
 

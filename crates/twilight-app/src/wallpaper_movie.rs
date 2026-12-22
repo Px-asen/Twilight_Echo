@@ -15,7 +15,6 @@ pub(super) mod native_page;
 use super::*;
 use std::{
     cell::RefCell,
-    os::windows::fs::FileExt,
     sync::{
         Condvar,
         atomic::{AtomicU64, Ordering},
@@ -23,6 +22,10 @@ use std::{
     },
     time::{Duration, Instant},
 };
+#[cfg(windows)]
+use std::os::windows::fs::FileExt;
+#[cfg(unix)]
+use std::os::unix::fs::FileExt;
 
 use gpui::{Hsla, SurfaceRgbaFrame, rgba};
 use twilight_core::twilight_plugins::runtime::wallpaper::Clip;
@@ -51,7 +54,10 @@ impl MvReadAt for Local {
         self.1
     }
     fn read_at(&self, offset: u64, buffer: &mut [u8]) -> std::io::Result<usize> {
-        self.0.file.seek_read(buffer, offset)
+        #[cfg(windows)]
+        { self.0.file.seek_read(buffer, offset) }
+        #[cfg(unix)]
+        { self.0.file.read_at(buffer, offset) }
     }
 }
 

@@ -1,13 +1,15 @@
 //! An opaque welcome background independent of the running app's surface materials.
 //! The soft lights and accent follow the selected theme, including during setup replay.
-use gpui::{Bounds, Hsla, Pixels, Point, Window, WindowsSurfaceSource, fill, point, px, rgb, size};
+use gpui::{Bounds, Hsla, Pixels, Point, Window, fill, point, px, rgb, size};
+#[cfg(windows)]
 use std::sync::Arc;
+#[cfg(windows)]
 use twilight_gpu_fx::backdrop_blur::{BackdropBlurCache, BackdropBlurSurface};
 
 use super::lettering::ramp;
 
 #[derive(Clone, Default)]
-pub(super) struct Caches(BackdropBlurCache);
+pub(super) struct Caches(#[cfg(windows)] BackdropBlurCache);
 
 pub(super) struct Veil<'a> {
     /// 0 reveals the app, 1 covers it completely.
@@ -23,6 +25,7 @@ pub(super) struct Veil<'a> {
     pub dye: Option<(Point<Pixels>, f32, Hsla)>,
 }
 
+#[cfg(windows)]
 fn blur(w: &mut Window, bounds: Bounds<Pixels>, sigma: f32, saturation: f32, cache: &BackdropBlurCache) {
     if sigma < 0.3 && saturation == 1. {
         return;
@@ -30,10 +33,12 @@ fn blur(w: &mut Window, bounds: Bounds<Pixels>, sigma: f32, saturation: f32, cac
     let surface = BackdropBlurSurface::new(sigma * w.scale_factor(), cache.clone())
         .rounded_filter(0., saturation)
         .clamp_to_bounds(true);
-    w.paint_surface(bounds, WindowsSurfaceSource::Custom(Arc::new(surface)));
+    twilight_ui::paint_gpu_surface(w, bounds, Default::default(), Arc::new(surface));
 }
 
 pub(super) fn paint(w: &mut Window, bounds: Bounds<Pixels>, veil: Veil, caches: &Caches) {
+    #[cfg(unix)]
+    let _ = caches;
     let f = veil.frost.clamp(0., 1.);
     if f <= 0.001 {
         return;
@@ -44,7 +49,10 @@ pub(super) fn paint(w: &mut Window, bounds: Bounds<Pixels>, veil: Veil, caches: 
         w.paint_quad(fill(bounds, tint.opacity(f)));
         paint_lights(w, bounds, &veil, f);
         if let Some((at, r, color)) = veil.dye {
+            #[cfg(unix)]
+            light(w, at, r, color.opacity(f));
             // Stacked discs, softened by the wide pass below into a bloom with no edge.
+            #[cfg(windows)]
             for k in 0..9 {
                 let rr = r * (1. - k as f32 / 10.);
                 if rr > 0.5 {
@@ -53,11 +61,21 @@ pub(super) fn paint(w: &mut Window, bounds: Bounds<Pixels>, veil: Veil, caches: 
                 }
             }
         }
+        #[cfg(windows)]
         blur(w, bounds, 30. * f, 1. + 0.06 * f, &caches.0);
     });
 }
 
-/// Each light is a stack of discs whose alphas add up to a smooth falloff once blurred.
+#[cfg(unix)]
+fn light(w: &mut Window, center: Point<Pixels>, radius: f32, color: Hsla) {
+    if radius > 0.5 {
+        let r = px(radius);
+        let rect = Bounds::new(center - point(r, r), size(r * 2., r * 2.));
+        w.paint_quad(fill(rect, gpui::radial_light(color)));
+    }
+}
+
+/// The same drift, palette, and peak opacity on both rendering paths.
 fn paint_lights(w: &mut Window, bounds: Bounds<Pixels>, veil: &Veil, f: f32) {
     let strength = veil.lights.clamp(0., 1.) * f;
     if strength <= 0.002 {
@@ -83,6 +101,9 @@ fn paint_lights(w: &mut Window, bounds: Bounds<Pixels>, veil: &Veil, f: f32) {
         color.s *= 0.5;
         color.l *= 1. - 0.18 * n;
         let r0 = reach * radius;
+        #[cfg(unix)]
+        light(w, point(px(cx), px(cy)), r0, color.opacity(1. - (1. - per_ring * strength).powi(7)));
+        #[cfg(windows)]
         for k in 0..7 {
             let r = r0 * (1. - k as f32 / 8.);
             let disc = Bounds::new(point(px(cx - r), px(cy - r)), size(px(r * 2.), px(r * 2.)));

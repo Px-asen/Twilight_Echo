@@ -1,5 +1,4 @@
 //! Exercise the actual paint scene: raw cache replay, nested scale and fixed ancestor clips.
-#![cfg(feature = "visual-tests")]
 use gpui::{Bounds, ContentMask, PaintTransform, Quad, ScaledPixels, Scene, point, size};
 fn bounds(x: f32, y: f32, w: f32, h: f32) -> Bounds<ScaledPixels> {
     Bounds::new(
@@ -27,6 +26,31 @@ fn quad() -> Quad {
         ..Default::default()
     }
 }
+#[test]
+fn fade_tracks_transformed_ink_and_never_accumulates_on_replay() {
+    let mut scene = Scene::default();
+    let mut ink = quad();
+    ink.border_color = gpui::white();
+    scene.insert_primitive(ink);
+    scene.push_layer();
+    scene.push_vertical_fade(bounds(0., 0., 200., 200.), |t| t);
+    scene.push_transformed_layer(Some(transform(1., 0., 50.)));
+    scene.insert_primitive(ink);
+    scene.pop_layer();
+    scene.pop_vertical_fade();
+    scene.pop_layer();
+    scene.insert_primitive(ink);
+    scene.finish();
+    for _ in 0..3 {
+        let alphas: Vec<_> = scene.quads.iter().map(|q| q.border_color.a).collect();
+        assert_eq!(alphas, [1., 0.5, 1.]);
+        let mut replayed = Scene::default();
+        replayed.replay(0..scene.len(), &scene);
+        replayed.finish();
+        scene = replayed;
+    }
+}
+
 #[test]
 fn transformed_scene_preserves_ancestor_clip_and_raw_replay() {
     let mut first = Scene::default();

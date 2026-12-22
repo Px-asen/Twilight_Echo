@@ -5,16 +5,21 @@
 //! - [`MvVideoView`]: BT.709 NV12/RGBA MV video shader compositor.
 
 use crate::theme_cx::ActiveThemeState;
+#[cfg(windows)]
 use anyhow::Result;
+#[cfg(windows)]
+use gpui::Dx11SurfaceContext;
+#[cfg(windows)]
+use twilight_gpu_fx::Dx11LyricFxRenderer;
 use gpui::{
-    AnyElement, App, Bounds, BoxShadow, CustomGpuSurface, Dx11SurfaceContext, ElementId, Hsla,
+    AnyElement, App, Bounds, BoxShadow, CustomGpuSurface, ElementId, Hsla,
     InteractiveElement as _, IntoElement, MouseMoveEvent, ObjectFit, ParentElement, Pixels,
     RenderOnce, SharedString, StyleRefinement, Styled, Window, canvas, div, px, surface,
 };
 use parking_lot::Mutex;
 use std::sync::Arc;
 use twilight_gpu_fx::{
-    DEFAULT_WORD_FADE_WIDTH, Dx11LyricFxRenderer, FluidBackdropState, FluidBackdropSurface,
+    DEFAULT_WORD_FADE_WIDTH, FluidBackdropState, FluidBackdropSurface,
     FluidCoverTransition, FluidPhaseIntegrator, KaraokeMaskKeyframe, KaraokeMaskPlan,
     LYRIC_BG_SCALE_SPRING, LYRIC_OPACITY_FUTURE, LYRIC_OPACITY_PAST, LYRIC_OPACITY_PRESENTED,
     LYRIC_OPACITY_SINGING, LYRIC_POS_Y_SPRING, LYRIC_SCALE_ACTIVE, LYRIC_SCALE_BACKGROUND,
@@ -614,12 +619,44 @@ impl CustomGpuSurface for LyricFxLineSurface {
         false
     }
 
-    fn paint_dx11(&self, ctx: &Dx11SurfaceContext) -> Result<()> {
-        #[cfg(not(target_os = "windows"))]
-        {
-            let _ = ctx;
-            Ok(())
+    #[cfg(not(windows))]
+    fn paint_gpui(&self, w: &mut Window, bounds: Bounds<Pixels>, corners: gpui::Corners<Pixels>) {
+        let state = self.state.lock().clone();
+        let Some(b) = state.bitmap else { return; };
+        let Some(mut image) = image::RgbaImage::from_raw(b.width, b.height, b.rgba_pixels.to_vec()) else { return; };
+        if state.blur_px > 0. { image = image::imageops::fast_blur(&image, state.blur_px); }
+        let fallback = static_line_mask_plan(b.width as f64, b.height as f64);
+        let plan = state.karaoke_plan.as_ref().unwrap_or(&fallback);
+        let offset = plan.mask_offset_at_ms(state.elapsed_ms);
+        let (bright, dark) = twilight_gpu_fx::mask_alpha_for_scale(state.scale_percent);
+        let columns: Vec<_> = (0..b.width).map(|x| {
+            let pos = (x as f64 + 0.5) / b.width as f64 * plan.full_width_px;
+            let mut t = ((pos - offset - plan.full_width_px) / plan.fade_width_px.max(0.001)).clamp(0., 1.);
+            if plan.direction == LyricDirection::Rtl { t = 1. - t; }
+            let t = (t * t * (3. - 2. * t)) as f32;
+            let tint: [f32; 4] = std::array::from_fn(|i| state.sung_color[i] * (1. - t) + state.unsung_color[i] * t);
+            let alpha = (bright as f32 * (1. - t) + dark as f32 * t) * tint[3];
+            (tint, alpha, state.glow_alpha * (1. - t))
+        }).collect();
+        for row in image.rows_mut() {
+            for (pixel, &(tint, alpha, glow)) in row.zip(&columns) {
+                let a = pixel[3] as f32;
+                for i in 0..3 {
+                    pixel[i] = (pixel[i] as f32 * (1. - tint[3]) + 255. * tint[i] * tint[3]
+                        + state.sung_color[i] * glow * a) as u8;
+                }
+                pixel[3] = (a * alpha) as u8;
+                pixel.0.swap(0, 2);
+            }
         }
+        let texture = Arc::new(gpui::RenderImage::new(vec![image::Frame::new(image)]));
+        if let Err(error) = w.paint_image(bounds, bounds, corners, texture, 0, false) {
+            tracing::warn!(%error, "lyric bitmap upload failed");
+        }
+    }
+
+    #[cfg(windows)]
+    fn paint_dx11(&self, ctx: &Dx11SurfaceContext) -> Result<()> {
         #[cfg(target_os = "windows")]
         {
             let state = self.state.lock().clone();

@@ -1,10 +1,14 @@
 //! Vue's out-in choreography: the old body exits before the next can receive
 //! pointer or keyboard input. Navigation, progress and footer remain live.
 use gpui::{prelude::*, *};
-use std::{cell::RefCell, panic::Location, rc::Rc, sync::Arc, time::Instant};
+use std::{cell::RefCell, panic::Location, rc::Rc, time::Instant};
+#[cfg(windows)]
+use std::sync::Arc;
 use twilight_core::onboarding::Scene;
+use twilight_gpu_fx::backdrop_blur::BackdropBlurCache;
+#[cfg(windows)]
 use twilight_gpu_fx::{
-    backdrop_blur::{BackdropBlurCache, BackdropBlurSurface},
+    backdrop_blur::BackdropBlurSurface,
     lyric_viewport_mask::GroupOpacitySurface,
 };
 use twilight_ui::{ActiveThemeState, CubicBezier, surface_motion::WindowMotionExt};
@@ -171,6 +175,11 @@ struct Body {
     pose: Pose,
     phase: Phase,
 }
+#[cfg(not(windows))]
+fn paint_group(w: &mut Window, p: Pose, _: BackdropBlurCache, paint: impl FnOnce(&mut Window)) {
+    w.paint_opacity_layer(p.alpha, paint);
+}
+#[cfg(windows)]
 fn paint_group(w: &mut Window, p: Pose, cache: BackdropBlurCache, paint: impl FnOnce(&mut Window)) {
     if p.blur <= 0.04 {
         w.paint_opacity_layer(p.alpha, paint);
@@ -180,10 +189,10 @@ fn paint_group(w: &mut Window, p: Pose, cache: BackdropBlurCache, paint: impl Fn
     let [begin, end] = GroupOpacitySurface::filtered_pair(p.alpha);
     let blur = BackdropBlurSurface::new(p.blur * w.scale_factor(), cache).clamp_to_bounds(true);
     w.paint_transformed_layer(Point::default(), 1., Point::default(), |w| {
-        w.paint_surface(clip, WindowsSurfaceSource::Custom(begin));
+        twilight_ui::paint_gpu_surface(w, clip, Default::default(), begin);
         paint(w);
-        w.paint_surface(clip, WindowsSurfaceSource::Custom(Arc::new(blur)));
-        w.paint_surface(clip, WindowsSurfaceSource::Custom(end));
+        twilight_ui::paint_gpu_surface(w, clip, Default::default(), Arc::new(blur));
+        twilight_ui::paint_gpu_surface(w, clip, Default::default(), end);
     });
 }
 /// Paint the staged child's local ink. Its prepaint owns the Y offset so

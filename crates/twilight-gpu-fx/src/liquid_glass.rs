@@ -6,21 +6,29 @@ use crate::color::{
     LiquidGlassEnvironment, MaterialTone, analyze_liquid_glass_pixels,
     fallback_liquid_glass_environment, resolve_adaptive_glass_tone,
 };
+#[cfg(windows)]
 use crate::dx11::{
-    CommonPipelineObjects, OffscreenTarget, SmallLruCache, clone_borrowed_com, compiled_shaders,
+    CommonPipelineObjects, OffscreenTarget, clone_borrowed_com, compiled_shaders,
     content_mask_to_scissor, create_constant_buffer, create_pixel_shader, create_vertex_shader,
     draw_quad_pass, same_com_device, unbind_ps_srvs, update_constant_buffer, TextureReadback,
 };
-use anyhow::{Context, Result};
+#[cfg(windows)]
+use anyhow::Context;
+use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
-use gpui::{CustomGpuSurface, Dx11SurfaceContext, Hsla};
+use crate::cache::SmallLruCache;
+use gpui::Hsla;
+#[cfg(windows)]
+use gpui::{CustomGpuSurface, Dx11SurfaceContext};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, OnceLock};
+#[cfg(windows)]
 use windows::Win32::Graphics::Direct3D11::{
     ID3D11Buffer, ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader, ID3D11RenderTargetView,
     ID3D11ShaderResourceView, ID3D11VertexShader,
 };
+#[cfg(windows)]
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 
 /// Surface material choice shared across chrome, playbar, and settings.
@@ -813,6 +821,7 @@ impl LiquidGlassPointerState {
     }
 }
 
+#[cfg(windows)]
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
 struct KawaseCBuffer {
@@ -821,6 +830,7 @@ struct KawaseCBuffer {
     pad: f32,
 }
 
+#[cfg(windows)]
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
 struct GlassCompositeCBuffer {
@@ -834,6 +844,7 @@ struct GlassCompositeCBuffer {
 }
 
 /// GPU Dual-Kawase blur pyramid + Liquid Glass optical shader renderer for Direct3D 11.
+#[cfg(windows)]
 #[derive(Debug)]
 pub struct Dx11LiquidGlassRenderer {
     device: ID3D11Device,
@@ -854,6 +865,7 @@ pub struct Dx11LiquidGlassRenderer {
     test_output: Option<OffscreenTarget>,
 }
 
+#[cfg(windows)]
 impl Dx11LiquidGlassRenderer {
     pub fn new(device: &ID3D11Device) -> Result<Self> {
         Ok(Self {
@@ -1224,8 +1236,10 @@ impl Default for LiquidGlassSurfaceParams {
 #[derive(Debug)]
 pub struct LiquidGlassSurface {
     params: Mutex<LiquidGlassSurfaceParams>,
+    #[cfg(windows)]
     renderer: Mutex<Option<Dx11LiquidGlassRenderer>>,
     dx11_sampled_luminance: Mutex<Option<f64>>,
+    #[cfg(windows)]
     last_backdrop_sample: Mutex<Option<std::time::Instant>>,
 }
 
@@ -1233,8 +1247,10 @@ impl LiquidGlassSurface {
     pub fn new(params: LiquidGlassSurfaceParams) -> Self {
         Self {
             params: Mutex::new(params),
+            #[cfg(windows)]
             renderer: Mutex::new(None),
             dx11_sampled_luminance: Mutex::new(None),
+            #[cfg(windows)]
             last_backdrop_sample: Mutex::new(None),
         }
     }
@@ -1265,6 +1281,24 @@ impl LiquidGlassSurface {
     }
 }
 
+#[cfg(not(windows))]
+impl gpui::CustomGpuSurface for LiquidGlassSurface {
+    fn paint_gpui(&self, w: &mut gpui::Window, bounds: gpui::Bounds<gpui::Pixels>, corners: gpui::Corners<gpui::Pixels>) {
+        use gpui::{Rgba, fill, linear_color_stop, linear_gradient};
+        let params = self.params.lock();
+        let (tone, theme) = params.settings.resolve_active_theme(params.app_tone, params.sampled_luminance);
+        let [r, g, b] = params.tint_override.unwrap_or(if tone == MaterialTone::Light { [1.; 3] } else { [0.08, 0.09, 0.11] });
+        let tint = Rgba { r, g, b, a: (0.46 + theme.tint_opacity / 100.).min(1.) };
+        let sheen = theme.specular_opacity / 100.;
+        let angle = if params.settings.follow_pointer { params.pointer.highlight_angle_deg() } else { DEFAULT_SPECULAR_ANGLE_DEG };
+        w.paint_quad(fill(bounds, tint).corner_radii(corners));
+        w.paint_quad(fill(bounds, linear_gradient(angle, linear_color_stop(gpui::hsla(0.,0.,1.,0.16 * sheen), 0.),
+            linear_color_stop(gpui::hsla(0.,0.,1.,0.), 0.72))).corner_radii(corners)
+            .border_widths(gpui::px(1. / w.scale_factor())).border_color(gpui::hsla(0.,0.,1.,0.33 * sheen)));
+    }
+}
+
+#[cfg(windows)]
 impl CustomGpuSurface for LiquidGlassSurface {
     fn needs_backdrop(&self) -> bool {
         true

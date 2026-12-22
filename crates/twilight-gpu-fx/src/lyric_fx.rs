@@ -1,19 +1,27 @@
 //! AMLL Lyric Cascade Layout, Distance Blur Curve, Continuous Karaoke Sweep Mask,
 //! 32-Keyframe Held-Word Per-Grapheme Emphasis, and DX11 Gaussian Blur / Karaoke Shaders.
 
+#[cfg(windows)]
 use crate::dx11::{
-    CommonPipelineObjects, OffscreenTarget, SmallLruCache, compiled_shaders,
+    CommonPipelineObjects, OffscreenTarget, compiled_shaders,
     create_constant_buffer, create_pixel_shader, create_rgba_texture, create_vertex_shader,
     draw_quad_pass, unbind_ps_srvs, update_constant_buffer,
 };
+#[cfg(windows)]
 use anyhow::Result;
+#[cfg(windows)]
 use bytemuck::{Pod, Zeroable};
+#[cfg(windows)]
 use parking_lot::Mutex;
+#[cfg(windows)]
+use crate::cache::SmallLruCache;
 use std::collections::HashSet;
+#[cfg(windows)]
 use windows::Win32::Graphics::Direct3D11::{
     ID3D11Buffer, ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader, ID3D11RenderTargetView,
     ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
 };
+#[cfg(windows)]
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 
 // Lyric layout constants (1:1 parity with `lyricLineLayout.ts`)
@@ -573,6 +581,7 @@ pub fn mask_alpha_for_scale(scale_percent: f64) -> (f64, f64) {
 mod word_sweep;
 pub use word_sweep::{build_karaoke_line_mask_plans, build_karaoke_mask_plan};
 
+#[cfg(windows)]
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
 pub(crate) struct LyricBlurCBuffer {
@@ -581,6 +590,7 @@ pub(crate) struct LyricBlurCBuffer {
     pub(crate) radius_px: f32,
 }
 
+#[cfg(windows)]
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
 struct LyricKaraokeCBuffer {
@@ -594,6 +604,7 @@ struct LyricKaraokeCBuffer {
 }
 
 /// GPU Gaussian blur & continuous karaoke sweep shader renderer (with quantized blur cache).
+#[cfg(windows)]
 #[derive(Debug)]
 pub struct Dx11LyricFxRenderer {
     device: ID3D11Device,
@@ -608,6 +619,7 @@ pub struct Dx11LyricFxRenderer {
     blur_cache: Mutex<SmallLruCache<String, OffscreenTarget>>,
 }
 
+#[cfg(windows)]
 impl Dx11LyricFxRenderer {
     pub fn new(device: &ID3D11Device) -> Result<Self> {
         Ok(Self {

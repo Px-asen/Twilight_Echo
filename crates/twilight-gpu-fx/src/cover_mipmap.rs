@@ -1,9 +1,17 @@
 //! Cached cover textures with continuous mip filtering during resize and hover.
+#[cfg(windows)]
 use crate::dx11::{self, CommonPipelineObjects};
+#[cfg(windows)]
 use anyhow::{Context, Result};
-use gpui::{CustomGpuSurface, Dx11SurfaceContext, ImageId, RenderImage};
+use gpui::{CustomGpuSurface, RenderImage};
+#[cfg(windows)]
+use gpui::{Dx11SurfaceContext, ImageId};
+#[cfg(windows)]
 use parking_lot::Mutex;
-use std::{collections::VecDeque, sync::Arc};
+use std::sync::Arc;
+#[cfg(windows)]
+use std::collections::VecDeque;
+#[cfg(windows)]
 use windows::Win32::Graphics::{
     Direct3D11::{
         D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_RESOURCE_MISC_GENERATE_MIPS,
@@ -13,6 +21,7 @@ use windows::Win32::Graphics::{
     Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC},
 };
 
+#[cfg(windows)]
 #[derive(Debug)]
 struct Texture {
     id: ImageId,
@@ -20,6 +29,7 @@ struct Texture {
     _texture: ID3D11Texture2D,
     srv: ID3D11ShaderResourceView,
 }
+#[cfg(windows)]
 #[derive(Debug)]
 struct Program {
     device: ID3D11Device,
@@ -30,7 +40,7 @@ struct Program {
     textures: VecDeque<Texture>,
 }
 #[derive(Clone, Debug, Default)]
-pub struct CoverMipmapCache(Arc<Mutex<Option<Program>>>);
+pub struct CoverMipmapCache(#[cfg(windows)] Arc<Mutex<Option<Program>>>);
 
 #[derive(Clone, Debug)]
 pub struct CoverMipmapSurface {
@@ -54,6 +64,7 @@ pub enum CoverSampling {
     Raster,
 }
 
+#[cfg(windows)]
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Params {
@@ -65,6 +76,7 @@ struct Params {
     rotation: [f32; 4],
 }
 
+#[cfg(any(windows, test))]
 fn cover_lod(width: f32, height: f32, image_bounds: [f32; 4], sampling: CoverSampling) -> f32 {
     // The half-level bias retains detail while linearly blending adjacent mip levels.
     let level = (width.max(1.) / image_bounds[2].max(1.))
@@ -88,6 +100,7 @@ fn transformed_image(source: [f32; 4], image: [f32; 4], painted: [f32; 4]) -> [f
     ]
 }
 
+#[cfg(windows)]
 fn texture(
     device: &ID3D11Device,
     context: &ID3D11DeviceContext,
@@ -144,13 +157,55 @@ pub struct RotatedCover {
     pub inner_radius: f32,
 }
 impl CustomGpuSurface for RotatedCover {
+    #[cfg(not(windows))]
+    fn paint_gpui(&self, w: &mut gpui::Window, _: gpui::Bounds<gpui::Pixels>, _: gpui::Corners<gpui::Pixels>) {
+        use gpui::{Bounds, Corners, point, px, size};
+        let scale = w.scale_factor();
+        let side = self.inner_side / scale;
+        let [x, y, width, height] = self.image.image_bounds;
+        let inherited = w.element_opacity();
+        if width <= 0. || height <= 0. || side <= 0. || inherited <= 0. { return; }
+        let center = [(x + width * 0.5) / scale, (y + height * 0.5) / scale];
+        let (sin, cos) = self.angle_radians.sin_cos();
+        let vertices = [[-0.5, -0.5], [0.5, -0.5], [-0.5, 0.5], [0.5, 0.5]].map(|[u,v]| [
+            center[0] + side * (u * cos - v * sin),
+            center[1] + side * (u * sin + v * cos), 1.,
+        ]);
+        let u = (self.inner_side / width).min(1.);
+        let v = (self.inner_side / height).min(1.);
+        let uv = Bounds::new(point((1.-u)*0.5, (1.-v)*0.5), size(u,v));
+        w.with_element_opacity(Some(self.image.opacity / inherited), |w| {
+            if let Err(error) = w.paint_projected_image(vertices, size(px(side), px(side)), uv,
+                Corners::all(px(self.inner_radius / scale)), self.image.image.clone(), self.image.frame) {
+                tracing::warn!(%error, "rotated cover texture upload failed");
+            }
+        });
+    }
+    #[cfg(windows)]
     fn paint_dx11(&self,ctx:&Dx11SurfaceContext)->Result<()> {
         self.image.draw(ctx,Some((self.angle_radians,self.inner_side,self.inner_radius)))
     }
 }
 impl CustomGpuSurface for CoverMipmapSurface {
+    #[cfg(not(windows))]
+    fn paint_gpui(&self, w: &mut gpui::Window, clip: gpui::Bounds<gpui::Pixels>, radii: gpui::Corners<gpui::Pixels>) {
+        use gpui::{Bounds, point, px, size};
+        let [x, y, width, height] = transformed_image(self.source_bounds, self.image_bounds, [
+            clip.origin.x.as_f32(), clip.origin.y.as_f32(), clip.size.width.as_f32(), clip.size.height.as_f32(),
+        ]);
+        let rect = Bounds::new(point(px(x), px(y)), size(px(width), px(height)));
+        let inherited = w.element_opacity();
+        if inherited <= 0. { return; }
+        w.with_element_opacity(Some(self.opacity / inherited), |w| {
+            if let Err(error) = w.paint_image_subpixel(clip, rect, radii, self.image.clone(), self.frame, false) {
+                tracing::warn!(%error, "cover texture upload failed");
+            }
+        });
+    }
+    #[cfg(windows)]
     fn paint_dx11(&self,ctx:&Dx11SurfaceContext)->Result<()> { self.draw(ctx,None) }
 }
+#[cfg(windows)]
 impl CoverMipmapSurface {
     fn draw(&self, ctx: &Dx11SurfaceContext, rotated: Option<(f32,f32,f32)>) -> Result<()> {
         let device: ID3D11Device =
@@ -253,9 +308,13 @@ impl CoverMipmapSurface {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
     use gpui::{Bounds, ContentMask, Corners, ScaledPixels, point, size};
+    #[cfg(windows)]
     use image::{Frame, Rgba, RgbaImage};
+    #[cfg(windows)]
     use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM;
+    #[cfg(windows)]
     use windows_core::Interface;
 
     #[test]
@@ -269,6 +328,7 @@ mod tests {
         assert!(level(132., CoverSampling::Continuous) < 2.);
     }
 
+    #[cfg(windows)]
     #[test]
     fn gpu_mips_preserve_transparent_edges_and_switch_animation_frames() {
         let gpu = dx11::Dx11Context::new_headless().unwrap();
@@ -345,6 +405,7 @@ mod tests {
         assert_eq!(surface.cache.0.lock().as_ref().unwrap().textures.len(), 2);
     }
 
+    #[cfg(windows)]
     #[test]
     fn gpu_surface_layer_translation_and_scale_keep_image_coordinates() {
         let gpu = dx11::Dx11Context::new_headless().unwrap();

@@ -80,7 +80,19 @@ pub use virtual_list::{
     scroll_top_for_centered_index, scroll_top_for_grid_index,
 };
 
-use gpui::{Hsla, Pixels, px};
+use gpui::{Bounds, Corners, CustomGpuSurface, Hsla, Pixels, Window, px};
+
+/// Records a custom effect through the active GPUI renderer. Windows uses its
+/// DX11 surface queue; Linux and macOS record the same effect as ordinary GPUI
+/// paint primitives.
+pub fn paint_gpu_surface(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    corners: Corners<Pixels>,
+    surface: std::sync::Arc<dyn CustomGpuSurface>,
+) {
+    window.paint_custom_surface(bounds, corners, surface);
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct ShellMetrics {
