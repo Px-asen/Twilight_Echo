@@ -1,4 +1,5 @@
 //! Interactive test with no player, profile or audio device. Exits after one minute.
+//! Pass `vertical` to lay the lyrics out in columns.
 use gpui::{AppContext, QuitMode};
 use std::sync::Arc;
 use twilight_windows::*;
@@ -15,11 +16,16 @@ fn main() {
             screen.size.width.as_f32() as i32,
             screen.size.height.as_f32() as i32,
         );
-        let settings = DesktopLyricsSettingsV3 {
+        let mut settings = DesktopLyricsSettingsV3 {
             enabled: true,
             locked: true,
             ..Default::default()
         };
+        if std::env::args().any(|arg| arg == "vertical") {
+            settings.writing_mode = DesktopLyricsWritingMode::Vertical;
+            settings.window_width = 260;
+            settings.window_height = 640;
+        }
         cx.open_window_sync(
             DesktopLyricsWindow::window_options(&settings, area, area),
             |w, cx| {

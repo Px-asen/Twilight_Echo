@@ -2327,11 +2327,15 @@ impl Render for DesktopLyricsWindow {
                             .border_color(hsla_from_rgb_u8(255, 255, 255, 0.28))
                     })
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
                         let mut next = this.settings.clone();
                         next.locked = false;
                         this.clear_locked_hover();
                         this.commit_settings(next);
+                        // The pointer is already inside, so no hover event will follow.
+                        if !event.is_keyboard() {
+                            this.set_hovering(true, Instant::now());
+                        }
                         cx.notify();
                     }))
                     .child(lyric_toolbar_icon('\u{e306}', pal.toolbar_text)),
