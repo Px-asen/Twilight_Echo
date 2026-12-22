@@ -94,21 +94,13 @@ impl BarEditor {
                 }
             }
             Cmd::Pick => {
-                #[cfg(windows)]
-                if !self.color_pending
-                    && let Some(hwnd) = twilight_windows::common::extract_win32_hwnd(w)
-                {
+                if !self.color_pending {
                     self.color_pending = true;
-                    let raw = hwnd.0 as isize;
                     let seed = self.value.materials[i].color.clone();
+                    let picker = twilight_windows::color_picker::pick(w, seed, cx);
                     let epoch = self.epoch;
                     cx.spawn(async move |this, cx| {
-                        let result =
-                            cx.background_executor()
-                                .spawn(async move {
-                                    twilight_windows::common::choose_rgb_color(raw, &seed)
-                                })
-                                .await;
+                        let result = picker.await;
                         let _ = this.update(cx, |s, cx| {
                             if s.epoch != epoch {
                                 return;

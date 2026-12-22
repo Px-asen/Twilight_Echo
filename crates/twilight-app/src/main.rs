@@ -6,6 +6,7 @@ fn main() -> anyhow::Result<()> {
     use gpui::{App, AppContext as _};
     use twilight_app::app_controller::{TwilightDesktopApp, main_window_options};
     use twilight_app::screenshot_tour::{AppLaunchMode, parse_launch_mode_from_args};
+    #[cfg(windows)]
     use twilight_win32::app_identity::{WINDOWS_APP_USER_MODEL_ID, set_current_process_aumid};
     use twilight_win32::window_ops::{
         SingleInstanceAcquisition, SingleInstanceLock, SingleInstanceMessage, SingleInstanceServer,
@@ -37,6 +38,7 @@ fn main() -> anyhow::Result<()> {
     let mut initial_files = Vec::new();
 
     if tour_out_dir.is_none() {
+        #[cfg(windows)]
         if let Err(error) = set_current_process_aumid(WINDOWS_APP_USER_MODEL_ID) {
             tracing::warn!(%error, "failed to set Windows process AUMID");
         }

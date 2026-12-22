@@ -1039,13 +1039,17 @@ impl TwilightDesktopApp {
             return;
         }
         let config = DynamicIslandConfig::default().normalized();
+        let Some(display) = cx.displays().into_iter().find(|d| Some(d.id()) == self.main_display)
+            .or_else(|| cx.primary_display()) else { return };
+        let area = display.visible_bounds();
         let bounds = LogicalRect::new(
-            0,
-            0,
-            MAIN_WINDOW_WIDTH_PX as i32,
-            MAIN_WINDOW_HEIGHT_PX as i32,
+            area.left().as_f32().round() as i32,
+            area.top().as_f32().round() as i32,
+            area.size.width.as_f32().round() as i32,
+            area.size.height.as_f32().round() as i32,
         );
-        let opts = DynamicIslandWindow::window_options(&config, bounds);
+        let mut opts = DynamicIslandWindow::window_options(&config, bounds);
+        opts.display_id = Some(display.id());
         let eq = self.event_queue.clone();
         let snap = self.current_mini_snapshot(cx);
         let lyrics = self.seed_bundle.dynamic_island_lyrics.clone();

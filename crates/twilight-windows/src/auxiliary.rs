@@ -20,14 +20,16 @@ use std::time::{Duration, Instant};
 use twilight_ui::{ActiveLocaleState, l};
 use twilight_win32::afterglow::{
     AFTERGLOW_RESTORE_ACCELERATORS, AFTERGLOW_RESTORE_READY_TIMEOUT_MS,
-    AFTERGLOW_WINDOWED_AUTO_RESTORE_DELAY_MS, AfterglowAnchorWindow, AfterglowAutoRestoreGuard,
-    AfterglowEntryMode, AfterglowModePhase, AfterglowTransportCommand, AnchorWindowEvent,
+    AFTERGLOW_WINDOWED_AUTO_RESTORE_DELAY_MS, AfterglowAutoRestoreGuard,
+    AfterglowEntryMode, AfterglowModePhase, AfterglowTransportCommand,
     register_afterglow_restore_fallback_hotkey,
 };
 use twilight_win32::hotkeys::{
     GlobalHotkeyManager, HotkeyTriggerEvent, PlayerShortcutAction, ShortcutDefinition,
 };
 use twilight_win32::smtc::{SmtcEvent, WindowsSmtcService};
+#[cfg(windows)]
+use twilight_win32::afterglow::{AfterglowAnchorWindow,AnchorWindowEvent};
 
 #[cfg(target_os = "windows")]
 use crate::common::extract_win32_hwnd;
@@ -485,7 +487,9 @@ pub struct AfterglowCoordinator {
     pub error: Option<String>,
     pub memory: AfterglowSecondaryWindowMemory,
     pub windowed_queue: bool,
+    #[cfg(windows)]
     pub anchor: Option<AfterglowAnchorWindow>,
+    media_hotkeys: GlobalHotkeyManager,
     pub fallback_hotkeys: GlobalHotkeyManager,
     pub auto_restore_guard: AfterglowAutoRestoreGuard,
     restore_started_at: Option<Instant>,
@@ -501,7 +505,9 @@ impl AfterglowCoordinator {
             error: None,
             memory: AfterglowSecondaryWindowMemory::default(),
             windowed_queue: false,
+            #[cfg(windows)]
             anchor: None,
+            media_hotkeys: GlobalHotkeyManager::new(),
             fallback_hotkeys: GlobalHotkeyManager::new(),
             auto_restore_guard: AfterglowAutoRestoreGuard::default(),
             restore_started_at: None,
@@ -519,7 +525,10 @@ impl AfterglowCoordinator {
             active: self.is_active(),
             entry_mode: self.entry_mode,
             restore_accelerator: self.restore_accelerator.clone(),
+            #[cfg(windows)]
             anchor_hwnd_active: self.anchor.as_ref().and_then(|a| a.hwnd()).is_some(),
+            #[cfg(unix)]
+            anchor_hwnd_active: false,
             windowed_queue: self.windowed_queue,
             error: self.error.clone(),
         }
@@ -547,7 +556,9 @@ impl AfterglowCoordinator {
         self.error = None;
         self.auto_restore_guard.on_playback_active();
 
+        #[cfg(windows)]
         let show_in_taskbar = entry_mode == AfterglowEntryMode::Minimize;
+        #[cfg(windows)]
         let anchor = match AfterglowAnchorWindow::spawn(show_in_taskbar) {
             Ok(a) => a,
             Err(err) => {
@@ -558,6 +569,7 @@ impl AfterglowCoordinator {
             }
         };
 
+        #[cfg(windows)]
         if let Some(smtc_service) = smtc
             && let Some(hwnd) = anchor.hwnd()
         {
@@ -570,15 +582,23 @@ impl AfterglowCoordinator {
             }
         }
 
+        self.restore_accelerator.clear();
         if let Ok(chosen) = register_afterglow_restore_fallback_hotkey(
             &self.fallback_hotkeys,
             &AFTERGLOW_RESTORE_ACCELERATORS,
         ) {
             self.restore_accelerator = chosen;
         }
-        self.register_media_fallback_keys();
-
-        self.anchor = Some(anchor);
+        #[cfg(unix)]
+        if self.restore_accelerator.is_empty() {
+            self.phase = AfterglowModePhase::Inactive;
+            self.entry_mode = None;
+            self.error = Some("afterglow_restore_shortcut_unavailable".into());
+            return self.status();
+        }
+        if !smtc.is_some_and(|service|service.status().active) {self.register_media_fallback_keys();}
+        #[cfg(windows)]
+        {self.anchor = Some(anchor);}
         if let Some(drop_cb) = &self.hooks.on_drop_all_gpui_windows {
             drop_cb();
         }
@@ -622,6 +642,8 @@ impl AfterglowCoordinator {
         let _ = (smtc, restored_hwnd_raw);
 
         self.fallback_hotkeys.stop();
+        self.media_hotkeys.stop();
+        #[cfg(windows)]
         if let Some(anchor) = self.anchor.take() {
             anchor.destroy();
         }
@@ -664,6 +686,7 @@ impl AfterglowCoordinator {
         let mut wants_restore = false;
         let mut dispatched_cmds = Vec::new();
 
+        #[cfg(windows)]
         if let Some(anchor) = &self.anchor {
             while let Ok(ev) = anchor.events().try_recv() {
                 match ev {
@@ -690,7 +713,7 @@ impl AfterglowCoordinator {
             }
         }
 
-        while let Ok(hev) = self.fallback_hotkeys.events().try_recv() {
+        for hev in self.fallback_hotkeys.events().try_iter().chain(self.media_hotkeys.events().try_iter()) {
             let HotkeyTriggerEvent { action, .. } = hev;
             if action == PlayerShortcutAction::RestoreAfterglow {
                 wants_restore = true;
@@ -725,13 +748,15 @@ impl AfterglowCoordinator {
                 enabled: true,
             })
             .collect();
-        let _ = self.fallback_hotkeys.register_shortcuts(defs, false);
+        let _ = self.media_hotkeys.register_shortcuts(defs, true);
     }
 }
 
 impl Drop for AfterglowCoordinator {
     fn drop(&mut self) {
         self.fallback_hotkeys.stop();
+        self.media_hotkeys.stop();
+        #[cfg(windows)]
         if let Some(anchor) = self.anchor.take() {
             anchor.destroy();
         }
@@ -810,6 +835,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
     fn afterglow_coordinator_drops_windows_spawns_anchor_binds_smtc_and_auto_restores() {
         let dropped = Arc::new(AtomicBool::new(false));

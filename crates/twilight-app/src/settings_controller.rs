@@ -2503,13 +2503,11 @@ impl TwilightDesktopApp {
 /// Run the same owned, locale-aware RGB picker as the appearance editor. Only
 /// its accepted result belongs to the settings draft; dismissing it sends none.
 pub(super) fn pick_plugin_rgb(seed:String,w:&Window,cx:&mut App,receive:impl FnOnce(Result<Option<String>,String>,&mut App)+'static){
-    #[cfg(windows)]{
-        let Some(owner)=twilight_windows::common::extract_win32_hwnd(w) else{receive(Err("找不到颜色选择器的所属窗口".into()),cx);return};
-        let hwnd=owner.0 as isize;let locale=twilight_win32::locale::active_locale();
-        cx.spawn(async move|cx|{let value=cx.background_executor().spawn(async move{twilight_windows::common::choose_rgb_color_for_locale(hwnd,&seed,locale)}).await;
-            cx.update(|cx|receive(value,cx));}).detach();
-    }
-    #[cfg(not(windows))] {let _=(seed,w);receive(Err("当前平台没有可用的颜色选择器".into()),cx);}
+    let picker = twilight_windows::color_picker::pick(w, seed, cx);
+    cx.spawn(async move |cx| {
+        let value = picker.await;
+        cx.update(|cx| receive(value, cx));
+    }).detach();
 }
 
 pub(super) fn plugin_form_actions(eq:&SharedEventQueue)->twilight_ui::workspaces::settings_workspace::PluginSettingsFormActions {

@@ -6,29 +6,19 @@ pub(super) fn color_picker(
     project: String,
 ) -> std::rc::Rc<dyn Fn(ThemeTone, String, String, &mut Window, &mut App)> {
     std::rc::Rc::new(move |tone, key, previous, w, cx| {
-        #[cfg(windows)]
-        if let Some(owner) = twilight_windows::common::extract_win32_hwnd(w) {
-            let raw = owner.0 as isize;
-            let q = queue.clone();
-            let id = project.clone();
-            let seed = previous.clone();
-            let locale = twilight_win32::locale::active_locale();
-            cx.spawn(async move |cx| {
-                let result = cx
-                    .background_executor()
-                    .spawn(async move {
-                        twilight_windows::common::choose_rgb_color_for_locale(raw, &seed, locale)
-                    })
-                    .await;
-                push_event(
-                    &q,
-                    AppEvent::AppearanceDomainEvent(Event::WorkshopColorPicked(
-                        id, tone, key, previous, result,
-                    )),
-                );
-            })
-            .detach();
-        }
+        let q = queue.clone();
+        let id = project.clone();
+        let picker = twilight_windows::color_picker::pick(w, previous.clone(), cx);
+        cx.spawn(async move |_| {
+            let result = picker.await;
+            push_event(
+                &q,
+                AppEvent::AppearanceDomainEvent(Event::WorkshopColorPicked(
+                    id, tone, key, previous, result,
+                )),
+            );
+        })
+        .detach();
     })
 }
 

@@ -7,6 +7,8 @@ mod cover_cache_tests;
 pub mod fonts;
 #[cfg(feature = "full")]
 pub mod portable;
+#[cfg(all(feature = "full", unix))]
+mod unix_profile;
 #[cfg(feature = "full")]
 pub mod plugin_island;
 

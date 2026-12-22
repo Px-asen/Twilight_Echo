@@ -13,7 +13,10 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadHalf, WriteHalf};
+#[cfg(windows)]
 use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient};
+#[cfg(unix)]
+use tokio::net::UnixStream as NamedPipeClient;
 use tokio::sync::{Mutex as AsyncMutex, Notify};
 
 use crate::error::{Win32Error, Win32Result};
@@ -177,9 +180,22 @@ pub fn build_clear_activity_payload(pid: u32, nonce: &str) -> Value {
 }
 
 /// Returns candidate Windows Discord IPC named pipe paths `\\?\pipe\discord-ipc-0..9`.
+#[cfg(windows)]
 pub fn discord_ipc_pipe_paths() -> Vec<String> {
     (0..10)
         .map(|idx| format!(r"\\?\pipe\discord-ipc-{idx}"))
+        .collect()
+}
+
+#[cfg(unix)]
+pub fn discord_ipc_pipe_paths() -> Vec<String> {
+    let root = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    [root.clone(), root.join("app/com.discordapp.Discord"), root.join("snap.discord")]
+        .into_iter()
+        .flat_map(|dir| (0..10).map(move |i| dir.join(format!("discord-ipc-{i}"))))
+        .filter_map(|path| path.into_os_string().into_string().ok())
         .collect()
 }
 
@@ -215,7 +231,11 @@ impl DiscordPipeSession {
     }
 
     pub async fn connect_pipe(client_id: &str, pipe_path: &str) -> Win32Result<Self> {
+        #[cfg(unix)]
+        let mut client = NamedPipeClient::connect(pipe_path).await?;
+        #[cfg(windows)]
         const ERROR_PIPE_BUSY: i32 = 231;
+        #[cfg(windows)]
         let mut client = loop {
             match ClientOptions::new().open(pipe_path) {
                 Ok(c) => break c,
@@ -904,7 +924,7 @@ impl DiscordRpcClient {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(windows, test))]
 mod tests {
     use super::*;
     use tokio::net::windows::named_pipe::ServerOptions;

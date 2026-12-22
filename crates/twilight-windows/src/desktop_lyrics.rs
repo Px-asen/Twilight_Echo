@@ -23,8 +23,8 @@ use twilight_gpu_fx::lyric_fx;
 use twilight_gpu_fx::{KaraokeMaskPlan, KaraokeWordTiming, build_karaoke_mask_plan};
 use twilight_ui::{ActiveLocaleState, UiLocale, hsla_from_rgb_u8, l};
 use twilight_win32::window_ops::{
-    DESKTOP_LYRICS_HOVER_CHECK_INTERVAL_MS, DesktopLyricsHoverTracker, DesktopLyricsWindowConfig,
-    TASKBAR_TOPMOST_GUARD_INTERVAL_MS, constrain_desktop_lyrics_bounds, taskbar_lyrics_bounds,
+    DESKTOP_LYRICS_HOVER_CHECK_INTERVAL_MS, DesktopLyricsWindowConfig,
+    constrain_desktop_lyrics_bounds, taskbar_lyrics_bounds,
 };
 
 use twilight_ui::lyric_text;
@@ -32,7 +32,8 @@ use twilight_ui::lyric_text;
 #[cfg(target_os = "windows")]
 use crate::common::{extract_win32_hwnd, move_win32_window};
 #[cfg(target_os = "windows")]
-use twilight_win32::window_ops::{apply_desktop_lyrics_window_styles, enforce_taskbar_topmost};
+use twilight_win32::window_ops::{apply_desktop_lyrics_window_styles, enforce_taskbar_topmost,
+    DesktopLyricsHoverTracker, TASKBAR_TOPMOST_GUARD_INTERVAL_MS};
 
 /// Default floating horizontal desktop lyrics dimensions (`960x196`).
 pub const DEFAULT_DESKTOP_LYRICS_WIDTH: i32 = 960;
@@ -554,18 +555,21 @@ pub fn build_line_karaoke_plan(
     )
 }
 
-/// Computes the vertically & horizontally centered `30x30px` unlock button hit rectangle
-/// (`desktopLyrics.css` `.dl-unlock-affordance { top: 50%; left: 50%; transform: translate(-50%, -50%) }`).
+/// The horizontal board reserves its top 38px for controls, outside the lyric text.
 pub fn unlock_button_rect_in(window_width: i32, window_height: i32) -> LogicalRect {
-    let x = ((window_width - DESKTOP_LYRICS_UNLOCK_BUTTON_SIZE_PX) / 2).max(0);
-    let y = ((window_height - DESKTOP_LYRICS_UNLOCK_BUTTON_SIZE_PX) / 2)
-        .max(DESKTOP_LYRICS_UNLOCK_BUTTON_TOP_PX);
-    LogicalRect::new(
-        x,
-        y,
-        DESKTOP_LYRICS_UNLOCK_BUTTON_SIZE_PX,
-        DESKTOP_LYRICS_UNLOCK_BUTTON_SIZE_PX,
-    )
+    unlock_target(window_width, window_height, DesktopLyricsWritingMode::Horizontal)
+}
+
+fn unlock_target(width: i32, height: i32, writing: DesktopLyricsWritingMode) -> LogicalRect {
+    let side = DESKTOP_LYRICS_UNLOCK_BUTTON_SIZE_PX.min(width).min(height).max(0);
+    let x = (width - side).max(0);
+    let y = (height - side).max(0);
+    let inset = DESKTOP_LYRICS_UNLOCK_BUTTON_TOP_PX;
+    let (left, top) = match writing {
+        DesktopLyricsWritingMode::Horizontal => (x / 2, inset.min(y)),
+        DesktopLyricsWritingMode::Vertical => (inset.min(x), y / 2),
+    };
+    LogicalRect::new(left, top, side, side)
 }
 
 /// Computes the `30x30px` unlock button hit rectangle in local window coordinates for default height.
@@ -598,6 +602,46 @@ pub struct DesktopLyricsReceipt {
 #[cfg(windows)]
 pub fn choose_lyric_color(initial: &str) -> Result<Option<String>, String> {
     choose_lyric_color_for_locale(initial, twilight_win32::locale::active_locale())
+}
+
+#[cfg(not(windows))]
+pub fn choose_lyric_color(initial: &str) -> Result<Option<String>, String> {
+    let initial = initial.trim_start_matches('#');
+    if initial.len() != 6 || !initial.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("invalid initial color".into());
+    }
+    #[cfg(target_os = "macos")]
+    let output = std::process::Command::new("osascript")
+        .args(["-e", "choose color"])
+        .output()
+        .map_err(|e| format!("open macOS color picker: {e}"))?;
+    #[cfg(not(target_os = "macos"))]
+    let output = std::process::Command::new("zenity")
+        .args(["--color-selection", &format!("--color=#{initial}")])
+        .output()
+        .map_err(|e| format!("open system color picker: {e}"))?;
+    if !output.status.success() {
+        return Ok(None);
+    }
+    let value = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    if value.starts_with('#') && value.len() >= 7 {
+        return Ok(Some(value[..7].to_ascii_lowercase()));
+    }
+    if let Some(rgb) = value.strip_prefix("rgb(").and_then(|s| s.strip_suffix(')')) {
+        let values = rgb.split(',').filter_map(|v| v.trim().parse::<u8>().ok()).collect::<Vec<_>>();
+        if values.len() == 3 {
+            return Ok(Some(format!("#{:02x}{:02x}{:02x}", values[0], values[1], values[2])));
+        }
+    }
+    Err("system color picker returned an unsupported color".into())
+}
+
+#[cfg(not(windows))]
+pub fn choose_lyric_color_for_locale(
+    initial: &str,
+    _locale: twilight_win32::Win32Locale,
+) -> Result<Option<String>, String> {
+    choose_lyric_color(initial)
 }
 
 /// Locale-aware native color chooser used by desktop-lyric settings. Run on a background task.
@@ -676,6 +720,9 @@ pub struct DesktopLyricsWindow {
     drag_base: Option<DesktopLyricsSettingsV3>,
     placed_bounds: Option<LogicalRect>,
     placement: Arc<std::sync::atomic::AtomicU64>,
+    #[cfg(unix)]
+    input_region: crate::unix_overlay::InputRegion,
+    #[cfg(windows)]
     hover_tracker: DesktopLyricsHoverTracker,
     last_topmost_guard: Option<Instant>,
     last_applied_win32_cfg: Option<DesktopLyricsWindowConfig>,
@@ -684,7 +731,9 @@ pub struct DesktopLyricsWindow {
 }
 
 impl DesktopLyricsWindow {
-    fn place_bounds(&self, r: LogicalRect, window: &Window, cx: &gpui::App) {
+    fn place_bounds(&self, r: LogicalRect, window: &mut Window, cx: &gpui::App) {
+        #[cfg(unix)]
+        crate::unix_overlay::place(window, r, cx, &self.placement);
         #[cfg(windows)]
         if let Some(hwnd) = extract_win32_hwnd(window) {
             use std::sync::atomic::Ordering;
@@ -766,6 +815,9 @@ impl DesktopLyricsWindow {
             drag_base: None,
             placed_bounds: None,
             placement: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            #[cfg(unix)]
+            input_region: Default::default(),
+            #[cfg(windows)]
             hover_tracker: DesktopLyricsHoverTracker::default(),
             last_topmost_guard: None,
             last_applied_win32_cfg: None,
@@ -781,7 +833,11 @@ impl DesktopLyricsWindow {
         work_area: LogicalRect,
     ) -> WindowOptions {
         let bounds = settings.resolve_bounds(display_bounds, work_area);
-        companion_popup_window_options(bounds, false, None, false, true, "desktop-lyrics")
+        let options = companion_popup_window_options(bounds, false, None, false, true, "desktop-lyrics");
+        #[cfg(unix)]
+        let options = crate::unix_overlay::options(options,
+            settings.always_on_top || settings.placement == DesktopLyricsPlacement::Taskbar, false);
+        options
     }
 
     pub fn effective_settings(&self) -> DesktopLyricsSettingsV3 {
@@ -791,7 +847,11 @@ impl DesktopLyricsWindow {
 
     pub fn update_settings(&mut self, settings: DesktopLyricsSettingsV3) {
         self.settings = settings.normalized();
-        if !self.settings.locked {
+        if self.settings.locked || self.settings.placement == DesktopLyricsPlacement::Taskbar {
+            self.set_hovering(false, Instant::now());
+            self.toolbar_visible = false;
+            self.palette_menu_open = false;
+        } else {
             self.clear_locked_hover();
         }
         self.refresh_pause_hide(Instant::now());
@@ -907,7 +967,7 @@ impl DesktopLyricsWindow {
             && self.unlock_affordance_visible
             && let Some((cx_px, cy_px)) = local_cursor_xy
         {
-            let rect = unlock_button_rect_in(eff.window_width, eff.window_height);
+            let rect = unlock_target(eff.window_width, eff.window_height, eff.writing_mode);
             self.interaction_active = cx_px >= rect.x
                 && cx_px < rect.x + rect.width
                 && cy_px >= rect.y
@@ -921,6 +981,8 @@ impl DesktopLyricsWindow {
 
     /// Updates hover entry/exit state (for unlocked floating window).
     pub fn set_hovering(&mut self, hovering: bool, now: Instant) {
+        let hovering = hovering && !self.settings.locked
+            && self.settings.placement != DesktopLyricsPlacement::Taskbar;
         if self.hovering == hovering {
             return;
         }
@@ -1022,6 +1084,42 @@ impl DesktopLyricsWindow {
             let _ = apply_desktop_lyrics_window_styles(hwnd, cfg);
             self.last_applied_win32_cfg = Some(cfg);
         }
+    }
+
+    #[cfg(unix)]
+    fn sync_overlay(&mut self, window: &Window, now: Instant) {
+        use crate::unix_overlay::{Input, level};
+        let cfg = self.current_win32_config();
+        if self.last_applied_win32_cfg.map(|old| old.effective_always_on_top()) != Some(cfg.effective_always_on_top()) {
+            level(window, cfg.effective_always_on_top(), false);
+        }
+        self.last_applied_win32_cfg = Some(cfg);
+        let input = if cfg.paused_hidden || cfg.taskbar {
+            self.clear_locked_hover();
+            Input::Empty
+        } else if cfg.locked {
+            let size = window.bounds().size;
+            let rect = unlock_target(size.width.as_f32().round() as i32, size.height.as_f32().round() as i32, self.settings.writing_mode);
+            // Wayland only supplies motion inside the input region. Keep the unlock target live.
+            let wayland = matches!(raw_window_handle::HasWindowHandle::window_handle(window).ok().map(|h| h.as_raw()),
+                Some(raw_window_handle::RawWindowHandle::Wayland(_)));
+            if wayland {
+                self.set_locked_hovering(window.is_window_hovered(), now);
+            } else if self.last_topmost_guard.is_none_or(|t| now.duration_since(t) >= Duration::from_millis(DESKTOP_LYRICS_HOVER_CHECK_INTERVAL_MS)) {
+                self.last_topmost_guard = Some(now);
+                let p = window.platform_mouse_position();
+                self.set_locked_hovering(Bounds::new(gpui::Point::default(), size).contains(&p), now);
+            }
+            if wayland || self.unlock_affordance_visible {
+                Input::Rounded(rect, 0)
+            } else {
+                Input::Empty
+            }
+        } else {
+            self.clear_locked_hover();
+            Input::Full
+        };
+        self.input_region.apply(window, input);
     }
 
     fn finish_window_drag(&mut self) -> bool {
@@ -1882,6 +1980,8 @@ impl Render for DesktopLyricsWindow {
 
         let now = Instant::now();
         self.tick_timers(now, None);
+        #[cfg(unix)]
+        self.sync_overlay(window, now);
 
         // Cursor polling can stay at 120ms; an active word wipe needs frame-rate updates.
         let karaoke_active = self.clock.state == DesktopLyricsTransportState::Playing
@@ -1890,19 +1990,17 @@ impl Render for DesktopLyricsWindow {
                 .ok()
                 .and_then(|index: usize| self.session.lines.get(index))
                 .is_some_and(|line| !line.words.is_empty());
-        if self.clock.state == DesktopLyricsTransportState::Playing
+        if karaoke_active && window.is_visible() {
+            window.request_animation_frame();
+        } else if self.clock.state == DesktopLyricsTransportState::Playing
             || self.hovering
-            || self.settings.locked
-            || self.settings.placement == DesktopLyricsPlacement::Taskbar
+            || (self.settings.locked && !self.paused_hidden)
+            || (cfg!(windows) && self.settings.placement == DesktopLyricsPlacement::Taskbar)
             || (self.settings.hide_when_paused && !self.paused_hidden)
         {
             schedule_gpui_refresh_tick(
                 &self.refresh_gate,
-                Duration::from_millis(if karaoke_active {
-                    16
-                } else {
-                    DESKTOP_LYRICS_HOVER_CHECK_INTERVAL_MS
-                }),
+                Duration::from_millis(DESKTOP_LYRICS_HOVER_CHECK_INTERVAL_MS),
                 cx,
                 |this, window, _cx| {
                     let pos = window.mouse_position();
@@ -2090,6 +2188,10 @@ impl Render for DesktopLyricsWindow {
                     if eff.locked || eff.placement == DesktopLyricsPlacement::Taskbar {
                         return;
                     }
+                    if window.compositor_positions_window() {
+                        window.start_window_move();
+                        return;
+                    }
                     let b: Bounds<Pixels> = window.bounds();
                     this.drag_base = Some(this.settings.clone());
                     this.dragging = true;
@@ -2182,7 +2284,8 @@ impl Render for DesktopLyricsWindow {
         }
 
         if eff.locked && !is_taskbar && self.unlock_affordance_visible {
-            let unlock_rect = unlock_button_rect_in(eff.window_width, eff.window_height);
+            let size = window.bounds().size;
+            let unlock_rect = unlock_target(size.width.as_f32().round() as i32, size.height.as_f32().round() as i32, eff.writing_mode);
             let rhine = self.experience_theme.is_active();
             root = root.child(
                 div()
@@ -2368,6 +2471,26 @@ mod tests {
     }
 
     #[test]
+    fn locking_clears_toolbar_hover_and_does_not_block_pause_hide() {
+        let area = LogicalRect::new(0, 0, 1280, 720);
+        let mut view = DesktopLyricsWindow::new(Default::default(), area, area, Default::default());
+        view.set_hovering(true, Instant::now());
+        let mut settings = view.settings.clone();
+        settings.locked = true;
+        settings.hide_when_paused = true;
+        settings.pause_hide_delay_seconds = 2;
+        view.update_settings(settings);
+        let now = Instant::now();
+        view.set_hovering(true, now);
+        view.set_locked_hovering(true, now);
+        view.tick_timers(now + Duration::from_millis(510), None);
+        assert!(view.unlock_affordance_visible);
+        assert!(!view.hovering && !view.toolbar_visible);
+        view.tick_timers(now + Duration::from_secs(3), None);
+        assert!(view.paused_hidden);
+    }
+
+    #[test]
     fn desktop_lyrics_timers_locked_hit_test_and_karaoke_slots() {
         let display = LogicalRect::new(0, 0, 1920, 1080);
         let work_area = LogicalRect::new(0, 0, 1920, 1040);
@@ -2406,6 +2529,10 @@ mod tests {
         let rect = unlock_button_rect(960);
         assert_eq!(rect.width, 30);
         assert_eq!(rect.height, 30);
+        assert!(rect.y + rect.height <= 38);
+        let side = unlock_target(176, 610, DesktopLyricsWritingMode::Vertical);
+        assert!(side.x + side.width <= 54);
+        assert_eq!(side.y + side.height / 2, 305);
         win.tick_timers(
             tl + Duration::from_millis(600),
             Some((rect.x + 5, rect.y + 5)),

@@ -830,7 +830,7 @@ impl SettingsPageView {
                 let status = m
                     .shortcut_statuses
                     .iter()
-                    .find(|s| !s.accelerator.starts_with("Media") && (s.id == key || s.action == key));
+                    .find(|s| !s.id.starts_with("Media") && (s.id == key || s.action == key));
                 let row_tone = if !m.global_shortcuts || !enabled || status.is_none() {
                     HotkeyStatusTone::Idle
                 } else if status.is_some_and(|s| s.registered) {
@@ -1027,6 +1027,8 @@ impl SettingsPageView {
                                 })
                                 .child(if is_recording {
                                     crate::l(locale, "按下组合键…", "Press shortcut…").to_string()
+                                } else if let Some(actual) = status.filter(|s| s.registered && s.accelerator != current_accel) {
+                                    actual.accelerator.clone()
                                 } else {
                                     format_accelerator_for(&current_accel, locale)
                                 }),
@@ -1130,7 +1132,7 @@ impl SettingsPageView {
                 let status = m
                     .shortcut_statuses
                     .iter()
-                    .find(|s| s.accelerator == accel);
+                    .find(|s| s.id == accel || s.accelerator == accel);
                 let label = if locale.is_en() {
                     localized_media_key_label(accel, fallback_label, locale).to_string()
                 } else {

@@ -11,24 +11,7 @@ use crate::app_identity::WINDOWS_APP_USER_MODEL_ID;
 use crate::error::{Win32Error, Win32Result};
 use crate::tray::SystemTrayHost;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ToastNotificationRequest {
-    pub title: String,
-    pub body: String,
-    pub silent: bool,
-    pub app_id: Option<String>,
-}
-
-impl ToastNotificationRequest {
-    pub fn new(title: impl Into<String>, body: impl Into<String>, silent: bool) -> Self {
-        Self {
-            title: title.into(),
-            body: body.into(),
-            silent,
-            app_id: None,
-        }
-    }
-}
+pub use crate::notification_request::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToastDeliveryMethod {

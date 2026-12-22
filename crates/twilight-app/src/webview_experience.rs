@@ -460,6 +460,7 @@ fn tick_mount(app:&mut TwilightDesktopApp,window:&mut Window,cx:&mut Context<Twi
                 WebViewHostEvent::MoveFocus{backward}=>{
                     mount.focused.set(false);window.focus(&mount.focus,cx);
                     if backward{window.focus_prev(cx);}else{window.focus_next(cx);}
+                    #[cfg(windows)]
                     if let Some(parent)=crate::capture::extract_window_hwnd(window){unsafe{let _=windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(parent));}}
                 },
                 WebViewHostEvent::Connecting => {

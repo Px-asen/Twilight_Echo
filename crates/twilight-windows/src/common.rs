@@ -21,6 +21,8 @@ use twilight_ui::{ActiveLocaleState, UiLocale, hsla_from_rgb_u8, l, parse_css_co
 
 #[cfg(target_os = "windows")]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+#[cfg(not(target_os = "windows"))]
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 #[cfg(target_os = "windows")]
 use std::ffi::c_void;
 #[cfg(target_os = "windows")]
@@ -808,6 +810,9 @@ pub fn companion_popup_window_options(
         focus,
         show,
         kind: WindowKind::PopUp,
+        inactive_frame_interval: None,
+        #[cfg(target_os = "linux")]
+        window_decorations: Some(gpui::WindowDecorations::Client),
         is_movable: false,
         app_owns_titlebar_drag: false,
         is_resizable: resizable,
@@ -827,6 +832,24 @@ pub fn extract_win32_hwnd(window: &Window) -> Option<HWND> {
         RawWindowHandle::Win32(win32) => Some(HWND(win32.hwnd.get() as *mut c_void)),
         _ => None,
     }
+}
+
+#[cfg(not(target_os = "windows"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PortableWindowHandle(pub usize);
+
+#[cfg(not(target_os = "windows"))]
+pub fn extract_win32_hwnd(window: &Window) -> Option<PortableWindowHandle> {
+    let handle = HasWindowHandle::window_handle(window).ok()?;
+    let raw = match handle.as_raw() {
+        RawWindowHandle::Xlib(handle) => handle.window as usize,
+        RawWindowHandle::Xcb(handle) => handle.window.get() as usize,
+        RawWindowHandle::Wayland(handle) => handle.surface.as_ptr() as usize,
+        RawWindowHandle::AppKit(handle) => handle.ns_view.as_ptr() as usize,
+        RawWindowHandle::UiKit(handle) => handle.ui_view.as_ptr() as usize,
+        _ => return None,
+    };
+    (raw != 0).then_some(PortableWindowHandle(raw))
 }
 
 /// Applies Win32 topmost Z-order and optional `WS_EX_TOOLWINDOW` (skip-taskbar) style to `hwnd`.

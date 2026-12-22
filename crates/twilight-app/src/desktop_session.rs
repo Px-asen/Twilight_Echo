@@ -27,11 +27,8 @@ use twilight_core::{
 use twilight_shell::title_bar::TitleBarTool;
 use twilight_win32::{
     afterglow::{
-        AFTERGLOW_RESTORE_ACCELERATORS, AfterglowAnchorWindow, AfterglowEntryMode,
-        AfterglowModePhase, AnchorWindowEvent, register_afterglow_restore_fallback_hotkey,
-    },
-    app_identity::{
-        WINDOWS_APP_USER_MODEL_ID, ensure_windows_shell_identity, set_window_aumid,
+        AFTERGLOW_RESTORE_ACCELERATORS, AfterglowEntryMode,
+        AfterglowModePhase, register_afterglow_restore_fallback_hotkey,
     },
     discord::{DiscordActivityData, DiscordRpcClient, DiscordRpcStatus},
     hotkeys::{
@@ -41,8 +38,7 @@ use twilight_win32::{
     notifications::{ToastNotificationRequest, show_toast_with_tray_fallback},
     smtc::{SmtcButton, SmtcEvent, SmtcRepeatMode, SmtcUpdate, WindowsSmtcService},
     taskbar::{
-        TaskbarEvent, TaskbarProgressState, TaskbarThumbbar, TaskbarWindowHook, ThumbbarCommand,
-        is_system_integrated_ui_dark,
+        TaskbarEvent, TaskbarProgressState, ThumbbarCommand,
     },
     tray::{SystemTrayHost, TrayEvent, TrayMenuState, TrayPlayMode},
     updater::{
@@ -53,6 +49,9 @@ use twilight_win32::{
         AssociatedFileEntry, SingleInstanceServer, extract_associated_file_paths,
     },
 };
+#[cfg(windows)]
+use twilight_win32::{afterglow::{AfterglowAnchorWindow, AnchorWindowEvent},app_identity::{WINDOWS_APP_USER_MODEL_ID, ensure_windows_shell_identity, set_window_aumid}, taskbar::{TaskbarThumbbar, TaskbarWindowHook, is_system_integrated_ui_dark}};
+#[cfg(windows)]
 use windows::Win32::{
     Foundation::HWND,
     UI::WindowsAndMessaging::{
@@ -289,8 +288,8 @@ pub fn request(cx: &App, command: SessionCommand) {
     }
 }
 
-fn desktop_runtime_config(engine: Option<Arc<Engine>>) -> TwilightRuntimeConfig {
-    let mut config = TwilightRuntimeConfig::new(resolve_production_paths(), engine);
+fn desktop_runtime_config(paths: twilight_core::AppCorePaths, engine: Option<Arc<Engine>>) -> TwilightRuntimeConfig {
+    let mut config = TwilightRuntimeConfig::new(paths, engine);
     if twilight_win32::provider_sign_in::available(){
         config.official_sign_in=Some(twilight_win32::provider_sign_in::open);
     }
@@ -315,7 +314,7 @@ fn portable_profile_keeps_lan_binding() {
     // Run with process-local environment so concurrent tests keep their own profiles.
     const EXPECT: &str = "TWILIGHT_TEST_EXPECT_BIND_IP";
     if let Ok(expected) = std::env::var(EXPECT) {
-        assert_eq!(desktop_runtime_config(None).desktop_remote_bind_ip.to_string(), expected);
+        assert_eq!(desktop_runtime_config(resolve_production_paths().unwrap(), None).desktop_remote_bind_ip.to_string(), expected);
         return;
     }
     let profile = tempfile::tempdir().unwrap();
@@ -331,9 +330,8 @@ fn portable_profile_keeps_lan_binding() {
     }
 }
 
-fn build_app_update_manager() -> anyhow::Result<Arc<AppUpdateManager>> {
+fn build_app_update_manager(data: &Path) -> anyhow::Result<Arc<AppUpdateManager>> {
     // Do not reuse the previous mixed-product cache: its ready installer may be Electron.
-    let data=resolve_production_paths().data_dir;
     let updates_dir=data.join("gpui-updates");
     let arch = match std::env::consts::ARCH {
         "x86_64" => "x64",
@@ -342,7 +340,7 @@ fn build_app_update_manager() -> anyhow::Result<Arc<AppUpdateManager>> {
         other => other,
     };
     let client = AppUpdateReleaseClient::github_default()?.for_gpui_desktop();
-    twilight_win32::updater::initialize_gpui_update_preferences(&data,&updates_dir)?;
+    twilight_win32::updater::initialize_gpui_update_preferences(data,&updates_dir)?;
     Ok(Arc::new(AppUpdateManager::new(
         updates_dir,
         env!("CARGO_PKG_VERSION"),
@@ -362,7 +360,8 @@ pub fn install_with_launch_args(
     single_instance: Option<SingleInstanceServer>,
 ) -> anyhow::Result<()> {
     cx.set_quit_mode(gpui::QuitMode::Explicit);
-    let data_dir = resolve_production_paths().data_dir;
+    let paths = resolve_production_paths()?;
+    let data_dir = &paths.data_dir;
     let debug_session = Arc::new(crate::debug_session_controller::DebugSessionHost::boot(&data_dir));
     let mut startup_error = None;
     let engine = match Engine::new() {
@@ -372,7 +371,7 @@ pub fn install_with_launch_args(
             None
         }
     };
-    let runtime = match TwilightRuntime::new(desktop_runtime_config(engine)) {
+    let runtime = match TwilightRuntime::new(desktop_runtime_config(paths.clone(), engine)) {
         Ok(runtime) => Some(runtime),
         Err(error) => {
             startup_error = Some(format!("启动失败：{error}"));
@@ -433,7 +432,10 @@ pub fn install_with_launch_args(
             settings.active_theme,
             user_profile,
             settings.theme,
+            #[cfg(windows)]
             is_system_integrated_ui_dark(),
+            #[cfg(unix)]
+            matches!(cx.window_appearance(), gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark),
             settings.liquid_glass,
             settings.appearance_layers,
             None,
@@ -472,10 +474,11 @@ pub fn install_with_launch_args(
         theme.publish_nova_look();
         cx.set_global(theme);
     }
-    let (updater, initial_update_snapshot) = if crate::portable::is_preview_package() {
+    // The installer release client only selects Windows .exe artifacts.
+    let (updater, initial_update_snapshot) = if cfg!(unix) || crate::portable::is_preview_package() {
         (None, crate::portable::update_status())
     } else {
-        match build_app_update_manager() {
+        match build_app_update_manager(data_dir) {
             Ok(manager) => { let snapshot=manager.snapshot(); (Some(manager),snapshot) }
             Err(error) => {
                 tracing::warn!(%error, "could not initialize GPUI updater");
@@ -491,7 +494,7 @@ pub fn install_with_launch_args(
         telemetry,
     );
     context.publish(cx);
-    let owner = cx.new(|_| DesktopSession::new(context, updater, initial_files, single_instance));
+    let owner = cx.new(|_| DesktopSession::new(context, paths, updater, initial_files, single_instance));
     cx.set_global(SessionOwner(owner.clone()));
     owner.update(cx, |session, cx| session.open_main(cx))?;
     owner.update(cx, |session, cx| session.start(cx));
@@ -507,21 +510,27 @@ pub fn install_with_launch_args(
 
 struct DesktopSession {
     context: SessionContext,
+    paths: twilight_core::AppCorePaths,
     main: Option<WindowHandle<TwilightDesktopApp>>,
     main_hwnd: Option<isize>,
     checkpoint: Option<SavedWindow>,
     companions: CompanionWindows,
     hidden_unloaded: bool,
+    #[cfg(windows)]
     anchor: Option<AfterglowAnchorWindow>,
     anchor_has_taskbar: bool,
     phase: AfterglowModePhase,
     restore_accelerator: Option<String>,
+    #[cfg(target_os = "linux")]
+    pending_portal_entry: Option<AfterglowEntryMode>,
     restore_hotkeys: GlobalHotkeyManager,
     hotkeys: GlobalHotkeyManager,
     media_hotkeys: GlobalHotkeyManager,
     media_fallback: bool,
     hotkey_settings: Option<(bool, GlobalShortcutSettings, BTreeMap<String, bool>)>,
+    #[cfg(windows)]
     taskbar: Option<TaskbarThumbbar>,
+    #[cfg(windows)]
     taskbar_hook: Option<TaskbarWindowHook>,
     tray: SystemTrayHost,
     smtc: WindowsSmtcService,
@@ -557,6 +566,7 @@ struct DesktopSession {
 impl DesktopSession {
     fn new(
         context: SessionContext,
+        paths: twilight_core::AppCorePaths,
         updater: Option<Arc<AppUpdateManager>>,
         initial_files: Vec<AssociatedFileEntry>,
         single_instance: Option<SingleInstanceServer>,
@@ -571,9 +581,7 @@ impl DesktopSession {
         if let Err(failure) = startup {
             error = Some(format!("托盘启动失败：{failure}"));
         }
-        let checkpoint_path = resolve_production_paths()
-            .data_dir
-            .join("window-state.json");
+        let checkpoint_path = paths.data_dir.join("window-state.json");
         let checkpoint =
             match twilight_core::twilight_media::atomic_json::load_json_file_with_backup(
                 &checkpoint_path,
@@ -598,21 +606,27 @@ impl DesktopSession {
             };
         Self {
             context,
+            paths,
             main: None,
             main_hwnd: None,
             checkpoint,
             companions: CompanionWindows::default(),
             hidden_unloaded: false,
+            #[cfg(windows)]
             anchor: None,
             anchor_has_taskbar: false,
             phase: AfterglowModePhase::Inactive,
             restore_accelerator: None,
+            #[cfg(target_os = "linux")]
+            pending_portal_entry: None,
             restore_hotkeys: GlobalHotkeyManager::new(),
             hotkeys: GlobalHotkeyManager::new(),
             media_hotkeys: GlobalHotkeyManager::new(),
             media_fallback: false,
             hotkey_settings: None,
+            #[cfg(windows)]
             taskbar: TaskbarThumbbar::new(None).ok(),
+            #[cfg(windows)]
             taskbar_hook: None,
             tray,
             smtc: WindowsSmtcService::with_default_identity(),
@@ -650,7 +664,12 @@ impl DesktopSession {
 
     fn start(&mut self, cx: &mut Context<Self>) {
         let tokio_handle = gpui_tokio::Tokio::handle(cx);
+        #[cfg(target_os = "linux")]
+        for manager in [&self.hotkeys, &self.restore_hotkeys, &self.media_hotkeys] {
+            manager.set_portal_runtime(tokio_handle.clone());
+        }
         self.discord.spawn_supervisor(&tokio_handle);
+        #[cfg(windows)]
         if std::env::var_os("TWILIGHT_GPUI_PROFILE").is_none() {
             std::thread::Builder::new()
                 .name("twilight-shell-identity".into())
@@ -902,9 +921,7 @@ impl DesktopSession {
         }
         if let Some(checkpoint) = &self.checkpoint {
             twilight_core::twilight_media::atomic_json::write_json_value_atomic(
-                &resolve_production_paths()
-                    .data_dir
-                    .join("window-state.json"),
+                &self.paths.data_dir.join("window-state.json"),
                 checkpoint,
                 twilight_core::twilight_media::atomic_json::JsonFileOptions {
                     label: "窗口状态",
@@ -919,6 +936,7 @@ impl DesktopSession {
     fn open_main(&mut self, cx: &mut Context<Self>) -> anyhow::Result<()> {
         if let Some(main) = self.main {
             main.update(cx, |_, window, _| window.activate_window())?;
+            #[cfg(windows)]
             if let Some(raw) = self.main_hwnd {
                 let hwnd = HWND(raw as _);
                 unsafe {
@@ -957,15 +975,17 @@ impl DesktopSession {
         self.main_hwnd = main.update(cx, |_, window, _| {
             crate::capture::extract_window_hwnd(window).map(|h| h.0 as isize)
         })?;
+        #[cfg(windows)]
         if let Some(raw) = self.main_hwnd
             && let Err(error) = set_window_aumid(HWND(raw as _), WINDOWS_APP_USER_MODEL_ID)
         {
             tracing::debug!(%error, "set_window_aumid on main hwnd failed");
         }
-        self.taskbar_hook.take();
-        self.taskbar_hook = self
-            .main_hwnd
-            .and_then(|raw| TaskbarWindowHook::install(HWND(raw as _)).ok());
+        #[cfg(windows)]
+        {
+            self.taskbar_hook.take();
+            self.taskbar_hook = self.main_hwnd.and_then(|raw| TaskbarWindowHook::install(HWND(raw as _)).ok());
+        }
         self.companions = CompanionWindows::default();
         self.main = Some(main);
         self.hidden_unloaded = false;
@@ -983,11 +1003,14 @@ impl DesktopSession {
             .runtime
             .as_ref()
             .is_some_and(|r| r.app().settings().shared_snapshot().smtc_enabled);
+        #[cfg(windows)]
         let hwnd = self
             .anchor
             .as_ref()
             .and_then(|a| a.hwnd())
             .or_else(|| self.main_hwnd.map(|h| HWND(h as _)));
+        #[cfg(not(windows))]
+        let hwnd = None;
         self.playback_poll.reset_smtc();
         if enabled {
             self.smtc.rebind_hwnd(hwnd)?;
@@ -1023,25 +1046,43 @@ impl DesktopSession {
             runtime.app().playback().native().is_some(),
             "原生音频引擎不可用，无法进入余晖模式"
         );
+        #[cfg(target_os = "linux")]
+        if twilight_win32::hotkeys::uses_shortcut_portal() {
+            self.restore_hotkeys.register_shortcuts(vec![twilight_win32::hotkeys::ShortcutDefinition {
+                id: "afterglowRestore".into(),
+                label: twilight_win32::locale::active_locale().l("恢复界面", "Restore Window").into(),
+                accelerator: AFTERGLOW_RESTORE_ACCELERATORS[0].into(),
+                action: PlayerShortcutAction::RestoreAfterglow,
+                enabled: true,
+            }], true)?;
+            self.phase = AfterglowModePhase::Entering;
+            self.pending_portal_entry = Some(mode);
+            return Ok(());
+        }
+        let accelerator = register_afterglow_restore_fallback_hotkey(
+            &self.restore_hotkeys, &AFTERGLOW_RESTORE_ACCELERATORS,
+        ).ok();
+        self.finish_entry(mode, accelerator, cx)
+    }
+
+    fn finish_entry(&mut self, mode: AfterglowEntryMode, accelerator: Option<String>, cx: &mut Context<Self>) -> anyhow::Result<()> {
         self.phase = AfterglowModePhase::Entering;
         let result = (|| -> anyhow::Result<()> {
             self.save_checkpoint(cx)?;
-            self.restore_accelerator = register_afterglow_restore_fallback_hotkey(
-                &self.restore_hotkeys,
-                &AFTERGLOW_RESTORE_ACCELERATORS,
-            )
-            .ok();
+            self.restore_accelerator = accelerator;
             anyhow::ensure!(
-                mode != AfterglowEntryMode::Manual || self.restore_accelerator.is_some(),
+                (cfg!(windows) && mode != AfterglowEntryMode::Manual) || self.restore_accelerator.is_some(),
                 "afterglow_restore_shortcut_unavailable"
             );
             self.companions.close(cx);
             let show_in_taskbar = mode == AfterglowEntryMode::Minimize;
-            self.anchor = Some(AfterglowAnchorWindow::spawn(show_in_taskbar)?);
-            self.anchor_has_taskbar = show_in_taskbar;
+            #[cfg(windows)]
+            { self.anchor = Some(AfterglowAnchorWindow::spawn(show_in_taskbar)?); }
+            self.anchor_has_taskbar = cfg!(windows) && show_in_taskbar;
             if let Err(error) = self.bind_smtc() {
                 self.fail(format!("系统媒体控制不可用：{error}"));
             }
+            #[cfg(windows)]
             self.taskbar_hook.take();
             if let Some(main) = self.main {
                 let retiring = main.update(cx, |view, window, cx| {
@@ -1059,6 +1100,7 @@ impl DesktopSession {
         if result.is_ok() {
             self.phase = AfterglowModePhase::Active;
         } else {
+            #[cfg(windows)]
             self.anchor.take();
             self.anchor_has_taskbar = false;
             let _ = self.restore_hotkeys.unregister_all();
@@ -1073,6 +1115,11 @@ impl DesktopSession {
         if self.quitting {
             return Ok(());
         }
+        #[cfg(target_os = "linux")]
+        if self.pending_portal_entry.take().is_some() {
+            self.phase = AfterglowModePhase::Inactive;
+            self.restore_hotkeys.unregister_all()?;
+        }
         let active = self.phase != AfterglowModePhase::Inactive;
         // A hidden or minimized window still owns its media controls.
         if !active && self.main.is_some() {
@@ -1085,17 +1132,23 @@ impl DesktopSession {
             } else {
                 AfterglowModePhase::Inactive
             };
+            #[cfg(windows)]
             if let Some(anchor) = &self.anchor {
                 anchor.minimize();
             }
             return Err(error);
         }
         // Rebind against the recreated live window before disposing the recovery anchor.
+        #[cfg(windows)]
+        let smtc_rebind = self.main_hwnd.map(|h| HWND(h as _));
+        #[cfg(not(windows))]
+        let smtc_rebind = None;
         if self.smtc_enabled
-            && let Err(error) = self.smtc.rebind_hwnd(self.main_hwnd.map(|h| HWND(h as _)))
+            && let Err(error) = self.smtc.rebind_hwnd(smtc_rebind)
         {
             self.fail(format!("恢复系统媒体控制失败：{error}"));
         }
+        #[cfg(windows)]
         self.anchor.take();
         self.anchor_has_taskbar = false;
         if let Err(error) = self.restore_hotkeys.unregister_all() {
@@ -1116,6 +1169,11 @@ impl DesktopSession {
         match settings.close_window_behavior {
             CloseWindowBehavior::Quit => self.quit(cx),
             CloseWindowBehavior::Tray => {
+                #[cfg(unix)]
+                if let Some(main) = self.main {
+                    main.update(cx, |_, window, _| window.minimize_window())?;
+                }
+                #[cfg(windows)]
                 if let Some(hwnd) = self.main_hwnd {
                     unsafe {
                         let _ = ShowWindow(HWND(hwnd as _), SW_HIDE);
@@ -1141,6 +1199,9 @@ impl DesktopSession {
         if !main.update(cx, |view, _, cx| view.show_mini_player(cx))? {
             anyhow::bail!("未能打开迷你播放器")
         }
+        #[cfg(unix)]
+        main.update(cx, |_, window, _| window.minimize_window())?;
+        #[cfg(windows)]
         if let Some(hwnd) = self.main_hwnd {
             unsafe {
                 let _ = ShowWindow(HWND(hwnd as _), SW_HIDE);
@@ -1211,7 +1272,7 @@ impl DesktopSession {
             runtime
         } else {
             let runtime =
-                TwilightRuntime::new(desktop_runtime_config(Some(Arc::new(Engine::new()?))))?;
+                TwilightRuntime::new(desktop_runtime_config(self.paths.clone(), Some(Arc::new(Engine::new()?))))?;
             crate::localization::initialize_host_locale(runtime.app());
             self.context.runtime = Some(runtime.clone());
             self.context.startup_error = None;
@@ -1434,7 +1495,7 @@ impl DesktopSession {
                     require_unfocused,
                 } => {
                     let allowed = !require_unfocused
-                        || (!self.is_main_window_focused() && !self.is_current_dnd_enabled());
+                        || (!self.is_main_window_focused(cx) && !self.is_current_dnd_enabled());
                     if allowed {
                         self.emit_toast_notification(&title, &body, silent);
                     }
@@ -1497,6 +1558,7 @@ impl DesktopSession {
                 self.detached_lyrics.cancel();
             }
             let settings = runtime.app().settings().shared_snapshot();
+            #[cfg(windows)]
             if let Some(raw) = self.main_hwnd {
                 let hwnd = HWND(raw as _);
                 let minimized = unsafe { IsIconic(hwnd).as_bool() };
@@ -1529,11 +1591,13 @@ impl DesktopSession {
                 }
             }
         }
+        #[cfg(windows)]
         let anchor_events: Vec<_> = self
             .anchor
             .as_ref()
             .map(|anchor| anchor.events().try_iter().collect())
             .unwrap_or_default();
+        #[cfg(windows)]
         for event in anchor_events {
             match event {
                 AnchorWindowEvent::RestoreRequested => {
@@ -1555,7 +1619,14 @@ impl DesktopSession {
             return Ok(());
         }
         self.save_checkpoint(cx)?;
+        #[cfg(unix)]
+        if !self.tray.is_available() {
+            self.hidden_since = None;
+            return Ok(());
+        }
+        #[cfg(windows)]
         let anchor = AfterglowAnchorWindow::spawn(false)?;
+        #[cfg(windows)]
         self.taskbar_hook.take();
         if let Some(main) = self.main {
             let (companions, retiring) = main.update(cx, |view, window, cx| {
@@ -1571,7 +1642,8 @@ impl DesktopSession {
         self.main_hwnd = None;
         self.hidden_unloaded = true;
         self.hidden_since = None;
-        self.anchor = Some(anchor);
+        #[cfg(windows)]
+        { self.anchor = Some(anchor); }
         self.anchor_has_taskbar = false;
         if let Err(error) = self.bind_smtc() {
             self.fail(error.to_string());
@@ -1691,12 +1763,45 @@ impl DesktopSession {
         if let Err(e) = result { self.fail(e.to_string()); }
     }
 
+    #[cfg(target_os = "linux")]
+    fn poll_shortcut_portal(&mut self, cx: &mut Context<Self>) {
+        if let Some(statuses) = self.hotkeys.poll_portal() {
+            self.context.set_hotkey_statuses(statuses);
+        }
+        if let Some(statuses) = self.media_hotkeys.poll_portal() {
+            for status in statuses.into_iter().filter(|s| s.error.is_some()) {
+                tracing::warn!(label = %status.label, error = ?status.error, "afterglow media key unavailable");
+            }
+        }
+        let Some(statuses) = self.restore_hotkeys.poll_portal() else { return };
+        if self.quitting { return; }
+        let key = statuses.into_iter().find(|s| s.registered && s.action == PlayerShortcutAction::RestoreAfterglow);
+        if let Some(key) = key {
+            if let Some(mode) = self.pending_portal_entry.take() {
+                if let Err(error) = self.finish_entry(mode, Some(key.accelerator), cx) {
+                    self.fail(error.to_string());
+                }
+            } else if self.phase == AfterglowModePhase::Active {
+                self.restore_accelerator = Some(key.accelerator);
+            }
+        } else if self.phase != AfterglowModePhase::Inactive {
+            self.show_ui(None, cx);
+            self.fail(twilight_win32::locale::active_locale().l(
+                "桌面未授予恢复快捷键，已保留主窗口", "Restore shortcut unavailable. The main window stays open.",
+            ));
+        }
+    }
+
     fn poll_platform(&mut self, runtime: &Arc<TwilightRuntime>, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        self.poll_shortcut_portal(cx);
+        #[cfg(windows)]
         let events: Vec<_> = self
             .taskbar_hook
             .as_ref()
             .map(|hook| hook.events().try_iter().collect())
             .unwrap_or_default();
+        #[cfg(windows)]
         for event in events {
             self.taskbar_event(event, cx);
         }
@@ -1831,9 +1936,17 @@ impl DesktopSession {
         }
         let events: Vec<_> = self.smtc.events().try_iter().collect();
         for event in events {
-            self.transport(
-                cx,
-                match event {
+            let command = match event {
+                    #[cfg(unix)]
+                    SmtcEvent::Raise => { self.show_ui(None, cx); continue; }
+                    #[cfg(unix)]
+                    SmtcEvent::Quit => { self.quit(cx); break; }
+                    #[cfg(unix)]
+                    SmtcEvent::Toggle => Transport::Toggle,
+                    #[cfg(unix)]
+                    SmtcEvent::SeekBy {delta_seconds} => Transport::SeekBy(delta_seconds),
+                    #[cfg(unix)]
+                    SmtcEvent::Volume {volume} => Transport::Volume(volume),
                     SmtcEvent::Button { button } => match button {
                         SmtcButton::Play => Transport::Play,
                         SmtcButton::Pause => Transport::Pause,
@@ -1856,8 +1969,8 @@ impl DesktopSession {
                             _ => PlaybackOrderMode::Sequential,
                         })
                     }
-                },
-            );
+                };
+            self.transport(cx, command);
         }
         let hotkeys: Vec<_> = self
             .hotkeys
@@ -1907,11 +2020,14 @@ impl DesktopSession {
             &scan_snap,
             self.loudness_progress,
         );
+        #[cfg(windows)]
         let taskbar_hwnd = self.taskbar_hwnd();
+        #[cfg(windows)]
         if let (Some(bar), Some(hwnd)) = (&mut self.taskbar, taskbar_hwnd) {
             let _ = bar.set_progress(hwnd, tb_state, tb_completed, tb_total);
         }
         self.poll_background_toasts(
+            cx,
             runtime,
             update_snap.as_ref(),
             &download_tasks,
@@ -1928,6 +2044,8 @@ impl DesktopSession {
         self.context.telemetry.observe_playback(playing);
         self.playback_poll.observe(&state);
         self.sync_discord_presence(settings.discord_rpc_enabled, &state, cx);
+        #[cfg(target_os="linux")]
+        self.smtc.sync_volume(state.volume);
         self.playback_poll.publish_smtc(
             &state,
             settings.smtc_enabled && self.smtc_enabled,
@@ -1937,6 +2055,7 @@ impl DesktopSession {
                 .playback_cover(track, snapshot, twilight_core::ArtworkSize::Grid),
             |update| self.smtc.update(update),
         );
+        #[cfg(windows)]
         if let (Some(bar), Some(hwnd)) = (&mut self.taskbar, taskbar_hwnd) {
             let buttons = self.playback_poll.thumbbar(
                 settings.taskbar_thumbar_buttons_enabled,
@@ -1964,6 +2083,7 @@ impl DesktopSession {
                 }
             }
             TaskbarEvent::Created => {
+                #[cfg(windows)]
                 if let Some(bar) = &mut self.taskbar {
                     bar.on_taskbar_button_created();
                 }
@@ -2034,8 +2154,12 @@ impl DesktopSession {
             .as_ref()
             .and_then(|p| p.stream_title.as_deref())
             .unwrap_or("");
+        #[cfg(windows)]
+        let anchor_id = self.anchor.as_ref().and_then(|a| a.hwnd()).map(|h| h.0 as isize);
+        #[cfg(unix)]
+        let anchor_id = None::<isize>;
         let data = serde_json::json!({"pid":std::process::id(), "phase":self.phase, "mainHwnd":self.main_hwnd,
-            "hiddenUnloaded":self.hidden_unloaded, "anchorHwnd":self.anchor.as_ref().and_then(|a| a.hwnd()).map(|h| h.0 as isize), "restoreAccelerator":self.restore_accelerator,
+            "hiddenUnloaded":self.hidden_unloaded, "anchorHwnd":anchor_id, "restoreAccelerator":self.restore_accelerator,
             "favorite":self.context.runtime.as_ref().map(|r|r.observe_favorite(playback.as_ref().and_then(|s|s.window.as_ref()?.current.as_ref())).liked), "smtc":self.smtc.status(), "ready":self.ready, "quitting":self.quitting, "error":self.last_error, "runtimeIdentity":self.context.runtime.as_ref().map(|r| Arc::as_ptr(r) as usize),
             "native":self.context.runtime.as_ref().and_then(|r| r.app().playback().observed_native_playback_info(None)).map(|p| serde_json::json!({"state":p.state,"position":p.position,"volume":p.volume,"actualBackend":p.actual_backend,"rate":p.actual_sample_rate,"sourceChannels":p.source_channels,"replayGainDb":p.replay_gain_db,"loudnorm":p.loudnorm_active,"queueIndex":p.queue_index,"queueRevision":p.queue_revision,"source":p.source,"streamTitle":cached_stream_title,"boundaries":p.natural_boundaries})),
             "track":playback.as_ref().and_then(|p| p.window.as_ref()?.current.as_ref()?.track.as_ref()).map(|t| serde_json::json!({"title":t.title,"artist":t.artist,"album":t.album,"cover":t.cover_ref,"sampleRate":t.sample_rate,"bitDepth":t.bits_per_sample})),
@@ -2055,6 +2179,7 @@ impl DesktopSession {
         }
     }
 
+    #[cfg(windows)]
     fn taskbar_hwnd(&self) -> Option<HWND> {
         resolve_taskbar_hwnd(
             self.main_hwnd,
@@ -2094,7 +2219,13 @@ impl DesktopSession {
         Ok(())
     }
 
-    fn is_main_window_focused(&self) -> bool {
+    #[cfg(unix)]
+    fn is_main_window_focused(&self, cx: &mut Context<Self>) -> bool {
+        self.main.is_some_and(|main| main.is_active(cx).unwrap_or_default())
+    }
+
+    #[cfg(windows)]
+    fn is_main_window_focused(&self, _: &mut Context<Self>) -> bool {
         if self.main.is_none() {
             return false;
         }
@@ -2174,6 +2305,7 @@ impl DesktopSession {
 
     fn poll_background_toasts(
         &mut self,
+        cx: &mut Context<Self>,
         runtime: &TwilightRuntime,
         update_snap: Option<&AppUpdateSnapshot>,
         downloads: &[CoreDownloadTask],
@@ -2257,7 +2389,7 @@ impl DesktopSession {
         if pending_toasts.is_empty() {
             return;
         }
-        if self.is_main_window_focused() || Self::is_dnd_enabled(runtime) {
+        if self.is_main_window_focused(cx) || Self::is_dnd_enabled(runtime) {
             return;
         }
         for (title, body) in pending_toasts {
@@ -2268,6 +2400,7 @@ impl DesktopSession {
 
 /// Resolves the taskbar-owning HWND for `ITaskbarList3` progress & thumbar updates.
 /// `WS_EX_TOOLWINDOW` anchors (`anchor_has_taskbar == false`) never resolve to a taskbar HWND.
+#[cfg(windows)]
 pub fn resolve_taskbar_hwnd(
     main_hwnd: Option<isize>,
     anchor_hwnd: Option<HWND>,
@@ -2561,6 +2694,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn taskbar_anchor_gating_excludes_toolwindow_anchors() {
         let toolwindow_anchor =
             AfterglowAnchorWindow::spawn(false).expect("spawn WS_EX_TOOLWINDOW anchor");

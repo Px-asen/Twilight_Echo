@@ -1535,7 +1535,7 @@ impl NovaStudio {
         let system = pill(&format!("system-{}", which.label()), p, true)
             .h(px(32.))
             .child(prime_icon("palette", px(12.), p.ink))
-            .child("系统取色器")
+            .child(if cfg!(windows) { "系统取色器" } else { "RGB 取色器" })
             .on_click(cx.listener(move |s, _: &ClickEvent, w, cx| s.system_pick(which, dark, w, cx)));
         let done = pill(&format!("done-{}", which.label()), p, true)
             .h(px(32.))
@@ -1565,20 +1565,10 @@ impl NovaStudio {
     fn system_pick(&mut self, which: Swatch, dark: bool, window: &mut Window, cx: &mut Context<Self>) {
         let seed = self.swatch_get(which, dark).unwrap_or_else(|| "#808080".into());
         let scope = self.bg_scope;
-        #[cfg(windows)]
         {
-            let Some(owner) = twilight_windows::common::extract_win32_hwnd(window) else {
-                self.say("找不到颜色选择器的所属窗口。", true);
-                cx.notify();
-                return;
-            };
-            let raw = owner.0 as isize;
-            let locale = twilight_win32::locale::active_locale();
+            let picker = twilight_windows::color_picker::pick(window, seed, cx);
             cx.spawn(async move |this, cx| {
-                let result = cx
-                    .background_executor()
-                    .spawn(async move { twilight_windows::common::choose_rgb_color_for_locale(raw, &seed, locale) })
-                    .await;
+                let result = picker.await;
                 let _ = this.update(cx, |s, cx| match result {
                     Ok(Some(hx)) => {
                         s.picker_hsl = parse(&hx);
@@ -1593,12 +1583,6 @@ impl NovaStudio {
                 });
             })
             .detach();
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = (seed, scope, window);
-            self.say("当前平台没有系统取色器。", true);
-            cx.notify();
         }
     }
 

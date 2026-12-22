@@ -2336,6 +2336,16 @@ impl AppUpdateManager {
 }
 
 fn shell_open_installer(path: &Path) -> Result<(), String> {
+    #[cfg(not(windows))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(path)
+            .spawn()
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+    #[cfg(windows)]
+    {
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     use windows_core::{PCWSTR, w};
@@ -2355,6 +2365,7 @@ fn shell_open_installer(path: &Path) -> Result<(), String> {
         Err(format!("ShellExecuteW failed with code {}", hinst.0 as isize))
     } else {
         Ok(())
+    }
     }
 }
 

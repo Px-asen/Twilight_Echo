@@ -558,6 +558,10 @@ pub struct DynamicIslandWindow {
     pub progress_smoother: SmoothedValue,
     last_frame_instant: Instant,
     shape_transition: DynamicIslandShapeTransition,
+    #[cfg(unix)]
+    input_region: crate::unix_overlay::InputRegion,
+    #[cfg(target_os = "macos")]
+    pointer_gate: crate::common::FrameRefreshGate,
     #[cfg(target_os = "windows")]
     last_applied_rgn: Option<(i32, i32, i32, i32, bool)>,
     #[cfg(target_os = "windows")]
@@ -617,6 +621,10 @@ impl DynamicIslandWindow {
             progress_smoother: SmoothedValue::for_progress(0.0),
             last_frame_instant: Instant::now(),
             shape_transition: DynamicIslandShapeTransition::default(),
+            #[cfg(unix)]
+            input_region: Default::default(),
+            #[cfg(target_os = "macos")]
+            pointer_gate: Default::default(),
             #[cfg(target_os = "windows")]
             last_applied_rgn: None,
             #[cfg(target_os = "windows")]
@@ -645,6 +653,8 @@ impl DynamicIslandWindow {
         options.inactive_frame_interval = None;
         options.low_power_frame_interval = None;
         options.thermal_frame_interval = None;
+        #[cfg(unix)]
+        let options = crate::unix_overlay::options(options, true, false);
         options
     }
 
@@ -1110,6 +1120,18 @@ impl Render for DynamicIslandWindow {
             }
         }
         let (card_x, card_w, card_h, card_r) = island_surface_at(&layout, pose.surface);
+        #[cfg(unix)]
+        {
+            use crate::unix_overlay::Input;
+            let rect = LogicalRect::new(card_x.round() as i32, 0, card_w.round() as i32, card_h.round() as i32);
+            self.input_region.apply(window, Input::Rounded(rect, card_r.round() as i32));
+            #[cfg(target_os = "macos")]
+            if !animating && window.is_visible() {
+                // AppKit stops delivering enter events while ignoresMouseEvents is set.
+                crate::common::schedule_gpui_refresh_tick(&self.pointer_gate, Duration::from_millis(60), cx,
+                    |_, _, _| {}, window);
+            }
+        }
         // The blog sizes everything in `--cqw`, the island's own width / 100.
         let cqw = f64::from(layout.width.max(1)) / 100.0;
         let now = Instant::now();

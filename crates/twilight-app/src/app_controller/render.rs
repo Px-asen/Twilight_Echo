@@ -476,6 +476,10 @@ pub fn main_window_options(cx: &mut App) -> WindowOptions {
             traffic_light_position: None,
         }),
         app_owns_titlebar_drag: true,
+        #[cfg(target_os = "linux")]
+        app_id: Some("twilight-echo".into()),
+        #[cfg(target_os = "linux")]
+        window_decorations: Some(gpui::WindowDecorations::Client),
         is_resizable: true,
         is_minimizable: true,
         window_background,

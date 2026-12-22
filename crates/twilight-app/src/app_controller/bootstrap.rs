@@ -698,6 +698,7 @@ impl PageViews {
     }
 }
 
+#[cfg(windows)]
 fn resolve_production_dirs() -> (PathBuf, PathBuf) {
     let local_app = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
@@ -706,15 +707,18 @@ fn resolve_production_dirs() -> (PathBuf, PathBuf) {
     (local_app.join("data"), local_app.join("cache"))
 }
 
-pub(crate) fn resolve_production_paths() -> AppCorePaths {
+pub(crate) fn resolve_production_paths() -> anyhow::Result<AppCorePaths> {
     if let Some(root) = std::env::var_os("TWILIGHT_GPUI_PROFILE") {
         let paths = AppCorePaths::isolated(PathBuf::from(root));
-        return if let Some(legacy) = std::env::var_os("TWILIGHT_GPUI_TEST_LEGACY_PROFILE") {
+        return Ok(if let Some(legacy) = std::env::var_os("TWILIGHT_GPUI_TEST_LEGACY_PROFILE") {
             paths.with_legacy_userdata_dir(PathBuf::from(legacy))
         } else {
             paths
-        };
+        });
     }
+    #[cfg(windows)]
     let (data, cache) = resolve_production_dirs();
-    AppCorePaths::from_dirs(data, cache)
+    #[cfg(unix)]
+    let (data, cache) = crate::unix_profile::directories()?;
+    Ok(AppCorePaths::from_dirs(data, cache))
 }

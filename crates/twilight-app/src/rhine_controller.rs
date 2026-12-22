@@ -290,10 +290,13 @@ impl TwilightDesktopApp {
                         if entry.is_some() { "paused" } else { "idle" }
                     }
                 };
+            #[cfg(windows)]
             let visible = crate::capture::extract_window_hwnd(window).is_some_and(|hwnd| unsafe {
                 windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd).as_bool()
                     && !windows::Win32::UI::WindowsAndMessaging::IsIconic(hwnd).as_bool()
             });
+            #[cfg(not(windows))]
+            let visible = window.is_visible();
             audio.update(
                 &view.read(cx).preferences,
                 transport,
