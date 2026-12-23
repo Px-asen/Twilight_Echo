@@ -1272,10 +1272,15 @@ impl Vst3EditorSession {
             std::thread::Builder::new()
                 .name("vst3-editor-stderr".into())
                 .spawn(move || {
-                    let mut buf = String::new();
-                    let mut r = BufReader::new(stderr);
-                    let _ = r.read_to_string(&mut buf);
-                    buf
+                    // Not `read_to_string`: on Windows it reads this overlapped pipe as a
+                    // plain file, and a read that wakes early aborts the process.
+                    let mut stderr = stderr;
+                    let mut out = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    while let Ok(n @ 1..) = stderr.read(&mut chunk) {
+                        out.extend_from_slice(&chunk[..n]);
+                    }
+                    String::from_utf8_lossy(&out).into_owned()
                 })
                 .ok()
         }).flatten();
