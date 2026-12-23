@@ -2213,6 +2213,8 @@ impl Render for MiniPlayerWindow {
         } else if is_poster {
             div()
                 .flex_1()
+                // Long titles, albums and queue rows truncate instead of widening the card.
+                .min_w_0()
                 .h_full()
                 .p(px(pad_px))
                 .px(px(if vis.artwork {
