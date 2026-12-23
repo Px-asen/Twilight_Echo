@@ -1,6 +1,7 @@
 #include "AsioBackend.h"
 #include "AsioRenderUtils.h"
 #include "DeviceCapabilityCache.h"
+#include "../../core/DiagnosticLog.h"
 
 #include <algorithm>
 #include <array>
@@ -18,6 +19,12 @@
 
 namespace twilight::audio {
 namespace {
+
+// Architecture is a known enum; the driver's own text stays in the message.
+std::string driverArchitectureJson(const AsioDeviceInfo& device) {
+  const auto& value = device.driverArchitecture;
+  return value == "x64" || value == "x86" ? "\"" + value + "\"" : "\"unknown\"";
+}
 
 int normalizeBitDepth(int bitDepth) {
   if (bitDepth <= 1) return 1;
@@ -637,6 +644,7 @@ bool AsioBackend::open(const std::string& deviceId, const AudioFormat& requested
   // not become "audio engine unavailable" while other candidates remain.
   AsioOpenResult result;
   std::string lastOpenError;
+  int openAttempts = 0;
   bool opened = false;
   for (const AudioFormat& candidate : candidates) {
     AudioFormat attempt = candidate;
@@ -647,6 +655,7 @@ bool AsioBackend::open(const std::string& deviceId, const AudioFormat& requested
 
     std::string attemptError;
     result = AsioOpenResult{};
+    ++openAttempts;
     if (host_->open(openConfig_, &result, &attemptError)) {
       selected = attempt;
       opened = true;
@@ -667,6 +676,15 @@ bool AsioBackend::open(const std::string& deviceId, const AudioFormat& requested
   }
 
   if (!opened) {
+    DiagnosticLog::instance().append(DiagLevel::Error, "asio.open.failed",
+        lastOpenError.empty() ? "ASIO driver reported no reason" : lastOpenError,
+        "{\"driverArchitecture\":" + driverArchitectureJson(device) +
+        ",\"driverFault\":" + (result.failureKind == AsioOpenFailureKind::Driver ? "true" : "false") +
+        ",\"attempts\":" + std::to_string(openAttempts) +
+        ",\"candidates\":" + std::to_string(candidates.size()) +
+        ",\"sampleRate\":" + std::to_string(openConfig_.format.sampleRate) +
+        ",\"bitDepth\":" + std::to_string(openConfig_.format.bitDepth) +
+        ",\"bufferFrames\":" + std::to_string(openConfig_.bufferSizeFrames) + "}");
     if (error) {
       *error = lastOpenError.empty() ? "ASIO 设备拒绝了所有候选输出格式" : lastOpenError;
     }
@@ -1066,6 +1084,9 @@ bool AsioBackend::ensureDeviceCapabilities(AsioDeviceInfo* device, std::string* 
     *device = probed;
     return true;
   }
+  DiagnosticLog::instance().append(DiagLevel::Warning, "asio.probe.failed",
+      probeError.empty() ? "ASIO driver reported no reason" : probeError,
+      "{\"driverArchitecture\":" + driverArchitectureJson(*device) + "}");
   // A probe-hostile driver still deserves an attempt. Leaving the record as-is
   // keeps the legacy guess-set path, which the candidate retry loop now makes
   // survivable.

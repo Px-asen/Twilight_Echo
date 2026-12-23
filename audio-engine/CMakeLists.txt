@@ -924,6 +924,7 @@ if(TAE_BUILD_TESTS)
       output/asio/helper/AsioHelperProcess.cpp
       output/asio/windows/AsioDriverCatalog.cpp
       core/AudioTypes.cpp
+      core/DiagnosticLog.cpp
     )
     target_include_directories(twilight_asio_backend_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_compile_definitions(twilight_asio_backend_tests PRIVATE TAE_ENABLE_ASIO=1)
@@ -1055,6 +1056,7 @@ if(TAE_BUILD_TESTS)
     output/asio/AsioHostQueries.cpp
     output/asio/MockAsioHost.cpp
     core/AudioTypes.cpp
+    core/DiagnosticLog.cpp
   )
   target_include_directories(twilight_output_backend_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   if(TAE_ASIO_AVAILABLE)

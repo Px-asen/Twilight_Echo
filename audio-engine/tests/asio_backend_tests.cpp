@@ -2,6 +2,7 @@
 #include "../output/asio/MockAsioHost.h"
 #include "../output/asio/AsioRenderUtils.h"
 #include "../output/asio/abi/AsioAbi.h"
+#include "../core/DiagnosticLog.h"
 
 #include <algorithm>
 #ifdef NDEBUG
@@ -617,6 +618,32 @@ void testOpenStillAttemptsWhenProbeFails() {
   assert(backend.open("asio:mock", sourceFormat(48000, 24), &error));
   assert(rawHost->probeCalls == 1);
   assert(rawHost->openCalls >= 1);
+}
+
+// An exported report must show both driver refusals: the probe error is
+// otherwise dropped, and the open error only survives until the next route.
+void testDriverInitFailureReachesDiagnosticLog() {
+  auto host = std::make_unique<MockAsioHost>();
+  AsioDeviceInfo registryOnly;
+  registryOnly.id = "asio:mock";
+  registryOnly.name = "Mock ASIO";
+  registryOnly.driverName = "Mock ASIO";
+  registryOnly.driverArchitecture = "x64";
+  host->devices.push_back(registryOnly);
+  host->failProbeCount = 1;
+  host->failOpenCount = 99;
+  host->openFailure = MockAsioHost::OpenFailure::DriverInit;
+  AsioBackend backend(std::move(host));
+  auto& log = DiagnosticLog::instance();
+  log.clearForTests();
+  std::string error;
+  assert(!backend.open("asio:mock", sourceFormat(48000, 24), &error));
+  const auto json = log.toJson(0, 100, nullptr);
+  assert(json.find("asio.probe.failed") != std::string::npos);
+  assert(json.find("mock ASIO capability probe failed") != std::string::npos);
+  assert(json.find("asio.open.failed") != std::string::npos);
+  assert(json.find("mock driver init failure") != std::string::npos);
+  assert(json.find("\"driverArchitecture\":\"x64\",\"driverFault\":true,\"attempts\":1") != std::string::npos);
 }
 
 void testFatalHelperProbeFailureStopsBeforeOpen() {
@@ -2425,6 +2452,7 @@ int main() {
   testOpenProbesRegistryOnlyDeviceRecord();
   testOpenSkipsProbeWhenCapabilitiesAlreadyKnown();
   testOpenStillAttemptsWhenProbeFails();
+  testDriverInitFailureReachesDiagnosticLog();
   testAsioQuirkRegistryAppliesExactMechanisms();
   testAsioQuirkRegistryDsDOnlyBoundsAndCadence();
   testAsioQuirkRegistrySafelyIgnoresInvalidAndUnprobed();
