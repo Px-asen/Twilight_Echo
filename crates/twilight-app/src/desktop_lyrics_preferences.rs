@@ -17,8 +17,8 @@ pub(crate) fn open_window(
         Some(rt) => presentation(&rt.app().settings().snapshot())?,
         None => DesktopLyricsSettingsV3::default(),
     };
-    let display = cx
-        .primary_display()
+    let display = settings
+        .display(cx)
         .ok_or_else(|| anyhow::anyhow!("显示器不可用"))?;
     let rect = |b: gpui::Bounds<gpui::Pixels>| {
         LogicalRect::new(

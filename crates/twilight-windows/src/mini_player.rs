@@ -32,6 +32,7 @@ use crate::common::{
     scale_hex_color,
 };
 pub use editor::{EditorSession, InlineMiniEditor};
+use crate::companion_drag::{self, DragScreen};
 use gpui::prelude::*;
 use gpui::{
     AnimationExt, Bounds, BoxShadow, Context, Div, FontWeight, Hsla, MouseButton, Pixels, Render, SharedString,
@@ -46,7 +47,7 @@ use twilight_theme::ThemeIconSlot;
 use twilight_ui::{LiquidGlassBox, SmoothedValue, ThemeIcon, UiLocale, hsla_from_rgb_u8, l};
 
 #[cfg(target_os = "windows")]
-use crate::common::{apply_win32_topmost_and_taskbar, extract_win32_hwnd, move_win32_window};
+use crate::common::{apply_win32_topmost_and_taskbar, extract_win32_hwnd};
 
 /// Minimum & maximum dimensions enforced for Mini Player (`300..=900 × 88..=520`).
 pub const MINI_PLAYER_MIN_WIDTH: i32 = 300;
@@ -443,6 +444,9 @@ impl MiniPlayerThemeProfile {
 pub struct MiniPlayerSettings {
     pub window_x: i32,
     pub window_y: i32,
+    /// The monitor `window_x`/`window_y` were measured on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_display: Option<String>,
     pub window_width: i32,
     pub window_height: i32,
     pub always_on_top: bool,
@@ -468,6 +472,7 @@ impl Default for MiniPlayerSettings {
         Self {
             window_x: -1,
             window_y: -1,
+            window_display: None,
             window_width: DEFAULT_MINI_PLAYER_WIDTH,
             window_height: DEFAULT_MINI_PLAYER_HEIGHT,
             always_on_top: false,
@@ -942,7 +947,8 @@ pub struct MiniPlayerWindow {
     pub volume_before_mute: f64,
     pub progress_smoother: SmoothedValue,
     pub dragging: bool,
-    drag_start: Option<(f32, f32, LogicalRect, bool)>,
+    /// Grabbed point in the window, window size, and whether the pointer really moved.
+    drag_start: Option<((f32, f32), (i32, i32), bool)>,
     last_frame_instant: Instant,
     pub callbacks: MiniPlayerCallbacks,
     last_win32_topmost_taskbar: Option<(bool, bool)>,
@@ -1310,79 +1316,39 @@ impl MiniPlayerWindow {
         self.emit_settings_changed();
     }
 
-    /// A drag is measured in screen coordinates. Client coordinates change under the pointer as
-    /// the window moves, and GPUI's cached bounds can lag a Win32 move notification by a frame.
-    fn drag_sample(window: &Window, local: gpui::Point<Pixels>) -> (f32, f32, LogicalRect) {
-        #[cfg(windows)]
-        if let Some(h) = extract_win32_hwnd(window) {
-            use windows::Win32::{
-                Foundation::{POINT, RECT},
-                Graphics::Gdi::ClientToScreen,
-                UI::WindowsAndMessaging::GetClientRect,
-            };
-            let mut origin = POINT::default();
-            let mut client = RECT::default();
-            unsafe {
-                if ClientToScreen(h, &mut origin).as_bool() && GetClientRect(h, &mut client).is_ok()
-                {
-                    let dip = |p: i32| p as f32 / window.scale_factor();
-                    return (
-                        dip(origin.x) + local.x.as_f32(),
-                        dip(origin.y) + local.y.as_f32(),
-                        LogicalRect::new(
-                            dip(origin.x).round() as i32,
-                            dip(origin.y).round() as i32,
-                            dip(client.right).round() as i32,
-                            dip(client.bottom).round() as i32,
-                        ),
-                    );
-                }
-            }
-        }
-        let b = window.bounds();
-        (
-            f32::from(b.origin.x + local.x),
-            f32::from(b.origin.y + local.y),
-            LogicalRect::new(
-                b.left().as_f32().round() as i32,
-                b.top().as_f32().round() as i32,
-                b.size.width.as_f32().round() as i32,
-                b.size.height.as_f32().round() as i32,
-            ),
-        )
-    }
+    /// The pointer decides the monitor. Clamping to the monitor the window came from would keep
+    /// it there for good.
     fn update_window_drag(&mut self, local: gpui::Point<Pixels>, window: &mut Window, cx: &gpui::App) {
         if !self.dragging {
             return;
         }
-        let Some((ox, oy, rect, moved)) = &mut self.drag_start else {
+        let Some((grab, (width, height), moved)) = &mut self.drag_start else {
             return;
         };
-        let (x, y, _) = Self::drag_sample(window, local);
-        let (dx, dy) = (x - *ox, y - *oy);
+        let (dx, dy) = (local.x.as_f32() - grab.0, local.y.as_f32() - grab.1);
         if !*moved && dx.hypot(dy) < MINI_PLAYER_DRAG_THRESHOLD_PX {
             return;
         }
+        let Some(screen) = DragScreen::at(window, local, cx) else {
+            return;
+        };
         *moved = true;
         let target = clamp_mini_player_bounds_to_work_area(
-            LogicalRect::new(
-                rect.x + dx.round() as i32,
-                rect.y + dy.round() as i32,
-                rect.width,
-                rect.height,
-            ),
-            self.work_area,
+            screen.follow(*grab, *width, *height),
+            screen.work_area,
         );
-        self.place_bounds(target, window, cx);
+        self.work_area = screen.work_area;
         self.settings.window_x = target.x;
         self.settings.window_y = target.y;
+        self.settings.window_display = screen.display;
+        companion_drag::place(window, target, screen.scale, &self.placement, cx);
     }
     fn finish_window_drag(&mut self) -> bool {
         if !self.dragging {
             return false;
         }
         self.dragging = false;
-        if let Some((_, _, _, true)) = self.drag_start.take() {
+        if let Some((_, _, true)) = self.drag_start.take() {
             let b = self.settings.resolve_bounds(self.work_area);
             self.apply_bounds(b);
         } else {
@@ -1392,54 +1358,7 @@ impl MiniPlayerWindow {
     }
 
     fn place_bounds(&self, r: LogicalRect, window: &mut Window, cx: &gpui::App) {
-        #[cfg(unix)]
-        crate::unix_overlay::place(window, r, cx, &self.placement);
-        #[cfg(windows)]
-        if let Some(hwnd) = extract_win32_hwnd(window) {
-            use std::sync::atomic::Ordering;
-            use windows::Win32::{
-                Foundation::{POINT, RECT},
-                Graphics::Gdi::ClientToScreen,
-                UI::WindowsAndMessaging::{GetClientRect, GetWindowRect},
-            };
-            let revision = self.placement.fetch_add(1, Ordering::Relaxed) + 1;
-            let life = Arc::downgrade(&self.placement);
-            let d = window.scale_factor();
-            let raw = hwnd.0 as isize;
-            // Win32 sends synchronous resize callbacks. Run outside GPUI's current view update.
-            cx.foreground_executor()
-                .spawn(async move {
-                    if !life
-                        .upgrade()
-                        .is_some_and(|token| token.load(Ordering::Relaxed) == revision)
-                    {
-                        return;
-                    }
-                    let h = windows::Win32::Foundation::HWND(raw as _);
-                    let mut outer = RECT::default();
-                    let mut client = RECT::default();
-                    let mut origin = POINT::default();
-                    unsafe {
-                        if GetWindowRect(h, &mut outer).is_err()
-                            || GetClientRect(h, &mut client).is_err()
-                            || !ClientToScreen(h, &mut origin).as_bool()
-                        {
-                            return;
-                        }
-                    }
-                    let px = |n: i32| (n as f32 * d).round() as i32;
-                    let rect = LogicalRect::new(
-                        px(r.x) + outer.left - origin.x,
-                        px(r.y) + outer.top - origin.y,
-                        px(r.width) + outer.right - outer.left - client.right,
-                        px(r.height) + outer.bottom - outer.top - client.bottom,
-                    );
-                    if let Err(e) = move_win32_window(h, rect) {
-                        tracing::warn!(%e,"could not place mini player");
-                    }
-                })
-                .detach();
-        }
+        companion_drag::place(window, r, window.scale_factor(), &self.placement, cx);
     }
     fn apply_bounds(&mut self, rect: LogicalRect) {
         self.settings.window_x = rect.x;
@@ -2606,18 +2525,20 @@ impl Render for MiniPlayerWindow {
                         window.start_window_move();
                         return;
                     }
-                    let (x, y, rect) = Self::drag_sample(window, event.position);
+                    let size = companion_drag::logical(window.bounds());
                     this.dragging = true;
-                    this.drag_start = Some((x, y, rect, false));
+                    this.drag_start = Some((
+                        (event.position.x.as_f32(), event.position.y.as_f32()),
+                        (size.width, size.height),
+                        false,
+                    ));
                 }),
             )
-            .on_mouse_move(
-                cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
-                    if event.pressed_button == Some(MouseButton::Left) {
-                        this.update_window_drag(event.position, window, cx);
-                    }
-                }),
-            )
+            .child(companion_drag::follow_pointer(&cx.entity(), |this, event, window, cx| {
+                if event.pressed_button == Some(MouseButton::Left) {
+                    this.update_window_drag(event.position, window, cx);
+                }
+            }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, event: &gpui::MouseUpEvent, window, cx| {
@@ -2758,7 +2679,7 @@ mod tests {
 
         // Drag state resets cleanly when pointer release happens inside or outside bounds.
         win.dragging = true;
-        win.drag_start = Some((0.0, 0.0, restored, false));
+        win.drag_start = Some(((0.0, 0.0), (restored.width, restored.height), false));
         assert!(win.finish_window_drag());
         assert!(!win.dragging);
         assert!(win.drag_start.is_none());

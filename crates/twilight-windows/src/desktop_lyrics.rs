@@ -10,10 +10,11 @@ use crate::common::{
     css_to_hsla, mix_hex_colors, normalize_font_family_stack, normalize_hex_color,
     schedule_gpui_refresh_tick,
 };
+use crate::companion_drag::{self, DragScreen};
 use gpui::prelude::*;
 use gpui::{
-    Bounds, BoxShadow, Context, Div, FontWeight, Hsla, MouseButton, Pixels, Render, SharedString,
-    Window, WindowOptions, div, point, px,
+    BoxShadow, Context, Div, FontWeight, Hsla, MouseButton, Render, SharedString, Window,
+    WindowOptions, div, point, px,
 };
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
@@ -30,7 +31,7 @@ use twilight_win32::window_ops::{
 use twilight_ui::lyric_text;
 
 #[cfg(target_os = "windows")]
-use crate::common::{extract_win32_hwnd, move_win32_window};
+use crate::common::extract_win32_hwnd;
 #[cfg(target_os = "windows")]
 use twilight_win32::window_ops::{apply_desktop_lyrics_window_styles, enforce_taskbar_topmost,
     DesktopLyricsHoverTracker, TASKBAR_TOPMOST_GUARD_INTERVAL_MS};
@@ -209,6 +210,9 @@ pub struct DesktopLyricsSettingsV3 {
     pub window_height: i32,
     pub window_x: i32,
     pub window_y: i32,
+    /// The monitor `window_x`/`window_y` were measured on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window_display: Option<String>,
     pub always_on_top: bool,
     pub locked: bool,
     pub font_family: String,
@@ -248,6 +252,7 @@ impl Default for DesktopLyricsSettingsV3 {
             window_height: DEFAULT_DESKTOP_LYRICS_HEIGHT,
             window_x: -1,
             window_y: -1,
+            window_display: None,
             always_on_top: true,
             locked: false,
             font_family: "MiSans".to_string(),
@@ -356,6 +361,23 @@ impl DesktopLyricsSettingsV3 {
             s.window_height = visible.height;
         }
         s
+    }
+
+    /// Taskbar lyrics and a window that was never moved belong to the primary monitor.
+    pub fn display(&self, cx: &gpui::App) -> Option<std::rc::Rc<dyn gpui::PlatformDisplay>> {
+        if self.placement == DesktopLyricsPlacement::Taskbar
+            || (self.window_x, self.window_y) == (-1, -1)
+        {
+            return cx.primary_display();
+        }
+        let saved = LogicalRect::new(
+            self.window_x,
+            self.window_y,
+            self.window_width,
+            self.window_height,
+        );
+        companion_drag::saved_display(self.window_display.as_deref(), saved, cx)
+            .or_else(|| cx.primary_display())
     }
 
     /// Resolves exact window bounds on desktop (`56px` above workArea bottom when unset) or taskbar.
@@ -714,7 +736,8 @@ pub struct DesktopLyricsWindow {
     pub paused_since: Option<Instant>,
     pub palette_menu_open: bool,
     pub dragging: bool,
-    drag_origin_window: Option<(f32, f32, LogicalRect)>,
+    /// Grabbed point in the window and window size.
+    drag_start: Option<((f32, f32), (i32, i32))>,
     pub callbacks: DesktopLyricsCallbacks,
     pub error: Option<String>,
     drag_base: Option<DesktopLyricsSettingsV3>,
@@ -731,55 +754,6 @@ pub struct DesktopLyricsWindow {
 }
 
 impl DesktopLyricsWindow {
-    fn place_bounds(&self, r: LogicalRect, window: &mut Window, cx: &gpui::App) {
-        #[cfg(unix)]
-        crate::unix_overlay::place(window, r, cx, &self.placement);
-        #[cfg(windows)]
-        if let Some(hwnd) = extract_win32_hwnd(window) {
-            use std::sync::atomic::Ordering;
-            use windows::Win32::{
-                Foundation::{POINT, RECT},
-                Graphics::Gdi::ClientToScreen,
-                UI::WindowsAndMessaging::{GetClientRect, GetWindowRect},
-            };
-            let revision = self.placement.fetch_add(1, Ordering::Relaxed) + 1;
-            let life = Arc::downgrade(&self.placement);
-            let scale = window.scale_factor();
-            let raw = hwnd.0 as isize;
-            // SetWindowPos synchronously reenters GPUI; apply after this view update.
-            cx.foreground_executor()
-                .spawn(async move {
-                    if !life
-                        .upgrade()
-                        .is_some_and(|token| token.load(Ordering::Relaxed) == revision)
-                    {
-                        return;
-                    }
-                    let h = windows::Win32::Foundation::HWND(raw as _);
-                    let (mut outer, mut client, mut origin) =
-                        (RECT::default(), RECT::default(), POINT::default());
-                    unsafe {
-                        if GetWindowRect(h, &mut outer).is_err()
-                            || GetClientRect(h, &mut client).is_err()
-                            || !ClientToScreen(h, &mut origin).as_bool()
-                        {
-                            return;
-                        }
-                    }
-                    let physical = |v: i32| (v as f32 * scale).round() as i32;
-                    let rect = LogicalRect::new(
-                        physical(r.x) + outer.left - origin.x,
-                        physical(r.y) + outer.top - origin.y,
-                        physical(r.width) + outer.right - outer.left - client.right,
-                        physical(r.height) + outer.bottom - outer.top - client.bottom,
-                    );
-                    if let Err(e) = move_win32_window(h, rect) {
-                        tracing::warn!(%e, "could not place desktop lyrics");
-                    }
-                })
-                .detach();
-        }
-    }
     pub fn new(
         settings: DesktopLyricsSettingsV3,
         display_bounds: LogicalRect,
@@ -809,7 +783,7 @@ impl DesktopLyricsWindow {
             paused_since: None,
             palette_menu_open: false,
             dragging: false,
-            drag_origin_window: None,
+            drag_start: None,
             callbacks,
             error: None,
             drag_base: None,
@@ -1108,7 +1082,7 @@ impl DesktopLyricsWindow {
             } else if self.last_topmost_guard.is_none_or(|t| now.duration_since(t) >= Duration::from_millis(DESKTOP_LYRICS_HOVER_CHECK_INTERVAL_MS)) {
                 self.last_topmost_guard = Some(now);
                 let p = window.platform_mouse_position();
-                self.set_locked_hovering(Bounds::new(gpui::Point::default(), size).contains(&p), now);
+                self.set_locked_hovering(gpui::Bounds::new(gpui::Point::default(), size).contains(&p), now);
             }
             if wayland || self.unlock_affordance_visible {
                 Input::Rounded(rect, 0)
@@ -1127,7 +1101,7 @@ impl DesktopLyricsWindow {
             return false;
         }
         self.dragging = false;
-        self.drag_origin_window = None;
+        self.drag_start = None;
         self.commit_settings(self.settings.clone());
         if let Some(cb) = &self.callbacks.on_bounds_committed {
             cb(LogicalRect::new(
@@ -1949,22 +1923,18 @@ impl Render for DesktopLyricsWindow {
         if window.focused(cx).is_none() {
             window.focus(&keyboard_focus, cx);
         }
-        let display = if self.settings.placement == DesktopLyricsPlacement::Taskbar {
-            cx.primary_display()
-        } else {
+        // The saved position names the monitor; the window itself may still be on its way there.
+        // A Wayland layer surface stays on the output it was opened on.
+        let display = if cfg!(target_os = "linux")
+            && self.settings.placement != DesktopLyricsPlacement::Taskbar
+        {
             window.display(cx)
+        } else {
+            self.settings.display(cx)
         };
-        if let Some(display) = display {
-            let rect = |b: Bounds<Pixels>| {
-                LogicalRect::new(
-                    f32::from(b.origin.x).round() as i32,
-                    f32::from(b.origin.y).round() as i32,
-                    f32::from(b.size.width).round() as i32,
-                    f32::from(b.size.height).round() as i32,
-                )
-            };
-            self.display_bounds = rect(display.bounds());
-            self.work_area = rect(display.visible_bounds());
+        if let Some(display) = &display {
+            self.display_bounds = companion_drag::logical(display.bounds());
+            self.work_area = companion_drag::logical(display.visible_bounds());
         }
         if !self.dragging {
             let bounds = self
@@ -1972,7 +1942,8 @@ impl Render for DesktopLyricsWindow {
                 .resolve_bounds(self.display_bounds, self.work_area);
             if self.placed_bounds != Some(bounds) {
                 self.placed_bounds = Some(bounds);
-                self.place_bounds(bounds, window, cx);
+                let scale = display.map_or(window.scale_factor(), |d| companion_drag::scale(&*d));
+                companion_drag::place(window, bounds, scale, &self.placement, cx);
             }
         }
         #[cfg(target_os = "windows")]
@@ -2192,54 +2163,35 @@ impl Render for DesktopLyricsWindow {
                         window.start_window_move();
                         return;
                     }
-                    let b: Bounds<Pixels> = window.bounds();
+                    let size = companion_drag::logical(window.bounds());
                     this.drag_base = Some(this.settings.clone());
                     this.dragging = true;
-                    this.drag_origin_window = Some((
-                        f32::from(event.position.x),
-                        f32::from(event.position.y),
-                        LogicalRect::new(
-                            f32::from(b.origin.x) as i32,
-                            f32::from(b.origin.y) as i32,
-                            f32::from(b.size.width) as i32,
-                            f32::from(b.size.height) as i32,
-                        ),
+                    this.drag_start = Some((
+                        (event.position.x.as_f32(), event.position.y.as_f32()),
+                        (size.width, size.height),
                     ));
                     cx.notify();
                 }),
             )
-            .on_mouse_move(
-                cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
-                    if !this.dragging {
-                        return;
-                    }
-                    if let Some((ox, oy, start_rect)) = this.drag_origin_window {
-                        let current = window.bounds();
-                        let dx = (f32::from(event.position.x) + f32::from(current.origin.x)
-                            - ox
-                            - start_rect.x as f32)
-                            .round() as i32;
-                        let dy = (f32::from(event.position.y) + f32::from(current.origin.y)
-                            - oy
-                            - start_rect.y as f32)
-                            .round() as i32;
-                        let moved = LogicalRect::new(
-                            start_rect.x + dx,
-                            start_rect.y + dy,
-                            start_rect.width,
-                            start_rect.height,
-                        );
-                        let moved = LogicalRect::from_win32_rect(constrain_desktop_lyrics_bounds(
-                            moved.to_win32_rect(),
-                            this.work_area.to_win32_rect(),
-                        ));
-                        this.place_bounds(moved, window, cx);
-                        this.placed_bounds = Some(moved);
-                        this.settings.window_x = moved.x;
-                        this.settings.window_y = moved.y;
-                    }
-                }),
-            )
+            .child(companion_drag::follow_pointer(&cx.entity(), |this, event, window, cx| {
+                let Some((grab, (width, height))) = this.drag_start.filter(|_| this.dragging) else {
+                    return;
+                };
+                let Some(screen) = DragScreen::at(window, event.position, cx) else {
+                    return;
+                };
+                let moved = LogicalRect::from_win32_rect(constrain_desktop_lyrics_bounds(
+                    screen.follow(grab, width, height).to_win32_rect(),
+                    screen.work_area.to_win32_rect(),
+                ));
+                this.display_bounds = screen.bounds;
+                this.work_area = screen.work_area;
+                this.placed_bounds = Some(moved);
+                this.settings.window_x = moved.x;
+                this.settings.window_y = moved.y;
+                this.settings.window_display = screen.display;
+                companion_drag::place(window, moved, screen.scale, &this.placement, cx);
+            }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
