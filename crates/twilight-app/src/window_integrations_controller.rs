@@ -918,26 +918,19 @@ impl TwilightDesktopApp {
             })
             .unwrap_or_default()
             .normalized();
-        let displays = cx.displays();
         let display = if (settings.window_x, settings.window_y) != (-1, -1) {
-            let (x, y) = (settings.window_x as f32, settings.window_y as f32);
-            displays
-                .iter()
-                .min_by(|a, b| {
-                    let distance = |d: &dyn gpui::PlatformDisplay| {
-                        let r = d.bounds();
-                        let dx = x - x.clamp(r.left().as_f32(), r.right().as_f32());
-                        let dy = y - y.clamp(r.top().as_f32(), r.bottom().as_f32());
-                        dx * dx + dy * dy
-                    };
-                    distance(a.as_ref()).total_cmp(&distance(b.as_ref()))
-                })
-                .cloned()
+            twilight_windows::companion_drag::saved_display(
+                settings.window_display.as_deref(),
+                LogicalRect::new(
+                    settings.window_x,
+                    settings.window_y,
+                    settings.window_width,
+                    settings.window_height,
+                ),
+                cx,
+            )
         } else {
-            displays
-                .iter()
-                .find(|d| Some(d.id()) == self.main_display)
-                .cloned()
+            self.main_display.and_then(|id| cx.find_display(id))
         }
         .or_else(|| cx.primary_display());
         let Some(display) = display else { return };
