@@ -21,8 +21,7 @@ pub(super) struct Remote {
     pub(super) failed: AtomicBool,
     claimed: AtomicBool,
     ncm_context: Option<String>,
-    // Preload, probe and playback may share this grant. Publish the replacement
-    // only once it has delivered the missing range from the same recording.
+    // Replace a reader only after verifying and reading the missing range.
     reader: Mutex<MediaReader>,
 }
 
@@ -49,9 +48,10 @@ impl Remote {
     }
 
     pub(super) fn claim_reader(&self) -> bool {
-        // NCM owns verified range replacement. Other providers only share the
-        // primed reader with the first decoder: a cached packet may be corrupt.
-        self.ncm_context.is_some() || !self.claimed.swap(true, Ordering::AcqRel)
+        // A complete HTTP range can still contain an invalid codec packet.
+        // Only the first decoder may consume the primed pages. A reconnect
+        // must read fresh bytes even when NCM's range checks passed.
+        !self.claimed.swap(true, Ordering::AcqRel)
     }
 
     pub(super) fn read_error(&self) -> i32 {
