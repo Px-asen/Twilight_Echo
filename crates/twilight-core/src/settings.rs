@@ -842,7 +842,7 @@ impl AppSettings {
         let mut seen = HashSet::new();
         self.library_folders = std::mem::take(&mut self.library_folders)
             .into_iter()
-            .map(|p| twilight_db::identity::normalize_portable_library_path(&p))
+            .map(|p| twilight_db::identity::portable_library_root(&p))
             .filter(|p| !p.is_empty() && seen.insert(p.to_lowercase()))
             .collect();
 

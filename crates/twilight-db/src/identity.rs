@@ -150,6 +150,21 @@ pub fn normalize_portable_library_path(raw: &str) -> String {
     }
 }
 
+/// Portable form of a folder that will be opened again. [`normalize_portable_library_path`] turns
+/// `E:\` into `e:`, which only works as a prefix: Windows reads it as that drive's current directory.
+pub fn portable_library_root(raw: &str) -> String {
+    let mut root = normalize_portable_library_path(raw);
+    if is_drive_prefix(&root) {
+        root.push('/');
+    }
+    root
+}
+
+/// Whether a normalized path is a bare drive such as `e:`.
+pub fn is_drive_prefix(path: &str) -> bool {
+    matches!(path.as_bytes(), [letter, b':'] if letter.is_ascii_alphabetic())
+}
+
 /// Reverses Unicode scalar values of a portable path for suffix B-tree matching.
 pub fn reverse_playlist_path(portable_path: &str) -> String {
     portable_path.chars().rev().collect()

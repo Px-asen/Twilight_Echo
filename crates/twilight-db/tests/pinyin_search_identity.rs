@@ -1,7 +1,7 @@
 use twilight_db::identity::{
     can_share_logical_track, get_album_identity, get_logical_track_key, library_artist_credits, local_file_artist_credits,
-    normalize_portable_library_path, recording_version_hint, split_genre_values,
-    stable_cue_track_id, version_source_key,
+    normalize_portable_library_path, portable_library_root, recording_version_hint,
+    split_genre_values, stable_cue_track_id, version_source_key,
 };
 use twilight_db::library::{TrackInput, query_window_snapshot, upsert_tracks};
 use twilight_db::personal::{add_genre_edge, resolve_genre_descendants, seed_builtin_genres};
@@ -95,6 +95,19 @@ fn identity_credits_cue_and_paths_match_legacy_contracts() {
         normalize_portable_library_path(r"C:\Music\Flac\Track 01.flac\"),
         "c:/Music/Flac/Track 01.flac"
     );
+    // A folder that is opened again keeps the slash of a whole drive.
+    for (raw, prefix, root) in [
+        (r"E:\", "e:", "e:/"),
+        ("E:", "e:", "e:/"),
+        (r"D:\Music\", "d:/Music", "d:/Music"),
+        ("/mnt/music/", "/mnt/music", "/mnt/music"),
+        ("/", "/", "/"),
+        (" ", "", ""),
+    ] {
+        assert_eq!(normalize_portable_library_path(raw), prefix);
+        assert_eq!(portable_library_root(raw), root);
+        assert_eq!(portable_library_root(root), root);
+    }
     let cue1 = stable_cue_track_id(r"D:\Music\disc.flac", r"D:\Music\disc.cue", 3);
     let cue2 = stable_cue_track_id("d:/Music/disc.flac", "d:/Music/disc.cue", 3);
     assert_eq!(cue1, cue2);
