@@ -16,7 +16,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tracing::{debug, warn};
 use twilight_db::identity::{
-    compute_stable_hex_id, normalize_portable_library_path, stable_cue_track_id,
+    compute_stable_hex_id, is_drive_prefix, normalize_portable_library_path,
+    portable_library_root, stable_cue_track_id,
 };
 use twilight_db::library::{
     CueSheetInput, PhysicalFileInput, TrackInput, commit_scanned_library_replacing, remove_tracks,
@@ -511,6 +512,11 @@ impl LibraryScanner {
 
         for root in options.roots.iter().filter(|_| watched_paths.is_none()) {
             checkpoint!();
+            // An interrupted job saved by 1.0.0 can still name a whole drive as `e:`.
+            let root = &match root.to_str() {
+                Some(raw) if is_drive_prefix(raw) => PathBuf::from(portable_library_root(raw)),
+                _ => root.clone(),
+            };
             if !root.is_dir() {
                 summary
                     .errors
@@ -626,9 +632,12 @@ impl LibraryScanner {
         }
 
         let under_scanned_root = |p: &str| {
-            normalized_roots
-                .iter()
-                .any(|r| p == r || p.starts_with(&format!("{r}/")))
+            normalized_roots.iter().any(|r| {
+                p.strip_prefix(r.as_str()).is_some_and(|rest| {
+                    // 1.0.0 indexed a whole drive as `e:music/a.flac`. Those rows are stale copies.
+                    rest.is_empty() || rest.starts_with('/') || is_drive_prefix(r)
+                })
+            })
         };
         let mut to_parse = Vec::new();
         let mut readable_inputs = HashSet::new();

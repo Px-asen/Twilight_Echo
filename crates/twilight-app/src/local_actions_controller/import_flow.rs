@@ -254,7 +254,7 @@ impl TwilightDesktopApp {
                 if h.model.active_dialog==Some(DialogKind::Import){
                     let selected=h.model.import_dialog.selected_folders.clone();
                     h.model.import_folders=roots.clone();
-                    h.model.import_dialog.selected_folders=roots.into_iter().filter(|root|selected.iter().any(|s|twilight_core::twilight_db::identity::normalize_portable_library_path(s).eq_ignore_ascii_case(root))).collect();
+                    h.model.import_dialog.selected_folders=roots.into_iter().filter(|root|selected.iter().any(|s|twilight_core::twilight_db::identity::portable_library_root(s).eq_ignore_ascii_case(root))).collect();
                     h.model.import_dialog.exclusions=load_exclusion_items(rt.app().db());h.model.import_dialog.exclusion_count=h.model.import_dialog.exclusions.len();cx.notify();
                 }
             });
