@@ -703,7 +703,7 @@ struct FFmpegDecoder::Impl {
       }
       if (ret != AVERROR(EAGAIN)) {
         if (isCompletedFlacTail(ret)) return finishCompletedFlacTail(error);
-        return failRead("Audio decoder receive failed, code: " + std::to_string(ret), error);
+        return failDecode("receive", ret, error);
       }
 
       if (inputEof) {
@@ -744,11 +744,7 @@ struct FFmpegDecoder::Impl {
         ret = av_read_frame(formatContext, packet);
       }
       if (ret < 0) {
-        if (ret != AVERROR_EOF) {
-          DiagnosticLog::instance().append(DiagLevel::Error, "ffmpeg.read.failed", "read failed",
-              "{\"code\":" + std::to_string(ret) + ",\"timeoutOrCancel\":" + (ret == AVERROR_EXIT ? "true" : "false") + "}");
-          return failRead("Audio source read failed, code: " + std::to_string(ret), error);
-        }
+        if (ret != AVERROR_EOF) return failSourceRead(ret, error);
         inputEof = true;
         continue;
       }
@@ -761,12 +757,25 @@ struct FFmpegDecoder::Impl {
         av_packet_unref(packet);
         if (ret < 0 && ret != AVERROR(EAGAIN)) {
           if (isCompletedFlacTail(ret)) return finishCompletedFlacTail(error);
-          return failRead("Audio decoder send failed, code: " + std::to_string(ret), error);
+          return failDecode("send", ret, error);
         }
       } else {
         av_packet_unref(packet);
       }
     }
+  }
+  bool failSourceRead(int code, std::string* error) {
+    DiagnosticLog::instance().append(DiagLevel::Error, "ffmpeg.read.failed", "read failed",
+        "{\"code\":" + std::to_string(code) + ",\"timeoutOrCancel\":" + (code == AVERROR_EXIT ? "true" : "false") + "}");
+    return failRead("Audio source read failed, code: " + std::to_string(code), error);
+  }
+  bool failDecode(const char* stage, int code, std::string* error) {
+    // A failed read flushes FFmpeg's parser, so the frame it cut short reaches the
+    // decoder before av_read_frame reports the failure. Report the cause, not the
+    // invalid data it produced.
+    const AVIOContext* io = formatContext ? formatContext->pb : nullptr;
+    if (io && io->eof_reached && io->error < 0) return failSourceRead(io->error, error);
+    return failRead(std::string("Audio decoder ") + stage + " failed, code: " + std::to_string(code), error);
   }
   bool isCompletedFlacTail(int code) const {
     // Only tolerate invalid data beyond the exact STREAMINFO sample boundary.

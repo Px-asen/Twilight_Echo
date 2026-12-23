@@ -9,15 +9,26 @@ const SAMPLES: usize = 4096;
 const PAGE: usize = 256 * 1024;
 
 fn flac() -> Vec<u8> {
+    verbatim_flac(48_000, SAMPLES, 1, BLOCKS)
+}
+
+fn verbatim_flac(rate: u32, samples: usize, channels: u8, blocks: u8) -> Vec<u8> {
     let mut b = b"fLaC\x80\0\0\x22".to_vec();
     let mut info = [0u8; 34];
-    info[..4].copy_from_slice(&[0x10, 0, 0x10, 0]);
-    info[10..14].copy_from_slice(&((48_000u32 << 12) | (15 << 4)).to_be_bytes());
-    info[14..18].copy_from_slice(&(u32::from(BLOCKS) * SAMPLES as u32).to_be_bytes());
+    info[..2].copy_from_slice(&(samples as u16).to_be_bytes());
+    info[2..4].copy_from_slice(&(samples as u16).to_be_bytes());
+    let format = (rate << 12) | (u32::from(channels - 1) << 9) | (15 << 4);
+    info[10..14].copy_from_slice(&format.to_be_bytes());
+    info[14..18].copy_from_slice(&(u32::from(blocks) * samples as u32).to_be_bytes());
     b.extend(info);
-    for k in 0..BLOCKS {
+    let code = match samples {
+        4096 => 0xc0,
+        4608 => 0x50,
+        _ => unreachable!(),
+    };
+    for k in 0..blocks {
         let start = b.len();
-        b.extend([0xff, 0xf8, 0xc0, 0, k]);
+        b.extend([0xff, 0xf8, code, (channels - 1) << 4, k]);
         let mut header_crc = 0u8;
         for &v in &b[start..] {
             header_crc ^= v;
@@ -25,20 +36,27 @@ fn flac() -> Vec<u8> {
                 header_crc = (header_crc << 1) ^ if header_crc & 0x80 != 0 { 7 } else { 0 };
             }
         }
-        b.extend([header_crc, 2]);
-        for _ in 0..SAMPLES {
-            b.extend([k + 1, 0]);
-        }
-        let mut crc = 0u16;
-        for &v in &b[start..] {
-            crc ^= u16::from(v) << 8;
-            for _ in 0..8 {
-                crc = (crc << 1) ^ if crc & 0x8000 != 0 { 0x8005 } else { 0 };
+        b.push(header_crc);
+        for _ in 0..channels {
+            b.push(2);
+            for _ in 0..samples {
+                b.extend([k + 1, 0]);
             }
         }
-        b.extend(crc.to_be_bytes());
+        b.extend(frame_crc(&b[start..]));
     }
     b
+}
+
+fn frame_crc(bytes: &[u8]) -> [u8; 2] {
+    let mut crc = 0u16;
+    for &v in bytes {
+        crc ^= u16::from(v) << 8;
+        for _ in 0..8 {
+            crc = (crc << 1) ^ if crc & 0x8000 != 0 { 0x8005 } else { 0 };
+        }
+    }
+    crc.to_be_bytes()
 }
 
 pub(super) async fn inject_fault(
@@ -66,6 +84,24 @@ pub(super) async fn inject_fault(
         let mut buf = [0; 1];
         let _ = socket.read(&mut buf).await;
         events.lock().unwrap().push("disconnected".into());
+        return true;
+    }
+    if uri.ends_with("?corrupt-once") && start == PAGE && first {
+        // HTTP length, range and frame CRC all check out. Only the decoder
+        // can reject this reserved subframe type at sample 22 * 4608.
+        let frame_bytes = 6 + 2 * (1 + 4608 * 2) + 2;
+        let frame = 42 + 22 * frame_bytes - start;
+        let mut body = bytes[start..start + PAGE].to_vec();
+        body[frame + 6] = 4;
+        let end = frame + frame_bytes - 2;
+        let crc = frame_crc(&body[frame..end]);
+        body[end..end + 2].copy_from_slice(&crc);
+        let header = format!(
+            "HTTP/1.1 206 Partial Content\r\nContent-Type: audio/flac\r\nContent-Range: bytes {start}-{}/{}\r\nContent-Length: {PAGE}\r\nConnection: close\r\n\r\n",
+            start + PAGE - 1, bytes.len()
+        );
+        socket.write_all(header.as_bytes()).await.unwrap();
+        socket.write_all(&body).await.unwrap();
         return true;
     }
     if uri.ends_with("?changed") && start == 0 {
@@ -129,7 +165,12 @@ fn ncm_item(id: u32) -> QueueInsertItem {
 }
 
 async fn setup(old: &str, new: &str, restore: bool) -> Fixture {
-    let (proxy, requests, server) = serve_audio(flac()).await;
+    let audio = if old == "corrupt-once" {
+        verbatim_flac(44_100, 4608, 2, 40)
+    } else {
+        flac()
+    };
+    let (proxy, requests, server) = serve_audio(audio).await;
     let temp = tempfile::tempdir().unwrap();
     let bundled = temp.path().join("bundled");
     let dir = bundled.join(ID);
@@ -427,6 +468,29 @@ async fn ncm_flac_ignores_non_gmt_if_range_without_renewing() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ncm_flac_reconnect_discards_corrupt_cached_packet_at_frame_101376() {
+    let f = play("corrupt-once", "renewed").await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    while std::time::Instant::now() < deadline {
+        let _ = f.engine.pull_bridge_pcm_timeline(1024, 2, 16384).unwrap();
+        if f.engine.playback_info().unwrap().position >= 4.1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    let info = f.engine.playback_info().unwrap();
+    let log = f.engine.diagnostic_log(0, 100).unwrap();
+    let events = f.requests.lock().unwrap().clone();
+    f.rt.shutdown_async().await.unwrap();
+    f.server.abort();
+    assert!(info.position >= 4.1, "stopped at {}, {events:?}, {log:?}", info.position);
+    let reconnect = log.entries.iter().find(|e| e.category == "decode.reconnect.complete").unwrap();
+    assert_eq!(reconnect.details["attempt"], 1);
+    assert!(!log.entries.iter().any(|e| e.category == "decode.failed"));
+    assert!(events.iter().all(|e| e.starts_with("corrupt-once:")), "{events:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ncm_flac_continues_across_short_read_and_expired_cdn() {
     let f = play("old-signed", "new-signed").await;
     let events = assert_complete_flac(&f).await;
@@ -516,6 +580,21 @@ async fn ncm_flac_persistent_failure_has_bounded_requests() {
     })
     .await
     .unwrap();
+    // FFmpeg flushes the frame cut off by the failed range into the decoder.
+    // Report the failed read, not the invalid data it caused.
+    let failed = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let _ = f.engine.pull_bridge_pcm_timeline(1024, 2, 16384).unwrap();
+            let log = f.engine.diagnostic_log(0, 100).unwrap();
+            if let Some(e) = log.entries.iter().find(|e| e.category == "decode.failed") {
+                break e.message.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(3)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(failed.starts_with("Audio source read failed"), "{failed}");
     f.rt.shutdown_async().await.unwrap();
     let events = f.requests.lock().unwrap().clone();
     assert_eq!(

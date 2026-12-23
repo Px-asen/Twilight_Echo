@@ -448,6 +448,33 @@ void assertFlacSeekDoesNotHideMissingSamples() {
   assert(error == failure);
 }
 
+void assertInterruptedFlacReadIsNotReportedAsInvalidData() {
+  const auto fixture = writeFlacTailFixture("twilight-flac-interrupted-read.flac", false, false, true, 40);
+  std::ifstream file(fixture.path(), std::ios::binary);
+  const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(file)), {});
+  // 14-byte frames follow a 60-byte header. Break frame 30 inside its subframes.
+  constexpr int64_t kFault = 60 + 30 * 14 + 9;
+  for (const bool readFails : {true, false}) {
+    auto input = std::make_shared<MemoryAudioInput>(bytes);
+    if (readFails) input->failAt = kFault;
+    else input->bytes[kFault] ^= 0xff;
+    FFmpegDecoder decoder;
+    decoder.setInputFactory(std::make_shared<const SeekableInputFactory>([&](const std::string&) { return input; }));
+    std::string error;
+    assert(decoder.open("host-audio://interrupted-flac", &error));
+    AudioFormat format = decoder.outputFormat();
+    format.sampleFormat = AudioSampleFormat::Float32Interleaved;
+    format.bitDepth = 32;
+    assert(decoder.setOutputFormat(format, &error));
+    std::vector<float> block(512 * 2);
+    size_t total = 0;
+    while (const auto count = decoder.readFrames(block.data(), 512, &error)) total += count;
+    std::cerr << "FLAC interrupted read: fails=" << readFails << " frames=" << total << " error=" << error << '\n';
+    assert(!decoder.eof());
+    assert(error.starts_with(readFails ? "Audio source read failed" : "Audio decoder "));
+  }
+}
+
 void assertDecoderReportsWavPackDsdBeforePcmConversion() {
   const auto fixture = writeWavPackDsdFixture("twilight-decoder-dsd128.wv");
   std::ifstream file(fixture.path(), std::ios::binary);
@@ -895,6 +922,7 @@ int main(int argc,char** argv) try {
   assertFlacTailHandling(true, false, true, true);
   assertFlacTailAfterSeekMatchesCleanAudio();
   assertFlacSeekDoesNotHideMissingSamples();
+  assertInterruptedFlacReadIsNotReportedAsInvalidData();
   assertDecoderReportsPcm("twilight-fixture-s24.wav", 24);
   assertDecoderReportsPcm("twilight-fixture-s32.wav", 32);
   assertDecoderCancellationCanBeResetBeforeSeek();
