@@ -174,6 +174,30 @@ pub(super) fn chosen_font(style: &LyricsTextStyle) -> Option<gpui::SharedString>
     })
 }
 
+/// A row's size as its spring moves it. Text is rasterized at `rest`, one of a few settled
+/// sizes, and only zoomed on the way there; rasterizing `now` would leave a set of glyph
+/// bitmaps behind for every animation frame.
+#[derive(Clone, Copy)]
+struct RowScale {
+    now: f64,
+    rest: f64,
+}
+impl RowScale {
+    fn zoom(self) -> f32 {
+        let zoom = (self.now / self.rest) as f32;
+        // A settled spring stops just short of its target; draw those glyphs unscaled.
+        if (zoom - 1.).abs() < 0.0005 { 1. } else { zoom }
+    }
+}
+fn letters(id: String, text: &str, style: &LyricsTextStyle, scale: RowScale) -> crate::home_text::TrackedText {
+    crate::home_text::TrackedText::new(id, text.to_owned())
+        .tracking(px((style.font_size * style.letter_spacing) as f32))
+        .css_tracking()
+        .fractional_line_height()
+        .line_clamp(usize::MAX)
+        .zoom(scale.zoom())
+}
+
 fn tracked(text: &str, style: &LyricsTextStyle) -> Div {
     use unicode_segmentation::UnicodeSegmentation;
     if style.letter_spacing.abs() < 0.0001 {
@@ -205,9 +229,10 @@ fn tracked(text: &str, style: &LyricsTextStyle) -> Div {
     }
     d
 }
-fn decorate(
+/// `copy` draws the text again for each offset of the highlight ring.
+fn decorate<E: IntoElement>(
     id: String,
-    text: &str,
+    copy: impl Fn(usize) -> E,
     style: &LyricsTextStyle,
     scale: f64,
     ink: Hsla,
@@ -241,7 +266,7 @@ fn decorate(
     };
     if radius > 0. {
         let high = color(&style.highlight_color, Hsla::white()).opacity(strength);
-        for (x, y) in [
+        for (i, (x, y)) in [
             (1., 0.),
             (-1., 0.),
             (0., 1.),
@@ -250,7 +275,10 @@ fn decorate(
             (-0.7, 0.7),
             (0.7, -0.7),
             (-0.7, -0.7),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             d = d.child(
                 div()
                     .absolute()
@@ -258,7 +286,7 @@ fn decorate(
                     .left(px(x * radius))
                     .w_full()
                     .text_color(high)
-                    .child(tracked(text, style)),
+                    .child(copy(i)),
             );
         }
     }
@@ -272,7 +300,7 @@ pub(super) fn styled_label(
     ink: Hsla,
     active: bool,
 ) -> Div {
-    decorate(id, text, style, scale, ink, tracked(text, style), active)
+    decorate(id, |_| tracked(text, style), style, scale, ink, tracked(text, style), active)
 }
 /// Customizer sample of a sung lead line, painted by the page's word renderer.
 pub(super) fn singing_label(
@@ -302,7 +330,7 @@ pub(super) fn singing_label(
         scale: 1.,
         feel: Default::default(),
     });
-    decorate(id, text, style, 1., Hsla::white(), letters, true)
+    decorate(id, |_| tracked(text, style), style, 1., Hsla::white(), letters, true)
 }
 #[derive(Clone, Copy)]
 struct PlaybackPaint {
@@ -319,7 +347,7 @@ fn primary(
     text: &str,
     words: &[LyricWordItem],
     style: &LyricsTextStyle,
-    scale: f64,
+    scale: RowScale,
     ink: Hsla,
     active: bool,
     phase: PlaybackPaint,
@@ -337,11 +365,11 @@ fn primary(
     }
     if let Some(target) = target { node = lyric_css::settings(node, style, target); }
     let audit = format!("{id}-style");
+    let ring = id.clone();
+    let copy = |i: usize| letters(format!("{ring}-ring-{i}"), text, style, scale).decorative();
     if words.is_empty() || text.is_empty() {
-        let letters = div().w_full().child(crate::home_text::TrackedText::new(
-            format!("{id}-text"), text.to_owned(),
-        ).tracking(px((style.font_size * style.letter_spacing) as f32)).css_tracking().fractional_line_height().line_clamp(usize::MAX));
-        return lyric_css::text(decorate(id, text, style, scale, ink, letters, active), node, audit).into_any_element();
+        let line = div().w_full().child(letters(format!("{id}-text"), text, style, scale));
+        return lyric_css::text(decorate(id, copy, style, scale.rest, ink, line, active), node, audit).into_any_element();
     }
     let em = style.font_size.clamp(12., 48.);
     let data = window.use_keyed_state(format!("{id}-words"), cx, |_, _| {
@@ -350,7 +378,7 @@ fn primary(
     if data.read(cx).as_ref() != words {
         data.update(cx, |v, _| *v = words.into());
     }
-    let letters = div().w_full().child(super::singing_words::SingingWords {
+    let line = div().w_full().child(super::singing_words::SingingWords {
         id: id.clone(),
         words: data.read(cx).clone(),
         role,
@@ -370,10 +398,10 @@ fn primary(
                 } else {
                     0.
                 })) as f32,
-        scale: scale as f32,
+        scale: scale.now as f32,
         feel: Default::default(),
     });
-    lyric_css::text(decorate(id, text, style, scale, ink, letters, active), node, audit).into_any_element()
+    lyric_css::text(decorate(id, copy, style, scale.rest, ink, line, active), node, audit).into_any_element()
 }
 fn voice_active(v: &LyricVoiceLayerModel, line: &LyricLineModel, t: f64) -> bool {
     let Some(start) = v.start_sec.or(line.start_sec) else {
@@ -407,7 +435,7 @@ fn body(
     line: &LyricLineModel,
     index: usize,
     hot: bool,
-    scale: f64,
+    scale: RowScale,
     m: &PlayingMusicViewModel,
     styles: &LyricsLayerStyles,
     phase: PlaybackPaint,
@@ -942,9 +970,12 @@ impl PlayingMusicView {
             // measurement rows need distinct ids. The visible row keeps a stable id.
             let row_key = if measurement { 1 + usize::from(hot) } else { 0 };
             let scale = if self.stage.full_motion {
-                self.controller.springs_scale[i].current_position() / 100.
+                RowScale {
+                    now: self.controller.springs_scale[i].current_position() / 100.,
+                    rest: target.scale / 100.,
+                }
             } else {
-                1.
+                RowScale { now: 1., rest: 1. }
             };
             let weak = cx.weak_entity();
             let a = self.actions.clone();
@@ -1242,6 +1273,27 @@ mod tests {
         let layout = controller.tick_at(&m, &build_lyric_timeline(&m.lines), 0., true, true, &v);
         assert_eq!(layout.lines[0].top, 215.);
         assert_eq!(layout.lines[1].top - layout.lines[0].top, 69.);
+    }
+    #[test]
+    fn a_moving_row_keeps_one_raster_size_per_target() {
+        // The spring passes through many sizes between two rows; the text may only use the targets.
+        let (mut model,viewport)=browse_fixture();
+        let timeline=build_lyric_timeline(&model.lines);
+        let mut controller=PlayingMusicStageController::default();
+        controller.tick_at(&model,&timeline,0.,true,true,&viewport);
+        let (mut drawn,mut raster)=(std::collections::HashSet::new(),std::collections::HashSet::new());
+        for step in 0..600 {
+            model.position_sec=4.2+f64::from(step)/60.;
+            controller.tick_at(&model,&timeline,1./60.,false,false,&viewport);
+            for line in &controller.last_layout.as_ref().unwrap().lines {
+                let scale=RowScale {now:controller.springs_scale[line.index].current_position()/100.,rest:line.scale/100.};
+                assert!((f64::from(scale.zoom())*scale.rest-scale.now).abs()<1e-3);
+                drawn.insert(scale.now.to_bits());
+                raster.insert(scale.rest.to_bits());
+            }
+        }
+        assert!(drawn.len()>200,"the spring did not move");
+        assert!(raster.len()<=3,"{} raster sizes",raster.len());
     }
     #[test]
     fn line_timestamps_do_not_imply_word_level_motion() {

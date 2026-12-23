@@ -1,7 +1,8 @@
 //! Home typography with native shaping, cluster tracking and a measured two-line clamp.
 use gpui::{
     App, AvailableSpace, Bounds, ContentMask, DecorationRun, Element, ElementId, GlobalElementId,
-    FontFeatures, Hsla, InspectorElementId, IntoElement, LayoutId, LineLayout, Pixels, Role, SharedString, Size,
+    FontFeatures, GlyphPaintEffect, Hsla, InspectorElementId, IntoElement, LayoutId, LineLayout, Pixels, Point,
+    Role, SharedString, Size,
     TextAlign, TextStyle, Window, div, point, prelude::*, px, size,
 };
 use std::{
@@ -27,6 +28,8 @@ pub(crate) struct TrackedText {
     kerning: bool,
     terminal_color: Option<(char, Hsla)>,
     selection: Option<selection::Span>,
+    zoom: f32,
+    decorative: bool,
 }
 
 impl TrackedText {
@@ -44,7 +47,21 @@ impl TrackedText {
             kerning: false,
             terminal_color: None,
             selection: None,
+            zoom: 1.,
+            decorative: false,
         }
+    }
+    /// Draws the text at this multiple of its font size, wrapping at the drawn width. An
+    /// animated size must go here: every distinct font size adds glyph bitmaps to the atlas.
+    /// Zoomed text has one color. A Workshop stylesheet sets its own size and is not zoomed.
+    pub(crate) fn zoom(mut self, zoom: f32) -> Self {
+        self.zoom = zoom;
+        self
+    }
+    /// A copy drawn behind the real text, hidden from assistive technology.
+    pub(crate) fn decorative(mut self) -> Self {
+        self.decorative = true;
+        self
     }
     pub(crate) fn tracking(mut self, spacing: Pixels) -> Self {
         self.tracking = spacing;
@@ -128,6 +145,9 @@ impl RenderOnce for TrackedText {
                 }
             }
         }
+        if self.zoom != 1. && twilight_ui::native_style_scope::current(window, cx).is_some() {
+            self.zoom = 1.;
+        }
         let cache = window
             .use_keyed_state(format!("{}-tracked-cache", self.id), cx, |_, _| {
                 Rc::new(RefCell::new(None))
@@ -136,8 +156,7 @@ impl RenderOnce for TrackedText {
             .clone();
         div()
             .id(self.id.clone())
-            .role(Role::Label)
-            .aria_label(self.text.clone())
+            .when(!self.decorative, |d| d.role(Role::Label).aria_label(self.text.clone()))
             .min_w(px(0.))
             .child(TrackedLeaf {
                 id: self.id,
@@ -150,6 +169,7 @@ impl RenderOnce for TrackedText {
                 kerning: self.kerning,
                 terminal_color: self.terminal_color,
                 selection: self.selection,
+                zoom: self.zoom,
                 cache,
             })
     }
@@ -167,6 +187,7 @@ struct LayoutKey {
     pre_line: bool,
     wrap_before_ellipsis: bool,
     kerning: bool,
+    zoom: f32,
 }
 
 struct TextLayout {
@@ -189,6 +210,7 @@ struct TrackedLeaf {
     kerning: bool,
     terminal_color: Option<(char, Hsla)>,
     selection: Option<selection::Span>,
+    zoom: f32,
     cache: LayoutCache,
 }
 
@@ -222,6 +244,7 @@ impl Element for TrackedLeaf {
         let pre_line = self.pre_line;
         let wrap_before_ellipsis = self.wrap_before_ellipsis;
         let kerning = self.kerning;
+        let zoom = self.zoom;
         let audit = cx
             .try_global::<twilight_ui::audit::NativeUiAudit>()
             .is_some();
@@ -244,6 +267,7 @@ impl Element for TrackedLeaf {
                     pre_line,
                     wrap_before_ellipsis,
                     kerning,
+                    zoom,
                 };
                 let existing = cache
                     .borrow()
@@ -281,7 +305,7 @@ impl Element for TrackedLeaf {
                         (tracked, boundaries)
                     };
                     let lines = plan_text_lines(
-                        &text, width.map(|v| v.as_f32()), clamp, pre_line, wrap_before_ellipsis, |value| {
+                        &text, width.map(|v| unzoomed(v.as_f32(), zoom)), clamp, pre_line, wrap_before_ellipsis, |value| {
                             let (layout, boundaries) = shape(value);
                             Metrics {
                                 width: layout.width.as_f32(),
@@ -298,7 +322,7 @@ impl Element for TrackedLeaf {
                         .collect();
                     let natural = rows
                         .iter()
-                        .map(|(_, line)| line.width.as_f32())
+                        .map(|(_, line)| line.width.as_f32() * zoom)
                         .fold(0., f32::max);
                     let size = size(
                         px(width.map_or(natural, |w| natural.min(w.as_f32()))),
@@ -401,6 +425,14 @@ impl Element for TrackedLeaf {
         }
         window.with_content_mask(Some(mask), |window| {
             for (index, (text, line)) in layout.rows.iter().enumerate() {
+                if self.zoom != 1. {
+                    let row = Bounds::new(
+                        bounds.origin + point(px(0.), layout.height * index as f32),
+                        size(bounds.size.width, layout.height),
+                    );
+                    paint_zoomed(line, row, layout.align, self.zoom, layout.ink, window);
+                    continue;
+                }
                 let terminal = if index + 1 == layout.rows.len() { self.terminal_color } else { None };
                 let (mut decorations, count) = text_decorations(text, layout.ink, terminal);
                 if self.selection.is_some() {
@@ -427,6 +459,40 @@ impl Element for TrackedLeaf {
             }
         });
     }
+}
+
+/// Width budget in unzoomed units. The slack keeps a line that exactly fills the drawn
+/// width from wrapping on a rounding error.
+fn unzoomed(width: f32, zoom: f32) -> f32 {
+    if zoom == 1. { width } else { width / zoom + 0.01 }
+}
+
+/// Left end of the baseline, placed as `LineLayout::paint` would for a line shaped at `zoom`.
+fn zoomed_origin(line: &LineLayout, row: Bounds<Pixels>, align: TextAlign, zoom: f32) -> Point<Pixels> {
+    let spare = row.size.width - line.width * zoom;
+    let x = match align {
+        TextAlign::Left => px(0.),
+        TextAlign::Center => spare * 0.5,
+        TextAlign::Right => spare,
+    };
+    row.origin + point(x, (row.size.height + (line.ascent - line.descent) * zoom) * 0.5)
+}
+
+fn paint_zoomed(line: &LineLayout, row: Bounds<Pixels>, align: TextAlign, zoom: f32, ink: Hsla, window: &mut Window) {
+    let origin = zoomed_origin(line, row, align, zoom);
+    let effect = GlyphPaintEffect { zoom, ramp: None };
+    window.paint_layer(|window| {
+        for run in &line.runs {
+            for glyph in &run.glyphs {
+                let at = origin + glyph.position * zoom;
+                let _ = if glyph.is_emoji {
+                    window.paint_emoji_with_effect(at, run.font_id, glyph.id, line.font_size, effect)
+                } else {
+                    window.paint_glyph_with_effect(at, run.font_id, glyph.id, line.font_size, ink, effect)
+                };
+            }
+        }
+    });
 }
 
 fn text_decorations(
@@ -697,6 +763,22 @@ mod tests {
         assert_eq!(plan_lines(title, Some(210.), Some(1), true, measure(0.)), ["After Rain — The…"]);
         assert_eq!(plan_lines(title, Some(210.), Some(1), false, measure(0.)), ["After Rain — The Com…"]);
         assert_eq!(plan_lines("Observation sequence", Some(60.), Some(1), true, measure(0.)), ["Obser…"]);
+    }
+    #[test]
+    fn zoomed_lines_wrap_and_sit_where_text_shaped_at_that_size_would() {
+        use gpui::{Bounds, TextAlign, size};
+        // Ten clusters of 10 px fill 100 px, and 104 px once drawn at 104%.
+        let text = "一二三四五六七八九十";
+        let wrap = |width, zoom| plan_lines(text, Some(super::unzoomed(width, zoom)), Some(usize::MAX), false, measure(0.)).len();
+        assert_eq!((wrap(100., 1.), wrap(100., 1.04), wrap(104., 1.04)), (1, 2, 1));
+        let line = LineLayout { font_size: px(20.), width: px(100.), ascent: px(16.), descent: px(4.), len: text.len(), runs: vec![] };
+        let row = Bounds::new(point(px(10.), px(50.)), size(px(200.), px(30.)));
+        let at = |align, zoom| super::zoomed_origin(&line, row, align, zoom);
+        // Unzoomed this is the ordinary baseline: half the leading plus the ascent.
+        assert_eq!(at(TextAlign::Left, 1.), point(px(10.), px(50. + 5. + 16.)));
+        assert_eq!(at(TextAlign::Left, 1.5), point(px(10.), px(50. + 0. + 24.)));
+        assert_eq!(at(TextAlign::Center, 1.5).x, px(35.));
+        assert_eq!(at(TextAlign::Right, 1.5).x, px(60.));
     }
     #[test]
     fn terminal_paint_uses_utf8_boundaries_and_ignores_a_clipped_suffix() {

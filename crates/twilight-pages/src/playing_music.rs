@@ -1872,6 +1872,10 @@ impl PlayingMusicView {
 }
 impl Render for PlayingMusicView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The Apple page and the visualizer draw the cover without the shared surface.
+        if let Some(url) = &self.model.cover_url {
+            twilight_ui::cover_sampling::keep_playback_cover(url, cx);
+        }
         if self.shows_apple_page() {
             return self.render_apple(window, cx);
         }

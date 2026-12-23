@@ -290,6 +290,24 @@ fn normalized_average_accent(raw: &RgbaImage) -> Option<u32> {
 }
 
 #[derive(Default)]
+struct RecentPlaybackCovers(VecDeque<String>);
+impl Global for RecentPlaybackCovers {}
+const MAX_PLAYBACK_COVERS: usize = 8;
+
+/// Marks `source` as the cover of the current track and drops the full-size decode of the
+/// ninth most recent one. GPUI keeps every loaded image until it is removed, so without this
+/// each played track stays in memory. A view still showing a dropped cover loads it again.
+pub fn keep_playback_cover(source: &str, cx: &mut App) {
+    if source.is_empty() { return; }
+    let recent = &mut cx.default_global::<RecentPlaybackCovers>().0;
+    if recent.back().is_some_and(|s| s == source) { return; }
+    recent.retain(|s| s != source);
+    recent.push_back(source.to_owned());
+    let old = if recent.len() > MAX_PLAYBACK_COVERS { recent.pop_front() } else { None };
+    if let Some(old) = old { crate::resolve_image_source(&old).remove_asset(cx); }
+}
+
+#[derive(Default)]
 struct RecentAccents(VecDeque<String>);
 impl Global for RecentAccents {}
 

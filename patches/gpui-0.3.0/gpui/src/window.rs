@@ -1482,6 +1482,11 @@ enum InputModality {
 
 const MAX_GLYPH_CACHE_ENTRIES: usize = 16_384;
 
+/// Rasterized glyph bytes a window keeps before it drops them all and starts over.
+/// Glyph keys include the exact font size, so animated sizes would otherwise add
+/// tiles for as long as the window lives.
+const MAX_GLYPH_ATLAS_BYTES: usize = 64 * 1024 * 1024;
+
 #[derive(Clone, Copy)]
 struct CachedGlyph {
     raster_bounds: Bounds<DevicePixels>,
@@ -1495,17 +1500,46 @@ struct CachedGlyph {
 /// atlas was cleared or glyph tiles were removed.
 struct WindowGlyphCache {
     entries: FxHashMap<RenderGlyphParams, CachedGlyph>,
+    /// Bytes rasterized into the atlas since its glyph tiles were last removed.
+    atlas_bytes: usize,
+    atlas_limit: usize,
+    /// The next frame re-rasterizes what is on screen, which sets the new limit.
+    measuring: bool,
 }
 
 impl WindowGlyphCache {
     fn new() -> Self {
         Self {
             entries: FxHashMap::default(),
+            atlas_bytes: 0,
+            atlas_limit: MAX_GLYPH_ATLAS_BYTES,
+            measuring: false,
         }
     }
 
+    /// Forget every entry after the atlas removed its glyph tiles.
     fn clear(&mut self) {
         self.entries.clear();
+        self.atlas_bytes = 0;
+    }
+
+    fn over_budget(&self) -> bool {
+        self.atlas_bytes > self.atlas_limit
+    }
+
+    /// Remove every glyph tile. The caller must repaint all text in the next scene.
+    fn evict(&mut self, sprite_atlas: &dyn PlatformAtlas) {
+        sprite_atlas.remove_where(&mut |key| matches!(key, AtlasKey::Glyph(_)));
+        sprite_atlas.take_glyphs_invalidated();
+        self.clear();
+        self.measuring = true;
+    }
+
+    /// A frame that needs most of the budget by itself must not evict on every draw.
+    fn finish_frame(&mut self) {
+        if std::mem::take(&mut self.measuring) {
+            self.atlas_limit = MAX_GLYPH_ATLAS_BYTES.max(self.atlas_bytes.saturating_mul(2));
+        }
     }
 
     fn resolve_glyph(
@@ -1522,10 +1556,12 @@ impl WindowGlyphCache {
         let tile = if raster_bounds.is_zero() {
             None
         } else {
+            let atlas_bytes = &mut self.atlas_bytes;
             let tile = sprite_atlas
                 .get_or_insert_with(params.clone().into(), &mut || {
                     let (size, bytes) =
                         text_system.rasterize_glyph_with_bounds(&params, raster_bounds)?;
+                    *atlas_bytes = atlas_bytes.saturating_add(bytes.len());
                     Ok(Some((size, Cow::Owned(bytes))))
                 })?
                 .context("missing atlas tile for glyph")?;
@@ -1563,6 +1599,8 @@ pub struct Window {
     last_atlas_scale_factor: f32,
     text_system: Rc<WindowTextSystem>,
     glyph_cache: WindowGlyphCache,
+    /// Retained paint was captured or replayed since the last draw began.
+    snapshot_in_use: Cell<bool>,
     text_rendering_mode: Rc<Cell<TextRenderingMode>>,
     rem_size: Pixels,
     /// The stack of override values for the window's rem size.
@@ -2790,6 +2828,7 @@ impl Window {
             last_atlas_scale_factor: scale_factor,
             text_system,
             glyph_cache: WindowGlyphCache::new(),
+            snapshot_in_use: Cell::new(false),
             text_rendering_mode: cx.text_rendering_mode.clone(),
             rem_size: px(16.),
             rem_size_override_stack: SmallVec::new(),
@@ -4343,6 +4382,12 @@ impl Window {
             } else if self.sprite_atlas.take_glyphs_invalidated() {
                 self.glyph_cache.clear();
             }
+            // A retained snapshot still points at the old tiles, so wait until it is gone.
+            if !self.snapshot_in_use.take() && self.glyph_cache.over_budget() {
+                self.glyph_cache.evict(self.sprite_atlas.as_ref());
+                // Cached views would replay sprites whose tiles no longer exist.
+                self.refreshing = true;
+            }
             self.draw_roots(cx);
             #[cfg(feature = "profiler")]
             {
@@ -4403,6 +4448,7 @@ impl Window {
         self.scene_animation_interval
             .set(self.rendered_frame.scene.animation_frame_interval());
         self.next_frame.clear();
+        self.glyph_cache.finish_frame();
         self.image_atlas_cache.finish_frame(
             self.sprite_atlas.as_ref(),
             &self.rendered_frame.painted_images,
@@ -5646,11 +5692,13 @@ impl Window {
         } else {
             snapshot.replay(first.offset..last.offset, &self.rendered_frame.scene);
         }
+        self.snapshot_in_use.set(true);
         Some(ScenePaintSnapshot(snapshot))
     }
 
     /// Replays retained paint at a new offset without reviving the old view's interaction tree.
     pub fn paint_snapshot(&mut self, snapshot: &ScenePaintSnapshot, offset: Point<Pixels>) {
+        self.snapshot_in_use.set(true);
         self.paint_transformed_layer(Point::default(), 1., offset, |window| {
             window.next_frame.scene.replay(0..snapshot.0.len(), &snapshot.0);
         });
@@ -5680,6 +5728,7 @@ impl Window {
     /// Replay a paint-only subtree with a new opacity on its explicitly retained text runs.
     /// Other content keeps its original paint order, tint, and alpha.
     pub fn paint_snapshot_with_ink(&mut self, snapshot: &ScenePaintSnapshot, offset: Point<Pixels>, opacity: f32) {
+        self.snapshot_in_use.set(true);
         self.paint_transformed_layer(Point::default(),1.,offset,|w| {
             w.next_frame.scene.replay_with_ink(0..snapshot.0.len(), &snapshot.0, Some(opacity.clamp(0.,1.)));
         })
@@ -10648,6 +10697,23 @@ mod tests {
             cache.resolve_glyph(params, &text_system, &atlas).unwrap();
         }
         assert!(cache.entries.len() <= super::MAX_GLYPH_CACHE_ENTRIES);
+
+        // Eviction empties the atlas and adapts to a frame that is itself large.
+        let key = AtlasKey::from(visible_glyph.clone());
+        assert!(counting_atlas.inner.contains(&key));
+        assert!(!cache.over_budget());
+        cache.atlas_bytes = super::MAX_GLYPH_ATLAS_BYTES + 1;
+        assert!(cache.over_budget());
+        cache.evict(atlas.as_ref());
+        assert!(!counting_atlas.inner.contains(&key));
+        assert!(!atlas.take_glyphs_invalidated());
+        assert_eq!((cache.entries.len(), cache.atlas_bytes), (0, 0));
+        cache.atlas_bytes = super::MAX_GLYPH_ATLAS_BYTES + 1;
+        cache.finish_frame();
+        assert!(!cache.over_budget());
+        cache.finish_frame();
+        cache.atlas_bytes = 2 * super::MAX_GLYPH_ATLAS_BYTES + 3;
+        assert!(cache.over_budget());
     }
 
     struct EmptyView;
@@ -12827,6 +12893,55 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(!cx.update(|window, _| window.has_image_frame_atlas_entry(image_id, 0)));
         drop(image);
+    }
+
+    #[gpui::test]
+    fn a_full_glyph_atlas_repaints_cached_views_once_no_snapshot_uses_it(cx: &mut TestAppContext) {
+        let renders = Rc::new(Cell::new(0usize));
+        let (view, cx) = cx.add_window_view(|_, cx| AtlasTestView {
+            image: None,
+            frame_index: Rc::default(),
+            cached_child: Some(cx.new(|_| CachedImageChild {
+                image: None,
+                render_count: renders.clone(),
+            })),
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let glyph = AtlasKey::Glyph(RenderGlyphParams {
+            font_id: FontId(0),
+            glyph_id: GlyphId(1),
+            font_size: px(14.),
+            subpixel_variant: Point::default(),
+            scale_factor: 1.,
+            is_emoji: false,
+            subpixel_rendering: false,
+            dilation: 0,
+        });
+        cx.update(|window, _| {
+            window
+                .sprite_atlas
+                .get_or_insert_with(glyph.clone(), &mut || {
+                    Ok(Some((size(DevicePixels(8), DevicePixels(8)), Cow::Owned(vec![0; 64]))))
+                })
+                .unwrap();
+        });
+        let before = renders.get();
+        let mut draw = |full: bool, snapshot: bool| {
+            view.update(cx, |_, cx| cx.notify());
+            cx.update(|window, cx| {
+                window.glyph_cache.atlas_bytes =
+                    if full { super::MAX_GLYPH_ATLAS_BYTES + 1 } else { 0 };
+                window.snapshot_in_use.set(snapshot);
+                window.draw(cx).clear(cx);
+                // The next notification draws by itself before the state above is set again.
+                window.glyph_cache.atlas_bytes = 0;
+                (window.sprite_atlas.contains(&glyph), renders.get() - before)
+            })
+        };
+        assert_eq!(draw(false, false), (true, 0));
+        assert_eq!(draw(true, true), (true, 0), "a snapshot still shows these glyphs");
+        assert_eq!(draw(true, false), (false, 1), "the cached view must repaint");
+        assert_eq!(draw(false, false), (false, 1));
     }
 
     #[gpui::test]
