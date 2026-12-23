@@ -347,6 +347,9 @@ impl Element for Surface {
         w: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
+        if let Part::Cover(_, Some(url), _) = &self.part {
+            crate::cover_sampling::keep_playback_cover(url, cx);
+        }
         (self.inner.request_layout(w, cx), ())
     }
     fn prepaint(

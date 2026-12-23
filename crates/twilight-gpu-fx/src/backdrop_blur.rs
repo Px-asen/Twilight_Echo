@@ -7,7 +7,10 @@ use crate::dx11::{
 use anyhow::{Context, Result};
 use gpui::{ContentMask, CustomGpuSurface, Dx11SurfaceContext};
 use parking_lot::Mutex;
-use std::sync::Arc;
+use std::{
+    cell::RefCell,
+    sync::{Arc, Weak},
+};
 use windows::Win32::{
     Foundation::RECT,
     Graphics::{
@@ -19,9 +22,31 @@ use windows::Win32::{
     },
 };
 
-/// Keeps shaders and resizable scratch textures across frames, never the captured backdrop.
-#[derive(Clone, Debug, Default)]
+/// Keeps shaders and scratch textures across frames, never the captured backdrop.
+///
+/// Scratch textures cover the whole window but only matter within one draw, so every
+/// live cache shares them. A blurred row per lyric line would otherwise own a window
+/// sized texture each, and scrolling would keep creating and dropping them (#291).
+#[derive(Clone, Debug)]
 pub struct BackdropBlurCache(Arc<Mutex<Option<BlurRenderer>>>);
+
+thread_local! {
+    static SHARED: RefCell<Weak<Mutex<Option<BlurRenderer>>>> = const { RefCell::new(Weak::new()) };
+}
+
+impl Default for BackdropBlurCache {
+    /// Joins the renderer shared by all live caches; the last one to go releases it.
+    fn default() -> Self {
+        SHARED.with(|shared| {
+            let mut shared = shared.borrow_mut();
+            Self(shared.upgrade().unwrap_or_else(|| {
+                let renderer = Arc::default();
+                *shared = Arc::downgrade(&renderer);
+                renderer
+            }))
+        })
+    }
+}
 
 /// A decorative backdrop effect; clipping applies only to output, not to neighbouring samples.
 #[derive(Debug)]
@@ -178,9 +203,46 @@ struct BlurRenderer {
     output_ps: ID3D11PixelShader,
     cb: ID3D11Buffer,
     common: CommonPipelineObjects,
-    reductions: Vec<Option<OffscreenTarget>>,
-    ping: Option<OffscreenTarget>,
+    /// Most recently used last.
+    scratch: Vec<Scratch>,
 }
+
+/// Windows of different sizes can blur in the same frame without resizing each other.
+const MAX_SCRATCH_SIZES: usize = 3;
+
+/// Textures for one viewport size. Each level halves the one before; level 0 is full size.
+#[derive(Debug)]
+struct Scratch {
+    size: (u32, u32),
+    reductions: Vec<Option<OffscreenTarget>>,
+    pings: Vec<Option<OffscreenTarget>>,
+}
+
+/// Index of the scratch textures for `size`, dropping the least recently used size if full.
+fn scratch_for(scratch: &mut Vec<Scratch>, size: (u32, u32)) -> usize {
+    let entry = match scratch.iter().position(|s| s.size == size) {
+        Some(i) => scratch.remove(i),
+        None => {
+            if scratch.len() == MAX_SCRATCH_SIZES {
+                scratch.remove(0);
+            }
+            Scratch { size, reductions: Vec::new(), pings: Vec::new() }
+        }
+    };
+    scratch.push(entry);
+    scratch.len() - 1
+}
+
+fn level_slot(
+    levels: &mut Vec<Option<OffscreenTarget>>,
+    level: usize,
+) -> &mut Option<OffscreenTarget> {
+    if levels.len() <= level {
+        levels.resize_with(level + 1, || None);
+    }
+    &mut levels[level]
+}
+
 impl BlurRenderer {
     fn new(device: &ID3D11Device) -> Result<Self> {
         Ok(Self {
@@ -190,8 +252,7 @@ impl BlurRenderer {
             output_ps: create_pixel_shader(device, compiled_shaders::BACKDROP_FILTER_PS)?,
             cb: create_constant_buffer::<FilterParams>(device)?,
             common: CommonPipelineObjects::new(device)?,
-            reductions: Vec::new(),
-            ping: None,
+            scratch: Vec::new(),
         })
     }
     fn draw(
@@ -240,6 +301,8 @@ impl BlurRenderer {
             return pass(source, &target, (w, h), Some(clip), &params);
         }
 
+        let scratch = scratch_for(&mut self.scratch, (w, h));
+        let Scratch { reductions, pings, .. } = &mut self.scratch[scratch];
         // Each reduction averages an aligned 2x2 block. Rounding the allocation up
         // and keeping the stride exact avoids phase drift on odd-sized windows.
         let (mut sw, mut sh) = (w, h);
@@ -248,11 +311,8 @@ impl BlurRenderer {
         while sigma > MAX_SIGMA * scale && (sw > 1 || sh > 1) {
             params.uv_step = [2. / sw as f32, 2. / sh as f32];
             (sw, sh) = (sw.div_ceil(2), sh.div_ceil(2));
-            if self.reductions.len() == levels {
-                self.reductions.push(None);
-            }
             let dst = OffscreenTarget::ensure(
-                &mut self.reductions[levels],
+                level_slot(reductions, levels),
                 &self.device,
                 sw,
                 sh,
@@ -265,7 +325,7 @@ impl BlurRenderer {
             levels += 1;
         }
         let ping = OffscreenTarget::ensure(
-            &mut self.ping,
+            level_slot(pings, levels),
             &self.device,
             sw,
             sh,
@@ -284,10 +344,36 @@ impl BlurRenderer {
 
         // Reuse the last reduction for the vertical pass. Only the inexpensive
         // composite runs at full resolution, clipped to the visible glass.
-        let blurred = self.reductions[levels - 1].as_ref().unwrap();
+        let blurred = reductions[levels - 1].as_ref().unwrap();
         pass(ping.srv.clone(), &blurred.rtv, (sw, sh), None, &params)?;
         params.uv_step = params.uv_step.map(|step| step / scale);
         params.style[2] = 1.;
         pass(blurred.srv.clone(), &target, (w, h), Some(clip), &params)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_caches_share_one_renderer_and_the_last_one_releases_it() {
+        let lines: Vec<_> = (0..20).map(|_| BackdropBlurCache::default()).collect();
+        assert!(lines.iter().all(|line| Arc::ptr_eq(&line.0, &lines[0].0)));
+        let renderer = Arc::downgrade(&lines[0].0);
+        drop(lines);
+        assert!(renderer.upgrade().is_none());
+    }
+
+    #[test]
+    fn scratch_sizes_are_reused_and_bounded() {
+        let mut scratch = Vec::new();
+        for width in 1..=3 {
+            scratch_for(&mut scratch, (width, 1));
+        }
+        scratch_for(&mut scratch, (1, 1));
+        scratch_for(&mut scratch, (4, 1));
+        let sizes: Vec<_> = scratch.iter().map(|s| s.size.0).collect();
+        assert_eq!(sizes, [3, 1, 4]);
     }
 }

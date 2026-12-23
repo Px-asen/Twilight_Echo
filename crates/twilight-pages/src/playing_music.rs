@@ -1830,6 +1830,10 @@ impl PlayingMusicView {
 }
 impl Render for PlayingMusicView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The visualizer draws the cover without the shared surface.
+        if let Some(url) = &self.model.cover_url {
+            twilight_ui::cover_sampling::keep_playback_cover(url, cx);
+        }
         let viewport = window.viewport_size();
         let w = f32::from(viewport.width);
         let h = f32::from(viewport.height);
