@@ -2308,3 +2308,302 @@ pub(crate) mod shader_resources {
         Ok(bytes)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{
+        AtlasKey, AtlasTile, ContentMask, FontId, GlyphId, Hsla, Point, RenderGlyphParams,
+        SpriteAnimationId, TransformationMatrix, px,
+    };
+    use std::borrow::Cow;
+    use windows::Win32::{
+        Foundation::HMODULE,
+        Graphics::{
+            Direct3D::D3D_DRIVER_TYPE_WARP,
+            Direct3D11::{
+                D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ,
+                D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_USAGE_STAGING,
+                D3D11CreateDevice,
+            },
+        },
+    };
+
+    const TARGET: usize = 48;
+    const GLYPH: i32 = 16;
+
+    /// Draws glyph sprites with the shipped shaders into a texture.
+    struct GlyphCanvas {
+        device: ID3D11Device,
+        context: ID3D11DeviceContext,
+        atlas: DirectXAtlas,
+        globals: DirectXGlobalElements,
+        pipelines: DirectXRenderPipelines,
+        target: ID3D11Texture2D,
+        view: Option<ID3D11RenderTargetView>,
+    }
+
+    impl GlyphCanvas {
+        fn new() -> Option<Self> {
+            let mut device: Option<ID3D11Device> = None;
+            let mut context: Option<ID3D11DeviceContext> = None;
+            unsafe {
+                D3D11CreateDevice(
+                    None,
+                    D3D_DRIVER_TYPE_WARP,
+                    HMODULE::default(),
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                    None,
+                    D3D11_SDK_VERSION,
+                    Some(&mut device),
+                    None,
+                    Some(&mut context),
+                )
+            }
+            .ok()?;
+            let (device, context) = (device?, context?);
+            let target = Self::texture(&device, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET.0, 0);
+            let mut view = None;
+            unsafe { device.CreateRenderTargetView(&target, None, Some(&mut view)) }.unwrap();
+            Some(Self {
+                atlas: DirectXAtlas::new(&device, &context),
+                globals: DirectXGlobalElements::new(&device).unwrap(),
+                pipelines: DirectXRenderPipelines::new(&device).unwrap(),
+                device,
+                context,
+                target,
+                view,
+            })
+        }
+
+        fn texture(
+            device: &ID3D11Device,
+            usage: windows::Win32::Graphics::Direct3D11::D3D11_USAGE,
+            bind: i32,
+            cpu_access: i32,
+        ) -> ID3D11Texture2D {
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: TARGET as u32,
+                Height: TARGET as u32,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: RENDER_TARGET_FORMAT,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Usage: usage,
+                BindFlags: bind as u32,
+                CPUAccessFlags: cpu_access as u32,
+                MiscFlags: 0,
+            };
+            let mut texture = None;
+            unsafe { device.CreateTexture2D(&desc, None, Some(&mut texture)) }.unwrap();
+            texture.unwrap()
+        }
+
+        fn insert(&self, id: u32, subpixel: bool, coverage: impl Fn(i32, i32) -> u8) -> AtlasTile {
+            let key = AtlasKey::Glyph(RenderGlyphParams {
+                font_id: FontId(0),
+                glyph_id: GlyphId(id),
+                font_size: px(16.),
+                subpixel_variant: Point::default(),
+                scale_factor: 1.,
+                is_emoji: false,
+                subpixel_rendering: subpixel,
+                dilation: 0,
+            });
+            let channels = if subpixel { 4 } else { 1 };
+            let bytes: Vec<u8> = (0..GLYPH)
+                .flat_map(|y| (0..GLYPH).map(move |x| (x, y)))
+                .flat_map(|(x, y)| std::iter::repeat_n(coverage(x, y), channels))
+                .collect();
+            let size = gpui::size(DevicePixels(GLYPH), DevicePixels(GLYPH));
+            self.atlas
+                .get_or_insert_with(key, &mut || Ok(Some((size, Cow::Borrowed(&bytes)))))
+                .unwrap()
+                .unwrap()
+        }
+
+        /// A glyph whose neighbors on every side of the atlas have the given coverage.
+        fn surrounded(&self, subpixel: bool, glyph: impl Fn(i32, i32) -> u8, around: u8) -> AtlasTile {
+            let tiles: Vec<_> = (0..4096)
+                .map(|id| match id {
+                    2000 => self.insert(id, subpixel, &glyph),
+                    _ => self.insert(id, subpixel, |_, _| around),
+                })
+                .collect();
+            let tile = tiles[2000];
+            for (x, y) in [(-GLYPH, 0), (GLYPH, 0), (0, -GLYPH), (0, GLYPH)] {
+                let origin = tile.bounds.origin + gpui::point(DevicePixels(x), DevicePixels(y));
+                assert!(
+                    tiles.iter().any(|other| {
+                        other.texture_id == tile.texture_id && other.bounds.origin == origin
+                    }),
+                    "the glyph should have neighbors in the atlas"
+                );
+            }
+            tile
+        }
+
+        /// Draws white glyph coverage on black and returns the red, green and blue rows.
+        fn draw(&mut self, tile: AtlasTile, origin: f32, zoom: f32) -> Vec<[u8; 3]> {
+            let full = Bounds::new(
+                gpui::point(ScaledPixels::from(0.), ScaledPixels::from(0.)),
+                gpui::size(
+                    ScaledPixels::from(TARGET as f32),
+                    ScaledPixels::from(TARGET as f32),
+                ),
+            );
+            let bounds = Bounds::new(
+                gpui::point(ScaledPixels::from(origin), ScaledPixels::from(origin)),
+                tile.bounds.size.map(|side| ScaledPixels::from(side) * zoom),
+            );
+            let globals = GlobalParams {
+                viewport_size: [TARGET as f32; 2],
+                ..Default::default()
+            };
+            update_buffer(
+                &self.context,
+                self.globals.global_params_buffer.as_ref().unwrap(),
+                &[globals],
+            )
+            .unwrap();
+            let viewport = D3D11_VIEWPORT {
+                TopLeftX: 0.,
+                TopLeftY: 0.,
+                Width: TARGET as f32,
+                Height: TARGET as f32,
+                MinDepth: 0.,
+                MaxDepth: 1.,
+            };
+            let params = slice::from_ref(&self.globals.global_params_buffer);
+            let batch = slice::from_ref(&self.globals.batch_params_buffer);
+            unsafe {
+                self.context
+                    .ClearRenderTargetView(self.view.as_ref().unwrap(), &[0., 0., 0., 1.]);
+                self.context
+                    .OMSetRenderTargets(Some(slice::from_ref(&self.view)), None);
+                self.context.RSSetViewports(Some(&[viewport]));
+                self.context.VSSetConstantBuffers(0, Some(params));
+                self.context.VSSetConstantBuffers(1, Some(batch));
+                self.context.PSSetConstantBuffers(0, Some(params));
+            }
+            let texture = self.atlas.get_texture_view(tile.texture_id).unwrap();
+            let batch = self.globals.batch_params_buffer.as_ref().unwrap();
+            let sampler = slice::from_ref(&self.globals.sampler);
+            if tile.texture_id.kind == gpui::AtlasTextureKind::Subpixel {
+                let sprite = SubpixelSprite {
+                    order: 0,
+                    pad: 0,
+                    tile,
+                    bounds,
+                    content_mask: ContentMask { bounds: full },
+                    color: Hsla::white(),
+                    transformation: TransformationMatrix::unit(),
+                    opacity_ramp: [0.; 4],
+                };
+                let pipeline = &mut self.pipelines.subpixel_sprites;
+                pipeline
+                    .update_buffer(&self.device, &self.context, &[sprite])
+                    .unwrap();
+                pipeline
+                    .draw_range_with_texture(&self.context, &texture, batch, sampler, 0, 1)
+                    .unwrap();
+            } else {
+                let sprite = MonochromeSprite {
+                    order: 0,
+                    animation: SpriteAnimationId::NONE,
+                    tile,
+                    bounds,
+                    content_mask: ContentMask { bounds: full },
+                    color: Hsla::white(),
+                    transformation: TransformationMatrix::unit(),
+                    opacity_ramp: [0.; 4],
+                };
+                let pipeline = &mut self.pipelines.mono_sprites;
+                pipeline
+                    .update_buffer(&self.device, &self.context, &[sprite])
+                    .unwrap();
+                pipeline
+                    .draw_range_with_texture(&self.context, &texture, batch, sampler, 0, 1)
+                    .unwrap();
+            }
+            self.read()
+        }
+
+        fn read(&self) -> Vec<[u8; 3]> {
+            let staging =
+                Self::texture(&self.device, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ.0);
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            unsafe {
+                self.context.CopyResource(&staging, &self.target);
+                self.context
+                    .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                    .unwrap();
+                let pixels = (0..TARGET)
+                    .flat_map(|y| (0..TARGET).map(move |x| (x, y)))
+                    .map(|(x, y)| {
+                        let pixel = mapped
+                            .pData
+                            .cast::<u8>()
+                            .add(y * mapped.RowPitch as usize + x * 4);
+                        [*pixel.add(2), *pixel.add(1), *pixel]
+                    })
+                    .collect();
+                self.context.Unmap(&staging, 0);
+                pixels
+            }
+        }
+    }
+
+    /// Placements a word takes while it is sung: the row's spring and a held word's growth.
+    const PLACEMENTS: [(f32, f32); 6] = [
+        (10., 0.97),
+        (10.25, 1.),
+        (10., 1.02),
+        (10.5, 1.035),
+        (10.4, 1.3),
+        (10., 2.),
+    ];
+
+    #[test]
+    fn scaled_glyphs_do_not_show_their_atlas_neighbors() {
+        let Some(mut canvas) = GlyphCanvas::new() else {
+            return;
+        };
+        for subpixel in [false, true] {
+            let blank = canvas.surrounded(subpixel, |_, _| 0, 255);
+            for (origin, zoom) in PLACEMENTS {
+                let brightest = canvas
+                    .draw(blank, origin, zoom)
+                    .into_iter()
+                    .flatten()
+                    .max()
+                    .unwrap();
+                assert_eq!(
+                    brightest, 0,
+                    "subpixel: {subpixel}, origin: {origin}, zoom: {zoom}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn unscaled_glyphs_keep_their_exact_coverage() {
+        let Some(mut canvas) = GlyphCanvas::new() else {
+            return;
+        };
+        let coverage = |x: i32, y: i32| (255 - x * 9 - y * 7) as u8;
+        for subpixel in [false, true] {
+            let glyph = canvas.surrounded(subpixel, coverage, 0);
+            let pixels = canvas.draw(glyph, 10., 1.);
+            for (index, pixel) in pixels.into_iter().enumerate() {
+                let (x, y) = ((index % TARGET) as i32 - 10, (index / TARGET) as i32 - 10);
+                let inside = (0..GLYPH).contains(&x) && (0..GLYPH).contains(&y);
+                let expected = if inside { coverage(x, y) } else { 0 };
+                assert!(
+                    pixel.iter().all(|channel| channel.abs_diff(expected) <= 1),
+                    "subpixel: {subpixel}, ({x}, {y}) was {pixel:?}, expected {expected}"
+                );
+            }
+        }
+    }
+}
