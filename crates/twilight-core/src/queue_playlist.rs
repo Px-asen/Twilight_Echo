@@ -2,6 +2,7 @@
 use crate::{CoreError, CoreResult, TwilightRuntime};
 use serde_json::{Value, json};
 use twilight_db::QueueEntryView;
+use twilight_plugins::types::TwilightMediaProviderCapability as Capability;
 
 #[derive(Clone, Debug)]
 pub struct Target {
@@ -122,13 +123,15 @@ impl Provider {
     pub fn same_account(&self, other: &Self) -> bool {
         self.id == other.id && self.plugin == other.plugin && self.generation == other.generation
     }
-    async fn live(&self, rt: &TwilightRuntime) -> CoreResult<()> {
-        if rt
-            .plugin_manager()
+    /// Whether this list still belongs to the account that is signed in now.
+    pub async fn is_current(&self, rt: &TwilightRuntime) -> bool {
+        rt.plugin_manager()
             .account_generation(&self.plugin, &self.id)
             .await
-            != Some(self.generation)
-        {
+            == Some(self.generation)
+    }
+    async fn live(&self, rt: &TwilightRuntime) -> CoreResult<()> {
+        if !self.is_current(rt).await {
             return Err(CoreError::Conflict(
                 crate::i18n::pick(
                     rt.app().resolved_locale(),
@@ -157,6 +160,7 @@ impl Provider {
         let has = |method: &str| reg.supported_methods.iter().any(|m| m == method);
         let writable = has("fetchUserLibrary") && has("addTracksToPlaylist");
         let can_create = writable && has("createPlaylist");
+        let has_account = reg.capabilities.contains(&Capability::Login) && has("checkLogin");
         let generation = rt
             .plugin_manager()
             .account_generation(&reg.plugin_id, &reg.id)
@@ -178,18 +182,27 @@ impl Provider {
         };
         if writable {
             let result: CoreResult<Vec<Value>> = async {
-                let v = rt
-                    .plugin_manager()
-                    .invoke_account_provider(
+                let args = [json!(false)];
+                let read = |method, args| {
+                    rt.plugin_manager().invoke_account_provider(
                         &p.plugin,
                         &p.id,
                         p.generation,
-                        "fetchUserLibrary",
-                        &[json!(false)],
+                        method,
+                        args,
                     )
-                    .await?;
+                };
+                // The account only decides the order, so its failure does not hide the list.
+                let (v, profile) = tokio::join!(read("fetchUserLibrary", &args), async {
+                    if !has_account {
+                        return Some(Value::Null);
+                    }
+                    let auth = read("checkLogin", &[]).await.ok()?;
+                    (auth["loggedIn"] == true).then(|| auth["profile"].clone())
+                });
+                let v = v?;
                 p.live(rt).await?;
-                Ok(v["playlists"]
+                let mut rows: Vec<Value> = v["playlists"]
                     .as_array()
                     .ok_or_else(|| {
                         CoreError::Conflict(
@@ -204,7 +217,16 @@ impl Provider {
                     .iter()
                     .filter(|v| v["owned"] == true)
                     .cloned()
-                    .collect())
+                    .collect();
+                if let Some(profile) = profile {
+                    let _ = crate::hub::apply_saved_order(
+                        rt.app(),
+                        &p.id,
+                        &profile,
+                        &mut rows,
+                    );
+                }
+                Ok(rows)
             }
             .await;
             match result {

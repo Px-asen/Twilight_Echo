@@ -36,7 +36,7 @@ pub(super) async fn run_dock(
     p.update(c, |v, _, cx| {
         v.page.update(cx, |v, cx| {
             v.mv_surface = Some(video);
-            v.set_bar_reserve(96.);
+            v.set_bar_reserve(96., false);
             v.model.show_translation = true;
             v.model.movie.provider_id = "ncm".into();
             v.model.movie.quality_badge = "1080P".into();

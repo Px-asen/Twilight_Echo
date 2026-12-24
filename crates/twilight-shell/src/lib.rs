@@ -466,7 +466,6 @@ impl AppShellView {
                 vw,
                 vh,
                 player_bar.bounds,
-                player_bar.visualizer_stage_height_px > 0.0,
             );
             // The standard bar is centered inside a wider shell. Its queue
             // drawer aligns to that shell's right:18px, not the bar's edge.
@@ -910,26 +909,37 @@ impl Render for AppShellView {
             && self.model.playback.duration_sec.is_finite()
             && self.model.playback.duration_sec > 0.;
         let mut root = root
-            .on_mouse_move(move |ev, w, _cx| {
-                if let Some((start_x, start_w)) =
-                    *hifi_drag_move.lock().unwrap_or_else(|e| e.into_inner())
-                {
-                    let new_w =
-                        clamp_hifi_panel_width(start_w, start_x, ev.position.x.as_f32(), shell_vw);
-                    root_act_move.dispatch(&ShellAction::ResizeHifiPanel(new_w));
-                }
-                if player_bar::move_seek_drag(&seek_move, seek_enabled, ev.position.x.as_f32(), &root_act_move) {
-                    w.refresh();
-                }
-                if *vol_drag_move.lock().unwrap_or_else(|e| e.into_inner()) {
-                    if let Some(b) = *vol_bounds_move.lock().unwrap_or_else(|e| e.into_inner()) {
-                        let v = volume_from_vertical_pointer(
-                            ev.position.y.as_f32() - b.origin.y.as_f32(),
-                        );
-                        root_act_move.dispatch(&ShellAction::SetVolume(v));
+            // The volume and HiFi panels occlude the shell, so its own `on_mouse_move` goes
+            // quiet as soon as a drag is over them. Follow the pointer across the whole window.
+            .child(gpui::canvas(|_, _, _| (), move |_, _, w, _| {
+                w.on_mouse_event(move |ev: &gpui::MouseMoveEvent, phase, w, _cx| {
+                    if !phase.bubble() {
+                        return;
                     }
-                }
-            })
+                    if let Some((start_x, start_w)) =
+                        *hifi_drag_move.lock().unwrap_or_else(|e| e.into_inner())
+                    {
+                        let new_w =
+                            clamp_hifi_panel_width(start_w, start_x, ev.position.x.as_f32(), shell_vw);
+                        root_act_move.dispatch(&ShellAction::ResizeHifiPanel(new_w));
+                    }
+                    if player_bar::move_seek_drag(&seek_move, seek_enabled, ev.position.x.as_f32(), &root_act_move) {
+                        w.refresh();
+                    }
+                    // A release outside the window may never arrive; do not keep changing the volume.
+                    let volume_dragging = {
+                        let mut held = vol_drag_move.lock().unwrap_or_else(|e| e.into_inner());
+                        *held &= ev.dragging();
+                        *held
+                    };
+                    let track = *vol_bounds_move.lock().unwrap_or_else(|e| e.into_inner());
+                    if volume_dragging && let Some(b) = track {
+                        root_act_move.dispatch(&ShellAction::SetVolume(volume_from_vertical_pointer(
+                            (ev.position.y - b.top()).as_f32(),
+                        )));
+                    }
+                });
+            }).absolute())
             .capture_any_mouse_up(move |ev, w, _cx| {
                 if ev.button == MouseButton::Left {
                     *hifi_drag_up.lock().unwrap_or_else(|e| e.into_inner()) = None;

@@ -160,12 +160,10 @@ pub const MINI_PLAYER_WIDTH_INSET_PX: f32 = 24.0;
 
 /// Compact bottom-attached strip base height without visualizer stage (`72px`).
 pub const COMPACT_PLAYER_HEIGHT_PX: f32 = 72.0;
-/// Compact playing-page skyline visualizer stage height (`--te-compact-visualizer-height: 138px`).
-pub const COMPACT_VISUALIZER_STAGE_HEIGHT_PX: f32 = 138.0;
-/// Compact total height when visualizer stage is active on desktop (`216px = 138px + 78px`).
-pub const COMPACT_PLAYER_VISUALIZER_DESKTOP_HEIGHT_PX: f32 = 216.0;
-/// Compact total height when visualizer stage is active below `760px` (`174px`).
-pub const COMPACT_PLAYER_VISUALIZER_NARROW_HEIGHT_PX: f32 = 174.0;
+/// Strip above the compact controls for the playing page's spectrum: 44px bars plus a little air.
+pub const COMPACT_VISUALIZER_STAGE_HEIGHT_PX: f32 = 56.0;
+/// Compact total height while the spectrum is shown; the controls below it keep `78px`.
+pub const COMPACT_PLAYER_VISUALIZER_HEIGHT_PX: f32 = COMPACT_VISUALIZER_STAGE_HEIGHT_PX + 78.0;
 /// Compact top-edge progress hairline visible thickness (`2px`).
 pub const COMPACT_PROGRESS_LINE_HEIGHT_PX: f32 = 2.0;
 /// Compact top-edge progress seek hit band height (`9px`).
@@ -238,7 +236,7 @@ pub fn resolve_player_bar_presentation(
     }
 }
 
-/// All 14 rearrangeable controls assignable across left/center/right player bar regions (`src/shared/playerBarLayout.ts`).
+/// All 15 rearrangeable controls assignable across left/center/right player bar regions (`src/shared/playerBarLayout.ts`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PlayerBarControlId {
@@ -248,6 +246,7 @@ pub enum PlayerBarControlId {
     PlayPause,
     Time,
     Favorite,
+    AddToPlaylist,
     PlayMode,
     Volume,
     Queue,
@@ -258,7 +257,7 @@ pub enum PlayerBarControlId {
     ExitPlayingPage,
 }
 
-/// Ordered canonical slice of all 14 `PlayerBarControlId` values.
+/// Ordered canonical slice of all 15 `PlayerBarControlId` values.
 pub const ALL_PLAYER_BAR_CONTROLS: &[PlayerBarControlId] = &[
     PlayerBarControlId::Cover,
     PlayerBarControlId::TrackInfo,
@@ -266,6 +265,7 @@ pub const ALL_PLAYER_BAR_CONTROLS: &[PlayerBarControlId] = &[
     PlayerBarControlId::PlayPause,
     PlayerBarControlId::Time,
     PlayerBarControlId::Favorite,
+    PlayerBarControlId::AddToPlaylist,
     PlayerBarControlId::PlayMode,
     PlayerBarControlId::Volume,
     PlayerBarControlId::Queue,
@@ -309,6 +309,7 @@ impl Default for PlayerBarLayoutSettings {
                 center: vec![PlayerBarControlId::Transport],
                 right: vec![
                     PlayerBarControlId::Favorite,
+                    PlayerBarControlId::AddToPlaylist,
                     PlayerBarControlId::PlayMode,
                     PlayerBarControlId::Volume,
                     PlayerBarControlId::Queue,
@@ -333,6 +334,7 @@ impl Default for PlayerBarLayoutSettings {
                     PlayerBarControlId::Cover,
                     PlayerBarControlId::TrackInfo,
                     PlayerBarControlId::Favorite,
+                    PlayerBarControlId::AddToPlaylist,
                     PlayerBarControlId::MiniPlayer,
                 ],
                 center: vec![
@@ -578,11 +580,7 @@ pub fn resolve_player_bar_geometry(model: &ShellViewModel) -> PlayerBarGeometry 
         PlayerBarMode::Compact => {
             let visualizer_active = model.window.immersive && model.compact_visualizer_enabled;
             let height = if visualizer_active {
-                if vw <= BREAKPOINT_SHELL_COMPACT_PX {
-                    COMPACT_PLAYER_VISUALIZER_NARROW_HEIGHT_PX
-                } else {
-                    COMPACT_PLAYER_VISUALIZER_DESKTOP_HEIGHT_PX
-                }
+                COMPACT_PLAYER_VISUALIZER_HEIGHT_PX
             } else {
                 COMPACT_PLAYER_HEIGHT_PX
             };
@@ -1147,6 +1145,13 @@ fn control_icon_button(
                 "喜欢"
             }
         }
+        ShellAction::QueueAddEntryToPlaylist { .. } => {
+            if is_en {
+                "Add to playlist"
+            } else {
+                "加入歌单"
+            }
+        }
         ShellAction::CyclePlayMode => match slot {
             ThemeIconSlot::PlaybackListLoop => {
                 if is_en {
@@ -1249,6 +1254,9 @@ fn control_icon_button(
             vec!["icon-btn", "favorite-btn", "player-misc-icon"]
         }
         ShellAction::CyclePlayMode => vec!["ctrl-btn", "mode-btn-right", "player-misc-icon"],
+        ShellAction::QueueAddEntryToPlaylist { .. } => {
+            vec!["icon-btn", "add-to-playlist-btn", "player-misc-icon"]
+        }
         ShellAction::ToggleQueueDrawer => vec!["icon-btn", "track-menu-button"],
         ShellAction::ToggleHifiPanel => vec!["icon-btn", "player-misc-icon", "hifi-toggle-button"],
         ShellAction::OpenEqualizer => vec!["icon-btn", "equalizer-btn", "player-misc-icon"],
@@ -2121,6 +2129,35 @@ fn render_player_control(
                     .clone()
                     .map(ShellAction::ToggleOccurrenceFavorite)
                     .unwrap_or(ShellAction::ToggleFavorite),
+                actions.clone(),
+            ))
+        }
+        PlayerBarControlId::AddToPlaylist => {
+            // The picker works on a queue entry, and a live stream is not a song to keep.
+            let entry_id = model
+                .queue
+                .selected_entry_id
+                .clone()
+                .filter(|_| !is_empty && !pb.is_live)?;
+            Some(control_icon_button(
+                is_standard,
+                dark,
+                model.window.immersive,
+                custom_ink,
+                locale,
+                "pb-add-playlist",
+                ThemeIconSlot::LibraryAdd,
+                icon_px,
+                btn_box,
+                false,
+                ink,
+                accent,
+                chip_bg,
+                ShellAction::QueueAddEntryToPlaylist {
+                    queue_id: model.queue.queue_id.clone(),
+                    revision: model.queue.revision,
+                    entry_id,
+                },
                 actions.clone(),
             ))
         }

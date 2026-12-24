@@ -27,6 +27,8 @@ pub(super) struct Viewport {
     pub width: Option<f64>,
     pub height: Option<f64>,
     pub bar_height: f64,
+    /// The bar has no backing of its own, so lyrics must not run behind it.
+    pub bar_see_through: bool,
     revision: u64,
     last_key: Option<FrameKey>,
     moving: bool,
@@ -60,6 +62,10 @@ impl Viewport {
         self.revision = self.revision.wrapping_add(1);
         self.measured.clear();
         self.snap = true;
+    }
+    /// How much of the lyric box, which ends `bottom` above the window edge, such a bar covers.
+    fn covered(&self, bottom: f32) -> f32 {
+        if self.bar_see_through { (self.bar_height as f32 - bottom).max(0.) } else { 0. }
     }
     pub fn browsing(&self) -> bool {
         self.browse_until.is_some()
@@ -867,6 +873,7 @@ impl PlayingMusicView {
             })
             .when(g.stacked, |d| d.w_full());
         let head = css::surface(div().h(px(HEADER)).flex_none(), "div", &["lyrics-head"]);
+        let covered = px(self.viewport.covered(g.bottom));
         if let Some(message) = pending.filter(|_| m.lines.is_empty()) {
             // This status is the first child of the (non-flex) scroll viewport.
             // Its own 120px block centers the message; it does not fill the column.
@@ -887,7 +894,7 @@ impl PlayingMusicView {
                             .text_size(px(14.))
                             .text_color(rgba(0xffffff55))
                             .child(message),
-                    ), self.viewport.mask.clone()),
+                    ), self.viewport.mask.clone(), covered),
             ), lyric_css::column(&m.appearance, true)).into_any_element();
         }
         let weak = cx.weak_entity();
@@ -935,7 +942,7 @@ impl PlayingMusicView {
                 }
             }));
         let Some(layout) = &self.controller.last_layout else {
-            return lyric_css::surface(column.child(head).child(super::lyric_mask::wrap(css::surface(scroll, "div", &["lyrics-scroll"]), self.viewport.mask.clone())), lyric_css::column(&m.appearance, false)).into_any_element();
+            return lyric_css::surface(column.child(head).child(super::lyric_mask::wrap(css::surface(scroll, "div", &["lyrics-scroll"]), self.viewport.mask.clone(), covered)), lyric_css::column(&m.appearance, false)).into_any_element();
         };
         let h = self.viewport.height.unwrap_or_default();
         // CSS max-width belongs to the actual list box, including during measurement.
@@ -1102,7 +1109,7 @@ impl PlayingMusicView {
             scroll = scroll.child(super::interlude::Dots {top:y as f32, playing_motion:self.stage.full_motion});
         }
         scroll = scroll.child(lyric_css::surface(stage::audit("pm-lyrics-list", list).absolute(), css::semantic("div", &["lyrics-list"])));
-        lyric_css::surface(column.child(head).child(super::lyric_mask::wrap(css::surface(scroll, "div", &["lyrics-scroll"]), self.viewport.mask.clone())), lyric_css::column(&m.appearance, false)).into_any_element()
+        lyric_css::surface(column.child(head).child(super::lyric_mask::wrap(css::surface(scroll, "div", &["lyrics-scroll"]), self.viewport.mask.clone(), covered)), lyric_css::column(&m.appearance, false)).into_any_element()
     }
 }
 
@@ -1333,6 +1340,34 @@ mod tests {
         assert_eq!(stacked.cover, 180.);
         assert_eq!(stacked.cover_shift, 0.);
         assert_eq!(stage::StageGeometry::resolve(1920., 1000., true, &a).cover_shift, 0.);
+    }
+    #[test]
+    fn song_details_stay_above_the_player_bar() {
+        let a = LyricsAppearanceSettings::default();
+        for (h, bar) in [(692., 134.), (800., 134.), (883., 134.), (692., 72.), (1000., 72.)] {
+            for single in [false, true] {
+                let plain = stage::StageGeometry::resolve(1280., h, single, &a);
+                let g = plain.clear_player_bar(h, bar);
+                // The column is centred between the paddings, with its lift below it.
+                let height = g.cover + 180. + g.cover_lift;
+                let ends_at = (g.top + h - g.bottom + height) * 0.5 - g.cover_lift;
+                assert!(ends_at <= h - bar + 0.01, "{h} {bar} {single}: {ends_at}");
+                assert!(ends_at - g.cover - 180. >= g.top - 0.01, "{h} {bar} {single}");
+            }
+        }
+        // A window with room to spare looks as it did.
+        let roomy = stage::StageGeometry::resolve(1920., 1080., false, &a);
+        let g = roomy.clear_player_bar(1080., 134.);
+        assert_eq!((g.cover, g.cover_lift), (roomy.cover, 0.));
+    }
+    #[test]
+    fn lyrics_end_above_a_bar_they_would_show_through() {
+        let mut v = Viewport { bar_height: 134., ..Default::default() };
+        assert_eq!(v.covered(28.), 0.);
+        v.bar_see_through = true;
+        assert_eq!(v.covered(28.), 106.);
+        v.bar_height = 0.;
+        assert_eq!(v.covered(28.), 0.);
     }
     #[test]
     fn cover_is_centred_left_of_the_lyrics_at_every_resolution_and_scale() {
