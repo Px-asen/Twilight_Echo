@@ -105,7 +105,7 @@ impl TwilightDesktopApp {
         if rt.app().playback().native().is_none(){self.report_error("音频引擎不可用，无法开始播放".into(),cx);return;}
         let source=if self.search_library_target.is_some(){"search"}else{"library"};
         self.cancel_search_work();
-        let expected = rt.app().playback().snapshot();
+        let seen = rt.app().playback().try_snapshot();
         let request = self.search_request;
         self.start_view_play_request(request);
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -115,9 +115,14 @@ impl TwilightDesktopApp {
         gpui_tokio::Tokio::spawn(cx, async move {
             let result = tokio::task::spawn_blocking(move || {
                 let view=view()?;
-                let view = view.lock().map_err(|_| "曲库视图不可用".to_string())?;
+                // The pages read this view too, so release it before the audio opens.
+                let (rows, fence) = {
+                    let view = view.lock().map_err(|_| "曲库视图不可用".to_string())?;
+                    (view.query_window().clone(), view.query_fence())
+                };
+                let expected = seen.unwrap_or_else(|| app.playback().snapshot());
                 app.playback()
-                    .play_displayed_library(&expected, &view, selected, mode, source, &cancel)
+                    .play_displayed_library(&expected, &rows, &fence, selected, mode, source, &cancel)
                     .map(|_| ())
                     .map_err(|e| e.to_string())
             })

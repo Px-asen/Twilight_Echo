@@ -163,7 +163,7 @@ impl TwilightDesktopApp {
             cloud_library::Signal::Login => self.show_accounts(Some("ncm".into()), false, cx),
             cloud_library::Signal::PlayingChanged => {
                 if let Some(rt) = self.runtime.clone() {
-                    self.project_playback(&rt, &rt.app().playback().snapshot(), cx)
+                    self.refresh_playback(&rt, cx)
                 }
             }
         }

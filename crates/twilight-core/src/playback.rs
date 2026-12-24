@@ -246,6 +246,8 @@ pub struct PlaybackCoordinator {
     persistence: PlaybackWorkspacePersistence,
     maintainer: Mutex<Option<LibraryNativeQueueMaintainer>>,
     shared_snapshot: Mutex<Option<SharedPlaybackSnapshot>>,
+    /// Set while a switch waits for its audio to open. See [`Self::opening_snapshot`].
+    opening: Mutex<Option<PlaybackCoordinatorState>>,
     /// A rejected radio load stays selected for explicit retry, but cannot replace
     /// the last confirmed on-disk resume queue (CorePlaybackSession::uncertain).
     unconfirmed_radio_queue: Mutex<Option<String>>,
@@ -503,6 +505,7 @@ impl PlaybackCoordinator {
             podcast_progress: OnceLock::new(),
             maintainer: Mutex::new(None),
             shared_snapshot: Mutex::new(None),
+            opening: Mutex::new(None),
             unconfirmed_radio_queue: Mutex::new(None),
             play_mode: RwLock::new(settings.play_mode),
             clock: Mutex::new(PlaybackSessionClock::new(now)),

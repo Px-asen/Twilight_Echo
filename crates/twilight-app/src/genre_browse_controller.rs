@@ -65,7 +65,7 @@ impl TwilightDesktopApp {
             let weak = p.downgrade();
             let event = e.clone();
             let expected = matches!(e,Event::Call{op,..} if op=="play"||op=="unified")
-                .then(|| rt.app().playback().snapshot());
+                .then(|| rt.app().playback().try_snapshot());
             if matches!(event, Event::Changed) {
                 if app
                     .local_pages
@@ -102,7 +102,8 @@ impl TwilightDesktopApp {
                             return Err("读取已取消".into());
                         }
                         if op == "play" || op == "unified" {
-                            let prior = expected.ok_or("缺少播放请求")?;
+                            let seen = expected.ok_or("缺少播放请求")?;
+                            let prior = clicked_playback(&rt, seen).await;
                             return rt
                                 .play_genre_source(prior, reader, args, op == "unified", cancel)
                                 .await

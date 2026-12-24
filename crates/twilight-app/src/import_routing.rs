@@ -66,7 +66,7 @@ impl TwilightDesktopApp {
             }
             Signal::Playing => {
                 if let Some(r) = self.runtime.clone() {
-                    self.project_playback(&r, &r.app().playback().snapshot(), cx)
+                    self.refresh_playback(&r, cx)
                 }
             }
         }

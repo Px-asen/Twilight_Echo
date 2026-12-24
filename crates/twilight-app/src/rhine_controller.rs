@@ -278,7 +278,10 @@ impl TwilightDesktopApp {
         let (Some(rt), Some(view)) = (self.runtime.clone(), self.rhine.view.clone()) else {
             return;
         };
-        let state = rt.app().playback().snapshot();
+        // Keep the last frame while a song is still opening instead of waiting for it.
+        let Some(state) = rt.app().playback().try_shared_snapshot() else {
+            return;
+        };
         let entry = state.window.as_ref().and_then(|w| w.current.as_ref());
         if let Some(audio) = &self.rhine.audio {
             let transport =
@@ -424,7 +427,7 @@ impl TwilightDesktopApp {
                 RhinePlayback {
                     occurrence: entry.map(|e| e.entry_id.clone()),
                     current,
-                    clock: Some(state.clock),
+                    clock: Some(state.clock.clone()),
                     volume: state.volume as f32,
                     transition: transition.into(),
                 },

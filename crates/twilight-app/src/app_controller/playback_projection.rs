@@ -10,7 +10,31 @@ fn play_mode_kind(mode: PlaybackOrderMode) -> PlayModeKind {
     }
 }
 
+/// The playback state a click was made against. `seen` is missing if a song was still opening
+/// then: wait for that song here, off the UI thread, and let the click apply to it.
+pub(crate) async fn clicked_playback(
+    runtime: &Arc<TwilightRuntime>,
+    seen: Option<twilight_core::PlaybackCoordinatorState>,
+) -> twilight_core::PlaybackCoordinatorState {
+    if let Some(state) = seen {
+        return state;
+    }
+    let app = runtime.app().clone();
+    tokio::task::spawn_blocking(move || app.playback().snapshot())
+        .await
+        .unwrap_or_else(|_| runtime.app().playback().snapshot())
+}
+
 impl TwilightDesktopApp {
+    /// Shows the committed playback state now, or on the first tick after a song that is
+    /// still opening is ready.
+    pub(crate) fn refresh_playback(&mut self, runtime: &TwilightRuntime, cx: &mut Context<Self>) {
+        match runtime.app().playback().try_shared_snapshot() {
+            Some(state) => self.project_playback(runtime, &state, cx),
+            None => self.playback_stale = true,
+        }
+    }
+
     pub(crate) fn project_playback(
         &mut self,
         runtime: &TwilightRuntime,
@@ -23,17 +47,6 @@ impl TwilightDesktopApp {
         let display = self
             .audio_commands
             .presentation(state, runtime.app().playback().is_managed_cast());
-        // Rebind even on duplicate occurrences of one track. Do not query SQLite
-        // for a bookmark list on every playback clock tick.
-        if cx
-            .try_global::<twilight_shell::player_bar::HifiToolsBridge>()
-            .is_none_or(|b| {
-                b.bookmarks.occurrence_id.as_deref() != current.map(|e| e.entry_id.as_str())
-                    || b.bookmarks.revision != runtime.app().playback().bookmarks_revision()
-            })
-        {
-            self.sync_hifi_tools_bridge(cx);
-        }
         self.provider_library.update(cx, |v, cx| {
             v.playback(current.map(|e| (e.track_id.as_str(), e.position)), cx)
         });
@@ -51,6 +64,17 @@ impl TwilightDesktopApp {
                 .and_then(|entry| entry.snapshot_json.as_deref())
                 .and_then(|json| serde_json::from_str(json).ok())
                 .map(Arc::new);
+        }
+        // Rebind even on duplicate occurrences of one track. Do not query SQLite
+        // for a bookmark list on every playback clock tick.
+        if cx
+            .try_global::<twilight_shell::player_bar::HifiToolsBridge>()
+            .is_none_or(|b| {
+                b.bookmarks.occurrence_id.as_deref() != current.map(|e| e.entry_id.as_str())
+                    || b.bookmarks.revision != runtime.app().playback().bookmarks_revision()
+            })
+        {
+            self.sync_hifi_tools_bridge(cx);
         }
         let snapshot = self.projected_snapshot.clone();
         let (cover_url, revision) = covers.current_cover(track, snapshot.as_deref());
@@ -77,7 +101,9 @@ impl TwilightDesktopApp {
         // A confirmed play start can change only a recently-played album's order.
         // Read the small revision on transport transitions, not on every presentation tick.
         if state.clock.state == PlaybackTransportState::Playing
-            && (occurrence_changed || !self.shell.read(cx).model.playback.is_playing)
+            && (occurrence_changed
+                || self.playback_stale
+                || !self.shell.read(cx).model.playback.is_playing)
             && self.search_library_target.as_ref().is_some_and(|t| {
                 t.kind == twilight_core::twilight_db::collection_search::Kind::Albums
             })
@@ -477,6 +503,7 @@ impl TwilightDesktopApp {
         {
             self.sync_live_lyrics(current, cx);
         }
+        self.playback_stale = false;
     }
 
     pub(super) fn project_playback_clock(
@@ -501,7 +528,8 @@ impl TwilightDesktopApp {
             .as_ref()
             .and_then(|window| window.current.as_ref());
         let has_duration = clock.duration.is_finite() && clock.duration > 0.;
-        let metadata_changed = !model.hifi.tools_enabled
+        let metadata_changed = self.playback_stale
+            || !model.hifi.tools_enabled
             || model.playback.track_id.as_deref() != entry.map(|entry| entry.track_id.as_str())
             || model.queue.selected_entry_id.as_deref()
                 != entry.map(|entry| entry.entry_id.as_str())
