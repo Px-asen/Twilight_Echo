@@ -149,13 +149,23 @@ impl TwilightDesktopApp {
         if let Some(rt) = self.runtime.clone() {
             self.sync_runtime_views(&rt, window, cx);
             let playback = rt.app().playback().try_shared_snapshot();
+            let mut opening = None;
             if let Some(st) = &playback {
                 self.project_playback_clock(&rt, st, telemetry_due, Some(window), cx);
                 self.tick_movie_surface(&rt, st, window, cx);
+            } else {
+                // A switch holds the transport until its audio is open, which can take seconds.
+                // The song it selected is already known, so show that one meanwhile.
+                opening = rt.app().playback().opening_snapshot();
+                if let Some(st) = &opening {
+                    self.playback_stale = false;
+                    self.project_playback_clock(&rt, st, false, Some(window), cx);
+                    self.playback_stale = true;
+                }
             }
             // A busy transport can miss one snapshot. Keep the last projected state in that case.
             self.tick_audio_presentation(&rt, playback.as_deref(), now, telemetry_due, window, cx);
-            self.project_secondary_windows(playback.as_deref(), cx);
+            self.project_secondary_windows(playback.as_deref().or(opening.as_ref()), cx);
         } else {
             self.project_secondary_windows(None, cx);
         }

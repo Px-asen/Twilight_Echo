@@ -84,7 +84,7 @@ impl TwilightDesktopApp {
             let Some(mark) = scope.bookmark.clone() else {
                 return true;
             };
-            let expected = rt.app().playback().snapshot();
+            let seen = rt.app().playback().try_snapshot();
             let flag = cancel.clone();
             gpui_tokio::Tokio::spawn(cx, async move {
                 tokio::task::spawn_blocking(move || {
@@ -92,6 +92,7 @@ impl TwilightDesktopApp {
                         return Err("操作已取消".into());
                     }
                     let scope=context.library.as_ref().unwrap();
+                    let expected = seen.unwrap_or_else(|| rt.app().playback().snapshot());
                     rt.app()
                         .playback()
                         .play_displayed_bookmark(

@@ -567,7 +567,13 @@ impl TwilightDesktopApp {
     }
 
     pub(super) fn sync_cast_deck_bridge(&self, cx: &mut Context<Self>) {
-        let occurrence=self.runtime.as_ref().and_then(|r|r.app().playback().snapshot().window).and_then(|w|w.current).map(|e|e.entry_id);
+        // This runs on every tick, so never wait for a song that is still opening. The last
+        // known entry stands in: casting checks it again before it does anything.
+        let occurrence = match self.runtime.as_ref().map(|r| r.app().playback().try_shared_snapshot()) {
+            Some(Some(s)) => s.window.as_ref().and_then(|w| w.current.as_ref()).map(|e| e.entry_id.clone()),
+            Some(None) => cx.try_global::<CastDeckBridge>().and_then(|b| b.occurrence.clone()),
+            None => None,
+        };
         let can_cast = self.shell.read(cx).model.playback.track_id.is_some() && occurrence.is_some();
         let (mut devices, busy, mut target_name, error) = self
             .shared

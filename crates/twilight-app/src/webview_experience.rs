@@ -531,13 +531,15 @@ fn tick_mount(app:&mut TwilightDesktopApp,window:&mut Window,cx:&mut Context<Twi
                     if sess.permissions.iter().any(|p| p == "player:observe")
                         && let Some(rt) = runtime_opt.as_ref()
                     {
-                        let snap = rt.app().playback().snapshot();
-                        sess.last_player_rev = snap.clock.revision;
-                        sess.last_player_push = Instant::now();
-                        handle.send(WebViewHostCommand::PushEvent {
-                            event: "player".into(),
-                            value: build_player_state_dto(rt, &snap),
-                        });
+                        // If a song is still opening, the tick below sends the first state later.
+                        if let Some(snap) = rt.app().playback().try_shared_snapshot() {
+                            sess.last_player_rev = snap.clock.revision;
+                            sess.last_player_push = Instant::now();
+                            handle.send(WebViewHostCommand::PushEvent {
+                                event: "player".into(),
+                                value: build_player_state_dto(rt, &snap),
+                            });
+                        }
                     } else {
                         handle.send(WebViewHostCommand::PushEvent {
                             event: "player".into(),
@@ -705,8 +707,10 @@ fn tick_mount(app:&mut TwilightDesktopApp,window:&mut Window,cx:&mut Context<Twi
             }
 
             if let Some(rt) = runtime_opt.as_ref() {
-                if sess.permissions.iter().any(|p| p == "player:observe") {
-                    let snap = rt.app().playback().snapshot();
+                // While a song is still opening the page keeps its last state; the next tick updates it.
+                if sess.permissions.iter().any(|p| p == "player:observe")
+                    && let Some(snap) = rt.app().playback().try_shared_snapshot()
+                {
                     let elapsed_ms = sess.last_player_push.elapsed().as_millis();
                     if snap.clock.revision != sess.last_player_rev || elapsed_ms >= 250 {
                         if snap.clock.revision != sess.last_player_rev {

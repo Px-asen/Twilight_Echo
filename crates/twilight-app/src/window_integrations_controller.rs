@@ -279,7 +279,7 @@ impl TwilightDesktopApp {
             self.close_desktop_lyrics(cx);
         }
         if let Some(runtime) = self.runtime.clone() {
-            self.project_playback(&runtime, &runtime.app().playback().snapshot(), cx);
+            self.refresh_playback(&runtime, cx);
         }
     }
 
@@ -1489,7 +1489,7 @@ impl TwilightDesktopApp {
                         window.focus(&self.focus_handle, cx);
                     }
                     if let Some(runtime) = self.runtime.clone() {
-                        self.project_playback(&runtime, &runtime.app().playback().snapshot(), cx);
+                        self.refresh_playback(&runtime, cx);
                     }
                 }
             }
@@ -1518,7 +1518,7 @@ impl TwilightDesktopApp {
                         cx.notify();
                     });
                     if let Some(runtime) = self.runtime.clone() {
-                        self.project_playback(&runtime, &runtime.app().playback().snapshot(), cx);
+                        self.refresh_playback(&runtime, cx);
                     }
                 }
             }
@@ -1528,7 +1528,7 @@ impl TwilightDesktopApp {
                 result,
             } => {
                 if let Some(runtime) = self.runtime.clone() {
-                    self.project_playback(&runtime, &runtime.app().playback().snapshot(), cx);
+                    self.refresh_playback(&runtime, cx);
                 }
                 self.shell.update(cx, |shell, cx| {
                     shell.model.queue.busy = false;

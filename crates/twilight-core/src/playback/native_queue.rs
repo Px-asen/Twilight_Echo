@@ -39,6 +39,9 @@ impl PlaybackCoordinator {
         auto_play: bool,
         start_position_sec: f64,
     ) -> CoreResult<()> {
+        // A cast device answers separately and reports its own loading state.
+        let _opening = (!self.is_managed_cast())
+            .then(|| self.publish_opening(win, mode, auto_play, start_position_sec));
         self.sync_native_window_inner(win, mode, auto_play, start_position_sec, true)
     }
     pub(super) fn sync_native_window_inner(

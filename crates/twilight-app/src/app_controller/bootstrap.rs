@@ -236,6 +236,7 @@ impl TwilightDesktopApp {
             projected_entry: None,
             projected_snapshot: None,
             projected_has_duration: false,
+            playback_stale: false,
             projected_settings: None,
             projected_artwork_revision: None,
             last_loudness_progress: None,

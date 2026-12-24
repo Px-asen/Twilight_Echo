@@ -572,7 +572,7 @@ impl TwilightDesktopApp {
                 let Some(rt) = self.runtime.clone() else {
                     return;
                 };
-                let expect = rt.app().playback().snapshot();
+                let seen = rt.app().playback().try_snapshot();
                 m.result = None;
                 m.attempts = false;
                 m.error.clear();
@@ -583,6 +583,7 @@ impl TwilightDesktopApp {
                 self.release.cancel = Some(cancel.clone());
                 let events = self.event_queue.clone();
                 gpui_tokio::Tokio::spawn(cx, async move {
+                    let expect = clicked_playback(&rt, seen).await;
                     let res = rt
                         .play_release_source(expect, scope, id, unified, order, cancel)
                         .await

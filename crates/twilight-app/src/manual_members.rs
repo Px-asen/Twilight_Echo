@@ -550,7 +550,7 @@ impl TwilightDesktopApp {
                             s.refresh_library_view(cx);
                         }
                         if playing && let Some(r) = s.runtime.clone() {
-                            s.project_playback(&r, &r.app().playback().snapshot(), cx);
+                            s.refresh_playback(&r, cx);
                         }
                     }
                     Err(e) => s.report_error(e, cx),

@@ -301,6 +301,10 @@ name="keyboard_controls"
 required-features=["visual-tests"]
 
 [[example]]
+name="track_switch"
+required-features=["visual-tests"]
+
+[[example]]
 name="collection_grids"
 required-features=["visual-tests"]
 

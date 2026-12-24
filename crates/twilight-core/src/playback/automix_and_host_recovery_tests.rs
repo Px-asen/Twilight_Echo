@@ -2480,3 +2480,84 @@ fn runtime_scene_rules_update_syncs_dsp_orchestrator_on_tick() {
 
     app.prepare_shutdown().unwrap();
 }
+
+/// Holds every audio open until the test releases it, like a slow stream or device.
+struct HeldOpen {
+    entered: std::sync::mpsc::SyncSender<()>,
+    release: Mutex<std::sync::mpsc::Receiver<()>>,
+}
+impl InputProvider for HeldOpen {
+    fn open(&self, _source: &str) -> Option<Box<dyn tae::ffi::SeekableInputStream>> {
+        let _ = self.entered.try_send(());
+        let _ = self.release.lock().recv_timeout(std::time::Duration::from_secs(10));
+        None
+    }
+}
+
+#[test]
+fn a_switch_shows_its_target_and_never_blocks_readers_while_the_audio_opens() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = TwilightDb::open_in_memory().unwrap();
+    let tracks = ["first", "second"].map(|id| {
+        let wav = dir.path().join(format!("{id}.wav"));
+        write_test_wav(&wav);
+        TrackInput {
+            id: id.into(),
+            title: id.into(),
+            codec: "wav".into(),
+            duration: 4.0,
+            source: "local".into(),
+            file_path: wav.to_string_lossy().into_owned(),
+            ..Default::default()
+        }
+    });
+    upsert_tracks(&db, &tracks).unwrap();
+    let persistence = PlaybackWorkspacePersistence::new(
+        dir.path().join("playback-session.json"),
+        dir.path().join("queue-workspace.json"),
+    );
+    let mut settings = AppSettings::default();
+    settings.audio_output = tae::OutputBackend::from_wire("bridge-pcm");
+    settings.audio_device = "48000/2".into();
+    let engine = Arc::new(Engine::new().unwrap());
+    let stack = NativeAudioStack::from_engine(engine);
+    let coord = PlaybackCoordinator::new(db, Some(stack), persistence, &settings).unwrap();
+    let items = tracks.map(|track| QueueInsertItem {
+        track_id: track.id,
+        snapshot_json: None,
+    });
+    coord
+        .load_tracks(&items, 0, PlaybackOrderMode::Sequential, "test", true)
+        .unwrap();
+    assert!(coord.opening_snapshot().is_none());
+
+    let (entered, opening) = std::sync::mpsc::sync_channel(1);
+    let (release, held) = std::sync::mpsc::channel();
+    coord
+        .set_input_provider(Some(Arc::new(HeldOpen { entered, release: Mutex::new(held) })))
+        .unwrap();
+    std::thread::scope(|scope| {
+        let switch = scope.spawn(|| coord.next(true));
+        opening
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the switch opens its audio through the input provider");
+
+        assert!(coord.try_shared_snapshot().is_none(), "the switch still owns the transport");
+        assert!(coord.try_tools_state().is_none());
+        assert_eq!(coord.play_mode(), PlaybackOrderMode::Sequential);
+        let shown = coord.opening_snapshot().expect("the target is visible before it can play");
+        assert_eq!(shown.window.unwrap().current.unwrap().track_id, "second");
+        assert_eq!(shown.clock.track_id, "second");
+        assert_eq!(shown.clock.state, PlaybackTransportState::Playing);
+        assert_eq!(shown.clock.position, 0.0);
+
+        drop(release);
+        switch.join().unwrap().unwrap();
+    });
+    assert!(coord.opening_snapshot().is_none());
+    let (range, _) = coord.try_tools_state().unwrap();
+    let state = coord.snapshot();
+    let current = state.window.unwrap().current.unwrap();
+    assert_eq!(current.track_id, "second");
+    assert_eq!(range.occurrence_id, Some(current.entry_id));
+}
