@@ -107,6 +107,7 @@ impl TwilightDesktopApp {
         }
         let mut app = Self {
             focus_handle: cx.focus_handle(),
+            keyboard_focus: false,
             shell,
             local_pages: views.local_pages,
             artist_profile: views.artist_profile,

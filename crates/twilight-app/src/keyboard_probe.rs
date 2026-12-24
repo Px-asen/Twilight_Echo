@@ -267,6 +267,11 @@ pub fn run(out: PathBuf) -> anyhow::Result<()> {
                     send(h,key,repeat,cx)?;frame(h,cx).await?;
                     anyhow::ensure!(state(&rt)["index"]==1,"modified next advanced queue");
                 }
+                let playing=state(&rt)["playing"].clone();
+                held_button(h,cx)?;frame(h,cx).await?;
+                anyhow::ensure!(state(&rt)["index"]==1&&state(&rt)["playing"]!=playing,"Space after a click must play or pause once");
+                cases.push(json!({"case":"clicked-next-space-plays","state":state(&rt)}));
+                h.update(cx,|v,_,_|v.keyboard_focus=true)?;
                 held_button(h,cx)?;frame(h,cx).await?;
                 anyhow::ensure!(state(&rt)["index"]==2,"focused next did not advance once");
                 cases.push(json!({"case":"focused-next","state":state(&rt)}));
@@ -278,7 +283,7 @@ pub fn run(out: PathBuf) -> anyhow::Result<()> {
                 // A focused queue control owns Space; it must not also start the song.
                 super::live_route_probe::press(h,"pb-queue",false,cx).await?;
                 frame(h,cx).await?;
-                let before=h.update(cx,|v,_,cx|v.shell.read(cx).model.queue.open)?;
+                let before=h.update(cx,|v,_,cx|{v.keyboard_focus=true;v.shell.read(cx).model.queue.open})?;
                 send(h,"space",false,cx)?;frame(h,cx).await?;
                 anyhow::ensure!(h.update(cx,|v,_,cx|v.shell.read(cx).model.queue.open)?!=before);
                 anyhow::ensure!(state(&rt)["playing"]==false,"queue activation also played song");
