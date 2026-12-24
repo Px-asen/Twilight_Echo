@@ -124,6 +124,7 @@ impl Window {
                     "retained presentation produced no paint"
                 );
             }
+            self.snapshot_in_use.set(true);
             ScenePaintSnapshot(mem::take(&mut self.next_frame.scene))
         }));
         self.invalidator.set_phase(DrawPhase::Prepaint);
