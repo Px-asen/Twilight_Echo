@@ -30,6 +30,26 @@ fn key(v: &Value) -> String {
         .map(str::to_owned)
         .unwrap_or_else(|| v.to_string())
 }
+/// The saved order belongs to one account of one provider.
+fn order_key(provider: &str, profile: &Value) -> String {
+    let account = crate::provider_profile::account_id(profile).unwrap_or_else(|| "guest".into());
+    format!("{provider}:{account}")
+}
+/// Sorts `playlists` the way the listener arranged them in the library; new ones go last.
+pub(crate) fn apply_saved_order(
+    app: &crate::AppCore,
+    provider: &str,
+    profile: &Value,
+    playlists: &mut [Value],
+) -> CoreResult<()> {
+    let path = app.paths().data_dir.join("streaming-playlist-order.json");
+    let mut doc = orders(&path, app.resolved_locale())?;
+    if let Some(ids) = doc.remove(&order_key(provider, profile)) {
+        let by_id: BTreeMap<_, _> = ids.into_iter().enumerate().map(|(i, id)| (id, i)).collect();
+        playlists.sort_by_key(|v| by_id.get(&key(&v["id"])).copied().unwrap_or(usize::MAX));
+    }
+    Ok(())
+}
 use std::sync::{Arc, atomic::AtomicBool};
 use twilight_plugins::types::{
     TwilightMediaProviderCapability as Cap, TwilightMediaProviderRegistration as Provider,
@@ -64,11 +84,7 @@ impl ProviderLibrary {
         true
     }
     fn account(&self) -> String {
-        format!(
-            "{}:{}",
-            self.active.as_ref().map_or("", |p| &p.id),
-            crate::provider_profile::account_id(&self.profile).unwrap_or_else(|| "guest".into())
-        )
+        order_key(self.active.as_ref().map_or("", |p| &p.id), &self.profile)
     }
     pub fn move_playlist(&mut self, rt: &TwilightRuntime, from: &str, to: &str) {
         let index = |id: &str| self.playlists.iter().position(|p| key(&p["id"]) == id);
@@ -290,35 +306,17 @@ impl TwilightRuntime {
             lib.playlists.clear();
             lib.error = Some(e.to_string());
         }
-        if !lib.playlists.is_empty() {
-            match orders(
-                &self
-                    .app
-                    .paths()
-                    .data_dir
-                    .join("streaming-playlist-order.json"),
-                locale,
-            ) {
-                Ok(mut doc) => {
-                    if let Some(ids) = doc.remove(&lib.account()) {
-                        let by_id: BTreeMap<_, _> =
-                            ids.into_iter().enumerate().map(|(i, id)| (id, i)).collect();
-                        lib.playlists.sort_by_key(|v| {
-                            by_id.get(&key(&v["id"])).copied().unwrap_or(usize::MAX)
-                        });
-                    }
-                }
-                Err(_) => {
-                    lib.order_error = Some(
-                        crate::i18n::pick(
-                            locale,
-                            "无法读取已保存的顺序，当前使用默认顺序",
-                            "Unable to read saved order; using default order",
-                        )
-                        .into(),
-                    )
-                }
-            }
+        if !lib.playlists.is_empty()
+            && apply_saved_order(&self.app, &p.id, &lib.profile, &mut lib.playlists).is_err()
+        {
+            lib.order_error = Some(
+                crate::i18n::pick(
+                    locale,
+                    "无法读取已保存的顺序，当前使用默认顺序",
+                    "Unable to read saved order; using default order",
+                )
+                .into(),
+            )
         }
         Ok(lib)
     }

@@ -85,6 +85,7 @@ fn control(c: Control) -> (&'static str, &'static str, &'static str) {
         PlayPause => ("单独的播放按钮", "play", ""),
         Time => ("时间读数", "clock", ""),
         Favorite => ("收藏", "heart", "仅在当前来源支持收藏时出现"),
+        AddToPlaylist => ("加入歌单", "plus", "把正在播放的歌曲加入歌单"),
         PlayMode => ("播放顺序", "arrows-left-right", ""),
         Volume => ("音量", "speaker-high", ""),
         Queue => ("播放列表", "list", ""),
@@ -497,7 +498,7 @@ impl BarEditor {
             .child(label(title, note, p))
             .child(control);
         let target=match title{"播放条形态"=>Some("player-bar-mode"),"播放条可见性"=>Some("player-bar-visibility"),"播放页形态"=>Some("player-page-mode"),"播放页可见性"=>Some("player-page-visibility"),
-            "触发距离"=>Some("player-bar-threshold"),"收起延迟"=>Some("player-bar-delay"),"歌词页底部动态频谱"=>Some("compact-visualizer"),"编辑哪种形态"=>Some("player-bar-layout"),_=>None};
+            "触发距离"=>Some("player-bar-threshold"),"收起延迟"=>Some("player-bar-delay"),"歌词页底部动态频谱（仅紧凑形态）"=>Some("compact-visualizer"),"编辑哪种形态"=>Some("player-bar-layout"),_=>None};
         if let(Some(anchor),Some(target))=(&self.anchors,target){anchor.wrap(target,d)}else{d}
     }
     fn number(&self, key: Number, p: &BohrPalette, cx: &Context<Self>) -> Div {
@@ -670,11 +671,11 @@ impl BarEditor {
         body=body.child(self.disclosure("player-bar-behavior-details",details));
         let w = cx.entity().downgrade();
         body.child(self.following("bar-spectrum-row",self.setting(
-            "歌词页底部动态频谱",
+            "歌词页底部动态频谱（仅紧凑形态）",
             if self.staged {
                 ""
             } else {
-                "显示播放条上的动态频谱；关闭时停止频谱数据轮询。"
+                "播放页的播放条为紧凑形态时，在它上方显示动态频谱；标准和迷你形态没有频谱。关闭时停止频谱数据轮询。"
             },
             observed("bar-spectrum", div()).child(
                 BohrSwitch::new("bar-spectrum", b.spectrum).on_toggle(move |_, _, cx| {

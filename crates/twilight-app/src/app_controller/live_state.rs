@@ -318,16 +318,16 @@ impl TwilightDesktopApp {
         let geometry =
             twilight_shell::player_bar::resolve_player_bar_geometry(&self.shell.read(cx).model);
         let own_chrome = self.shell.read(cx).model.window.page_owns_chrome;
-        let reserve = if geometry.presentation.hidden
-            || own_chrome
-            || (geometry.presentation.auto_hide && !self.shell.read(cx).model.auto_hide_revealed)
-        {
+        let reserve = if geometry.presentation.hidden || own_chrome {
             0.
+        } else if geometry.presentation.auto_hide && !self.shell.read(cx).model.auto_hide_revealed {
+            // The spectrum stays on screen while the controls are tucked away.
+            geometry.visualizer_stage_height_px
         } else {
             geometry.bounds.height
         };
         self.playing_music
-            .update(cx, |p, _| p.set_bar_reserve(reserve));
+            .update(cx, |p, _| p.set_bar_reserve(reserve, geometry.visualizer_stage_height_px > 0.));
         let playing_stage = self.playing_music.read(cx);
         let stage_visible = self.shell.read(cx).model.window.immersive;
         let stage_visualizer = stage_visible && playing_stage.model.visualizer_open;

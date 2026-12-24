@@ -87,6 +87,55 @@ fn silent_wav(path: &Path, seconds: u32) -> anyhow::Result<()> {
     Ok(fs::write(path, audio)?)
 }
 
+/// The compact bar's spectrum has to leave the cover, the song details and the queue readable.
+async fn spectrum(h: H, rt: &TwilightRuntime, out: &Path, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    let saved = rt.app().settings().snapshot().player_bar;
+    let bar = |spectrum: bool| serde_json::json!({"mode":"compact","modeSource":"user","visibility":"visible","playingPageMode":"inherit",
+        "playingPageVisibility":"inherit","compactVisualizerEnabled":spectrum});
+    let show = |value: Option<serde_json::Value>, cx: &mut AsyncApp| -> anyhow::Result<()> {
+        rt.app().update_settings(|s| s.player_bar = value)?;
+        h.update(cx, |app, _, cx| app.sync_shell_chrome(cx))?;
+        Ok(())
+    };
+    let shot = |name: &str, cx: &mut AsyncApp| {
+        // A hidden window does not poll the analyzer, so paint a fixed spectrum.
+        h.update(cx, |app, _, cx| {
+            app.shell.update(cx, |shell, _| {
+                shell.model.playback.is_playing = true;
+                shell.model.playback.spectrum = (0..256).map(|i| 0.9 - i as f32 / 400.).collect();
+            });
+        })?;
+        cx.update_window(h.into(), |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            window.render_to_image()?.save(out.join(format!("{name}.png")))?;
+            let audit = cx.global::<twilight_ui::audit::NativeUiAudit>();
+            let bounds: std::collections::BTreeMap<_, _> = audit.elements.iter()
+                .filter(|(id, _)| id.starts_with("playing-") || id.starts_with("pb-") || id.starts_with("queue-")).collect();
+            fs::write(out.join(format!("{name}.json")), serde_json::to_vec_pretty(&bounds)?)?;
+            Ok::<_, anyhow::Error>(())
+        })?
+    };
+    for enabled in [true, false] {
+        let name = if enabled { "spectrum" } else { "no-spectrum" };
+        show(Some(bar(enabled)), cx)?;
+        frame(h, cx).await?;
+        let model = h.update(cx, |app, _, cx| {
+            let model = &app.shell.read(cx).model;
+            (model.player_bar_mode, model.compact_visualizer_enabled)
+        })?;
+        anyhow::ensure!(model == (twilight_shell::player_bar::PlayerBarMode::Compact, enabled), "{name}: {model:?}");
+        shot(name, cx)?;
+        click(h, "pb-queue", cx)?;
+        frame(h, cx).await?;
+        shot(&format!("{name}-queue"), cx)?;
+        click(h, "pb-queue", cx)?;
+        frame(h, cx).await?;
+    }
+    show(saved, cx)?;
+    frame(h, cx).await
+}
+
 async fn exercise(profile: tempfile::TempDir, out: PathBuf, cx: &mut AsyncApp) -> anyhow::Result<()> {
     let rt = TwilightRuntime::new(twilight_core::TwilightRuntimeConfig::isolated(profile.path(), None))?;
     let bridge = OutputConfig {
@@ -150,6 +199,7 @@ async fn exercise(profile: tempfile::TempDir, out: PathBuf, cx: &mut AsyncApp) -
         }
     }
     expect(h, &rt, "1-classic", Classic, false, &out, cx)?;
+    spectrum(h, &rt, &out, cx).await?;
 
     // The third round button of the classic page.
     press(h, 162., 76., cx)?;

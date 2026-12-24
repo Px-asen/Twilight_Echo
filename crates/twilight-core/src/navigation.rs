@@ -2138,7 +2138,7 @@ pub fn builtin_settings_search_index() -> Vec<SettingsSearchEntry> {
         (
             "compact-visualizer",
             SettingsSection::Interface,
-            "歌词页底部动态频谱",
+            "歌词页底部动态频谱（仅紧凑形态）",
             "外观 主题 界面 频谱 底栏 性能 动态 可视化",
             None,
         ),
@@ -2350,7 +2350,7 @@ pub fn builtin_settings_search_index_for(locale: AppLocale) -> Vec<SettingsSearc
             "download-lyrics" => "Save lyrics sidecar file",
             "personal-backup" => "Personal data backup & migration",
             "mini-player" => "Mini Player",
-            "compact-visualizer" => "Compact lyrics spectrum",
+            "compact-visualizer" => "Lyrics page bottom spectrum (Compact bar only)",
             "dsd-compatible-route" => "DSD compatibility routing",
             "playback-policy" => "Continuous playback policy",
             "buffer-size" => "Buffer size",

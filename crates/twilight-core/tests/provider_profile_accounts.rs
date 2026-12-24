@@ -1,6 +1,10 @@
 use serde_json::json;
 use std::{fs, sync::{Arc, atomic::AtomicBool}};
-use twilight_core::{TwilightRuntime, TwilightRuntimeConfig};
+use twilight_core::{
+    PlaybackOrderMode, TwilightRuntime, TwilightRuntimeConfig,
+    queue_playlist::{Provider, Target},
+    twilight_db::queue::{QueueInsertItem, read_queue_page},
+};
 
 #[tokio::test]
 async fn aliased_account_ids_keep_playlist_orders_separate_across_sign_ins() {
@@ -9,12 +13,13 @@ async fn aliased_account_ids_keep_playlist_orders_separate_across_sign_ins() {
     let plugin = "com.example.profile-aliases";
     let dir = plugins.join(plugin);
     fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("plugin.json"), json!({"id":plugin,"version":"1.0.0","name":"Profile aliases","description":"Offline profile fixture","author":"Twilight QA","license":"MIT","main":"index.mjs","type":["provider"],"permissions":["network","library:read"],"engines":{"twilightEcho":">=0.20.0"},"apiVersion":4}).to_string()).unwrap();
+    fs::write(dir.join("plugin.json"), json!({"id":plugin,"version":"1.0.0","name":"Profile aliases","description":"Offline profile fixture","author":"Twilight QA","license":"MIT","main":"index.mjs","type":["provider"],"permissions":["network","library:read","library:write"],"engines":{"twilightEcho":">=0.20.0"},"apiVersion":4}).to_string()).unwrap();
     fs::write(dir.join("index.mjs"), r#"let who=null; export async function activate(ctx) {
       await ctx.twilight.providers.register({id:'profile-aliases',name:'Profile aliases',capabilities:['login','library','playlist'],
         async checkLogin(){return {loggedIn:who!==null,profile:who===null?null:{id:who,nickname:who,avatar:'https://example.test/'+who+'.png'}}},
         async loginWithServer(_url,name){who=name;return {loggedIn:true}},async logout(){who=null},
-        async fetchUserLibrary(){return {playlists:[{id:'one',name:'First'},{id:'two',name:'Second'},{id:'three',name:'Third'}]}},
+        async fetchUserLibrary(){return {playlists:[{id:'one',name:'First',owned:true},{id:'two',name:'Second',owned:true},{id:'three',name:'Third',owned:true}]}},
+        async addTracksToPlaylist(){return true},
         async fetchPlaylistTracks(){return []}
       });
     }"#).unwrap();
@@ -27,6 +32,14 @@ async fn aliased_account_ids_keep_playlist_orders_separate_across_sign_ins() {
     rt.set_plugin_enabled(plugin, true).await.unwrap();
     let manager = rt.plugin_manager();
     let source = "profile-aliases";
+    let track = QueueInsertItem {
+        track_id: format!("{source}:song"),
+        snapshot_json: Some(json!({"title":"Song","source":source}).to_string()),
+    };
+    let queue = rt.app().playback().load_tracks(&[track], 0, PlaybackOrderMode::Sequential, "test", false).unwrap().window.unwrap().queue;
+    let entry = read_queue_page(rt.app().db(), &queue.id, 0, 1).unwrap().items.remove(0);
+    let target = Target::capture(&rt, &queue.id, queue.revision, &entry.entry_id).unwrap();
+    let mut earlier: Option<Provider> = None;
     for (account, from, expected) in [
         ("North", Some("two"), vec!["two","one","three"]),
         ("South", Some("three"), vec!["three","one","two"]),
@@ -44,6 +57,14 @@ async fn aliased_account_ids_keep_playlist_orders_separate_across_sign_ins() {
             library = rt.provider_library(Some(source.into()), false, Arc::new(AtomicBool::new(false))).await.unwrap();
         }
         assert_eq!(library.playlists.iter().map(|p|p["id"].as_str().unwrap()).collect::<Vec<_>>(), expected);
+        // "Add to playlist" offers the same order, and never an earlier account's list.
+        if let Some(earlier) = &earlier {
+            assert!(!earlier.is_current(&rt).await);
+        }
+        let picker = Provider::load(&rt, &target).await.unwrap().unwrap();
+        assert_eq!(picker.playlists.iter().map(|p|p["id"].as_str().unwrap()).collect::<Vec<_>>(), expected);
+        assert!(picker.is_current(&rt).await);
+        earlier = Some(picker);
         manager.invoke_provider(plugin, source, "logout", &[], None).await.unwrap();
     }
     let saved: serde_json::Value = serde_json::from_slice(&fs::read(rt.app().paths().data_dir.join("streaming-playlist-order.json")).unwrap()).unwrap();

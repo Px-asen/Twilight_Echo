@@ -630,7 +630,7 @@ pub fn localized_search_title(item: &SettingsSearchItem, locale: crate::UiLocale
         "download-lyrics" => "Save Lyrics File",
         "personal-backup" => "Personal Data Backup & Migration",
         "mini-player" => "Mini Player",
-        "compact-visualizer" => "Now Playing Bottom Spectrum",
+        "compact-visualizer" => "Now Playing Bottom Spectrum (Compact Bar Only)",
         "dsd-compatible-route" => "DSD Compatibility Routing",
         "dsd-route-backend" => "Routing Backend",
         "dsd-route-device" => "Routing Device",

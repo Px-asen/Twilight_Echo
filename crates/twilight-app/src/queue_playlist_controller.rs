@@ -14,10 +14,15 @@ pub(super) struct State {
     target: Option<Target>,
     provider: Option<Provider>,
     created: Option<(String, Value)>,
+    /// The last list each source returned, shown at once while a fresh one is read.
+    known: std::collections::BTreeMap<String, Provider>,
 }
 #[derive(Clone, Debug)]
 pub enum Event {
-    Opened(u64, Result<(Target, Vec<QueueLocalPlaylistRow>), String>),
+    Opened(
+        u64,
+        Result<(Target, Vec<QueueLocalPlaylistRow>, Option<Provider>), String>,
+    ),
     Provider(u64, u64, Result<Option<Provider>, String>),
     Written {
         epoch: u64,
@@ -144,12 +149,14 @@ impl TwilightDesktopApp {
             cx.notify();
         });
         let events = self.event_queue.clone();
+        let mut known = self.queue_playlist.known.clone();
         gpui_tokio::Tokio::spawn(cx, async move {
+            let reader = rt.clone();
             let result = tokio::task::spawn_blocking(move || -> Result<_, String> {
-                let target = Target::capture(&rt, &queue_id, revision as i64, &entry_id)
+                let target = Target::capture(&reader, &queue_id, revision as i64, &entry_id)
                     .map_err(|e| e.to_string())?;
                 let rows = twilight_core::twilight_db::queue_playlist::destinations(
-                    rt.app().db(),
+                    reader.app().db(),
                     &target.entry.track_id,
                 )
                 .map_err(|e| e.to_string())?
@@ -166,6 +173,19 @@ impl TwilightDesktopApp {
             .await
             .map_err(|e| e.to_string())
             .and_then(|r| r);
+            let result: Result<(Target, Vec<_>), String> = result;
+            let result = match result {
+                Ok((target, rows)) => {
+                    let mut last = target.source().and_then(|source| known.remove(&source));
+                    if let Some(provider) = &last
+                        && !provider.is_current(&rt).await
+                    {
+                        last = None;
+                    }
+                    Ok((target, rows, last))
+                }
+                Err(e) => Err(e),
+            };
             push_event(
                 &events,
                 AppEvent::QueuePlaylist(Event::Opened(epoch, result)),
@@ -208,22 +228,23 @@ impl TwilightDesktopApp {
                     cx.notify();
                 });
                 match result {
-                    Ok((target, rows)) => {
+                    Ok((target, rows, last)) => {
                         self.dialogs_host.update(cx, |d, cx| {
                             d.model.active_dialog = Some(DialogKind::QueueAddToPlaylist);
                             let m = &mut d.model.queue_add_to_playlist;
                             m.target_label = target.label();
                             m.local_playlists = rows;
                             m.busy_target = None;
-                            m.provider =
+                            m.provider = last.as_ref().map(provider_view).or_else(|| {
                                 target.source().map(|name| QueueAddToPlaylistProviderView {
                                     name,
-                                    loading: true,
                                     ..Default::default()
-                                });
+                                })
+                            });
                             cx.notify();
                         });
                         self.queue_playlist.target = Some(target);
+                        self.queue_playlist.provider = last;
                         self.reload_queue_provider(cx);
                     }
                     Err(e) => {
@@ -239,15 +260,23 @@ impl TwilightDesktopApp {
                 if epoch == self.queue_playlist.epoch && request == self.queue_playlist.request =>
             {
                 match result {
-                    Ok(provider) => {
-                        if !self
+                    Ok(mut provider) => {
+                        let shown = self
                             .queue_playlist
                             .provider
-                            .as_ref()
-                            .zip(provider.as_ref())
-                            .is_some_and(|(old, new)| old.same_account(new))
-                        {
-                            self.queue_playlist.created = None;
+                            .take()
+                            .zip(provider.as_mut())
+                            .filter(|(old, new)| old.same_account(new));
+                        match shown {
+                            // A failed refresh keeps the list that is already on screen.
+                            Some((old, new)) if new.error.is_some() => {
+                                new.playlists = old.playlists;
+                            }
+                            Some(_) => {}
+                            None => self.queue_playlist.created = None,
+                        }
+                        if let Some(p) = provider.as_ref().filter(|p| p.error.is_none()) {
+                            self.queue_playlist.known.insert(p.id.clone(), p.clone());
                         }
                         self.dialogs_host.update(cx, |d, cx| {
                             d.model.queue_add_to_playlist.provider =

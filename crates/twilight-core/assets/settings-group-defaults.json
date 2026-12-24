@@ -27,6 +27,7 @@
           ],
           "right": [
             "favorite",
+            "addToPlaylist",
             "playMode",
             "volume",
             "queue",
@@ -53,6 +54,7 @@
             "cover",
             "trackInfo",
             "favorite",
+            "addToPlaylist",
             "miniPlayer"
           ],
           "center": [
