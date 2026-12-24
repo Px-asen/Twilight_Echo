@@ -39,7 +39,7 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, BufReader, ReadHalf};
+use tokio::io::ReadHalf;
 use tokio::process::Child;
 use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -1188,7 +1188,22 @@ pub struct IsolatedPluginWorker {
     job: Arc<StdMutex<Option<win32::PluginWorkerJob>>>,
     reader_task: StdMutex<Option<JoinHandle<()>>>,
     writer_task: StdMutex<Option<JoinHandle<()>>>,
-    stderr_task: StdMutex<Option<JoinHandle<()>>>,
+}
+
+/// Keeps the last 64 redacted stderr lines, reading until the worker closes the pipe.
+fn collect_stderr_tail(stderr: impl std::io::Read, tail: &StdMutex<VecDeque<String>>) {
+    use std::io::BufRead as _;
+    let mut reader = std::io::BufReader::new(stderr);
+    let mut line = Vec::new();
+    while reader.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
+        let red = redact_sensitive_text(String::from_utf8_lossy(&line).trim_end_matches(['\r', '\n']));
+        line.clear();
+        let mut g = tail.lock().unwrap();
+        if g.len() >= 64 {
+            g.pop_front();
+        }
+        g.push_back(red);
+    }
 }
 
 impl Drop for IsolatedPluginWorker {
@@ -1204,9 +1219,6 @@ impl Drop for IsolatedPluginWorker {
             h.abort();
         }
         if let Some(h) = self.writer_task.lock().unwrap().take() {
-            h.abort();
-        }
-        if let Some(h) = self.stderr_task.lock().unwrap().take() {
             h.abort();
         }
     }
@@ -1260,6 +1272,11 @@ impl IsolatedPluginWorker {
             win32::PluginWorkerJob::create(mem_cap).ok()
         };
 
+        // Not `Stdio::piped()`: that pipe is opened for overlapped I/O, and tokio reads it as
+        // a plain file. A read that wakes before it completes then aborts the whole app.
+        let (stderr_reader, stderr_writer) = std::io::pipe()
+            .map_err(|e| PluginError::Runtime(format!("failed creating worker stderr pipe: {e}")))?;
+
         let mut cmd = tokio::process::Command::new(host_exe);
         cmd.arg("--pipe")
             .arg(&pipe_name)
@@ -1267,7 +1284,7 @@ impl IsolatedPluginWorker {
             .arg(std::process::id().to_string())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::piped())
+            .stderr(stderr_writer)
             .kill_on_drop(true);
 
         #[cfg(windows)]
@@ -1282,6 +1299,8 @@ impl IsolatedPluginWorker {
                 host_exe.display()
             ))
         })?;
+        // The command owns our copy of the write end; the reader only sees EOF without it.
+        drop(cmd);
         let pid = child.id().unwrap_or(0);
 
         #[cfg(windows)]
@@ -1297,20 +1316,14 @@ impl IsolatedPluginWorker {
         }
 
         let stderr_tail = Arc::new(StdMutex::new(VecDeque::with_capacity(64)));
-        let stderr_task = child.stderr.take().map(|stderr| {
-            let tail = stderr_tail.clone();
-            tokio::spawn(async move {
-                let mut lines = BufReader::new(stderr).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    let red = redact_sensitive_text(&line);
-                    let mut g = tail.lock().unwrap();
-                    if g.len() >= 64 {
-                        g.pop_front();
-                    }
-                    g.push_back(red);
-                }
+        // Blocking reads, so a thread of its own. It ends when the worker closes stderr.
+        std::thread::Builder::new()
+            .name("plugin-worker-stderr".into())
+            .spawn({
+                let tail = stderr_tail.clone();
+                move || collect_stderr_tail(stderr_reader, &tail)
             })
-        });
+            .map_err(|e| PluginError::Runtime(format!("failed starting worker stderr reader: {e}")))?;
 
         // Connect Named Pipe / Unix Socket raced against premature child exit
         #[cfg(windows)]
@@ -1506,7 +1519,6 @@ impl IsolatedPluginWorker {
             job: Arc::clone(&job_arc),
             reader_task: StdMutex::new(None),
             writer_task: StdMutex::new(Some(writer_task)),
-            stderr_task: StdMutex::new(stderr_task),
         });
 
         let reader_handle = tokio::spawn(run_parent_reader_loop(
@@ -1809,9 +1821,6 @@ impl IsolatedPluginWorker {
             h.abort();
         }
         if let Some(h) = self.writer_task.lock().unwrap().take() {
-            h.abort();
-        }
-        if let Some(h) = self.stderr_task.lock().unwrap().take() {
             h.abort();
         }
     }
@@ -2985,6 +2994,55 @@ mod tests {
     use super::*;
     use crate::types::TwilightMediaProviderRegistration;
     use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn stderr_tail_keeps_the_last_lines_and_survives_invalid_utf8() {
+        let mut input: Vec<u8> = (0..70).flat_map(|i| format!("line {i}\r\n").into_bytes()).collect();
+        input.extend_from_slice(b"\xff bad\nunterminated");
+        let tail = StdMutex::new(VecDeque::new());
+        collect_stderr_tail(&input[..], &tail);
+        let tail = tail.into_inner().unwrap();
+        assert_eq!(tail.len(), 64);
+        assert_eq!(tail[0], "line 8");
+        assert_eq!(tail[61], "line 69");
+        assert_eq!(tail[62], "\u{fffd} bad");
+        assert_eq!(tail[63], "unterminated");
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn stderr_reader_ends_when_the_child_exits_or_is_killed() {
+        for (command, expected) in [("echo oops 1>&2", vec!["oops"]), ("echo up 1>&2 & pause", vec!["up"])] {
+            let (reader, writer) = std::io::pipe().unwrap();
+            let (stdin, _keep_open) = std::io::pipe().unwrap();
+            let mut cmd = tokio::process::Command::new("cmd");
+            cmd.args(["/d", "/c", command]).stdin(stdin).stdout(Stdio::null()).stderr(writer);
+            let mut child = cmd.spawn().unwrap();
+            drop(cmd);
+            let tail = Arc::new(StdMutex::new(VecDeque::new()));
+            let thread = std::thread::spawn({
+                let tail = tail.clone();
+                move || collect_stderr_tail(reader, &tail)
+            });
+            tokio::time::timeout(Duration::from_secs(20), async {
+                while tail.lock().unwrap().is_empty() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("no stderr line arrived");
+            let _ = child.kill().await;
+            tokio::time::timeout(Duration::from_secs(20), async {
+                while !thread.is_finished() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("the reader outlived the child");
+            let lines: Vec<_> = tail.lock().unwrap().iter().map(|l| l.trim().to_owned()).collect();
+            assert_eq!(lines, expected);
+        }
+    }
 
     #[derive(Default)]
     struct SpyHostServices {
