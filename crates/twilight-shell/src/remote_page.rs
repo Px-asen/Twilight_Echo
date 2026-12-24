@@ -250,6 +250,7 @@ pub fn keyboard<E: InteractiveElement>(element: E, page: &Rc<RemotePage>) -> E {
 /// The page itself. `focus` must be tracked by the element given to [`keyboard`].
 pub fn picture(page: &Rc<RemotePage>, focus: &FocusHandle, window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
     page.receive(cx);
+    twilight_ui::settings_text_input::own_plain_keys(focus, cx);
     let key = SharedString::from(format!("remote-page-{:p}", Arc::as_ptr(&page.view)));
     window.use_keyed_state(key, cx, |_, cx: &mut Context<Task<()>>| {
         let (view, surface) = (page.view.clone(), page.surface.clone());

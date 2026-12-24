@@ -411,6 +411,8 @@ pub struct TwilightDesktopApp {
     pub(crate) removal: library_removal::State,
     removal_return_focus:Option<FocusHandle>,
     pub(crate) focus_handle: FocusHandle,
+    /// Focus was last moved with Tab or the arrow keys, not left behind by a click.
+    pub(crate) keyboard_focus: bool,
     pub(crate) shell: Entity<AppShellView>,
     pub(crate) local_pages: Entity<LocalPagesView>,
     pub(crate) artist_profile:Entity<crate::artist_profile_controller::Profile>,

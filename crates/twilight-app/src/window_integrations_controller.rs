@@ -1259,7 +1259,34 @@ impl TwilightDesktopApp {
             if !ev.is_held && self.shortcut_enabled("closeWindow") {
                 self.handle_shell_action(ShellAction::WindowClose, window, cx);
             }
+            return;
         }
+        match ev.keystroke.key.as_str() {
+            "tab" | "up" | "down" | "left" | "right" | "home" | "end" | "pageup" | "pagedown" => {
+                self.keyboard_focus = true;
+            }
+            // A click leaves its button or list focused, and that control would swallow the next
+            // Space. Only a control reached from the keyboard keeps Space for itself.
+            "space" if !modifiers.modified() && !self.keyboard_focus && self.space_plays(window, cx) => {
+                window.prevent_default();
+                cx.stop_propagation();
+                if !ev.is_held {
+                    self.toggle_play_pause(cx);
+                    cx.notify();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn space_plays(&self, window: &Window, cx: &App) -> bool {
+        self.shortcut_enabled("playbackSpace")
+            && !self.rhine.active
+            && self.lyric_editor.is_none()
+            && !(self.sdk_collection.is_some() && self.shared.lock().is_ok_and(|s| s.active_tool.is_none()))
+            && !self.welcome_active()
+            && self.dialogs_host.read(cx).model.active_dialog.is_none()
+            && !twilight_ui::settings_text_input::takes_plain_keys(window, cx)
     }
 
     fn shortcut_enabled(&self, id: &str) -> bool {

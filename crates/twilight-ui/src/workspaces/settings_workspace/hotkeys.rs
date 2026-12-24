@@ -58,6 +58,7 @@ impl HotkeysRecorderState {
         let mut subscriptions = Vec::with_capacity(2*EDITABLE_BINDINGS.len());
         for &(key, _) in EDITABLE_BINDINGS {
             let fh = cx.focus_handle().tab_stop(true);
+            crate::settings_text_input::own_plain_keys(&fh, cx);
             subscriptions.push(cx.on_focus(&fh,window,|_,window,_| window.refresh()));
             let sub = cx.on_blur(&fh,window,|_,window,_| window.refresh());
             focus_handles.insert(key.to_string(), fh);
