@@ -7,11 +7,15 @@ use twilight_plugins::runtime::host_api::async_trait_shim::BoxFuture;
 use twilight_plugins::{
     HostServices, NcmGatewayConfig, PluginIsolationMode, PluginManager, PluginManagerConfig,
     PluginStatePersistence, ProxyAwareHttpClient, PureRustNcmGateway, QQMUSIC_PLUGIN_ID,
-    TwilightPluginStatus, inspect_manifest_compatibility, mv_media::RecordingSource,
+    TwilightPluginStatus, inspect_manifest_compatibility, is_adapted_plugin_version, mv_media::RecordingSource,
     runtime::official_bili_fixture::qq_test_device,
 };
 
 const BILI: &str = "com.twilightecho.provider.bilibili";
+const KUGOU: &str = "com.twilightecho.provider.kugou";
+const YTM: &str = "com.twilightecho.provider.ytmusic";
+/// Reviewed and pinned, but not in the bundled index until it is published.
+const NEXT_QQ: &str = "0.4.11";
 
 struct OfflineLogin;
 impl HostServices for OfflineLogin {
@@ -56,9 +60,12 @@ async fn market_packages_activate_and_stream_in_isolated_workers() {
     let manager = isolated_manager(root);
     let index: Value =
         serde_json::from_str(include_str!("../../../resources/plugin-index/plugins.json")).unwrap();
-    for (id, provider, package) in [
-        (BILI, "bili", "bilibili"),
-        (QQMUSIC_PLUGIN_ID, "qq", "qqmusic"),
+    for (id, provider, package, unpublished) in [
+        (BILI, "bili", "bilibili", None),
+        (KUGOU, "kugou", "kugou", None),
+        (YTM, "ytm", "ytmusic", None),
+        (QQMUSIC_PLUGIN_ID, "qq", "qqmusic", None),
+        (QQMUSIC_PLUGIN_ID, "qq", "qqmusic", Some(NEXT_QQ)),
     ] {
         let item = index["plugins"]
             .as_array()
@@ -66,7 +73,8 @@ async fn market_packages_activate_and_stream_in_isolated_workers() {
             .iter()
             .find(|e| e["id"] == id)
             .unwrap();
-        let version = item["version"].as_str().unwrap();
+        let market_version = item["version"].as_str().unwrap();
+        let version = unpublished.unwrap_or(market_version);
         let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join(format!("tests/fixtures/{package}-{version}/provider.tep"));
         assert!(
@@ -76,13 +84,15 @@ async fn market_packages_activate_and_stream_in_isolated_workers() {
         let preview = manager.preview_tep_install(&archive).await.unwrap();
         assert_eq!(preview.plugin_id, id);
         assert_eq!(preview.version, version);
-        assert_eq!(preview.sha256.as_deref(), item["checksumSha256"].as_str());
+        if version == market_version {
+            assert_eq!(preview.sha256.as_deref(), item["checksumSha256"].as_str());
+        }
         assert!(
             preview
                 .compatibility_note
                 .as_deref()
                 .unwrap()
-                .starts_with("原生流媒体")
+                .starts_with("原生")
         );
         let mut manifest = manager.install_previewed_tep(&preview, true).await.unwrap();
         let installed = manager
@@ -100,12 +110,14 @@ async fn market_packages_activate_and_stream_in_isolated_workers() {
         let diagnostics = manager.worker_diagnostics(Some(id)).await;
         assert_eq!(diagnostics[0].isolation_mode, "subprocess");
         assert!(diagnostics[0].alive && diagnostics[0].pid.is_some());
-        assert_eq!(
+        assert!(
             inspect_manifest_compatibility(&installed.manifest)
                 .unwrap()
-                .0,
-            "原生流媒体"
+                .0
+                .starts_with("原生")
         );
+        assert!(is_adapted_plugin_version(id, version));
+        assert!(!is_adapted_plugin_version(id, "99.0.0"));
         manifest.version = "99.0.0".into();
         assert_eq!(
             inspect_manifest_compatibility(&manifest).unwrap().0,
@@ -116,8 +128,13 @@ async fn market_packages_activate_and_stream_in_isolated_workers() {
                 .list_registered_providers()
                 .await
                 .iter()
-                .any(|p| p.plugin_id == id && p.id == provider)
+                .any(|p| p.plugin_id == id && p.id == provider),
+            "{id}"
         );
+        if id == KUGOU || id == YTM {
+            // Search, playback and account flows for every pin are covered by the crate tests.
+            continue;
+        }
 
         let settings = manager.settings_repository();
         if id == BILI {
@@ -177,7 +194,7 @@ async fn market_packages_activate_and_stream_in_isolated_workers() {
                     .iter()
                     .filter(|s| s.ends_with(" UrlGetVkey"))
                     .count(),
-                2
+                if unpublished.is_some() { 4 } else { 2 }
             );
             let login = manager
                 .invoke_provider(id, provider, "openOfficialLogin", &[], None)
@@ -202,10 +219,13 @@ async fn market_packages_activate_and_stream_in_isolated_workers() {
     store.save(&states).unwrap();
     let manager = isolated_manager(root);
     let plan = manager.discover_plugins().await.unwrap();
-    assert_eq!(plan.ordered_ids.len(), 2);
+    assert_eq!(plan.ordered_ids.len(), 4);
     for id in plan.ordered_ids {
         manager.ensure_plugin_active(&id).await.unwrap();
         assert!(store.load().unwrap()[&id].last_error.is_none());
+        if id == KUGOU || id == YTM {
+            continue;
+        }
         assert!(
             manager
                 .settings_repository()

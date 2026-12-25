@@ -198,9 +198,13 @@ impl GrantedMedia {
     }
     pub(crate) fn official_audio(http:&ProxyAwareHttpClient,provider:crate::runtime::official_transport::Provider,urls:&[String],cookie:&str,agent:&str)->Option<Self>{
         if cookie.len()>8192 || agent.len()>512 || agent.is_empty() || cookie.bytes().chain(agent.bytes()).any(|b|b<32 || b>=127) {return None}
-        let candidates=urls.iter().take(16).filter_map(|s|parse(s)).filter_map(|mut u|{
-            if u.scheme()=="http"{u.set_scheme("https").ok()?}provider.media(&u).then_some(u)
-        }).collect::<Vec<_>>();
+        // Prefer TLS. Only a provider that allows plain media keeps its original link as a fallback.
+        let candidates=urls.iter().take(16).filter_map(|s|parse(s)).flat_map(|u|{
+            let mut secure=u.clone();
+            let upgraded=u.scheme()!="http" || secure.set_scheme("https").is_ok();
+            let plain=(u.scheme()=="http").then_some(u);
+            [upgraded.then_some(secure),plain]
+        }).flatten().filter(|u|provider.media(u)).collect::<Vec<_>>();
         let mut grant=Self::song(http,candidates.first()?.as_str(),Some(provider.referer()))?;
         grant.provider_audio=Some(std::sync::Arc::new(ProviderAudioPlan{provider,candidates,cookie:cookie.into(),agent:agent.into()}));Some(grant)
     }

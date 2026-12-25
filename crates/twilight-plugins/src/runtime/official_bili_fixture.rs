@@ -322,8 +322,11 @@ pub fn install_pinned(package: &str, destination: &std::path::Path) -> Result<()
         "bilibili-0.2.1" => include_bytes!("../../tests/fixtures/bilibili-0.2.1/provider.tep"),
         "qqmusic-0.3.2" => include_bytes!("../../tests/fixtures/qqmusic-0.3.2/provider.tep"),
         "qqmusic-0.4.7" => include_bytes!("../../tests/fixtures/qqmusic-0.4.7/provider.tep"),
+        "qqmusic-0.4.11" => include_bytes!("../../tests/fixtures/qqmusic-0.4.11/provider.tep"),
         "kugou-0.3.0" => include_bytes!("../../tests/fixtures/kugou-0.3.0/provider.tep"),
+        "kugou-0.4.2" => include_bytes!("../../tests/fixtures/kugou-0.4.2/provider.tep"),
         "ytmusic-1.0.5" => include_bytes!("../../tests/fixtures/ytmusic-1.0.5/provider.tep"),
+        "ytmusic-1.1.1" => include_bytes!("../../tests/fixtures/ytmusic-1.1.1/provider.tep"),
         _ => return Err(PluginError::InvalidInput("unknown archive fixture".into())),
     };
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(raw))

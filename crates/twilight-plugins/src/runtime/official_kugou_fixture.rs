@@ -7,6 +7,11 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, io::Write};
 use url::Url;
 
+/// Artist and album endpoints nest the track under `base` and `audio_info`.
+fn entity_track() -> Value {
+    json!({"base":{"audio_name":"月光练习曲","author_name":"回声实验室","album_id":"9","album_audio_id":"3"},"audio_info":{"hash":"KUGOU0003","duration":1000},"authors":[{"base":{"author_id":"41","author_name":"回声实验室"}}]})
+}
+
 pub(crate) fn api(url: &Url, body: Option<&[u8]>) -> Result<SafeHttpResponse> {
     let mut query: BTreeMap<String, String> = url
         .query_pairs()
@@ -75,6 +80,20 @@ pub(crate) fn api(url: &Url, body: Option<&[u8]>) -> Result<SafeHttpResponse> {
         "/everyday_song_recommend" | "/v2/personal_recommend" | "/openapi/kmr/v2/rank/audio" => {
             json!({"status":1,"data":{"song_list":[track(1),track(3),track(1)]}})
         }
+        "/openapi/kmr/v2/audio_group/author" => {
+            if get("author_id") != "41" || get("sort") != "1" {
+                return Err(PluginError::InvalidInput("unexpected KuGou artist request".into()));
+            }
+            json!({"status":1,"data":{"total":1,"songs":[entity_track()]}})
+        }
+        "/v1/album_audio/lite" => json!({"status":1,"data":{"total":1,"songs":[entity_track()]}}),
+        "/kmr/v1/author/albums" => {
+            let input: Value = serde_json::from_slice(body.unwrap_or_default())?;
+            let size = input["pagesize"].as_u64().unwrap_or(30);
+            let start = (input["page"].as_u64().unwrap_or(1) - 1) * size;
+            json!({"status":1,"total":51,"data":(start..(start+size).min(51)).map(|i| json!({"album_id":(9+i).to_string(),"album_name":format!("原生测试集 {i}"),"author_name":"回声实验室","publish_date":"2026-01-02"})).collect::<Vec<_>>()})
+        }
+        "/kmr/v3/author" => json!({"status":1,"data":{"author_id":"41","intro":"回声实验室简介"}}),
         "/v5/url" => {
             if get("token") != "offline-kugou-token" {
                 return Err(PluginError::InvalidInput(

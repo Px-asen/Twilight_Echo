@@ -50,7 +50,7 @@ node scripts/package-gpui-windows.cjs release dist/gpui-candidate
 
 ## 验证市场音源
 
-发布前，从仓库根目录运行以下命令，指定解压成品中的 `twilight-plugin-host.exe`。测试会用临时资料目录安装随包索引对应的 Bilibili 和 QQ 音乐原包，检查独立进程注册、搜索、媒体读取、QQ 音质降级，以及旧版启动失败后的恢复。账号和媒体响应均为离线样例。
+发布前，从仓库根目录运行以下命令，指定解压成品中的 `twilight-plugin-host.exe`。测试会用临时资料目录安装随包索引对应的 Bilibili、QQ 音乐、酷狗和 YouTube Music 原包，检查各音源能在独立进程中启动和注册，以及旧版启动失败后能否恢复。Bilibili 和 QQ 音乐还会检查搜索、媒体读取和 QQ 音质降级。账号和媒体响应均为离线样例。
 
 ```powershell
 $previousHost = $env:TWILIGHT_PLUGIN_HOST_EXE
@@ -63,7 +63,7 @@ try {
 }
 ```
 
-更新这两个市场条目时，把对应 `.tep` 原包放入 `crates/twilight-plugins/tests/fixtures/<音源>-<版本>/provider.tep`，核对索引校验值，审核桌面入口并更新对应适配器的 `PINS`。保留旧版回归样例。`provider-fixtures` 只用于测试，不用于构建发布包。
+更新这四个市场条目时，把对应 `.tep` 原包放入 `crates/twilight-plugins/tests/fixtures/<音源>-<版本>/provider.tep`，核对索引校验值，审核桌面入口并更新对应适配器的 `PINS`。保留旧版回归样例。先发布带新适配的播放器，再上架新插件：未登记的版本在市场中不会提示更新，也不能安装，但 2026-12-23 之前的构建没有这项检查，会装上无法启动的版本。`provider-fixtures` 只用于测试，不用于构建发布包。
 
 ## 便携包与安装版从哪里更新
 

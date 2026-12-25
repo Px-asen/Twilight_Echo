@@ -79,6 +79,7 @@ pub use types::{
     TwilightPluginStateRecord, TwilightPluginStatus, TwilightPluginType,
     TwilightPluginVerification, TwilightPluginVerificationLevel, TwilightUiContribution,
     TwilightUiContributionKind, inspect_manifest_compatibility, inspect_official_plugin_compatibility,
+    is_adapted_plugin_version,
     normalize_overlay_config,
 };
 pub use version::{

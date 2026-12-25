@@ -61,7 +61,7 @@ impl Provider {
                             Some("msearchcdn.kugou.com"),
                             "/api/v3/search/special" | "/api/v3/search/singer"
                         )
-                        | (Some("gateway.kugou.com"), "/v5/url" | "/v3/get_my_info" | "/v7/get_all_list" | "/pubsongs/v2/get_other_list_file_nofilt" | "/v2/special_recommend" | "/everyday_song_recommend" | "/v2/personal_recommend" | "/openapi/kmr/v2/rank/audio")
+                        | (Some("gateway.kugou.com"), "/v5/url" | "/v3/get_my_info" | "/v7/get_all_list" | "/pubsongs/v2/get_other_list_file_nofilt" | "/v2/special_recommend" | "/everyday_song_recommend" | "/v2/personal_recommend" | "/openapi/kmr/v2/rank/audio" | "/openapi/kmr/v2/audio_group/author" | "/kmr/v3/author" | "/kmr/v1/author/albums" | "/v1/album_audio/lite")
                         | (Some("userservice.kugou.com"), "/risk/v2/r_register_dev")
                         | (Some("login-user.kugou.com"), "/v2/qrcode" | "/v2/get_userinfo_qrcode")
                         | (Some("lyrics.kugou.com"), "/v1/search" | "/download")
@@ -87,8 +87,17 @@ impl Provider {
                 ),
             }
     }
+    /// Part of the KuGou CDN has no certificate for its own host names. Audio there is public,
+    /// so it may be read over plain HTTP; no credentials are ever sent to it.
+    pub(crate) fn plain_media(self, u: &Url) -> bool {
+        self == Self::Kugou
+            && u.scheme() == "http"
+            && u.port_or_known_default() == Some(80)
+            && u.username().is_empty()
+            && u.password().is_none()
+    }
     pub(crate) fn media(self, u: &Url) -> bool {
-        self.secure(u)
+        (self.secure(u) || self.plain_media(u))
             && match self {
                 Self::Bilibili => super::official_bili::media_host(u),
                 Self::Kugou => u.host_str().is_some_and(|h| h.ends_with(".kugou.com") || h.ends_with(".kugou.net")),

@@ -10,14 +10,17 @@ use std::{
     path::Path,
     time::{Duration, Instant},
 };
+pub(crate) const ID: &str = "com.twilightecho.provider.ytmusic";
+// Both archives ship the same desktop entry.
+const MAIN_DIGEST: &str = "395d61c1e3d37208b96afa766de3a08e53f70440eaf7b03db3a05ee7bf82f032";
+pub(crate) const PINS: &[(&str, &str)] = &[("1.0.5", MAIN_DIGEST), ("1.1.1", MAIN_DIGEST)];
+
 pub(super) fn entry(m: &TwilightPluginManifest, root: &Path) -> Result<Option<Entry>> {
-    let Some((path, mut s)) = super::official_transport::pinned_entry(
-        m,
-        root,
-        "com.twilightecho.provider.ytmusic",
-        "1.0.5",
-        "395d61c1e3d37208b96afa766de3a08e53f70440eaf7b03db3a05ee7bf82f032",
-    )?
+    let Some(&(version, digest)) = PINS.iter().find(|(v, _)| *v == m.version) else {
+        return Ok(None);
+    };
+    let Some((path, mut s)) =
+        super::official_transport::pinned_entry(m, root, ID, version, digest)?
     else {
         return Ok(None);
     };
@@ -139,9 +142,14 @@ mod tests {
     use serde_json::json;
     #[tokio::test]
     async fn original_search_direct_media_signature_and_n_transform() {
+        for (version, _) in super::PINS {
+            check_release(version).await;
+        }
+    }
+    async fn check_release(version: &str) {
         let t = tempfile::tempdir().unwrap();
         super::super::official_bili_fixture::install_pinned(
-            "ytmusic-1.0.5",
+            &format!("ytmusic-{version}"),
             &t.path().join("bundled/youtube"),
         )
         .unwrap();

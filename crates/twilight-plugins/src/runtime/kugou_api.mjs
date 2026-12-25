@@ -472,6 +472,77 @@ export function createKugouRoutes({
     })
   }
 
+  // Upstream module/artist_detail.js
+  routes['/artist/detail'] = (params, useAxios) => {
+    return useAxios({
+      url: '/kmr/v3/author',
+      method: 'POST',
+      data: { author_id: params.id },
+      encryptType: 'android',
+      cookie: params?.cookie || {},
+      headers: { 'x-router': 'openapi.kugou.com', 'kg-tid': '36' }
+    })
+  }
+
+  // Upstream module/artist_audios_new.js
+  routes['/artist/audios/new'] = (params, useAxios) => {
+    return useAxios({
+      url: '/openapi/kmr/v2/audio_group/author',
+      method: 'GET',
+      params: {
+        author_id: params.id,
+        area_code: 'all',
+        sort: params?.sort === 'hot' ? 1 : 2,
+        page: params?.page || 1,
+        pagesize: params?.pagesize || 30,
+        replace_api_version: 1,
+        mvdata_need: 1,
+        show_audio_honor: 1,
+        show_audio_tag: 1,
+        replace_need: 1
+      },
+      encryptType: 'android',
+      cookie: params?.cookie || {},
+      headers: { 'kg-tid': '36' }
+    })
+  }
+
+  // Upstream module/artist_albums.js
+  routes['/artist/albums'] = (params, useAxios) => {
+    return useAxios({
+      url: '/kmr/v1/author/albums',
+      method: 'POST',
+      data: {
+        author_id: params.id,
+        pagesize: params?.pagesize || 30,
+        page: params?.page || 1,
+        sort: params?.sort === 'hot' ? 3 : 1,
+        category: 1,
+        area_code: 'all'
+      },
+      encryptType: 'android',
+      cookie: params?.cookie || {},
+      headers: { 'x-router': 'openapi.kugou.com', 'kg-tid': '36' }
+    })
+  }
+
+  // Upstream module/album_songs.js
+  routes['/album/songs'] = (params, useAxios) => {
+    return useAxios({
+      url: '/v1/album_audio/lite',
+      method: 'POST',
+      data: {
+        album_id: params.id,
+        is_buy: params?.is_buy || '',
+        page: params?.page || 1,
+        pagesize: params?.pagesize || 30
+      },
+      encryptType: 'android',
+      cookie: params?.cookie || {},
+      headers: { 'x-router': 'openapi.kugou.com', 'kg-tid': '255' }
+    })
+  }
+
   // Upstream module/search_lyric.js
   // 歌词搜索
   routes['/search/lyric'] = (params, useAxios) => {

@@ -12,6 +12,7 @@ const LEGACY: &str = "0.3.2";
 pub(crate) const PINS: &[(&str, &str)] = &[
     (LEGACY, "4a370494f6f44d27922269ea219f011dd437a46f9ac9132a12470ca5b0abaffe"),
     ("0.4.7", "fda903c59d425393e3cd1d896f4ef777fe57505e555d1aff1cd4eb26167e8090"),
+    ("0.4.11", "3d63a4017c105e404527910b974b41be28931e2682c85af402899f75418259f7"),
 ];
 const PEM: &str = include_str!("qqmusic_device_public.pem");
 pub(crate) const QR_WSS: &str = "wss://mu.y.qq.com/ws/handshake";
@@ -101,7 +102,7 @@ pub(super) fn entry(m: &TwilightPluginManifest, root: &Path) -> Result<Option<En
     }))
 }
 
-// 0.4.7 ships its own QR flow and optional official login. Only patch the legacy entry.
+// 0.4.7 and later ship their own QR flow and optional official login. Only patch the legacy entry.
 fn backport_qr_login(mut s: String) -> Result<String> {
     between(
         &mut s,

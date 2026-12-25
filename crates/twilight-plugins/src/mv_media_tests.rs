@@ -270,3 +270,28 @@ async fn ncm_audio_falls_back_to_the_provider_link_when_tls_is_unavailable() {
     assert_eq!(media_http_status(&error), Some(500));
     server.abort();
 }
+
+#[test]
+fn official_audio_prefers_tls_and_only_kugou_keeps_its_plain_link() {
+    use crate::runtime::official_transport::Provider;
+    let http = ProxyAwareHttpClient::new(Default::default()).unwrap();
+    let candidates = |provider, url: &str| {
+        GrantedMedia::official_audio(&http, provider, &[url.into()], "", "agent").map(|g| {
+            let plan = g.provider_audio.unwrap();
+            plan.candidates.iter().map(Url::to_string).collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(
+        candidates(Provider::Kugou, "http://fs.youthandroid.kugou.com/a.mp3").unwrap(),
+        ["https://fs.youthandroid.kugou.com/a.mp3", "http://fs.youthandroid.kugou.com/a.mp3"]
+    );
+    assert_eq!(
+        candidates(Provider::Kugou, "https://sharefs.kugou.com/a.mp3").unwrap(),
+        ["https://sharefs.kugou.com/a.mp3"]
+    );
+    assert_eq!(
+        candidates(Provider::QqMusic, "http://dl.stream.qqmusic.qq.com/a.mp3").unwrap(),
+        ["https://dl.stream.qqmusic.qq.com/a.mp3"]
+    );
+    assert!(candidates(Provider::Kugou, "http://kugou.com.example.org/a.mp3").is_none());
+}
