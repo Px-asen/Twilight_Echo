@@ -8299,7 +8299,7 @@ dependencies = [
 
 [[package]]
 name = "tae"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "base64 0.22.1",
  "crossbeam-channel",
@@ -8314,7 +8314,7 @@ dependencies = [
 
 [[package]]
 name = "tae-sys"
-version = "1.0.0"
+version = "1.0.1"
 
 [[package]]
 name = "taffy"
@@ -8912,7 +8912,7 @@ dependencies = [
 
 [[package]]
 name = "twilight-app"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -8945,7 +8945,7 @@ dependencies = [
 
 [[package]]
 name = "twilight-bridge"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -8975,7 +8975,7 @@ dependencies = [
 
 [[package]]
 name = "twilight-core"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -9015,7 +9015,7 @@ dependencies = [
 
 [[package]]
 name = "twilight-db"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "base64 0.22.1",
  "crossbeam-channel",
@@ -9039,7 +9039,7 @@ dependencies = [
 
 [[package]]
 name = "twilight-gpu-fx"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -9062,7 +9062,7 @@ dependencies = [
 
 [[package]]
 name = "twilight-lyric-editor"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "gpui",
  "serde",
@@ -9076,7 +9076,7 @@ dependencies = [
 
 [[package]]
 name = "twilight-media"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "aes 0.9.4",
  "base64 0.22.1",
@@ -9102,7 +9102,7 @@ dependencies = [
 
 [[package]]
 name = "twilight-model"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -9111,7 +9111,7 @@ dependencies = [
 
 [[package]]
 name = "twilight-network"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "aes-gcm 0.11.1",
  "base64 0.22.1",
@@ -9144,7 +9144,7 @@ dependencies = [
 
 [[package]]
 name = "twilight-nova-studio"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "chrono",
  "gpui",
@@ -9161,7 +9161,7 @@ dependencies = [
 
 [[package]]
 name = "twilight-pages"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "chrono",
  "gpui",
@@ -9184,7 +9184,7 @@ dependencies = [
 
 [[package]]
 name = "twilight-plugins"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "aes 0.8.4",
  "aes-gcm 0.10.3",
@@ -9235,7 +9235,7 @@ dependencies = [
 
 [[package]]
 name = "twilight-server"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "clap",
  "futures-lite",
@@ -9267,7 +9267,7 @@ dependencies = [
 
 [[package]]
 name = "twilight-shell"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "gpui",
  "serde",
@@ -9281,7 +9281,7 @@ dependencies = [
 
 [[package]]
 name = "twilight-theme"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "base64 0.22.1",
  "indexmap",
@@ -9297,7 +9297,7 @@ dependencies = [
 
 [[package]]
 name = "twilight-ui"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -9319,7 +9319,7 @@ dependencies = [
 
 [[package]]
 name = "twilight-webview"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "cc",
  "pkg-config",
@@ -9327,7 +9327,7 @@ dependencies = [
 
 [[package]]
 name = "twilight-win32"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "ashpd 0.13.13",
  "base64 0.22.1",
@@ -9366,7 +9366,7 @@ dependencies = [
 
 [[package]]
 name = "twilight-windows"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "futures-channel",
  "gpui",
