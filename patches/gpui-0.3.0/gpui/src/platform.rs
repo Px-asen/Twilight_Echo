@@ -412,6 +412,28 @@ pub trait Platform: 'static {
             "this platform cannot switch between headless and windowed modes"
         )))
     }
+
+    /// Releases platform-level GPU resources (D3D11 device session and vsync loop)
+    /// while no windows are open. Idempotent; returns true when the session is
+    /// suspended after this call, or false if the platform declined (e.g. a
+    /// registered window handle is still present). Default is a no-op.
+    fn suspend_gpu_session(&self) -> bool {
+        false
+    }
+
+    /// Whether an idle GPU session suspension initiated via
+    /// [`Platform::suspend_gpu_session`] is currently in effect. Default is false.
+    fn is_gpu_session_suspended(&self) -> bool {
+        false
+    }
+
+    /// Restores platform-level GPU resources suspended via
+    /// [`Platform::suspend_gpu_session`] before opening a window or creating a
+    /// renderer. Platforms call this internally before consuming GPU resources.
+    fn ensure_gpu_session(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
+
     fn restart(&self, binary_path: Option<PathBuf>, arguments: Vec<OsString>);
     fn activate(&self, ignoring_other_apps: bool);
     /// Sets the initial or current activation policy. Has no effect outside macOS.
