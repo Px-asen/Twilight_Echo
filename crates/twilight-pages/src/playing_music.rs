@@ -1481,8 +1481,9 @@ impl PlayingMusicView {
             .tick_at(&self.model, &self.timeline, 0., true, true, &self.viewport);
     }
     pub fn dismiss_stage_menu(&mut self)->bool{self.context_menu.take().is_some()}
-    pub fn set_bar_reserve(&mut self, height: f32) {
+    pub fn set_bar_reserve(&mut self, height: f32, see_through: bool) {
         self.viewport.bar_height = f64::from(height);
+        self.viewport.bar_see_through = see_through;
     }
     pub fn set_lyric_appearance(&mut self, value: LyricsAppearanceSettings) {
         if self.model.appearance != value {
@@ -1861,7 +1862,8 @@ impl Render for PlayingMusicView {
             h,
             self.model.lines.is_empty() && pending.is_none(),
             &self.model.appearance,
-        );
+        )
+        .clear_player_bar(h, self.viewport.bar_height as f32);
         let custom_backdrop = self.stage.page_background_ink.is_some();
         let background = (!custom_backdrop).then(|| self.render_backdrop(window, cx));
         if !g.single {

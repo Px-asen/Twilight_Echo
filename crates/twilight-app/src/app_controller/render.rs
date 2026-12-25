@@ -356,6 +356,7 @@ impl Render for TwilightDesktopApp {
                     cx.stop_propagation();
                 }),
             )
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.keyboard_focus = false))
             .capture_key_down(cx.listener(Self::handle_window_shortcut))
             .on_key_down(cx.listener(Self::handle_key_down))
             .child(

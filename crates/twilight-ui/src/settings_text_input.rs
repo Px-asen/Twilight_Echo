@@ -77,6 +77,33 @@ pub fn is_editing(window: &Window, cx: &App) -> bool {
     })
 }
 
+#[derive(Default)]
+struct KeyOwners(Vec<gpui::WeakFocusHandle>);
+impl gpui::Global for KeyOwners {}
+
+/// Marks a focus target that reads plain keys without being a text field, such as a
+/// shortcut recorder or an embedded web page.
+pub fn own_plain_keys(focus: &FocusHandle, cx: &mut App) {
+    let owners = cx.default_global::<KeyOwners>();
+    owners.0.retain(|focus| focus.upgrade().is_some());
+    let focus = focus.downgrade();
+    if !owners.0.contains(&focus) {
+        owners.0.push(focus);
+    }
+}
+
+/// Whether plain keys, Space included, belong to the focused element.
+pub fn takes_plain_keys(window: &Window, cx: &App) -> bool {
+    is_editing(window, cx)
+        || cx.try_global::<KeyOwners>().is_some_and(|owners| {
+            owners
+                .0
+                .iter()
+                .filter_map(|focus| focus.upgrade())
+                .any(|focus| focus.is_focused(window))
+        })
+}
+
 struct Draft {
     multiline: bool,
     undo: Vec<(String, Range<usize>, bool)>,

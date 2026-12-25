@@ -6,13 +6,16 @@ use gpui::{
 use std::sync::{Arc, atomic::{AtomicU64, Ordering}};
 use twilight_gpu_fx::lyric_viewport_mask::{LyricViewportMaskCache, LyricViewportMaskSurface};
 
-pub(super) fn wrap(content: impl IntoElement, cache: LyricViewportMaskCache) -> MaskedViewport {
-    MaskedViewport { content: content.into_any_element(), cache }
+/// `covered` is the height at the bottom that a see-through player bar draws over: nothing is
+/// painted there, and the fade ends above it.
+pub(super) fn wrap(content: impl IntoElement, cache: LyricViewportMaskCache, covered: Pixels) -> MaskedViewport {
+    MaskedViewport { content: content.into_any_element(), cache, covered }
 }
 
 pub(super) struct MaskedViewport {
     content: AnyElement,
     cache: LyricViewportMaskCache,
+    covered: Pixels,
 }
 
 impl Element for MaskedViewport {
@@ -26,14 +29,16 @@ impl Element for MaskedViewport {
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
         self.content.prepaint(window, cx);
     }
-    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, mut bounds: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
+        bounds.size.height = (bounds.size.height - self.covered).max(gpui::px(0.));
+        let clip = (self.covered > gpui::px(0.)).then_some(gpui::ContentMask { bounds });
         static GENERATION: AtomicU64 = AtomicU64::new(1);
         let generation = GENERATION.fetch_add(1, Ordering::Relaxed);
         let surface = |capture| WindowsSurfaceSource::Custom(Arc::new(LyricViewportMaskSurface {
             cache: self.cache.clone(), generation, capture,
         }));
         window.paint_surface(bounds, surface(true));
-        self.content.paint(window, cx);
+        window.with_content_mask(clip, |window| self.content.paint(window, cx));
         window.paint_surface(bounds, surface(false));
         if cx.try_global::<twilight_ui::audit::NativeUiAudit>().is_some() {
             cx.global_mut::<twilight_ui::audit::NativeUiAudit>().values.insert("pm-lyrics-viewport-mask".into(), serde_json::json!({

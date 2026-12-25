@@ -179,18 +179,18 @@ pub fn resolve_queue_drawer_rect(
     viewport_width: f32,
     viewport_height: f32,
     player_bar_rect: ShellRect,
-    compact_visualizer_active: bool,
 ) -> ShellRect {
     let width = QUEUE_DRAWER_MAX_WIDTH_PX.min((viewport_width - 36.0).max(200.0));
-    let height = QUEUE_DRAWER_MAX_HEIGHT_PX.min((viewport_height - 132.0).max(160.0));
-    let margin_bottom = if compact_visualizer_active {
-        12.0 - crate::player_bar::COMPACT_VISUALIZER_STAGE_HEIGHT_PX
-    } else {
-        12.0
-    };
+    let top = TITLEBAR_HEIGHT_PX + 8.0;
+    // The bar is painted over the drawer, so the drawer ends above all of it, spectrum included.
+    let bottom = player_bar_rect.y - 12.0;
+    let height = QUEUE_DRAWER_MAX_HEIGHT_PX
+        .min(viewport_height - 132.0)
+        .min(bottom - top)
+        .max(160.0);
     let right_edge = player_bar_rect.right().min(viewport_width);
     let x = (right_edge - width).max(0.0);
-    let y = (player_bar_rect.y - margin_bottom - height).max(TITLEBAR_HEIGHT_PX + 8.0);
+    let y = (bottom - height).max(top);
     ShellRect::new(x, y, width, height)
 }
 

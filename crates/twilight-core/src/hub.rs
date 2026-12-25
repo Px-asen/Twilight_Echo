@@ -63,6 +63,7 @@ pub mod cloud_drive;
 #[path = "provider_library.rs"]
 mod provider_library;
 pub use provider_library::{NcmShelf, NcmSongs, ProviderLibrary, RecentViewOptions};
+pub(crate) use provider_library::apply_saved_order;
 #[path = "desktop_output_bridge.rs"]
 pub mod desktop_bridge;
 #[path = "provider_browse.rs"]

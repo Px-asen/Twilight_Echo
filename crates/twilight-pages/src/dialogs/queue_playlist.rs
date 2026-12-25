@@ -525,7 +525,7 @@ pub(super) fn render(
                 ),
                 &p,
             ));
-        } else if provider.loading {
+        } else if provider.loading && provider.playlists.is_empty() {
             section = section.child(
                 div()
                     .flex()

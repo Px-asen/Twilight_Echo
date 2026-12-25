@@ -1,8 +1,11 @@
 fn main() -> anyhow::Result<()> {
-    twilight_app::app_controller::keyboard_probe::run(
-        std::env::args_os()
-            .nth(1)
-            .ok_or_else(|| anyhow::anyhow!("expected evidence directory"))?
-            .into(),
-    )
+    let out = std::env::args_os()
+        .nth(1)
+        .ok_or_else(|| anyhow::anyhow!("expected evidence directory"))?;
+    // Building the whole application window does not fit the default 1 MiB of a main thread.
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(move || twilight_app::app_controller::keyboard_probe::run(out.into()))?
+        .join()
+        .map_err(|_| anyhow::anyhow!("the probe panicked"))?
 }
