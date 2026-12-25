@@ -8,7 +8,7 @@ mod sky;
 #[cfg(test)]
 mod tests;
 mod view;
-use backend::{Card, Provider, Qr, Scan, Session};
+use backend::{Card, Progress, Provider, Qr, Scan, Session};
 use gpui::{Context, Task, prelude::*};
 use serde_json::{Value, json};
 use std::{
@@ -348,9 +348,22 @@ impl Accounts {
             return;
         };
         let f = self.discovery_cancel.clone();
-        let pending = gpui_tokio::Tokio::spawn(cx, backend::discover(rt.clone(), f.clone()));
+        let (send, mut answers) = tokio::sync::mpsc::unbounded_channel();
+        let pending = gpui_tokio::Tokio::spawn(
+            cx,
+            backend::discover_with(rt.clone(), f.clone(), move |p| {
+                let _ = send.send(p);
+            }),
+        );
         let revision = self.revision;
         self.refresh = Some(cx.spawn(async move |this, cx| {
+            while let Some(answer) = answers.recv().await {
+                let _ = this.update(cx, |s, cx| {
+                    if s.active && !f.load(Ordering::Acquire) {
+                        s.show_answer(answer, initial.as_deref(), force || recover, cx);
+                    }
+                });
+            }
             let result = pending.await.map_err(|e| e.to_string()).and_then(|v| v);
             let _ = this.update(cx, |s, cx| {
                 if !s.active || f.load(Ordering::Acquire) {
@@ -358,7 +371,7 @@ impl Accounts {
                 }
                 match result {
                     Err(e) => {
-                        if s.selected.is_none() {
+                        if s.selected.is_none() || s.stage == Stage::Loading {
                             s.error(e, cx);
                         }
                     }
@@ -382,7 +395,7 @@ impl Accounts {
                         if changed || old != s.title_badge {
                             (s.signal)(Signal::Chrome);
                         }
-                        s.cards = cards;
+                        s.merge_cards(cards);
                         if s.selected.is_some() && s.card().is_none() {
                             s.reset_account();
                             s.stage = Stage::List;
@@ -420,6 +433,50 @@ impl Accounts {
                 }
             });
         }));
+    }
+    /// Keeps what a provider already answered, including a sign-in made since then.
+    fn merge_cards(&mut self, cards: Vec<Card>) {
+        let known = std::mem::take(&mut self.cards);
+        self.cards = cards
+            .into_iter()
+            .map(|c| {
+                known
+                    .iter()
+                    .find(|k| !k.checking && k.provider == c.provider)
+                    .cloned()
+                    .unwrap_or(c)
+            })
+            .collect();
+    }
+    /// Leaves the loading page as soon as the source it waits for has answered.
+    fn show_answer(
+        &mut self,
+        answer: Progress,
+        initial: Option<&str>,
+        needs_all: bool,
+        cx: &mut Context<Self>,
+    ) {
+        match answer {
+            Progress::Found(cards) => self.merge_cards(cards),
+            Progress::Checked(card) => {
+                if let Some(c) = self.cards.iter_mut().find(|c| c.provider == card.provider) {
+                    *c = card;
+                }
+            }
+        }
+        if self.stage == Stage::Loading {
+            let wanted = self.selected.clone().or_else(|| initial.map(str::to_owned));
+            match wanted {
+                Some(id) => {
+                    if self.cards.iter().any(|c| c.provider.id == id && !c.checking) {
+                        self.select(&id, cx);
+                    }
+                }
+                None if !needs_all && !self.cards.is_empty() => self.stage = Stage::List,
+                None => {}
+            }
+        }
+        cx.notify();
     }
     fn watch_sources(&mut self, r: Arc<TwilightRuntime>, cx: &mut Context<Self>) {
         let mut epoch = r.plugin_manager().provider_epoch();
@@ -471,6 +528,8 @@ impl Accounts {
         self.selected = Some(id.into());
         if backend::settings_only(&c.provider) {
             (self.signal)(Signal::Configure(c.provider.plugin_id));
+        } else if c.checking {
+            self.stage = Stage::Loading;
         } else {
             self.stage = match c.state {
                 Err(e) => {

@@ -22,7 +22,8 @@ impl PluginManagerInner {
 impl PluginManager {
     /// Ensures all dependency plugins and `plugin_id` itself are active (lazy / on-demand wake from hibernation).
     pub async fn ensure_plugin_active(&self, plugin_id: &str) -> Result<()> {
-        let _guard = self.inner.lifecycle.lock().await;
+        let lock = self.inner.lifecycle_lock(plugin_id);
+        let _guard = lock.lock().await;
         {
             let mut active = self.inner.active_runtimes.lock().await;
             if let Some(rt) = active.get(plugin_id) {
@@ -74,6 +75,8 @@ impl PluginManager {
         self.activate_dependencies(plugin_id).await
     }
 
+    /// The caller holds the lifecycle lock of `plugin_id`. Dependencies are locked on the way down;
+    /// the validated startup plan has no cycles, so two starts cannot wait for each other.
     async fn activate_dependencies(&self, plugin_id: &str) -> Result<()> {
         let entry = self
             .inner
@@ -116,6 +119,8 @@ impl PluginManager {
             .map(|d| d.keys().cloned().collect())
             .unwrap_or_default();
         for dep_id in deps {
+            let lock = self.inner.lifecycle_lock(&dep_id);
+            let _guard = lock.lock().await;
             Box::pin(self.activate_dependencies(&dep_id)).await?;
         }
 

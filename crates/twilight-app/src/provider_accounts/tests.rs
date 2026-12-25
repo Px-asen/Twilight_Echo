@@ -70,6 +70,46 @@ fn transient_and_profile_secrets_stay_out_of_the_shell_state() {
     assert!(a.qr.is_none());
     assert!(a.error.is_empty());
 }
+#[cfg(feature="visual-tests")]
+fn waiting_card(id: &str) -> Card {
+    let provider = serde_json::from_value(json!({"id":id,"name":id,"pluginId":format!("com.example.{id}"),
+        "capabilities":["login"],"supportedMethods":["checkLogin","getQrLogin"]})).unwrap();
+    Card { provider, state: Ok(Session::default()), checking: true }
+}
+#[cfg(feature="visual-tests")]
+#[gpui::test]
+fn an_answered_source_opens_while_another_is_still_checking(cx: &mut gpui::TestAppContext) {
+    let page = cx.new(|_| {
+        let mut a = Accounts::new(None, Arc::new(|_| ()));
+        a.active = true;
+        a.stage = Stage::Loading;
+        a
+    });
+    let cards = || vec![waiting_card("slow"), waiting_card("qq")];
+    let answered = || Card { checking: false, state: Ok(Session { logged_in: true, profile: None }), ..waiting_card("qq") };
+    page.update(cx, |a, cx| {
+        a.show_answer(Progress::Found(cards()), Some("qq"), false, cx);
+        assert_eq!(a.stage, Stage::Loading);
+        a.show_answer(Progress::Checked(answered()), Some("qq"), false, cx);
+        assert_eq!((a.stage, a.selected.as_deref()), (Stage::Profile, Some("qq")));
+
+        // Without a requested source the list opens at once; a source still checking opens later.
+        a.reset_account();
+        a.cards.clear();
+        a.stage = Stage::Loading;
+        a.show_answer(Progress::Found(cards()), None, false, cx);
+        assert_eq!(a.stage, Stage::List);
+        a.select("qq", cx);
+        assert_eq!(a.stage, Stage::Loading);
+        a.show_answer(Progress::Checked(answered()), None, false, cx);
+        assert_eq!(a.stage, Stage::Profile);
+
+        // The closing summary must not undo an answer that is already on screen.
+        a.merge_cards(cards());
+        assert!(a.card().unwrap().state.as_ref().unwrap().logged_in);
+        assert!(a.cards[0].checking);
+    });
+}
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn isolated_installed_plugin_account_lifecycle() -> LoginResult<()> {
     let temp = tempfile::tempdir().unwrap();

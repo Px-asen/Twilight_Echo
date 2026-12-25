@@ -64,8 +64,11 @@ async fn aliased_account_ids_keep_playlist_orders_separate_across_sign_ins() {
         let picker = Provider::load(&rt, &target).await.unwrap().unwrap();
         assert_eq!(picker.playlists.iter().map(|p|p["id"].as_str().unwrap()).collect::<Vec<_>>(), expected);
         assert!(picker.is_current(&rt).await);
+        // The library page may show this again at once, until the account changes.
+        assert!(rt.library_is_current(&library).await);
         earlier = Some(picker);
         manager.invoke_provider(plugin, source, "logout", &[], None).await.unwrap();
+        assert!(!rt.library_is_current(&library).await);
     }
     let saved: serde_json::Value = serde_json::from_slice(&fs::read(rt.app().paths().data_dir.join("streaming-playlist-order.json")).unwrap()).unwrap();
     assert_eq!(saved["profile-aliases:North"], json!(["two","one","three"]));

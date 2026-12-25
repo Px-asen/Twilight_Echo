@@ -16,20 +16,18 @@ impl PluginManagerInner {
                 PluginError::NotFound(format!("plugin `{plugin_id}` is not installed"))
             })?;
         let (regs, _) = sanitize_registrations_for_manifest(&manifest, regs);
-        let conflict = {
-            let idx = self.provider_index.read().await;
-            regs.providers
+        {
+            // Checked under the write lock: another plugin may be registering at the same time.
+            let mut idx = self.provider_index.write().await;
+            if let Some(id) = regs
+                .providers
                 .keys()
                 .find(|p| idx.get(*p).is_some_and(|r| r.plugin_id != plugin_id))
-                .cloned()
-        };
-        if let Some(id) = conflict {
-            return Err(PluginError::InvalidInput(format!(
-                "provider id {id} is already registered"
-            )));
-        }
-        {
-            let mut idx = self.provider_index.write().await;
+            {
+                return Err(PluginError::InvalidInput(format!(
+                    "provider id {id} is already registered"
+                )));
+            }
             let mut order = self.provider_order.write().await;
             for pid in &regs.provider_order {
                 if !idx.contains_key(pid) && !order.contains(pid) {
@@ -74,6 +72,8 @@ impl PluginManagerInner {
                 .write()
                 .await
                 .retain(|v| idx.contains_key(v));
+            // Started again later, it is listed last like any newly added provider.
+            self.startup_order.write().await.retain(|v| v != id);
         }
         self.ui_contributions.write().await.remove(id);
     }
@@ -182,7 +182,8 @@ impl PluginManager {
         let index = self.inner.provider_index.read().await;
         let order = self.inner.provider_order.read().await;
         let installed = self.inner.installed.read().await;
-        order
+        let startup = self.inner.startup_order.read().await;
+        let mut providers: Vec<TwilightMediaProviderRegistration> = order
             .iter()
             .filter_map(|id| index.get(id))
             .filter(|p| {
@@ -191,6 +192,10 @@ impl PluginManager {
                     .is_some_and(|entry| entry.state.enabled)
             })
             .cloned()
-            .collect()
+            .collect();
+        providers.sort_by_key(|p| {
+            startup.iter().position(|id| *id == p.plugin_id).unwrap_or(usize::MAX)
+        });
+        providers
     }
 }
