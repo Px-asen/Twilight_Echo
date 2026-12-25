@@ -504,24 +504,58 @@ impl WindowsPlatform {
                             }
                             .log_err();
                         }
-                        if let Some(signal_at) = signal_at {
-                            if presentable {
-                                hwnd.frame_signal.record(signal_at, signal_source);
-                            } else {
-                                // Hidden, minimized or cloaked windows may not
-                                // paint until shown, so don't latch a signal.
-                                hwnd.frame_signal.take();
-                            }
+                        let action = vsync_frame_action(presentable, signal_at.is_some());
+                        if action.clear_signal {
+                            // Hidden, minimized or cloaked windows get no
+                            // frames until they can be seen again, so drop
+                            // any signal they latched while presentable.
+                            hwnd.frame_signal.take();
                         }
-                        unsafe {
-                            RedrawWindow(Some(hwnd.as_raw()), None, None, RDW_INVALIDATE)
-                                .ok()
-                                .log_err();
+                        if let (true, Some(signal_at)) = (action.latch_signal, signal_at) {
+                            hwnd.frame_signal.record(signal_at, signal_source);
+                        }
+                        if action.redraw {
+                            unsafe {
+                                RedrawWindow(Some(hwnd.as_raw()), None, None, RDW_INVALIDATE)
+                                    .ok()
+                                    .log_err();
+                            }
                         }
                     }
                 }
             })
             .unwrap();
+    }
+}
+
+/// What one vsync tick does to a window's frame signal and invalidation state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct VsyncFrameAction {
+    latch_signal: bool,
+    clear_signal: bool,
+    redraw: bool,
+}
+
+/// Decides what one vsync tick does to a window, given whether it can currently
+/// be presented and whether a frame signal timestamp was captured.
+///
+/// Non-presentable windows never latch a signal or get invalidated: their
+/// presentability edge is still reported via `WM_GPUI_PRESENTABILITY_CHANGED`
+/// by the caller, and the first vsync that finds them presentable again
+/// invalidates them so vsync can deliver a fresh frame request (Windows also
+/// sends `WM_PAINT` on restore and `WM_SHOWWINDOW` on show).
+fn vsync_frame_action(presentable: bool, has_signal_at: bool) -> VsyncFrameAction {
+    if !presentable {
+        return VsyncFrameAction {
+            latch_signal: false,
+            clear_signal: true,
+            redraw: false,
+        };
+    }
+    VsyncFrameAction {
+        latch_signal: has_signal_at,
+        clear_signal: false,
+        redraw: true,
     }
 }
 
@@ -1986,7 +2020,9 @@ mod tests {
     };
     use windows::core::{PCWSTR, PWSTR};
 
-    use super::{encode_restart_arguments, username_and_password};
+    use super::{
+        VsyncFrameAction, encode_restart_arguments, username_and_password, vsync_frame_action,
+    };
 
     #[cfg(not(feature = "d3d11"))]
     #[test]
@@ -2150,5 +2186,50 @@ mod tests {
                 vec![6],
             )),
         );
+    }
+
+    #[test]
+    fn vsync_frame_action_truth_table() {
+        let rows = [
+            (
+                false,
+                false,
+                VsyncFrameAction {
+                    latch_signal: false,
+                    clear_signal: true,
+                    redraw: false,
+                },
+            ),
+            (
+                false,
+                true,
+                VsyncFrameAction {
+                    latch_signal: false,
+                    clear_signal: true,
+                    redraw: false,
+                },
+            ),
+            (
+                true,
+                false,
+                VsyncFrameAction {
+                    latch_signal: false,
+                    clear_signal: false,
+                    redraw: true,
+                },
+            ),
+            (
+                true,
+                true,
+                VsyncFrameAction {
+                    latch_signal: true,
+                    clear_signal: false,
+                    redraw: true,
+                },
+            ),
+        ];
+        for (presentable, has_signal_at, expected) in rows {
+            assert_eq!(vsync_frame_action(presentable, has_signal_at), expected);
+        }
     }
 }
