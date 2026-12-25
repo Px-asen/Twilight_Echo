@@ -937,13 +937,24 @@ pub(crate) fn custom_player_colors(
     ))
 }
 
+const COMPACT_DARK_SURFACE: gpui::Rgba = gpui::Rgba { r: 0x24 as f32 / 255., g: 0x24 as f32 / 255., b: 0x24 as f32 / 255., a: 1. };
+
+/// The bar's own fill. With a spectrum above the controls it stays clear and the backing paints.
+fn solid_bar_background(pigment: Hsla, stage: f32) -> Hsla {
+    if stage > 0. {
+        rgba(0x00000000).into()
+    } else {
+        Hsla { a: 1., ..pigment }
+    }
+}
+
 fn bar_palette(model: &ShellViewModel, shape: PlayerBarMode) -> (Hsla, Hsla, Hsla, Hsla, Hsla) {
     let dark = model.theme_mode == ThemeMode::Dark || model.window.immersive;
     let bg = if shape == PlayerBarMode::Compact {
         if model.window.immersive && model.compact_visualizer_enabled {
             rgba(0x00000000).into()
         } else if dark {
-            rgb(0x242424).into()
+            COMPACT_DARK_SURFACE.into()
         } else {
             rgb(0xf8fafc).into()
         }
@@ -3713,10 +3724,14 @@ pub(crate) fn render_player_bar_interactive_with_theme(
         .as_ref()
         .map(|v| &v[usize::from(dark)]);
     let mode = material.map_or(Mode::Theme, |v| v.mode);
+    // The compact spectrum stands on the playing page itself: a material behind it would be a
+    // solid block across the page, so everything below only backs the controls.
+    let stage = geometry.visualizer_stage_height_px;
     let pigment = material
         .filter(|m| m.color_source == Source::Custom)
         .and_then(|m| twilight_ui::parse_css_color(&m.color))
-        .unwrap_or(bg);
+        // With the spectrum the bar itself is clear; as a tint that would come out pure black.
+        .unwrap_or(if stage > 0. { COMPACT_DARK_SURFACE.into() } else { bg });
     let use_gpu_glass = (mode == Mode::Theme && is_standard && model.liquid_glass_chrome)
         || mode == Mode::LiquidGlass;
     let standard_blur = is_standard && mode == Mode::Theme && !use_gpu_glass;
@@ -3769,7 +3784,7 @@ pub(crate) fn render_player_bar_interactive_with_theme(
         .bg(if use_gpu_glass || mode == Mode::Frosted || standard_blur {
             rgba(0x00000000).into()
         } else if mode == Mode::Solid {
-            Hsla { a: 1., ..pigment }
+            solid_bar_background(pigment, stage)
         } else if idle && dark {
             rgb(0x121315).into()
         } else {
@@ -3812,15 +3827,24 @@ pub(crate) fn render_player_bar_interactive_with_theme(
 
     bar.style().corner_radii = geometry.corner_radii.to_gpui_refinement();
 
+    let mut backing = div()
+        .absolute()
+        .top(px(stage))
+        .left_0()
+        .right_0()
+        .bottom_0()
+        .when(stage > 0. && mode == Mode::Solid, |d| {
+            d.bg(Hsla { a: 1., ..pigment })
+        });
     if standard_blur {
-        bar = bar
+        backing = backing
             .child(
                 twilight_ui::BackdropBlur::new("player-bar-standard-blur", px(24.))
                     .rounded_filter(px(geometry.corner_radii.top_left), 1.24),
             )
             .child(standard::rounded_tint(bg, geometry.corner_radii));
     } else if use_gpu_glass {
-        bar = bar
+        backing = backing
             .child(render_liquid_glass_backdrop(
                 model,
                 geometry.corner_radii,
@@ -3840,7 +3864,7 @@ pub(crate) fn render_player_bar_interactive_with_theme(
     } else if mode == Mode::Frosted
         && let Some(m) = material
     {
-        bar = bar
+        backing = backing
             .child(
                 twilight_ui::BackdropBlur::new("player-bar-material-blur", px(m.blur as f32))
                     .rounded_filter(
@@ -3857,7 +3881,7 @@ pub(crate) fn render_player_bar_interactive_with_theme(
             ));
     }
 
-    bar = bar.child(twilight_ui::appearance_skin::AppearanceSkin::new(
+    backing = backing.child(twilight_ui::appearance_skin::AppearanceSkin::new(
         twilight_theme::AppearanceLayerScope::PlayerBar,
     ));
     // The decoration is a child of PlayerBar, above its material and below its
@@ -3870,11 +3894,12 @@ pub(crate) fn render_player_bar_interactive_with_theme(
         let mut decoration = twilight_ui::workshop_decoration::WorkshopDecoration::new(
             twilight_theme::WorkshopSurface::Player,
             geometry.bounds.width,
-            geometry.bounds.height,
+            geometry.bounds.height - stage,
         );
         decoration.state.listening = model.playback.is_playing;
-        bar = bar.child(decoration);
+        backing = backing.child(decoration);
     }
+    bar = bar.child(backing);
     if geometry.presentation.mode == PlayerBarMode::Compact
         && geometry.visualizer_stage_height_px > 0.0
     {

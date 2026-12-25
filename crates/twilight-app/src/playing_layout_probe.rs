@@ -132,6 +132,40 @@ async fn spectrum(h: H, rt: &TwilightRuntime, out: &Path, cx: &mut AsyncApp) -> 
         click(h, "pb-queue", cx)?;
         frame(h, cx).await?;
     }
+    // A bar material belongs behind the controls, never behind the spectrum above them.
+    show(Some(bar(true)), cx)?;
+    frame(h, cx).await?;
+    use twilight_theme::{ComponentMaterialColorSource, ComponentMaterialMode, ComponentMaterialSettings};
+    let custom = ComponentMaterialColorSource::Custom;
+    for (mode, color_source) in [
+        (ComponentMaterialMode::Solid, custom),
+        (ComponentMaterialMode::Frosted, custom),
+        (ComponentMaterialMode::Solid, ComponentMaterialColorSource::Auto),
+    ] {
+        let material = ComponentMaterialSettings {
+            mode,
+            color_source,
+            color: "#ff00ff".into(),
+            opacity: 100.,
+            ..Default::default()
+        };
+        let name = format!("spectrum-{mode:?}-{color_source:?}").to_lowercase();
+        h.update(cx, |app, _, cx| {
+            app.shell.update(cx, |shell, _| {
+                shell.model.player_bar_materials = Some([material.clone(), material]);
+            });
+        })?;
+        shot(&name, cx)?;
+        let image = image::open(out.join(format!("{name}.png")))?.to_rgba8();
+        let scale = image.height() as f32
+            / cx.update_window(h.into(), |_, window, _| window.viewport_size().height.as_f32())?;
+        let filled = |from_bottom: f32| {
+            let [r, g, b, _] = image.get_pixel(3, image.height() - (from_bottom * scale) as u32).0;
+            if color_source == custom { r > 200 && g < 60 && b > 200 } else { [r, g, b] == [0x24; 3] }
+        };
+        anyhow::ensure!(filled(12.), "{name}: the controls lost their material");
+        anyhow::ensure!(!filled(78. + 50.) && !filled(78. + 8.), "{name}: the spectrum has a solid block behind it");
+    }
     show(saved, cx)?;
     frame(h, cx).await
 }
