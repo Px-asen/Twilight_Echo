@@ -902,7 +902,7 @@ impl TwilightDesktopApp {
     }
 
     pub(super) fn current_library_mode(&self)->PlaybackOrderMode {
-        match self.runtime.as_ref().map(|r|r.app().playback().snapshot().play_mode) {
+        match self.runtime.as_ref().map(|r|r.app().playback().play_mode()) {
             Some(mode) if mode!=PlaybackOrderMode::Heart=>mode,
             _=>PlaybackOrderMode::Sequential,
         }
@@ -1705,8 +1705,8 @@ impl TwilightDesktopApp {
             LocalPagesAction::HomeShelfRoute(id) => self.follow_local_page_link(id, cx),
             LocalPagesAction::HomeShelfQueue{album,track,revision}=>{
                 let Some(runtime)=self.runtime.clone()else{return};let sink=self.event_queue.clone();
-                let expected=runtime.app().playback().snapshot();
-                gpui_tokio::Tokio::spawn(cx,async move{let result=runtime.play_home_shelf(album,track,revision,expected).await.map_err(|e|e.to_string());push_event(&sink,AppEvent::LocalDomainEvent(Event::AnalyticsPlayed(result)));}).detach();
+                let seen=runtime.app().playback().try_snapshot();
+                gpui_tokio::Tokio::spawn(cx,async move{let expected=clicked_playback(&runtime,seen).await;let result=runtime.play_home_shelf(album,track,revision,expected).await.map_err(|e|e.to_string());push_event(&sink,AppEvent::LocalDomainEvent(Event::AnalyticsPlayed(result)));}).detach();
             }
             LocalPagesAction::OpenImportSettings => {
                 self.set_active_tool(Some(TitleBarTool::Settings), cx);

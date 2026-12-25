@@ -482,7 +482,7 @@ impl TwilightDesktopApp {
             Intent::Play if idle && !s.model.stale && s.model.selected.len() == 1 => {
                 let Some(idx) = s.index.clone() else { return };
                 let key = s.model.selected[0].clone();
-                let expected = rt.app().playback().snapshot();
+                let seen = rt.app().playback().try_snapshot();
                 s.cancel();
                 let job = s.job;
                 let cancel = Arc::new(AtomicBool::new(false));
@@ -491,6 +491,7 @@ impl TwilightDesktopApp {
                 s.model.error.clear();
                 let events = self.event_queue.clone();
                 gpui_tokio::Tokio::spawn(cx, async move {
+                    let expected = clicked_playback(&rt, seen).await;
                     let result = rt
                         .play_version_source(expected, idx, key, cancel)
                         .await

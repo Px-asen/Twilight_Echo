@@ -120,7 +120,11 @@ impl TwilightDesktopApp {
         if let Some(n) = rt.app().playback().native()
             && let Some(rack) = n.dsp.try_rack_state()
         {
-            let clock = rt.app().playback().snapshot().clock;
+            // A song that is still opening holds the transport; look again on the next poll.
+            let Some(state) = rt.app().playback().try_shared_snapshot() else {
+                return;
+            };
+            let clock = state.clock.clone();
             let live = clock.state == twilight_core::PlaybackTransportState::Playing;
             let key = (
                 clock.track_id,

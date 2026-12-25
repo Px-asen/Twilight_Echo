@@ -240,7 +240,7 @@ impl TwilightDesktopApp {
             AppEvent::AssociatedAudioEnqueued(result) => match result {
                 Ok(()) => {
                     if let Some(rt) = self.runtime.clone() {
-                        self.project_playback(&rt, &rt.app().playback().snapshot(), cx);
+                        self.refresh_playback(&rt, cx);
                     }
                 }
                 Err(error) => self.report_error(format!("打开音频文件失败：{error}"), cx),
@@ -279,7 +279,7 @@ impl TwilightDesktopApp {
                     match result {
                         Ok(()) => {
                             if let Some(rt) = self.runtime.clone() {
-                                self.project_playback(&rt, &rt.app().playback().snapshot(), cx);
+                                self.refresh_playback(&rt, cx);
                             }
                         }
                         Err(error) => self.report_error(format!("播放失败：{error}"), cx),
@@ -575,7 +575,7 @@ impl TwilightDesktopApp {
             self.report_error("后台服务尚未就绪，无法播放音频文件".into(), cx);
             return;
         };
-        let expected = rt.app().playback().snapshot();
+        let seen = rt.app().playback().try_snapshot();
         let eq = self.event_queue.clone();
         gpui_tokio::Tokio::spawn(cx, async move {
             let eq_partial = eq.clone();
@@ -590,6 +590,7 @@ impl TwilightDesktopApp {
                 if rt.app().playback().native().is_none() {
                     return Err("音频引擎不可用，无法开始播放".into());
                 }
+                let expected = seen.unwrap_or_else(|| rt.app().playback().snapshot());
                 rt.app()
                     .playback()
                     .play_opened_files(&expected, &items)

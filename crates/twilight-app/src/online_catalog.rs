@@ -389,7 +389,7 @@ impl TwilightDesktopApp {
         let mode = if shuffle {
             PlaybackOrderMode::Shuffle
         } else {
-            rt.app().playback().snapshot().play_mode
+            rt.app().playback().play_mode()
         };
         let r = rt.clone();
         let job = gpui_tokio::Tokio::spawn(cx, async move {

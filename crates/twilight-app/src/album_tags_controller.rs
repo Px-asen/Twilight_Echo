@@ -362,8 +362,9 @@ impl TwilightDesktopApp {
                 v.notice = None;
                 let epoch = e.advance();
                 let events = self.event_queue.clone();
-                let expected = rt.app().playback().snapshot();
+                let seen = rt.app().playback().try_snapshot();
                 gpui_tokio::Tokio::spawn(cx, async move {
+                    let expected = clicked_playback(&rt, seen).await;
                     let result = rt
                         .play_tag_collection(expected, tag, token, start, cancel)
                         .await

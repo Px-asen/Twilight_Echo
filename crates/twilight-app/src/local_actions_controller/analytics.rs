@@ -177,8 +177,9 @@ impl TwilightDesktopApp {
 
     fn start_analytics_queue(&self,rt:Arc<TwilightRuntime>,keys:Vec<String>,single:bool,cx:&mut Context<Self>){
         let queue=self.event_queue.clone();
-        let expected=rt.app().playback().snapshot();
+        let seen=rt.app().playback().try_snapshot();
         gpui_tokio::Tokio::spawn(cx,async move {
+            let expected=clicked_playback(&rt,seen).await;
             let result=rt.play_listening_selection(keys,single,expected).await.map_err(|e|e.to_string());
             push_event(&queue,AppEvent::LocalDomainEvent(Event::AnalyticsPlayed(result)));
         }).detach();

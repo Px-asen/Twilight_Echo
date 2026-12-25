@@ -437,15 +437,15 @@ impl PlaybackCoordinator {
                 .into(),
             ));
         }
-        self.play_displayed_library(expected,view,Some(index),mode,"search",cancel)
+        self.play_displayed_library(expected,view.query_window(),&view.query_fence(),Some(index),mode,"search",cancel)
     }
     /// Bind the captured table order without hydrating all metadata or guessing a row by title.
-    pub fn play_displayed_library(&self,expected:&PlaybackCoordinatorState,view:&crate::library_view::LibraryView,selected:Option<usize>,mode:PlaybackOrderMode,source:&str,cancel:&std::sync::atomic::AtomicBool)->CoreResult<PlaybackCoordinatorState>{
+    pub fn play_displayed_library(&self,expected:&PlaybackCoordinatorState,view:&twilight_db::library::QueryWindowSnapshot,fence:&twilight_db::library::QueryFence,selected:Option<usize>,mode:PlaybackOrderMode,source:&str,cancel:&std::sync::atomic::AtomicBool)->CoreResult<PlaybackCoordinatorState>{
         let _transport=self.transport_serial.lock();
         self.stop_output_test();
         self.check_search_transport(expected,cancel)?;
         let order=if mode==PlaybackOrderMode::Shuffle{QueueOrder::Shuffle}else{QueueOrder::Original};
-        let queue=twilight_db::queue::create_fenced_view_queue(&self.db,view.query_window(),&view.query_fence(),selected,order,to_queue_play_mode(mode),source,cancel)?;
+        let queue=twilight_db::queue::create_fenced_view_queue(&self.db,view,fence,selected,order,to_queue_play_mode(mode),source,cancel)?;
         self.bind_new_list(&queue.id, mode, true)
     }
     pub(super) fn check_search_transport(

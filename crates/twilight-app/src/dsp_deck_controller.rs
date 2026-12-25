@@ -35,8 +35,18 @@ impl TwilightDesktopApp {
         let mut bridge = HifiToolsBridge::default();
         if let Some(rt) = &self.runtime {
             let pb = rt.app().playback();
-            bridge.ab_loop = pb.ab_loop_state();
-            if let Ok(bm) = pb.bookmarks_state() {
+            let Some((ab_loop, bookmarks)) = pb.try_tools_state() else {
+                // A switch holds the transport until its audio opens; waiting here would freeze
+                // the window. The next pass binds the new song. Until then, don't draw the
+                // previous song's loop range or offer its bookmarks.
+                let shown = self.projected_entry.as_ref().map(|e| &e.entry_id);
+                if cx.try_global::<HifiToolsBridge>().is_some_and(|b| b.ab_loop.occurrence_id.as_ref() != shown) {
+                    cx.set_global(bridge);
+                }
+                return;
+            };
+            bridge.ab_loop = ab_loop;
+            if let Ok(bm) = bookmarks {
                 bridge.bookmarks = bm;
             }
             if let Some(snap) = pb.try_shared_snapshot() {

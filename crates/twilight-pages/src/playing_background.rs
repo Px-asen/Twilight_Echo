@@ -2,6 +2,10 @@
 use super::*;
 use gpui::{App, Div, ObjectFit};
 
+/// The accent layer is a faint, smooth gradient. The CPU draws it at this fraction of the window
+/// and the GPU stretches it, so a new cover color or a resize does not hold up the frame.
+const ACCENT_RASTER_SCALE: f32 = 1. / 8.;
+
 #[derive(Default)]
 pub(super) struct AccentCache {
     source: String,
@@ -235,10 +239,11 @@ pub(super) fn render(
         // Cache the actual raster, not a pending asset handle. A paused stage may
         // otherwise reach its first settled frame before an async SVG is ready.
         // The complete source includes viewport, scale, tone, accent and highlight.
+        let raster = window.scale_factor() * ACCENT_RASTER_SCALE;
         let image = cache.image(
             source,
-            (width * window.scale_factor()).ceil() as i32,
-            (height * window.scale_factor()).ceil() as i32,
+            (width * raster).ceil() as i32,
+            (height * raster).ceil() as i32,
             cx,
         );
         layer = layer.child(

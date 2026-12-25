@@ -31,6 +31,59 @@ impl PlaybackCoordinator {
         Some(self.shared_snapshot())
     }
 
+    /// The chosen playback order. Unlike a full snapshot, this never waits for a switch.
+    pub fn play_mode(&self) -> PlaybackOrderMode {
+        *self.play_mode.read()
+    }
+
+    /// The song a switch has already selected but is still opening. The transport stays locked
+    /// until the audio is ready, which can take seconds for a stream, so views read this to
+    /// show the new song in the meantime.
+    pub fn opening_snapshot(&self) -> Option<PlaybackCoordinatorState> {
+        self.opening.lock().clone()
+    }
+
+    /// Publishes `win` through [`Self::opening_snapshot`] until the returned guard drops.
+    /// The queue has already committed this selection; only the audio is outstanding.
+    pub(super) fn publish_opening(
+        &self,
+        win: &QueuePlaybackWindow,
+        mode: PlaybackOrderMode,
+        auto_play: bool,
+        position: f64,
+    ) -> Option<impl Drop + '_> {
+        struct Opening<'a>(&'a Mutex<Option<PlaybackCoordinatorState>>);
+        impl Drop for Opening<'_> {
+            fn drop(&mut self) {
+                *self.0.lock() = None;
+            }
+        }
+
+        let current = win.current.as_ref()?;
+        let clock = PlaybackClockSnapshot {
+            track_id: current.track_id.clone(),
+            position,
+            duration: entry_duration_seconds(current),
+            state: if auto_play {
+                PlaybackTransportState::Playing
+            } else {
+                PlaybackTransportState::Paused
+            },
+            ..self.clock.lock().snapshot().clone()
+        };
+        let gain = *self.gain.lock();
+        *self.opening.lock() = Some(PlaybackCoordinatorState {
+            window: Some(win.clone()),
+            play_mode: mode,
+            clock,
+            volume: gain.level,
+            sleep_fade_gain: gain.fade,
+            sleep_timer: self.sleep_timer.lock().state().cloned(),
+            stream_title: None,
+        });
+        Some(Opening(&self.opening))
+    }
+
     // Caller holds transport_serial, so hydration and the clock belong to the same commit.
     pub(super) fn shared_snapshot(&self) -> Arc<PlaybackCoordinatorState> {
         let source = self.maintainer.lock().as_ref().map(|m| m.shared_window());

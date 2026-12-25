@@ -31,7 +31,7 @@ pub(crate) use bootstrap::resolve_production_paths;
 pub(crate) use events::push_event;
 pub use events::{AppEvent, AppEventQueue, SharedEventQueue};
 use navigation::page_title_for_id;
-pub(crate) use playback_projection::source_quality_tier;
+pub(crate) use playback_projection::{clicked_playback, source_quality_tier};
 pub use render::main_window_options;
 use render::render_routed_page_content;
 pub(crate) use render::wrap_hub_scrollable;
@@ -211,6 +211,8 @@ pub mod recording_rating_probe;
 #[cfg(feature="visual-tests")] #[path="compact_bar_probe.rs"] pub mod compact_bar_probe;
 #[cfg(feature="visual-tests")] #[path="chrome_probe.rs"] pub mod chrome_probe;
 #[cfg(feature="visual-tests")] #[path="keyboard_probe.rs"] pub mod keyboard_probe;
+#[cfg(all(windows,feature="visual-tests"))]
+#[path="track_switch_probe.rs"] pub mod track_switch_probe;
 #[cfg(feature="visual-tests")] #[path="remote_settings_probe.rs"] pub mod remote_settings_probe;
 #[cfg(feature="visual-tests")] #[path="collection_grids_probe.rs"] pub mod collection_grids_probe;
 #[cfg(feature="visual-tests")] #[path="live_route_probe.rs"] pub mod live_route_probe;
@@ -507,6 +509,8 @@ pub struct TwilightDesktopApp {
     projected_entry: Option<twilight_core::twilight_db::queue::QueueEntryView>,
     projected_snapshot: Option<Arc<serde_json::Value>>,
     projected_has_duration: bool,
+    /// The next committed playback state needs a full projection, even if it looks unchanged.
+    playback_stale: bool,
     projected_settings: Option<Arc<twilight_core::AppSettings>>,
     projected_artwork_revision: Option<u64>,
     pub(crate) last_loudness_progress: Option<(usize, usize)>,

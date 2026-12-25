@@ -246,6 +246,13 @@ impl PlaybackCoordinator {
             .list_for_entry_for(entry.as_ref(), dur, live, pos, self.resolved_locale())
     }
 
+    /// The A–B range and bookmarks for one and the same song, or `None` while a switch holds
+    /// the transport. Views poll this from the UI thread, where waiting would freeze the window.
+    pub fn try_tools_state(&self) -> Option<(AbLoopState, CoreResult<BookmarksState>)> {
+        let _transport = self.transport_serial.try_lock()?;
+        Some((self.ab_loop_state(), self.bookmarks_state()))
+    }
+
     /// Adds a manual bookmark at the current playhead for the active track.
     pub fn add_bookmark_at_current(
         &self,
