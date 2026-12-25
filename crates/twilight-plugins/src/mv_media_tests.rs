@@ -272,6 +272,18 @@ async fn ncm_audio_falls_back_to_the_provider_link_when_tls_is_unavailable() {
 }
 
 #[test]
+fn tun_placeholder_addresses_are_accepted_only_from_the_resolver() {
+    let accepted = |s: &str| resolved_ip(s.parse().unwrap());
+    for ip in ["198.18.0.111", "198.19.255.254", "::ffff:198.18.0.1", "1.1.1.1"] {
+        assert!(accepted(ip), "{ip}");
+    }
+    for ip in ["127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "::1", "fd00::1", "::ffff:192.168.1.1"] {
+        assert!(!accepted(ip), "{ip}");
+    }
+    assert!(parse("https://198.18.0.111/a.flac").is_none());
+}
+
+#[test]
 fn official_audio_prefers_tls_and_only_kugou_keeps_its_plain_link() {
     use crate::runtime::official_transport::Provider;
     let http = ProxyAwareHttpClient::new(Default::default()).unwrap();

@@ -43,13 +43,20 @@ fn public_ip(ip: IpAddr) -> bool {
         }
     }
 }
+/// TUN proxies (Clash, Mihomo, sing-box, Surge) answer DNS with placeholder addresses from
+/// 198.18.0.0/15 and connect to the real host themselves. The range is reserved for benchmarking,
+/// so accept it as a resolver answer; `checked_url` still rejects it written into a link.
+fn resolved_ip(ip: IpAddr) -> bool {
+    public_ip(ip)
+        || matches!(ip.to_canonical(), IpAddr::V4(v4) if matches!(v4.octets(), [198, 18 | 19, ..]))
+}
 impl Resolve for MediaDns {
     fn resolve(&self, name: Name) -> Resolving {
         Box::pin(async move {
             // The checked addresses are the actual connector inputs, not a separate DNS preflight.
             let addresses: Vec<_> = tokio::net::lookup_host((name.as_str(), 0))
                 .await?
-                .filter(|a| public_ip(a.ip()))
+                .filter(|a| resolved_ip(a.ip()))
                 .collect();
             if addresses.is_empty() {
                 return Err(io::Error::new(

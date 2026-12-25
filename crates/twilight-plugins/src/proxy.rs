@@ -15,7 +15,7 @@ use std::io::Write;
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 use std::sync::{Arc, Once};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::RwLock;
@@ -27,6 +27,10 @@ use url::Url;
 /// Common local proxy ports probed in parallel in `ProxyMode::Auto` (Clash/Mihomo/v2rayN/etc.).
 pub const COMMON_PROXY_PORTS: &[u16] =
     &[7890, 7897, 10809, 10808, 1080, 1081, 8080, 8888, 2080, 9910];
+
+/// How long an empty local probe is trusted. Windows takes about two seconds to refuse a closed
+/// loopback port, so every scan costs its full timeout; repeating it per media range starves playback.
+const EMPTY_PROBE_TTL: Duration = Duration::from_secs(30);
 
 static INIT_RUSTLS_PROVIDER: Once = Once::new();
 
@@ -273,6 +277,8 @@ pub struct ProxyAwareHttpClient {
     #[cfg(any(test,feature="provider-fixtures"))] qishui_phone:Arc<crate::runtime::official_qishui_fixture::Phone>,
     config: Arc<RwLock<ProxyConfig>>,
     cached_auto_proxy: Arc<RwLock<Option<String>>>,
+    /// When the last local probe found nothing.
+    empty_probe_at: Arc<RwLock<Option<Instant>>>,
     direct_client: reqwest::Client,
     media_client: Arc<tokio::sync::OnceCell<reqwest::Client>>,
     proxied_clients: Arc<RwLock<HashMap<String, reqwest::Client>>>,
@@ -335,6 +341,7 @@ impl ProxyAwareHttpClient {
             #[cfg(any(test,feature="provider-fixtures"))] qishui_phone:Default::default(),
             config: Arc::new(RwLock::new(config)),
             cached_auto_proxy: Arc::new(RwLock::new(None)),
+            empty_probe_at: Default::default(),
             direct_client,
             media_client: Default::default(),
             proxied_clients: Arc::new(RwLock::new(HashMap::new())),
@@ -353,6 +360,7 @@ impl ProxyAwareHttpClient {
     pub async fn update_config(&self, config: ProxyConfig) {
         *self.config.write().await = config;
         *self.cached_auto_proxy.write().await = None;
+        *self.empty_probe_at.write().await = None;
         self.proxied_clients.write().await.clear();
     }
 
@@ -370,7 +378,7 @@ impl ProxyAwareHttpClient {
         if is_loopback_host(host) {
             return None;
         }
-        let no_proxy = cfg.no_proxy.unwrap_or_else(read_env_no_proxy);
+        let no_proxy = cfg.no_proxy.clone().unwrap_or_else(read_env_no_proxy);
         if host_matches_no_proxy(host, &no_proxy) {
             return None;
         }
@@ -386,18 +394,24 @@ impl ProxyAwareHttpClient {
             return Some((env_proxy, ProxySource::Configured));
         }
 
-        if let Some(cached) = self.cached_auto_proxy.read().await.clone() {
-            return Some((cached, ProxySource::LocalProbe));
-        }
+        self.probed_proxy(&cfg).await.map(|u| (u, ProxySource::LocalProbe))
+    }
 
-        if cfg.auto_probe_local_ports {
-            let found = probe_local_proxy_ports(&cfg.probe_ports, Duration::from_millis(180)).await;
-            if let Some(ref uri) = found {
-                *self.cached_auto_proxy.write().await = Some(uri.clone());
-            }
-            return found.map(|u| (u, ProxySource::LocalProbe));
+    async fn probed_proxy(&self, cfg: &ProxyConfig) -> Option<String> {
+        if let Some(cached) = self.cached_auto_proxy.read().await.clone() {
+            return Some(cached);
         }
-        None
+        if !cfg.auto_probe_local_ports
+            || self.empty_probe_at.read().await.is_some_and(|at| at.elapsed() < EMPTY_PROBE_TTL)
+        {
+            return None;
+        }
+        let found = probe_local_proxy_ports(&cfg.probe_ports, Duration::from_millis(180)).await;
+        *self.empty_probe_at.write().await = found.is_none().then(Instant::now);
+        if let Some(uri) = &found {
+            *self.cached_auto_proxy.write().await = Some(uri.clone());
+        }
+        found
     }
 
     async fn client_for_proxy(&self, proxy_url: Option<&str>) -> Result<reqwest::Client> {
@@ -618,9 +632,12 @@ impl ProxyAwareHttpClient {
             }
         }
 
-        send_via(media_direct.unwrap_or(&self.direct_client))
-            .await
-            .map_err(|error| {let e=if self.provider_scope.is_some() || media_direct.is_some(){error.without_url()}else{error}; PluginError::Network(format!("HTTP request failed: {e}"))})
+        let sent = send_via(media_direct.unwrap_or(&self.direct_client)).await;
+        if sent.is_err() {
+            // The direct route may need a proxy that has started since the last scan.
+            *self.empty_probe_at.write().await = None;
+        }
+        sent.map_err(|error| {let e=if self.provider_scope.is_some() || media_direct.is_some(){error.without_url()}else{error}; PluginError::Network(format!("HTTP request failed: {e}"))})
     }
 
     pub async fn send_with_redirects(
@@ -943,8 +960,35 @@ pub async fn read_stream_bounded_to_file(
 
 #[cfg(test)]
 mod tests {
-    use super::{ProxySource, media_retry_direct};
+    use super::{EMPTY_PROBE_TTL, ProxyAwareHttpClient, ProxyConfig, ProxySource, media_retry_direct};
     use reqwest::StatusCode;
+    use std::time::Instant;
+
+    #[tokio::test]
+    async fn empty_local_probe_is_reused_until_it_expires_or_settings_change() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let cfg = ProxyConfig { probe_ports: vec![addr.port()], ..Default::default() };
+        let http = ProxyAwareHttpClient::new(cfg.clone()).unwrap();
+        assert_eq!(http.probed_proxy(&cfg).await, None);
+
+        // A proxy that appears now would be found by any new scan.
+        let _listener = tokio::net::TcpListener::bind(addr).await.unwrap();
+        for _ in 0..20 {
+            assert_eq!(http.probed_proxy(&cfg).await, None, "each request scanned again");
+        }
+
+        let found = Some(format!("http://{addr}"));
+        *http.empty_probe_at.write().await = Instant::now().checked_sub(EMPTY_PROBE_TTL);
+        assert_eq!(http.probed_proxy(&cfg).await, found);
+
+        *http.cached_auto_proxy.write().await = None;
+        *http.empty_probe_at.write().await = Some(Instant::now());
+        assert_eq!(http.probed_proxy(&cfg).await, None);
+        http.update_config(cfg.clone()).await;
+        assert_eq!(http.probed_proxy(&cfg).await, found);
+    }
 
     #[test]
     fn only_probed_local_proxies_yield_failed_media_to_direct() {
