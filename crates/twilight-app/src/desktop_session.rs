@@ -537,6 +537,7 @@ struct DesktopSession {
     smtc_enabled: bool,
     playback_poll: PlaybackPoll,
     hidden_since: Option<Instant>,
+    empty_windows_since: Option<Instant>,
     was_minimized: bool,
     quitting: bool,
     shutdown_complete: bool,
@@ -633,6 +634,7 @@ impl DesktopSession {
             smtc_enabled: false,
             playback_poll: PlaybackPoll::default(),
             hidden_since: None,
+            empty_windows_since: None,
             was_minimized: false,
             quitting: false,
             shutdown_complete: false,
@@ -1609,6 +1611,22 @@ impl DesktopSession {
             }
         }
         self.write_audit(cx);
+        if should_suspend_idle_gpu(
+            gpu_idle_suspend_enabled(),
+            self.quitting,
+            cx.has_open_windows(),
+            cx.is_gpu_session_suspended(),
+            &mut self.empty_windows_since,
+            Instant::now(),
+            GPU_IDLE_SUSPEND_DELAY,
+        ) {
+            if cx.suspend_gpu_session() {
+                self.empty_windows_since = None;
+            } else {
+                // Platform still has window handles (or declined); retry after another delay.
+                self.empty_windows_since = Some(Instant::now());
+            }
+        }
         if let Some(runtime) = self.context.runtime.clone() {
             self.schedule_playback_tick(&runtime, cx);
         }
@@ -2577,6 +2595,46 @@ pub(crate) enum Transport {
     Mode(PlaybackOrderMode),
 }
 
+const GPU_IDLE_SUSPEND_DELAY: std::time::Duration = std::time::Duration::from_millis(2000);
+
+/// Pure decision for idle GPU session suspension driven by platform state.
+/// Returns true when this tick should ask the platform to release its GPU
+/// session and vsync loop.
+fn should_suspend_idle_gpu(
+    enabled: bool,
+    quitting: bool,
+    has_open_windows: bool,
+    platform_suspended: bool,
+    empty_windows_since: &mut Option<std::time::Instant>,
+    now: std::time::Instant,
+    delay: std::time::Duration,
+) -> bool {
+    if !enabled || quitting || has_open_windows || platform_suspended {
+        *empty_windows_since = None;
+        return false;
+    }
+    match empty_windows_since {
+        Some(since) => now.saturating_duration_since(*since) >= delay,
+        None => {
+            *empty_windows_since = Some(now);
+            false
+        }
+    }
+}
+
+fn is_gpu_suspend_disabled_value(val: &std::ffi::OsStr) -> bool {
+    let s = val.to_string_lossy();
+    s == "1" || s.eq_ignore_ascii_case("true")
+}
+
+fn gpu_idle_suspend_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        !std::env::var_os("TWILIGHT_GPUI_DISABLE_GPU_SUSPEND")
+            .is_some_and(|v| is_gpu_suspend_disabled_value(&v))
+    })
+}
+
 impl Drop for DesktopSession {
     fn drop(&mut self) {
         if let Some(task) = &self.initialization {
@@ -2606,6 +2664,102 @@ mod tests {
         CoreDownloadTask, ProviderDownloadQuality, ProviderDownloadTrackInfo,
     };
     use twilight_win32::updater::AppUpdateProgress;
+
+    #[test]
+    fn gpu_idle_suspend_waits_for_delay_and_resets_on_activity() {
+        let t0 = std::time::Instant::now();
+        let delay = std::time::Duration::from_millis(2000);
+        let mut since = None;
+        let ms1 = std::time::Duration::from_millis(1);
+        let chk = |en, quit, open, susp, s: &mut Option<std::time::Instant>, t| {
+            should_suspend_idle_gpu(en, quit, open, susp, s, t, delay)
+        };
+        assert!(!chk(true, false, false, false, &mut since, t0));
+        assert!(!chk(
+            true,
+            false,
+            false,
+            false,
+            &mut since,
+            t0 + delay - ms1
+        ));
+        assert!(chk(true, false, false, false, &mut since, t0 + delay));
+        // Platform declined this attempt: retry backoff restarts from a fresh `since`.
+        let retry_at = t0 + delay + std::time::Duration::from_millis(50);
+        since = Some(retry_at);
+        assert!(!chk(
+            true,
+            false,
+            false,
+            false,
+            &mut since,
+            retry_at + delay - ms1
+        ));
+        assert!(chk(true, false, false, false, &mut since, retry_at + delay));
+
+        // Suspended on platform: timer clears and stays idle.
+        since = Some(t0);
+        assert!(!chk(true, false, false, true, &mut since, t0 + delay * 5));
+        assert!(since.is_none());
+
+        // Open windows, quitting, or disabled env switch must reset timer.
+        for (enabled, quitting, has_open) in [
+            (false, false, false),
+            (true, true, false),
+            (true, false, true),
+        ] {
+            since = Some(t0);
+            assert!(!chk(
+                enabled,
+                quitting,
+                has_open,
+                false,
+                &mut since,
+                t0 + delay * 10
+            ));
+            assert!(since.is_none());
+        }
+    }
+
+    #[test]
+    fn gpu_idle_suspend_resuspends_after_failed_window_open() {
+        let t0 = std::time::Instant::now();
+        let delay = std::time::Duration::from_millis(2000);
+        let mut since = None;
+        // Already suspended on platform: nothing to do and timer stays cleared.
+        assert!(!should_suspend_idle_gpu(
+            true, false, false, true, &mut since, t0, delay
+        ));
+        assert!(since.is_none());
+        // Failed window open after ensure restored GPU: no windows open but platform not suspended.
+        let fail_at = t0 + delay * 10;
+        assert!(!should_suspend_idle_gpu(
+            true, false, false, false, &mut since, fail_at, delay
+        ));
+        assert_eq!(since, Some(fail_at));
+        assert!(should_suspend_idle_gpu(
+            true,
+            false,
+            false,
+            false,
+            &mut since,
+            fail_at + delay,
+            delay
+        ));
+    }
+
+    #[test]
+    fn gpu_suspend_disabled_env_value_parsing() {
+        assert!(is_gpu_suspend_disabled_value(std::ffi::OsStr::new("1")));
+        assert!(is_gpu_suspend_disabled_value(std::ffi::OsStr::new("true")));
+        assert!(is_gpu_suspend_disabled_value(std::ffi::OsStr::new("True")));
+        assert!(is_gpu_suspend_disabled_value(std::ffi::OsStr::new("TRUE")));
+        assert!(!is_gpu_suspend_disabled_value(std::ffi::OsStr::new("0")));
+        assert!(!is_gpu_suspend_disabled_value(std::ffi::OsStr::new(
+            "false"
+        )));
+        assert!(!is_gpu_suspend_disabled_value(std::ffi::OsStr::new("")));
+    }
 
     fn sample_download(status: ProviderDownloadStatus, progress: f64) -> CoreDownloadTask {
         CoreDownloadTask {

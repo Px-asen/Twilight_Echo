@@ -1479,6 +1479,25 @@ impl App {
         self.platform.request_windowing(request)
     }
 
+    /// Suspends platform-level GPU resources when no windows are open.
+    /// Returns true when the session is suspended after this call.
+    pub fn suspend_gpu_session(&self) -> bool {
+        self.platform.suspend_gpu_session()
+    }
+
+    /// Whether platform-level GPU resources are currently suspended via
+    /// [`App::suspend_gpu_session`].
+    pub fn is_gpu_session_suspended(&self) -> bool {
+        self.platform.is_gpu_session_suspended()
+    }
+
+    /// Returns whether any window is currently open without allocating a Vec.
+    pub fn has_open_windows(&self) -> bool {
+        self.windows
+            .keys()
+            .any(|window_id| self.window_handles.contains_key(&window_id))
+    }
+
     /// The environment of the display server the platform is connected to, or `None` while
     /// headless. Its activation token is always unset, since the connection has used it.
     ///

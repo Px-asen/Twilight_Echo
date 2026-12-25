@@ -99,6 +99,9 @@ pub(crate) struct WindowsPlatformState {
     /// thread; see [`DrawCoordinator`].
     pub(crate) draw_coordinator: Rc<DrawCoordinator>,
     graphics: RefCell<Option<GraphicsSession>>,
+    /// True only while the platform GPU session was suspended for idle windowless
+    /// operation (as opposed to an explicit `WindowingRequest::Headless` mode).
+    gpu_idle_suspended: Cell<bool>,
     low_power_mode_enabled: Cell<bool>,
 }
 
@@ -130,6 +133,7 @@ impl WindowsPlatformState {
             cursor_visible: Arc::new(AtomicBool::new(true)),
             draw_coordinator: Rc::new(DrawCoordinator::new()),
             graphics: RefCell::new(None),
+            gpu_idle_suspended: Cell::new(false),
             low_power_mode_enabled: Cell::new(false),
             menus: RefCell::new(Vec::new()),
         }
@@ -309,6 +313,7 @@ impl WindowsPlatform {
     }
 
     fn generate_creation_info(&self) -> Result<WindowCreationInfo> {
+        self.ensure_gpu_session()?;
         let graphics = self
             .inner
             .state
@@ -450,6 +455,7 @@ impl WindowsPlatform {
         });
         *self.inner.state.graphics.borrow_mut() = Some(graphics);
         self.begin_vsync_thread(device_monitor);
+        self.inner.state.gpu_idle_suspended.set(false);
         Ok(())
     }
 
@@ -498,24 +504,58 @@ impl WindowsPlatform {
                             }
                             .log_err();
                         }
-                        if let Some(signal_at) = signal_at {
-                            if presentable {
-                                hwnd.frame_signal.record(signal_at, signal_source);
-                            } else {
-                                // Hidden, minimized or cloaked windows may not
-                                // paint until shown, so don't latch a signal.
-                                hwnd.frame_signal.take();
-                            }
+                        let action = vsync_frame_action(presentable, signal_at.is_some());
+                        if action.clear_signal {
+                            // Hidden, minimized or cloaked windows get no
+                            // frames until they can be seen again, so drop
+                            // any signal they latched while presentable.
+                            hwnd.frame_signal.take();
                         }
-                        unsafe {
-                            RedrawWindow(Some(hwnd.as_raw()), None, None, RDW_INVALIDATE)
-                                .ok()
-                                .log_err();
+                        if let (true, Some(signal_at)) = (action.latch_signal, signal_at) {
+                            hwnd.frame_signal.record(signal_at, signal_source);
+                        }
+                        if action.redraw {
+                            unsafe {
+                                RedrawWindow(Some(hwnd.as_raw()), None, None, RDW_INVALIDATE)
+                                    .ok()
+                                    .log_err();
+                            }
                         }
                     }
                 }
             })
             .unwrap();
+    }
+}
+
+/// What one vsync tick does to a window's frame signal and invalidation state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct VsyncFrameAction {
+    latch_signal: bool,
+    clear_signal: bool,
+    redraw: bool,
+}
+
+/// Decides what one vsync tick does to a window, given whether it can currently
+/// be presented and whether a frame signal timestamp was captured.
+///
+/// Non-presentable windows never latch a signal or get invalidated: their
+/// presentability edge is still reported via `WM_GPUI_PRESENTABILITY_CHANGED`
+/// by the caller, and the first vsync that finds them presentable again
+/// invalidates them so vsync can deliver a fresh frame request (Windows also
+/// sends `WM_PAINT` on restore and `WM_SHOWWINDOW` on show).
+fn vsync_frame_action(presentable: bool, has_signal_at: bool) -> VsyncFrameAction {
+    if !presentable {
+        return VsyncFrameAction {
+            latch_signal: false,
+            clear_signal: true,
+            redraw: false,
+        };
+    }
+    VsyncFrameAction {
+        latch_signal: has_signal_at,
+        clear_signal: false,
+        redraw: true,
     }
 }
 
@@ -649,6 +689,7 @@ impl Platform for WindowsPlatform {
         Task::ready(match request {
             WindowingRequest::Headless if !windowed => Err(anyhow!("already headless")),
             WindowingRequest::Headless => {
+                self.inner.state.gpu_idle_suspended.set(false);
                 self.detach_gpu();
                 Ok(())
             }
@@ -657,6 +698,42 @@ impl Platform for WindowsPlatform {
                 check_can_show_windows(&environment).and_then(|()| self.attach_gpu())
             }
         })
+    }
+
+    fn suspend_gpu_session(&self) -> bool {
+        if self.headless || !self.raw_window_handles.read().is_empty() {
+            log::debug!(
+                "Skipping idle GPU session suspend: platform headless or still has registered windows"
+            );
+            return false;
+        }
+        if self.inner.state.graphics.borrow().is_some() {
+            // Note: window renderer/device Rcs may outlive window-handle unregister
+            // until modal dialogs finish closing; they release on their own drop.
+            log::info!(
+                "Suspending idle GPU session: 0 registered windows, stopping vsync and releasing D3D11 session"
+            );
+            self.detach_gpu();
+            self.inner.state.gpu_idle_suspended.set(true);
+        }
+        true
+    }
+
+    fn is_gpu_session_suspended(&self) -> bool {
+        !self.headless && self.inner.state.gpu_idle_suspended.get()
+    }
+
+    fn ensure_gpu_session(&self) -> Result<()> {
+        if self.headless || !self.inner.state.gpu_idle_suspended.get() {
+            return Ok(());
+        }
+        if self.inner.state.graphics.borrow().is_some() {
+            self.inner.state.gpu_idle_suspended.set(false);
+            return Ok(());
+        }
+        check_can_show_windows(&GraphicalEnvironment::detect())?;
+        log::info!("Ensuring GPU session before opening window: re-attaching D3D11 session");
+        self.attach_gpu()
     }
 
     fn graphical_environment(&self) -> Option<GraphicalEnvironment> {
@@ -1943,7 +2020,9 @@ mod tests {
     };
     use windows::core::{PCWSTR, PWSTR};
 
-    use super::{encode_restart_arguments, username_and_password};
+    use super::{
+        VsyncFrameAction, encode_restart_arguments, username_and_password, vsync_frame_action,
+    };
 
     #[cfg(not(feature = "d3d11"))]
     #[test]
@@ -2107,5 +2186,50 @@ mod tests {
                 vec![6],
             )),
         );
+    }
+
+    #[test]
+    fn vsync_frame_action_truth_table() {
+        let rows = [
+            (
+                false,
+                false,
+                VsyncFrameAction {
+                    latch_signal: false,
+                    clear_signal: true,
+                    redraw: false,
+                },
+            ),
+            (
+                false,
+                true,
+                VsyncFrameAction {
+                    latch_signal: false,
+                    clear_signal: true,
+                    redraw: false,
+                },
+            ),
+            (
+                true,
+                false,
+                VsyncFrameAction {
+                    latch_signal: false,
+                    clear_signal: false,
+                    redraw: true,
+                },
+            ),
+            (
+                true,
+                true,
+                VsyncFrameAction {
+                    latch_signal: true,
+                    clear_signal: false,
+                    redraw: true,
+                },
+            ),
+        ];
+        for (presentable, has_signal_at, expected) in rows {
+            assert_eq!(vsync_frame_action(presentable, has_signal_at), expected);
+        }
     }
 }
