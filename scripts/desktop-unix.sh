@@ -24,6 +24,7 @@ case "$(uname -s)" in
 esac
 pkg-config --exists --print-errors libavformat libavcodec libavutil libswresample libswscale
 cmake -S audio-engine -B "$native" -DCMAKE_BUILD_TYPE="${TAE_BUILD_TYPE:-Release}" \
+  ${MACOSX_DEPLOYMENT_TARGET:+-DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET"} \
   -DTAE_BUILD_NAPI=OFF -DTAE_BUILD_TESTS=ON -DTAE_REQUIRE_DESKTOP_AUDIO=ON \
   -DTAE_ENABLE_ALSA=ON -DTAE_ENABLE_COREAUDIO=ON -DTAE_ENABLE_SOXR=ON
 cmake --build "$native" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-4}" --target twilight_audio_engine

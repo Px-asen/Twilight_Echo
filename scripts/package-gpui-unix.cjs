@@ -25,6 +25,8 @@ function relocate(dir) {
   for (const name of [...libraries].reverse().concat(names)) {
     const file = path.join(dir, name)
     if (!mac) {
+      // Release builds keep line tables; they would triple the size of the package.
+      execFileSync('strip', ['--strip-debug', file])
       execFileSync('patchelf', ['--set-rpath', '$ORIGIN', file])
       continue
     }
@@ -53,6 +55,9 @@ function pack() {
   const decoder = process.env.TWILIGHT_7ZA_EXE || process.env.PATH.split(path.delimiter)
     .filter(p => path.isAbsolute(p)).map(p => path.join(p, '7zz')).find(p => fs.existsSync(p))
   if (!decoder) throw new Error('Install the native standalone 7zz decoder first.')
+  // Homebrew and Debian put a shell wrapper on PATH that only works on the build machine.
+  if (fs.readFileSync(decoder).subarray(0, 2).toString() === '#!')
+    throw new Error(`${decoder} is a wrapper script. Point TWILIGHT_7ZA_EXE at the 7-Zip program itself.`)
   const license = process.env.TE_7ZIP_LICENSE || (mac ? path.join(path.dirname(fs.realpathSync(decoder)), '../License.txt') : '/usr/share/doc/7zip/copyright')
   fs.mkdirSync(dest)
   stage(models, path.join(dest, 'automix-native'))
