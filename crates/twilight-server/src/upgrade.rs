@@ -713,6 +713,45 @@ mod package_tests {
         assert!(resolve_candidate_executable(&app).is_err());
     }
 
+    #[test]
+    fn rebase_follows_a_linked_profile_even_after_the_source_is_gone() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(temp.path()).unwrap();
+        let (real, link) = (base.join("real"), base.join("link"));
+        fs::create_dir_all(real.join("source")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        #[cfg(windows)]
+        {
+            let plain = |path: &Path| path.to_string_lossy().trim_start_matches(r"\\?\").to_owned();
+            let made = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J", &plain(&link), &plain(&real)])
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "{made:?}");
+        }
+        let target = base.join("target");
+        fs::create_dir_all(&target).unwrap();
+        let external = link.join("source-other/music");
+        let check = || {
+            fs::write(target.join("settings.json"), json!({
+                "cachePath": link.join("source/cache"),
+                "musicCachePath": external,
+                "audioProcessing": {"convolverIrPath": link.join("source/dsp-assets/ir.wav")},
+            }).to_string()).unwrap();
+            rebase_upgraded_settings(&real.join("source"), &target).unwrap();
+            let value: Value =
+                serde_json::from_slice(&fs::read(target.join("settings.json")).unwrap()).unwrap();
+            let path = |pointer: &str| PathBuf::from(value.pointer(pointer).unwrap().as_str().unwrap());
+            assert_eq!(path("/cachePath"), target.join("cache"));
+            assert_eq!(path("/musicCachePath"), external);
+            assert_eq!(path("/audioProcessing/convolverIrPath"), target.join("dsp-assets/ir.wav"));
+        };
+        check();
+        fs::remove_dir_all(real.join("source")).unwrap();
+        check();
+    }
+
     #[cfg(windows)]
     #[test]
     fn service_command_requires_both_the_recorded_exe_and_profile() {
@@ -1051,8 +1090,30 @@ pub(crate) fn rebase_upgraded_settings_at(source: &Path, destination: &Path, fil
         if !candidate.is_absolute() {
             return None;
         }
-        let rel = candidate.strip_prefix(Path::new(&source)).ok()?;
+        let source = Path::new(&source);
+        let rel = match candidate.strip_prefix(source) {
+            Ok(rel) => rel,
+            // The same directory may be recorded through a link (macOS `/var` is
+            // `/private/var`), while manifests keep the canonical root.
+            Err(_) => {
+                let real_source = resolve_existing_prefix(source);
+                let owner = candidate
+                    .ancestors()
+                    .find(|dir| resolve_existing_prefix(dir) == real_source)?;
+                candidate.strip_prefix(owner).ok()?
+            }
+        };
         Some(to_root.join(rel).to_string_lossy().into_owned())
+    }
+
+    /// Canonicalizes as much of `path` as still exists; the original profile may be gone.
+    fn resolve_existing_prefix(path: &Path) -> PathBuf {
+        path.ancestors()
+            .find_map(|dir| {
+                let real = fs::canonicalize(dir).ok()?;
+                Some(real.join(path.strip_prefix(dir).ok()?))
+            })
+            .unwrap_or_else(|| path.to_path_buf())
     }
 
     // Rebase any self-owned paths inside `server.json` (e.g. profile-local library/vst3 roots).
