@@ -2484,6 +2484,34 @@ impl CoverImg {
     }
 }
 
+const COVER_IMG_BORDER_PX: f32 = 1.0;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CoverImgGeometry {
+    pub inner_size: Pixels,
+    pub offset: Pixels,
+    pub inner_radius: Pixels,
+}
+
+/// Computes the inner image box inside [`CoverImg`]'s 1px border so the cover stays
+/// centered and avoids clipping its right/bottom edges and corners.
+pub fn compute_cover_img_geometry(
+    size: Pixels,
+    corner_radius: Pixels,
+    scale: f32,
+) -> CoverImgGeometry {
+    let content_px = (f32::from(size) - 2.0 * COVER_IMG_BORDER_PX).max(0.0);
+    let inner_px = content_px * scale;
+    let offset_px = -0.5 * content_px * (scale - 1.0);
+    let inner_radius_px = (f32::from(corner_radius) - COVER_IMG_BORDER_PX)
+        .clamp(0.0, content_px * 0.5);
+    CoverImgGeometry {
+        inner_size: px(inner_px),
+        offset: px(offset_px),
+        inner_radius: px(inner_radius_px),
+    }
+}
+
 impl RenderOnce for CoverImg {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = ActiveThemeState::for_window(window, cx);
@@ -2503,9 +2531,7 @@ impl RenderOnce for CoverImg {
             1.0_f32
         };
         let size_px = f32::from(self.size);
-        let inner_w = px(size_px * scale);
-        let inner_h = px(size_px * scale);
-        let offset = px(-0.5 * size_px * (scale - 1.0));
+        let geom = compute_cover_img_geometry(self.size, self.corner_radius, scale);
         let icon_px = px((size_px * 0.42).clamp(14.0, 44.0));
         let fallback_slot = self.fallback_slot;
 
@@ -2525,16 +2551,16 @@ impl RenderOnce for CoverImg {
             frame = frame.child(
                 div()
                     .absolute()
-                    .top(offset)
-                    .left(offset)
-                    .w(inner_w)
-                    .h(inner_h)
-                    .rounded(self.corner_radius)
+                    .top(geom.offset)
+                    .left(geom.offset)
+                    .w(geom.inner_size)
+                    .h(geom.inner_size)
+                    .rounded(geom.inner_radius)
                     .overflow_hidden()
                     .child(
                         img(resolve_image_source(&src))
                             .size_full()
-                            .rounded(self.corner_radius)
+                            .rounded(geom.inner_radius)
                             .object_fit(ObjectFit::Cover)
                             .when(self.cached_thumbnail, |image| image.cached_thumbnail(self.size))
                             .with_fallback(move || {
@@ -2767,4 +2793,48 @@ fn pointer_vertical_ratio(bounds: &Bounds<Pixels>, pointer_y: Pixels) -> f32 {
 fn pointer_horizontal_ratio(bounds: &Bounds<Pixels>, pointer_x: Pixels) -> f32 {
     if bounds.size.width <= px(0.) { return 0.; }
     ((pointer_x - bounds.origin.x) / bounds.size.width).clamp(0., 1.)
+}
+
+#[cfg(test)]
+mod cover_img_tests {
+    use super::{COVER_IMG_BORDER_PX, compute_cover_img_geometry};
+    use gpui::px;
+
+    fn assert_approx(actual: f32, expected: f32) {
+        assert!(
+            (actual - expected).abs() < 1e-4,
+            "expected {expected}, got {actual}"
+        );
+    }
+
+    #[test]
+    fn cover_img_geometry_fits_and_centers_inside_border() {
+        let content_px = 44.0 - 2.0 * COVER_IMG_BORDER_PX;
+
+        let idle = compute_cover_img_geometry(px(44.0), px(10.0), 1.0);
+        assert_approx(f32::from(idle.inner_size), content_px);
+        assert_approx(f32::from(idle.offset), 0.0);
+        assert_approx(f32::from(idle.inner_radius), 9.0);
+        assert_approx(
+            f32::from(idle.offset) + f32::from(idle.inner_size) * 0.5,
+            content_px * 0.5,
+        );
+
+        let hovered = compute_cover_img_geometry(px(44.0), px(10.0), 1.05);
+        assert_approx(f32::from(hovered.inner_size), 44.1);
+        assert_approx(f32::from(hovered.offset), -1.05);
+        assert_approx(f32::from(hovered.inner_radius), 9.0);
+        assert_approx(
+            f32::from(hovered.offset) + f32::from(hovered.inner_size) * 0.5,
+            content_px * 0.5,
+        );
+
+        let zero = compute_cover_img_geometry(px(0.0), px(0.0), 1.0);
+        assert_approx(f32::from(zero.inner_size), 0.0);
+        assert_approx(f32::from(zero.offset), 0.0);
+        assert_approx(f32::from(zero.inner_radius), 0.0);
+
+        let clamped_radius = compute_cover_img_geometry(px(44.0), px(100.0), 1.0);
+        assert_approx(f32::from(clamped_radius.inner_radius), content_px * 0.5);
+    }
 }
