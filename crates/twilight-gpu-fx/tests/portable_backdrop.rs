@@ -31,6 +31,15 @@ fn surface(area: Bounds<ScaledPixels>, effect: BackdropEffect) -> PaintSurface {
     }
 }
 
+// Apple targets also have a video source; elsewhere the pattern always matches.
+#[allow(irrefutable_let_patterns)]
+fn painted_backdrop(surface: &PaintSurface) -> &PaintBackdrop {
+    let PaintSurfaceSource::Backdrop(backdrop) = &surface.source else {
+        panic!("still a backdrop")
+    };
+    backdrop
+}
+
 fn filter(sigma: f32, saturation: f32) -> BackdropEffect {
     BackdropEffect::Filter(BackdropFilter { sigma, saturation, clamp_to_bounds: false })
 }
@@ -84,8 +93,8 @@ fn surfaces_that_change_nothing_are_left_out() {
     assert!(plan(bounds(900., 100., 200., 80.), filter(8., 1.)).is_none());
     assert!(plan(bounds(100., 100., 0., 80.), filter(8., 1.)).is_none());
     let mut faded = surface(area, filter(8., 1.));
-    let PaintSurfaceSource::Backdrop(backdrop) = &mut faded.source;
-    backdrop.opacity = 0.;
+    faded.source =
+        PaintSurfaceSource::Backdrop(PaintBackdrop { effect: filter(8., 1.), opacity: 0. });
     assert!(faded.backdrop_plan(VIEWPORT).is_none());
     let mut clipped = surface(area, filter(8., 1.));
     clipped.content_mask.bounds = bounds(300., 0., 100., 600.);
@@ -234,10 +243,10 @@ fn transforms_and_fades_apply_to_the_effect() {
     let [blur, lens] = &scene.surfaces[..] else { panic!("both surfaces are kept") };
     assert_eq!(blur.bounds, bounds(50., 50., 100., 40.));
     assert_eq!(blur.corner_radii, Corners::all(ScaledPixels(6.)));
-    let PaintSurfaceSource::Backdrop(blur) = &blur.source;
+    let blur = painted_backdrop(blur);
     let BackdropEffect::Filter(filter) = &blur.effect else { panic!("still a filter") };
     assert_eq!((filter.sigma, blur.opacity), (4., 0.25));
-    let PaintSurfaceSource::Backdrop(lens) = &lens.source;
+    let lens = painted_backdrop(lens);
     let BackdropEffect::Glass(material) = &lens.effect else { panic!("still glass") };
     assert_eq!(material.refraction, [6., 5.5, 5.]);
     assert_eq!((material.shift, material.blur), ([1.5, -1.], 5.));
