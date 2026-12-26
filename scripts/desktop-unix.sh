@@ -52,7 +52,10 @@ build_args+=(
 cargo "${build_args[@]}"
 if [[ $(uname -s) == Linux ]]; then
   # Web pages run in a helper of their own, so the application starts without WebKitGTK too.
-  if [[ $mode == test ]] || pkg-config --exists webkit2gtk-4.1; then
+  # The webview tests load it from target/debug; packaging and running need it beside the application.
+  if [[ $mode != test && $profile != debug ]] && pkg-config --exists webkit2gtk-4.1; then
+    cargo build --locked --profile "$profile" -p twilight-webview
+  elif [[ $mode == test ]] || pkg-config --exists webkit2gtk-4.1; then
     cargo build --locked -p twilight-webview
   else
     echo 'libwebkit2gtk-4.1-dev is missing: building without embedded web pages.' >&2

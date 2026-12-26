@@ -48,10 +48,10 @@ jobs:
               echo 'value={"include":[{"platform":"linux","runner":"ubuntu-24.04","artifact_suffix":"linux-x86_64"}]}' >> "$GITHUB_OUTPUT"
               ;;
             macos)
-              echo 'value={"include":[{"platform":"macos","runner":"macos-14","artifact_suffix":"macos-arm64"}]}' >> "$GITHUB_OUTPUT"
+              echo 'value={"include":[{"platform":"macos","runner":"macos-latest","artifact_suffix":"macos-arm64"}]}' >> "$GITHUB_OUTPUT"
               ;;
             both)
-              echo 'value={"include":[{"platform":"linux","runner":"ubuntu-24.04","artifact_suffix":"linux-x86_64"},{"platform":"macos","runner":"macos-14","artifact_suffix":"macos-arm64"}]}' >> "$GITHUB_OUTPUT"
+              echo 'value={"include":[{"platform":"linux","runner":"ubuntu-24.04","artifact_suffix":"linux-x86_64"},{"platform":"macos","runner":"macos-latest","artifact_suffix":"macos-arm64"}]}' >> "$GITHUB_OUTPUT"
               ;;
             *)
               echo "Unsupported platform: ${{ inputs.platform }}" >&2
@@ -63,7 +63,7 @@ jobs:
     needs: select-platforms
     name: ${{ matrix.platform }} desktop package
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.select-platforms.outputs.matrix) }}
