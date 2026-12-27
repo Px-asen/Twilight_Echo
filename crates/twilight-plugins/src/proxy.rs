@@ -60,9 +60,30 @@ enum ProxySource {
 
 /// Whether a media request answered through `source` should be retried on the public direct
 /// route. `status` is `None` when the proxied request failed before any response arrived.
+/// A probed port is only a guess, so any answer that is not a plain success is suspect: a
+/// local web server on a common proxy port answers plain-HTTP media with its own redirect
+/// (e.g. a 302 to an unrelated site) instead of the CDN object.
 fn media_retry_direct(source: ProxySource, status: Option<reqwest::StatusCode>) -> bool {
-    source == ProxySource::LocalProbe
-        && status.is_none_or(|s| s.is_client_error() || s.is_server_error())
+    source == ProxySource::LocalProbe && status.is_none_or(|s| !s.is_success())
+}
+
+/// A non-media success body (an HTML page, JSON, ...) from a probed port is that port's own
+/// service, not the media object the CDN would have served.
+fn is_markup_content(headers: &reqwest::header::HeaderMap) -> bool {
+    let ct = headers
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    ct.starts_with("text/")
+        || matches!(
+            ct.as_str(),
+            "application/json" | "application/xml" | "application/javascript"
+        )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -616,9 +637,16 @@ impl ProxyAwareHttpClient {
                 Ok(r) => {
                     // A probed local port may be an unrelated service or a broken proxy that answers
                     // media requests with its own error page; the public CDN is the authority.
-                    let Some(direct) = media_direct.filter(|_| media_retry_direct(source, Some(r.status()))) else {
+                    let wrong_content = source == ProxySource::LocalProbe
+                        && media_direct.is_some()
+                        && r.status().is_success()
+                        && is_markup_content(r.headers());
+                    let Some(direct) = media_direct.filter(|_| wrong_content || media_retry_direct(source, Some(r.status()))) else {
                         return Ok(r);
                     };
+                    if wrong_content {
+                        *self.cached_auto_proxy.write().await = None;
+                    }
                     tracing::debug!(status = r.status().as_u16(), "probed local proxy failed media request, retrying direct");
                     return Ok(send_via(direct).await.unwrap_or(r));
                 }
