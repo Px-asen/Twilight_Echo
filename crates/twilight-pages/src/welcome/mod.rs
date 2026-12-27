@@ -1624,44 +1624,59 @@ fn paint_stage(w: &mut Window, b: Bounds<Pixels>, s: Stage, caches: &veil::Cache
 /// The window's own caption, since the glass covers the title bar: drag anywhere along the top,
 /// and the three buttons hand their clicks to the system.
 fn caption(w: &Window, tone: Tone, leave: f32) -> impl IntoElement {
-    use twilight_shell::title_bar::{TITLEBAR_CONTROL_HEIGHT_PX as H, TITLEBAR_CONTROL_WIDTH_PX as W};
-    const MIN: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1"><path d="M2 8.5h12"/></svg>"#;
-    const MAX: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1"><rect x="2.5" y="2.5" width="11" height="11"/></svg>"#;
-    const RESTORE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1"><path d="M4.5 4.5v-2h9v9h-2M2.5 4.5h9v9h-9Z"/></svg>"#;
-    const CLOSE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1"><path d="m2.5 2.5 11 11m0-11-11 11"/></svg>"#;
-    let ink = tone.ink.opacity(0.72 * (1. - leave));
-    let hover = mix(gpui::black().opacity(0.06), gpui::white().opacity(0.08), tone.night);
-    let button = |id: &'static str, icon: &'static [u8], area: WindowControlArea, close: bool| {
-        div()
-            .id(id)
-            .group(id)
-            .w(px(W))
-            .h(px(H))
-            .flex()
-            .items_center()
-            .justify_center()
-            .window_control_area(area)
-            .hover(move |s| s.bg(if close { rgb(0xc42b1c).into() } else { hover }))
-            .child(
-                svg()
-                    .data(icon)
-                    .size(px(16.))
-                    .text_color(ink)
-                    .when(close, |s| s.group_hover(id, |s| s.text_color(gpui::white()))),
-            )
-    };
-    div()
+    use twilight_shell::title_bar::TITLEBAR_CONTROL_HEIGHT_PX as H;
+    let bar = div()
         .absolute()
         .top_0()
         .left_0()
         .w_full()
         .h(px(H))
         .flex()
-        .flex_row()
-        .child(div().id("welcome-drag").flex_1().h_full().window_control_area(WindowControlArea::Drag))
-        .child(button("welcome-min", MIN, WindowControlArea::Min, false))
-        .child(button("welcome-max", if w.is_maximized() { RESTORE } else { MAX }, WindowControlArea::Max, false))
-        .child(button("welcome-close", CLOSE, WindowControlArea::Close, true))
+        .flex_row();
+    let drag = div()
+        .id("welcome-drag")
+        .flex_1()
+        .h_full()
+        .window_control_area(WindowControlArea::Drag);
+    // macOS keeps its native traffic lights; only Windows/Linux draw caption buttons here.
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (w, tone, leave);
+        bar.child(drag)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        use twilight_shell::title_bar::TITLEBAR_CONTROL_WIDTH_PX as W;
+        const MIN: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1"><path d="M2 8.5h12"/></svg>"#;
+        const MAX: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1"><rect x="2.5" y="2.5" width="11" height="11"/></svg>"#;
+        const RESTORE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1"><path d="M4.5 4.5v-2h9v9h-2M2.5 4.5h9v9h-9Z"/></svg>"#;
+        const CLOSE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1"><path d="m2.5 2.5 11 11m0-11-11 11"/></svg>"#;
+        let ink = tone.ink.opacity(0.72 * (1. - leave));
+        let hover = mix(gpui::black().opacity(0.06), gpui::white().opacity(0.08), tone.night);
+        let button = |id: &'static str, icon: &'static [u8], area: WindowControlArea, close: bool| {
+            div()
+                .id(id)
+                .group(id)
+                .w(px(W))
+                .h(px(H))
+                .flex()
+                .items_center()
+                .justify_center()
+                .window_control_area(area)
+                .hover(move |s| s.bg(if close { rgb(0xc42b1c).into() } else { hover }))
+                .child(
+                    svg()
+                        .data(icon)
+                        .size(px(16.))
+                        .text_color(ink)
+                        .when(close, |s| s.group_hover(id, |s| s.text_color(gpui::white()))),
+                )
+        };
+        bar.child(drag)
+            .child(button("welcome-min", MIN, WindowControlArea::Min, false))
+            .child(button("welcome-max", if w.is_maximized() { RESTORE } else { MAX }, WindowControlArea::Max, false))
+            .child(button("welcome-close", CLOSE, WindowControlArea::Close, true))
+    }
 }
 
 #[derive(Clone, Copy)]

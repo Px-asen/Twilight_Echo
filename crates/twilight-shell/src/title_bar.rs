@@ -11,6 +11,17 @@ mod css;
 #[path = "title_bar_motion.rs"]
 mod motion;
 
+/// macOS draws the native traffic lights in the top-left corner instead of custom caption
+/// controls; the title bar then skips the Win32 min/max/close cluster and shifts its leading
+/// cluster (back / menu / account) clear of the traffic lights.
+pub const TITLEBAR_USES_NATIVE_WINDOW_CONTROLS: bool = cfg!(target_os = "macos");
+/// Leading inset that keeps the left caption cluster clear of the macOS traffic lights
+/// (three 12px buttons ending near x = 66px, plus breathing room).
+pub const TITLEBAR_LEADING_INSET_PX: f32 = if TITLEBAR_USES_NATIVE_WINDOW_CONTROLS {
+    78.0
+} else {
+    0.0
+};
 /// Hitbox width of each interactive titlebar button (`--te-titlebar-control-width: 46px`).
 pub const TITLEBAR_CONTROL_WIDTH_PX: f32 = 46.0;
 /// Hitbox height of each interactive titlebar button (`height: 100%` of `40px`).
@@ -136,7 +147,7 @@ pub fn compute_title_bar_layout(width: f32, model: &ShellViewModel) -> TitleBarL
     let mut buttons = Vec::new();
 
     // Left cluster: back/forward + menu + login.
-    let mut left_cursor = 0.0f32;
+    let mut left_cursor = TITLEBAR_LEADING_INSET_PX;
     if !close_only {
         if model.can_go_back && !model.titlebar_preview && !model.appearance_reference_preview {
             let hitbox = ShellRect::new(
@@ -194,24 +205,28 @@ pub fn compute_title_bar_layout(width: f32, model: &ShellViewModel) -> TitleBarL
         });
     };
 
-    push_win_ctrl(TitleBarItemKind::Close);
-    if !close_only {
-        push_win_ctrl(TitleBarItemKind::MaximizeOrRestore);
-        push_win_ctrl(TitleBarItemKind::Minimize);
+    if !TITLEBAR_USES_NATIVE_WINDOW_CONTROLS {
+        push_win_ctrl(TitleBarItemKind::Close);
+        if !close_only {
+            push_win_ctrl(TitleBarItemKind::MaximizeOrRestore);
+            push_win_ctrl(TitleBarItemKind::Minimize);
+        }
     }
 
     let mut divider_rule = None;
     let mut notification_dot = None;
 
     if !close_only {
-        right_cursor -= TITLEBAR_WINDOW_CONTROLS_MARGIN_LEFT_PX;
-        right_cursor -= TITLEBAR_TOOLS_RULE_WIDTH_PX;
-        divider_rule = Some(ShellRect::new(
-            right_cursor,
-            (TITLEBAR_HEIGHT_PX - TITLEBAR_TOOLS_RULE_HEIGHT_PX) * 0.5,
-            TITLEBAR_TOOLS_RULE_WIDTH_PX,
-            TITLEBAR_TOOLS_RULE_HEIGHT_PX,
-        ));
+        if !TITLEBAR_USES_NATIVE_WINDOW_CONTROLS {
+            right_cursor -= TITLEBAR_WINDOW_CONTROLS_MARGIN_LEFT_PX;
+            right_cursor -= TITLEBAR_TOOLS_RULE_WIDTH_PX;
+            divider_rule = Some(ShellRect::new(
+                right_cursor,
+                (TITLEBAR_HEIGHT_PX - TITLEBAR_TOOLS_RULE_HEIGHT_PX) * 0.5,
+                TITLEBAR_TOOLS_RULE_WIDTH_PX,
+                TITLEBAR_TOOLS_RULE_HEIGHT_PX,
+            ));
+        }
 
         let mut push_tool_btn = |kind: TitleBarItemKind, pressed: bool| -> ShellRect {
             right_cursor -= TITLEBAR_CONTROL_WIDTH_PX;
@@ -840,6 +855,7 @@ pub fn render_title_bar_with_theme(
         .items_center()
         .w_full()
         .h(px(TITLEBAR_HEIGHT_PX))
+        .pl(px(TITLEBAR_LEADING_INSET_PX))
         .bg(Hsla::transparent_black())
         .child(gpui::canvas(move |_, _, cx| {
             if cx.try_global::<twilight_ui::audit::NativeUiAudit>().is_some() {
@@ -1211,83 +1227,88 @@ pub fn render_title_bar_with_theme(
 
         // The generated divider is a paint child of the tools group, matching
         // its original ::after instead of adding an ordinary semantic sibling.
-        tools_group = tools_group.child(css::Generated(
-            twilight_theme::native_style::PseudoElement::After,
-            "tools".into(),
-        ));
+        // macOS has no custom window controls to divide the tools from.
+        if !TITLEBAR_USES_NATIVE_WINDOW_CONTROLS {
+            tools_group = tools_group.child(css::Generated(
+                twilight_theme::native_style::PseudoElement::After,
+                "tools".into(),
+            ));
+        }
         controls = controls.child(css::surface(tools_group, "div", &["title-bar-tools"]));
     }
 
-    let mut window_group = div()
-        .id("tb-window-group")
-        .h_full()
-        .role(gpui::Role::Group)
-        .aria_label(twilight_core::i18n::translate(
-            model.locale,
-            "titlebar.windowControls",
-        ))
-        .flex()
-        .items_center()
-        .flex_shrink_0();
-    if !close_only {
-        window_group = window_group.ml(px(TITLEBAR_WINDOW_CONTROLS_MARGIN_LEFT_PX));
-    }
-    if !close_only {
+    if !TITLEBAR_USES_NATIVE_WINDOW_CONTROLS {
+        let mut window_group = div()
+            .id("tb-window-group")
+            .h_full()
+            .role(gpui::Role::Group)
+            .aria_label(twilight_core::i18n::translate(
+                model.locale,
+                "titlebar.windowControls",
+            ))
+            .flex()
+            .items_center()
+            .flex_shrink_0();
+        if !close_only {
+            window_group = window_group.ml(px(TITLEBAR_WINDOW_CONTROLS_MARGIN_LEFT_PX));
+        }
+        if !close_only {
+            window_group = window_group.child(render_win32_caption_button(
+                "tb-min",
+                caption_copy(model, TitleBarItemKind::Minimize),
+                CAPTION_MINIMIZE_SVG,
+                Some(WindowControlArea::Min),
+                false,
+                preview,
+                ink,
+                hover_pill,
+                ShellAction::WindowMinimize,
+                actions.clone(),
+            ));
+            let max_svg = if model.window.fullscreen {
+                CAPTION_FULLSCREEN_EXIT_SVG
+            } else if model.window.maximize_behavior == MaximizeBehavior::Fullscreen {
+                CAPTION_FULLSCREEN_ENTER_SVG
+            } else if model.window.maximized {
+                CAPTION_RESTORE_SVG
+            } else {
+                CAPTION_MAXIMIZE_SVG
+            };
+            window_group = window_group.child(render_win32_caption_button(
+                "tb-max",
+                caption_copy(model, TitleBarItemKind::MaximizeOrRestore),
+                max_svg,
+                (!model.window.fullscreen
+                    && model.window.maximize_behavior == MaximizeBehavior::Maximize)
+                    .then_some(WindowControlArea::Max),
+                false,
+                preview,
+                ink,
+                hover_pill,
+                ShellAction::WindowMaximizeOrRestore,
+                actions.clone(),
+            ));
+        }
+
         window_group = window_group.child(render_win32_caption_button(
-            "tb-min",
-            caption_copy(model, TitleBarItemKind::Minimize),
-            CAPTION_MINIMIZE_SVG,
-            Some(WindowControlArea::Min),
-            false,
+            "tb-close",
+            caption_copy(model, TitleBarItemKind::Close),
+            CAPTION_CLOSE_SVG,
+            Some(WindowControlArea::Close),
+            true,
             preview,
             ink,
             hover_pill,
-            ShellAction::WindowMinimize,
+            ShellAction::WindowClose,
             actions.clone(),
         ));
-        let max_svg = if model.window.fullscreen {
-            CAPTION_FULLSCREEN_EXIT_SVG
-        } else if model.window.maximize_behavior == MaximizeBehavior::Fullscreen {
-            CAPTION_FULLSCREEN_ENTER_SVG
-        } else if model.window.maximized {
-            CAPTION_RESTORE_SVG
-        } else {
-            CAPTION_MAXIMIZE_SVG
-        };
-        window_group = window_group.child(render_win32_caption_button(
-            "tb-max",
-            caption_copy(model, TitleBarItemKind::MaximizeOrRestore),
-            max_svg,
-            (!model.window.fullscreen
-                && model.window.maximize_behavior == MaximizeBehavior::Maximize)
-                .then_some(WindowControlArea::Max),
-            false,
-            preview,
-            ink,
-            hover_pill,
-            ShellAction::WindowMaximizeOrRestore,
-            actions.clone(),
+
+        controls = controls.child(css::surface(
+            window_group,
+            "div",
+            &["title-bar-window-controls"],
         ));
     }
-
-    window_group = window_group.child(render_win32_caption_button(
-        "tb-close",
-        caption_copy(model, TitleBarItemKind::Close),
-        CAPTION_CLOSE_SVG,
-        Some(WindowControlArea::Close),
-        true,
-        preview,
-        ink,
-        hover_pill,
-        ShellAction::WindowClose,
-        actions.clone(),
-    ));
-
-    controls = controls.child(css::surface(
-        window_group,
-        "div",
-        &["title-bar-window-controls"],
-    ));
     root = root.child(css::surface(
         controls,
         "div",
