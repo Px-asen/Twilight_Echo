@@ -123,14 +123,28 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          decoder="$(command -v 7zz || command -v 7z)"
-          # Package managers install a wrapper that names a path on this runner.
-          if [[ "$(head -c 2 "$decoder")" == '#!' ]]; then
-            decoder="$(sed -nE 's/^exec "?([^" ]+)"?.*/\1/p' "$decoder" | head -n 1)"
-          fi
-          test -x "$decoder"
-          file -L "$decoder"
-          "$decoder" i > /dev/null
+          # Take a program that works on its own. PATH may hold a wrapper script naming a path on
+          # this runner, and plain `7z` needs the 7z.so beside it.
+          alone="$RUNNER_TEMP/decoder-alone"
+          mkdir "$alone"
+          echo decoder > "$alone/in.txt"
+          decoder=
+          for name in 7zz 7za; do
+            found="$(command -v "$name")" || continue
+            if [[ "$(head -c 2 "$found")" == '#!' ]]; then
+              found="$(sed -nE 's/^exec "?([^" ]+)"?.*/\1/p' "$found" | head -n 1)"
+            fi
+            [[ -x "$found" ]] || continue
+            rm -rf "$alone/7zz" "$alone/test.7z" "$alone/out"
+            cp -L "$found" "$alone/7zz"
+            if (cd "$alone" && ./7zz a test.7z in.txt && ./7zz x -y -oout test.7z) > /dev/null &&
+              cmp "$alone/in.txt" "$alone/out/in.txt"; then
+              decoder="$found"
+              break
+            fi
+          done
+          test -n "$decoder"
+          echo "Packaging $decoder"
           echo "TWILIGHT_7ZA_EXE=$decoder" >> "$GITHUB_ENV"
           echo "TE_7ZIP_LICENSE=$GITHUB_WORKSPACE/resources/automix-stems/7zip-LICENSE.txt" >> "$GITHUB_ENV"
 
@@ -196,7 +210,8 @@ jobs:
           mkdir "$RUNNER_TEMP/extracted"
           tar -C "$RUNNER_TEMP/extracted" -xzf "$RUNNER_TEMP/TwilightEcho-GPUI-${{ matrix.artifact_suffix }}-${GITHUB_SHA}.tar.gz"
           cd "$RUNNER_TEMP/extracted/TwilightEcho-GPUI"
-          ./resources/automix-stems/7zz i > /dev/null
+          ./resources/automix-stems/7zz a "$RUNNER_TEMP/packaged.7z" LICENSE > /dev/null
+          ./resources/automix-stems/7zz t "$RUNNER_TEMP/packaged.7z" > /dev/null
           session=()
           if [[ "$(uname -s)" == Linux ]]; then
             session=(xvfb-run -a -s '-screen 0 1600x1000x24' dbus-run-session --)
