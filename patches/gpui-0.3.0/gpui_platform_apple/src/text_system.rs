@@ -325,12 +325,16 @@ impl AppleTextSystemState {
                 // Therefore, we check up front that the font has the necessary glyph.
                 let has_m_glyph = font.glyph_for_char('m').is_some();
 
-                // HACK: The 'Segoe Fluent Icons' font does not have an 'm' glyph,
-                // but we need to be able to load it for rendering Windows icons in
-                // the Storybook (on macOS).
-                let is_segoe_fluent_icons = font.full_name() == "Segoe Fluent Icons";
+                // HACK: Icon fonts ('Segoe Fluent Icons', the bundled 'primeicons' and the
+                // 'Phosphor' family) have no 'm' glyph, but they must load: the app renders
+                // its glyph icons through them. Without this they are dropped, every icon
+                // falls back to a tofu '?' and the font lookup is repeated.
+                let is_icon_font = matches!(
+                    font.full_name().as_str(),
+                    "Segoe Fluent Icons" | "primeicons" | "Phosphor" | "Phosphor-Bold" | "Phosphor-Fill"
+                );
 
-                if !has_m_glyph && !is_segoe_fluent_icons {
+                if !has_m_glyph && !is_icon_font {
                     // I spent far too long trying to track down why a font missing the 'm'
                     // character wasn't loading. This log statement will hopefully save
                     // someone else from suffering the same fate.
