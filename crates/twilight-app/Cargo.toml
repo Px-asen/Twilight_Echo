@@ -210,6 +210,10 @@ twilight-windows = { workspace = true, optional = true }
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform = { workspace = true, features = ["wayland", "x11"] }
 
+# The macOS platform renders no text at all without its CoreText/font-kit text system.
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui_platform = { workspace = true, features = ["font-kit"] }
+
 [target.'cfg(target_os = "windows")'.dependencies]
 windows.workspace = true
 
