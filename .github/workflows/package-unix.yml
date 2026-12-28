@@ -25,6 +25,11 @@ on:
         required: true
         type: string
         default: v1.0.0+nova.official
+      automix_repo:
+        description: Repository that owns the AutoMix release (forks point this at the upstream)
+        required: true
+        type: string
+        default: Px-asen/Twilight_Echo
 
 permissions:
   contents: read
@@ -157,9 +162,10 @@ jobs:
           root="$RUNNER_TEMP/automix-release"
           mkdir -p "$root/download" "$root/extract" "$root/models"
           release='${{ inputs.automix_release }}'
-          asset="$(gh release view "$release" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[] | select(.name | endswith("-portable.zip")) | .name' | head -n 1)"
+          repo='${{ inputs.automix_repo }}'
+          asset="$(gh release view "$release" --repo "$repo" --json assets --jq '.assets[] | select(.name | endswith("-portable.zip")) | .name' | head -n 1)"
           test -n "$asset"
-          gh release download "$release" --repo "$GITHUB_REPOSITORY" --pattern "$asset" --dir "$root/download"
+          gh release download "$release" --repo "$repo" --pattern "$asset" --dir "$root/download"
           unzip -q "$root/download/$asset" -d "$root/extract"
           beat="$(find "$root/extract" -type f -name beat-this.tamg -print -quit)"
           yamnet="$(find "$root/extract" -type f -name yamnet.tamg -print -quit)"

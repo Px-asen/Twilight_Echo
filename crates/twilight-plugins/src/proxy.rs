@@ -65,6 +65,15 @@ fn media_retry_direct(source: ProxySource, status: Option<reqwest::StatusCode>) 
         && status.is_none_or(|s| s.is_client_error() || s.is_server_error())
 }
 
+/// Only the grant owner knows whether a redirect or a successful response is usable.
+/// On failure, replay the original request once, not a URL supplied by a local web server.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MediaRoute {
+    Auto,
+    UsedProbe,
+    SkipProbe,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProxyConfig {
@@ -266,6 +275,8 @@ fn read_env_no_proxy() -> String {
 #[derive(Clone)]
 pub struct ProxyAwareHttpClient {
     #[cfg(test)]
+    ignore_env_proxy: bool,
+    #[cfg(test)]
     stream_fixtures: Arc<std::sync::Mutex<std::collections::HashMap<String, reqwest::Response>>>,
     #[cfg(feature="provider-fixtures")] offline_ncm:Option<crate::ncm::fixture_media::Media>,
     provider_scope:Option<crate::runtime::official_transport::Provider>,
@@ -332,6 +343,7 @@ impl ProxyAwareHttpClient {
             })?;
 
         Ok(Self {
+            #[cfg(test)] ignore_env_proxy: false,
             #[cfg(test)] stream_fixtures: Default::default(),
             provider_scope:None,
             #[cfg(feature="provider-fixtures")] offline_ncm:None,
@@ -346,6 +358,21 @@ impl ProxyAwareHttpClient {
             media_client: Default::default(),
             proxied_clients: Arc::new(RwLock::new(HashMap::new())),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_test_cdn(mut self, addr: SocketAddr) -> Self {
+        // Keep loopback tests independent of the machine's HTTP(S)_PROXY without
+        // changing process-wide environment variables used by parallel tests.
+        self.ignore_env_proxy = true;
+        let direct = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(Policy::none())
+            .resolve("cdn.invalid", addr)
+            .build()
+            .unwrap();
+        self.media_client.set(direct).unwrap();
+        self
     }
 
     #[cfg(test)]
@@ -390,7 +417,10 @@ impl ProxyAwareHttpClient {
                 .map(|u| (u, ProxySource::Configured));
         }
 
-        if let Some(env_proxy) = read_env_proxy() {
+        let env_proxy = read_env_proxy();
+        #[cfg(test)]
+        let env_proxy = env_proxy.filter(|_| !self.ignore_env_proxy);
+        if let Some(env_proxy) = env_proxy {
             return Some((env_proxy, ProxySource::Configured));
         }
 
@@ -557,7 +587,12 @@ impl ProxyAwareHttpClient {
 
     /// The media grant owner checks each URL before calling this. Keep the approved proxy
     /// configuration; direct fallback connects only to addresses returned by the public resolver.
-    pub(crate) async fn media_get(&self, url: &Url, headers: &[(String,String)]) -> Result<Response> {
+    pub(crate) async fn media_get(
+        &self,
+        url: &Url,
+        headers: &[(String, String)],
+        route: &mut MediaRoute,
+    ) -> Result<Response> {
         #[cfg(any(test,feature="provider-fixtures"))]
         if self.offline_bili {
             if url.as_str()==crate::runtime::official_qishui_fixture::MEDIA_URL{return crate::runtime::official_qishui_fixture::media(url,headers)}
@@ -571,12 +606,12 @@ impl ProxyAwareHttpClient {
                 .connect_timeout(Duration::from_secs(12)).read_timeout(Duration::from_secs(25))
                 .build().map_err(|_|PluginError::Network("cannot initialize MV transport".into()))
         }).await?;
-        self.dispatch(Method::GET, url, headers, None, None, Some(direct)).await
+        self.dispatch(Method::GET, url, headers, None, None, Some((direct, route))).await
             .map_err(|_|PluginError::Network("MV upstream request failed".into()))
     }
 
     async fn dispatch(&self, method: Method, url: &Url, headers: &[(String,String)],
-        body: Option<&[u8]>, timeout_override: Option<Duration>, media_direct: Option<&reqwest::Client>) -> Result<Response> {
+        body: Option<&[u8]>, timeout_override: Option<Duration>, media: Option<(&reqwest::Client, &mut MediaRoute)>) -> Result<Response> {
         #[cfg(test)]
         if url.host_str()==Some("stream-test.invalid") {
             return self.stream_fixtures.lock().unwrap().remove(url.path())
@@ -590,7 +625,10 @@ impl ProxyAwareHttpClient {
             for (k,v) in fixture.headers {res=res.header(k,v);}
             return Ok(res.body(reqwest::Body::from(fixture.body)).map_err(|e|PluginError::InvalidInput(e.to_string()))?.into())
         }
-        let route = self.proxy_route(url).await;
+        let (media_direct, attempt) = media.unzip();
+        let route = self.proxy_route(url).await.filter(|(_, source)| {
+            *source != ProxySource::LocalProbe || attempt.as_deref() != Some(&MediaRoute::SkipProbe)
+        });
         let send_via = |client: &reqwest::Client| {
             let mut req = client.request(method.clone(), url.as_str());
             if let Some(t) = timeout_override {
@@ -616,7 +654,13 @@ impl ProxyAwareHttpClient {
                 Ok(r) => {
                     // A probed local port may be an unrelated service or a broken proxy that answers
                     // media requests with its own error page; the public CDN is the authority.
-                    let Some(direct) = media_direct.filter(|_| media_retry_direct(source, Some(r.status()))) else {
+                    let Some(direct) = media_direct.filter(|_| {
+                        attempt.as_deref() != Some(&MediaRoute::UsedProbe)
+                            && media_retry_direct(source, Some(r.status()))
+                    }) else {
+                        if source == ProxySource::LocalProbe && let Some(attempt) = attempt {
+                            *attempt = MediaRoute::UsedProbe;
+                        }
                         return Ok(r);
                     };
                     tracing::debug!(status = r.status().as_u16(), "probed local proxy failed media request, retrying direct");

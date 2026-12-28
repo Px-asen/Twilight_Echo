@@ -130,10 +130,26 @@ pub fn check(out: PathBuf) -> anyhow::Result<()> {
             "provider":provider.manifest.id,"providerManifest":provider.paths.manifest_path,"pluginHostPid":worker.pid,"pluginIsolation":worker.isolation_mode,"indexedPlugins":market.entries.len(),"temporaryProfile":true});
         Ok::<_,anyhow::Error>((rt,state))
     })?;
-    let result = Arc::new(Mutex::new(None));
+    report["appName"] = json!(twilight_ui::PRODUCT_NAME);
+    report["appVersion"] = json!(env!("CARGO_PKG_VERSION"));
+    report["platform"] = json!(env::consts::OS);
+    report["previewPackage"] = json!(is_preview_package());
+    #[cfg(windows)]
+    {
+        report["appUserModelId"] = json!(twilight_win32::app_identity::WINDOWS_APP_USER_MODEL_ID);
+        report["shaderDelivery"] = json!("embedded-dxbc");
+    }
+    #[cfg(unix)]
+    {
+        report["shaderDelivery"] = json!(if cfg!(target_os = "macos") { "embedded-metallib" } else { "embedded-wgsl" });
+    }
+    report["embeddedBrowser"] = json!(twilight_win32::webview_host::is_webview2_available());
+    report["screenshot"] = json!("window.png");
+    let result: Arc<Mutex<Option<anyhow::Result<()>>>> = Arc::new(Mutex::new(None));
     let slot = result.clone();
     let view_runtime = rt.clone();
     let image_path = out.join("window.png");
+    let report_path = out.join("installation-check.json");
     gpui_platform::application().run(move |cx| {
         let result = (|| {
             gpui_tokio::init(cx);
@@ -153,7 +169,11 @@ pub fn check(out: PathBuf) -> anyhow::Result<()> {
         })();
         let h = match result {
             Ok(h) => h,
-            Err(error) => { *slot.lock().unwrap()=Some(Err(error)); cx.quit(); return; }
+            Err(error) => {
+                record_check_result(&slot, Err(error));
+                cx.quit();
+                return;
+            }
         };
         cx.spawn(async move |cx| {
             // The shipping onboarding view enters over 320 ms. Let GPUI process its normal
@@ -180,7 +200,14 @@ pub fn check(out: PathBuf) -> anyhow::Result<()> {
                 image.save(&image_path)?;
                 Ok::<_, anyhow::Error>(())
             }).and_then(|inner|inner);
-            *slot.lock().unwrap()=Some(result);
+            // The report must exist before quitting: on macOS `App::quit` ends the process from
+            // inside the platform run loop, so nothing after `run()` executes there.
+            let result = result.and_then(|()| {
+                report["hiddenWindowDrawn"] = json!(true);
+                fs::write(&report_path, serde_json::to_vec_pretty(&report)?)?;
+                Ok(())
+            });
+            record_check_result(&slot, result);
             cx.update(|cx|cx.quit());
         }).detach();
     });
@@ -191,25 +218,17 @@ pub fn check(out: PathBuf) -> anyhow::Result<()> {
         .context("native window did not initialize")?;
     executor.block_on(rt.shutdown_async())?;
     drawn?;
-    report["appName"] = json!(twilight_ui::PRODUCT_NAME);
-    report["appVersion"] = json!(env!("CARGO_PKG_VERSION"));
-    report["platform"] = json!(env::consts::OS);
-    report["previewPackage"] = json!(is_preview_package());
-    report["hiddenWindowDrawn"] = json!(true);
-    #[cfg(windows)]
-    {
-        report["appUserModelId"] = json!(twilight_win32::app_identity::WINDOWS_APP_USER_MODEL_ID);
-        report["shaderDelivery"] = json!("embedded-dxbc");
-    }
-    #[cfg(unix)]
-    {
-        report["shaderDelivery"] = json!(if cfg!(target_os = "macos") { "embedded-metallib" } else { "embedded-wgsl" });
-    }
-    report["embeddedBrowser"] = json!(twilight_win32::webview_host::is_webview2_available());
-    report["screenshot"] = json!("window.png");
-    fs::write(
-        out.join("installation-check.json"),
-        serde_json::to_vec_pretty(&report)?,
-    )?;
     Ok(())
+}
+
+/// Stores the installation check outcome. On macOS `App::quit` runs `-[NSApplication terminate:]`,
+/// which ends the process with status 0 without returning from `Platform::run`, so an error has to
+/// be printed and turned into a non-zero exit status before the run loop stops.
+fn record_check_result(slot: &Mutex<Option<anyhow::Result<()>>>, result: anyhow::Result<()>) {
+    #[cfg(target_os = "macos")]
+    if let Err(error) = &result {
+        eprintln!("installation check failed: {error:#}");
+        std::process::exit(1);
+    }
+    *slot.lock().unwrap() = Some(result);
 }

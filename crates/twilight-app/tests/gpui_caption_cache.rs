@@ -37,17 +37,33 @@ fn playback_reuses_caption_and_state_changes_render_immediately(cx: &mut TestApp
             samples.push(profile::finish().unwrap().computations);
             let controls = w.test_window_controls();
             assert!(controls.contains(&WindowControlArea::Drag));
-            assert!(controls.contains(&WindowControlArea::Close));
-            assert_eq!(controls.contains(&WindowControlArea::Min), tick < 6);
-            let rendered = cx
-                .global::<NativeUiAudit>()
-                .elements
-                .contains_key("tb-close");
-            if tick == 0 || tick == 6 {
-                assert!(rendered, "stale caption on tick {tick}");
-            }
-            if (2..6).contains(&tick) {
-                assert!(!rendered, "caption rebuilt on tick {tick}");
+            if cfg!(target_os = "macos") {
+                // macOS keeps its native traffic lights; the caption never draws custom controls.
+                assert!(!controls.contains(&WindowControlArea::Close));
+                assert!(!controls.contains(&WindowControlArea::Min));
+                let rendered = cx
+                    .global::<NativeUiAudit>()
+                    .elements
+                    .contains_key("tb-notifications");
+                if tick == 0 {
+                    assert!(rendered, "stale caption on tick {tick}");
+                }
+                if (2..6).contains(&tick) {
+                    assert!(!rendered, "caption rebuilt on tick {tick}");
+                }
+            } else {
+                assert!(controls.contains(&WindowControlArea::Close));
+                assert_eq!(controls.contains(&WindowControlArea::Min), tick < 6);
+                let rendered = cx
+                    .global::<NativeUiAudit>()
+                    .elements
+                    .contains_key("tb-close");
+                if tick == 0 || tick == 6 {
+                    assert!(rendered, "stale caption on tick {tick}");
+                }
+                if (2..6).contains(&tick) {
+                    assert!(!rendered, "caption rebuilt on tick {tick}");
+                }
             }
         })
         .unwrap();

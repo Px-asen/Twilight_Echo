@@ -1,6 +1,7 @@
 //! Seekable provider media. Request only the ranges needed by the audio or video decoder.
 //! Servers returning 200 instead of 206 are spooled once to a delete-on-close file.
 use super::{GrantedMedia, Kind, checked_url, origin_hint};
+use crate::proxy::MediaRoute;
 use reqwest::Response;
 use std::{collections::VecDeque, io, io::SeekFrom};
 use tokio::{
@@ -176,6 +177,23 @@ impl GrantedMedia {
     }
 
     async fn request(&self, start: u64, end: u64, version: Option<&str>) -> io::Result<Response> {
+        let mut route = MediaRoute::Auto;
+        let result = self.request_via(start, end, version, &mut route).await;
+        if result.is_err() && route == MediaRoute::UsedProbe {
+            return self
+                .request_via(start, end, version, &mut MediaRoute::SkipProbe)
+                .await;
+        }
+        result
+    }
+
+    async fn request_via(
+        &self,
+        start: u64,
+        end: u64,
+        version: Option<&str>,
+        route: &mut MediaRoute,
+    ) -> io::Result<Response> {
         let mut url = self.url.clone();
         for hop in 0..=5 {
             let mut headers=vec![
@@ -202,7 +220,7 @@ impl GrantedMedia {
                 permit.check(&url).map_err(|_|invalid("自建服务器媒体授权已失效"))?;r
             }else{self
                 .http
-                .media_get(&url, &headers)
+                .media_get(&url, &headers, route)
                 .await
                 .map_err(|_| io::Error::new(io::ErrorKind::ConnectionAborted, "media request failed"))?};
             if !response.status().is_redirection() {
