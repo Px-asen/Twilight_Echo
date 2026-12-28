@@ -1,21 +1,27 @@
 //! Comprehensive numerical parity and live DX11 GPU shader execution tests
 //! for `twilight-gpu-fx`.
 
+#[cfg(windows)]
 use gpui::{
     Bounds, ContentMask, Corners, CustomGpuSurface, Dx11SurfaceContext, Point, ScaledPixels, Size,
 };
 use std::collections::HashSet;
+#[cfg(windows)]
 use std::ffi::c_void;
 use std::sync::Arc;
+#[cfg(windows)]
 use twilight_gpu_fx::dx11::OffscreenTarget;
 use twilight_gpu_fx::*;
+#[cfg(windows)]
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+#[cfg(windows)]
 use windows_core::Interface;
 
 fn approx_eq(a: f64, b: f64, eps: f64) -> bool {
     (a - b).abs() <= eps
 }
 
+#[cfg(windows)]
 fn make_ctx(
     dx: &Dx11Context,
     rtv: &windows::Win32::Graphics::Direct3D11::ID3D11RenderTargetView,
@@ -49,11 +55,51 @@ fn make_ctx(
     }
 }
 
+#[cfg(windows)]
 #[path = "support/mv_fixture.rs"]
 mod mv_fixture;
 
+#[cfg(unix)]
+#[test]
+fn movie_stream_decodes_short_reads_seeks_and_drains_b_frames() -> anyhow::Result<()> {
+    use std::{io::Read, process::Command};
+    struct Clip(Vec<u8>);
+    impl MvReadAt for Clip {
+        fn byte_len(&self) -> u64 { self.0.len() as u64 }
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = buf.len().min(997);
+            self.0.get(offset as usize..).unwrap_or_default().read(&mut buf[..n])
+        }
+    }
+    let film = Command::new("ffmpeg").args([
+        "-loglevel", "error", "-f", "lavfi", "-i", "color=c=red:s=96x54:r=24:d=2",
+        "-f", "lavfi", "-i", "color=c=blue:s=96x54:r=24:d=2", "-filter_complex", "concat=n=2:v=1:a=0",
+        "-c:v", "libx264", "-g", "24", "-bf", "3", "-movflags", "frag_keyframe+empty_moov", "-f", "mp4", "pipe:1",
+    ]).output()?;
+    anyhow::ensure!(film.status.success(), "{}", String::from_utf8_lossy(&film.stderr));
+    let source = Arc::new(Clip(film.stdout));
+    let mut decoder = MvVideoDecoder::open_stream(source.clone(), None)?;
+    let mut count = 0;
+    while decoder.decode_next_frame()?.is_some() { count += 1; }
+    assert_eq!(count, 96);
+    let mut cursor = MvFrameCursor::new(MvVideoDecoder::open_stream(source, None)?);
+    let mut first = None;
+    for time in [0.5, 0.5, 3.0, 1.2] {
+        let frame = cursor.frame_at(time)?.expect("video picture");
+        assert!((frame.pts_seconds - time).abs() < 0.043, "{time}: {}", frame.pts_seconds);
+        let MvDecodedPixels::Rgba(f) = &frame.pixels else {panic!("expected BGRA")};
+        assert!(f.is_bgra);
+        assert!(f.pixels[if time > 2. {0} else {2}] > 230);
+        if time == 0.5 {
+            assert!(Arc::ptr_eq(first.get_or_insert_with(|| f.pixels.clone()), &f.pixels));
+        }
+    }
+    Ok(())
+}
+
 /// Decode an actual H.264 movie off the creating thread, then read the GPUI shader's
 /// pixels. A timestamp-only check cannot distinguish a proper seek from a frozen frame.
+#[cfg(windows)]
 #[test]
 fn movie_follows_clock_and_renders_the_correct_film_frame() -> anyhow::Result<()> {
     let tmp = std::env::temp_dir().join(format!(
@@ -152,6 +198,7 @@ fn movie_follows_clock_and_renders_the_correct_film_frame() -> anyhow::Result<()
     result
 }
 
+#[cfg(windows)]
 #[test]
 fn stage_handoff_scales_and_fades_the_composited_image() -> anyhow::Result<()> {
     use twilight_gpu_fx::stage_handoff::{HandoffCache, HandoffSurface};
@@ -187,6 +234,7 @@ fn stage_handoff_scales_and_fades_the_composited_image() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
 #[test]
 fn neutral_backdrop_blur_respects_clip_and_preserves_colour_and_alpha() -> anyhow::Result<()> {
     use twilight_gpu_fx::backdrop_blur::{BackdropBlurCache, BackdropBlurSurface};
@@ -227,6 +275,7 @@ fn neutral_backdrop_blur_respects_clip_and_preserves_colour_and_alpha() -> anyho
     Ok(())
 }
 
+#[cfg(windows)]
 #[test]
 fn player_bar_backdrop_blur_smooths_cover_edges_and_fine_detail() -> anyhow::Result<()> {
     use twilight_gpu_fx::backdrop_blur::{BackdropBlurCache, BackdropBlurSurface};
@@ -277,6 +326,7 @@ fn player_bar_backdrop_blur_smooths_cover_edges_and_fine_detail() -> anyhow::Res
     Ok(())
 }
 
+#[cfg(windows)]
 #[test]
 fn backdrop_blur_only_extends_row_edges_when_requested() -> anyhow::Result<()> {
     use twilight_gpu_fx::backdrop_blur::{BackdropBlurCache, BackdropBlurSurface};
@@ -311,6 +361,7 @@ fn backdrop_blur_only_extends_row_edges_when_requested() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
 #[test]
 fn rounded_backdrop_filter_keeps_corners_clear_and_saturates_even_with_zero_blur()
 -> anyhow::Result<()> {
@@ -685,6 +736,7 @@ fn lyric_spring_cascade_blur_karaoke_and_emphasis() {
 
 #[test]
 fn mv_sync_and_media_foundation_init() {
+    #[cfg(windows)]
     assert!(ensure_media_foundation_started().is_ok());
 
     let sync = MvSyncController::default();
@@ -716,6 +768,7 @@ fn mv_sync_and_media_foundation_init() {
     assert!(comp_nudge.target_video_rate > 1.0 && comp_nudge.target_video_rate <= 1.06);
 }
 
+#[cfg(windows)]
 #[test]
 fn dx11_gpu_executes_liquid_glass_fluid_lyric_and_mv_shaders() {
     let dx = Dx11Context::new_headless().expect("DX11 headless hardware or WARP context");
@@ -1029,6 +1082,7 @@ fn dx11_gpu_executes_liquid_glass_fluid_lyric_and_mv_shaders() {
     assert_eq!(scene.surfaces.len(), 2);
 }
 
+#[cfg(windows)]
 #[test]
 fn wallpaper_backdrop_applies_blur_dim_brightness_scale_and_position() {
     let dx = Dx11Context::new_headless().expect("DX11 headless");
@@ -1150,6 +1204,7 @@ fn wallpaper_backdrop_applies_blur_dim_brightness_scale_and_position() {
     );
 }
 
+#[cfg(windows)]
 #[test]
 fn liquid_glass_live_backdrop_sampling_drives_adaptive_tone() {
     let dx = Dx11Context::new_headless().expect("DX11 headless");
@@ -1194,6 +1249,7 @@ fn liquid_glass_live_backdrop_sampling_drives_adaptive_tone() {
     );
 }
 
+#[cfg(windows)]
 #[test]
 fn wallpaper_presentation_applies_object_fit_scrim_perspective_and_quality_on_dx11()->anyhow::Result<()>{
  use twilight_gpu_fx::mv_video::{WallpaperPresentation as P,WallpaperFit as Fit};

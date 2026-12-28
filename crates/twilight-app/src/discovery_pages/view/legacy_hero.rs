@@ -196,7 +196,6 @@ impl Pages {
             .cursor_pointer()
             .on_hover(cx.listener(|s, hovered, _, cx| s.hover_collage(*hovered, cx)))
             .on_click(cx.listener(move |s, _, _, cx| s.section(main, cx)));
-        #[cfg(windows)]
         if let Some(collage) = self.hero.collage.clone() {
             art = art.child(div().absolute().inset_0().child(collage));
         }

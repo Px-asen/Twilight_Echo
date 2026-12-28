@@ -2,8 +2,9 @@
 //! pen strokes in writing order (`twilight-gpu-fx/examples/bake_lettering.rs`): each stroke
 //! starts at `at` on a timeline measured in drawn length, so the pen moves at an even pace and
 //! lifts between letters the way a hand would.
-use gpui::{Bounds, Hsla, PathBuilder, Pixels, Point, Window, WindowsSurfaceSource, fill, point, px, size};
+use gpui::{Bounds, PathBuilder, Pixels, Point, Window, fill, point, px, size};
 use std::sync::OnceLock;
+#[cfg(windows)]
 use twilight_gpu_fx::lettering_ink::{LetteringInk, LetteringInkSurface};
 
 #[derive(serde::Deserialize)]
@@ -158,14 +159,24 @@ pub(super) fn paint(w: &mut Window, look: Look, pen: f32) {
             continue;
         }
         if let Ok(path) = path.build() {
+            #[cfg(windows)]
             paths.push(path);
+            #[cfg(unix)]
+            {
+                let count = s.reach.partition_point(|&distance| distance <= drawn);
+                paths.push((path, &s.points[..count], end));
+            }
         }
     }
 
-    let sf = w.scale_factor();
-    let ink_box = Bounds::new(look.origin, size(px(l.size[0] * look.scale), px(l.size[1] * look.scale)));
     let nib = l.strokes.iter().map(|s| s.nib).fold(0., f32::max) * look.scale;
     let halo_radius = (nib * 3.2).max(6.);
+    #[cfg(unix)]
+    paint_ink(w, look, paths, dots, tip.map(|(p, _)| p), halo_radius);
+    #[cfg(windows)]
+    {
+    let sf = w.scale_factor();
+    let ink_box = Bounds::new(look.origin, size(px(l.size[0] * look.scale), px(l.size[1] * look.scale)));
     let area = ink_box.dilate(px(halo_radius + nib + 6.));
     let tip_px = tip.map_or([0.; 4], |(p, _)| {
         [p.x.as_f32() * sf, p.y.as_f32() * sf, look.nib_light, nib * 3.4 * sf]
@@ -183,9 +194,9 @@ pub(super) fn paint(w: &mut Window, look: Look, pen: f32) {
         stops: look.stops,
         opacity: look.opacity,
     });
-    let white: Hsla = gpui::white();
+    let white = gpui::white();
     w.paint_transformed_layer(Point::default(), 1., Point::default(), |w| {
-        w.paint_surface(area, WindowsSurfaceSource::Custom(begin));
+        twilight_ui::paint_gpu_surface(w, area, Default::default(), begin);
         for path in paths {
             w.paint_path(path, white);
         }
@@ -195,8 +206,87 @@ pub(super) fn paint(w: &mut Window, look: Look, pen: f32) {
                 w.paint_quad(fill(Bounds::new(c - point(r, r), size(r * 2., r * 2.)), white).corner_radii(r));
             }
         }
-        w.paint_surface(area, WindowsSurfaceSource::Custom(end));
+        twilight_ui::paint_gpu_surface(w, area, Default::default(), end);
     });
+    }
+}
+
+#[cfg(unix)]
+fn paint_ink(
+    w: &mut Window,
+    look: Look,
+    paths: Vec<(gpui::Path, &[[f32; 2]], [f32; 2])>,
+    dots: Vec<(Point<Pixels>, f32)>,
+    tip: Option<Point<Pixels>>,
+    radius: f32,
+) {
+    use gpui::{Rgba, linear_color_stop, linear_gradient, radial_light};
+    let [width, height] = lettering().size;
+    let at = |[x, y]: [f32; 2]| look.origin + point(px(x * look.scale), px(y * look.scale));
+    let local = |p: Point<Pixels>| {
+        let delta = p - look.origin;
+        [delta.x.as_f32() / look.scale, delta.y.as_f32() / look.scale]
+    };
+    let whiten = |mut color: Rgba, amount: f32| {
+        for c in [&mut color.r, &mut color.g, &mut color.b] {
+            *c += (1. - *c) * amount.clamp(0., 1.);
+        }
+        color
+    };
+    let ink = |[x, y]: [f32; 2]| {
+        let (u, v) = (x / width, y / height - 0.5);
+        let lean = u - look.sheen.0 + v * height / width * 1.35;
+        let band = look.sheen.1 * (-(lean / 0.085).powi(2)).exp();
+        whiten(ramp(&look.stops, u + v * 0.07), band).opacity(look.opacity)
+    };
+    let glow = |w: &mut Window, p: Point<Pixels>, r: f32, alpha: f32| {
+        let color = whiten(ramp(&look.stops, local(p)[0] / width), look.halo_white);
+        let r = px(r);
+        let rect = Bounds::new(p - point(r, r), size(r * 2., r * 2.));
+        w.paint_quad(fill(rect, radial_light(color.opacity(look.opacity * alpha))));
+    };
+    // Deposit light at regular screen-space intervals, independent of how densely
+    // the source stroke was traced. All glow precedes the crisp path coverage.
+    if look.halo > 0.001 {
+        for (_, points, end) in &paths {
+            let mut a = at(points[0]);
+            let mut next = 0.;
+            for b in points.iter().skip(1).chain(std::iter::once(end)).copied().map(at) {
+                let delta = b - a;
+                let length = delta.x.as_f32().hypot(delta.y.as_f32());
+                while next < length {
+                    glow(w, a + delta * (next / length), radius * 1.6, look.halo * 0.16);
+                    next += radius;
+                }
+                next -= length;
+                a = b;
+            }
+        }
+        for &(p, _) in &dots {
+            glow(w, p, radius * 1.6, look.halo * 0.16);
+        }
+    }
+    for (path, points, end) in paths {
+        let (mut left, mut right) = (end, end);
+        for &p in points {
+            if p[0] < left[0] { left = p; }
+            if p[0] > right[0] { right = p; }
+        }
+        w.paint_path(path, linear_gradient(90., linear_color_stop(ink(left), 0.), linear_color_stop(ink(right), 1.)));
+    }
+    for (p, r) in dots {
+        if r > 0.05 {
+            let r = px(r);
+            let rect = Bounds::new(p - point(r, r), size(r * 2., r * 2.));
+            w.paint_quad(fill(rect, ink(local(p))).corner_radii(r));
+        }
+    }
+    if let Some(p) = tip.filter(|_| look.nib_light > 0.) {
+        glow(w, p, radius * 2., look.nib_light * 0.5);
+        let r = px(radius);
+        let rect = Bounds::new(p - point(r, r), size(r * 2., r * 2.));
+        w.paint_quad(fill(rect, radial_light(gpui::white().opacity(look.nib_light * 0.55 * look.opacity))));
+    }
 }
 
 /// The ramp, adjusted for the theme: pastel on dark glass, deeper and richer on light glass so

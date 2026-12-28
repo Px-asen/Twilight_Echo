@@ -165,6 +165,8 @@ pub struct Library {
     signal: Arc<dyn Fn(Signal) + Send + Sync>,
     home: Option<Arc<ProviderLibrary>>,
     pending_catalog: Option<Arc<ProviderLibrary>>,
+    /// The last library of each source, shown while a fresh one is read.
+    kept: BTreeMap<String, Arc<ProviderLibrary>>,
     shelf_dirty: bool,
     main_recent: bool,
     recent_revision: Option<[i64;2]>,
@@ -216,6 +218,7 @@ impl Library {
             signal,
             home: None,
             pending_catalog:None,
+            kept: Default::default(),
             shelf_dirty: false,
             main_recent: false,
             recent_revision: None,
@@ -373,10 +376,34 @@ impl Library {
         invalidate(&mut self.nav);
         invalidate(&mut self.query_cancel);
         invalidate(&mut self.play_cancel);
-        self.home = None;
+        self.keep_home();
         self.pending_catalog=None;
         self.detail = None;
         self.menu = Menu::None;
+    }
+    fn keep_home(&mut self) {
+        if let Some(home) = self.home.take()
+            && home.logged_in && home.error.is_none()
+            && let Some(p) = &home.active
+        {
+            self.kept.insert(p.id.clone(), home);
+        }
+    }
+    /// Puts the last library on screen at once if the source and account are still the same.
+    fn show_kept(&self, rt: &Arc<TwilightRuntime>, id: Option<&str>, cx: &mut Context<Self>) {
+        let id = id.map_or_else(|| rt.app().settings().snapshot().streaming_active_provider, str::to_owned);
+        let Some(kept) = self.kept.get(&id).cloned() else { return };
+        let (rt, lib, f) = (rt.clone(), kept.clone(), self.nav.clone());
+        let check = gpui_tokio::Tokio::spawn(cx, async move { rt.library_is_current(&lib).await });
+        cx.spawn(async move |this, cx| {
+            if !matches!(check.await, Ok(true)) { return }
+            let _ = this.update(cx, |s, cx| {
+                if !f.load(Ordering::Acquire) && s.busy && s.home.is_none() {
+                    s.home = Some(kept);
+                    cx.notify();
+                }
+            });
+        }).detach();
     }
     fn load(&mut self, id: Option<String>, force: bool, cx: &mut Context<Self>) {
         self.shelf_dirty = false;
@@ -390,7 +417,7 @@ impl Library {
         invalidate(&mut self.nav);
         invalidate(&mut self.query_cancel);
         invalidate(&mut self.play_cancel);
-        self.home = None;
+        self.keep_home();
         self.pending_catalog=None;
         self.detail = None;
         self.error.clear();
@@ -398,6 +425,7 @@ impl Library {
         self.busy = true;
         self.category = Category::All;
         self.visible = 48;
+        if !force { self.show_kept(&rt, id.as_deref(), cx); }
         let f = self.nav.clone();
         let cancel = f.clone();
         let (send,recv)=tokio::sync::oneshot::channel();
@@ -416,6 +444,11 @@ impl Library {
                 s.busy = false;
                 s.pending_catalog=None;
                 match res {
+                    // A failed refresh does not take away the library already on screen.
+                    Ok(Ok(lib)) if s.home.is_some() && lib.error.is_some() => {
+                        s.notice(lib.error.unwrap_or_default(), true, cx);
+                    }
+                    Ok(Err(e)) if s.home.is_some() => s.notice(e.to_string(), true, cx),
                     Ok(Ok(lib)) => {
                         s.error = lib.error.clone().unwrap_or_default();
                         s.home = Some(Arc::new(lib));

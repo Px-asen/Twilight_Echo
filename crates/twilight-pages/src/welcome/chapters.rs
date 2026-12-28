@@ -164,7 +164,7 @@ impl WelcomeView {
         let accent = tone.accent;
         let mut themes = vec![];
         for (i, value, title, desc) in [
-            (0, "system", l(locale, "跟随系统", "System"), l(locale, "随 Windows 在明暗之间切换", "Follows Windows, light or dark")),
+            (0, "system", l(locale, "跟随系统", "System"), l(locale, "随系统切换明暗模式", "Follows the system appearance")),
             (1, "pureWhite", l(locale, "浅色", "Light"), l(locale, "明亮通透，适合白天", "Bright and airy for the day")),
             (2, "dark", l(locale, "深色", "Dark"), l(locale, "沉静深邃，适合夜晚", "Calm and deep for the night")),
         ] {
@@ -994,7 +994,7 @@ impl WelcomeView {
         let hint = if !specs.is_empty() {
             specs.join(" · ")
         } else if i == 0 {
-            l(locale, "跟着 Windows 的默认输出走", "Follows the Windows default output").to_string()
+            l(locale, "跟随系统默认输出", "Follows the default audio output").to_string()
         } else if v["isDefault"] == true {
             l(locale, "系统默认设备", "System default device").to_string()
         } else {
@@ -1155,7 +1155,7 @@ impl WelcomeView {
                 "launchAtLogin",
                 "power",
                 l(locale, "开机启动", "Open at login"),
-                l(locale, "登录 Windows 后自动打开。", "Start with Windows."),
+                l(locale, "登录系统后自动打开。", "Open at login."),
                 on("launchAtLogin"),
                 pick("launchAtLogin", !on("launchAtLogin")),
                 cx,
@@ -1209,7 +1209,7 @@ impl WelcomeView {
         ];
         vec![
             section(look, l(locale, "关闭窗口时", "When the window closes"), cards_row(look, cards)),
-            section(look, l(locale, "与系统相处", "With Windows"), kit::grid(look, system)),
+            section(look, l(locale, "与系统相处", "System integration"), kit::grid(look, system)),
             section(look, l(locale, "迷你播放器", "Mini player"), kit::grid(look, minis)),
         ]
     }

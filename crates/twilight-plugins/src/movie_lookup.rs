@@ -4,7 +4,7 @@ use crate::{
     PluginError, PluginManager, Result,
     metadata_realm::{MetadataPort, PortableRealm, Program},
     mv_media::{ProviderMovie, protect},
-    proxy::ProxyAwareHttpClient,
+    proxy::{MediaRoute, ProxyAwareHttpClient},
 };
 use serde_json::{Value, json};
 use std::{
@@ -57,7 +57,7 @@ async fn bili_json(http: &ProxyAwareHttpClient, q: &Value) -> std::result::Resul
         .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
         .collect::<Vec<_>>();
     let mut r = http
-        .media_get(&url, &headers)
+        .media_get(&url, &headers, &mut MediaRoute::Auto)
         .await
         .map_err(|_| "MV provider unavailable")?;
     let status = r.status().as_u16();

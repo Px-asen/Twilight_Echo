@@ -2,6 +2,7 @@ use super::*;
 
 pub(super) struct EntityOrigin {
     detail: Option<Detail>,
+    error: String,
     songs: Option<NcmSongs>,
     frames: usize,
 }
@@ -157,6 +158,7 @@ impl Library {
     pub(in crate::provider_library) fn remember_entity_origin(&mut self) {
         self.sections.history.push(EntityOrigin {
             detail: self.detail.take(),
+            error: std::mem::take(&mut self.error),
             songs: self.sections.songs.clone(),
             frames: self.sections.frames.len(),
         });
@@ -171,6 +173,20 @@ impl Library {
         }
         self.sections.songs = origin.songs;
         self.detail = origin.detail;
+        self.error = origin.error;
+        // Opening a cover cancels the artist's in-flight browse and page requests.
+        // An already loaded scope can be reused; missing rows fetch again on demand.
+        if self.sections.artist_collection() && let Some(d) = self.detail.as_mut() {
+            if d.scope.is_none() && self.error.is_empty() {
+                let card = d.card.clone();
+                self.open_with(card, false, cx);
+                return true;
+            }
+            if std::mem::take(&mut d.pending).contains(&0) {
+                let header = d.order["complete"] != true;
+                self.fetch(0, header, cx);
+            }
+        }
         (self.signal)(Signal::Chrome);
         cx.notify();
         true

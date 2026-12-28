@@ -294,6 +294,7 @@ const _: () = {
     all(target_os = "windows", target_arch = "x86_64"),
     link(name = "twilight-audio-engine", kind = "raw-dylib")
 )]
+#[cfg_attr(any(target_os = "linux", target_os = "macos"), link(name = "twilight-audio-engine"))]
 unsafe extern "C" {
     pub fn TAE_CreateEngine(out_engine: *mut TAE_EngineHandle) -> TAE_Result;
     pub fn TAE_DestroyEngine(engine: TAE_EngineHandle);

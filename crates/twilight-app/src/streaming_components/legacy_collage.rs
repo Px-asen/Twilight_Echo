@@ -213,6 +213,8 @@ impl Render for Collage {
                 .and_then(Result::ok)
                 .filter(|d| d.frame_count() > 0)
                 .map(|data| {
+                    #[cfg(unix)]
+                    let data = twilight_ui::cover_sampling::cover_sample(data, side, w, cx);
                     let f = phase.update(cx, |(_, _, animation), cx| animation.frame(&data, w, cx));
                     (data, f)
                 });

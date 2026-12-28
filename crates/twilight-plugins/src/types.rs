@@ -682,18 +682,32 @@ pub struct TwilightPluginInstallPreview {
     pub staged_path: Option<PathBuf>,
 }
 
+fn official_pins(plugin_id: &str) -> Option<&'static [(&'static str, &'static str)]> {
+    use crate::runtime::{official_bili, official_kugou, official_qq, official_youtube};
+    match plugin_id {
+        official_bili::ID => Some(official_bili::PINS),
+        official_kugou::ID => Some(official_kugou::PINS),
+        official_youtube::ID => Some(official_youtube::PINS),
+        QQMUSIC_PLUGIN_ID => Some(official_qq::PINS),
+        _ => None,
+    }
+}
+
+/// False when this player lacks the native support a known provider release needs to run.
+/// Plugins without a native adapter are always accepted here.
+pub fn is_adapted_plugin_version(plugin_id: &str, version: &str) -> bool {
+    official_pins(plugin_id).is_none_or(|pins| pins.iter().any(|(v, _)| *v == version))
+}
+
 /// Show the same reviewed versions in the install preview and the installed plugin list.
 /// Entry bytes are verified separately at activation; this is not a permission grant.
 pub fn inspect_manifest_compatibility(
     manifest: &TwilightPluginManifest,
 ) -> Option<(&'static str, &'static str)> {
-    use crate::runtime::{official_bili, official_qq};
-    let pins = match manifest.id.as_str() {
-        official_bili::ID => official_bili::PINS,
-        QQMUSIC_PLUGIN_ID => official_qq::PINS,
-        id => return inspect_official_plugin_compatibility(id),
-    };
-    if !pins.iter().any(|(version, _)| *version == manifest.version) {
+    if official_pins(&manifest.id).is_none() {
+        return inspect_official_plugin_compatibility(&manifest.id);
+    }
+    if !is_adapted_plugin_version(&manifest.id, &manifest.version) {
         return Some(("版本未适配", "当前播放器尚未适配此版本，请使用已适配的官方插件包。"));
     }
     if manifest.main.as_deref() != Some("index.mjs")
@@ -713,13 +727,13 @@ pub fn inspect_official_plugin_compatibility(plugin_id: &str) -> Option<(&'stati
         )),
         "com.twilightecho.provider.kugou" => Some((
             "原生全功能",
-            "0.3.0 已在隔离运行时原生支持免责确认、公开搜索、扫码登录、推荐/私人歌单、KRC 歌词与流媒体授权（可选连接本机回环 externalBaseUrl 服务）；私人曲库与播放需登录酷狗账号。",
+            "已在隔离运行时原生支持免责确认、公开搜索、扫码登录、推荐/私人歌单、KRC 歌词与流媒体授权（可选连接本机回环 externalBaseUrl 服务）；私人曲库与播放需登录酷狗账号。",
         )),
         crate::runtime::official_bili::ID => Some(("原生流媒体", "搜索和播放需要登录 Bilibili。")),
         QQMUSIC_PLUGIN_ID => Some(("原生流媒体", "首次使用需确认免责声明，播放需要登录 QQ 音乐。")),
         "com.twilightecho.provider.ytmusic" => Some((
             "原生流媒体",
-            "1.0.5 原生支持搜索、OAuth 与 Cookie 账号边界、直链播放及隔离 QuickJS 播放器脚本签名与 n 参数解析。",
+            "原生支持搜索、OAuth 与 Cookie 账号边界、直链播放及隔离 QuickJS 播放器脚本签名与 n 参数解析。",
         )),
         "com.twilightecho.experience.rhine-lab" => Some((
             "原生 GPUI 档案馆",

@@ -7,23 +7,31 @@
 //!   2x 37-fetch sigma=19 separable Gaussian -> viewport curl warp, caustics & IGN dither)
 
 use crate::color::{MaterialTone, OkLab, oklab_distance, oklab_to_gamut_srgb, srgb_to_oklab};
+#[cfg(windows)]
 use crate::dx11::{
-    CommonPipelineObjects, OffscreenTarget, SmallLruCache, UploadedTexture, clone_borrowed_com,
+    CommonPipelineObjects, OffscreenTarget, UploadedTexture, clone_borrowed_com,
     compiled_shaders, content_mask_to_scissor, create_constant_buffer, create_pixel_shader,
     create_vertex_shader, draw_quad_pass, same_com_device, unbind_ps_srvs, update_constant_buffer,
 };
-use anyhow::{Context, Result};
+use crate::cache::SmallLruCache;
+#[cfg(windows)]
+use anyhow::Context;
+use anyhow::Result;
+#[cfg(windows)]
 use bytemuck::{Pod, Zeroable};
+#[cfg(windows)]
 use gpui::{CustomGpuSurface, Dx11SurfaceContext};
 use image::imageops::FilterType;
 use parking_lot::Mutex;
 use std::f64::consts::PI;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
+#[cfg(windows)]
 use windows::Win32::Graphics::Direct3D11::{
     ID3D11Buffer, ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader, ID3D11RenderTargetView,
     ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
 };
+#[cfg(windows)]
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM,
 };
@@ -885,6 +893,7 @@ impl FluidCoverTransition {
     }
 }
 
+#[cfg(windows)]
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
 struct FluidSceneCBuffer {
@@ -893,6 +902,7 @@ struct FluidSceneCBuffer {
     curr_anchors: [[f32; 4]; 5],
 }
 
+#[cfg(windows)]
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
 struct FluidBlurCBuffer {
@@ -900,6 +910,7 @@ struct FluidBlurCBuffer {
     pad: [f32; 2],
 }
 
+#[cfg(windows)]
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
 struct FluidPresentCBuffer {
@@ -912,6 +923,7 @@ struct FluidPresentCBuffer {
 }
 
 /// Four-pass branch-free OkLab DX11 Fluid Cover Backdrop renderer.
+#[cfg(windows)]
 #[derive(Debug)]
 pub struct Dx11FluidBackdropRenderer {
     device: ID3D11Device,
@@ -933,6 +945,7 @@ pub struct Dx11FluidBackdropRenderer {
     test_output: Option<OffscreenTarget>,
 }
 
+#[cfg(windows)]
 impl Dx11FluidBackdropRenderer {
     pub fn new(device: &ID3D11Device) -> Result<Self> {
         Ok(Self {
@@ -1227,6 +1240,7 @@ impl Default for FluidBackdropState {
 #[derive(Debug)]
 pub struct FluidBackdropSurface {
     state: Mutex<FluidBackdropState>,
+    #[cfg(windows)]
     renderer: Mutex<Option<Dx11FluidBackdropRenderer>>,
 }
 
@@ -1234,6 +1248,7 @@ impl FluidBackdropSurface {
     pub fn new(state: FluidBackdropState) -> Self {
         Self {
             state: Mutex::new(state),
+            #[cfg(windows)]
             renderer: Mutex::new(None),
         }
     }
@@ -1243,6 +1258,31 @@ impl FluidBackdropSurface {
     }
 }
 
+#[cfg(not(windows))]
+impl gpui::CustomGpuSurface for FluidBackdropSurface {
+    fn paint_gpui(&self, w: &mut gpui::Window, bounds: gpui::Bounds<gpui::Pixels>, corners: gpui::Corners<gpui::Pixels>) {
+        use gpui::{Rgba, fill, linear_color_stop, linear_gradient};
+        let s = self.state.lock();
+        let color = |i: usize, a: f32| {
+            let p = s.prev_cover.anchors_oklab[i];
+            let q = s.curr_cover.anchors_oklab[i];
+            let [l, x, y]: [f32; 3] = std::array::from_fn(|j| p[j] + (q[j] - p[j]) * s.transition);
+            let [r, g, b] = oklab_to_gamut_srgb(l as f64, x as f64, y as f64);
+            Rgba { r: r as f32, g: g as f32, b: b as f32, a: a * s.opacity }
+        };
+        let phase = s.phase.to_degrees();
+        for (angle, from, to) in [
+            (phase, color(0, 1.), color(1, 1.)),
+            (125. - 0.73 * phase, color(2, 0.62 + 0.12 * s.swell), color(3, 0.05)),
+            (215. + 0.43 * phase, color(3, 0.12), color(4, 0.58)),
+        ] {
+            w.paint_quad(fill(bounds, linear_gradient(angle.rem_euclid(360.),
+                linear_color_stop(from, 0.), linear_color_stop(to, 1.))).corner_radii(corners));
+        }
+    }
+}
+
+#[cfg(windows)]
 impl CustomGpuSurface for FluidBackdropSurface {
     fn needs_backdrop(&self) -> bool {
         false

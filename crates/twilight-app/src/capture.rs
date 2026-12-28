@@ -8,6 +8,10 @@ use anyhow::{Context, bail};
 use gpui::Window;
 use image::{ImageBuffer, Rgba};
 
+#[cfg(not(target_os = "windows"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PortableWindowHandle(pub usize);
+
 /// Pixel statistics returned after encoding a captured frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CaptureImageStats {
@@ -29,6 +33,24 @@ pub fn extract_window_hwnd(window: &Window) -> Option<windows::Win32::Foundation
         )),
         _ => None,
     }
+}
+
+/// Returns the native surface handle on Linux/macOS. The field is intentionally
+/// shaped like the Win32 helper so higher-level placement code can keep one
+/// logical handle representation without importing platform APIs.
+#[cfg(not(target_os = "windows"))]
+pub fn extract_window_hwnd(window: &Window) -> Option<PortableWindowHandle> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let handle = HasWindowHandle::window_handle(window).ok()?;
+    let raw = match handle.as_raw() {
+        RawWindowHandle::Xlib(handle) => handle.window as usize,
+        RawWindowHandle::Xcb(handle) => handle.window.get() as usize,
+        RawWindowHandle::Wayland(handle) => handle.surface.as_ptr() as usize,
+        RawWindowHandle::AppKit(handle) => handle.ns_view.as_ptr() as usize,
+        RawWindowHandle::UiKit(handle) => handle.ui_view.as_ptr() as usize,
+        _ => return None,
+    };
+    (raw != 0).then_some(PortableWindowHandle(raw))
 }
 
 /// GPU readback excludes the native frame, so check the HWND as well as the image.

@@ -502,6 +502,9 @@ impl Library {
                         }
                         "people" => s.stage(Stage::User, v, cx),
                         _ => {
+                            if s.sections.artist_collection() {
+                                s.remember_entity_origin();
+                            }
                             s.sections.songs = None;
                             s.open(v, cx)
                         }
@@ -565,7 +568,8 @@ impl Library {
             Stage::Followers => "粉丝",
             _ => caption(&f.entity, "name", ""),
         };
-        let mut page = col().size_full().pt(px(69.)).pb(px(100.)).gap(px(22.));
+        // The scroll parent measures this direct child, not the overflowing grid.
+        let mut page = col().w_full().pt(px(69.)).pb(px(100.)).gap(px(22.));
         if matches!(f.kind, Stage::User | Stage::Artist) {
             let is_user = f.kind == Stage::User;
             let size = if width < 800. { 132. } else { 168. };
@@ -623,6 +627,16 @@ impl Library {
             );
         }
 
+        page.child(self.section_collection(p, width, cx))
+    }
+    pub(in crate::provider_library) fn section_collection(
+        &self,
+        p: &BohrPalette,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut page = col().w_full().gap(px(22.));
+        let Some(f) = self.sections.frames.last() else { return page };
         let content = if f.kind == Stage::Artist && f.tab == Tab::Playlists {
             &f.lists
         } else {
@@ -683,7 +697,7 @@ impl Library {
             )))
         }
         if f.kind == Stage::Artist {
-            let mut tabs = row().gap(px(8.));
+            let mut tabs = row().flex_wrap().gap(px(8.));
             for (t, label) in [
                 (Tab::Songs, "全部歌曲"),
                 (Tab::Albums, "专辑"),
@@ -696,6 +710,12 @@ impl Library {
                     p,
                     cx.listener(move |s, _, _, cx| s.artist_tab(t, cx)),
                 ))
+            }
+            if self.echo.frame.is_some() && !f.busy && f.error.is_empty() {
+                tabs = tabs.child(ink(
+                    format!("{} 张专辑 · {} 个歌单", f.rows.len(), f.lists.len()),
+                    13., p.fg_muted, false,
+                ).ml(px(8.)));
             }
             block = block.child(tabs)
         }

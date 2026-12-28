@@ -459,12 +459,7 @@ trait EditorHost: std::ops::DerefMut<Target = EditorSession> + Sized + 'static {
         .detach();
     }
     fn pick_editor_color(&mut self, k: Color, w: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(windows)]
         {
-            let Some(hwnd) = extract_win32_hwnd(w) else {
-                return;
-            };
-            let raw = hwnd.0 as isize;
             let seed = k.field(&mut self.settings.active_profile()).clone();
             let style = self.settings.active_style_id.clone();
             let epoch = self.editor_epoch;
@@ -474,13 +469,9 @@ trait EditorHost: std::ops::DerefMut<Target = EditorSession> + Sized + 'static {
             };
             self.editor_busy = true;
             cx.notify();
+            let picker = crate::color_picker::pick_for_locale(w, seed, win32_locale, cx);
             cx.spawn(async move |this, cx| {
-                let result = cx
-                    .background_executor()
-                    .spawn(async move {
-                        crate::common::choose_rgb_color_for_locale(raw, &seed, win32_locale)
-                    })
-                    .await;
+                let result = picker.await;
                 let _ = this.update(cx, |this, cx| {
                     if this.editor_epoch != epoch || this.settings.active_style_id != style {
                         return;

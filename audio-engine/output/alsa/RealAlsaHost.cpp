@@ -56,10 +56,22 @@ int RealAlsaHost::pcmOpen(const std::string& device, bool playback) {
 #if defined(__linux__) && defined(TAE_ENABLE_ALSA)
   close();
   snd_pcm_t* pcm = nullptr;
-  const int code = snd_pcm_open(&pcm, device.c_str(), playback ? SND_PCM_STREAM_PLAYBACK : SND_PCM_STREAM_CAPTURE, 0);
+  // Both names can open a busy hardware endpoint. Only block on writes after open.
+  const bool direct = device.starts_with("hw:");
+  const bool hardware = direct || device.starts_with("plughw:");
+  const int code = snd_pcm_open(&pcm, device.c_str(), playback ? SND_PCM_STREAM_PLAYBACK : SND_PCM_STREAM_CAPTURE,
+                                hardware ? SND_PCM_NONBLOCK : 0);
   if (code < 0) return code;
   pcm_ = pcm;
-  return snd_pcm_hw_params_malloc(&hw_);
+  // User ALSA configurations can redefine the hw: name to a converting plugin.
+  if (direct && snd_pcm_type(pcm_) != SND_PCM_TYPE_HW) {
+    close();
+    return -ENOTSUP;
+  }
+  int result = hardware ? snd_pcm_nonblock(pcm_, 0) : 0;
+  if (result >= 0) result = snd_pcm_hw_params_malloc(&hw_);
+  if (result < 0) close();
+  return result;
 #else
   (void)device;
   (void)playback;
@@ -131,6 +143,23 @@ int RealAlsaHost::hwParamsTestFormat(AlsaPcmFormat format) {
 #else
   (void)format;
   return -1;
+#endif
+}
+
+bool RealAlsaHost::supportsExactFormat(AlsaPcmFormat format, unsigned rate, unsigned channels) {
+#if defined(__linux__) && defined(TAE_ENABLE_ALSA)
+  if (!pcm_ || !hw_) return false;
+  snd_pcm_hw_params_t* trial = nullptr;
+  snd_pcm_hw_params_alloca(&trial);
+  snd_pcm_hw_params_copy(trial, hw_);
+  return snd_pcm_hw_params_set_format(pcm_, trial, toNativeFormat(format)) >= 0 &&
+         snd_pcm_hw_params_set_channels(pcm_, trial, channels) >= 0 &&
+         snd_pcm_hw_params_set_rate(pcm_, trial, rate, 0) >= 0;
+#else
+  (void)format;
+  (void)rate;
+  (void)channels;
+  return false;
 #endif
 }
 

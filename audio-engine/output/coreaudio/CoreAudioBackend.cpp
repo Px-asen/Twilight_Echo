@@ -39,7 +39,7 @@ CoreAudioStreamBasicDescription streamDescriptionForSharedOutput(const AudioForm
   CoreAudioStreamBasicDescription format;
   format.sampleRate = static_cast<double>(sampleRate);
   format.formatID = 0x6c70636d;
-  format.formatFlags = 0x1;
+  format.formatFlags = 0x1 | 0x8;  // Native packed Float32, interleaved.
   format.framesPerPacket = 1;
   format.channelsPerFrame = static_cast<uint32_t>(std::max(1, channelCount));
   format.bitsPerChannel = 32;
@@ -108,6 +108,7 @@ struct CoreAudioBackend::Impl {
   DopRuntimeFacts dopRuntimeFacts;
   std::string deviceName = "CoreAudio";
   std::atomic<bool> running{false};
+  std::atomic<bool> invalidated{false};
   CoreAudioAudioUnit unit = 0;
   CoreAudioDeviceID deviceId = 0;
   CoreAudioListenerToken listenerToken = 0;
@@ -115,6 +116,7 @@ struct CoreAudioBackend::Impl {
   bool underrunObserved = false;
 
   void resetState() {
+    invalidated = false;
     outputFormat = {};
     outputInfo = {};
     dopRuntimeFacts = {};
@@ -123,14 +125,19 @@ struct CoreAudioBackend::Impl {
   }
 
   void handleDeviceLost(const std::string& message) {
+    if (invalidated.exchange(true)) return;
+    OutputEventCallback notify;
     {
       std::lock_guard lock(mutex);
       ++outputInfo.diagnostics.deviceLostCount;
       outputInfo.diagnostics.lastError = message;
       outputInfo.deviceRecovered = false;
-      outputInfo.diagnostics.sessionUnderrunCount += 0;
+      outputInfo.accessMode = "unavailable";
+      outputInfo.perfectReasonCode = "device_invalidated";
+      outputInfo.capabilityReason = outputInfo.perfectReason = message;
+      notify = eventCallback;
     }
-    if (eventCallback) eventCallback(OutputBackendEvent::DeviceInvalidated, message);
+    if (notify) notify(OutputBackendEvent::DeviceInvalidated, message);
   }
 
   size_t render(uint32_t frameCount, CoreAudioBufferList* ioData) {
@@ -149,7 +156,7 @@ struct CoreAudioBackend::Impl {
     int channels = 0;
     {
       std::unique_lock lock(mutex, std::try_to_lock);
-      if (!lock.owns_lock()) {
+      if (!lock.owns_lock() || invalidated.load() || !running.load()) {
         fillOutputSilence();
         return 0;
       }
@@ -166,6 +173,10 @@ struct CoreAudioBackend::Impl {
       const size_t writableFrames = std::min(frames, buffer.byteSize() / sizeof(float) / static_cast<size_t>(channels));
       const size_t rendered =
           coreaudio::renderFloatCallbackWithTailSilence(out, writableFrames, channels, *renderCallback);
+      if (invalidated.load()) {
+        fillOutputSilence();
+        return 0;
+      }
       if (rendered < frames || writableFrames < frames) {
         std::unique_lock lock(mutex, std::try_to_lock);
         if (lock.owns_lock()) {
@@ -176,7 +187,7 @@ struct CoreAudioBackend::Impl {
         }
       } else if (underrunObserved) {
         std::unique_lock lock(mutex, std::try_to_lock);
-        if (lock.owns_lock() && underrunObserved) {
+        if (lock.owns_lock() && !invalidated.load() && underrunObserved) {
           outputInfo.deviceRecovered = true;
         }
       }
@@ -187,6 +198,10 @@ struct CoreAudioBackend::Impl {
     const size_t scratchFrames = std::min(frames, renderScratch.size() / static_cast<size_t>(channels));
     const size_t rendered =
         coreaudio::renderFloatCallbackWithTailSilence(renderScratch.data(), scratchFrames, channels, *renderCallback);
+    if (invalidated.load()) {
+      fillOutputSilence();
+      return 0;
+    }
     if (rendered < frames || scratchFrames < frames) {
       std::unique_lock lock(mutex, std::try_to_lock);
       if (lock.owns_lock()) {
@@ -197,7 +212,7 @@ struct CoreAudioBackend::Impl {
       }
     } else if (underrunObserved) {
       std::unique_lock lock(mutex, std::try_to_lock);
-      if (lock.owns_lock() && underrunObserved) {
+      if (lock.owns_lock() && !invalidated.load() && underrunObserved) {
         outputInfo.deviceRecovered = true;
       }
     }
@@ -254,18 +269,7 @@ bool CoreAudioBackend::open(const std::string& deviceId, const AudioFormat& requ
   impl_->deviceName = impl_->host->deviceName(selectedDevice);
   if (impl_->deviceName.empty()) impl_->deviceName = "CoreAudio Default Output";
 
-  const double currentRate = impl_->host->getNominalSampleRate(selectedDevice);
-  bool sampleRateMatched = std::abs(currentRate - requestedFormat.sampleRate) < 0.5;
-  if (!sampleRateMatched && impl_->host->supportsNominalSampleRate(selectedDevice, static_cast<double>(requestedFormat.sampleRate))) {
-    std::string rateError;
-    if (impl_->host->setNominalSampleRate(selectedDevice, static_cast<double>(requestedFormat.sampleRate), &rateError)) {
-      sampleRateMatched = true;
-      actualFormat.sampleRate = requestedFormat.sampleRate;
-    } else if (error) {
-      *error = rateError.empty() ? "无法设置 CoreAudio 设备标称采样率" : rateError;
-    }
-  }
-
+  // Nominal rate and buffer frame size belong to the whole device, not this AudioUnit.
   const double confirmedRate = impl_->host->getNominalSampleRate(selectedDevice);
   if (confirmedRate > 0.0) actualFormat.sampleRate = static_cast<int>(confirmedRate + 0.5);
 
@@ -279,8 +283,6 @@ bool CoreAudioBackend::open(const std::string& deviceId, const AudioFormat& requ
     close();
     return false;
   }
-  impl_->host->applyBufferSize(selectedDevice, impl_->outputConfig.preferredBufferSize, error);
-
   const CoreAudioStreamBasicDescription outputFormat =
       streamDescriptionForSharedOutput(requestedFormat, channels, actualFormat.sampleRate);
   if (!impl_->host->setStreamFormat(impl_->unit, true, outputFormat, error)) {
@@ -300,16 +302,6 @@ bool CoreAudioBackend::open(const std::string& deviceId, const AudioFormat& requ
     close();
     return false;
   }
-
-  const CoreAudioListenerToken token = impl_->host->addDeviceLostListener(
-      selectedDevice,
-      [this](const std::string& message) { impl_->handleDeviceLost(message); },
-      error);
-  if (token == 0) {
-    close();
-    return false;
-  }
-  impl_->listenerToken = token;
 
   const uint32_t bufferFrames =
       resolvedCoreAudioBufferFrames(*impl_->host, selectedDevice, impl_->outputConfig.preferredBufferSize);
@@ -364,6 +356,15 @@ bool CoreAudioBackend::open(const std::string& deviceId, const AudioFormat& requ
       requestedFormat,
       impl_->outputFormat,
       "CoreAudio shared system path cannot prove DoP passthrough");
+  impl_->listenerToken = impl_->host->addDeviceLostListener(
+      selectedDevice,
+      [this](const std::string& message) { impl_->handleDeviceLost(message); },
+      error);
+  if (!impl_->listenerToken || impl_->invalidated.load()) {
+    if (impl_->listenerToken && error) *error = "CoreAudio 输出设备在打开时失效";
+    close();
+    return false;
+  }
   return true;
 }
 
@@ -386,11 +387,24 @@ bool CoreAudioBackend::start(RenderCallback callback, OutputEventCallback eventC
   }
   {
     std::lock_guard lock(impl_->mutex);
+    if (impl_->invalidated.load()) {
+      impl_->running = false;
+      if (error) *error = "CoreAudio 输出设备已失效，请重新打开设备";
+      return false;
+    }
     impl_->callback = std::move(callback);
     impl_->eventCallback = std::move(eventCallback);
   }
   if (!impl_->host->audioUnitStart(impl_->unit, error)) {
     impl_->running = false;
+    std::lock_guard lock(impl_->mutex);
+    impl_->callback = nullptr;
+    impl_->eventCallback = nullptr;
+    return false;
+  }
+  if (impl_->invalidated.load()) {
+    stop();
+    if (error) *error = "CoreAudio 输出设备在启动时失效";
     return false;
   }
   return true;

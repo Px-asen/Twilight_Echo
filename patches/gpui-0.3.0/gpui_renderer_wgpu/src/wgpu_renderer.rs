@@ -1,9 +1,10 @@
+use crate::backdrop::BackdropRenderer;
 use crate::{CompositorGpuHint, DeviceErrorState, WgpuAtlas, WgpuContext};
 use anyhow::{Context as _, Result};
 use bytemuck::{Pod, Zeroable};
 use gpui::{
-    AtlasTextureId, Bounds, DevicePixels, GpuSpecs, PaintedPath, PrimitiveBatch, ScaledPixels,
-    Scene, Size, get_gamma_correction_ratios, quad_depth, quad_depth_scale,
+    AtlasTextureId, BackdropFrame, Bounds, DevicePixels, GpuSpecs, PaintedPath, PrimitiveBatch,
+    ScaledPixels, Scene, Size, get_gamma_correction_ratios, quad_depth, quad_depth_scale,
 };
 use gpui_util::collections::FxHashMap;
 use log::warn;
@@ -225,10 +226,12 @@ struct WgpuRendererCore {
     transient_attachments: bool,
     adapter_info: wgpu::AdapterInfo,
     depth_texture: Option<DepthTexture>,
+    /// Created by the first frame with a surface that reads its backdrop.
+    backdrop_renderer: Option<BackdropRenderer>,
     /// Read by the headless renderer to create its render target.
     #[cfg(all(
         not(target_family = "wasm"),
-        any(test, feature = "bench-support", feature = "test-support")
+        any(test, feature = "bench-support", feature = "test-support", feature = "window-readback")
     ))]
     target_format: wgpu::TextureFormat,
     max_texture_size: u32,
@@ -269,6 +272,8 @@ pub struct WgpuRenderer {
     observed_error_generation: u64,
     last_surface_error: Option<String>,
     needs_redraw: bool,
+    #[cfg(all(target_os = "linux", feature = "window-readback"))]
+    software_overlay: Option<Box<WgpuHeadlessRenderer>>,
 }
 
 impl WgpuRenderer {
@@ -468,7 +473,9 @@ impl WgpuRenderer {
         }
 
         let surface_config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            // Backdrop effects copy from the frame while it is being drawn.
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | (surface_caps.usages & wgpu::TextureUsages::COPY_SRC),
             format: surface_format,
             color_space: wgpu::SurfaceColorSpace::Auto,
             width: clamped_width.max(1),
@@ -522,6 +529,8 @@ impl WgpuRenderer {
             observed_error_generation: 0,
             last_surface_error: None,
             needs_redraw: false,
+            #[cfg(all(target_os = "linux", feature = "window-readback"))]
+            software_overlay: None,
         })
     }
 }
@@ -1087,6 +1096,24 @@ impl WgpuRenderer {
         self.max_texture_size
     }
 
+    /// Mesa 22 lavapipe cannot present to X11 ARGB windows. Retain the render target,
+    /// pipelines and live glyph atlas across frames and bypass that swapchain only.
+    #[cfg(all(target_os = "linux", feature = "window-readback"))]
+    pub fn draw_software_overlay(&mut self, scene: &Scene) -> anyhow::Result<image::RgbaImage> {
+        let size = self.viewport_size();
+        if self.software_overlay.is_none() {
+            let context = self.context.as_ref().and_then(|ctx| ctx.borrow().clone())
+                .context("X11 overlay GPU context unavailable")?;
+            let format = context.color_texture_format();
+            self.software_overlay = Some(Box::new(WgpuHeadlessRenderer::with_atlas(
+                context, self.atlas.clone(), format,
+            )));
+        }
+        let renderer = self.software_overlay.as_mut().unwrap();
+        renderer.render(scene, size, false, wgpu::Color::TRANSPARENT)?;
+        renderer.read_image()
+    }
+
     pub fn draw(&mut self, scene: &Scene) -> bool {
         #[cfg(target_family = "wasm")]
         if self.device_lost() {
@@ -1160,9 +1187,14 @@ impl WgpuRenderer {
         let frame_view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-        if let Err(error) =
-            core.render_frame(scene, &frame_view, size, wgpu::Color::TRANSPARENT, None)
-        {
+        if let Err(error) = core.render_frame(
+            scene,
+            &frame.texture,
+            &frame_view,
+            size,
+            wgpu::Color::TRANSPARENT,
+            None,
+        ) {
             log::error!("{error:#}");
             return false;
         }
@@ -1301,9 +1333,10 @@ impl WgpuRendererCore {
             transient_attachments: context.supports_transient_attachments(),
             adapter_info: context.adapter.get_info(),
             depth_texture: None,
+            backdrop_renderer: None,
             #[cfg(all(
                 not(target_family = "wasm"),
-                any(test, feature = "bench-support", feature = "test-support")
+                any(test, feature = "bench-support", feature = "test-support", feature = "window-readback")
             ))]
             target_format,
             max_texture_size,
@@ -1336,6 +1369,7 @@ impl WgpuRendererCore {
     fn render_frame(
         &mut self,
         scene: &Scene,
+        target: &wgpu::Texture,
         target_view: &wgpu::TextureView,
         size: Size<DevicePixels>,
         clear_color: wgpu::Color,
@@ -1367,7 +1401,7 @@ impl WgpuRendererCore {
             bytemuck::bytes_of(&gamma_params),
         );
 
-        self.record_frame(scene, target_view, size, clear_color, queries)
+        self.record_frame(scene, target, target_view, size, clear_color, queries)
             .inspect_err(|_| {
                 // Queue writes are staged before encoding; flush them even if the frame fails.
                 self.resources.queue.submit(std::iter::empty());
@@ -1377,6 +1411,7 @@ impl WgpuRendererCore {
     fn record_frame(
         &mut self,
         scene: &Scene,
+        frame_texture: &wgpu::Texture,
         frame_view: &wgpu::TextureView,
         size: Size<DevicePixels>,
         clear_color: wgpu::Color,
@@ -1414,6 +1449,21 @@ impl WgpuRendererCore {
         );
         self.prepare_texture_bind_groups(scene);
         self.ensure_depth_texture(size);
+        let mut backdrops = self.prepare_backdrops(scene, size, frame_texture.format());
+        let mut backdrop_renderer = self.backdrop_renderer.take();
+        // Some surfaces cannot be copied from, so their frames are drawn aside.
+        let scene_texture = match &mut backdrop_renderer {
+            Some(renderer)
+                if !backdrops.plans.is_empty()
+                    && !frame_texture.usage().contains(wgpu::TextureUsages::COPY_SRC) =>
+            {
+                Some(renderer.scene_texture([size.width.0 as u32, size.height.0 as u32]))
+            }
+            _ => None,
+        };
+        let (draw_texture, draw_view) = scene_texture
+            .as_ref()
+            .map_or((frame_texture, frame_view), |(texture, view)| (texture, view));
         let depth_view = &self
             .depth_texture
             .as_ref()
@@ -1431,17 +1481,34 @@ impl WgpuRendererCore {
                     label: Some("main_encoder"),
                 });
 
-        {
+        let mut samples = SmallVec::<[_; 2]>::new();
+        let mut quad_cursor: u32 = 0;
+        let mut path_tile_cursor = 0;
+        let mut batches = scene.batches();
+        let segments = std::mem::take(&mut backdrops.segments);
+        for (index, segment) in segments.into_iter().enumerate() {
+            if let (Some(backdrop), Some(renderer)) = (segment.backdrop, &mut backdrop_renderer) {
+                samples.extend(renderer.encode_scratch_passes(
+                    &mut backdrops,
+                    backdrop,
+                    draw_texture,
+                    &mut encoder,
+                ));
+            }
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("main_pass"),
                 timestamp_writes: queries
                     .as_deref_mut()
                     .and_then(|queries| queries.timestamp_writes()),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: frame_view,
+                    view: draw_view,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(clear_color),
+                        load: if index == 0 {
+                            wgpu::LoadOp::Clear(clear_color)
+                        } else {
+                            wgpu::LoadOp::Load
+                        },
                         store: wgpu::StoreOp::Store,
                     },
                     depth_slice: None,
@@ -1459,20 +1526,23 @@ impl WgpuRendererCore {
             if let Some(queries) = queries.as_deref_mut() {
                 queries.pass_began(&mut pass);
             }
+            if let (Some(backdrop), Some(renderer)) = (segment.backdrop, &backdrop_renderer) {
+                renderer.draw_composite(&backdrops, backdrop, &mut pass);
+            }
             pass.set_bind_group(0, &self.resources().globals_bind_group, &[]);
 
+            // Opaque quads are drawn front to back, from the last instance.
+            let quad_count = scene.quads.len();
             self.draw_instances(
                 &instance_bindings.quads,
                 &self.resources().pipelines.opaque_quads,
-                instance_range(0..scene.quads.len()),
+                instance_range(quad_count - segment.quads.end..quad_count - segment.quads.start),
                 &mut pass,
             );
 
             let viewport_width = size.width.0 as f32;
             let viewport_height = size.height.0 as f32;
-            let mut quad_cursor: u32 = 0;
-            let mut path_tile_cursor = 0;
-            for batch in scene.batches() {
+            for batch in batches.by_ref().take(segment.batch_count) {
                 // Quad shaders assign each quad its own depth.
                 // In every other batch type, the depth is fixed to the position of the quad cursor.
                 let (minimum_depth, maximum_depth) = if matches!(&batch, PrimitiveBatch::Quads(_)) {
@@ -1557,22 +1627,63 @@ impl WgpuRendererCore {
                             &mut pass,
                         )?;
                     }
-                    // Surfaces are macOS-only for video playback and are not
-                    // implemented by the WGPU renderer.
+                    // Backdrop surfaces are drawn between segments, and the
+                    // others are macOS-only for video playback.
                     PrimitiveBatch::Surfaces(_surfaces) => {}
                     // Native views are only composited by the Metal renderer.
                     PrimitiveBatch::NativeViews(_) => {}
                 }
             }
-            if let Some(queries) = queries {
+            if let Some(queries) = queries.as_deref_mut() {
                 queries.pass_ending(&mut pass);
             }
+        }
+        if scene_texture.is_some()
+            && let Some(renderer) = &backdrop_renderer
+        {
+            renderer.present_scene_texture(&mut encoder, frame_view);
         }
 
         self.resources()
             .queue
             .submit(std::iter::once(encoder.finish()));
+        self.backdrop_renderer = backdrop_renderer;
+        for sample in samples {
+            sample.start();
+        }
         Ok(())
+    }
+
+    /// Plans the surfaces that read what is below them, if there are any.
+    fn prepare_backdrops(
+        &mut self,
+        scene: &Scene,
+        size: Size<DevicePixels>,
+        format: wgpu::TextureFormat,
+    ) -> BackdropFrame {
+        if !scene.surfaces.is_empty() {
+            // Deliver finished samples first, so this frame can react to them.
+            self.resources.device.poll(wgpu::PollType::Poll).ok();
+        }
+        let frame = BackdropFrame::new(scene, [size.width.0 as u32, size.height.0 as u32]);
+        if frame.plans.is_empty() {
+            if let Some(renderer) = &mut self.backdrop_renderer {
+                renderer.release_textures();
+            }
+            return frame;
+        }
+        let resources = &self.resources;
+        let renderer = match &mut self.backdrop_renderer {
+            Some(renderer) if renderer.format() == format => renderer,
+            slot => slot.insert(BackdropRenderer::new(
+                &resources.device,
+                &resources.queue,
+                format,
+                DEPTH_FORMAT,
+            )),
+        };
+        renderer.prepare(&frame);
+        frame
     }
 
     fn ensure_depth_texture(&mut self, size: Size<DevicePixels>) {
@@ -2269,7 +2380,7 @@ impl WgpuRenderer {
 
 #[cfg(all(
     not(target_family = "wasm"),
-    any(test, feature = "bench-support", feature = "test-support")
+    any(test, feature = "bench-support", feature = "test-support", feature = "window-readback")
 ))]
 struct HeadlessRenderTarget {
     texture: wgpu::Texture,
@@ -2278,7 +2389,7 @@ struct HeadlessRenderTarget {
 
 #[cfg(all(
     not(target_family = "wasm"),
-    any(test, feature = "bench-support", feature = "test-support")
+    any(test, feature = "bench-support", feature = "test-support", feature = "window-readback")
 ))]
 impl HeadlessRenderTarget {
     fn size(&self) -> Size<DevicePixels> {
@@ -2291,7 +2402,7 @@ impl HeadlessRenderTarget {
 
 #[cfg(all(
     not(target_family = "wasm"),
-    any(test, feature = "bench-support", feature = "test-support")
+    any(test, feature = "bench-support", feature = "test-support", feature = "window-readback")
 ))]
 pub struct WgpuHeadlessRenderer {
     context: WgpuContext,
@@ -2517,17 +2628,32 @@ impl QueryPool {
 
 #[cfg(all(
     not(target_family = "wasm"),
-    any(test, feature = "bench-support", feature = "test-support")
+    any(test, feature = "bench-support", feature = "test-support", feature = "window-readback")
 ))]
 impl WgpuHeadlessRenderer {
+    #[cfg(all(target_os = "linux", feature = "window-readback"))]
+    pub(crate) fn capture_window(
+        context: WgpuContext, atlas: Arc<WgpuAtlas>, scene: &Scene, size: Size<DevicePixels>,
+    ) -> anyhow::Result<image::RgbaImage> {
+        let format = context.color_texture_format();
+        let mut renderer = Self::with_atlas(context, atlas, format);
+        renderer.render(scene, size, false, wgpu::Color::TRANSPARENT)?;
+        renderer.read_image()
+    }
+
+    #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
     pub fn new() -> anyhow::Result<Self> {
         let (context, target_format) = WgpuContext::new_headless()?;
+        let atlas = Arc::new(WgpuAtlas::from_context(&context));
+        Ok(Self::with_atlas(context, atlas, target_format))
+    }
+
+    fn with_atlas(context: WgpuContext, atlas: Arc<WgpuAtlas>, target_format: wgpu::TextureFormat) -> Self {
         // The device may be shared with earlier renderers; observe only errors raised from
         // here on, including any while this renderer builds its pipelines.
         let observed_error_generation = context.errors().current_generation();
         #[cfg(feature = "bench-support")]
         let gpu_frame_profiler = GpuFrameProfiler::new(&context.device, &context.queue);
-        let atlas = Arc::new(WgpuAtlas::from_context(&context));
         let core = WgpuRendererCore::new(
             &context,
             atlas,
@@ -2535,14 +2661,14 @@ impl WgpuHeadlessRenderer {
             wgpu::CompositeAlphaMode::Opaque,
         );
 
-        Ok(Self {
+        Self {
             context,
             core,
             render_target: None,
             observed_error_generation,
             #[cfg(feature = "bench-support")]
             gpu_frame_profiler,
-        })
+        }
     }
 
     fn ensure_render_target(&mut self, size: Size<DevicePixels>) -> anyhow::Result<()> {
@@ -2608,15 +2734,15 @@ impl WgpuHeadlessRenderer {
         scene: &Scene,
         size: Size<DevicePixels>,
         time_on_gpu: bool,
+        clear_color: wgpu::Color,
     ) -> anyhow::Result<()> {
         self.check_gpu_errors()?;
         self.ensure_render_target(size)?;
-        let view = self
+        let (texture, view) = self
             .render_target
             .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("Headless render target was not created"))?
-            .view
-            .clone();
+            .map(|target| (target.texture.clone(), target.view.clone()))
+            .ok_or_else(|| anyhow::anyhow!("Headless render target was not created"))?;
         #[cfg(feature = "bench-support")]
         let recorded_frame = self.gpu_frame_profiler.is_some() && time_on_gpu;
         #[cfg(feature = "bench-support")]
@@ -2635,7 +2761,7 @@ impl WgpuHeadlessRenderer {
         };
         let result = self
             .core
-            .render_frame(scene, &view, size, wgpu::Color::BLACK, queries);
+            .render_frame(scene, &texture, &view, size, clear_color, queries);
         #[cfg(feature = "bench-support")]
         if result.is_err() && recorded_frame {
             if let Some(profiler) = &mut self.gpu_frame_profiler {
@@ -2769,12 +2895,12 @@ impl gpui::PlatformHeadlessRenderer for WgpuHeadlessRenderer {
         scene: &Scene,
         size: Size<DevicePixels>,
     ) -> anyhow::Result<image::RgbaImage> {
-        self.render(scene, size, false)?;
+        self.render(scene, size, false, wgpu::Color::BLACK)?;
         self.read_image()
     }
 
     fn render_scene(&mut self, scene: &Scene, size: Size<DevicePixels>) -> anyhow::Result<()> {
-        self.render(scene, size, true)
+        self.render(scene, size, true, wgpu::Color::BLACK)
     }
 
     fn sprite_atlas(&self) -> Arc<dyn gpui::PlatformAtlas> {
@@ -3135,7 +3261,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<Underline>(), 16 * 4);
         assert_eq!(std::mem::size_of::<MonochromeSprite>(), 32 * 4);
         assert_eq!(std::mem::size_of::<SubpixelSprite>(), 32 * 4);
-        assert_eq!(std::mem::size_of::<PolychromeSprite>(), 36 * 4);
+        assert_eq!(std::mem::size_of::<PolychromeSprite>(), 48 * 4);
     }
 
     #[test]

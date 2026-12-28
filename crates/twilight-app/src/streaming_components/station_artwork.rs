@@ -16,7 +16,6 @@ pub(crate) struct Stack {
 }
 impl RenderOnce for Stack {
     fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
-        #[cfg(windows)]
         use twilight_gpu_fx::cover_mipmap::CoverMipmapCache;
         use twilight_ui::cover_sampling::CoverAnimation;
         let (width, height, side) = if self.compact {
@@ -49,10 +48,7 @@ impl RenderOnce for Stack {
         } else {
             self.urls
         };
-        #[cfg(windows)]
-        let native = twilight_ui::cover_sampling::cover_mipmap_enabled(w);
-        #[cfg(not(windows))]
-        let native = false;
+        let native = twilight_ui::cover_sampling::projected_cover_enabled(w);
         let mut layers = vec![];
         for (i, url) in urls.iter().take(3).enumerate().rev() {
             let angle = [0., 5., -6.][i] + [-4., 3., -3.][i] * t;
@@ -81,7 +77,6 @@ impl RenderOnce for Stack {
                 w,
                 cx,
             );
-            #[cfg(windows)]
             let gpu = {
                 let state = w.use_keyed_state(
                     SharedString::from(format!("station-{id}-mips-{i}")),
@@ -104,18 +99,18 @@ impl RenderOnce for Stack {
                 }
                 .filter(|im| im.frame_count() > 0)
                 .map(|im| {
+                    #[cfg(unix)]
+                    let im = twilight_ui::cover_sampling::cover_sample(im, side, w, cx);
                     let frame = state.update(cx, |(_, _, clock), cx| clock.frame(&im, w, cx));
                     (im, frame)
                 });
                 (state.read(cx).0.clone(), state.read(cx).1.clone(), data)
             };
-            #[cfg(not(windows))]
-            let gpu = ();
             layers.push((i, center, angle, scale, sprite, gpu));
         }
         base=base.child(canvas(|_,_,_|(),move|b,_,w,cx|{let mut audit=vec![];for (i,c,angle,scale,sprite,gpu)in layers{
    let center=b.origin+point(px(c[0]),px(c[1]));let clip=w.content_mask().bounds;
-   #[cfg(windows)] if native{if let Some((im,extent))=sprite.as_ref(){super::legacy_collage::paint_cover(im,0,gpu.1,clip,center,*extent*scale,0.,angle,1.,w)}if let Some((im,frame))=gpu.2{super::legacy_collage::paint_cover(&im,frame,gpu.0,clip,center,side*scale,12.*scale,angle,1.,w)}}
+   if native{if let Some((im,extent))=sprite.as_ref(){super::legacy_collage::paint_cover(im,0,gpu.1,clip,center,*extent*scale,0.,angle,1.,w)}if let Some((im,frame))=gpu.2{super::legacy_collage::paint_cover(&im,frame,gpu.0,clip,center,side*scale,12.*scale,angle,1.,w)}}
    if !native&&let Some((im,extent))=sprite{let dest=Bounds::centered_at(center,size(px(extent),px(extent)));let _=w.paint_image(dest,dest,Corners::default(),im,0,false);}
    audit.push(serde_json::json!({"index":i,"center":[center.x.as_f32(),center.y.as_f32()],"angle":angle,"scale":scale,"side":side}));}
    if cx.try_global::<twilight_ui::audit::NativeUiAudit>().is_some(){cx.global_mut::<twilight_ui::audit::NativeUiAudit>().values.insert(format!("station-art-{id}"),serde_json::json!({"hover":t,"placeholder":placeholder,"layers":audit}).to_string());}

@@ -39,8 +39,10 @@ windows = { version = "0.62", features = [
 ] }
 
 [build-dependencies]
+cc = "1"
+pkg-config = "0.3"
 windows-registry = "0.6.0"
 
 [dev-dependencies]
 # Reuse the exact parser revision already locked by the GPUI WGPU backend.
-naga = { git = "https://github.com/gfx-rs/wgpu", rev = "cddb2f5d80dc0009b2ef6767635140cacf90a007", features = ["wgsl-in"] }
+naga = { git = "https://github.com/gfx-rs/wgpu", rev = "cddb2f5d80dc0009b2ef6767635140cacf90a007", features = ["wgsl-in", "msl-out"] }

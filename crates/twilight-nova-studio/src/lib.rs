@@ -18,7 +18,7 @@ use twilight_core::{NowPlayingBackground, NowPlayingFluidSettings, TwilightRunti
 use twilight_pages::playing_music::{ALL_LYRICS_STYLE_TARGETS, LyricsAlign, LyricsAppearanceSettings};
 use twilight_theme::{
     AppBackgroundColorPair, AppBackgroundEffect, AppBackgroundKind, AppBackgroundPage, AppBackgroundPageOverride, AppBackgroundSettings,
-    MAX_NOVA_LOOK_PRESETS, NovaAccentSource, NovaLook, NovaLookPreset, built_in_nova_looks,
+    LiquidGlassSettings, MAX_NOVA_LOOK_PRESETS, NovaAccentSource, NovaLook, NovaLookPreset, SurfaceMaterial, built_in_nova_looks,
 };
 use twilight_ui::ActiveThemeState;
 
@@ -35,11 +35,12 @@ pub enum Section {
     Sidebar,
     Stage,
     Bar,
+    LiquidGlass,
     Motion,
 }
 
 impl Section {
-    pub const ALL: [Section; 11] = [
+    pub const ALL: [Section; 12] = [
         Section::Looks,
         Section::Colour,
         Section::Backdrop,
@@ -50,6 +51,7 @@ impl Section {
         Section::Sidebar,
         Section::Stage,
         Section::Bar,
+        Section::LiquidGlass,
         Section::Motion,
     ];
 
@@ -65,6 +67,7 @@ impl Section {
             Section::Sidebar => "sidebar",
             Section::Stage => "stage",
             Section::Bar => "bar",
+            Section::LiquidGlass => "liquid-glass",
             Section::Motion => "motion",
         }
     }
@@ -81,6 +84,7 @@ impl Section {
             Section::Sidebar => "侧边栏",
             Section::Stage => "播放页与歌词",
             Section::Bar => "播放栏",
+            Section::LiquidGlass => "液态玻璃 · Beta",
             Section::Motion => "动效",
         }
     }
@@ -97,6 +101,7 @@ impl Section {
             Section::Sidebar => "侧边栏的底色，和选中项下面那块标记的样式。",
             Section::Stage => "全屏播放页的背景，歌词的字号、对齐和滚动效果，以及封面的大小。",
             Section::Bar => "底部播放栏的形状、布局和显示行为。",
+            Section::LiquidGlass => "调整全局材质、导航栏、播放栏和玻璃光学参数。",
             Section::Motion => "动画的快慢、页面入场编排和常驻的环境动画。",
         }
     }
@@ -137,6 +142,8 @@ pub struct Snap {
     pub look: NovaLook,
     pub bg: AppBackgroundSettings,
     pub stage: Stage,
+    pub surface_material: SurfaceMaterial,
+    pub liquid_glass: LiquidGlassSettings,
 }
 
 /// The background a scope shows, and whether a page scope still follows the global one.
@@ -267,6 +274,9 @@ pub struct NovaStudio {
     pub(crate) bg: AppBackgroundSettings,
     /// The full-screen player and its lyrics.
     pub(crate) stage: Stage,
+    /// The global chrome material and its optical parameters.
+    pub(crate) surface_material: SurfaceMaterial,
+    pub(crate) liquid_glass: LiquidGlassSettings,
     pub(crate) mine: Vec<NovaLookPreset>,
     history: Vec<Snap>,
     future: Vec<Snap>,
@@ -319,6 +329,8 @@ impl NovaStudio {
             look: snap.look,
             bg: snap.bg,
             stage: snap.stage,
+            surface_material: snap.surface_material,
+            liquid_glass: snap.liquid_glass,
             mine,
             history: Vec::new(),
             future: Vec::new(),
@@ -354,6 +366,8 @@ impl NovaStudio {
                     fluid: s.now_playing_fluid,
                     lyrics: LyricsAppearanceSettings::from_stored(s.lyrics_appearance.as_ref()),
                 },
+                surface_material: s.surface_material,
+                liquid_glass: s.liquid_glass,
             };
             (snap, s.nova_looks.clone())
         })
@@ -365,13 +379,21 @@ impl NovaStudio {
     }
 
     fn snap(&self) -> Snap {
-        Snap { look: self.look.clone(), bg: self.bg.clone(), stage: self.stage.clone() }
+        Snap {
+            look: self.look.clone(),
+            bg: self.bg.clone(),
+            stage: self.stage.clone(),
+            surface_material: self.surface_material,
+            liquid_glass: self.liquid_glass,
+        }
     }
 
     fn restore(&mut self, snap: Snap) {
         self.look = snap.look;
         self.bg = snap.bg;
         self.stage = snap.stage;
+        self.surface_material = snap.surface_material;
+        self.liquid_glass = snap.liquid_glass;
     }
 
     /// Called whenever the page opens: picks up the stored settings and starts a fresh history.
@@ -420,6 +442,10 @@ impl NovaStudio {
         cx.notify();
     }
 
+    pub fn section(&self) -> Section {
+        self.section
+    }
+
     /// Whether the colours being edited are the dark tone's.
     pub fn editing_dark(&self, cx: &App) -> bool {
         self.tone.unwrap_or_else(|| ActiveThemeState::try_global(cx).is_some_and(|t| t.palette.is_dark))
@@ -442,6 +468,9 @@ impl NovaStudio {
             };
             (mode, self.stage.fluid)
         });
+        let surface_material = (before.surface_material != self.surface_material).then_some(self.surface_material);
+        let liquid_glass = (before.liquid_glass != self.liquid_glass).then_some(self.liquid_glass);
+        let needs_recompute = surface_material.is_some() || liquid_glass.is_some();
         let apply = move |t: &mut ActiveThemeState| {
             t.nova_look = look;
             if let Some(bg) = bg {
@@ -452,13 +481,23 @@ impl NovaStudio {
                 t.now_playing_fluid_speed = fluid.speed;
                 t.now_playing_audio_reactive = fluid.audio_reactive;
             }
+            if let Some(material) = surface_material {
+                t.surface_material = material;
+            }
+            if let Some(settings) = liquid_glass {
+                t.liquid_glass = settings;
+            }
         };
         if recolor {
             ActiveThemeState::update_global(cx, apply);
         } else if cx.try_global::<ActiveThemeState>().is_some() {
             cx.update_global::<ActiveThemeState, _>(|t, _| {
                 apply(t);
-                t.publish_nova_look();
+                if needs_recompute {
+                    t.recompute();
+                } else {
+                    t.publish_nova_look();
+                }
             });
         }
         cx.refresh_windows();
@@ -466,13 +505,22 @@ impl NovaStudio {
 
     fn persist(&mut self) {
         let Some(rt) = self.rt.clone() else { return };
-        let (look, mine, bg, stage) = (self.look.clone(), self.mine.clone(), self.bg.clone(), self.stage.clone());
+        let (look, mine, bg, stage, surface_material, liquid_glass) = (
+            self.look.clone(),
+            self.mine.clone(),
+            self.bg.clone(),
+            self.stage.clone(),
+            self.surface_material,
+            self.liquid_glass,
+        );
         if let Err(e) = rt.app().try_update_settings(move |s| {
             s.nova_look = look;
             s.nova_looks = mine;
             s.app_background = bg;
             s.now_playing_background = stage.backdrop;
             s.now_playing_fluid = stage.fluid;
+            s.surface_material = surface_material;
+            s.liquid_glass = liquid_glass;
             // Only an actual lyric edit pins the stored profile; an untouched one keeps following
             // the first-run defaults.
             if stage.lyrics != LyricsAppearanceSettings::from_stored(s.lyrics_appearance.as_ref()) {
@@ -503,6 +551,7 @@ impl NovaStudio {
         next.look.normalize();
         next.stage.lyrics.normalize();
         next.stage.fluid.speed = next.stage.fluid.speed.clamp(0.25, 2.5);
+        next.liquid_glass = twilight_theme::clamp_liquid_glass_settings(next.liquid_glass);
         let moved = next != before;
         self.restore(next);
         if moved {
@@ -558,6 +607,8 @@ impl NovaStudio {
                 s.stage.backdrop = NowPlayingBackground::default();
                 s.stage.fluid = NowPlayingFluidSettings::default();
                 reset_lyric_knobs(&mut s.stage.lyrics);
+                s.surface_material = SurfaceMaterial::Standard;
+                s.liquid_glass = LiquidGlassSettings::default();
             },
             cx,
         );
@@ -797,6 +848,10 @@ impl NovaStudio {
                         s.stage.fluid = NowPlayingFluidSettings::default();
                         reset_lyric_knobs(&mut s.stage.lyrics);
                     }
+                    Section::LiquidGlass => {
+                        s.surface_material = SurfaceMaterial::Standard;
+                        s.liquid_glass = LiquidGlassSettings::default();
+                    }
                     Section::Motion => {
                         l.motion = d.motion;
                         l.entrance = d.entrance;
@@ -846,6 +901,10 @@ impl NovaStudio {
                 self.stage.backdrop != NowPlayingBackground::default()
                     || self.stage.fluid != NowPlayingFluidSettings::default()
                     || lyric_knobs_changed(&self.stage.lyrics)
+            }
+            Section::LiquidGlass => {
+                self.surface_material != SurfaceMaterial::Standard
+                    || self.liquid_glass != LiquidGlassSettings::default()
             }
             Section::Motion => l.motion != d.motion || l.entrance != d.entrance || l.ambient != d.ambient,
         }

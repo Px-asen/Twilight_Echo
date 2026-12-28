@@ -51,7 +51,7 @@ pub(super) fn render(tone: ArchiveTone, action: Arc<dyn Fn(Command) + Send + Syn
                 .inset_0(),
             )
     };
-    div()
+    let mut caption = div()
         .id("rhine-host-caption")
         .occlude()
         .absolute()
@@ -59,6 +59,7 @@ pub(super) fn render(tone: ArchiveTone, action: Arc<dyn Fn(Command) + Send + Syn
         .left_0()
         .right_0()
         .h(px(30.))
+        .pl(px(twilight_shell::title_bar::TITLEBAR_LEADING_INSET_PX))
         .flex()
         .items_center()
         .text_color(ink)
@@ -74,24 +75,28 @@ pub(super) fn render(tone: ArchiveTone, action: Arc<dyn Fn(Command) + Send + Syn
                 .flex_1()
                 .h_full()
                 .window_control_area(WindowControlArea::Drag),
-        )
-        .child(button(
-            "rhine-host-minimize",
-            "最小化",
-            "minus",
-            Command::Minimize,
-        ))
-        .child(button(
-            "rhine-host-maximize",
-            "最大化 / 还原",
-            "window-maximize",
-            Command::Maximize,
-        ))
-        .child(button(
-            "rhine-host-close",
-            "关闭窗口",
-            "times",
-            Command::Close,
-        ))
-        .into_any_element()
+        );
+    // macOS keeps its native traffic lights instead of custom caption controls.
+    if !twilight_shell::title_bar::TITLEBAR_USES_NATIVE_WINDOW_CONTROLS {
+        caption = caption
+            .child(button(
+                "rhine-host-minimize",
+                "最小化",
+                "minus",
+                Command::Minimize,
+            ))
+            .child(button(
+                "rhine-host-maximize",
+                "最大化 / 还原",
+                "window-maximize",
+                Command::Maximize,
+            ))
+            .child(button(
+                "rhine-host-close",
+                "关闭窗口",
+                "times",
+                Command::Close,
+            ));
+    }
+    caption.into_any_element()
 }

@@ -499,6 +499,28 @@ impl WgpuContext {
         })
     }
 
+    /// Mesa 22 lavapipe sends 24-bit XPutImage requests even for ARGB windows.
+    /// X11 rejects these with BadMatch after a successful Vulkan present. Select
+    /// the visual before creating the first surface; never downgrade a hardware GPU.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    pub fn requires_x11_depth_24(current: Option<&Self>) -> bool {
+        let affected = |adapter: &wgpu::Adapter| {
+            let info = adapter.get_info();
+            info.device_type == wgpu::DeviceType::Cpu
+                && info.driver == "llvmpipe"
+                && info.driver_info.starts_with("Mesa 22.")
+        };
+        if let Some(context) = current {
+            return affected(&context.adapter);
+        }
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::VULKAN,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let adapters = gpui::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN));
+        !adapters.is_empty() && adapters.iter().all(affected)
+    }
+
     pub fn check_compatible_with_surface(&self, surface: &wgpu::Surface<'_>) -> anyhow::Result<()> {
         let caps = surface.get_capabilities(&self.adapter);
         if caps.formats.is_empty() {

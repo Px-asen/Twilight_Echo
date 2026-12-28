@@ -21,7 +21,7 @@ use twilight_plugins::{
     TwilightPluginInstallPreview, TwilightPluginManifest, TwilightUiContribution,
     TwilightUiContributionKind, compare_semver,
     compute_index_entry_fingerprint, extract_settings_schema,
-    inspect_manifest_compatibility, is_compatible_version_range,
+    inspect_manifest_compatibility, is_adapted_plugin_version, is_compatible_version_range,
     normalize_plugin_settings_values, origin_of_url,
 };
 
@@ -394,6 +394,13 @@ fn win32_clipboard_write_text(text: &str) -> bool {
     }
 }
 
+/// Whether this player can run the marketplace release: an unsupported one would replace a
+/// working install with a plugin that fails to start.
+fn market_version_runs_here(plugin_id: &str, version: &str, engine_range: &str) -> bool {
+    is_compatible_version_range(engine_range, PLUGIN_HOST_COMPAT_VERSION, true)
+        && is_adapted_plugin_version(plugin_id, version)
+}
+
 impl TwilightRuntime {
     /// Returns the configured [`PluginIndexService`] backing marketplace discovery & verified downloads.
     pub fn plugin_index(&self) -> &PluginIndexService {
@@ -659,6 +666,19 @@ impl TwilightRuntime {
                     }
                 }))
             })?;
+        let field = |pointer: &str| raw_entry.pointer(pointer).and_then(Value::as_str).unwrap_or("");
+        let market_version = field("/version");
+        if !market_version_runs_here(plugin_id, market_version, field("/engines/twilightEcho")) {
+            // Refuse before downloading, so the working installed version stays in place.
+            return Err(CoreError::Plugin(PluginError::InvalidInput(match locale {
+                crate::i18n::AppLocale::ZhCn => format!(
+                    "当前播放器尚不支持此插件的 {market_version} 版本，请先更新 Twilight Echo。"
+                ),
+                crate::i18n::AppLocale::EnUs => format!(
+                    "This player does not support version {market_version} of the plugin yet. Update Twilight Echo first."
+                ),
+            })));
+        }
         let expected_fp = compute_index_entry_fingerprint(&raw_entry)?;
         let stage_dir = self
             .config
@@ -1350,25 +1370,26 @@ impl TwilightRuntime {
 
     async fn annotate_market_install_states(&self, entries: &mut [TwilightPluginIndexEntry]) {
         let installed = self.plugin_manager.list_descriptors().await;
-        let host_version = PLUGIN_HOST_COMPAT_VERSION;
         for entry in entries.iter_mut() {
             let pid = &entry.manifest.id;
+            let runs_here = market_version_runs_here(
+                pid,
+                &entry.manifest.version,
+                &entry.manifest.engines.twilight_echo,
+            );
             if let Some(inst) = installed.iter().find(|d| d.manifest.id == *pid) {
                 entry.installed_version = Some(inst.manifest.version.clone());
                 if inst.built_in {
                     entry.install_state = Some(TwilightPluginIndexInstallState::BuiltInBlocked);
-                } else if compare_semver(&entry.manifest.version, &inst.manifest.version).ok()
-                    == Some(std::cmp::Ordering::Greater)
+                } else if runs_here
+                    && compare_semver(&entry.manifest.version, &inst.manifest.version).ok()
+                        == Some(std::cmp::Ordering::Greater)
                 {
                     entry.install_state = Some(TwilightPluginIndexInstallState::UpdateAvailable);
                 } else {
                     entry.install_state = Some(TwilightPluginIndexInstallState::Installed);
                 }
-            } else if !is_compatible_version_range(
-                &entry.manifest.engines.twilight_echo,
-                host_version,
-                true,
-            ) {
+            } else if !runs_here {
                 entry.install_state = Some(TwilightPluginIndexInstallState::Incompatible);
             } else {
                 entry.install_state = Some(TwilightPluginIndexInstallState::NotInstalled);

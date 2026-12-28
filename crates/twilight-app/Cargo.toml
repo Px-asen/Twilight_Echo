@@ -5,7 +5,7 @@ edition.workspace = true
 publish.workspace = true
 license.workspace = true
 authors.workspace = true
-description = "Twilight Echo native Windows desktop binary powered by GPUI"
+description = "Twilight Echo native desktop binary powered by GPUI"
 
 [[test]]
 name = "gpui_dispatch_rollback"
@@ -14,6 +14,22 @@ required-features = ["visual-tests"]
 [[test]]
 name = "companion_native_frame"
 required-features = ["visual-tests"]
+
+[[example]]
+name = "color_picker"
+required-features = ["full"]
+
+[[example]]
+name = "unix_projection"
+required-features = ["full"]
+
+[[example]]
+name = "desktop_overlays"
+required-features = ["full"]
+
+[[example]]
+name = "motion_tour"
+required-features = ["frame-metrics"]
 
 [[example]]
 name = "notice_motion"
@@ -91,6 +107,7 @@ path = "src/main.rs"
 workspace = true
 
 [features]
+frame-metrics = ["full", "gpui/profiler"]
 official-provider-tests = ["visual-tests","twilight-core/provider-fixtures"]
 default = ["full"]
 full = [
@@ -190,6 +207,13 @@ twilight-ui.workspace = true
 twilight-win32 = { workspace = true, optional = true }
 twilight-windows = { workspace = true, optional = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui_platform = { workspace = true, features = ["wayland", "x11"] }
+
+# The macOS platform renders no text at all without its CoreText/font-kit text system.
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui_platform = { workspace = true, features = ["font-kit"] }
+
 [target.'cfg(target_os = "windows")'.dependencies]
 windows.workspace = true
 
@@ -250,6 +274,10 @@ required-features=["visual-tests"]
 
 [[example]]
 name="playing_credits"
+required-features=["visual-tests"]
+
+[[example]]
+name="playing_layout"
 required-features=["visual-tests"]
 
 [[example]]

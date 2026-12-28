@@ -1,6 +1,7 @@
 //! Seekable provider media. Request only the ranges needed by the audio or video decoder.
 //! Servers returning 200 instead of 206 are spooled once to a delete-on-close file.
 use super::{GrantedMedia, Kind, checked_url, origin_hint};
+use crate::proxy::MediaRoute;
 use reqwest::Response;
 use std::{collections::VecDeque, io, io::SeekFrom};
 use tokio::{
@@ -10,6 +11,9 @@ use tokio::{
 };
 
 const PAGE: u64 = 256 * 1024;
+/// QQ Music's CDN sends about 200 KB of each response at once and then about 200 KB per second.
+/// A range beyond that burst always waits a full second, so stay well inside it.
+const QQ_PAGE: u64 = 128 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 #[error("{resource} server returned {status}")]
@@ -160,12 +164,36 @@ pub struct MediaReader {
     storage: Mutex<Storage>,
 }
 impl GrantedMedia {
+    fn page_size(&self) -> u64 {
+        match &self.provider_audio {
+            Some(plan) if plan.provider == crate::runtime::official_transport::Provider::QqMusic => QQ_PAGE,
+            _ => PAGE,
+        }
+    }
+
     /// Check availability without returning headers or media bytes to the plugin.
     pub(crate) async fn probe_status(&self) -> io::Result<reqwest::StatusCode> {
         self.request(0, 0, None).await.map(|response| response.status())
     }
 
     async fn request(&self, start: u64, end: u64, version: Option<&str>) -> io::Result<Response> {
+        let mut route = MediaRoute::Auto;
+        let result = self.request_via(start, end, version, &mut route).await;
+        if result.is_err() && route == MediaRoute::UsedProbe {
+            return self
+                .request_via(start, end, version, &mut MediaRoute::SkipProbe)
+                .await;
+        }
+        result
+    }
+
+    async fn request_via(
+        &self,
+        start: u64,
+        end: u64,
+        version: Option<&str>,
+        route: &mut MediaRoute,
+    ) -> io::Result<Response> {
         let mut url = self.url.clone();
         for hop in 0..=5 {
             let mut headers=vec![
@@ -192,7 +220,7 @@ impl GrantedMedia {
                 permit.check(&url).map_err(|_|invalid("自建服务器媒体授权已失效"))?;r
             }else{self
                 .http
-                .media_get(&url, &headers)
+                .media_get(&url, &headers, route)
                 .await
                 .map_err(|_| io::Error::new(io::ErrorKind::ConnectionAborted, "media request failed"))?};
             if !response.status().is_redirection() {
@@ -280,12 +308,13 @@ async fn page(
 impl MediaReader {
     pub(super) async fn open(grant: GrantedMedia) -> io::Result<Self> {
         grant.touch().map_err(io::Error::other)?;
-        let response = grant.request(0, PAGE - 1, None).await?;
+        let first_end = grant.page_size() - 1;
+        let response = grant.request(0, first_end, None).await?;
         let limit = grant.kind.max();
         let (len, store) = if response.status().as_u16() == 206 {
             let ver = RangeValidator::from_response(&response);
             let mut received = 0;
-            let (first, len) = page(response, 0, PAGE - 1, limit, &mut received).await?;
+            let (first, len) = page(response, 0, first_end, limit, &mut received).await?;
             (
                 len,
                 Storage::Ranges {
@@ -368,7 +397,7 @@ impl MediaReader {
     }
 
     async fn fetch_page(&self, start: u64, version: Option<&RangeValidator>) -> io::Result<Page> {
-        let end = (start + PAGE - 1).min(self.len - 1);
+        let end = (start + self.grant.page_size() - 1).min(self.len - 1);
         let mut status = None;
         let mut received = 0;
         let fetch = async {
@@ -444,5 +473,22 @@ impl MediaReader {
         };
         if let Some(p)=&self.grant.selfhost{if p.check(&self.grant.url).is_err(){out[..take].fill(0);return Err(invalid("自建服务器媒体授权已失效"));}}
         Ok(take)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{proxy::ProxyAwareHttpClient, runtime::official_transport::Provider};
+
+    #[test]
+    fn qq_audio_ranges_stay_inside_the_cdn_burst() {
+        let http = ProxyAwareHttpClient::new(Default::default()).unwrap();
+        let qq = GrantedMedia::official_audio(
+            &http, Provider::QqMusic, &["https://dl.stream.qqmusic.qq.com/a.flac".into()], "", "test",
+        ).unwrap();
+        assert!(qq.page_size() < 190 * 1024);
+        let other = GrantedMedia::song(&http, "https://m701.music.126.net/a.flac", None).unwrap();
+        assert_eq!(other.page_size(), PAGE);
     }
 }

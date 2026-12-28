@@ -320,6 +320,14 @@ impl TwilightRuntime {
         }
         Ok(lib)
     }
+    /// Whether a library read earlier still belongs to the same source and account.
+    pub async fn library_is_current(&self, lib: &ProviderLibrary) -> bool {
+        let Some(p) = &lib.active else { return false };
+        self.plugin_manager
+            .browse_identity(&p.id)
+            .await
+            .is_ok_and(|v| v.is_some_and(|(_, stamp)| stamp == lib.context))
+    }
     pub async fn open_library_playlist(
         &self,
         lib: &ProviderLibrary,

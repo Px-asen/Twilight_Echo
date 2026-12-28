@@ -1,0 +1,4 @@
+Unmodified com.twilightecho.provider.kugou 0.4.2 by Px-asen.
+License: Apache-2.0 (see LICENSE).
+Source: https://github.com/Px-asen/Twilight-Echo-plugins
+Third-party notices, where required, are in provider.tep. Tests use synthetic accounts and media.

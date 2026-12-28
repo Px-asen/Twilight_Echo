@@ -116,6 +116,15 @@ pub(super) struct Instance {
     pub print_reveal: Option<f32>,
     pub extent: f32,
 }
+impl Instance {
+    pub(super) fn model(&self) -> Mat4 {
+        Mat4::from_translation(Vec3::from_array(self.position))
+            * Mat4::from_rotation_y(self.yaw)
+            * Mat4::from_rotation_x(self.rotation)
+            * Mat4::from_translation(Vec3::new(0., 0.175 * (1. - self.extent), 0.))
+            * Mat4::from_scale(Vec3::new(1., self.extent, 1.))
+    }
+}
 #[derive(Clone, Debug)]
 pub struct ArchiveOverviewColumn {
     pub lane: i32,
@@ -157,6 +166,9 @@ impl ArchiveFrame {
             .iter()
             .map(|instance| instance.album.as_str())
     }
+    pub fn cover_for(&self, album: &str) -> Option<&CoverBitmap> {
+        self.covers.get(album).or_else(|| self.default_cover.as_ref())
+    }
     /// Raycast the actual authored case bounds in each instance's local space.
     pub fn pick(&self, x: f32, y: f32, width: f32, height: f32) -> Option<ArchiveCell> {
         let inverse = self.camera.view_projection(width, height).inverse();
@@ -167,12 +179,7 @@ impl ArchiveFrame {
             .iter()
             .filter(|instance| instance.extent >= 0.12)
             .filter_map(|instance| {
-                let transform = Mat4::from_translation(Vec3::from_array(instance.position))
-                    * Mat4::from_rotation_y(instance.yaw)
-                    * Mat4::from_rotation_x(instance.rotation)
-                    * Mat4::from_translation(Vec3::new(0., 0.175 * (1. - instance.extent), 0.))
-                    * Mat4::from_scale(Vec3::new(1., instance.extent, 1.));
-                let inverse = transform.inverse();
+                let inverse = instance.model().inverse();
                 let origin = inverse.transform_point3(near);
                 let direction = inverse.transform_vector3(direction);
                 let min = Vec3::new(-1.998, 0.175, -0.07);

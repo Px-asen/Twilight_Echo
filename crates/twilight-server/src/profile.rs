@@ -188,7 +188,7 @@ pub fn unlock_stopped_server_profile(directory: &Path) -> ServerResult<u32> {
     Ok(pid)
 }
 
-/// Checks OS process liveness cleanly using Win32 `OpenProcess` / `GetExitCodeProcess`.
+/// Only a confirmed missing process permits stale lock removal.
 #[must_use]
 pub fn is_process_alive(pid: u32) -> bool {
     #[cfg(windows)]
@@ -210,9 +210,13 @@ pub fn is_process_alive(pid: u32) -> bool {
             ok && exit_code == STILL_ACTIVE
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
     {
-        let _ = pid;
-        false
+        unsafe extern "C" { fn kill(pid: i32, signal: i32) -> i32; }
+        let Ok(pid) = i32::try_from(pid) else { return false };
+        // Signal 0 checks existence without delivering a signal. EPERM also
+        // means the process exists, but belongs to another user.
+        pid > 0 && (unsafe { kill(pid, 0) } == 0
+            || std::io::Error::last_os_error().kind() == std::io::ErrorKind::PermissionDenied)
     }
 }

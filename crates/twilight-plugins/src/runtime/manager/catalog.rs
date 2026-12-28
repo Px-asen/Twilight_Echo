@@ -63,6 +63,7 @@ impl PluginManager {
         }
         *self.inner.experiences_index.write().await = exp_map;
         *self.inner.installed.write().await = found;
+        *self.inner.startup_order.write().await = plan.ordered_ids.clone();
         self.inner.provider_epoch.fetch_add(1, Ordering::Release);
         Ok(plan)
     }

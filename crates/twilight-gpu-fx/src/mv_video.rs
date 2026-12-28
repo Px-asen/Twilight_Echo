@@ -4,28 +4,50 @@
 //! - Exact `PlayingMvBackdrop.vue` presentation modes (`ambient`, `lyrics`, `cinema`) & AV clock sync
 //! - DX11 HLSL GPU YUV (`NV12` BT.709/BT.601) -> RGB conversion, mode scrim & SDF corner clipping
 
+#[cfg(windows)]
 use crate::dx11::{
     CommonPipelineObjects, OffscreenTarget, UploadedTexture, clone_borrowed_com, compiled_shaders,
     content_mask_to_scissor, create_constant_buffer, create_pixel_shader, create_vertex_shader,
     draw_quad_pass, same_com_device, unbind_ps_srvs, update_constant_buffer,
 };
-use anyhow::{Context, Result, ensure};
+#[cfg(windows)]
+use anyhow::Context;
+use anyhow::{Result, ensure};
+#[cfg(windows)]
 use bytemuck::{Pod, Zeroable};
-use gpui::{
-    CustomGpuSurface, Dx11SurfaceContext, SurfaceColorSpace, SurfaceNv12Frame, SurfaceRgbaFrame,
-};
+use gpui::{CustomGpuSurface, SurfaceColorSpace, SurfaceNv12Frame, SurfaceRgbaFrame};
+#[cfg(windows)]
+use gpui::Dx11SurfaceContext;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
+#[cfg(windows)]
+use std::sync::OnceLock;
+#[cfg(not(windows))]
+mod portable;
+#[cfg(unix)]
+mod decoder;
+#[cfg(unix)]
+pub use decoder::MvVideoDecoder;
+
+/// Random-access byte source used by the platform video decoders.
+pub trait MvReadAt: Send + Sync + 'static {
+    fn byte_len(&self) -> u64;
+    fn read_at(&self, offset: u64, buffer: &mut [u8]) -> std::io::Result<usize>;
+}
+#[cfg(windows)]
 use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
+#[cfg(windows)]
 use windows::Win32::Graphics::Direct3D11::{
     ID3D11Buffer, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread, ID3D11PixelShader,
     ID3D11RenderTargetView, ID3D11Texture2D, ID3D11VertexShader,
 };
+#[cfg(windows)]
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8G8_UNORM,
     DXGI_FORMAT_R8G8B8A8_UNORM,
 };
+#[cfg(windows)]
 use windows::Win32::Media::MediaFoundation::{
     IMF2DBuffer, IMFDXGIDeviceManager, IMFMediaBuffer, IMFSourceReader, MF_MT_DEFAULT_STRIDE,
     MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_MT_YUV_MATRIX, MF_PD_DURATION,
@@ -37,8 +59,11 @@ use windows::Win32::Media::MediaFoundation::{
     MFSTARTUP_NOSOCKET, MFStartup, MFVideoFormat_NV12, MFVideoFormat_RGB32,
     MFVideoTransferMatrix_BT601,
 };
+#[cfg(windows)]
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+#[cfg(windows)]
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+#[cfg(windows)]
 use windows::core::{GUID, HSTRING, Interface};
 
 /// Display layout mode for Playing MV Backdrop (`PlayingMvBackdrop.vue`).
@@ -261,11 +286,14 @@ pub struct MvDecodedFrame {
     pub pixels: MvDecodedPixels,
 }
 
+#[cfg(windows)]
 static MF_STARTED: OnceLock<Result<(), String>> = OnceLock::new();
 
 // COM apartments are per thread, whereas the Media Foundation platform is process-wide.
 // Keep a balanced per-thread reference; GPUI's UI thread may already belong to an STA.
+#[cfg(windows)]
 struct DecoderApartment(bool);
+#[cfg(windows)]
 impl Drop for DecoderApartment {
     fn drop(&mut self) {
         if self.0 {
@@ -274,6 +302,7 @@ impl Drop for DecoderApartment {
         }
     }
 }
+#[cfg(windows)]
 thread_local! {
     static APARTMENT: Result<DecoderApartment, windows::core::HRESULT> = {
         let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
@@ -281,6 +310,7 @@ thread_local! {
         else { hr.ok().map(|()| DecoderApartment(true)).map_err(|e| e.code()) }
     };
 }
+#[cfg(windows)]
 pub fn ensure_media_foundation_started() -> Result<()> {
     APARTMENT.with(|a| {
         a.as_ref()
@@ -347,6 +377,7 @@ pub fn synthesize_test_nv12_frame(width: u32, height: u32, frame_index: u32) -> 
     }
 }
 
+#[cfg(windows)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NegotiatedFormat {
     Nv12,
@@ -354,6 +385,7 @@ enum NegotiatedFormat {
 }
 
 /// Hardware/software Media Foundation video decoder backed by `IMFSourceReader`.
+#[cfg(windows)]
 pub struct MvVideoDecoder {
     reader: IMFSourceReader,
     _dxgi_manager: Option<IMFDXGIDeviceManager>,
@@ -367,6 +399,7 @@ pub struct MvVideoDecoder {
     color_space: MvColorProfile,
 }
 
+#[cfg(windows)]
 impl std::fmt::Debug for MvVideoDecoder {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MvVideoDecoder")
@@ -378,10 +411,12 @@ impl std::fmt::Debug for MvVideoDecoder {
     }
 }
 
+#[cfg(windows)]
 enum VideoInput<'a> {
     Address(&'a str),
-    Bytes(Arc<dyn crate::MvReadAt>),
+    Bytes(Arc<dyn MvReadAt>),
 }
+#[cfg(windows)]
 impl MvVideoDecoder {
     /// Open a host-granted byte stream without passing any URL or headers to Media Foundation.
     pub fn open_stream(
@@ -620,7 +655,7 @@ impl MvFrameCursor {
         if self.last_target == Some(target) {
             return Ok(self.displayed.as_ref());
         }
-        // MF seeks to the preceding keyframe. Decode forward from it to the requested picture.
+        // Both decoders seek to a preceding keyframe. Decode forward to the requested picture.
         if self
             .last_target
             .map_or(target > 0., |old| target < old || target - old > 1.35)
@@ -648,6 +683,7 @@ impl MvFrameCursor {
     }
 }
 
+#[cfg(windows)]
 fn video_layout(
     reader: &IMFSourceReader,
 ) -> Result<(u32, u32, u32, bool, NegotiatedFormat, MvColorProfile)> {
@@ -714,6 +750,7 @@ fn video_layout(
 
 /// Strip storage padding from plane rows before uploading them. A short decoded
 /// sample is a read error, not a frame with synthetic black pixels at its tail.
+#[cfg(windows)]
 fn packed_frame(
     buffer: &IMFMediaBuffer,
     planes: &[(u32, u32)],
@@ -774,6 +811,7 @@ fn packed_frame(
     result
 }
 
+#[cfg(windows)]
 fn flip_rows(pixels: &mut [u8], width: usize) {
     let rows = pixels.len() / width;
     for y in 0..rows / 2 {
@@ -782,6 +820,7 @@ fn flip_rows(pixels: &mut [u8], width: usize) {
     }
 }
 
+#[cfg(windows)]
 fn configure_stream_subtype(reader: &IMFSourceReader, subtype: GUID) -> Result<()> {
     // SAFETY: Creating partial IMFMediaType selecting uncompressed output video subtype.
     unsafe {
@@ -798,6 +837,58 @@ fn configure_stream_subtype(reader: &IMFSourceReader, subtype: GUID) -> Result<(
 pub struct WallpaperPresentation{pub fit:WallpaperFit,pub darkening:f32,pub x:f32,pub y:f32,pub z:f32,pub zoom:f32,pub raster_height:u32}
 #[derive(Clone,Copy,Debug,PartialEq)]pub enum WallpaperFit{Cover,Contain,Fill}
 impl Default for WallpaperPresentation{fn default()->Self{Self{fit:WallpaperFit::Cover,darkening:0.2,x:0.,y:0.,z:0.,zoom:1.,raster_height:0}}}
+
+/// The fitted picture and transformed CSS element are separate clipping rectangles.
+struct VideoLayout {
+    video_box: [f32; 4],
+    object_box: [f32; 4],
+    raster: [f32; 4],
+}
+
+fn presentation_layout(dim: [f32; 2], video: [f32; 2], mode: MvDisplayMode, layout: Option<WallpaperPresentation>) -> VideoLayout {
+    let ratios = [dim[0] / video[0], dim[1] / video[1]];
+    let fit = layout.map(|d| d.fit).unwrap_or(if mode == MvDisplayMode::Cinema {
+        WallpaperFit::Contain
+    } else {
+        WallpaperFit::Cover
+    });
+    let scale = if fit == WallpaperFit::Contain { ratios[0].min(ratios[1]) } else { ratios[0].max(ratios[1]) };
+    let mut extent = if fit == WallpaperFit::Fill { [1., 1.] } else { [scale*video[0]/dim[0], scale*video[1]/dim[1]] };
+    let mut center = [0.5, 0.5];
+    let mut object_box = [0., 0., 1., 1.];
+    let mut raster = [0.; 4];
+    if let Some(d) = layout {
+        let perspective = 1200. / (1200. - d.z.clamp(-1000., 1000.));
+        let zoom = d.zoom.clamp(0.5, 2.) * perspective;
+        center = [0.5 + d.x.clamp(-1., 1.) * perspective, 0.5 + d.y.clamp(-1., 1.) * perspective];
+        object_box = [center[0] - zoom*0.5, center[1] - zoom*0.5, zoom, zoom];
+        extent = [extent[0]*zoom, extent[1]*zoom];
+        let h = d.raster_height as f32;
+        if h > 0. { raster = [(h * video[0] / video[1]).round().max(1.), h, 0., 0.]; }
+    }
+    VideoLayout {
+        video_box: [center[0]-extent[0]*0.5, center[1]-extent[1]*0.5, extent[0], extent[1]],
+        object_box,
+        raster,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn layout_uses_the_cropped_aspect_before_wallpaper_transforms() {
+    let fit = |mode, layout| presentation_layout([400.,400.], [800.,400.], mode, layout);
+    assert_eq!(fit(MvDisplayMode::Cinema, None).video_box, [0.,0.25,1.,0.5]);
+    assert_eq!(fit(MvDisplayMode::Ambient, None).video_box, [-0.5,0.,2.,1.]);
+    let mut layout = WallpaperPresentation { fit: WallpaperFit::Fill, x: 0.125, y: -0.125, z: 600., zoom: 0.5, raster_height: 720, ..Default::default() };
+    let fill = fit(MvDisplayMode::Wallpaper, Some(layout));
+    assert_eq!(fill.video_box, [0.25,-0.25,1.,1.]);
+    assert_eq!(fill.raster, [1440.,720.,0.,0.]);
+    layout.fit = WallpaperFit::Cover;
+    let cover = fit(MvDisplayMode::Wallpaper, Some(layout));
+    assert_eq!(cover.object_box, fill.video_box);
+    assert_eq!(cover.video_box, [-0.25,-0.25,2.,1.]);
+}
+#[cfg(windows)]
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
 struct MvVideoCBuffer {
@@ -814,6 +905,7 @@ struct MvVideoCBuffer {
 }
 
 /// GPU DX11 MV video YUV (`NV12`) / `RGBA` compositor with mode scrim & rounded-rect AA.
+#[cfg(windows)]
 #[derive(Debug)]
 pub struct Dx11MvRenderer {
     device: ID3D11Device,
@@ -827,6 +919,7 @@ pub struct Dx11MvRenderer {
     uploaded_frame: Option<MvDecodedPixels>,
 }
 
+#[cfg(windows)]
 impl Dx11MvRenderer {
     pub fn new(device: &ID3D11Device) -> Result<Self> {
         Ok(Self {
@@ -984,17 +1077,7 @@ impl Dx11MvRenderer {
             (frame_size.0 as f32 * uv_rect[2]).max(1.),
             (frame_size.1 as f32 * uv_rect[3]).max(1.),
         ];
-        let ratios = [dim[0] / video[0], dim[1] / video[1]];
-        let fit=layout.map(|d|d.fit).unwrap_or(if mode==MvDisplayMode::Cinema{WallpaperFit::Contain}else{WallpaperFit::Cover});
-        let scale=if fit==WallpaperFit::Contain {ratios[0].min(ratios[1])}else{ratios[0].max(ratios[1])};
-        let mut extent=if fit==WallpaperFit::Fill{[1.,1.]}else{[scale*video[0]/dim[0],scale*video[1]/dim[1]]};
-        let mut center=[0.5,0.5];let mut object_box=[0.,0.,1.,1.];let mut raster=[0.;4];
-        if let Some(d)=layout {
-            let perspective=1200./(1200.-d.z.clamp(-1000.,1000.));let zoom=d.zoom.clamp(0.5,2.)*perspective;
-            center=[0.5+d.x.clamp(-1.,1.)*perspective,0.5+d.y.clamp(-1.,1.)*perspective];
-            object_box=[center[0]-zoom*0.5,center[1]-zoom*0.5,zoom,zoom];extent=[extent[0]*zoom,extent[1]*zoom];
-            let h=d.raster_height as f32;if h>0.{raster=[(h*video[0]/video[1]).round().max(1.),h,0.,0.];}
-        }
+        let VideoLayout { video_box, object_box, raster } = presentation_layout(dim, video, mode, layout);
         let cb = MvVideoCBuffer {
             rect_px: [
                 ctx.bounds.origin.x.0,
@@ -1015,12 +1098,7 @@ impl Dx11MvRenderer {
                 ctx.corner_radii.bottom_left.0,
             ],
             uv_rect,
-            video_box: [
-                center[0]-extent[0]*0.5,
-                center[1]-extent[1]*0.5,
-                extent[0],
-                extent[1],
-            ],
+            video_box,
             viewport_mode: [vp_w as f32, vp_h as f32, mode_id, opacity],
             object_box,raster,
             scrim_rgba: if player_alpha.is_some(){[0.;4]}else{layout.map(|d|[0.,0.,0.,d.darkening.clamp(0.,0.8)]).unwrap_or_else(||mode.scrim_rgba(dark_player_text_tone))},
@@ -1082,7 +1160,10 @@ pub struct MvVideoSurface {
     frame: Mutex<Option<MvDecodedPixels>>,
     mode: Mutex<MvDisplayMode>,
     dark_text_tone: Mutex<bool>,
+    #[cfg(windows)]
     renderer: Mutex<Option<Dx11MvRenderer>>,
+    #[cfg(not(windows))]
+    texture: Mutex<Option<(MvDecodedPixels, u32, Arc<gpui::RenderImage>)>>,
 }
 
 impl Default for MvVideoSurface {
@@ -1098,6 +1179,9 @@ impl MvVideoSurface {
             frame: Mutex::new(None),
             mode: Mutex::new(mode),
             dark_text_tone: Mutex::new(false),
+            #[cfg(not(windows))]
+            texture: Mutex::default(),
+            #[cfg(windows)]
             renderer: Mutex::new(None),
         }
     }
@@ -1132,10 +1216,12 @@ impl MvVideoSurface {
 /// its CSS opacity and paints the scrim above this plane; wallpaper keeps its own compositor.
 #[derive(Debug)]
 struct PlayerVideoPlane {source:Arc<MvVideoSurface>,mode:MvDisplayMode,alpha:f32}
+#[cfg(windows)]
 impl CustomGpuSurface for PlayerVideoPlane {
     fn needs_backdrop(&self)->bool{false}
     fn paint_dx11(&self,ctx:&Dx11SurfaceContext)->Result<()>{self.source.paint_with(ctx,Some((self.mode,self.alpha)))}
 }
+#[cfg(windows)]
 impl CustomGpuSurface for MvVideoSurface {
     fn needs_backdrop(&self)->bool{false}
     fn paint_dx11(&self,ctx:&Dx11SurfaceContext)->Result<()>{self.paint_with(ctx,None)}
@@ -1144,6 +1230,7 @@ impl MvVideoSurface {
     pub fn player_plane(self:&Arc<Self>,mode:MvDisplayMode,alpha:f32)->Arc<dyn CustomGpuSurface>{
         Arc::new(PlayerVideoPlane{source:self.clone(),mode,alpha})
     }
+    #[cfg(windows)]
     fn paint_with(&self,ctx:&Dx11SurfaceContext,player:Option<(MvDisplayMode,f32)>)->Result<()> {
         let Some(frame) = self.frame.lock().clone() else {
             return Ok(());

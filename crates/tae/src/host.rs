@@ -1,4 +1,4 @@
-//! Out-of-process `twilight-audio-host.exe` launcher, Windows Named Pipe IPC,
+//! Out-of-process audio host launcher, Windows named pipes / Unix socket pair,
 //! Win32 Job Object lifecycle management, reverse-RPC `InputProvider` bridge,
 //! 2-tier RPC watchdog, and automatic crash recovery/rehydration supervisor.
 
@@ -18,6 +18,7 @@ use parking_lot::{Condvar, Mutex, RwLock};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::env;
+#[cfg(windows)]
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader};
@@ -40,6 +41,7 @@ pub const BASE_RESTART_BACKOFF_MS: u64 = 500;
 pub const MAX_RESTART_BACKOFF_MS: u64 = 30_000;
 pub const MAX_SHORT_LIVED_FAILURES: u32 = 3;
 
+#[cfg(windows)]
 static PIPE_SEQ: AtomicU64 = AtomicU64::new(1);
 static IS_HOST_PROCESS: AtomicBool = AtomicBool::new(false);
 
@@ -194,6 +196,7 @@ pub fn locate_audio_host_exe() -> Option<PathBuf> {
     None
 }
 
+#[cfg(windows)]
 fn find_audio_engine_resource_dir(host_exe: &Path) -> Option<PathBuf> {
     let mut candidates = Vec::new();
     if let Some(dir) = host_exe.parent() {
@@ -483,8 +486,18 @@ pub fn spawn_parent_watchdog(parent_pid: u32, on_parent_exit: impl FnOnce() + Se
     win32::spawn_parent_exit_watchdog(parent_pid, on_parent_exit);
 }
 
-#[cfg(not(windows))]
-pub fn spawn_parent_watchdog(_parent_pid: u32, _on_parent_exit: impl FnOnce() + Send + 'static) {}
+#[cfg(unix)]
+pub fn spawn_parent_watchdog(parent_pid: u32, on_parent_exit: impl FnOnce() + Send + 'static) {
+    unsafe extern "C" { fn getppid() -> i32; }
+    thread::spawn(move || {
+        // SAFETY: getppid has no arguments or preconditions. A reparented host
+        // must exit even if a driver has blocked the ordinary EOF shutdown path.
+        while unsafe { getppid() } as u32 == parent_pid {
+            thread::sleep(Duration::from_secs(1));
+        }
+        on_parent_exit();
+    });
+}
 
 #[cfg(windows)]
 pub fn connect_client_pipes(p2c_name: &str, c2p_name: &str) -> io::Result<(File, File)> {
@@ -493,8 +506,13 @@ pub fn connect_client_pipes(p2c_name: &str, c2p_name: &str) -> io::Result<(File,
     Ok((reader, writer))
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
 pub fn connect_client_pipes(p2c_name: &str, c2p_name: &str) -> io::Result<(File, File)> {
+    if (p2c_name, c2p_name) == ("socketpair", "socketpair") {
+        use std::os::fd::AsFd;
+        let socket = File::from(io::stdin().as_fd().try_clone_to_owned()?);
+        return Ok((socket.try_clone()?, socket));
+    }
     let reader = OpenOptions::new().read(true).open(p2c_name)?;
     let writer = OpenOptions::new().write(true).open(c2p_name)?;
     Ok((reader, writer))
@@ -598,8 +616,11 @@ impl HostTransport {
                 .into(),
         })?;
 
+        #[cfg(windows)]
         let seq = PIPE_SEQ.fetch_add(1, Ordering::Relaxed);
+        #[cfg(windows)]
         let p2c_name = format!(r"\\.\pipe\twilight-audio-host-{}-{seq}-p2c", std::process::id());
+        #[cfg(windows)]
         let c2p_name = format!(r"\\.\pipe\twilight-audio-host-{}-{seq}-c2p", std::process::id());
 
         #[cfg(windows)]
@@ -611,15 +632,20 @@ impl HostTransport {
         let job = win32::KillOnCloseJob::create().ok();
 
         let mut cmd = Command::new(&host_exe);
-        cmd.arg("--mode")
-            .arg(mode)
-            .arg("--p2c")
-            .arg(&p2c_name)
-            .arg("--c2p")
-            .arg(&c2p_name)
+        #[cfg(windows)]
+        cmd.arg("--p2c").arg(&p2c_name).arg("--c2p").arg(&c2p_name).stdin(Stdio::null());
+        #[cfg(unix)]
+        let (p2c_file, c2p_file) = {
+            use std::os::{fd::OwnedFd, unix::net::UnixStream};
+            let (parent, child) = UnixStream::pair()?;
+            // Keep stdout and stderr separate from binary frames, including native plugin logs.
+            cmd.args(["--p2c", "socketpair", "--c2p", "socketpair"])
+                .stdin(Stdio::from(OwnedFd::from(child)));
+            (parent.try_clone()?, parent)
+        };
+        cmd.arg("--mode").arg(mode)
             .arg("--parent-pid")
             .arg(std::process::id().to_string())
-            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
@@ -630,6 +656,7 @@ impl HostTransport {
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
 
+        #[cfg(windows)]
         if let Some(res_dir) = find_audio_engine_resource_dir(&host_exe) {
             let mut new_path = OsString::from(res_dir.as_os_str());
             if let Some(existing) = env::var_os("PATH") {
@@ -644,6 +671,7 @@ impl HostTransport {
             status: None,
             stderr: e.to_string(),
         })?;
+        drop(cmd); // Close the parent's copy of the child socket before waiting for Ready.
         let pid = child.id();
 
         #[cfg(windows)]
@@ -746,13 +774,6 @@ impl HostTransport {
                     }
                 }
             }
-        };
-
-        #[cfg(not(windows))]
-        let (p2c_file, c2p_file): (File, File) = {
-            return Err(TaeError::EngineOperation(
-                "named pipe IPC only supported on Windows".into(),
-            ));
         };
 
         let (tx, rx) = crossbeam_channel::unbounded::<OutboundPacket>();
@@ -1030,6 +1051,17 @@ impl HostTransport {
         }
     }
 
+    // Serialize registration with the disconnect drain. Otherwise a waiter can
+    // slip in after the final drain and stall until the slow RPC timeout.
+    fn register_rpc(&self, id: u64, waiter: PendingReply) -> bool {
+        let mut pending = self.pending.lock();
+        if self.dead.load(Ordering::Acquire) {
+            return false;
+        }
+        pending.insert(id, waiter);
+        true
+    }
+
     fn is_alive(&self) -> bool {
         if self.dead.load(Ordering::Acquire) {
             return false;
@@ -1120,7 +1152,9 @@ impl HostTransport {
         };
 
         let (tx, rx) = crossbeam_channel::bounded(1);
-        self.pending.lock().insert(id, PendingReply::Rpc(tx));
+        if !self.register_rpc(id, PendingReply::Rpc(tx)) {
+            return Err(TaeError::NotInitialized);
+        }
         if !self.send_packet(OutboundPacket::PreEncodedJson {
             bytes: encoded_bytes,
             limit,
@@ -1182,7 +1216,9 @@ impl HostTransport {
         let seq_before = self.last_rx_seq.load(Ordering::Acquire);
         let id = self.next_req_id.fetch_add(1, Ordering::AcqRel);
         let (tx, rx) = crossbeam_channel::bounded(1);
-        self.pending.lock().insert(id, PendingReply::Rpc(tx));
+        if !self.register_rpc(id, PendingReply::Rpc(tx)) {
+            return false;
+        }
         if !self.send_packet(OutboundPacket::Message(ParentToChild::Request {
             id,
             method: HostMethod::Ping,
@@ -1922,6 +1958,12 @@ impl AnalysisWorkerClient {
         self.transport.is_alive()
     }
 
+    // A dying child can still pass try_wait. Check the idle IPC channel before
+    // assigning a job, especially one which writes a PCM segment to disk.
+    pub fn ready_for_job(&self) -> bool {
+        self.is_alive() && self.transport.probe_ping()
+    }
+
     pub fn call(&self, method: HostMethod) -> TaeResult<HostValue> {
         self.transport.call(method)
     }
@@ -1950,7 +1992,7 @@ pub fn render_pcm_segment_isolated(
         .ok_or(TaeError::InvalidArgument)?
         .to_string();
     let mut guard = SHARED_SEGMENT_WORKER.lock();
-    let need_respawn = guard.as_ref().is_none_or(|w| !w.is_alive());
+    let need_respawn = guard.as_ref().is_none_or(|w| !w.ready_for_job());
     if need_respawn {
         *guard = Some(AnalysisWorkerClient::spawn()?);
     }

@@ -43,13 +43,20 @@ fn public_ip(ip: IpAddr) -> bool {
         }
     }
 }
+/// TUN proxies (Clash, Mihomo, sing-box, Surge) answer DNS with placeholder addresses from
+/// 198.18.0.0/15 and connect to the real host themselves. The range is reserved for benchmarking,
+/// so accept it as a resolver answer; `checked_url` still rejects it written into a link.
+fn resolved_ip(ip: IpAddr) -> bool {
+    public_ip(ip)
+        || matches!(ip.to_canonical(), IpAddr::V4(v4) if matches!(v4.octets(), [198, 18 | 19, ..]))
+}
 impl Resolve for MediaDns {
     fn resolve(&self, name: Name) -> Resolving {
         Box::pin(async move {
             // The checked addresses are the actual connector inputs, not a separate DNS preflight.
             let addresses: Vec<_> = tokio::net::lookup_host((name.as_str(), 0))
                 .await?
-                .filter(|a| public_ip(a.ip()))
+                .filter(|a| resolved_ip(a.ip()))
                 .collect();
             if addresses.is_empty() {
                 return Err(io::Error::new(
@@ -198,9 +205,13 @@ impl GrantedMedia {
     }
     pub(crate) fn official_audio(http:&ProxyAwareHttpClient,provider:crate::runtime::official_transport::Provider,urls:&[String],cookie:&str,agent:&str)->Option<Self>{
         if cookie.len()>8192 || agent.len()>512 || agent.is_empty() || cookie.bytes().chain(agent.bytes()).any(|b|b<32 || b>=127) {return None}
-        let candidates=urls.iter().take(16).filter_map(|s|parse(s)).filter_map(|mut u|{
-            if u.scheme()=="http"{u.set_scheme("https").ok()?}provider.media(&u).then_some(u)
-        }).collect::<Vec<_>>();
+        // Prefer TLS. Only a provider that allows plain media keeps its original link as a fallback.
+        let candidates=urls.iter().take(16).filter_map(|s|parse(s)).flat_map(|u|{
+            let mut secure=u.clone();
+            let upgraded=u.scheme()!="http" || secure.set_scheme("https").is_ok();
+            let plain=(u.scheme()=="http").then_some(u);
+            [upgraded.then_some(secure),plain]
+        }).flatten().filter(|u|provider.media(u)).collect::<Vec<_>>();
         let mut grant=Self::song(http,candidates.first()?.as_str(),Some(provider.referer()))?;
         grant.provider_audio=Some(std::sync::Arc::new(ProviderAudioPlan{provider,candidates,cookie:cookie.into(),agent:agent.into()}));Some(grant)
     }

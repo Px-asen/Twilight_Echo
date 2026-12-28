@@ -62,7 +62,7 @@ pub const WINDOWS_ACRYLIC_MIN_BUILD: u32 = 22621;
 pub const DESKTOP_LYRICS_HOVER_CHECK_INTERVAL_MS: u64 = 120;
 pub const TASKBAR_TOPMOST_GUARD_INTERVAL_MS: u64 = 500;
 pub const DYNAMIC_ISLAND_SHAPE_SAFETY_PX: i32 = 6;
-pub const DYNAMIC_ISLAND_SHAPE_TRANSITION_MS: f64 = 520.0;
+pub use crate::island_transition::{DYNAMIC_ISLAND_SHAPE_TRANSITION_MS, DynamicIslandShapeTransition};
 pub const RESUME_AUDIO_REPROBE_DELAY_MS: u64 = 600;
 
 const PERSONALIZE_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
@@ -321,56 +321,7 @@ impl DesktopLyricsHoverTracker {
     }
 }
 
-/// Computes the Windows Taskbar band placement rectangle for Desktop Lyrics
-/// (`src/shared/taskbarLyricsLayout.ts`).
-pub fn taskbar_lyrics_bounds(
-    bounds: Win32Rect,
-    work_area: Win32Rect,
-    width: i32,
-    offset_percent: i32,
-) -> Win32Rect {
-    let bottom = bounds.y + bounds.height - work_area.y - work_area.height;
-    let top = work_area.y - bounds.y;
-    let raw_bar_height = if bottom > 0 {
-        bottom
-    } else if top > 0 {
-        top
-    } else {
-        40
-    };
-    let height = raw_bar_height.clamp(28, 48);
-    let safe_width = width.max(160).min(bounds.width.max(1));
-    let clamped_offset = offset_percent.clamp(0, 100) as f64;
-    let x = (f64::from(bounds.x) + (f64::from(bounds.width - safe_width) * clamped_offset) / 100.0)
-        .round() as i32;
-    let y = if bottom > 0 || top <= 0 {
-        bounds.y + bounds.height - height
-    } else {
-        bounds.y
-    };
-    Win32Rect {
-        x,
-        y,
-        width: safe_width,
-        height,
-    }
-}
-
-/// Constrains requested desktop lyrics bounds inside `area` (`desktopLyrics.ts`).
-pub fn constrain_desktop_lyrics_bounds(requested: Win32Rect, area: Win32Rect) -> Win32Rect {
-    let width = requested.width.max(1).min(area.width.max(1));
-    let height = requested.height.max(1).min(area.height.max(1));
-    let min_x = area.x;
-    let max_x = (area.x + area.width - width).max(min_x);
-    let min_y = area.y;
-    let max_y = (area.y + area.height - height).max(min_y);
-    Win32Rect {
-        x: requested.x.clamp(min_x, max_x),
-        y: requested.y.clamp(min_y, max_y),
-        width,
-        height,
-    }
-}
+pub use crate::lyric_geometry::{constrain_desktop_lyrics_bounds, taskbar_lyrics_bounds};
 
 /// Approximates a rounded rectangle using 1px row bands (`createMiniPlayerWindowShape`).
 pub fn create_rounded_window_shape(width: i32, height: i32, corner_radius: i32) -> Vec<Win32Rect> {
@@ -504,41 +455,6 @@ pub fn apply_dynamic_island_window_region(
     Ok(())
 }
 
-/// Tracks the 520ms square-region transition guard while Dynamic Island expands so the OS's binary
-/// corner mask never clips the antialiased GPU curve mid-animation.
-#[derive(Debug, Default)]
-pub struct DynamicIslandShapeTransition {
-    expanded: bool,
-    square_until: Option<Instant>,
-}
-
-impl DynamicIslandShapeTransition {
-    pub fn set_expanded(&mut self, expanded: bool, motion_scale: f64) -> bool {
-        self.expanded = expanded;
-        let ms = (DYNAMIC_ISLAND_SHAPE_TRANSITION_MS * motion_scale.max(0.0)).round() as u64;
-        if expanded && ms > 0 {
-            self.square_until = Some(Instant::now() + Duration::from_millis(ms));
-            true
-        } else {
-            self.square_until = None;
-            false
-        }
-    }
-
-    pub fn should_use_square_corners(&mut self) -> bool {
-        if !self.expanded {
-            self.square_until = None;
-            return false;
-        }
-        if let Some(deadline) = self.square_until {
-            if Instant::now() < deadline {
-                return true;
-            }
-            self.square_until = None;
-        }
-        false
-    }
-}
 
 /// Controls Windows thread sleep/display-off prevention during playback or library scanning.
 pub fn set_execution_state_active(prevent_sleep: bool, prevent_display_sleep: bool) -> bool {
@@ -572,175 +488,7 @@ impl PowerBroadcastEvent {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AssociatedFileKind {
-    Plugin,
-    Theme,
-    Cue,
-    Audio,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AssociatedFileEntry {
-    pub path: PathBuf,
-    pub kind: AssociatedFileKind,
-}
-
-const SUPPORTED_AUDIO_EXTENSIONS: &[&str] = &[
-    ".mp3", ".flac", ".wav", ".ogg", ".opus", ".aac", ".m4a", ".alac", ".ape", ".wv", ".dsf",
-    ".dff", ".wma", ".aiff", ".aif", ".mpc", ".tta",
-];
-
-pub fn classify_associated_extension(path: &Path) -> Option<AssociatedFileKind> {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| format!(".{}", s.to_ascii_lowercase()))?;
-    if ext == ".tep" {
-        Some(AssociatedFileKind::Plugin)
-    } else if ext == ".tetheme" {
-        Some(AssociatedFileKind::Theme)
-    } else if ext == ".cue" {
-        Some(AssociatedFileKind::Cue)
-    } else if SUPPORTED_AUDIO_EXTENSIONS.contains(&ext.as_str()) {
-        Some(AssociatedFileKind::Audio)
-    } else {
-        None
-    }
-}
-
-fn normalize_path_lexical(path: &Path) -> PathBuf {
-    use std::path::Component;
-
-    let raw = path.to_string_lossy().replace('/', "\\");
-    let mut out = PathBuf::new();
-    let mut has_root = false;
-    let mut normal_depth = 0usize;
-    for comp in Path::new(&raw).components() {
-        match comp {
-            Component::Prefix(prefix) => {
-                out.push(prefix.as_os_str());
-            }
-            Component::RootDir => {
-                has_root = true;
-                out.push(Component::RootDir.as_os_str());
-            }
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if normal_depth > 0 {
-                    out.pop();
-                    normal_depth -= 1;
-                } else if !has_root {
-                    out.push(Component::ParentDir.as_os_str());
-                }
-            }
-            Component::Normal(part) => {
-                out.push(part);
-                normal_depth += 1;
-            }
-        }
-    }
-    if out.as_os_str().is_empty() {
-        PathBuf::from(".")
-    } else {
-        out
-    }
-}
-
-fn associated_path_dedup_key(resolved: &Path) -> String {
-    if let Ok(canon) = std::fs::canonicalize(resolved) {
-        let s = canon.to_string_lossy();
-        if let Some(unc) = s.strip_prefix(r"\\?\UNC\") {
-            return format!(r"\\{unc}").to_ascii_lowercase();
-        }
-        if let Some(local) = s.strip_prefix(r"\\?\") {
-            return local.to_ascii_lowercase();
-        }
-        return s.to_ascii_lowercase();
-    }
-    let s = resolved.to_string_lossy();
-    if let Some(unc) = s.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{unc}").to_ascii_lowercase()
-    } else if let Some(local) = s.strip_prefix(r"\\?\") {
-        local.to_ascii_lowercase()
-    } else {
-        s.to_ascii_lowercase()
-    }
-}
-
-/// Extracts deduplicated valid local associated file paths (`.tep`, `.tetheme`, `.cue`, audio files)
-/// from process `argv` (ignoring `argv[0]`, CLI flags, and URLs).
-pub fn extract_associated_file_paths<F>(
-    argv: &[String],
-    cwd: &Path,
-    file_exists: F,
-) -> Vec<AssociatedFileEntry>
-where
-    F: Fn(&Path) -> bool,
-{
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    for raw in argv.iter().skip(1) {
-        let mut trimmed = raw.trim();
-        if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
-            trimmed = trimmed[1..trimmed.len() - 1].trim();
-        }
-        if trimmed.is_empty() || trimmed.starts_with('-') || trimmed.contains('\0') {
-            continue;
-        }
-        if let Some(idx) = trimmed.find("://")
-            && idx > 0
-            && trimmed[..idx]
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
-        {
-            continue;
-        }
-        let candidate = Path::new(trimmed);
-        let Some(kind) = classify_associated_extension(candidate) else {
-            continue;
-        };
-        let joined = if candidate.is_absolute() {
-            candidate.to_path_buf()
-        } else {
-            cwd.join(candidate)
-        };
-        let resolved = normalize_path_lexical(&joined);
-        if !file_exists(&resolved) {
-            continue;
-        }
-        let key = associated_path_dedup_key(&resolved);
-        if !seen.insert(key) {
-            continue;
-        }
-        out.push(AssociatedFileEntry {
-            path: resolved,
-            kind,
-        });
-    }
-    out
-}
-
-const SINGLE_INSTANCE_MAX_PAYLOAD_BYTES: usize = 256 * 1024;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SingleInstanceMessage {
-    pub cwd: String,
-    pub argv: Vec<String>,
-}
-
-fn fnv1a_hex(input: &str) -> String {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in input.as_bytes() {
-        hash ^= u64::from(*b);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    format!("{hash:016x}")
-}
-
-/// Computes the `(mutex_name, pipe_name)` pair for single-instance exclusion. When `scope` is
-/// `Some(...)` (such as `TWILIGHT_GPUI_PROFILE` or a test ID), both names are isolated via a
+pub use crate::launch::*;
 /// stable FNV-1a hash so isolated profiles never collide with production.
 pub fn single_instance_names(scope: Option<&str>) -> (String, String) {
     let normalized = scope
@@ -1203,21 +951,6 @@ pub fn send_single_instance_message(
         ));
     }
     Ok(())
-}
-
-/// Validates an external `http://` or `https://` URL before opening it with the OS shell.
-pub fn validate_external_http_url(url: &str) -> Win32Result<&str> {
-    let trimmed = url.trim();
-    if trimmed.is_empty() || trimmed.len() >= 4096 {
-        return Err(Win32Error::InvalidArgument("invalid external URL length".into()));
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    if !(lower.starts_with("https://") || lower.starts_with("http://")) {
-        return Err(Win32Error::InvalidArgument(
-            "only http:// and https:// URLs can be opened externally".into(),
-        ));
-    }
-    Ok(trimmed)
 }
 
 /// Opens an `http://` or `https://` URL in the user's default Windows browser via `ShellExecuteW`.

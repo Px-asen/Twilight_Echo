@@ -364,7 +364,7 @@ fn worker_loop(
         }
 
         // Lazy-initialize isolated `--mode analysis-worker` child process (respawn if dead).
-        let worker = match lazy_worker.as_ref().filter(|w| w.is_alive()) {
+        let worker = match lazy_worker.as_ref().filter(|w| w.ready_for_job()) {
             Some(w) => Arc::clone(w),
             None => {
                 lazy_worker = None;

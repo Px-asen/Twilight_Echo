@@ -3,7 +3,7 @@ use super::*;
 use crate::settings::SettingsStore;
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
-use tae::types::{AudioDeviceOption, ChannelRouting, OutputBackend, PcmToDsd};
+use tae::types::{AudioDeviceOption, ChannelRouting, OutputBackend, PcmToDsd, alsa_direct};
 #[derive(Debug, Clone, PartialEq)]
 pub enum OutputChange {
     Backend(OutputBackend),
@@ -121,7 +121,16 @@ pub(super) fn native_config(
     device: Option<&str>,
     exclusive: Option<bool>,
 ) -> CoreResult<OutputConfig> {
-    let ex = exclusive.unwrap_or(s.audio_exclusive_mode);
+    let id = device.unwrap_or(&s.audio_device).to_owned();
+    let ex = if s.audio_output == OutputBackend::Alsa {
+        let direct = alsa_direct(&id);
+        if exclusive.is_some_and(|value| value != direct) {
+            return Err(CoreError::invalid_arg("ALSA exclusive mode requires a matching hw: device"));
+        }
+        direct
+    } else {
+        exclusive.unwrap_or(s.audio_exclusive_mode)
+    };
     let output = match (&s.audio_output, ex) {
         (
             OutputBackend::Wasapi | OutputBackend::WasapiExclusive | OutputBackend::WasapiShared,
@@ -134,6 +143,7 @@ pub(super) fn native_config(
             OutputBackend::CoreaudioExclusive
         }
         (OutputBackend::CoreaudioExclusive, false) => OutputBackend::Coreaudio,
+        (OutputBackend::Alsa, _) => OutputBackend::Alsa,
         (b, true) if !b.is_exclusive_capable() => {
             return Err(CoreError::invalid_arg(crate::i18n::pick(
                 crate::i18n::AppLocale::ZhCn,
@@ -143,7 +153,6 @@ pub(super) fn native_config(
         }
         (b, _) => b.clone(),
     };
-    let id = device.unwrap_or(&s.audio_device).to_owned();
     let mut config=OutputConfig {
         output,
         exclusive: ex,
@@ -151,7 +160,7 @@ pub(super) fn native_config(
         follow_default_device: tae::router::is_default_device_alias(&id),
         ..s.audio_output_config.clone()
     };
-    config.device_parameters.insert("releaseExclusiveOnPause".into(), serde_json::json!(s.audio_exclusive_auto_release && ex && config.output.is_exclusive_capable()));
+    config.device_parameters.insert("releaseExclusiveOnPause".into(), serde_json::json!(s.audio_exclusive_auto_release && ex));
     normalize_advanced_output(&mut config);
     Ok(config)
 }
@@ -240,6 +249,11 @@ fn options_for(
     devices.retain(|d| d.backend.is_empty() || family(&d.backend) == family(b.as_str()));
     let mut ids = std::collections::HashSet::new();
     devices.retain(|d| !tae::router::is_default_device_alias(&d.id) && ids.insert(d.id.clone()));
+    let exclusive_available = supports_exclusive_toggle(&b, &caps) && match b {
+        OutputBackend::Alsa => alsa_mode_device(&s.audio_device, !alsa_direct(&s.audio_device), &devices).is_some(),
+        OutputBackend::Coreaudio => console_devices.iter().any(|d| d.id == s.audio_device && d.supports_hog_mode),
+        _ => true,
+    };
     Ok(OutputChoices {
         warning: None,
         console_devices,
@@ -247,9 +261,18 @@ fn options_for(
         devices,
         device: s.audio_device.clone(),
         exclusive: s.audio_exclusive_mode,
-        exclusive_available: supports_exclusive_toggle(&b, &caps),
+        exclusive_available,
         backends: caps,
     })
+}
+
+// Only pair ALSA routes to the same physical endpoint. Never pick the first DAC.
+fn alsa_mode_device(id: &str, exclusive: bool, devices: &[AudioDeviceOption]) -> Option<String> {
+    let pcm = id.strip_prefix("alsa:").unwrap_or(id);
+    let suffix = pcm.strip_prefix("hw:").or_else(|| pcm.strip_prefix("plughw:"))?;
+    let target = if exclusive { format!("hw:{suffix}") } else { format!("plughw:{suffix}") };
+    devices.iter().find(|d| d.id.strip_prefix("alsa:").unwrap_or(&d.id) == target)
+        .map(|d| d.id.clone())
 }
 
 fn supports_exclusive_toggle(
@@ -261,7 +284,7 @@ fn supports_exclusive_toggle(
             .trim_end_matches("-shared")
             .to_ascii_lowercase()
     };
-    matches!(backend, OutputBackend::Wasapi | OutputBackend::Coreaudio)
+    matches!(backend, OutputBackend::Wasapi | OutputBackend::Coreaudio | OutputBackend::Alsa)
         && caps
             .iter()
             .any(|c| c.available && family(&c.id) == family(backend.as_str()) && c.supports_exclusive)
@@ -378,7 +401,7 @@ impl PlaybackCoordinator {
             })?;
         let choices = options_for(n, &s, locale)?;
         if let Some(OutputChange::Backend(b)) = &change {
-            if !matches!(b, OutputBackend::Wasapi | OutputBackend::Asio) {
+            if !b.is_desktop_choice() || !choices.backends.iter().any(|c| c.available && c.id == b.as_str()) {
                 return Err(CoreError::invalid_arg(crate::i18n::pick(
                     locale,
                     "此平台没有该输出后端",
@@ -393,14 +416,18 @@ impl PlaybackCoordinator {
                 s.audio_exclusive_mode &= choices.exclusive_available;
             }
         }
-        if exclusive == Some(true) && !choices.exclusive_available {
+        let alsa_target = if s.audio_output == OutputBackend::Alsa {
+            exclusive.and_then(|on| alsa_mode_device(device.unwrap_or(&s.audio_device), on, &choices.devices))
+        } else { None };
+        let device = alsa_target.as_deref().or(device);
+        if exclusive == Some(true) && !choices.exclusive_available && alsa_target.is_none() {
             return Err(CoreError::invalid_arg(crate::i18n::pick(
                 locale,
                 "当前设备不支持独占模式",
                 "Current device does not support exclusive mode",
             )));
         }
-        if matches!(change, Some(OutputChange::ExclusiveAutoRelease(_))) && (!choices.exclusive_available || !s.audio_exclusive_mode) {
+        if matches!(change, Some(OutputChange::ExclusiveAutoRelease(_))) && !s.audio_exclusive_mode {
             return Err(CoreError::invalid_arg(crate::i18n::pick(
                 locale,
                 "请先开启当前设备的独占模式",
@@ -776,6 +803,36 @@ mod tests {
 #[cfg(test)]
 mod parameter_tests {
     use super::*;
+    #[test]
+    fn alsa_direct_is_bound_to_the_selected_pcm_and_release_follows_access() {
+        let devices = ["auto", "hw:0,0", "plughw:CARD=DAC,DEV=1", "hw:CARD=DAC,DEV=1"]
+            .map(|id| AudioDeviceOption { id: id.into(), backend: "alsa".into(), ..Default::default() });
+        assert_eq!(alsa_mode_device("auto", true, &devices), None);
+        assert_eq!(alsa_mode_device("hw:0,0", false, &devices), None);
+        assert_eq!(alsa_mode_device(&devices[2].id, true, &devices).as_deref(), Some(devices[3].id.as_str()));
+        assert_eq!(alsa_mode_device(&devices[3].id, false, &devices).as_deref(), Some(devices[2].id.as_str()));
+        let s = AppSettings { audio_output: OutputBackend::Alsa, audio_exclusive_auto_release: true, ..Default::default() };
+        assert!(native_config(&s, Some("auto"), Some(true)).is_err());
+        let hw = native_config(&s, Some(&devices[3].id), None).unwrap();
+        assert!(hw.exclusive && !hw.follow_default_device);
+        assert_eq!(hw.device_parameters["releaseExclusiveOnPause"], true);
+        let plug = native_config(&s, Some(&devices[2].id), None).unwrap();
+        assert!(!plug.exclusive);
+        assert_eq!(plug.device_parameters["releaseExclusiveOnPause"], false);
+    }
+
+    #[test]
+    fn coreaudio_hog_mode_and_shared_keep_the_same_uid() {
+        let s = AppSettings { audio_output: OutputBackend::Coreaudio, audio_device: "DAC-UID".into(),
+            audio_exclusive_auto_release: true, ..Default::default() };
+        let hog = native_config(&s, None, Some(true)).unwrap();
+        assert_eq!(hog.output, OutputBackend::CoreaudioExclusive);
+        assert_eq!(hog.device_parameters["releaseExclusiveOnPause"], true);
+        let shared = native_config(&s, None, Some(false)).unwrap();
+        assert_eq!(shared.output, OutputBackend::Coreaudio);
+        assert_eq!(shared.device_id, hog.device_id);
+        assert_eq!(shared.device_parameters["releaseExclusiveOnPause"], false);
+    }
     #[test]
     fn exclusive_release_is_derived_from_saved_intent_and_preserves_device_parameters() {
         let mut settings=AppSettings::default();

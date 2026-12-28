@@ -499,10 +499,16 @@ impl SettingsPageView {
                         .min_w_0()
                         .child(
                             div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
                                 .text_size(px(12.5))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(ink)
-                                .child(summary),
+                                .child(summary)
+                                .when(part == AppearancePartId::Controls, |d| {
+                                    d.child(super::super::badge_pill("Beta", pal.primary, pal.primary_soft))
+                                }),
                         )
                         .child(
                             div()
@@ -544,7 +550,7 @@ impl SettingsPageView {
             format!("{}-glass-link", self.id),
             "settings-appearance-glass-link",
             AppearancePartId::Controls,
-            l(locale, "液态玻璃材质", "Liquid Glass"),
+            l(locale, "液态玻璃 · Beta", "Liquid Glass · Beta"),
             l(locale, "折射、模糊与高光跟随", "Refraction, blur & pointer highlight"),
         );
 

@@ -265,6 +265,8 @@ impl Accounts {
                         })
                         .unwrap_or("未知用户")
                 )
+            } else if c.checking {
+                "正在检查登录状态…".into()
             } else {
                 backend::description(&c.provider)
             };

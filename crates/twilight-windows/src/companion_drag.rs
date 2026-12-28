@@ -172,6 +172,8 @@ pub(crate) fn place(
     placement: &Arc<AtomicU64>,
     cx: &App,
 ) {
+    #[cfg(unix)]
+    crate::unix_overlay::place(window, rect, cx, placement);
     #[cfg(windows)]
     if let Some(hwnd) = extract_win32_hwnd(window) {
         use std::sync::atomic::Ordering;

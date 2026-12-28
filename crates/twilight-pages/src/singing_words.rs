@@ -255,6 +255,44 @@ impl Phrase {
             end,
         }
     }
+    fn widest_space(&self) -> f32 {
+        let spaces = self.runs.iter().map(|r| if let BoxRun::Space(w) = r { *w } else { 0. });
+        spaces.fold(0., f32::max)
+    }
+}
+/// How far a word moves while it is sung, in ems, and how faint it is before.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Feel {
+    pub unsung: f32,
+    pub rise: f64,
+    pub secondary_rise: f64,
+    /// Held words: growth, spread between letters, extra lift and glow at full emphasis.
+    pub growth: f64,
+    pub spread: f64,
+    pub lift: f64,
+    pub glow: f64,
+    /// Share of the movement still held; a line that is over lets its words back down.
+    pub held: f32,
+    /// Words finish rising after the line's last timestamp instead of freezing on it.
+    pub follow_through: bool,
+    /// Spaces stay at the end of a wrapped row instead of indenting the next one.
+    pub hanging_spaces: bool,
+}
+impl Default for Feel {
+    fn default() -> Self {
+        Self {
+            unsung: 0.32,
+            rise: fx::FLOAT_RISE_EM,
+            secondary_rise: fx::FLOAT_SECONDARY_RISE_EM,
+            growth: fx::EMPHASIS_SCALE_GAIN,
+            spread: 0.012,
+            lift: fx::EMPHASIS_LIFT_EM,
+            glow: 1.,
+            held: 1.,
+            follow_through: false,
+            hanging_spaces: false,
+        }
+    }
 }
 #[derive(IntoElement)]
 pub(super) struct SingingWords {
@@ -272,6 +310,7 @@ pub(super) struct SingingWords {
     pub height: f32,
     pub tracking: f32,
     pub scale: f32,
+    pub feel: Feel,
 }
 impl RenderOnce for SingingWords {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -324,17 +363,27 @@ impl RenderOnce for SingingWords {
         let t = self
             .time
             .clamp(phrase.start.min(phrase.end), phrase.end.max(phrase.start));
+        let feel = self.feel;
+        let float_time = if feel.follow_through { self.time } else { t };
         if self.moving && self.animated && self.time < phrase.end {
             window.request_animation_frame();
         }
         let audit = cx
             .try_global::<twilight_ui::audit::NativeUiAudit>()
             .is_some();
+        // Every word carries the space after it, and the row is one space wider than its place.
+        let hang = (feel.hanging_spaces && self.dir == Dir::Ltr).then(|| phrase.widest_space());
         for (i, run) in phrase.runs.iter().enumerate() {
             match run {
+                BoxRun::Space(_) if hang.is_some() && i > 0 => {}
                 BoxRun::Space(w) => line = line.child(div().w(px(w * zoom)).h(px(h)).flex_none()),
                 BoxRun::Group { width, .. } => {
                     let p = phrase.clone();
+                    let tail = hang.map_or(0., |space| match phrase.runs.get(i + 1) {
+                        Some(BoxRun::Space(w)) => *w,
+                        Some(_) => 0.,
+                        None => space,
+                    });
                     let prefix = audit.then(|| self.id.clone());
                     let animated = self.animated;
                     let sweep = self.sweep && animated;
@@ -381,7 +430,7 @@ impl RenderOnce for SingingWords {
                                                 start,
                                                 end,
                                                 start_alpha: 1.,
-                                                end_alpha: 0.32,
+                                                end_alpha: feel.unsung,
                                             }
                                         })
                                     } else {
@@ -393,7 +442,8 @@ impl RenderOnce for SingingWords {
                                             &p.key,
                                             left,
                                             bounds.origin.y,
-                                            t,
+                                            float_time,
+                                            feel,
                                             zoom,
                                             ramp,
                                             ink,
@@ -424,14 +474,17 @@ impl RenderOnce for SingingWords {
                                 }
                             },
                         )
-                        .w(px(*width * zoom))
+                        .w(px((*width + tail) * zoom))
                         .h(px(h))
                         .flex_none(),
                     );
                 }
             }
         }
-        line
+        match hang {
+            Some(space) => div().w_full().flex().child(line.w_auto().flex_1().min_w_0().mr(px(-space * zoom))),
+            None => line,
+        }
     }
 }
 fn frame_value(f: f64, eval: impl Fn(f64) -> f64) -> f64 {
@@ -453,6 +506,7 @@ fn paint_syllable(
     left: Pixels,
     top: Pixels,
     time: f64,
+    feel: Feel,
     scale: f32,
     ramp: Option<GlyphOpacityRamp>,
     ink: Hsla,
@@ -466,10 +520,11 @@ fn paint_syllable(
     };
     let duration = ((s.text.end_sec - s.text.start_sec) * 1000.).max(fx::FLOAT_MIN_DURATION_MS);
     let lift = -(if k.role == Role::Lead {
-        fx::FLOAT_RISE_EM
+        feel.rise
     } else {
-        fx::FLOAT_SECONDARY_RISE_EM
-    }) * fx::cubic_bezier(0., 0., 0.58, 1., (age / duration).clamp(0., 1.));
+        feel.secondary_rise
+    }) * fx::cubic_bezier(0., 0., 0.58, 1., (age / duration).clamp(0., 1.))
+        * f64::from(feel.held);
     let n = s.pieces.len();
     let rtl = k.dir == Dir::Rtl;
     let mut x = if rtl { s.width } else { 0. };
@@ -484,20 +539,20 @@ fn paint_syllable(
         let mut radius = 0.;
         if animated && let Some(strength) = s.strength {
             let dt = age - strength.duration_ms / 2.5 / n as f64 * i as f64;
-            let env = frame_value(dt / strength.duration_ms, |u| {
+            let env = f64::from(feel.held) * frame_value(dt / strength.duration_ms, |u| {
                 fx::emphasis_easing(u, fx::EMPHASIS_EASING_MID)
             });
-            let float = frame_value(
+            let float = f64::from(feel.held) * frame_value(
                 (dt + fx::EMPHASIS_FLOAT_LEAD_MS)
                     / (strength.duration_ms * fx::EMPHASIS_FLOAT_DURATION_GAIN),
                 |u| (u * std::f64::consts::PI).sin(),
             );
-            factor += (env * fx::EMPHASIS_SCALE_GAIN * strength.amount) as f32;
-            dx = (-env * 0.012 * strength.amount * (n as f64 * 0.5 - i as f64)) as f32 * k.em;
-            dy += (-env * fx::EMPHASIS_LIFT_EM * strength.amount - float * fx::EMPHASIS_LIFT_EM)
+            factor += (env * feel.growth * strength.amount) as f32;
+            dx = (-env * feel.spread * strength.amount * (n as f64 * 0.5 - i as f64)) as f32 * k.em;
+            dy += (-env * feel.lift * strength.amount - float * feel.lift)
                 as f32
                 * k.em;
-            glow = (env * strength.blur).min(fx::EMPHASIS_GLOW_ALPHA_CAP) as f32;
+            glow = ((env * strength.blur).min(fx::EMPHASIS_GLOW_ALPHA_CAP) * feel.glow) as f32;
             radius = (strength.blur * 0.3).min(0.3) as f32 * k.em * scale;
         }
         let baseline = (piece.line.ascent - piece.line.descent).as_f32() * 0.5;

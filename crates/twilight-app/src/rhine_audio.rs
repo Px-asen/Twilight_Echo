@@ -391,15 +391,15 @@ impl Worker {
             .ensure_engine()?
             .enumerate_devices()
             .map_err(|e| e.to_string())?;
-        let device = devices
-            .iter()
-            .filter(|d| {
-                matches!(d.backend.as_str(), "wasapi" | "wasapi-shared")
+        let (backend, device) = match twilight_core::tae::OutputBackend::desktop_default() {
+            twilight_core::tae::OutputBackend::Alsa => ("alsa", "auto"),
+            twilight_core::tae::OutputBackend::Coreaudio => ("coreaudio", "auto"),
+            _ => ("wasapi-shared", devices.iter().find(|d| {
+                matches!(d.backend.as_str(), "wasapi" | "wasapi-shared") && d.is_default
                     && !twilight_core::tae::is_default_device_alias(&d.id)
-            })
-            .find(|d| d.is_default)
-            .ok_or("系统默认共享音频设备不可用")?;
-        let receiver = BridgeReceiver::open_pcm("wasapi-shared", &device.id, RATE as i32, 2)
+            }).ok_or("系统默认共享音频设备不可用")?.id.as_str()),
+        };
+        let receiver = BridgeReceiver::open_pcm(backend, device, RATE as i32, 2)
             .map_err(|e| e.to_string())?;
         let facts: serde_json::Value =
             serde_json::from_str(&receiver.info_json().map_err(|e| e.to_string())?)

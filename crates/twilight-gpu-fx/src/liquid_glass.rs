@@ -6,21 +6,29 @@ use crate::color::{
     LiquidGlassEnvironment, MaterialTone, analyze_liquid_glass_pixels,
     fallback_liquid_glass_environment, resolve_adaptive_glass_tone,
 };
+#[cfg(windows)]
 use crate::dx11::{
-    CommonPipelineObjects, OffscreenTarget, SmallLruCache, clone_borrowed_com, compiled_shaders,
+    CommonPipelineObjects, OffscreenTarget, clone_borrowed_com, compiled_shaders,
     content_mask_to_scissor, create_constant_buffer, create_pixel_shader, create_vertex_shader,
     draw_quad_pass, same_com_device, unbind_ps_srvs, update_constant_buffer, TextureReadback,
 };
-use anyhow::{Context, Result};
+#[cfg(windows)]
+use anyhow::Context;
+use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
-use gpui::{CustomGpuSurface, Dx11SurfaceContext, Hsla};
+use crate::cache::SmallLruCache;
+use gpui::Hsla;
+#[cfg(windows)]
+use gpui::{CustomGpuSurface, Dx11SurfaceContext};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, OnceLock};
+#[cfg(windows)]
 use windows::Win32::Graphics::Direct3D11::{
     ID3D11Buffer, ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader, ID3D11RenderTargetView,
     ID3D11ShaderResourceView, ID3D11VertexShader,
 };
+#[cfg(windows)]
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 
 /// Surface material choice shared across chrome, playbar, and settings.
@@ -813,6 +821,7 @@ impl LiquidGlassPointerState {
     }
 }
 
+#[cfg(windows)]
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
 struct KawaseCBuffer {
@@ -821,6 +830,7 @@ struct KawaseCBuffer {
     pad: f32,
 }
 
+#[cfg(windows)]
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
 struct GlassCompositeCBuffer {
@@ -834,6 +844,7 @@ struct GlassCompositeCBuffer {
 }
 
 /// GPU Dual-Kawase blur pyramid + Liquid Glass optical shader renderer for Direct3D 11.
+#[cfg(windows)]
 #[derive(Debug)]
 pub struct Dx11LiquidGlassRenderer {
     device: ID3D11Device,
@@ -854,6 +865,7 @@ pub struct Dx11LiquidGlassRenderer {
     test_output: Option<OffscreenTarget>,
 }
 
+#[cfg(windows)]
 impl Dx11LiquidGlassRenderer {
     pub fn new(device: &ID3D11Device) -> Result<Self> {
         Ok(Self {
@@ -1224,18 +1236,29 @@ impl Default for LiquidGlassSurfaceParams {
 #[derive(Debug)]
 pub struct LiquidGlassSurface {
     params: Mutex<LiquidGlassSurfaceParams>,
+    #[cfg(windows)]
     renderer: Mutex<Option<Dx11LiquidGlassRenderer>>,
-    dx11_sampled_luminance: Mutex<Option<f64>>,
+    backdrop_luminance: Arc<Mutex<Option<f64>>>,
+    #[cfg(windows)]
     last_backdrop_sample: Mutex<Option<std::time::Instant>>,
+    #[cfg(not(windows))]
+    adaptation: Arc<crate::portable::liquid_glass::GlassAdaptation>,
 }
 
 impl LiquidGlassSurface {
     pub fn new(params: LiquidGlassSurfaceParams) -> Self {
+        let backdrop_luminance = Arc::new(Mutex::new(None));
         Self {
             params: Mutex::new(params),
+            #[cfg(windows)]
             renderer: Mutex::new(None),
-            dx11_sampled_luminance: Mutex::new(None),
+            #[cfg(windows)]
             last_backdrop_sample: Mutex::new(None),
+            #[cfg(not(windows))]
+            adaptation: Arc::new(crate::portable::liquid_glass::GlassAdaptation::new(
+                backdrop_luminance.clone(),
+            )),
+            backdrop_luminance,
         }
     }
 
@@ -1248,7 +1271,7 @@ impl LiquidGlassSurface {
         self.params
             .lock()
             .sampled_luminance
-            .or(*self.dx11_sampled_luminance.lock())
+            .or(*self.backdrop_luminance.lock())
     }
 
     /// Evaluates sampled backdrop environment classification from RGBA8 backdrop pixels.
@@ -1259,12 +1282,25 @@ impl LiquidGlassSurface {
         } else {
             let env = analyze_liquid_glass_pixels(rgba_pixels, is_dark);
             self.params.lock().sampled_luminance = Some(env.luminance);
-            *self.dx11_sampled_luminance.lock() = Some(env.luminance);
+            *self.backdrop_luminance.lock() = Some(env.luminance);
             env
         }
     }
 }
 
+#[cfg(not(windows))]
+impl gpui::CustomGpuSurface for LiquidGlassSurface {
+    fn needs_backdrop(&self) -> bool {
+        true
+    }
+
+    fn paint_gpui(&self, w: &mut gpui::Window, bounds: gpui::Bounds<gpui::Pixels>, corners: gpui::Corners<gpui::Pixels>) {
+        let params = self.params.lock().clone();
+        crate::portable::liquid_glass::paint(&params, &self.adaptation, w, bounds, corners);
+    }
+}
+
+#[cfg(windows)]
 impl CustomGpuSurface for LiquidGlassSurface {
     fn needs_backdrop(&self) -> bool {
         true
@@ -1301,7 +1337,7 @@ impl CustomGpuSurface for LiquidGlassSurface {
             .is_none_or(|r| !same_com_device(&r.device, ctx.device));
         if recreate {
             *renderer_guard = Some(Dx11LiquidGlassRenderer::new(&device)?);
-            *self.dx11_sampled_luminance.lock() = None;
+            *self.backdrop_luminance.lock() = None;
             *self.last_backdrop_sample.lock() = None;
         }
         let renderer = renderer_guard.as_mut().expect("renderer initialized");
@@ -1315,7 +1351,7 @@ impl CustomGpuSurface for LiquidGlassSurface {
                         rgba.as_raw(),
                         params.app_tone == MaterialTone::Dark,
                     );
-                    *self.dx11_sampled_luminance.lock() = Some(env.luminance);
+                    *self.backdrop_luminance.lock() = Some(env.luminance);
                 }
             } else {
                 let mut last = self.last_backdrop_sample.lock();
@@ -1324,7 +1360,7 @@ impl CustomGpuSurface for LiquidGlassSurface {
                     let _ = renderer.submit_backdrop_sample(&context, &backdrop_srv, ctx);
                 }
             }
-            *self.dx11_sampled_luminance.lock()
+            *self.backdrop_luminance.lock()
         } else {
             None
         };

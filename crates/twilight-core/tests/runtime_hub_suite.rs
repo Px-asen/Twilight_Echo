@@ -3028,6 +3028,21 @@ async fn runtime_m5c_market_custom_origin_manifest_id_swap_and_empty_checksum_gu
             "permissions": [],
             "sourceUrl": format!("{origin}/swap-id.tep"),
             "checksumSha256": ""
+        },
+        {
+            "id": twilight_plugins::QQMUSIC_PLUGIN_ID,
+            "name": "Future QQ Music",
+            "version": "99.0.0",
+            "description": "A provider release this player has no native support for",
+            "author": "Test",
+            "license": "MIT",
+            "type": ["provider"],
+            "main": "index.mjs",
+            "engines": { "twilightEcho": ">=0.1.0" },
+            "apiVersion": 1,
+            "permissions": ["network"],
+            "sourceUrl": format!("{origin}/never-requested.tep"),
+            "checksumSha256": swapped_id_sha
         }
     ]))
     .unwrap();
@@ -3080,7 +3095,36 @@ async fn runtime_m5c_market_custom_origin_manifest_id_swap_and_empty_checksum_gu
         .unwrap();
     assert!(!snap.status.origin_verified, "custom loopback HTTP index must NOT be origin_verified");
     assert!(!snap.status.official_source, "custom loopback HTTP index must NOT be official_source");
-    assert_eq!(snap.entries.len(), 3);
+    assert_eq!(snap.entries.len(), 4);
+
+    // A provider release without native support is neither offered as an update nor installable,
+    // so the installed version that still works is not replaced.
+    use twilight_plugins::types::TwilightPluginIndexInstallState as InstallState;
+    let qq = twilight_plugins::QQMUSIC_PLUGIN_ID;
+    let state = |entries: &[twilight_plugins::types::TwilightPluginIndexEntry]| {
+        entries.iter().find(|e| e.manifest.id == qq).unwrap().install_state
+    };
+    assert_eq!(state(&snap.entries), Some(InstallState::Incompatible));
+    let working = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../twilight-plugins/tests/fixtures/qqmusic-0.4.7/provider.tep");
+    rt.plugin_manager()
+        .install_tep_package(&working, false)
+        .await
+        .unwrap();
+    let snap = rt
+        .refresh_plugin_market_from_url(&format!("{origin}/plugins.json"))
+        .await
+        .unwrap();
+    assert_eq!(state(&snap.entries), Some(InstallState::Installed));
+    let unsupported = rt.preview_market_install(qq).await.unwrap_err().to_string();
+    assert!(unsupported.contains("99.0.0"), "{unsupported}");
+    assert!(
+        rt.plugin_manager()
+            .list_descriptors()
+            .await
+            .iter()
+            .any(|d| d.manifest.id == qq && d.manifest.version == "0.4.7")
+    );
 
     // Manifest ID swap MUST be rejected and staged .tep deleted.
     let id_swap_err = rt

@@ -41,9 +41,10 @@ use twilight_shell::side_menu::{
 };
 use twilight_shell::title_bar::{
     TITLEBAR_CLOSE_HOVER_RGB, TITLEBAR_CONTROL_HEIGHT_PX, TITLEBAR_CONTROL_WIDTH_PX,
-    TITLEBAR_NOTIFICATION_DOT_SIZE_PX, TITLEBAR_PILL_HEIGHT_PX, TITLEBAR_PILL_INSET_X_PX,
-    TITLEBAR_PILL_INSET_Y_PX, TITLEBAR_PILL_RADIUS_PX, TITLEBAR_PILL_WIDTH_PX,
-    TITLEBAR_TOOLS_RULE_HEIGHT_PX, TITLEBAR_TOOLS_RULE_WIDTH_PX, TitleBarItemKind, TitleBarTool,
+    TITLEBAR_LEADING_INSET_PX, TITLEBAR_NOTIFICATION_DOT_SIZE_PX, TITLEBAR_PILL_HEIGHT_PX,
+    TITLEBAR_PILL_INSET_X_PX, TITLEBAR_PILL_INSET_Y_PX, TITLEBAR_PILL_RADIUS_PX,
+    TITLEBAR_PILL_WIDTH_PX, TITLEBAR_TOOLS_RULE_HEIGHT_PX, TITLEBAR_TOOLS_RULE_WIDTH_PX,
+    TITLEBAR_USES_NATIVE_WINDOW_CONTROLS, TitleBarItemKind, TitleBarTool,
     compute_title_bar_layout,
 };
 use twilight_shell::view_model::{PluginTitleButton, ShellAction, ShellActions, ShellViewModel};
@@ -276,22 +277,40 @@ fn title_bar_hitboxes_pills_rule_dot_and_win32_close() {
 
     assert!(layout.find(&TitleBarItemKind::Forward).is_none(), "the mouse forward stack is not a second caption button");
     let back = layout.find(&TitleBarItemKind::Back).unwrap();
-    assert_eq!(back.hitbox, ShellRect::new(0.0, 0.0, 46.0, 40.0));
-    assert_eq!(back.visual_pill, Some(ShellRect::new(7.0, 5.0, 32.0, 30.0)));
+    assert_eq!(
+        back.hitbox,
+        ShellRect::new(TITLEBAR_LEADING_INSET_PX, 0.0, 46.0, 40.0)
+    );
+    assert_eq!(
+        back.visual_pill,
+        Some(ShellRect::new(
+            7.0 + TITLEBAR_LEADING_INSET_PX,
+            5.0,
+            32.0,
+            30.0
+        ))
+    );
 
     let settings = layout
         .find(&TitleBarItemKind::Tool(TitleBarTool::Settings))
         .unwrap();
     assert!(settings.pressed);
 
-    let close = layout.find(&TitleBarItemKind::Close).unwrap();
-    assert_eq!(close.hitbox, ShellRect::new(1495.0 - 46.0, 0.0, 46.0, 40.0));
-    assert!(close.visual_pill.is_none());
+    if TITLEBAR_USES_NATIVE_WINDOW_CONTROLS {
+        assert!(layout.find(&TitleBarItemKind::Close).is_none());
+        assert!(layout.find(&TitleBarItemKind::Minimize).is_none());
+        assert!(layout.find(&TitleBarItemKind::MaximizeOrRestore).is_none());
+        assert!(layout.divider_rule.is_none());
+    } else {
+        let close = layout.find(&TitleBarItemKind::Close).unwrap();
+        assert_eq!(close.hitbox, ShellRect::new(1495.0 - 46.0, 0.0, 46.0, 40.0));
+        assert!(close.visual_pill.is_none());
 
-    let rule = layout.divider_rule.expect("1x16 divider rule");
-    assert_eq!(rule.width, TITLEBAR_TOOLS_RULE_WIDTH_PX);
-    assert_eq!(rule.height, TITLEBAR_TOOLS_RULE_HEIGHT_PX);
-    assert_eq!(rule.y, 12.0);
+        let rule = layout.divider_rule.expect("1x16 divider rule");
+        assert_eq!(rule.width, TITLEBAR_TOOLS_RULE_WIDTH_PX);
+        assert_eq!(rule.height, TITLEBAR_TOOLS_RULE_HEIGHT_PX);
+        assert_eq!(rule.y, 12.0);
+    }
 
     let dot = layout
         .notification_dot
@@ -302,11 +321,16 @@ fn title_bar_hitboxes_pills_rule_dot_and_win32_close() {
 
     assert!(layout.drag_region.width > 500.0);
 
-    // Close-only mode omits all navigation/tools and leaves only Win32 close button.
+    // Close-only mode omits all navigation/tools and leaves only the Win32 close button.
+    // macOS has no custom caption controls at all, so nothing is left there.
     model.window.close_only = true;
     let close_only_layout = compute_title_bar_layout(1495.0, &model);
-    assert_eq!(close_only_layout.buttons.len(), 1);
-    assert_eq!(close_only_layout.buttons[0].kind, TitleBarItemKind::Close);
+    if TITLEBAR_USES_NATIVE_WINDOW_CONTROLS {
+        assert!(close_only_layout.buttons.is_empty());
+    } else {
+        assert_eq!(close_only_layout.buttons.len(), 1);
+        assert_eq!(close_only_layout.buttons[0].kind, TitleBarItemKind::Close);
+    }
     assert!(close_only_layout.divider_rule.is_none());
 }
 

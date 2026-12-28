@@ -130,6 +130,17 @@ pub enum NowPlayingBackground {
     Solid,
 }
 
+/// Which full-screen now-playing page is shown (`classic | appleMusic`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NowPlayingLayout {
+    /// Twilight Echo's own playing page.
+    #[default]
+    Classic,
+    /// Cover panel beside a spring-driven lyric column, after Apple Music's full-screen player.
+    AppleMusic,
+}
+
 /// Parameters controlling the GPU fluid now-playing shader.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -560,6 +571,8 @@ pub struct AppSettings {
     pub liquid_glass: LiquidGlassSettings,
     /// Now-playing full-screen background renderer (`fluid | blur | solid`).
     pub now_playing_background: NowPlayingBackground,
+    /// Full-screen playing page the user last chose.
+    pub now_playing_layout: NowPlayingLayout,
     /// GPU fluid flow parameters.
     pub now_playing_fluid: NowPlayingFluidSettings,
     /// Startup playback restore policy.
@@ -725,6 +738,7 @@ impl Default for AppSettings {
             surface_material: SurfaceMaterial::Standard,
             liquid_glass: LiquidGlassSettings::default(),
             now_playing_background: NowPlayingBackground::default(),
+            now_playing_layout: NowPlayingLayout::default(),
             now_playing_fluid: NowPlayingFluidSettings::default(),
             playback_resume_mode: PlaybackResumeMode::Off,
             previous_button_action: PreviousButtonAction::Restart,
@@ -737,7 +751,7 @@ impl Default for AppSettings {
             ncm_listening_sync_enabled: true,
             play_mode: PlaybackOrderMode::Sequential,
             software_volume: DEFAULT_SOFTWARE_VOLUME,
-            audio_output: OutputBackend::Wasapi,
+            audio_output: OutputBackend::desktop_default(),
             audio_device: "auto".to_string(),
             audio_exclusive_mode: false,
             audio_exclusive_auto_release: false,
@@ -836,6 +850,9 @@ impl AppSettings {
             self.audio_device = "auto".to_string();
         } else {
             self.audio_device = self.audio_device.trim().to_string();
+        }
+        if self.audio_output == OutputBackend::Alsa {
+            self.audio_exclusive_mode = tae::types::alsa_direct(&self.audio_device);
         }
 
         // Deduplicate & trim library folders preserving order

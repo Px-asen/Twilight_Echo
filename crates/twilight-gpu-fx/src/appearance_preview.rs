@@ -1,9 +1,14 @@
 //! Cached native UI planes. Camera motion changes projection constants, never UI layout.
+#[cfg(windows)]
 use crate::dx11::{self, CommonPipelineObjects, UploadedTexture};
+#[cfg(windows)]
 use anyhow::{Context, Result};
-use gpui::{ContentMask, CustomGpuSurface, Dx11SurfaceContext};
+use gpui::CustomGpuSurface;
+#[cfg(windows)]
+use gpui::{ContentMask, Dx11SurfaceContext};
 use parking_lot::Mutex;
 use std::sync::Arc;
+#[cfg(windows)]
 use windows::Win32::Graphics::{
     Direct3D11::{
         ID3D11Buffer, ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader, ID3D11VertexShader,
@@ -105,6 +110,7 @@ fn inverse(m: [[f32; 3]; 3]) -> Option<[[f32; 3]; 3]> {
     ])
 }
 
+#[cfg(windows)]
 #[derive(Debug)]
 struct Program {
     device: ID3D11Device,
@@ -114,6 +120,13 @@ struct Program {
     cb: ID3D11Buffer,
     textures: Vec<Option<UploadedTexture>>,
     revision: u64,
+}
+
+#[cfg(not(windows))]
+#[derive(Debug)]
+struct Program {
+    revision: u64,
+    textures: Vec<Option<Arc<gpui::RenderImage>>>,
 }
 
 #[derive(Clone, Default, Debug)]
@@ -130,6 +143,7 @@ pub struct PreviewSurface {
     pub corner_radius: f32,
 }
 
+#[cfg(windows)]
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Params {
@@ -146,6 +160,35 @@ impl CustomGpuSurface for PreviewSurface {
     fn is_optional(&self) -> bool {
         false
     }
+    #[cfg(not(windows))]
+    fn paint_gpui(&self, w: &mut gpui::Window, b: gpui::Bounds<gpui::Pixels>, _: gpui::Corners<gpui::Pixels>) {
+        use gpui::{Bounds, point, px};
+        let Some(first) = self.planes.first() else { return };
+        let mut holder = self.cache.0.lock();
+        if holder.as_ref().is_none_or(|p| p.revision != self.revision || p.textures.len() != self.planes.len()) {
+            let textures = self.planes.iter().map(|p| image::RgbaImage::from_raw(p.width, p.height, p.pixels.to_vec()).map(crate::portable::texture)).collect();
+            *holder = Some(Program { revision: self.revision, textures });
+        }
+        let scale = (b.size.width.as_f32() / first.width.max(1) as f32).min(b.size.height.as_f32() / first.height.max(1) as f32);
+        let center = [b.center().x.as_f32(), b.center().y.as_f32()];
+        let density = b.size.width.as_f32() / self.logical_size[0].max(1.);
+        let camera = PreviewCamera { center: self.camera.center.map(|v| v * density), ..self.camera };
+        for (plane, image) in self.planes.iter().zip(&holder.as_ref().unwrap().textures) {
+            let Some(image) = image else {continue};
+            let project = |x, y| {
+                let [x,y] = camera.project([x,y], plane.depth, scale, center);
+                point(px(x), px(y))
+            };
+            let (x, y) = (plane.width as f32 * 0.5, plane.height as f32 * 0.5);
+            let rect = Bounds::from_corners(project(-x, -y), project(x, y));
+            w.with_element_opacity(Some(plane.opacity), |w| {
+                if let Err(error) = w.paint_image_subpixel(rect, rect, px(self.corner_radius * scale).into(), image.clone(), 0, false) {
+                    tracing::warn!(%error, "preview texture upload failed");
+                }
+            });
+        }
+    }
+    #[cfg(windows)]
     fn paint_dx11(&self, ctx: &Dx11SurfaceContext) -> Result<()> {
         let (w, h) = (ctx.viewport_width, ctx.viewport_height);
         let clip = dx11::content_mask_to_scissor(

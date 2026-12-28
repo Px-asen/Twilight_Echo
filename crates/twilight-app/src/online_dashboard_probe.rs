@@ -45,7 +45,7 @@ pub(super) async fn exercise_official(
     find(h, "od-song-2", cx).await?;
     find(h, "od-list-1", cx).await?;
     async fn shelves(h: H, out: &Path, name: &str, cx: &mut AsyncApp) -> anyhow::Result<Value> {
-        let top = find(h, "od-picker", cx).await?;
+        let top = find(h, "od-list-0", cx).await?;
         scroll(h, 64. - top[1], cx).await?;
         let card = find(h, "od-list-0", cx).await?;
         anyhow::ensure!(

@@ -99,6 +99,7 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=../../resources/audio-engine");
     println!("cargo:rerun-if-changed=../../resources/font/OFL-Inter.txt");
+    println!("cargo:rerun-if-changed=../../resources/font/OFL-SpaceGrotesk.txt");
     println!("cargo:rerun-if-changed=../../resources/font/misans/LICENSE");
     println!("cargo:rerun-if-changed=../../resources/font/PrimeIcons-LICENSE");
 
@@ -142,6 +143,7 @@ fn main() {
         fs::create_dir_all(&font_licenses).expect("create font license directory");
         for (source, name) in [
             ("../../resources/font/OFL-Inter.txt", "Inter-OFL.txt"),
+            ("../../resources/font/OFL-SpaceGrotesk.txt", "SpaceGrotesk-OFL.txt"),
             (
                 "../../resources/font/PrimeIcons-LICENSE",
                 "PrimeIcons-MIT.txt",

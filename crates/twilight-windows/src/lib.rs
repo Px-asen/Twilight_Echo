@@ -6,9 +6,12 @@ pub mod apple_wave;
 pub mod auxiliary;
 pub mod common;
 pub mod companion_drag;
+pub mod color_picker;
 pub mod desktop_lyrics;
 pub mod dynamic_island;
 pub mod mini_player;
+#[cfg(unix)]
+mod unix_overlay;
 
 pub use auxiliary::{
     AfterglowCoordinator, AfterglowHooks, AfterglowSecondaryWindowMemory, AfterglowStatus,

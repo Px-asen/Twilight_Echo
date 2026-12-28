@@ -24,12 +24,12 @@ impl gpui::Global for EqualizerCaptureTime {}
 #[path = "mini_material.rs"]
 mod material;
 use crate::common::{
-    DEFAULT_DOMINANT_COLOR, ExperienceWindowTheme, FrameRefreshGate, LogicalRect,
+    DEFAULT_DOMINANT_COLOR, ExperienceWindowTheme, LogicalRect,
     MiniPlayerCommand, MiniPlayerCommandCallback, MiniPlayerStateSnapshot, ThemedScrubBar,
     companion_popup_window_options, css_to_hsla, ensure_wcag_accent_contrast,
     format_remaining_mm_ss, format_time_mm_ss, hex_chroma, mix_hex_colors,
     normalize_font_family_stack, normalize_hex_color, readable_text_colors, resolve_window_locale,
-    scale_hex_color, schedule_gpui_refresh_tick,
+    scale_hex_color,
 };
 pub use editor::{EditorSession, InlineMiniEditor};
 use crate::companion_drag::{self, DragScreen};
@@ -951,8 +951,6 @@ pub struct MiniPlayerWindow {
     drag_start: Option<((f32, f32), (i32, i32), bool)>,
     last_frame_instant: Instant,
     pub callbacks: MiniPlayerCallbacks,
-    refresh_gate: FrameRefreshGate,
-    #[cfg(target_os = "windows")]
     last_win32_topmost_taskbar: Option<(bool, bool)>,
 }
 
@@ -1006,8 +1004,6 @@ impl MiniPlayerWindow {
             drag_start: None,
             last_frame_instant: Instant::now(),
             callbacks,
-            refresh_gate: FrameRefreshGate::default(),
-            #[cfg(target_os = "windows")]
             last_win32_topmost_taskbar: None,
         }
     }
@@ -1020,14 +1016,17 @@ impl MiniPlayerWindow {
     }
     pub fn window_options(settings: &MiniPlayerSettings, work_area: LogicalRect) -> WindowOptions {
         let bounds = settings.resolve_bounds(work_area);
-        companion_popup_window_options(
+        let options = companion_popup_window_options(
             bounds,
             true,
             Some((MINI_PLAYER_MIN_WIDTH as f32, MINI_PLAYER_MIN_HEIGHT as f32)),
             false,
             true,
             "mini-player",
-        )
+        );
+        #[cfg(unix)]
+        let options = crate::unix_overlay::options(options, settings.always_on_top, settings.show_in_taskbar);
+        options
     }
 
     pub fn set_state(&mut self, next: MiniPlayerStateSnapshot, now_ms: u64) {
@@ -1386,14 +1385,17 @@ impl MiniPlayerWindow {
             self.editor.accept(settings);
         }
     }
-    #[cfg(target_os = "windows")]
-    fn sync_win32_window(&mut self, window: &Window) {
+    fn sync_window_level(&mut self, window: &Window) {
+        #[cfg(windows)]
         let Some(hwnd) = extract_win32_hwnd(window) else {
             return;
         };
         let desired = (self.settings.always_on_top, self.settings.show_in_taskbar);
         if self.last_win32_topmost_taskbar != Some(desired) {
+            #[cfg(windows)]
             let _ = apply_win32_topmost_and_taskbar(hwnd, desired.0, desired.1);
+            #[cfg(unix)]
+            crate::unix_overlay::level(window, desired.0, desired.1);
             self.last_win32_topmost_taskbar = Some(desired);
         }
     }
@@ -1408,28 +1410,15 @@ impl Render for MiniPlayerWindow {
             self.seek_focus_handle = Some(cx.focus_handle());
             self.volume_focus_handle = Some(cx.focus_handle());
         }
-        #[cfg(target_os = "windows")]
-        self.sync_win32_window(window);
+        self.sync_window_level(window);
 
         let now = Instant::now();
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
-        if self.step_animations(now, now_ms) {
-            schedule_gpui_refresh_tick(
-                &self.refresh_gate,
-                Duration::from_millis(16),
-                cx,
-                |this, _window, _cx| {
-                    let ms = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_millis() as u64)
-                        .unwrap_or(0);
-                    this.step_animations(Instant::now(), ms);
-                },
-                window,
-            );
+        if self.step_animations(now, now_ms) && window.is_visible() {
+            window.request_animation_frame();
         }
 
         let bounds: Bounds<Pixels> = window.bounds();
@@ -2530,6 +2519,10 @@ impl Render for MiniPlayerWindow {
                 MouseButton::Left,
                 cx.listener(|this, event: &gpui::MouseDownEvent, window, _cx| {
                     if this.settings.position_locked {
+                        return;
+                    }
+                    if window.compositor_positions_window() {
+                        window.start_window_move();
                         return;
                     }
                     let size = companion_drag::logical(window.bounds());

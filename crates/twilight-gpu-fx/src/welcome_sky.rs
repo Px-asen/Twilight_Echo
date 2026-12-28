@@ -1,15 +1,21 @@
 //! Native rasterization of the welcome scene's decorative CSS layers. Only
 //! the three radial blur profiles change on resize. Motion is supplied by the
 //! UI clock; this renderer never starts or advances an independent animation.
+#[cfg(windows)]
 use crate::dx11::{
     CommonPipelineObjects, clone_borrowed_com, compiled_shaders, content_mask_to_scissor,
     create_constant_buffer, create_pixel_shader, create_rgba_texture, create_vertex_shader,
     draw_quad_pass, same_com_device, update_constant_buffer,
 };
+#[cfg(windows)]
 use anyhow::{Context, Result};
+#[cfg(windows)]
 use bytemuck::{Pod, Zeroable};
-use gpui::{CustomGpuSurface, Dx11SurfaceContext};
+use gpui::CustomGpuSurface;
+#[cfg(windows)]
+use gpui::Dx11SurfaceContext;
 use parking_lot::Mutex;
+#[cfg(windows)]
 use windows::Win32::Graphics::Direct3D11::{
     ID3D11Buffer, ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader, ID3D11RenderTargetView,
     ID3D11ShaderResourceView, ID3D11VertexShader,
@@ -39,6 +45,7 @@ pub struct SkyFrame {
     pub grain_alpha: f32,
     pub backdrop: [f32; 4],
 }
+#[cfg(windows)]
 #[repr(C)]
 #[derive(Copy, Clone, Pod, Zeroable)]
 struct Uniforms {
@@ -64,6 +71,7 @@ impl WelcomeSky {
         *self.frame.lock() = frame
     }
 }
+#[cfg(windows)]
 #[derive(Debug)]
 struct Renderer {
     device: ID3D11Device,
@@ -74,6 +82,14 @@ struct Renderer {
     ratios: [f32; 3],
     profiles: ID3D11ShaderResourceView,
     grain: ID3D11ShaderResourceView,
+}
+#[cfg(not(windows))]
+#[derive(Debug)]
+struct Renderer {
+    ratios: [f32; 3],
+    colors: [[f32; 4]; 3],
+    disks: [std::sync::Arc<gpui::RenderImage>; 3],
+    grain: std::sync::Arc<gpui::RenderImage>,
 }
 fn radial_profiles(ratios: [f32; 3]) -> Vec<u8> {
     // Circular convolution of max(1-r,0) with a normalized two-dimensional Gaussian.
@@ -109,6 +125,55 @@ fn radial_profiles(ratios: [f32; 3]) -> Vec<u8> {
     v
 }
 impl CustomGpuSurface for WelcomeSky {
+    #[cfg(not(windows))]
+    fn paint_gpui(&self, w: &mut gpui::Window, b: gpui::Bounds<gpui::Pixels>, corners: gpui::Corners<gpui::Pixels>) {
+        use crate::portable::{disk, paint_disk, texture};
+        use gpui::{Bounds, Rgba, fill, point, px, size};
+        let f = *self.frame.lock();
+        let ratios = f.blobs.map(|blob| blob.sigma / blob.radius.max(1.));
+        let colors = [f.accent, f.pink, f.cyan];
+        let mut cached = self.renderer.lock();
+        if cached.as_ref().is_none_or(|r| r.ratios != ratios || r.colors != colors) {
+            let profiles = radial_profiles(ratios);
+            let disks = std::array::from_fn(|i| {
+                let mut color = colors[i];
+                color[3] = 1.;
+                disk(color, |d| profiles[(d * 511.).round() as usize * 4 + i] as f32 / 255.)
+            });
+            let tile = image::load_from_memory(include_bytes!("../assets/welcome-grain.png"))
+                .expect("bundled welcome grain").to_rgba8();
+            *cached = Some(Renderer { ratios, colors, disks, grain: texture(tile) });
+        }
+        let renderer = cached.as_ref().unwrap();
+        let rgba = |[r,g,b,_]: [f32;4], a| Rgba { r, g, b, a };
+        w.paint_quad(fill(b, rgba(f.base, 1.)).corner_radii(corners));
+        for (blob, image) in f.blobs.iter().zip(&renderer.disks) {
+            paint_disk(w, b, corners, image, blob.center, (blob.radius + 4. * blob.sigma) * blob.scale, blob.alpha);
+        }
+        let [cx, cy, inner, outer] = f.ring;
+        for (radius, alpha) in [(inner, 0.14), (outer, 0.07)] {
+            let center = b.origin + point(px(cx), px(cy));
+            let r = px(radius);
+            let rect = Bounds::new(center - point(r, r), size(2. * r, 2. * r));
+            w.paint_quad(gpui::outline(rect, rgba(f.accent, alpha * f.ring_alpha), gpui::BorderStyle::default())
+                .border_widths(px(f.ring_scale)).corner_radii(r));
+        }
+        let [x, y, width, height] = f.backdrop;
+        w.with_element_opacity(Some(f.grain_alpha), |w| {
+            for row in 0..(height / 140.).ceil() as usize {
+                for col in 0..(width / 140.).ceil() as usize {
+                    let p = b.origin + point(px(x + col as f32 * 140.), px(y + row as f32 * 140.));
+                    let tile = Bounds::new(p, size(px(140.), px(140.)));
+                    if let Err(error) = w.paint_image_subpixel(b, tile, corners, renderer.grain.clone(), 0, false) {
+                        tracing::warn!(%error, "sky grain upload failed");
+                        return;
+                    }
+                }
+            }
+        });
+    }
+
+    #[cfg(windows)]
     fn paint_dx11(&self, ctx: &Dx11SurfaceContext) -> Result<()> {
         let device: ID3D11Device =
             unsafe { clone_borrowed_com(ctx.device) }.context("welcome device")?;

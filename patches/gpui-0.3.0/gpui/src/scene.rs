@@ -101,7 +101,9 @@ impl PaintTransform {
             }
             Primitive::Surface(q) => {
                 q.bounds = self.bounds(q.bounds); q.content_mask = self.mask(q.content_mask);
-                #[cfg(target_os = "windows")] { q.corner_radii = q.corner_radii.map(|v| *v * s); }
+                q.corner_radii = q.corner_radii.map(|v| *v * s);
+                #[cfg(not(target_os = "windows"))]
+                if let PaintSurfaceSource::Backdrop(backdrop) = &mut q.source { backdrop.effect.scale(s); }
             }
             Primitive::NativeView(q) => {
                 q.bounds = self.bounds(q.bounds);
@@ -116,6 +118,19 @@ impl PaintTransform {
     }
 }
 
+#[derive(Clone, Copy)]
+struct VerticalFade {
+    top: f32,
+    inverse_height: f32,
+    coverage: fn(f32) -> f32,
+}
+
+impl VerticalFade {
+    fn sample(self, bounds: Bounds<ScaledPixels>) -> f32 {
+        (self.coverage)((bounds.center().y.0 - self.top) * self.inverse_height).clamp(0., 1.)
+    }
+}
+
 #[derive(Default)]
 #[expect(missing_docs)]
 pub struct Scene {
@@ -127,6 +142,10 @@ pub struct Scene {
     // Original (unfaded) alpha for explicitly retained text runs, in paint order.
     ink_sources: Vec<(usize, f32)>,
     pub(crate) retained_ink_alpha: Option<f32>,
+    // Deferred batches can flush after a fade scope has closed. Key the effect
+    // by raw operation range so cached ink is never stored with a baked-in fade.
+    vertical_fades: Vec<(Range<usize>, VerticalFade)>,
+    fade_stack: Vec<usize>,
     primitive_bounds: BoundsTree,
     layer_stack: Vec<usize>,
     layers: VecDeque<Layer>,
@@ -155,6 +174,8 @@ impl Scene {
         self.paint_operations.clear();
         self.ink_sources.clear();
         self.retained_ink_alpha = None;
+        self.vertical_fades.clear();
+        self.fade_stack.clear();
         self.primitive_bounds.clear();
         self.layer_stack.clear();
         self.layers.clear();
@@ -220,6 +241,20 @@ impl Scene {
 
     pub fn len(&self) -> usize {
         self.paint_operations.len()
+    }
+
+    /// Whether a surface is still adapting to its backdrop, which takes another
+    /// present of the same scene.
+    #[cfg(not(target_os = "windows"))]
+    pub(crate) fn is_adapting_to_backdrop(&self) -> bool {
+        self.surfaces.iter().any(|surface| {
+            #[cfg_attr(not(any(target_os = "macos", target_os = "ios")), allow(irrefutable_let_patterns))]
+            if let PaintSurfaceSource::Backdrop(backdrop) = &surface.source {
+                backdrop.effect.observer().is_some_and(|observer| observer.needs_present())
+            } else {
+                false
+            }
+        })
     }
 
     pub(crate) fn begin_css_stacking(&mut self,style:Option<crate::CssStackingStyle>,isolate:bool)->bool {
@@ -432,7 +467,53 @@ impl Scene {
         true
     }
 
-    fn push_primitive(&mut self, primitive: Primitive, order: DrawOrder, source:usize) {
+    /// Begin a vertical coverage curve, in local device coordinates. Sample
+    /// each painted primitive independently after applying nested transforms.
+    pub fn push_vertical_fade(&mut self, bounds: Bounds<ScaledPixels>, coverage: fn(f32) -> f32) {
+        let presented = self.transforms.iter().rev().fold(bounds, |b, t| t.bounds(b));
+        self.fade_stack.push(self.vertical_fades.len());
+        self.vertical_fades.push((self.len()..usize::MAX, VerticalFade {
+            top: presented.top().0,
+            inverse_height: presented.size.height.0.max(1.).recip(),
+            coverage,
+        }));
+        self.paint_operations.push(PaintOperation::StartFade(bounds, coverage));
+    }
+
+    /// End the innermost vertical coverage curve.
+    pub fn pop_vertical_fade(&mut self) {
+        let index = self.fade_stack.pop().expect("balanced vertical fades");
+        self.vertical_fades[index].0.end = self.len();
+        self.paint_operations.push(PaintOperation::EndFade);
+    }
+
+    fn push_primitive(&mut self, mut primitive: Primitive, order: DrawOrder, source:usize) {
+        for (range, fade) in &self.vertical_fades {
+            if !range.contains(&source) { continue; }
+            let alpha = fade.sample(primitive.transformation().transform_bounds(*primitive.bounds()));
+            match &mut primitive {
+                Primitive::Quad(q) => {
+                    q.background = q.background.opacity(alpha);
+                    q.border_color.a *= alpha;
+                }
+                Primitive::Shadow(s) => s.color.a *= alpha,
+                Primitive::Underline(s) => s.color.a *= alpha,
+                Primitive::Path(p) => p.paint.color = p.paint.color.opacity(alpha),
+                Primitive::MonochromeSprite(s) => s.color.a *= alpha,
+                Primitive::SubpixelSprite(s) => s.color.a *= alpha,
+                Primitive::PolychromeSprite(s) => s.opacity *= alpha,
+                #[cfg(not(target_os = "windows"))]
+                Primitive::Surface(s) => {
+                    #[cfg_attr(not(any(target_os = "macos", target_os = "ios")), allow(irrefutable_let_patterns))]
+                    if let PaintSurfaceSource::Backdrop(backdrop) = &mut s.source {
+                        backdrop.opacity *= alpha;
+                    }
+                }
+                #[cfg(target_os = "windows")]
+                Primitive::Surface(_) => {}
+                Primitive::NativeView(_) => {}
+            }
+        }
         let kind=primitive.kind();
         let index=match kind {PrimitiveKind::Shadow=>self.shadows.len(),PrimitiveKind::Quad=>self.quads.len(),PrimitiveKind::Path=>self.paths.len(),PrimitiveKind::Underline=>self.underlines.len(),PrimitiveKind::MonochromeSprite=>self.monochrome_sprites.len(),PrimitiveKind::SubpixelSprite=>self.subpixel_sprites.len(),PrimitiveKind::PolychromeSprite=>self.polychrome_sprites.len(),PrimitiveKind::Surface=>self.surfaces.len(), PrimitiveKind::NativeView=>self.native_views.len()};
         self.primitive_order.push((source,kind,index));
@@ -502,6 +583,8 @@ impl Scene {
                 }
                 PaintOperation::StartLayer(transform) => self.push_transformed_layer(*transform),
                 PaintOperation::EndLayer => self.pop_layer(),
+                PaintOperation::StartFade(bounds, coverage) => self.push_vertical_fade(*bounds, *coverage),
+                PaintOperation::EndFade => self.pop_vertical_fade(),
                 PaintOperation::StartCssStack(style,isolate)=>{self.begin_css_stacking(*style,*isolate);},
                 PaintOperation::CssStackContent=>self.css_stacking_content(),
                 PaintOperation::EndCssStack=>self.end_css_stacking(),
@@ -512,6 +595,7 @@ impl Scene {
     pub fn finish(&mut self) {
         debug_assert!(self.layer_stack.is_empty(), "unbalanced scene layers");
         debug_assert!(self.scope_is_transform.is_empty(), "unbalanced scene transforms");
+        debug_assert!(self.fade_stack.is_empty(), "unbalanced vertical fades");
         if !self.css_keys.is_empty() {
             let key=|source:usize|self.css_keys.get(&source).cloned().unwrap_or_else(||vec![(source as i64,0,0)]);
             self.primitive_order.sort_by_cached_key(|(source,_,_)|key(*source));
@@ -535,7 +619,7 @@ impl Scene {
             sort_in_place(&mut self.polychrome_sprites,&mut scratch,|p|(p.order,0));
             self.surfaces.sort_by_key(|p|p.order);
             self.primitive_bounds.clear();
-            let mut indices=[0usize;8];
+            let mut indices=[0usize;PrimitiveKind::COUNT];
             for (_,kind,index) in &mut self.primitive_order {
                 *index=indices[*kind as usize];indices[*kind as usize]+=1;
                 macro_rules! batch {($list:expr)=>{{let p=&mut $list[*index];p.order=self.primitive_bounds.insert(p.bounds.intersect(&p.content_mask.bounds),*kind,kind.max_shared_kind());}};}
@@ -570,6 +654,7 @@ impl Scene {
             for (index, sprite) in self.monochrome_sprites.iter().enumerate() {
                 if let Some(animation) = self.animations.get_mut(sprite.animation.0 as usize) {
                     animation.sprite_index = index;
+                    animation.base_color = sprite.color;
                 }
             }
         }
@@ -707,6 +792,8 @@ pub(crate) enum PrimitiveKind {
 }
 
 impl PrimitiveKind {
+    const COUNT: usize = Self::NativeView as usize + 1;
+
     /// We guarantee that overlapping primitives are drawn in paint order.
     /// But, to improve GPU draw batching, the renderer sorts primitives that
     /// share a draw order by kind, then by atlas texture, and only then in
@@ -725,6 +812,8 @@ impl PrimitiveKind {
 
 pub(crate) enum PaintOperation {
     Primitive(Primitive),
+    StartFade(Bounds<ScaledPixels>, fn(f32) -> f32),
+    EndFade,
     StartLayer(Option<PaintTransform>),
     EndLayer,
     StartCssStack(Option<crate::CssStackingStyle>,bool),
@@ -1463,6 +1552,15 @@ pub struct PolychromeSprite {
     pub texture_coordinates: Bounds<f32>,
     /// The element's rounded clip is independent of a contained/repeated tile.
     pub corner_bounds: Bounds<ScaledPixels>,
+    /// Projected corners normalized to `bounds`, in triangle-strip order. Keeping
+    /// them relative preserves the projection when a cached layer moves or scales.
+    #[cfg(not(windows))]
+    pub projected_x: [f32; 4],
+    #[cfg(not(windows))]
+    pub projected_y: [f32; 4],
+    /// Homogeneous weights; zero selects the ordinary axis-aligned sprite path.
+    #[cfg(not(windows))]
+    pub projected_w: [f32; 4],
 }
 
 impl From<PolychromeSprite> for Primitive {
@@ -1577,7 +1675,7 @@ pub struct Dx11SurfaceContext {
 // strictly on the DirectX renderer thread; it never escapes `paint_dx11`.
 unsafe impl Send for Dx11SurfaceContext {}
 
-/// Custom GPU shader / effect hook invoked inline during Windows DX11 scene rendering.
+/// Custom effect hook. DX11 executes inline; other renderers record GPUI primitives.
 pub trait CustomGpuSurface: Send + Sync + Debug {
     /// Returns `true` when the surface reads pixels rendered beneath it (e.g.
     /// Liquid Glass refraction or backdrop blur).
@@ -1598,7 +1696,12 @@ pub trait CustomGpuSurface: Send + Sync + Debug {
     }
 
     /// Executes custom DX11 passes and composites the result onto `ctx.render_target_view`.
+    #[cfg(windows)]
     fn paint_dx11(&self, ctx: &Dx11SurfaceContext) -> anyhow::Result<()>;
+
+    /// Record an effect into the current clipped, transformed paint layer.
+    #[cfg(not(windows))]
+    fn paint_gpui(&self, window: &mut crate::Window, bounds: Bounds<Pixels>, corners: Corners<Pixels>);
 }
 
 /// Content backing a Windows [`PaintSurface`] primitive.
@@ -1616,16 +1719,26 @@ pub enum WindowsSurfaceSource {
     Custom(Arc<dyn CustomGpuSurface>),
 }
 
+/// Content backing a [`PaintSurface`] primitive outside of Windows.
+#[cfg(not(target_os = "windows"))]
+#[derive(Clone, Debug)]
+pub enum PaintSurfaceSource {
+    /// A video frame.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    CoreVideo(objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>),
+    /// An effect computed from the pixels already painted below the surface.
+    Backdrop(crate::PaintBackdrop),
+}
+
 #[derive(Clone, Debug)]
 #[allow(missing_docs)]
 pub struct PaintSurface {
     pub order: DrawOrder,
     pub bounds: Bounds<ScaledPixels>,
     pub content_mask: ContentMask<ScaledPixels>,
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    pub image_buffer: objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>,
-    #[cfg(target_os = "windows")]
     pub corner_radii: Corners<ScaledPixels>,
+    #[cfg(not(target_os = "windows"))]
+    pub source: PaintSurfaceSource,
     #[cfg(target_os = "windows")]
     pub source: WindowsSurfaceSource,
 }

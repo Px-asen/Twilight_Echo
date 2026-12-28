@@ -1,8 +1,8 @@
-//! The pinned `com.twilightecho.provider.kugou` (`0.3.0`) provider keeps its account, catalog
+//! The pinned `com.twilightecho.provider.kugou` releases in [`PINS`] keep its account, catalog
 //! and playback logic; its KuGouMusicApi recipes run in the confined JS runtime instead of
 //! starting a Node loopback server (with optional loopback `externalBaseUrl` forwarding).
 //!
-//! ## Capability & Credential Boundaries (`kugou-0.3.0`)
+//! ## Capability & Credential Boundaries
 //!
 //! All provider routes (except `checkLogin` and `logout`) require user disclaimer consent
 //! (`disclaimer === "kugoumusic-v1"`).
@@ -17,6 +17,8 @@
 //!   - `fetchRecommendPlaylists` / `fetchDiscoveryPlaylists` (`gateway.kugou.com/v2/special_recommend`)
 //!   - `fetchRecommendSongs` (`daily`: `/everyday_song_recommend`; `rising`: `/openapi/kmr/v2/rank/audio`)
 //!   - `fetchPersonalFm` (`gateway.kugou.com/v2/personal_recommend`)
+//!   - `fetchArtistTopSongs` / `fetchArtistAlbums` / `fetchArtistIntro` / `fetchAlbumTracks`
+//!     (0.4.2; `gateway.kugou.com`, see [`Provider::api`])
 //!   - `getLyrics` (`lyrics.kugou.com/v1/search` + `/download`, KRC XOR + zlib decode)
 //! - **Strictly Authenticated** (require live user `token` + non-zero `userid`):
 //!   - `getPlaybackUrl` (`gateway.kugou.com/v5/url` + quality ladder -> `GrantedMedia`)
@@ -37,14 +39,17 @@ pub(super) mod external;
 #[cfg(any(test, feature = "provider-fixtures"))]
 #[path = "official_kugou_fixture.rs"]
 pub(super) mod fixture;
+pub(crate) const ID: &str = "com.twilightecho.provider.kugou";
+pub(crate) const PINS: &[(&str, &str)] = &[
+    ("0.3.0", "eba0429af28bd7974b474e97a9ebb65eab22fca6b5bbd576daaac8bfe8016203"),
+    ("0.4.2", "76adac7c61b9ecb4f5550b9738af3de1abe29ef1ba7c8f03015683691d97928f"),
+];
 pub(super) fn entry(m: &TwilightPluginManifest, root: &Path) -> Result<Option<Entry>> {
-    let Some((path, mut s)) = super::official_transport::pinned_entry(
-        m,
-        root,
-        "com.twilightecho.provider.kugou",
-        "0.3.0",
-        "eba0429af28bd7974b474e97a9ebb65eab22fca6b5bbd576daaac8bfe8016203",
-    )?
+    let Some(&(version, digest)) = PINS.iter().find(|(v, _)| *v == m.version) else {
+        return Ok(None);
+    };
+    let Some((path, mut s)) =
+        super::official_transport::pinned_entry(m, root, ID, version, digest)?
     else {
         return Ok(None);
     };
@@ -222,9 +227,14 @@ mod tests {
     use serde_json::json;
     #[tokio::test]
     async fn original_consent_search_qr_library_playback_lyrics_and_logout() {
+        for (version, _) in super::PINS {
+            check_release(version).await;
+        }
+    }
+    async fn check_release(version: &str) {
         let t = tempfile::tempdir().unwrap();
         super::super::official_bili_fixture::install_pinned(
-            "kugou-0.3.0",
+            &format!("kugou-{version}"),
             &t.path().join("bundled/kugou"),
         )
         .unwrap();
@@ -301,6 +311,23 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(result["items"][0][field], value, "{result}");
+        }
+        if version != "0.3.0" {
+            let call = |method, id_value| {
+                let p = &p;
+                async move { p.invoke_provider(id, src, method, &[json!(id_value)], None).await }
+            };
+            let songs = call("fetchArtistTopSongs", "41").await.unwrap();
+            assert_eq!(songs[0]["title"], "月光练习曲", "{songs}");
+            assert_eq!(songs[0]["artists"][0]["id"], "41");
+            // Two pages: the second must be requested and appended.
+            let albums = call("fetchArtistAlbums", "41").await.unwrap();
+            assert_eq!(albums.as_array().unwrap().len(), 51, "{albums}");
+            assert_eq!(albums[50]["name"], "原生测试集 50");
+            let tracks = call("fetchAlbumTracks", "9").await.unwrap();
+            assert_eq!(tracks[0]["albumId"], "9", "{tracks}");
+            assert_eq!(call("fetchArtistIntro", "41").await.unwrap(), "回声实验室简介");
+            assert!(call("fetchArtistIntro", "not-an-id").await.is_err());
         }
         // Use a previously registered test device. Device enrollment's encrypted roundtrip is
         // covered by the JS transport test, since the fixture does not own the service RSA key.
@@ -480,6 +507,19 @@ mod tests {
             !Provider::Kugou
                 .media(&Url::parse("https://kugou.com.example.org/audio.flac").unwrap())
         );
+        // Some KuGou CDN hosts serve no valid certificate; only this provider may read them plainly.
+        let plain = Url::parse("http://fs.youthandroid.kugou.com/audio.mp3").unwrap();
+        assert!(Provider::Kugou.media(&plain));
+        assert!(!Provider::Kugou.credentials(&plain) && !Provider::Kugou.api(&plain));
+        for denied in [
+            "http://fs.youthandroid.kugou.com:8080/audio.mp3",
+            "http://user:pass@fs.youthandroid.kugou.com/audio.mp3",
+            "http://kugou.com.example.org/audio.mp3",
+        ] {
+            assert!(!Provider::Kugou.media(&Url::parse(denied).unwrap()), "{denied}");
+        }
+        let plain = Url::parse("http://dl.stream.qqmusic.qq.com/audio.mp3").unwrap();
+        assert!(!Provider::QqMusic.media(&plain) && !Provider::QqMusic.credentials(&plain));
         assert!(super::decode_krc("bm90LWtyYw==").is_err());
     }
 }

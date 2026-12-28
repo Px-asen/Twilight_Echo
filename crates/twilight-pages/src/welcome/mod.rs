@@ -1,10 +1,9 @@
 //! Welcome and setup, as one continuous experience.
 //!
-//! The window frosts over, the wordmark writes itself across the glass, then glides up to make
-//! room for the first question: which interface to use. The app behind the glass follows the
-//! selection as it changes, so the choice previews itself before it is confirmed.
+//! The wordmark glides up to make room for the interface choice. The welcome has its own
+//! theme-tinted background, independent of any optical materials enabled in the app.
 //!
-//! On a fresh install, or when replayed from Settings, the same glass then carries the setup
+//! On a fresh install, or when replayed from Settings, the same background carries the setup
 //! chapters. The wordmark docks into a quiet rail of chapter names and each chapter slides in
 //! beside it. Appearance changes land on the app underneath straight away; the glass recolours
 //! itself with the theme, and a newly chosen accent drops into it like dye. The last chapter
@@ -22,19 +21,22 @@ use gpui::{
     AnyElement, App, Bounds, BoxShadow, ClickEvent, Context, ContentMask, Element, ElementId, EventEmitter,
     FocusHandle, Focusable, FontWeight, GlobalElementId, Hsla, InspectorElementId, InteractiveElement, IntoElement,
     KeyDownEvent, LayoutId, MouseButton, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Task, Window, WindowControlArea, WindowsSurfaceSource, canvas, div,
+    StatefulInteractiveElement, Styled, Task, Window, WindowControlArea, canvas, div,
     linear_color_stop, linear_gradient, point, prelude::FluentBuilder, px, rgb, svg,
 };
 use std::{
     cell::Cell,
     collections::HashMap,
     rc::Rc,
-    sync::Arc,
     time::{Duration, Instant},
 };
 use twilight_core::onboarding::Scene;
+use twilight_gpu_fx::backdrop_blur::BackdropBlurCache;
+#[cfg(windows)]
+use std::sync::Arc;
+#[cfg(windows)]
 use twilight_gpu_fx::{
-    backdrop_blur::{BackdropBlurCache, BackdropBlurSurface},
+    backdrop_blur::BackdropBlurSurface,
     lyric_viewport_mask::GroupOpacitySurface,
 };
 use twilight_ui::{ActiveLocaleState, ActiveThemeState, CubicBezier, UiLocale, l, surface_motion::WindowMotionExt};
@@ -1622,44 +1624,59 @@ fn paint_stage(w: &mut Window, b: Bounds<Pixels>, s: Stage, caches: &veil::Cache
 /// The window's own caption, since the glass covers the title bar: drag anywhere along the top,
 /// and the three buttons hand their clicks to the system.
 fn caption(w: &Window, tone: Tone, leave: f32) -> impl IntoElement {
-    use twilight_shell::title_bar::{TITLEBAR_CONTROL_HEIGHT_PX as H, TITLEBAR_CONTROL_WIDTH_PX as W};
-    const MIN: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1"><path d="M2 8.5h12"/></svg>"#;
-    const MAX: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1"><rect x="2.5" y="2.5" width="11" height="11"/></svg>"#;
-    const RESTORE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1"><path d="M4.5 4.5v-2h9v9h-2M2.5 4.5h9v9h-9Z"/></svg>"#;
-    const CLOSE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1"><path d="m2.5 2.5 11 11m0-11-11 11"/></svg>"#;
-    let ink = tone.ink.opacity(0.72 * (1. - leave));
-    let hover = mix(gpui::black().opacity(0.06), gpui::white().opacity(0.08), tone.night);
-    let button = |id: &'static str, icon: &'static [u8], area: WindowControlArea, close: bool| {
-        div()
-            .id(id)
-            .group(id)
-            .w(px(W))
-            .h(px(H))
-            .flex()
-            .items_center()
-            .justify_center()
-            .window_control_area(area)
-            .hover(move |s| s.bg(if close { rgb(0xc42b1c).into() } else { hover }))
-            .child(
-                svg()
-                    .data(icon)
-                    .size(px(16.))
-                    .text_color(ink)
-                    .when(close, |s| s.group_hover(id, |s| s.text_color(gpui::white()))),
-            )
-    };
-    div()
+    use twilight_shell::title_bar::TITLEBAR_CONTROL_HEIGHT_PX as H;
+    let bar = div()
         .absolute()
         .top_0()
         .left_0()
         .w_full()
         .h(px(H))
         .flex()
-        .flex_row()
-        .child(div().id("welcome-drag").flex_1().h_full().window_control_area(WindowControlArea::Drag))
-        .child(button("welcome-min", MIN, WindowControlArea::Min, false))
-        .child(button("welcome-max", if w.is_maximized() { RESTORE } else { MAX }, WindowControlArea::Max, false))
-        .child(button("welcome-close", CLOSE, WindowControlArea::Close, true))
+        .flex_row();
+    let drag = div()
+        .id("welcome-drag")
+        .flex_1()
+        .h_full()
+        .window_control_area(WindowControlArea::Drag);
+    // macOS keeps its native traffic lights; only Windows/Linux draw caption buttons here.
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (w, tone, leave);
+        bar.child(drag)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        use twilight_shell::title_bar::TITLEBAR_CONTROL_WIDTH_PX as W;
+        const MIN: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1"><path d="M2 8.5h12"/></svg>"#;
+        const MAX: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1"><rect x="2.5" y="2.5" width="11" height="11"/></svg>"#;
+        const RESTORE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1"><path d="M4.5 4.5v-2h9v9h-2M2.5 4.5h9v9h-9Z"/></svg>"#;
+        const CLOSE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1"><path d="m2.5 2.5 11 11m0-11-11 11"/></svg>"#;
+        let ink = tone.ink.opacity(0.72 * (1. - leave));
+        let hover = mix(gpui::black().opacity(0.06), gpui::white().opacity(0.08), tone.night);
+        let button = |id: &'static str, icon: &'static [u8], area: WindowControlArea, close: bool| {
+            div()
+                .id(id)
+                .group(id)
+                .w(px(W))
+                .h(px(H))
+                .flex()
+                .items_center()
+                .justify_center()
+                .window_control_area(area)
+                .hover(move |s| s.bg(if close { rgb(0xc42b1c).into() } else { hover }))
+                .child(
+                    svg()
+                        .data(icon)
+                        .size(px(16.))
+                        .text_color(ink)
+                        .when(close, |s| s.group_hover(id, |s| s.text_color(gpui::white()))),
+                )
+        };
+        bar.child(drag)
+            .child(button("welcome-min", MIN, WindowControlArea::Min, false))
+            .child(button("welcome-max", if w.is_maximized() { RESTORE } else { MAX }, WindowControlArea::Max, false))
+            .child(button("welcome-close", CLOSE, WindowControlArea::Close, true))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1746,22 +1763,26 @@ impl Element for Posed {
         if clip.is_empty() {
             return;
         }
+        #[cfg(windows)]
         let cache = self.cache.clone();
         w.with_content_mask(Some(ContentMask { bounds: clip }), |w| {
-            if p.blur <= 0.05 {
+            if !cfg!(windows) || p.blur <= 0.05 {
                 w.paint_opacity_layer(p.alpha, |w| {
                     w.paint_transformed_layer(center, p.scale, offset, |w| child.paint(w, cx))
                 });
                 return;
             }
+            #[cfg(windows)]
+            {
             let [begin, end] = GroupOpacitySurface::filtered_pair(p.alpha);
             let blur = BackdropBlurSurface::new(p.blur * w.scale_factor(), cache).clamp_to_bounds(true);
             w.paint_transformed_layer(Point::default(), 1., Point::default(), |w| {
-                w.paint_surface(clip, WindowsSurfaceSource::Custom(begin));
+                twilight_ui::paint_gpu_surface(w, clip, Default::default(), begin);
                 w.paint_transformed_layer(center, p.scale, offset, |w| child.paint(w, cx));
-                w.paint_surface(clip, WindowsSurfaceSource::Custom(Arc::new(blur)));
-                w.paint_surface(clip, WindowsSurfaceSource::Custom(end));
+                twilight_ui::paint_gpu_surface(w, clip, Default::default(), Arc::new(blur));
+                twilight_ui::paint_gpu_surface(w, clip, Default::default(), end);
             });
+            }
         });
     }
 }

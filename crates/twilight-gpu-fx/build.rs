@@ -18,6 +18,8 @@ struct ShaderEntry {
 
 const SHADERS: &[ShaderEntry] = &[
     ShaderEntry { file:"shaders/welcome_sky.hlsl", entry:"welcome_sky_ps", target:"ps_4_1", const_name:"WELCOME_SKY_PS" },
+    ShaderEntry { file: "shaders/cover_drift.hlsl", entry: "cover_drift_scene_ps", target: "ps_4_1", const_name: "COVER_DRIFT_SCENE_PS" },
+    ShaderEntry { file: "shaders/cover_drift.hlsl", entry: "cover_drift_present_ps", target: "ps_4_1", const_name: "COVER_DRIFT_PRESENT_PS" },
     ShaderEntry { file: "shaders/cover_mipmap.hlsl", entry: "cover_mipmap_vs", target: "vs_4_1", const_name: "COVER_MIPMAP_VS" },
     ShaderEntry { file: "shaders/cover_mipmap.hlsl", entry: "cover_mipmap_ps", target: "ps_4_1", const_name: "COVER_MIPMAP_PS" },
     ShaderEntry { file: "shaders/lyric_viewport_mask.hlsl", entry: "lyric_viewport_mask_ps", target: "ps_4_1", const_name: "LYRIC_VIEWPORT_MASK_PS" },
@@ -182,6 +184,21 @@ const SHADERS: &[ShaderEntry] = &[
 ];
 
 fn main() {
+    let target = std::env::var("CARGO_CFG_TARGET_OS").unwrap();
+    if matches!(target.as_str(), "linux" | "macos") {
+        println!("cargo:rerun-if-changed=src/mv_video/decoder.c");
+        let mut build = cc::Build::new();
+        for name in ["libavformat", "libavcodec", "libavutil", "libswscale"] {
+            let pkg = pkg_config::probe_library(name)
+                .unwrap_or_else(|e| panic!("FFmpeg development package {name} required: {e}"));
+            build.includes(pkg.include_paths);
+        }
+        build.file("src/mv_video/decoder.c").compile("twilight_movie");
+        return;
+    }
+    if target != "windows" {
+        return;
+    }
     println!("cargo:rerun-if-changed=build.rs");
     for shader in SHADERS {
         println!("cargo:rerun-if-changed={}", shader.file);
@@ -262,6 +279,7 @@ fn find_fxc_compiler() -> String {
         }
     }
 
+    #[cfg(windows)]
     if let Ok(Some(path)) = find_latest_windows_sdk_binary("fxc.exe")
         && path.exists()
     {
@@ -271,6 +289,7 @@ fn find_fxc_compiler() -> String {
     panic!("Failed to locate fxc.exe; ensure Windows SDK bin path or GPUI_FXC_PATH is set");
 }
 
+#[cfg(windows)]
 fn find_latest_windows_sdk_binary(
     binary: &str,
 ) -> Result<Option<PathBuf>, Box<dyn std::error::Error>> {

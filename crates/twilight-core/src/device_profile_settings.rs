@@ -150,10 +150,9 @@ impl NamedProfile {
                 "Software volume ceiling must be between 0 and 100%",
             )));
         }
-        if !matches!(
-            self.backend,
-            OutputBackend::Wasapi | OutputBackend::Coreaudio
-        ) {
+        if self.backend == OutputBackend::Alsa {
+            self.exclusive_mode = tae::types::alsa_direct(&self.stable_device_id);
+        } else if !matches!(self.backend, OutputBackend::Wasapi | OutputBackend::Coreaudio) {
             self.exclusive_mode = false
         }
         self.processing.dsd_route = json!(self.processing.route());

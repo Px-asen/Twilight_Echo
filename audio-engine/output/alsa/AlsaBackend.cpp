@@ -115,12 +115,6 @@ bool isNativeDsdRequest(const AudioFormat& requested) {
          requested.sampleRate >= 2822400;
 }
 
-// Advertised Native DSD rates for a direct hw: device (DSD64/128/256/512, 44.1k family).
-const std::vector<int>& nativeDsdAdvertisedRates() {
-  static const std::vector<int> rates = {2822400, 5644800, 11289600, 22579200};
-  return rates;
-}
-
 std::string nativeDsdRuntimeStateName(NativeDsdRuntimeFactState state) {
   switch (state) {
     case NativeDsdRuntimeFactState::Candidate:
@@ -161,6 +155,7 @@ struct AlsaBackend::Impl {
   AudioFormat outputFormat;
   OutputInfo outputInfo;
   DopRuntimeFacts dopRuntimeFacts;
+  std::atomic<DopRuntimeFactState> dopWriteState{DopRuntimeFactState::Unsupported};
   OutputInfo::Diagnostics diagnostics;
   std::string deviceId = "default";
   std::string deviceName = "ALSA default";
@@ -436,19 +431,40 @@ struct AlsaBackend::Impl {
 
   void renderLoop() {
     RenderCallback renderCallback;
+    TypedRenderCallback renderTyped;
+    AudioFormat format;
     int channels = 0;
     uint64_t frames = 0;
     {
       std::lock_guard snapshotLock(mutex);
       renderCallback = callback;
+      renderTyped = typedCallback;
+      format = outputFormat;
       channels = std::max(1, outputFormat.channelCount);
       frames = std::max<uint64_t>(1, periodSize);
     }
 
     const size_t frameCount = static_cast<size_t>(frames);
+    uint8_t expectedMarker = 0;
     while (running.load()) {
-      alsa::renderFloatPeriodWithTailSilenceNoResize(renderScratch, frameCount, channels, renderCallback);
-      pack(renderScratch.data(), frameCount, channels);
+      PcmBlock block{format, packedScratch.data(), frameCount, packedScratch.size()};
+      const size_t rendered = renderTyped ? std::min(frameCount, renderTyped(block)) : 0;
+      if (format.dopEncoded) {
+        if (rendered != frameCount || !validDopMarkers(packedScratch.data(), frameCount, channels,
+                                                             audioSampleFormatBytes(format.sampleFormat), expectedMarker)) {
+          dopWriteState.store(DopRuntimeFactState::Mismatch);
+          queueWriteRecoveryFromRenderThread(kAlsaErrEinval, RenderLoopKind::Float, "ALSA DoP marker mismatch");
+          break;
+        }
+      } else if (rendered == 0) {
+        alsa::renderFloatPeriodWithTailSilenceNoResize(renderScratch, frameCount, channels, renderCallback);
+        pack(renderScratch.data(), frameCount, channels);
+      } else if (rendered < frameCount) {
+        std::fill(packedScratch.begin() + rendered * bytesPerFrame, packedScratch.end(), 0);
+      }
+      if (pcmFormat == AlsaPcmFormat::S24Le) {
+        alsa::alignS24Le(packedScratch.data(), frameCount * static_cast<size_t>(channels));
+      }
 
       int64_t offset = 0;
       while (running.load() && offset < static_cast<int64_t>(frames)) {
@@ -457,6 +473,9 @@ struct AlsaBackend::Impl {
         const int64_t written = host->writei(packedScratch.data() + byteOffset, remaining);
         if (written > 0) {
           offset += written;
+          if (format.dopEncoded && offset == static_cast<int64_t>(frames)) {
+            dopWriteState.store(DopRuntimeFactState::Proven);
+          }
           continue;
         }
         queueWriteRecoveryFromRenderThread(
@@ -537,6 +556,7 @@ struct AlsaBackend::Impl {
     outputFormat = {};
     outputInfo = {};
     dopRuntimeFacts = {};
+    dopWriteState = DopRuntimeFactState::Unsupported;
     nativeDsdFacts = {};
     dsdMode = false;
     dsdPhysWidthBits = 0;
@@ -574,6 +594,17 @@ bool AlsaBackend::open(const std::string& deviceId, const AudioFormat& requested
 
   impl_->deviceId = Impl::normalizeDeviceId(deviceId);
   impl_->deviceName = "ALSA " + impl_->deviceId;
+  const bool directHw = Impl::isDirectHwDevice(impl_->deviceId);
+  const bool nativeDsd = isDsdSampleFormat(requestedFormat.sampleFormat);
+  const bool dop = requestedFormat.dopEncoded;
+  if ((nativeDsd || dop) && !directHw) {
+    if (error) *error = "ALSA Native DSD / DoP 需要 hw: 直连设备";
+    return false;
+  }
+  if ((nativeDsd && !isNativeDsdRequest(requestedFormat)) || (dop && !isDopCarrierFormat(requestedFormat))) {
+    if (error) *error = "ALSA DSD 输出格式无效";
+    return false;
+  }
 
   int code = impl_->host ? impl_->host->pcmOpen(impl_->deviceId, true) : -1;
   // PipeWire 主机上 ALSA "default" 常被 dmix 配置破坏（snd_pcm_open 返回 ENOENT）。
@@ -610,14 +641,30 @@ bool AlsaBackend::open(const std::string& deviceId, const AudioFormat& requested
 
   const auto candidates = Impl::candidatesFor(requestedFormat);
   const Impl::FormatCandidate* selected = nullptr;
-  for (const auto& candidate : candidates) {
-    if (impl_->host->hwParamsTestFormat(candidate.alsaFormat) == 0) {
-      selected = &candidate;
-      break;
+  if (directHw) {
+    for (const auto& candidate : candidates) {
+      if (dop && !isDopCarrierSampleFormat(candidate.sampleFormat)) continue;
+      const int divisor = nativeDsd ? dsdPhysWidthBits(candidate.alsaFormat) : 1;
+      if (divisor > 0 && requestedFormat.sampleRate % divisor == 0 &&
+          impl_->host->supportsExactFormat(candidate.alsaFormat, requestedFormat.sampleRate / divisor,
+                                           requestedFormat.channelCount)) {
+        selected = &candidate;
+        break;
+      }
+    }
+  }
+  if (!selected && !nativeDsd && !dop) {
+    for (const auto& candidate : candidates) {
+      if (impl_->host->hwParamsTestFormat(candidate.alsaFormat) == 0) {
+        selected = &candidate;
+        break;
+      }
     }
   }
   if (!selected) {
-    if (error) *error = "ALSA 设备没有可用的 PCM 输出格式";
+    if (error) *error = nativeDsd ? "ALSA 设备不支持请求的 Native DSD 时钟或声道数" :
+                        dop ? "DoP carrier mismatch: ALSA hw: exact int24 format unavailable" :
+                              "ALSA 设备没有可用的 PCM 输出格式";
     close();
     return false;
   }
@@ -674,14 +721,27 @@ bool AlsaBackend::open(const std::string& deviceId, const AudioFormat& requested
     return false;
   }
 
-  impl_->host->hwParamsGetRate(&rate, &dir);
-  impl_->host->hwParamsGetChannels(&channels);
-  impl_->host->hwParamsGetPeriodSize(&period, &dir);
-  impl_->host->hwParamsGetBufferSize(&buffer);
+  if (impl_->host->hwParamsGetRate(&rate, &dir) < 0 || rate == 0 ||
+      impl_->host->hwParamsGetChannels(&channels) < 0 || channels == 0 ||
+      impl_->host->hwParamsGetPeriodSize(&period, &dir) < 0 || period == 0 ||
+      impl_->host->hwParamsGetBufferSize(&buffer) < 0 || buffer < period) {
+    if (error) *error = "无法确认 ALSA 设备的实际输出参数";
+    close();
+    return false;
+  }
+  if ((dsdSelected || dop) && (static_cast<int64_t>(rate) * (dsdSelected ? physWidthBits : 1) != requestedFormat.sampleRate ||
+                               channels != static_cast<unsigned>(requestedFormat.channelCount))) {
+    if (error) *error = dop ? "DoP carrier mismatch: ALSA hw: rate or channels changed" :
+                              "ALSA Native DSD 实际时钟或声道数不匹配";
+    close();
+    return false;
+  }
   impl_->periodSize = std::max<uint64_t>(1, period);
   impl_->bufferSize = std::max<uint64_t>(impl_->periodSize, buffer);
   impl_->pcmFormat = selected->alsaFormat;
-  impl_->outputFormat.sampleRate = static_cast<int>(rate);
+  // The pipeline counts DSD bits; only ALSA periods and latency use packed transport frames.
+  impl_->outputFormat.sampleRate = dsdSelected ? requestedFormat.sampleRate : static_cast<int>(rate);
+  impl_->outputFormat.dopEncoded = dop;
   impl_->outputFormat.channelCount = static_cast<int>(channels);
   impl_->outputFormat.bitDepth = selected->bitDepth;
   impl_->outputFormat.sampleFormat = selected->sampleFormat;
@@ -698,12 +758,17 @@ bool AlsaBackend::open(const std::string& deviceId, const AudioFormat& requested
     impl_->dsdRepack.resize(periodFrames * impl_->bytesPerFrame);
   }
 
-  impl_->host->swParamsConfigure(impl_->periodSize, impl_->periodSize);
+  code = impl_->host->swParamsConfigure(impl_->periodSize, impl_->periodSize);
+  if (code < 0) {
+    if (error) *error = impl_->alsaError("无法应用 ALSA sw params", code);
+    close();
+    return false;
+  }
 
-  const bool directHw = Impl::isDirectHwDevice(impl_->deviceId);
-  const bool formatMatched = exactFormatMatch(requestedFormat, impl_->outputFormat);
+  const bool formatMatched = exactFormatMatch(requestedFormat, impl_->outputFormat) ||
+      pcmFormatsSemanticallyMatch(requestedFormat, impl_->outputFormat);
   const bool supportsOutputPerfect = directHw && formatMatched;
-  const double sampleRate = impl_->outputFormat.sampleRate > 0 ? static_cast<double>(impl_->outputFormat.sampleRate) : 0.0;
+  const double sampleRate = static_cast<double>(rate);
 
   impl_->outputInfo = {};
   impl_->outputInfo.exclusive = directHw;
@@ -756,7 +821,7 @@ bool AlsaBackend::open(const std::string& deviceId, const AudioFormat& requested
     impl_->nativeDsdFacts.actualDsdRate = static_cast<int>(rate) * physWidthBits;
     impl_->nativeDsdFacts.channelCount = impl_->outputFormat.channelCount;
     impl_->nativeDsdFacts.explicitlyCapable = true;
-    impl_->nativeDsdFacts.advertisedSampleRates = nativeDsdAdvertisedRates();
+    impl_->nativeDsdFacts.advertisedSampleRates = {impl_->nativeDsdFacts.actualDsdRate};
     impl_->nativeDsdFacts.reason =
         "ALSA hw: device accepted a DSD format via hw_params_test_format; awaiting first writei";
   } else if (impl_->dsdMode) {
@@ -788,6 +853,13 @@ bool AlsaBackend::open(const std::string& deviceId, const AudioFormat& requested
       requestedFormat,
       impl_->outputFormat,
       directHw ? "ALSA direct path does not provide explicit DoP runtime proof" : Impl::pluginPathReason(impl_->deviceId));
+  if (dop) {
+    impl_->dopRuntimeFacts.state = DopRuntimeFactState::Candidate;
+    impl_->dopRuntimeFacts.explicitlyCapable = true;
+    impl_->dopRuntimeFacts.reason = "ALSA hw: awaiting a complete DoP carrier write";
+    impl_->dopWriteState = DopRuntimeFactState::Candidate;
+    impl_->outputInfo.supportsOutputPerfect = false;
+  }
 
   return true;
 }
@@ -809,13 +881,14 @@ bool AlsaBackend::start(RenderCallback callback, OutputEventCallback eventCallba
     if (error) *error = "ALSA 后端已在运行";
     return false;
   }
-  if (impl_->dsdMode) {
-    if (error) *error = "Native DSD ALSA output requires the typed render path; refusing float fallback silence";
+  if (impl_->dsdMode || impl_->outputFormat.dopEncoded) {
+    if (error) *error = "ALSA DSD / DoP output requires the typed render path";
     return false;
   }
   {
     std::lock_guard lock(impl_->mutex);
     impl_->callback = std::move(callback);
+    impl_->typedCallback = nullptr;
     impl_->eventCallback = std::move(eventCallback);
   }
   const int code = impl_->host->prepare();
@@ -844,6 +917,12 @@ bool AlsaBackend::startTyped(
     if (error) *error = "ALSA 后端已在运行";
     return false;
   }
+  if ((impl_->dsdMode || impl_->outputFormat.dopEncoded) && !callback) {
+    if (error) *error = "ALSA DSD / DoP output requires a typed callback";
+    return false;
+  }
+  if (impl_->outputFormat.dopEncoded) impl_->dopWriteState = DopRuntimeFactState::Candidate;
+  impl_->dsdWriteProven = false;
   {
     std::lock_guard lock(impl_->mutex);
     impl_->typedCallback = std::move(callback);
@@ -860,7 +939,7 @@ bool AlsaBackend::startTyped(
   impl_->running = true;
   impl_->launchRecoveryThread();
   // DSD bypasses float: use the typed render loop that writes raw DSD bytes via writei.
-  // PCM falls back to the float render loop.
+  // The PCM loop supports both typed passthrough and processed float output.
   if (impl_->dsdMode) {
     impl_->launchRenderThread(AlsaBackend::Impl::RenderLoopKind::Typed);
   } else {
@@ -902,6 +981,9 @@ AudioFormat AlsaBackend::outputFormat() const {
 OutputInfo AlsaBackend::outputInfo() const {
   std::lock_guard lock(impl_->mutex);
   OutputInfo info = impl_->outputInfo;
+  if (impl_->outputFormat.dopEncoded) {
+    info.supportsOutputPerfect = impl_->dopWriteState.load() == DopRuntimeFactState::Proven;
+  }
   NativeDsdRuntimeFacts facts = impl_->nativeDsdFacts;
   if (impl_->dsdWriteProven.load() && facts.state == NativeDsdRuntimeFactState::Candidate) {
     facts.state = NativeDsdRuntimeFactState::Proven;
@@ -922,7 +1004,13 @@ OutputInfo AlsaBackend::outputInfo() const {
 
 DopRuntimeFacts AlsaBackend::dopRuntimeFacts() const {
   std::lock_guard lock(impl_->mutex);
-  return impl_->dopRuntimeFacts;
+  auto facts = impl_->dopRuntimeFacts;
+  if (impl_->outputFormat.dopEncoded) {
+    facts.state = impl_->dopWriteState.load();
+    if (facts.state == DopRuntimeFactState::Proven) facts.reason = "ALSA hw: wrote a verified DoP carrier period";
+    if (facts.state == DopRuntimeFactState::Mismatch) facts.reason = "ALSA hw: invalid or incomplete DoP markers";
+  }
+  return facts;
 }
 
 NativeDsdRuntimeFacts AlsaBackend::nativeDsdRuntimeFacts() const {

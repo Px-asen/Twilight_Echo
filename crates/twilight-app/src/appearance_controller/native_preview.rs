@@ -6,6 +6,7 @@ mod camera_rulers;
 mod canvas_edit;
 #[path = "native_player.rs"]
 mod native_player;
+#[cfg(windows)]
 #[path = "preview_window.rs"]
 mod preview_window;
 #[path = "workshop_settings_preview.rs"]
@@ -194,6 +195,7 @@ impl NativePreview {
                 }
                 Err(_) => return,
             };
+            #[cfg(windows)]
             if let Some((handle, scale)) = resize {
                 // SetWindowPos must run off the UI thread, since WM_SIZE synchronously
                 // returns into GPUI. Explicit no-activate flags preserve the user's window.
@@ -312,9 +314,17 @@ impl NativePreview {
             {
                 return Ok(None);
             }
-            let hwnd = crate::capture::extract_window_hwnd(window)
-                .ok_or_else(|| anyhow::anyhow!("预览渲染窗口句柄不可用"))?;
-            Ok(Some((hwnd.0 as usize, scale)))
+            #[cfg(windows)]
+            {
+                let hwnd = crate::capture::extract_window_hwnd(window)
+                    .ok_or_else(|| anyhow::anyhow!("预览渲染窗口句柄不可用"))?;
+                Ok(Some((hwnd.0 as usize, scale)))
+            }
+            #[cfg(unix)]
+            {
+                window.resize(gpui::size(gpui::px(source_width), gpui::px(source_height)));
+                Ok(None)
+            }
         })?
     }
 
@@ -834,7 +844,7 @@ fn scene_model(key: &SceneKey, theme: &ActiveThemeState) -> ShellViewModel {
         .apply_shell(&mut model, preset.default_player_bar_mode);
     model.player_bar_materials = Some(key.bar.materials.clone());
     model.player_bar_visibility = twilight_shell::player_bar::PlayerBarVisibility::Visible;
-    model.liquid_glass_chrome = key.workshop_surface.is_none() && preset.use_liquid_glass_chrome;
+    model.liquid_glass_chrome = key.workshop_surface.is_none() && theme.liquid_glass.playbar_enabled;
     model.playback.track_id = Some("appearance-sample-0".into());
     model.playback.title = twilight_core::pick(key.locale, "夜空中的旋律", "Midnight Melody").into();
     model.playback.artist = twilight_core::pick(key.locale, "示例歌手", "Sample Artist").into();
@@ -1205,6 +1215,13 @@ pub(super) fn render(
     let orbit = actions.on_update_camera.clone();
     let zoom = orbit.clone();
     let error = s.error.clone();
+    let preview_frame = if let Some(message) = &error {
+        Some(Err(message.clone()))
+    } else if !s.full.is_empty() && s.captured_generation == s.generation && !moving {
+        Some(Ok(()))
+    } else {
+        None
+    };
     if cx
         .try_global::<twilight_ui::audit::NativeUiAudit>()
         .is_some()
@@ -1434,7 +1451,12 @@ pub(super) fn render(
                     *capture_bounds.borrow_mut() = b;
                     twilight_ui::audit::record("appearance-preview-stage".into(), vec![b], cx);
                 },
-                |_, _, _, _| {},
+                move |bounds, _, _, cx| {
+                    use super::super::tour::PreviewFrame;
+                    if !bounds.is_empty() && cx.try_global::<PreviewFrame>().is_some() {
+                        cx.global_mut::<PreviewFrame>().0 = preview_frame;
+                    }
+                },
             )
             .absolute()
             .inset_0(),

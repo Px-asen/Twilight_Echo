@@ -65,6 +65,8 @@ impl TwilightDesktopApp {
         self.tick_shell_notices(cx);
         wallpaper_movie::webview_experience::tick(self, window, cx);
         self.tick_wallpaper_movie(cx);
+        #[cfg(target_os = "macos")]
+        self.sync_wallpaper_page(window, cx);
         if !self.is_tour_mode
             && let Some(rt) = self.runtime.as_ref()
             && (self.dynamic_island_win.is_some() || rt.experience_host().overlay_visible())
@@ -245,7 +247,9 @@ impl TwilightDesktopApp {
         cx: &mut Context<Self>,
     ) {
         let page = self.playing_music.read(cx);
-        let active = self.shell.read(cx).model.window.immersive && !page.model.visualizer_open;
+        let active = self.shell.read(cx).model.window.immersive
+            && !page.model.visualizer_open
+            && !page.shows_apple_page();
         if active
             || self.movie.has_surface_work()
             || self.shell.read(cx).model.window.mv_cinema_active
@@ -313,7 +317,8 @@ impl TwilightDesktopApp {
     ) {
         let geometry =
             twilight_shell::player_bar::resolve_player_bar_geometry(&self.shell.read(cx).model);
-        let reserve = if geometry.presentation.hidden {
+        let own_chrome = self.shell.read(cx).model.window.page_owns_chrome;
+        let reserve = if geometry.presentation.hidden || own_chrome {
             0.
         } else if geometry.presentation.auto_hide && !self.shell.read(cx).model.auto_hide_revealed {
             // The spectrum stays on screen while the controls are tucked away.
@@ -328,6 +333,7 @@ impl TwilightDesktopApp {
         let stage_visualizer = stage_visible && playing_stage.model.visualizer_open;
         let stage_reacts = stage_visible
             && !stage_visualizer
+            && !own_chrome
             && playing_stage.stage.backdrop == twilight_core::NowPlayingBackground::Fluid
             && playing_stage.stage.full_motion
             && playing_stage.stage.fluid.audio_reactive

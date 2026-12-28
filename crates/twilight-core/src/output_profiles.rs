@@ -136,6 +136,10 @@ fn device_for<'a>(
             ));
         }
     };
+    if p.backend == tae::OutputBackend::Coreaudio && p.exclusive_mode && !target.supports_hog_mode {
+        return Err(CoreError::Conflict(crate::i18n::pick(locale,
+            "绑定设备不支持 Hog Mode 独占", "The bound device does not support Hog Mode").into()));
+    }
     if p.dsp_scene_id
         .as_ref()
         .is_some_and(|id| !s.dsp_scenes.iter().any(|s| &s.id == id))

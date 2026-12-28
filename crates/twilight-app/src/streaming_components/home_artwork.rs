@@ -340,7 +340,7 @@ impl RenderOnce for Sleeve {
             .map(|v| twilight_ui::parse_css_shadows(v))
             .unwrap_or_default();
         let shadow = shadows.first();
-        let filtered = twilight_ui::cover_sampling::cover_mipmap_enabled(w);
+        let filtered = twilight_ui::cover_sampling::projected_cover_enabled(w);
         let key = Key {
             source: if filtered { String::new() } else { self.source.clone() },
             frame_only: filtered,
@@ -382,7 +382,6 @@ impl RenderOnce for Sleeve {
                     .top(px((side - extent) / 2.)),
             );
         }
-        #[cfg(target_os="windows")]
         if filtered {
             use twilight_gpu_fx::cover_mipmap::{CoverMipmapCache,CoverMipmapSurface,CoverSampling,RotatedCover};
             use twilight_ui::cover_sampling::CoverAnimation;
@@ -397,6 +396,8 @@ impl RenderOnce for Sleeve {
             element=element.child(canvas(move|_,w,cx|{
                 let data=match source.use_data(None,w,cx)? { Ok(d)=>d, Err(_)=>fallback.use_data(None,w,cx)?.ok()? };
                 if data.frame_count()==0 {return None}
+                #[cfg(unix)]
+                let data = twilight_ui::cover_sampling::cover_sample(data, inner, w, cx);
                 let frame=st.update(cx,|( _,clock),cx|clock.frame(&data,w,cx));
                 Some((data,frame))
             },move |bounds,img,w,cx|{
@@ -438,7 +439,6 @@ impl RenderOnce for Sleeve {
 
 /// The unrotated, transparent CSS frame can be shared by every pose of the
 /// legacy collage; the album pixels are drawn independently from the original mip.
-#[cfg(windows)]
 pub(super) fn shadow_sprite(side:f32,radius:f32,shadow:&[gpui::BoxShadow],w:&mut Window,cx:&mut App)->Option<(Arc<RenderImage>,f32)>{
     let sh=shadow.first()?;
     let key=Key{source:String::new(),frame_only:true,spread_behind_shadow:false,dark:false,side:side.round() as u16,dpi:(100.*w.scale_factor()).round() as u16,

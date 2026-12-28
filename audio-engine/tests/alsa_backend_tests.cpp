@@ -362,7 +362,108 @@ void testAlsaNativeDsdRuntimeFactsCandidateAtOpen() {
   assert(facts.requestedDsdRate == 2822400);
   assert(facts.actualDsdRate == 2822400);
   assert(facts.channelCount == 2);
-  assert(facts.advertisedSampleRates.size() == 4);
+  assert(facts.advertisedSampleRates == std::vector<int>{2822400});
+}
+
+void testAlsaDsdRequiresExactHardwareClockAndChannels() {
+  auto host = std::make_unique<MockAlsaHost>();
+  auto* raw = host.get();
+  raw->acceptedFormats = {AlsaPcmFormat::DsdU8, AlsaPcmFormat::DsdU16Le};
+  AlsaBackend backend(std::move(host));
+  std::string error;
+  assert(!backend.open("plughw:0,0", dsdFormat(2822400), &error));
+  assert(!backend.open("default", dsdFormat(2822400), &error));
+  assert(raw->openCalls == 0);
+  raw->negotiatedRate = 48000;
+  assert(!backend.open("hw:0,0", dsdFormat(2822400), &error));
+  assert(!raw->isOpen());
+  raw->negotiatedRate = 176400;
+  raw->negotiatedChannels = 1;
+  assert(!backend.open("hw:0,0", dsdFormat(2822400), &error));
+  raw->negotiatedChannels = 2;
+  assert(backend.open("hw:0,0", dsdFormat(2822400), &error));
+  assert(raw->setFormats.back() == AlsaPcmFormat::DsdU16Le);
+  assert(backend.outputFormat().sampleRate == 2822400);
+  assert(backend.outputInfo().latencyMs == raw->negotiatedBufferSize * 1000.0 / 176400.0);
+  assert(!backend.startTyped(nullptr, nullptr, nullptr, &error));
+}
+
+void testAlsaDirectPcmPreservesBytesAndFallsBackOnlyOnZeroFrames() {
+  auto host = std::make_unique<MockAlsaHost>();
+  auto* raw = host.get();
+  raw->acceptedFormats = {AlsaPcmFormat::S24Le};
+  raw->negotiatedPeriodSize = 2;
+  raw->captureFrameBytes = 8;
+  AlsaBackend backend(std::move(host));
+  std::string error;
+  assert(backend.open("hw:0,0", sourceFormat(176400), &error));
+  assert(!backend.outputFormat().dopEncoded);
+  assert(backend.outputInfo().supportsOutputPerfect);
+  assert(backend.startTyped([](PcmBlock& block) {
+    assert(block.format.sampleFormat == AudioSampleFormat::Int24In32Interleaved);
+    const uint8_t pcm[] = {0, 1, 2, 0x83, 0, 4, 5, 6};
+    std::memcpy(block.data, pcm, sizeof(pcm));
+    return size_t{1};
+  }, [](float*, size_t) -> size_t { std::abort(); }, nullptr, &error));
+  assert(waitForWrites(raw, 1));
+  backend.stop();
+  assert((raw->capturedWriteBytes == std::vector<uint8_t>{1, 2, 0x83, 0xff, 4, 5, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0}));
+  const int firstRun = raw->writeCalls;
+  assert(backend.startTyped([](PcmBlock&) { return size_t{0}; }, [](float* out, size_t) {
+    out[0] = -1.0f;
+    out[1] = 1.0f;
+    return size_t{1};
+  }, nullptr, &error));
+  assert(waitForWrites(raw, firstRun + 1));
+  backend.stop();
+  assert((raw->capturedWriteBytes == std::vector<uint8_t>{0, 0, 0x80, 0xff, 0xff, 0xff, 0x7f, 0, 0, 0, 0, 0, 0, 0, 0, 0}));
+}
+
+void testAlsaDoPValidatesCarrierBeforeWriting() {
+  for (const auto packing : {AlsaPcmFormat::S24_3Le, AlsaPcmFormat::S24Le}) {
+    auto host = std::make_unique<MockAlsaHost>();
+    auto* raw = host.get();
+    raw->acceptedFormats = {packing};
+    raw->negotiatedPeriodSize = 2;
+    raw->captureFrameBytes = packing == AlsaPcmFormat::S24Le ? 8 : 6;
+    AlsaBackend backend(std::move(host));
+    auto carrier = sourceFormat(176400);
+    carrier.dopEncoded = true;
+    std::string error;
+    assert(!backend.open("default", carrier, &error));
+    assert(backend.open("hw:0,0", carrier, &error));
+    assert(backend.dopRuntimeFacts().state == DopRuntimeFactState::Candidate);
+    assert(!backend.start(nullptr, nullptr, &error));
+    assert(backend.startTyped([](PcmBlock& block) {
+      assert(block.format.dopEncoded);
+      const auto stride = audioSampleFormatBytes(block.format.sampleFormat);
+      for (size_t i = 0; i < 4; ++i) {
+        auto* sample = block.data + (i + 1) * stride - 3;
+        sample[0] = 0x12;
+        sample[1] = 0x34;
+        sample[2] = i < 2 ? 0x05 : 0xfa;
+      }
+      return block.frames;
+    }, nullptr, nullptr, &error));
+    assert(waitForWrites(raw, 1));
+    backend.stop();
+    assert(backend.dopRuntimeFacts().state == DopRuntimeFactState::Proven);
+    for (size_t i = 0; i < 4; ++i) {
+      const auto* sample = raw->capturedWriteBytes.data() + i * raw->captureFrameBytes / 2;
+      assert(sample[0] == 0x12 && sample[1] == 0x34 && sample[2] == (i < 2 ? 0x05 : 0xfa));
+    }
+    const int before = raw->writeCalls;
+    assert(backend.startTyped([](PcmBlock& block) {
+      std::memset(block.data, 0x05, block.byteSize);
+      return block.frames;
+    }, nullptr, nullptr, &error));
+    for (int i = 0; i < 100 && backend.dopRuntimeFacts().state == DopRuntimeFactState::Candidate; ++i) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    backend.stop();
+    assert(backend.dopRuntimeFacts().state == DopRuntimeFactState::Mismatch);
+    assert(raw->writeCalls == before);
+  }
 }
 
 void testAlsaNativeDsdRuntimeFactsProvenAfterWritei() {
@@ -721,6 +822,9 @@ int main() {
   testAlsaDsd256SelectsU16Le();
   testAlsaDsd512SelectsU32Le();
   testAlsaNativeDsdRuntimeFactsCandidateAtOpen();
+  testAlsaDsdRequiresExactHardwareClockAndChannels();
+  testAlsaDirectPcmPreservesBytesAndFallsBackOnlyOnZeroFrames();
+  testAlsaDoPValidatesCarrierBeforeWriting();
   testAlsaNativeDsdRuntimeFactsProvenAfterWritei();
   testAlsaNativeDsdOutputInfoReflectsRuntimeProof();
   testAlsaDsdBypassesFloat();

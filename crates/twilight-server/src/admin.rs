@@ -1,8 +1,8 @@
-//! NDJSON Named-Pipe local administration server & client (`\\.\pipe\twilight-server-<uuid>`).
+//! Authenticated NDJSON over a Windows named pipe or a private Unix-domain socket.
 //!
 //! Direct Rust parity with `src/main/server/admin.ts`.
 
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -14,6 +14,7 @@ use subtle::ConstantTimeEq;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
+#[cfg(windows)]
 use uuid::Uuid;
 
 use crate::error::{ServerError, ServerResult};
@@ -63,17 +64,19 @@ struct AdminWireReply {
     code: Option<String>,
 }
 
-/// Active local Named-Pipe administration endpoint bound by [`ServerRuntime`].
+/// Active local administration endpoint bound by [`ServerRuntime`].
 pub struct ServerAdminHandle {
     address: String,
     run_file: PathBuf,
     shutdown: Arc<AtomicBool>,
     stop_notify: Arc<Notify>,
     task: Option<JoinHandle<()>>,
+    #[cfg(unix)]
+    socket_dir: Option<tempfile::TempDir>,
 }
 
 impl ServerAdminHandle {
-    /// Binds `\\.\pipe\twilight-server-<uuid>`, writes `<data>/server-run.json` with a
+    /// Binds a private endpoint, writes `<data>/server-run.json` with a
     /// 64-hex token, and notifies `stop_signal` whenever an authenticated `stop` command arrives.
     pub async fn start(
         runtime: Arc<ServerRuntime>,
@@ -84,6 +87,7 @@ impl ServerAdminHandle {
         getrandom::fill(&mut token_bytes)
             .map_err(|e| ServerError::Runtime(format!("entropy error: {e}")))?;
         let token = hex::encode(token_bytes);
+        #[cfg(windows)]
         let address = format!("\\\\.\\pipe\\twilight-server-{}", Uuid::new_v4());
         let run_file = root.join(SERVER_RUN_FILE);
 
@@ -94,29 +98,31 @@ impl ServerAdminHandle {
                 .first_pipe_instance(true)
                 .create(&address)?
         };
-        #[cfg(not(windows))]
-        return Err(ServerError::Runtime(
-            "named pipe server requires Windows".into(),
-        ));
+        #[cfg(unix)]
+        let (socket_dir, address, listener) = {
+            use std::os::unix::fs::PermissionsExt;
+            // A long macOS TMPDIR or profile path need not fit in sockaddr_un.
+            let dir = tempfile::Builder::new().prefix("twilight-admin-")
+                .permissions(fs::Permissions::from_mode(0o700)).tempdir_in("/tmp")?;
+            let path = dir.path().join("admin.sock");
+            let listener = tokio::net::UnixListener::bind(&path)?;
+            (dir, path.to_string_lossy().into_owned(), listener)
+        };
 
         let info = AdminAddress {
             pid: std::process::id(),
             address: address.clone(),
             token: token.clone(),
         };
-        if run_file.exists() {
-            let _ = fs::remove_file(&run_file);
-        }
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&run_file)?;
+        let mut f = tempfile::NamedTempFile::new_in(root)?;
         f.write_all(&serde_json::to_vec(&info)?)?;
-        f.sync_all()?;
+        f.as_file().sync_all()?;
+        f.persist(&run_file).map_err(|e| e.error)?;
 
         let shutdown = Arc::new(AtomicBool::new(false));
         let shutdown_bg = Arc::clone(&shutdown);
         let stop_bg = Arc::clone(&stop_signal);
+        #[cfg(windows)]
         let addr_bg = address.clone();
 
         #[cfg(windows)]
@@ -136,9 +142,8 @@ impl ServerAdminHandle {
                 let rt_c = Arc::clone(&runtime);
                 let tok_c = token.clone();
                 let stop_c = Arc::clone(&stop_bg);
-                let run_c = run_file.clone();
                 tokio::spawn(async move {
-                    handle_pipe_client(connected_pipe, &tok_c, &rt_c, &stop_c, &run_c).await;
+                    handle_pipe_client(connected_pipe, &tok_c, &rt_c, &stop_c).await;
                 });
 
                 pipe = match ServerOptions::new().create(&addr_bg) {
@@ -148,9 +153,31 @@ impl ServerAdminHandle {
             }
         });
 
+        #[cfg(unix)]
+        let task = tokio::spawn(async move {
+            while !shutdown_bg.load(Ordering::Acquire) {
+                let (client, _) = match listener.accept().await {
+                    Ok(pair) => pair,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => {
+                        tracing::error!(%e, "admin socket accept failed");
+                        break;
+                    }
+                };
+                let rt = runtime.clone();
+                let token = token.clone();
+                let stop = stop_bg.clone();
+                tokio::spawn(async move {
+                    handle_pipe_client(client, &token, &rt, &stop).await;
+                });
+            }
+        });
+
         Ok(Self {
             address,
-            run_file: root.join(SERVER_RUN_FILE),
+            run_file,
+            #[cfg(unix)]
+            socket_dir: Some(socket_dir),
             shutdown,
             stop_notify: stop_signal,
             task: Some(task),
@@ -169,11 +196,17 @@ impl ServerAdminHandle {
 
     /// Closes the pipe server and deletes `<data>/server-run.json`.
     pub async fn close(&mut self) {
+        self.shutdown_endpoint();
+    }
+
+    fn shutdown_endpoint(&mut self) {
         self.shutdown.store(true, Ordering::Release);
-        if let Some(t) = self.task.take() {
-            t.abort();
-        }
-        if self.run_file.exists() {
+        let Some(task) = self.task.take() else { return };
+        task.abort();
+        #[cfg(unix)]
+        self.socket_dir.take();
+        if fs::read(&self.run_file).ok().and_then(|b| serde_json::from_slice::<AdminAddress>(&b).ok())
+            .is_some_and(|info| info.address == self.address) {
             let _ = fs::remove_file(&self.run_file);
         }
     }
@@ -181,23 +214,15 @@ impl ServerAdminHandle {
 
 impl Drop for ServerAdminHandle {
     fn drop(&mut self) {
-        self.shutdown.store(true, Ordering::Release);
-        if let Some(t) = self.task.take() {
-            t.abort();
-        }
-        if self.run_file.exists() {
-            let _ = fs::remove_file(&self.run_file);
-        }
+        self.shutdown_endpoint();
     }
 }
 
-#[cfg(windows)]
 async fn handle_pipe_client(
-    pipe: tokio::net::windows::named_pipe::NamedPipeServer,
+    pipe: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     expected_token_hex: &str,
     runtime: &Arc<ServerRuntime>,
     stop_signal: &Arc<Notify>,
-    run_file: &Path,
 ) {
     let (rd, mut wr) = tokio::io::split(pipe);
     let mut reader = BufReader::new(rd);
@@ -208,10 +233,11 @@ async fn handle_pipe_client(
     )
     .await;
 
+    let mut stopped = false;
     let reply = match read_res {
         Ok(Ok(BoundedLine::Line)) => match std::str::from_utf8(&buf) {
             Ok(line) if !line.trim().is_empty() => {
-                dispatch_admin_line(line, expected_token_hex, runtime, stop_signal, run_file).await
+                dispatch_admin_line(line, expected_token_hex, runtime, &mut stopped).await
             }
             _ => AdminWireReply {
                 ok: false,
@@ -251,16 +277,17 @@ async fn handle_pipe_client(
         let _ = wr.write_all(&encoded).await;
         let _ = wr.flush().await;
     }
+    if stopped {
+        stop_signal.notify_one();
+    }
 }
 
-#[cfg(windows)]
 enum BoundedLine {
     Line,
     Eof,
     TooLarge,
 }
 
-#[cfg(windows)]
 async fn read_bounded_line<R: tokio::io::AsyncBufRead + Unpin>(
     reader: &mut R,
     out: &mut Vec<u8>,
@@ -300,8 +327,7 @@ async fn dispatch_admin_line(
     line: &str,
     expected_token_hex: &str,
     runtime: &Arc<ServerRuntime>,
-    stop_signal: &Arc<Notify>,
-    run_file: &Path,
+    stopped: &mut bool,
 ) -> AdminWireReply {
     let env: AdminWireEnvelope = match serde_json::from_str(line.trim()) {
         Ok(v) => v,
@@ -346,8 +372,7 @@ async fn dispatch_admin_line(
         AdminRequest::Stop { force } => {
             match runtime.stop(force).await {
                 Ok(()) => {
-                    if run_file.exists() { let _ = fs::remove_file(run_file); }
-                    stop_signal.notify_waiters();
+                    *stopped = true;
                     serde_json::to_value(runtime.health()).map_err(ServerError::from)
                 }
                 Err(error) => Err(error),
@@ -392,26 +417,22 @@ async fn request_server_admin_with_timeout(
         )));
     }
     let target: AdminAddress = serde_json::from_slice(&fs::read(run_path)?)?;
-    #[cfg(windows)]
-    {
-        tokio::time::timeout(timeout, exchange_admin_request(target, request))
-            .await
-            .map_err(|_| ServerError::Runtime("server admin IPC timeout".into()))?
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (target, request, timeout);
-        Err(ServerError::Runtime("Windows Named Pipe IPC requires Windows".into()))
-    }
+    tokio::time::timeout(timeout, exchange_admin_request(target, request))
+        .await
+        .map_err(|_| ServerError::Runtime("server admin IPC timeout".into()))?
 }
 
-#[cfg(windows)]
 async fn exchange_admin_request(
     target: AdminAddress,
     request: AdminRequest,
 ) -> ServerResult<serde_json::Value> {
+    #[cfg(unix)]
+    let mut pipe = tokio::net::UnixStream::connect(&target.address).await?;
+    #[cfg(windows)]
     use tokio::net::windows::named_pipe::ClientOptions;
+    #[cfg(windows)]
     const ERROR_PIPE_BUSY: i32 = 231;
+    #[cfg(windows)]
     let mut pipe = loop {
         match ClientOptions::new().open(&target.address) {
             Ok(pipe) => break pipe,
@@ -455,14 +476,50 @@ pub fn request_server_admin_sync(
     })
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn private_socket_serves_status_then_stops_and_releases_profile() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("profile");
+        crate::profile::initialize_server_profile(&root, &[]).unwrap();
+        let mut opts = crate::runtime::ServerRuntimeOptions::for_profile(root.clone(), true);
+        opts.enable_remote = false;
+        let runtime = ServerRuntime::start(opts).await.unwrap();
+        let signal = Arc::new(Notify::new());
+        let mut admin = ServerAdminHandle::start(runtime, &root, signal.clone()).await.unwrap();
+        let socket = PathBuf::from(admin.pipe_address());
+        let descriptor = root.join(SERVER_RUN_FILE);
+        for path in [socket.parent().unwrap(), &descriptor] {
+            assert_eq!(fs::metadata(path).unwrap().permissions().mode() & 0o077, 0);
+        }
+        assert!(matches!(crate::profile::unlock_stopped_server_profile(&root), Err(ServerError::Locked(_))));
+        let status = request_server_admin(&root, AdminRequest::Status).await.unwrap();
+        assert_eq!(status["phase"], "ready");
+        let stop = request_server_admin(&root, AdminRequest::Stop { force: false }).await.unwrap();
+        assert_eq!(stop["phase"], "stopped");
+        tokio::time::timeout(Duration::from_secs(1), signal.notified()).await.unwrap();
+        admin.close().await;
+        assert!(!socket.exists() && !descriptor.exists());
+        assert!(!root.join(crate::profile::SERVER_LOCK_FILE).exists());
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn sync_admin_times_out_after_the_pipe_accepts() {
         let tmp = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        let socket_dir = tempfile::tempdir_in("/tmp").unwrap();
+        #[cfg(unix)]
+        let address = socket_dir.path().join("admin.sock").to_string_lossy().into_owned();
+        #[cfg(unix)]
+        let listener = tokio::net::UnixListener::bind(&address).unwrap();
+        #[cfg(windows)]
         let address = format!(r"\\.\pipe\twilight-admin-test-{}", Uuid::new_v4());
+        #[cfg(windows)]
         let pipe = tokio::net::windows::named_pipe::ServerOptions::new()
             .first_pipe_instance(true).create(&address).unwrap();
         fs::write(tmp.path().join(SERVER_RUN_FILE), serde_json::to_vec(&AdminAddress {
@@ -470,7 +527,10 @@ mod tests {
         }).unwrap()).unwrap();
         let (release, hold_open) = tokio::sync::oneshot::channel::<()>();
         let server = tokio::spawn(async move {
+            #[cfg(windows)]
             pipe.connect().await.unwrap();
+            #[cfg(unix)]
+            let (pipe, _) = listener.accept().await.unwrap();
             let mut line = String::new();
             let mut reader = BufReader::new(pipe);
             reader.read_line(&mut line).await.unwrap();

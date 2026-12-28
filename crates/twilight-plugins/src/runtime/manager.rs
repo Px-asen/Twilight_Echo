@@ -309,7 +309,11 @@ struct PluginManagerInner {
     state_store: PluginStatePersistence,
     host_services: Arc<dyn HostServices>,
     installed: Arc<RwLock<BTreeMap<String, InstalledPluginEntry>>>,
-    lifecycle: Mutex<()>,
+    /// One lock per plugin: starting, hibernating or stopping one never delays calls to another.
+    lifecycle: std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// Plugins start side by side, so listings follow this order instead of who registered first.
+    startup_order: RwLock<Vec<String>>,
+    state_writes: Mutex<()>,
     management: Mutex<()>,
     shutting_down: AtomicBool,
     active_runtimes: Arc<Mutex<BTreeMap<String, ActivePluginRuntime>>>,
@@ -379,7 +383,14 @@ impl PluginManagerInner {
         }
     }
 
+    fn lifecycle_lock(&self, plugin_id: &str) -> Arc<Mutex<()>> {
+        let mut locks = self.lifecycle.lock().unwrap();
+        locks.entry(plugin_id.to_string()).or_default().clone()
+    }
+
     async fn persist_states(&self) -> Result<()> {
+        // Concurrent starts must not let an older snapshot overwrite a newer one.
+        let _write = self.state_writes.lock().await;
         let map: BTreeMap<String, TwilightPluginStateRecord> = self
             .installed
             .read()
@@ -447,7 +458,9 @@ impl PluginManager {
             state_store,
             host_services: host_services.unwrap_or_else(|| Arc::new(NoopHostServices)),
             installed: Arc::new(RwLock::new(BTreeMap::new())),
-            lifecycle: Mutex::new(()),
+            lifecycle: Default::default(),
+            startup_order: RwLock::new(Vec::new()),
+            state_writes: Mutex::new(()),
             management: Mutex::new(()),
             shutting_down: AtomicBool::new(false),
             active_runtimes: Arc::new(Mutex::new(BTreeMap::new())),

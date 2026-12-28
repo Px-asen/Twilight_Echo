@@ -13,6 +13,7 @@ members = [
     "crates/twilight-plugins",
     "crates/twilight-bridge",
     "crates/twilight-win32",
+    "crates/twilight-webview",
     "crates/twilight-model",
     "crates/twilight-core",
     "crates/twilight-shell",
@@ -23,11 +24,19 @@ members = [
     "crates/twilight-app",
     "crates/twilight-server",
 ]
-exclude = ["patches/gpui-0.3.0/gpui", "patches/gpui-0.3.0/gpui_platform", "patches/gpui-0.3.0/gpui_platform_windows", "patches/gpui-0.3.0/gpui_renderer_d3d11", "patches/gpui-0.3.0/gpui_renderer_wgpu"]
+exclude = [
+    "patches/gpui-0.3.0/gpui",
+    "patches/gpui-0.3.0/gpui_platform",
+    "patches/gpui-0.3.0/gpui_platform_apple",
+    "patches/gpui-0.3.0/gpui_platform_linux",
+    "patches/gpui-0.3.0/gpui_platform_windows",
+    "patches/gpui-0.3.0/gpui_renderer_d3d11",
+    "patches/gpui-0.3.0/gpui_renderer_wgpu",
+]
 default-members = ["crates/twilight-app", "crates/twilight-server"]
 
 [workspace.package]
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 publish = false
 license = "LicenseRef-TwilightEcho"
@@ -96,6 +105,8 @@ features = [
 [patch.crates-io]
 gpui = { path = "patches/gpui-0.3.0/gpui" }
 gpui_platform = { path = "patches/gpui-0.3.0/gpui_platform" }
+gpui_platform_apple = { path = "patches/gpui-0.3.0/gpui_platform_apple" }
+gpui_platform_linux = { path = "patches/gpui-0.3.0/gpui_platform_linux" }
 gpui_platform_windows = { path = "patches/gpui-0.3.0/gpui_platform_windows" }
 gpui_renderer_d3d11 = { path = "patches/gpui-0.3.0/gpui_renderer_d3d11" }
 gpui_renderer_wgpu = { path = "patches/gpui-0.3.0/gpui_renderer_wgpu" }

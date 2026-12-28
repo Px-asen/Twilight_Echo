@@ -299,7 +299,7 @@ std::string backendCapabilitiesJson() {
 #endif
 
 #if defined(__linux__) && !defined(__ANDROID__) && defined(TAE_ENABLE_ALSA)
-  append("alsa", "Linux ALSA 输出", true, true, false, false, "plugin", "default");
+  append("alsa", "Linux ALSA 输出", true, true, true, false, "plugin", "default");
 #else
   append(
       "alsa",
@@ -2420,7 +2420,7 @@ std::string TwilightAudioEngine::enumerateBackendsJson() const {
   append("audiounit", "iOS AudioUnit 输出", false);
 #endif
 #if defined(__linux__) && !defined(__ANDROID__) && defined(TAE_ENABLE_ALSA)
-  append("alsa", "Linux ALSA 输出", false);
+  append("alsa", "Linux ALSA 输出", true);
 #endif
   json << "]";
   return json.str();

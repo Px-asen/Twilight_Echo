@@ -125,6 +125,21 @@ bool MockCoreAudioHost::deviceOutputStreamFormat(
   return true;
 }
 
+bool MockCoreAudioHost::physicalOutputFormat(CoreAudioDeviceID deviceId, CoreAudioStreamBasicDescription* out) {
+  const auto* device = findDevice(deviceId);
+  if (!device || !out || device->physicalFormat.sampleRate <= 0) return false;
+  *out = device->physicalFormat;
+  return true;
+}
+
+bool MockCoreAudioHost::audioUnitFormat(CoreAudioAudioUnit unit, bool client, CoreAudioStreamBasicDescription* out) {
+  if (!out || !unit || unit != lastAudioUnit) return false;
+  if (client) *out = clientFormat;
+  else if (unitOutputOverride.sampleRate > 0) *out = unitOutputOverride;
+  else return deviceOutputStreamFormat(selectedDeviceId, out, nullptr);
+  return true;
+}
+
 bool MockCoreAudioHost::hogModeOwnerPid(CoreAudioDeviceID deviceId, int32_t* ownerPid, std::string* error) {
   ++hogModeOwnerPidCalls;
   callLog.push_back("hogModeOwnerPid:" + std::to_string(deviceId));
@@ -139,17 +154,26 @@ bool MockCoreAudioHost::hogModeOwnerPid(CoreAudioDeviceID deviceId, int32_t* own
 
 bool MockCoreAudioHost::acquireHogMode(CoreAudioDeviceID deviceId, int32_t* existingOwnerPid, std::string* error) {
   ++acquireHogModeCalls;
-  ownerPidDeviceId = deviceId;
   callLog.push_back("acquireHogMode:" + std::to_string(deviceId));
   if (existingOwnerPid) *existingOwnerPid = this->existingHogOwnerPid;
   if (failAcquireHogMode) {
     if (error) *error = "mock hog mode failure";
     return false;
   }
-  return this->existingHogOwnerPid == -1;
+  if (existingHogOwnerPid != -1) return false;
+  ownerPidDeviceId = deviceId;
+  existingHogOwnerPid = 42;
+  return true;
+}
+
+bool MockCoreAudioHost::ownsHogMode(CoreAudioDeviceID deviceId) {
+  return findDevice(deviceId) && ownerPidDeviceId == deviceId && existingHogOwnerPid == 42;
 }
 
 void MockCoreAudioHost::releaseHogMode(CoreAudioDeviceID deviceId) {
+  if (!ownsHogMode(deviceId)) return;
+  existingHogOwnerPid = -1;
+  ownerPidDeviceId = 0;
   ++releaseHogModeCalls;
   callLog.push_back("releaseHogMode:" + std::to_string(deviceId));
 }
@@ -219,7 +243,8 @@ bool MockCoreAudioHost::setStreamFormat(
     std::string* error) {
   ++setStreamFormatCalls;
   callLog.push_back("setStreamFormat:" + std::to_string(unit) + ":" + std::to_string(input ? 1 : 0));
-  (void)format;
+  if (input && rejectIntegerClient && (format.formatFlags & 4u)) return false;
+  if (input) clientFormat = format;
   if (error) error->clear();
   return true;
 }
@@ -254,6 +279,7 @@ bool MockCoreAudioHost::audioUnitStart(CoreAudioAudioUnit unit, std::string* err
     if (error) *error = "mock audio unit start failure";
     return false;
   }
+  if (deviceLostOnStart) triggerDeviceLost("device lost on start");
   if (error) error->clear();
   return true;
 }
@@ -276,12 +302,15 @@ void MockCoreAudioHost::disposeAudioUnit(CoreAudioAudioUnit unit) {
 CoreAudioListenerToken MockCoreAudioHost::addDeviceLostListener(
     CoreAudioDeviceID deviceId,
     CoreAudioDeviceLostCallback callback,
-    std::string* error) {
+    std::string* error,
+    CoreAudioRouteWatch route) {
   ++addDeviceLostListenerCalls;
+  routeWatch = std::move(route);
   deviceLostListenerDeviceId = deviceId;
   deviceLostCallback = std::move(callback);
   deviceLostListenerToken = 1;
   callLog.push_back("addDeviceLostListener:" + std::to_string(deviceId));
+  if (deviceLostOnRegistration) triggerDeviceLost("device lost on registration");
   if (error) error->clear();
   return deviceLostListenerToken;
 }
@@ -290,6 +319,7 @@ void MockCoreAudioHost::removeDeviceLostListener(CoreAudioDeviceID deviceId, Cor
   ++removeDeviceLostListenerCalls;
   callLog.push_back("removeDeviceLostListener:" + std::to_string(deviceId) + ":" + std::to_string(token));
   if (deviceLostListenerToken == token) {
+    routeWatch = {};
     deviceLostCallback = nullptr;
     deviceLostListenerToken = 0;
   }
@@ -317,7 +347,7 @@ size_t MockCoreAudioHost::triggerRender(uint32_t frameCount) {
 }
 
 void MockCoreAudioHost::triggerDeviceLost(const std::string& message) {
-  if (deviceLostCallback) deviceLostCallback(message);
+  if (auto notify = deviceLostCallback) notify(message);
 }
 
 }  // namespace twilight::audio

@@ -240,7 +240,7 @@ pub fn validate_server_package(app_dir: &Path) -> ServerResult<ValidatedServerPa
                     "server-package.json field `{key}` must be a relative file path"
                 )))?;
                 let candidate = package_file(&canonical, Path::new(rel))?;
-                let executable = candidate.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"));
+                let executable = is_executable_file(&candidate);
                 if key == "binary" && !executable {
                     return Err(ServerError::InvalidArgument("declared server binary must be an executable".into()));
                 }
@@ -256,11 +256,17 @@ pub fn validate_server_package(app_dir: &Path) -> ServerResult<ValidatedServerPa
         });
     }
 
-    let binary_path = if canonical.join("twilight-server.exe").is_file() {
-        Some(package_file(&canonical, Path::new("twilight-server.exe"))?)
-    } else {
-        None
-    };
+    let mut binary_path = None;
+    for name in ["twilight-server", "twilight-server.exe"] {
+        let candidate = canonical.join(name);
+        if candidate.is_file() {
+            let path = package_file(&canonical, Path::new(name))?;
+            if is_executable_file(&path) {
+                binary_path = Some(path);
+                break;
+            }
+        }
+    }
     Ok(ValidatedServerPackage {
         application: canonical,
         application_version: pkg_version.unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string()),
@@ -284,17 +290,44 @@ fn package_file(root: &Path, relative: &Path) -> ServerResult<PathBuf> {
     Ok(path)
 }
 
+fn is_executable_file(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path)
+            .is_ok_and(|meta| meta.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        path.is_file()
+    }
+}
+
 fn package_executable(pkg: &ValidatedServerPackage) -> ServerResult<PathBuf> {
     if let Some(bin) = &pkg.binary_path {
         return Ok(bin.clone());
     }
-    for rel in ["twilight-server.exe", "bin/twilight-server.exe", "out/server-service/twilight-server.exe"] {
+    for rel in [
+        "twilight-server",
+        "twilight-server.exe",
+        "bin/twilight-server",
+        "bin/twilight-server.exe",
+        "out/server-service/twilight-server",
+        "out/server-service/twilight-server.exe",
+    ] {
         if pkg.application.join(rel).is_file() {
-            return package_file(&pkg.application, Path::new(rel));
+            let path = package_file(&pkg.application, Path::new(rel))?;
+            if is_executable_file(&path) {
+                return Ok(path);
+            }
         }
     }
     Err(ServerError::NotFound(format!(
-        "missing twilight-server.exe in candidate package {}", pkg.application.display()
+        "missing executable twilight-server in candidate package {}", pkg.application.display()
     )))
 }
 
@@ -659,8 +692,15 @@ mod package_tests {
         let app = temp.path().join("candidate");
         fs::create_dir_all(app.join("bin")).unwrap();
         assert!(resolve_candidate_executable(&app).is_err());
-        let exe = app.join("bin/twilight-server.exe");
+        let exe = app.join(format!("bin/twilight-server{}", std::env::consts::EXE_SUFFIX));
         fs::write(&exe, []).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&exe, fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(resolve_candidate_executable(&app).is_err());
+            fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+        }
         assert_eq!(resolve_candidate_executable(&app).unwrap(), fs::canonicalize(exe).unwrap());
         let manifest = app.join("server-package.json");
         fs::write(&manifest, "{}").unwrap();
@@ -671,6 +711,45 @@ mod package_tests {
             "binary": "../outside.exe",
         }).to_string()).unwrap();
         assert!(resolve_candidate_executable(&app).is_err());
+    }
+
+    #[test]
+    fn rebase_follows_a_linked_profile_even_after_the_source_is_gone() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(temp.path()).unwrap();
+        let (real, link) = (base.join("real"), base.join("link"));
+        fs::create_dir_all(real.join("source")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        #[cfg(windows)]
+        {
+            let plain = |path: &Path| path.to_string_lossy().trim_start_matches(r"\\?\").to_owned();
+            let made = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J", &plain(&link), &plain(&real)])
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "{made:?}");
+        }
+        let target = base.join("target");
+        fs::create_dir_all(&target).unwrap();
+        let external = link.join("source-other/music");
+        let check = || {
+            fs::write(target.join("settings.json"), json!({
+                "cachePath": link.join("source/cache"),
+                "musicCachePath": external,
+                "audioProcessing": {"convolverIrPath": link.join("source/dsp-assets/ir.wav")},
+            }).to_string()).unwrap();
+            rebase_upgraded_settings(&real.join("source"), &target).unwrap();
+            let value: Value =
+                serde_json::from_slice(&fs::read(target.join("settings.json")).unwrap()).unwrap();
+            let path = |pointer: &str| PathBuf::from(value.pointer(pointer).unwrap().as_str().unwrap());
+            assert_eq!(path("/cachePath"), target.join("cache"));
+            assert_eq!(path("/musicCachePath"), external);
+            assert_eq!(path("/audioProcessing/convolverIrPath"), target.join("dsp-assets/ir.wav"));
+        };
+        check();
+        fs::remove_dir_all(real.join("source")).unwrap();
+        check();
     }
 
     #[cfg(windows)]
@@ -1011,8 +1090,30 @@ pub(crate) fn rebase_upgraded_settings_at(source: &Path, destination: &Path, fil
         if !candidate.is_absolute() {
             return None;
         }
-        let rel = candidate.strip_prefix(Path::new(&source)).ok()?;
+        let source = Path::new(&source);
+        let rel = match candidate.strip_prefix(source) {
+            Ok(rel) => rel,
+            // The same directory may be recorded through a link (macOS `/var` is
+            // `/private/var`), while manifests keep the canonical root.
+            Err(_) => {
+                let real_source = resolve_existing_prefix(source);
+                let owner = candidate
+                    .ancestors()
+                    .find(|dir| resolve_existing_prefix(dir) == real_source)?;
+                candidate.strip_prefix(owner).ok()?
+            }
+        };
         Some(to_root.join(rel).to_string_lossy().into_owned())
+    }
+
+    /// Canonicalizes as much of `path` as still exists; the original profile may be gone.
+    fn resolve_existing_prefix(path: &Path) -> PathBuf {
+        path.ancestors()
+            .find_map(|dir| {
+                let real = fs::canonicalize(dir).ok()?;
+                Some(real.join(path.strip_prefix(dir).ok()?))
+            })
+            .unwrap_or_else(|| path.to_path_buf())
     }
 
     // Rebase any self-owned paths inside `server.json` (e.g. profile-local library/vst3 roots).

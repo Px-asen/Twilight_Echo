@@ -8,7 +8,6 @@ pub(crate) mod panel_motion;
 pub(crate) mod loading;
 mod home_artwork;
 pub(crate) mod station_artwork;
-#[cfg(windows)]
 pub(crate) mod legacy_collage;
 pub(crate) mod toolbar;
 

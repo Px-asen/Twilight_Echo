@@ -96,7 +96,7 @@ pub use settings::{
     AfterglowAutoEntry, AppSettings, AudioDeviceProfileSettings, CloseWindowBehavior, FrontendEdition,
     DEFAULT_SOFTWARE_VOLUME, GlobalShortcutSettings, HomePageMode, MAX_SETTINGS_FILE_BYTES,
     MotionPreference, MusicCachePolicySettings, NcmPlaybackQuality, NowPlayingBackground,
-    NowPlayingFluidSettings, PlaybackOrderMode, PlaybackResumeMode, PreviousButtonAction,
+    NowPlayingFluidSettings, NowPlayingLayout, PlaybackOrderMode, PlaybackResumeMode, PreviousButtonAction,
     ProxyMode, SettingsStore, SleepTimerSettings, StartupHomePage, StreamingAudioCachePolicy,
     TrackActivationMode, UiDensity, WELCOME_REVISION, WindowTransparencyEffectSettings,
 };

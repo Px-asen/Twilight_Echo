@@ -643,6 +643,8 @@ pub struct SettingsPageModel {
     #[serde(default)] pub playing_lyrics_pending:bool,
     #[serde(default)] pub playing_lyrics_error:String,
     #[serde(default)] pub online_lyrics_fallback:bool,
+    /// The Apple Music style playing page is chosen over the classic one.
+    #[serde(default)] pub apple_lyrics_page:bool,
     #[serde(default)]
     pub desktop_lyrics: serde_json::Value,
     #[serde(default)]
@@ -782,7 +784,7 @@ impl Default for SettingsPageModel {
             player_bar_mode: "floating".into(),
             desktop_lyrics_enabled: false,
             playing_lyrics:serde_json::Value::Null,playing_lyrics_menu:false,playing_lyrics_details:false,
-            playing_lyrics_pending:false,playing_lyrics_error:String::new(),online_lyrics_fallback:false,
+            playing_lyrics_pending:false,playing_lyrics_error:String::new(),online_lyrics_fallback:false,apple_lyrics_page:false,
             desktop_lyrics: serde_json::Value::Null,
             desktop_lyrics_menu: None,
             desktop_lyrics_advanced: false,
@@ -1522,6 +1524,7 @@ pub enum PlayingLyricsCommand {
     Color(String),
     OpenEditor,
     RetrySave,
+    ApplePage(bool),
 }
 
 #[derive(Debug,Clone)]

@@ -373,13 +373,14 @@ impl Pages {
 
     fn echo_items(&self, main: usize) -> Vec<Item> {
         if self.kind == Some(DiscoveryKind::Discover) {
-            // The page's playlists; the first is the featured one and colours the page.
+            // The page's playlists; the first is the featured one and colours the page. Only
+            // their colours are used here.
             return self
                 .list
                 .items
                 .iter()
                 .enumerate()
-                .filter_map(|(ix, v)| Some(Item { ix, url: display_cover(self, v)?, title: string(v, "name"), artist: string(v, "creatorName") }))
+                .filter_map(|(ix, v)| Some(Item { ix, url: large_cover(self, v, twilight_core::ArtworkSize::Grid)?, title: string(v, "name"), artist: string(v, "creatorName") }))
                 .take(40)
                 .collect();
         }
@@ -391,7 +392,7 @@ impl Pages {
             .iter()
             .enumerate()
             .filter(|(_, t)| t["cover"].as_str().is_some_and(|s| !s.is_empty() && seen.insert(s.to_owned())))
-            .filter_map(|(ix, t)| Some(Item { ix, url: display_cover(self, t)?, title: string(t, "title"), artist: string(t, "artist") }))
+            .filter_map(|(ix, t)| Some(Item { ix, url: large_cover(self, t, twilight_core::ArtworkSize::Full)?, title: string(t, "title"), artist: string(t, "artist") }))
             .take(30)
             .collect()
     }
@@ -863,7 +864,7 @@ impl Pages {
         let tn = &e.tn;
         let key = format!("disc-card-{}", id(v));
         let (state, hv) = hover(format!("se-hv-{key}"), &e.mo, w, cx);
-        let url = display_cover(self, v);
+        let url = cover_for(self, v, side, w);
         let hue = url.as_deref().and_then(|u| cover_info(u, w, cx).ok()).and_then(|i| i.hues.first().copied()).unwrap_or(e.hues[0]);
         let plate = at(hue, if k.dark { 0.66 } else { 0.62 } + if sunny(hue) { 0.1 } else { 0. }, 0.13);
         let name = string(v, "name");

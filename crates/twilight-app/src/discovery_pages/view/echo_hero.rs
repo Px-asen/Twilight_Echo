@@ -323,7 +323,8 @@ impl Pages {
 
         let spot = spot_screen();
         let mut plates = Vec::new();
-        let mut images: Vec<(f32, f32, f32, f32, f32, String)> = Vec::new();
+        let mut images: Vec<(f32, f32, f32, f32, f32, String, Option<String>)> = Vec::new();
+        let dense = st.s * w.scale_factor() > 500.;
         for j in -(d as i32)..=g as i32 {
             let p = j as f32 + d as f32 * (1. - turn);
             let pe = p * if p > 0. { fan } else { 1. };
@@ -338,7 +339,9 @@ impl Pages {
                 let screen = info.as_ref().and_then(|i| i.screen.clone()).unwrap_or_else(|| spot.clone());
                 if p < 1. {
                     let shown = if p < 0. { alpha } else { cubic_io(1. - p) };
-                    images.push((p, left, top, side, shown, item.url.clone()));
+                    // On a dense screen the front outgrows its picture, and the original goes on top.
+                    let sharp = tracks.get(item.ix).filter(|_| dense).and_then(|t| large_cover(self, t, twilight_core::ArtworkSize::Scene)).filter(|u| *u != item.url);
+                    images.push((p, left, top, side, shown, item.url.clone(), sharp));
                 }
                 (screen, info.is_some() && p.abs() < 0.01)
             } else {
@@ -403,7 +406,7 @@ impl Pages {
 
         // Front and incoming covers develop from their proofs into the image.
         let radius = if st.wide { 18. } else { 16. };
-        for (p, left, top, side, shown, url) in images {
+        for (p, left, top, side, shown, url, sharp) in images {
             if shown <= 0.01 {
                 continue;
             }
@@ -417,7 +420,7 @@ impl Pages {
                 .rounded(px(r))
                 .overflow_hidden()
                 .opacity(shown)
-                .child(img(twilight_ui::resolve_image_source(&url)).size_full().rounded(px(r)).object_fit(ObjectFit::Cover));
+                .children([Some(url), sharp].into_iter().flatten().map(|u| img(twilight_ui::resolve_image_source(&u)).absolute().inset_0().size_full().rounded(px(r)).object_fit(ObjectFit::Cover)));
             field = field.child(posed(el, lift, 0., 0.));
         }
 

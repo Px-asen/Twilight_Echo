@@ -34,6 +34,7 @@ mod genre_echo;
 mod genre_detail_echo;
 mod online_feed;
 mod online_dashboard_view;
+mod online_echo;
 pub use online_dashboard_view::AppearanceDashboard;
 mod home_variants;
 mod home_locator;

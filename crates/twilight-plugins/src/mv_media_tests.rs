@@ -12,13 +12,21 @@ async fn fixture(
     Arc<Mutex<Vec<String>>>,
     tokio::task::JoinHandle<()>,
 ) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (addr, requests, task) = serve(reply).await;
     let config = ProxyConfig {
         mode: ProxyMode::Custom,
-        custom_url: Some(format!("http://{}", listener.local_addr().unwrap())),
+        custom_url: Some(format!("http://{addr}")),
         no_proxy: Some("localhost".into()),
         ..Default::default()
     };
+    (ProxyAwareHttpClient::new(config).unwrap(), requests, task)
+}
+
+async fn serve(
+    reply: Reply,
+) -> (std::net::SocketAddr, Arc<Mutex<Vec<String>>>, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
     let requests = Arc::new(Mutex::new(Vec::new()));
     let log = requests.clone();
     let task = tokio::spawn(async move {
@@ -41,13 +49,101 @@ async fn fixture(
             });
         }
     });
-    (ProxyAwareHttpClient::new(config).unwrap(), requests, task)
+    (addr, requests, task)
 }
 fn response(status: &str, headers: &str, data: &[u8]) -> Vec<u8> {
     let mut r = format!("HTTP/1.1 {status}\r\nConnection: close\r\n{headers}\r\n").into_bytes();
     r.extend_from_slice(data);
     r
 }
+fn probed_client(proxy: std::net::SocketAddr, cdn: std::net::SocketAddr) -> ProxyAwareHttpClient {
+    ProxyAwareHttpClient::new(ProxyConfig {
+        probe_ports: vec![proxy.port()],
+        no_proxy: Some(String::new()),
+        ..Default::default()
+    }).unwrap().with_test_cdn(cdn)
+}
+
+#[tokio::test]
+async fn probed_proxy_keeps_lookup_json_and_valid_cdn_redirects() {
+    let (proxy, via, server) = serve(Arc::new(|h| {
+        if h.starts_with("get http://cdn.invalid/oversize ") {
+            response("200 OK", "Content-Type: image/jpeg\r\nContent-Length: 26214401\r\n", &[])
+        } else if h.starts_with("get http://cdn.invalid/query ") {
+            response("200 OK", "Content-Type: application/json; charset=utf-8\r\n", b"{}")
+        } else if h.starts_with("get http://cdn.invalid/image ") {
+            response("200 OK", "Content-Type: image/jpeg\r\n", b"image")
+        } else {
+            response("302 Found", "Location: /image\r\n", &[])
+        }
+    })).await;
+    let (cdn, direct, origin) = serve(Arc::new(|_| response("403 Forbidden", "", &[]))).await;
+    let http = probed_client(proxy, cdn);
+    let lookup = Url::parse("http://cdn.invalid/query").unwrap();
+    let reply = http.media_get(&lookup, &[], &mut crate::proxy::MediaRoute::Auto).await.unwrap();
+    assert_eq!(reply.json::<Value>().await.unwrap(), json!({}));
+    let url = cover::cover_origin("http://cdn.invalid/cover").unwrap();
+    assert_eq!(cover::fetch_cover(&http, &url).await.unwrap().bytes, b"image");
+    let large = cover::cover_origin("http://cdn.invalid/oversize").unwrap();
+    assert!(cover::fetch_cover(&http, &large).await.is_err());
+    assert_eq!(via.lock().unwrap().len(), 4);
+    assert!(direct.lock().unwrap().is_empty());
+    server.abort();
+    origin.abort();
+}
+
+#[tokio::test]
+async fn bad_probe_retries_original_cover_once_and_respects_custom_proxy() {
+    let reply: Reply = Arc::new(|h| {
+        if h.contains("/private ") {
+            response("302 Found", "Location: http://127.0.0.1/private\r\n", &[])
+        } else if h.contains("/redirect ") {
+            response("302 Found", "Location: /login\r\n", &[])
+        } else {
+            response("200 OK", "Content-Type: text/html\r\n", b"login")
+        }
+    });
+    let (proxy, via, server) = serve(reply.clone()).await;
+    let (cdn, direct, origin) = serve(Arc::new(|_| {
+        response("200 OK", "Content-Type: image/jpeg\r\n", b"cover")
+    })).await;
+    let http = probed_client(proxy, cdn);
+    for path in ["private", "redirect", "html"] {
+        let url = cover::cover_origin(&format!("http://cdn.invalid/{path}")).unwrap();
+        assert_eq!(cover::fetch_cover(&http, &url).await.unwrap().bytes, b"cover");
+        assert!(direct.lock().unwrap().last().unwrap().starts_with(&format!("get /{path} ")));
+    }
+    assert_eq!(via.lock().unwrap().len(), 4);
+    let (configured, log, custom) = fixture(reply).await;
+    let url = cover::cover_origin("http://cdn.invalid/html").unwrap();
+    assert!(cover::fetch_cover(&configured.with_test_cdn(cdn), &url).await.is_err());
+    assert_eq!(log.lock().unwrap().len(), 1);
+    assert_eq!(direct.lock().unwrap().len(), 3);
+    custom.abort();
+    server.abort();
+    origin.abort();
+}
+
+#[tokio::test]
+async fn probed_json_instead_of_audio_retries_the_same_range() {
+    let (proxy, via, server) = serve(Arc::new(|_| {
+        response("200 OK", "Content-Type: application/json\r\n", b"{}")
+    })).await;
+    let (cdn, direct, origin) = serve(Arc::new(|_| {
+        response("206 Partial Content", "Content-Type: audio/mpeg\r\nContent-Range: bytes 0-0/2\r\nContent-Length: 1\r\n", &[0])
+    })).await;
+    let http = probed_client(proxy, cdn);
+    let song = GrantedMedia::song(&http, "http://cdn.invalid/song", None).unwrap();
+    assert_eq!(song.probe_status().await.unwrap(), 206);
+    for requests in [via, direct] {
+        let log = requests.lock().unwrap();
+        assert_eq!(log.len(), 1);
+        assert!(log[0].contains("range: bytes=0-0"));
+    }
+    server.abort();
+    origin.abort();
+}
+
 #[test]
 fn result_is_a_typed_capability_not_a_provider_address() {
     let http = ProxyAwareHttpClient::new(Default::default()).unwrap();
@@ -269,4 +365,41 @@ async fn ncm_audio_falls_back_to_the_provider_link_when_tls_is_unavailable() {
     };
     assert_eq!(media_http_status(&error), Some(500));
     server.abort();
+}
+
+#[test]
+fn tun_placeholder_addresses_are_accepted_only_from_the_resolver() {
+    let accepted = |s: &str| resolved_ip(s.parse().unwrap());
+    for ip in ["198.18.0.111", "198.19.255.254", "::ffff:198.18.0.1", "1.1.1.1"] {
+        assert!(accepted(ip), "{ip}");
+    }
+    for ip in ["127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "::1", "fd00::1", "::ffff:192.168.1.1"] {
+        assert!(!accepted(ip), "{ip}");
+    }
+    assert!(parse("https://198.18.0.111/a.flac").is_none());
+}
+
+#[test]
+fn official_audio_prefers_tls_and_only_kugou_keeps_its_plain_link() {
+    use crate::runtime::official_transport::Provider;
+    let http = ProxyAwareHttpClient::new(Default::default()).unwrap();
+    let candidates = |provider, url: &str| {
+        GrantedMedia::official_audio(&http, provider, &[url.into()], "", "agent").map(|g| {
+            let plan = g.provider_audio.unwrap();
+            plan.candidates.iter().map(Url::to_string).collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(
+        candidates(Provider::Kugou, "http://fs.youthandroid.kugou.com/a.mp3").unwrap(),
+        ["https://fs.youthandroid.kugou.com/a.mp3", "http://fs.youthandroid.kugou.com/a.mp3"]
+    );
+    assert_eq!(
+        candidates(Provider::Kugou, "https://sharefs.kugou.com/a.mp3").unwrap(),
+        ["https://sharefs.kugou.com/a.mp3"]
+    );
+    assert_eq!(
+        candidates(Provider::QqMusic, "http://dl.stream.qqmusic.qq.com/a.mp3").unwrap(),
+        ["https://dl.stream.qqmusic.qq.com/a.mp3"]
+    );
+    assert!(candidates(Provider::Kugou, "http://kugou.com.example.org/a.mp3").is_none());
 }

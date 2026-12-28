@@ -161,6 +161,12 @@ void testRealCoreAudioHostInstallsNativeDeviceLostListeners() {
   assert(source.find("kAudioHardwarePropertyDevices") != std::string::npos);
   assert(addListenerBody.find("coreAudioDeviceLostListenerProc") != std::string::npos);
   assert(removeListenerBody.find("AudioObjectRemovePropertyListener") != std::string::npos);
+  assert(addListenerBody.find("hogModeAddress()") != std::string::npos);
+  assert(addListenerBody.find("kAudioDevicePropertyNominalSampleRate") != std::string::npos);
+  assert(addListenerBody.find("kAudioStreamPropertyPhysicalFormat") != std::string::npos);
+  assert(addListenerBody.find("kAudioStreamPropertyVirtualFormat") != std::string::npos);
+  assert(addListenerBody.find("AudioUnitAddPropertyListener") != std::string::npos);
+  assert(removeListenerBody.find("AudioUnitRemovePropertyListenerWithUserData") != std::string::npos);
 }
 
 void testCoreAudioHogPrecheckRejectsOwnedDevice() {
@@ -191,6 +197,64 @@ void testCoreAudioHogAcquireRelease() {
   assert(rawHost->releaseHogModeCalls == 0);
   backend.close();
   assert(rawHost->releaseHogModeCalls == 1);
+  assert(rawHost->setNominalSampleRateCalls == 0);
+  assert(rawHost->applyBufferSizeCalls == 0);
+}
+
+void testCoreAudioSharedDoesNotReconfigureOtherClients() {
+  auto host = makeHost(44100);
+  auto* raw = host.get();
+  CoreAudioBackend backend(std::move(host));
+  OutputConfig config;
+  config.preferredBufferSize = 128;
+  std::string error;
+  assert(backend.setOutputConfig(config, &error));
+  assert(backend.open("auto", sourceFormat(96000), &error));
+  assert(backend.outputInfo().actualSampleRate == 44100);
+  assert(backend.outputInfo().bufferSizeFrames == 512);
+  assert(backend.outputInfo().resampled);
+  backend.close();
+  assert(raw->setNominalSampleRateCalls == 0 && raw->applyBufferSizeCalls == 0);
+}
+
+void testCoreAudioExclusiveRestoresOnlyOwnedSettings() {
+  for (const std::string scenario : {"close", "init", "start", "startTyped", "lost", "owner", "rateRejected"}) {
+    auto host = makeHost(44100);
+    auto* raw = host.get();
+    raw->failAudioUnitInitialize = scenario == "init";
+    raw->failAudioUnitStart = scenario == "start" || scenario == "startTyped";
+    raw->failNominalRateSet = scenario == "rateRejected";
+    CoreAudioExclusiveBackend backend(std::move(host));
+    OutputConfig config;
+    config.preferredBufferSize = 128;
+    std::string error;
+    assert(backend.setOutputConfig(config, &error));
+    assert(backend.open("auto", sourceFormat(96000), &error) == (scenario != "init"));
+    if (scenario != "init") {
+      assert(backend.outputInfo().actualSampleRate == (raw->failNominalRateSet ? 44100 : 96000));
+      assert(backend.outputInfo().bufferSizeFrames == 128);
+    }
+    if (scenario == "owner" || scenario == "lost") {
+      if (scenario == "owner") raw->existingHogOwnerPid = 4567;
+      else raw->devices.clear();
+      assert(!backend.start(nullptr, nullptr, &error));
+      assert(raw->audioUnitStartCalls == 0);
+      backend.close();
+      assert(raw->releaseHogModeCalls == 0);
+      assert(raw->setNominalSampleRateCalls == 1 && raw->applyBufferSizeCalls == 1);
+      continue;
+    }
+    if (scenario == "start") assert(!backend.start(nullptr, nullptr, &error));
+    if (scenario == "startTyped") assert(!backend.startTyped(nullptr, nullptr, nullptr, &error));
+    if (scenario == "close" || scenario == "rateRejected") backend.close();
+    assert(raw->devices.front().nominalSampleRate == 44100);
+    assert(raw->devices.front().bufferFrameSize == 512);
+    assert(raw->setNominalSampleRateCalls == (raw->failNominalRateSet ? 1 : 2));
+    assert(raw->applyBufferSizeCalls == 2);
+    assert(raw->callLog.back() == "releaseHogMode:42");
+    backend.close();
+    assert(raw->releaseHogModeCalls == 1);
+  }
 }
 
 void testCoreAudioSharedCloseStopsAudioUnitBeforeDispose() {
@@ -259,6 +323,69 @@ void testCoreAudioSharedRejectsRepeatedStart() {
   assert(rawHost->audioUnitStartCalls == 1);
   backend.stop();
   assert(rawHost->audioUnitStopCalls == 1);
+}
+
+template <class Backend>
+void testLostDeviceCannotStart() {
+  for (const std::string stage : {"register", "before", "during"}) {
+    auto host = makeHost();
+    auto* raw = host.get();
+    raw->deviceLostOnRegistration = stage == "register";
+    raw->deviceLostOnStart = stage == "during";
+    Backend backend(std::move(host));
+    std::string error;
+    assert(backend.open("auto", sourceFormat(), &error) == (stage != "register"));
+    if (stage == "before") raw->triggerDeviceLost();
+    if (stage != "register") assert(!backend.start(nullptr, nullptr, &error));
+    assert(!error.empty());
+    backend.close();
+    assert(raw->audioUnitStartCalls == (stage == "during" ? 1 : 0));
+    assert(raw->audioUnitStopCalls == raw->audioUnitStartCalls);
+    assert(raw->removeDeviceLostListenerCalls == 1 && raw->disposeAudioUnitCalls == 1);
+    assert(raw->releaseHogModeCalls == raw->acquireHogModeCalls);
+  }
+}
+
+void testSharedDeviceLossSilencesPendingAndFutureBuffers() {
+  for (int planes : {1, 2}) {
+    auto host = makeHost();
+    auto* raw = host.get();
+    CoreAudioBackend backend(std::move(host));
+    std::string error;
+    assert(backend.open("auto", sourceFormat(), &error));
+    assert(raw->clientFormat.formatFlags == 9);
+    int renders = 0, events = 0;
+    assert(backend.start([&](float* out, size_t frames) {
+      ++renders;
+      std::fill_n(out, frames * 2, 0.75f);
+      raw->triggerDeviceLost("disconnected");
+      return frames;
+    }, [&](OutputBackendEvent event, const std::string& reason) {
+      ++events;
+      assert(event == OutputBackendEvent::DeviceInvalidated && reason == "disconnected");
+      assert(backend.outputInfo().accessMode == "unavailable");
+    }, &error));
+    CoreAudioBufferList list;
+    list.buffers.resize(planes);
+    for (int iteration = 0; iteration < 2; ++iteration) {
+      for (auto& plane : list.buffers) {
+        plane.numberChannels = 2 / planes;
+        plane.data.assign(plane.numberChannels * 32 * sizeof(float), 0xff);
+      }
+      assert(raw->renderCallback(32, list) == 0);
+      for (auto& plane : list.buffers) {
+        for (auto byte : plane.data) assert(byte == 0);
+      }
+      raw->triggerDeviceLost("duplicate");
+    }
+    const auto info = backend.outputInfo();
+    assert(events == 1 && renders == 1 && !info.deviceRecovered);
+    assert(info.diagnostics.deviceLostCount == 1 && info.diagnostics.lastError == "disconnected");
+    assert(info.diagnostics.sessionUnderrunCount == 0);
+    assert(backend.open("auto", sourceFormat(), &error));
+    assert(backend.start([](float*, size_t n) { return n; }, nullptr, &error));
+    assert(raw->triggerRender(32) == 32 && backend.outputInfo().diagnostics.deviceLostCount == 0);
+  }
 }
 
 void testCoreAudioExclusiveStopIsIdempotentAcrossClose() {
@@ -435,6 +562,179 @@ void testCoreAudioSampleRateMatch() {
   assert(rawHost->supportsNominalSampleRateCalls == 1);
   assert(rawHost->setNominalSampleRateCalls >= 1);
   assert(backend.outputInfo().supportsOutputPerfect);
+}
+
+std::unique_ptr<MockCoreAudioHost> integerHost(uint32_t bytes = 3) {
+  auto host = makeHost(176400);
+  auto& d = host->devices.front();
+  d.streamFormat = {176400, 0x6c70636d, bytes == 3 ? 12u : 20u, bytes * 2, 1, bytes * 2, 2, 24};
+  d.physicalFormat = d.streamFormat;
+  return host;
+}
+
+void testExclusiveIntegerPcmAndDop() {
+  for (uint32_t bytes : {3u, 4u}) {
+    auto host = integerHost(bytes);
+    auto* raw = host.get();
+    CoreAudioExclusiveBackend backend(std::move(host));
+    auto format = sourceFormat(176400, 24, 2, AudioSampleFormat::Int24Interleaved);
+    std::string error;
+    assert(backend.open("auto", format, &error));
+    assert(!backend.outputFormat().dopEncoded && backend.outputInfo().supportsOutputPerfect);
+    assert(backend.dopRuntimeFacts().state == DopRuntimeFactState::Unsupported);
+    assert(audioFormatBytesPerFrame(backend.outputFormat()) == 2 * bytes);
+    assert(backend.start([](float* data, size_t) {
+      data[0] = 0.5f;
+      data[1] = -0.5f;
+      return 1;
+    }, nullptr, &error));
+    CoreAudioBufferList list;
+    list.buffers.resize(1);
+    auto& b = list.buffers[0];
+    b.numberChannels = 2;
+    b.data.assign(6 * bytes, 0xcc);
+    assert(raw->renderCallback(3, list) == 1);
+    for (size_t i = 0; i < b.data.size(); ++i) {
+      assert(b.data[i] == (i == bytes - 1 ? 0x40 : i == bytes * 2 - 1 ? 0xc0 : 0));
+    }
+    backend.close();
+
+    format.dopEncoded = true;
+    assert(backend.open("auto", format, &error));
+    assert(!backend.outputInfo().supportsOutputPerfect);
+    assert(backend.dopRuntimeFacts().state == DopRuntimeFactState::Candidate);
+    uint8_t marker = 0x05;
+    bool bad = false;
+    assert(backend.startTyped([&](PcmBlock& block) {
+      assert(block.format.dopEncoded && block.byteSize == 6 * bytes);
+      std::memset(block.data, 0x96, block.byteSize);
+      for (size_t frame = 0; frame < block.frames; ++frame, marker ^= 0xff) {
+        for (size_t ch = 0; ch < 2; ++ch) {
+          block.data[(frame * 2 + ch + 1) * bytes - 1] = marker;
+        }
+      }
+      if (bad) block.data[2 * bytes - 1] ^= 0xff;
+      return block.frames;
+    }, [](float*, size_t) -> size_t { assert(false); return 0; }, nullptr, &error));
+    assert(raw->renderCallback(3, list) == 3 && b.data[bytes - 1] == 0x05);
+    assert(raw->renderCallback(3, list) == 3 && b.data[bytes - 1] == 0xfa);
+    assert(backend.dopRuntimeFacts().state == DopRuntimeFactState::Proven);
+    assert(backend.outputInfo().supportsOutputPerfect);
+    bad = true;
+    assert(raw->renderCallback(3, list) == 0);
+    assert(std::all_of(b.data.begin(), b.data.end(), [](uint8_t v) { return v == 0; }));
+    assert(backend.dopRuntimeFacts().state == DopRuntimeFactState::Mismatch);
+    assert(!backend.outputInfo().supportsOutputPerfect);
+    bad = false;
+    assert(raw->renderCallback(3, list) == 0);
+    backend.close();
+    assert(raw->releaseHogModeCalls == 2);
+  }
+}
+
+void testExclusiveRouteChangeMutesAndInvalidatesOnce() {
+  for (const std::string change : {"owner", "clock", "physical", "virtual", "client", "unit", "removed"}) {
+    auto host = integerHost();
+    auto* raw = host.get();
+    auto& device = raw->devices.front();
+    CoreAudioExclusiveBackend backend(std::move(host));
+    std::string error;
+    assert(backend.open("auto", *dopCarrierFormatForDsd(64, 2822400, 2), &error));
+    assert(raw->routeWatch.recheck && raw->routeWatch.integerStream && raw->routeWatch.unit == raw->lastAudioUnit);
+    int rendered = 0;
+    int events = 0;
+    assert(backend.startTyped([&](PcmBlock& block) {
+      ++rendered;
+      std::memset(block.data, 0x96, block.byteSize);
+      for (size_t i = 0; i < block.frames; ++i) {
+        block.data[i * 6 + 2] = block.data[i * 6 + 5] = (i % 2) ? 0xfa : 0x05;
+      }
+      return block.frames;
+    }, nullptr, [&](OutputBackendEvent event, const std::string& message) {
+      assert(event == OutputBackendEvent::DeviceInvalidated && !message.empty());
+      assert(!backend.outputInfo().supportsOutputPerfect);
+      ++events;
+    }, &error));
+    CoreAudioBufferList list;
+    list.buffers.resize(1);
+    auto& buffer = list.buffers.front();
+    buffer.numberChannels = 2;
+    buffer.data.resize(12);
+    assert(raw->renderCallback(2, list) == 2);
+    raw->routeWatch.recheck();
+    assert(events == 0 && backend.dopRuntimeFacts().state == DopRuntimeFactState::Proven);
+    if (change == "owner") raw->existingHogOwnerPid = 982;
+    if (change == "clock") device.nominalSampleRate = 96000;
+    if (change == "physical") device.physicalFormat.formatFlags |= 2;
+    if (change == "virtual") device.streamFormat.bitsPerChannel = 16;
+    if (change == "client") raw->clientFormat.channelsPerFrame = 1;
+    if (change == "unit") {
+      raw->unitOutputOverride = device.streamFormat;
+      raw->unitOutputOverride.formatFlags |= 32;
+    }
+    if (change == "removed") raw->triggerDeviceLost();
+    raw->routeWatch.recheck();
+    raw->triggerDeviceLost();
+    assert(events == 1 && backend.outputInfo().diagnostics.deviceLostCount == 1);
+    assert(!backend.outputInfo().exclusive && !backend.outputInfo().supportsOutputPerfect);
+    assert(backend.dopRuntimeFacts().state == DopRuntimeFactState::Mismatch);
+    assert(raw->renderCallback(2, list) == 0 && rendered == 1);
+    assert(std::all_of(buffer.data.begin(), buffer.data.end(), [](uint8_t value) { return value == 0; }));
+    backend.close();
+    assert(!raw->routeWatch.recheck && !raw->deviceLostCallback);
+    assert(raw->audioUnitStopCalls == 1 && raw->releaseHogModeCalls == (change == "owner" ? 0 : 1));
+    if (change == "clock") assert(device.nominalSampleRate == 96000);
+  }
+}
+
+void testOrdinaryPcmFallsBackAfterIntegerNegotiation() {
+  auto host = integerHost();
+  auto* raw = host.get();
+  raw->unitOutputOverride = raw->devices.front().streamFormat;
+  raw->unitOutputOverride.bitsPerChannel = 16;
+  CoreAudioExclusiveBackend backend(std::move(host));
+  std::string error;
+  assert(backend.open("auto", sourceFormat(176400, 24, 2, AudioSampleFormat::Int24Interleaved), &error));
+  assert(raw->audioUnitInitializeCalls == 2 && raw->audioUnitUninitializeCalls == 1);
+  assert(backend.outputFormat().sampleFormat == AudioSampleFormat::Float32Interleaved);
+  assert(!backend.outputInfo().supportsOutputPerfect && !raw->routeWatch.integerStream);
+  assert(backend.start([](float*, size_t frames) { return frames; }, nullptr, &error));
+  assert(raw->triggerRender(32) == 32);
+  raw->devices.front().nominalSampleRate = 44100;
+  raw->routeWatch.recheck();
+  assert(raw->triggerRender(32) == 0 && !backend.outputInfo().exclusive);
+  backend.close();
+}
+
+void testCoreAudioRejectsUnverifiedDop() {
+  auto dop = *dopCarrierFormatForDsd(64, 2822400, 2);
+  for (int scenario = 0; scenario < 7; ++scenario) {
+    auto host = integerHost();
+    auto* raw = host.get();
+    auto& d = host->devices.front();
+    switch (scenario) {
+      case 0: d.physicalFormat.sampleRate = 48000; break;
+      case 1: d.physicalFormat.formatFlags |= 2; break; // big endian
+      case 2: d.streamFormat.formatFlags |= 32; break; // planar
+      case 3: host->rejectIntegerClient = true; break;
+      case 4: host->unitOutputOverride = d.streamFormat; host->unitOutputOverride.bitsPerChannel = 16; break;
+    }
+    CoreAudioExclusiveBackend backend(std::move(host));
+    std::string error;
+    if (scenario < 5) {
+      assert(!backend.open("auto", dop, &error));
+    } else {
+      assert(backend.open("auto", dop, &error));
+      if (scenario == 5) {
+        d.physicalFormat.sampleRate = 48000;
+        assert(!backend.startTyped([](PcmBlock& b) { return b.frames; }, nullptr, nullptr, &error));
+      } else {
+        assert(!backend.start(nullptr, nullptr, &error));
+      }
+    }
+    assert(!error.empty() && raw->audioUnitStartCalls == 0);
+    assert(raw->releaseHogModeCalls == 1);
+  }
 }
 
 void testCoreAudioClientFormatMatchesAudioUnitForIntegerDevice() {
@@ -668,9 +968,14 @@ int main() {
   testRealCoreAudioHostInstallsNativeDeviceLostListeners();
   testCoreAudioHogPrecheckRejectsOwnedDevice();
   testCoreAudioHogAcquireRelease();
+  testCoreAudioSharedDoesNotReconfigureOtherClients();
+  testCoreAudioExclusiveRestoresOnlyOwnedSettings();
   testCoreAudioSharedCloseStopsAudioUnitBeforeDispose();
   testCoreAudioSharedDeviceLostCloseStopsBeforeDispose();
   testCoreAudioSharedRejectsRepeatedStart();
+  testLostDeviceCannotStart<CoreAudioBackend>();
+  testLostDeviceCannotStart<CoreAudioExclusiveBackend>();
+  testSharedDeviceLossSilencesPendingAndFutureBuffers();
   testCoreAudioExclusiveStopIsIdempotentAcrossClose();
   testCoreAudioExclusiveDeviceLostCloseStopsBeforeDispose();
   testCoreAudioExclusiveRejectsRepeatedStart();
@@ -682,6 +987,10 @@ int main() {
   testCoreAudioSampleRateMatch();
   testCoreAudioNativeDsdUnsupported();
   testCoreAudioClientFormatMatchesAudioUnitForIntegerDevice();
+  testExclusiveIntegerPcmAndDop();
+  testExclusiveRouteChangeMutesAndInvalidatesOnce();
+  testOrdinaryPcmFallsBackAfterIntegerNegotiation();
+  testCoreAudioRejectsUnverifiedDop();
   testCoreAudioFailedOpenRestoresRateAndReleasesHog();
   testCoreAudioPlanarBuffersKeepChannelsAndSilenceTail();
   testCoreAudioFloatRenderHelperZerosOnlyUnrenderedTail();

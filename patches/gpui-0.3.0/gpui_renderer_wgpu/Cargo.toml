@@ -27,6 +27,7 @@ repository = "https://github.com/zed-industries/gpui"
 resolver = "2"
 
 [features]
+window-readback = ["gpui/window-readback", "dep:image"]
 bench-support = [
     "gpui/bench-support",
     "dep:image",

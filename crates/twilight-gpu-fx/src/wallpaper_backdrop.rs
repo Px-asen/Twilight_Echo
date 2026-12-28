@@ -1,17 +1,23 @@
 //! Direct3D 11 GPU wallpaper renderer supporting `AppBackgroundEffect`
 //! (`blur` 0..30px, `dim` 0..80%, `brightness` 50..120%, `scale` 1..3x, `position_x/y` 0..100%).
 
+#[cfg(windows)]
 use crate::dx11::{
     CommonPipelineObjects, OffscreenTarget, UploadedTexture, clone_borrowed_com, compiled_shaders,
     content_mask_to_scissor, create_constant_buffer, create_pixel_shader, create_vertex_shader,
     draw_quad_pass, same_com_device, unbind_ps_srvs, update_constant_buffer,
 };
+#[cfg(windows)]
 use crate::lyric_fx::LyricBlurCBuffer;
+#[cfg(windows)]
 use anyhow::{Context, Result};
+#[cfg(windows)]
 use bytemuck::{Pod, Zeroable};
+#[cfg(windows)]
 use gpui::{ContentMask, CustomGpuSurface, Dx11SurfaceContext};
 use parking_lot::Mutex;
 use std::sync::Arc;
+#[cfg(windows)]
 use windows::Win32::{
     Foundation::RECT,
     Graphics::{
@@ -123,6 +129,7 @@ impl WallpaperBackdropParams {
     }
 }
 
+#[cfg(windows)]
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct WallpaperCBuffer {
@@ -135,10 +142,16 @@ struct WallpaperCBuffer {
 }
 
 /// Shared DX11 renderer cache persisted across frames via `window.use_keyed_state`.
+#[cfg(windows)]
 #[derive(Clone, Debug, Default)]
 pub struct WallpaperBackdropCache(Arc<Mutex<Option<Dx11WallpaperBackdropRenderer>>>);
 
+#[cfg(not(windows))]
+#[derive(Clone, Debug, Default)]
+pub struct WallpaperBackdropCache(Arc<Mutex<Option<(String, Arc<gpui::RenderImage>)>>>);
+
 /// DX11 multi-pass (2-pass separable Gaussian blur + cover/zoom/brightness/dim composite) renderer.
+#[cfg(windows)]
 #[derive(Debug)]
 pub struct Dx11WallpaperBackdropRenderer {
     device: ID3D11Device,
@@ -158,6 +171,7 @@ pub struct Dx11WallpaperBackdropRenderer {
     test_output: Option<OffscreenTarget>,
 }
 
+#[cfg(windows)]
 impl Dx11WallpaperBackdropRenderer {
     pub fn new(device: &ID3D11Device) -> Result<Self> {
         Ok(Self {
@@ -436,6 +450,40 @@ impl WallpaperBackdropSurface {
     }
 }
 
+#[cfg(not(windows))]
+impl gpui::CustomGpuSurface for WallpaperBackdropSurface {
+    fn paint_gpui(&self, w: &mut gpui::Window, bounds: gpui::Bounds<gpui::Pixels>, corners: gpui::Corners<gpui::Pixels>) {
+        use gpui::{Bounds, RenderImage, Rgba, fill, point, size};
+        let p = self.params.lock().clamped();
+        let [r, g, b, a] = p.fallback_rgba;
+        w.paint_quad(fill(bounds, Rgba { r, g, b, a: a * p.opacity }).corner_radii(corners));
+        let Some(img) = p.image else { return; };
+        if img.width == 0 || img.height == 0 { return; }
+        let sigma = p.blur_px * self.scale_factor;
+        let key = format!("{}:{}:{}:{sigma}:{}:{}", img.cache_key, img.width, img.height, p.brightness, p.dim);
+        let mut cache = self.cache.0.lock();
+        if cache.as_ref().is_none_or(|(last, _)| last != &key) {
+            let Some(mut rgba) = image::RgbaImage::from_raw(img.width, img.height, img.rgba_pixels.to_vec()) else { return; };
+            if sigma > 0. { rgba = image::imageops::fast_blur(&rgba, sigma); }
+            for pixel in rgba.pixels_mut() {
+                for c in &mut pixel.0[..3] { *c = (f32::from(*c) * p.brightness * (1. - p.dim)) as u8; }
+                pixel.0.swap(0, 2);
+            }
+            *cache = Some((key, Arc::new(RenderImage::new(vec![image::Frame::new(rgba)]))));
+        }
+        let scale = (bounds.size.width / img.width as f32).max(bounds.size.height / img.height as f32) * p.scale;
+        let dims = size(scale * img.width as f32, scale * img.height as f32);
+        let origin = bounds.origin + point((bounds.size.width - dims.width) * p.position_x, (bounds.size.height - dims.height) * p.position_y);
+        let texture = cache.as_ref().unwrap().1.clone();
+        w.with_element_opacity(Some(p.opacity), |w| {
+            if let Err(error) = w.paint_image(bounds, Bounds::new(origin, dims), corners, texture, 0, false) {
+                tracing::warn!(%error, "wallpaper upload failed");
+            }
+        });
+    }
+}
+
+#[cfg(windows)]
 impl CustomGpuSurface for WallpaperBackdropSurface {
     fn needs_backdrop(&self) -> bool {
         false

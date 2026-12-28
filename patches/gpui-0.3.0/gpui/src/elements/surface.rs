@@ -3,13 +3,13 @@ use crate::{
     Pixels, Style, StyleRefinement, Styled, Window,
 };
 #[cfg(target_os = "windows")]
-use crate::{CustomGpuSurface, SurfaceNv12Frame, SurfaceRgbaFrame, WindowsSurfaceSource};
+use crate::{SurfaceNv12Frame, SurfaceRgbaFrame, WindowsSurfaceSource};
+use crate::CustomGpuSurface;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 use objc2_core_foundation::CFRetained;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 use objc2_core_video::{CVPixelBuffer, CVPixelBufferGetHeight, CVPixelBufferGetWidth};
 use refineable::Refineable;
-#[cfg(target_os = "windows")]
 use std::sync::Arc;
 
 /// A source of a surface's content.
@@ -27,8 +27,7 @@ pub enum SurfaceSource {
     /// An uploaded dual-plane `NV12` video frame converted and clipped on the GPU.
     #[cfg(target_os = "windows")]
     Nv12Frame(SurfaceNv12Frame),
-    /// A custom DX11 multi-pass / shader surface hook executed in scene order.
-    #[cfg(target_os = "windows")]
+    /// An effect executed in scene order.
     Custom(Arc<dyn CustomGpuSurface>),
 }
 
@@ -37,6 +36,8 @@ impl PartialEq for SurfaceSource {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Surface(a), Self::Surface(b)) => a == b,
+            (Self::Custom(a), Self::Custom(b)) => Arc::ptr_eq(a, b),
+            _ => false,
         }
     }
 }
@@ -65,7 +66,6 @@ impl From<SurfaceNv12Frame> for SurfaceSource {
     }
 }
 
-#[cfg(target_os = "windows")]
 impl From<Arc<dyn CustomGpuSurface>> for SurfaceSource {
     fn from(value: Arc<dyn CustomGpuSurface>) -> Self {
         SurfaceSource::Custom(value)
@@ -92,7 +92,6 @@ pub struct Surface {
 }
 
 /// Create a new surface element.
-#[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
 pub fn surface(source: impl Into<SurfaceSource>) -> Surface {
     Surface {
         source: source.into(),
@@ -221,7 +220,6 @@ impl Element for Surface {
                     WindowsSurfaceSource::Nv12Frame(fitted),
                 );
             }
-            #[cfg(target_os = "windows")]
             SurfaceSource::Custom(custom) => {
                 let corner_radii = style.corner_radii.to_pixels(window.rem_size());
                 window.paint_custom_surface(bounds, corner_radii, custom.clone());

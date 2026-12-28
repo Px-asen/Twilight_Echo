@@ -195,11 +195,7 @@ pub(super) fn tick(
                 let _ = tx.try_send(bytes);
             }
         }
-        let mut rgba = None;
-        while let Ok(pixels) = web.decode_rx.try_recv() {
-            rgba = Some(pixels)
-        }
-        if let Some((w, h, pixels)) = rgba {
+        if let Some((w, h, pixels, is_bgra)) = web.latest_pixels() {
             #[cfg(debug_assertions)]
             { active.frame_size = (w, h); }
             web.surface
@@ -207,7 +203,7 @@ pub(super) fn tick(
                     width: w,
                     height: h,
                     pixels,
-                    is_bgra: false,
+                    is_bgra,
                     opacity: 1.,
                     uv_origin: [0., 0.],
                     uv_size: [1., 1.],

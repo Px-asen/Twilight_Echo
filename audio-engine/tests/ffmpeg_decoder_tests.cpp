@@ -88,6 +88,13 @@ void assertHostInputMatchesFileSeekEofAndIndependentReopen() {
   assert(second.readFrames(actual.data(), 512, &error) == 512);
   assert(host.open("host-audio://fixture", &error));
   assert(readers.size() == 3 && !readers.back()->cancelled);
+  // A declined private URI must never be handed to FFmpeg's URL opener.
+  for (auto* decoder : {&host, &reference}) {
+    error.clear();
+    assert(!decoder->open("twilight-provider://audio/unbound", &error));
+    assert(!error.empty() && error.find("-1330794744") == std::string::npos);
+    assert(error.find("unbound") == std::string::npos);
+  }
   // A provider which declines a local path must preserve the original native IO.
   assert(host.open(fixture.string(), &error));
   assert(!host.cancelInput());

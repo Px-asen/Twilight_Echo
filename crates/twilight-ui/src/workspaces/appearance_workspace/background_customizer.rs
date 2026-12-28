@@ -700,7 +700,9 @@ impl RenderOnce for BackgroundAppearanceCustomizer {
                 "Live-adjust global and 4-page backgrounds, blur, dim, focal point, and translucent palettes",
             ))
             .width(px(460.0))
-            .use_glass(true)
+            .use_glass(crate::ActiveThemeState::try_global(cx).is_some_and(|t| {
+                t.surface_material == twilight_theme::SurfaceMaterial::LiquidGlass
+            }))
             .child(panel);
         if let Some(cb) = on_close {
             modal = modal.on_dismiss(move |w, a| cb(w, a));

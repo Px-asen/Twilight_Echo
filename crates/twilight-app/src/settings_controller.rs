@@ -19,6 +19,7 @@ pub(crate) const MANAGED_MUSIC_CACHE_DIRS: [&str; 5] = [
 
 #[derive(Debug, Clone)]
 pub enum Event {
+    OpenAppearancePart(AppearancePartId),
     ToggleQuickSetup(bool),
     DesktopLyrics(twilight_ui::workspaces::settings_workspace::DesktopLyricsCommand),
     PlayingLyrics(twilight_ui::workspaces::settings_workspace::PlayingLyricsCommand),
@@ -520,6 +521,34 @@ impl TwilightDesktopApp {
         cx: &mut Context<Self>,
     ) {
         match event {
+            Event::OpenAppearancePart(part) => {
+                self.set_active_tool(Some(TitleBarTool::Appearance), cx);
+                if part == AppearancePartId::Controls {
+                    let studio = {
+                        let Ok(mut g) = self.shared.lock() else { return };
+                        g.appearance_classic = false;
+                        g.nova_studio.clone()
+                    };
+                    if let Some(studio) = studio {
+                        studio.update(cx, |s, cx| s.select(crate::nova_studio::Section::LiquidGlass, cx));
+                        cx.refresh_windows();
+                        return;
+                    }
+                }
+                let studio = {
+                    let Ok(g) = self.shared.lock() else { return };
+                    if g.active_tool != Some(TitleBarTool::Appearance) { return; }
+                    g.nova_studio.clone().filter(|_| g.nova_studio_shown())
+                };
+                // The part inspectors belong to the workshop, not Nova's preset gallery.
+                if let Some(studio) = studio {
+                    studio.update(cx, |s, cx| s.open_classic(false, cx));
+                }
+                self.dispatch_appearance_event(AppEvent::AppearanceTab(AppearanceWorkspaceTab::Adjust), cx);
+                if self.shared.lock().is_ok_and(|g| g.appearance_workspace.active_tab == AppearanceWorkspaceTab::Adjust) {
+                    self.dispatch_appearance_event(AppEvent::AppearancePart(part), cx);
+                }
+            }
             Event::Playback(command)=>{
                 if self.audio_recovery_command(command.clone(),_window,cx){
                     if matches!(
@@ -837,6 +866,10 @@ impl TwilightDesktopApp {
                         }
                     } }
                     C::RetrySave => { let _ = self.flush_lyrics_settings(cx); }
+                    C::ApplePage(on) => {
+                        use twilight_core::NowPlayingLayout::{AppleMusic, Classic};
+                        self.set_playing_layout(if on { AppleMusic } else { Classic }, cx);
+                    }
                     C::OpenEditor => { if self.lyric_editor.is_none() { self.handle_playing_action(PlayingMusicAction::ToggleCustomizer, cx); } }
                     C::Color(key) => {
                         let current = serde_json::to_value(&self.playing_music.read(cx).model.appearance).unwrap_or_default();
@@ -2474,13 +2507,11 @@ impl TwilightDesktopApp {
 /// Run the same owned, locale-aware RGB picker as the appearance editor. Only
 /// its accepted result belongs to the settings draft; dismissing it sends none.
 pub(super) fn pick_plugin_rgb(seed:String,w:&Window,cx:&mut App,receive:impl FnOnce(Result<Option<String>,String>,&mut App)+'static){
-    #[cfg(windows)]{
-        let Some(owner)=twilight_windows::common::extract_win32_hwnd(w) else{receive(Err("找不到颜色选择器的所属窗口".into()),cx);return};
-        let hwnd=owner.0 as isize;let locale=twilight_win32::locale::active_locale();
-        cx.spawn(async move|cx|{let value=cx.background_executor().spawn(async move{twilight_windows::common::choose_rgb_color_for_locale(hwnd,&seed,locale)}).await;
-            cx.update(|cx|receive(value,cx));}).detach();
-    }
-    #[cfg(not(windows))] {let _=(seed,w);receive(Err("当前平台没有可用的颜色选择器".into()),cx);}
+    let picker = twilight_windows::color_picker::pick(w, seed, cx);
+    cx.spawn(async move |cx| {
+        let value = picker.await;
+        cx.update(|cx| receive(value, cx));
+    }).detach();
 }
 
 pub(super) fn plugin_form_actions(eq:&SharedEventQueue)->twilight_ui::workspaces::settings_workspace::PluginSettingsFormActions {
@@ -2564,7 +2595,11 @@ fn render_settings_view(
     let bridge_rate_open_q = eq.clone();
     let bridge_host_q = eq.clone();
     let bridge_copy_q = eq.clone();
+    let part_queue = eq.clone();
     let actions = SettingsPageActions {
+        on_open_appearance_part: Some(std::rc::Rc::new(move |part, _, _| {
+            push_event(&part_queue, AppEvent::SettingsDomainEvent(Event::OpenAppearancePart(part)));
+        })),
         on_playback:Some(std::rc::Rc::new(move|command,_,_|push_event(&playback_queue,AppEvent::SettingsDomainEvent(Event::Playback(command))))),
         on_playing_lyrics: Some(std::rc::Rc::new(move |command, _, _| {
             push_event(&playing_lyrics_queue, AppEvent::SettingsDomainEvent(Event::PlayingLyrics(command)));
@@ -2772,6 +2807,7 @@ pub(super) fn project_settings(runtime: &TwilightRuntime, model: &mut SettingsPa
     let settings = runtime.app().settings().snapshot();
     crate::playback_settings::project(runtime.app(),&mut model.playback);
     model.online_lyrics_fallback = settings.online_lyrics_fallback;
+    model.apple_lyrics_page = settings.now_playing_layout == twilight_core::NowPlayingLayout::AppleMusic;
     if !model.playing_lyrics_pending {
         model.playing_lyrics = serde_json::to_value(twilight_pages::playing_music::LyricsAppearanceSettings::from_stored(settings.lyrics_appearance.as_ref())).unwrap_or_default();
     }

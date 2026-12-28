@@ -34,6 +34,7 @@ const native = [
 const models = ['manifest.json', 'beat-this.tamg', 'yamnet.tamg']
 const fonts = {
   'OFL-Inter.txt': 'Inter-OFL.txt',
+  'OFL-SpaceGrotesk.txt': 'SpaceGrotesk-OFL.txt',
   'OFL-Lora.txt': 'ArchiveSerif-OFL.txt',
   'OFL-JetBrainsMono.txt': 'JetBrainsMono-OFL.txt',
   'misans/LICENSE': 'MiSans-Apache-2.0.txt',

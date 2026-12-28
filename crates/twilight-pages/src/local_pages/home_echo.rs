@@ -81,7 +81,7 @@ struct Flow {
 
 /// A readable format name from a library badge or a decoder name ("mp3float" → "MP3"), and
 /// whether the format is lossy, where a decoder's sample depth says nothing about the file.
-fn codec_label(raw: &str) -> Option<(String, bool)> {
+pub(in crate::local_pages) fn codec_label(raw: &str) -> Option<(String, bool)> {
     let first = badge_format(raw).to_ascii_lowercase();
     if first.is_empty() {
         return None;
@@ -145,13 +145,15 @@ fn month_days(h: &HomeRenderCtx<'_>) -> Month {
 /// Stage layout: the cover on the right over its echo, a cover-sized halftone square on the same
 /// baseline slid partly under the cover. Wide: the words on the left. Stacked: the pair on top,
 /// the words below.
+///
+/// The streaming home lays its stage out with this too, so the two landing pages line up.
 #[derive(Clone, Copy)]
-struct Stage {
-    w: f32,
-    h: f32,
-    r: f32,
+pub(in crate::local_pages) struct Stage {
+    pub w: f32,
+    pub h: f32,
+    pub r: f32,
     /// The cover square: left, top and side.
-    cover: (f32, f32, f32),
+    pub cover: (f32, f32, f32),
     /// Dots across the echo; each dot prints one cell of the cover.
     n: usize,
     /// Left edge of the echo; its right part lies under the cover.
@@ -159,19 +161,18 @@ struct Stage {
     /// The echo is blank left of `from`, clear of the words, and fully inked over the last
     /// stretch before it slips under the cover.
     from: f32,
-    stacked: bool,
-    tx: f32,
-    tw: f32,
-    ty: f32,
-    pad: f32,
+    pub stacked: bool,
+    pub tx: f32,
+    pub tw: f32,
+    pub ty: f32,
+    pub pad: f32,
 }
-
 impl Stage {
     fn pitch(&self) -> f32 {
         self.cover.2 / self.n as f32
     }
 
-    fn cover_r(&self) -> f32 {
+    pub fn cover_r(&self) -> f32 {
         (self.cover.2 * 0.05).clamp(10., 14.).round()
     }
 
@@ -198,7 +199,7 @@ fn echo_grid(cover_x: f32, s: f32) -> (usize, f32) {
     (n, cover_x - (shown + 0.6) * (s / n as f32))
 }
 
-fn stage_geometry(cw: f32, vh: f32) -> Stage {
+pub(in crate::local_pages) fn stage_geometry(cw: f32, vh: f32) -> Stage {
     if cw >= 720. {
         let h = (vh * 0.42).clamp(320., 380.).round();
         let m = (h * 0.14).round();
@@ -219,6 +220,237 @@ fn stage_geometry(cw: f32, vh: f32) -> Stage {
         let (n, echo) = echo_grid(cover.0, s);
         Stage { w: cw, h, r: 24., cover, n, echo, from: echo.max(0.), stacked: true, tx, tw: cw - tx * 2., ty, pad: 30. }
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Stage pieces both landing pages draw with
+// ---------------------------------------------------------------------------------------------
+
+/// What the echo prints this frame.
+pub(in crate::local_pages) struct Print {
+    /// The screen it is leaving, the one it is heading to, and how far along it is.
+    pub screen: (Option<Rc<Screen>>, Option<Rc<Screen>>, f32),
+    pub ink: Hsla,
+    pub dark: bool,
+    /// Nothing is featured: the placeholder spot prints in the cover's place too.
+    pub spot: bool,
+    /// The entrance, 0 to 1.
+    pub grow: f32,
+    /// How strongly music makes it swell, 0 to 1.
+    pub swell: f32,
+    pub phase: f32,
+}
+
+/// Distance between two crests of the swell.
+const WAVE: f32 = 210.;
+
+/// How far the swell has rolled, within one wavelength.
+pub(in crate::local_pages) fn flow(key: &'static str, play_k: f32, mo: &Mo, w: &mut Window, cx: &mut App) -> f32 {
+    let state = w.use_keyed_state(key, cx, |_, _| Flow { d: 0., at: Instant::now() });
+    // An ambient swell: paced by the look, and still when ambient motion is off.
+    let speed = (34. * play_k * twilight_ui::nova::pace()) as f64;
+    let on = mo.on && twilight_ui::nova::ambient();
+    let travelled = state.update(cx, |f, _| {
+        let dt = f.at.elapsed().as_secs_f64().min(0.1);
+        f.at = Instant::now();
+        if on {
+            f.d += dt * speed;
+        }
+        f.d
+    });
+    (travelled % WAVE as f64) as f32
+}
+
+/// The screen to print: the featured cover's, morphing from the previous one. A track
+/// without a cover, or no track, prints a soft spot.
+pub(in crate::local_pages) fn screen_fade(key: &'static str, cover: Option<&str>, mo: &Mo, w: &mut Window, cx: &mut App) -> (Option<Rc<Screen>>, Option<Rc<Screen>>, f32) {
+    let target = match cover.filter(|s| !s.trim().is_empty()) {
+        Some(url) => cover_info(url, w, cx).ok().map(|info| (url.to_string(), info.screen.clone().unwrap_or_else(spot_screen))),
+        None => Some((String::new(), spot_screen())),
+    };
+    let state = w.use_keyed_state(key, cx, |_, _| ScreenFade { key: None, from: None, to: None, at: Instant::now() });
+    let on = mo.on;
+    let (from, to, k, moving) = state.update(cx, |s, _| {
+        if let Some((key, screen)) = target
+            && s.key.as_deref() != Some(key.as_str())
+        {
+            // A change mid-morph starts from the screen it was heading to.
+            s.from = s.to.take();
+            s.to = Some(screen);
+            s.key = Some(key);
+            s.at = Instant::now();
+        }
+        let x = s.at.elapsed().as_secs_f32() / TONE_SECS;
+        if !on {
+            return (None, s.to.clone(), 1., false);
+        }
+        (s.from.clone(), s.to.clone(), cubic_io(x), x < 1.)
+    });
+    if moving {
+        mo.want.set(true);
+    }
+    (from, to, k)
+}
+
+/// The card and what is printed on it.
+///
+/// The cover again, as a square dot screen in the cover's mid colour: one dot per cell, its
+/// area following the cell's tone. Dots never quite touch, so the grid always shows. The echo
+/// thins out towards the words and runs on under the cover, which hides its densest part.
+/// While music plays a slow swell rolls through the dots away from the cover. Without a track
+/// the placeholder spot prints twice, in the cover's place and as its echo, which then stops
+/// short of the spot.
+pub(in crate::local_pages) fn stage_ground(g: &Stage, paper: Hsla, card_k: f32, print: Print, w: &Window, cx: &App) -> Vec<AnyElement> {
+    let g = *g;
+    let card = div().absolute().inset_0().rounded(px(g.r)).bg(paper).opacity(card_k).into_any_element();
+    let Print { screen: (from, to, morph), ink: ink_c, dark, spot, grow, swell, phase } = print;
+    if !spot && let Some(image) = ActiveThemeState::for_window(w, cx).and_then(|t| t.home_feature_image()) {
+        let (center, height) = if g.stacked {
+            (g.cover.0 * 0.55, (g.cover.0 * 1.1).min(g.ty - 16.))
+        } else {
+            let gap = g.cover.0 - (g.tx + g.tw);
+            (g.cover.0 - gap * 0.5, g.h.min(gap * 1.65))
+        };
+        return vec![card, super::feature_backdrop(image, center, height, paper, dark).opacity(card_k).into_any_element()];
+    }
+    let swell = 0.4 * swell;
+    // The echo is ornament the look can turn off; the spot standing in for a missing
+    // cover still prints.
+    let copies: &'static [bool] = match (spot, twilight_ui::nova::halftone()) {
+        (true, true) => &[true, false],
+        (true, false) => &[false],
+        (false, true) => &[true],
+        (false, false) => &[],
+    };
+    let paint = canvas(
+        |_, _, _| (),
+        move |bounds, _, w, _| {
+            let o = bounds.origin;
+            let (cx0, cy0, s) = g.cover;
+            // The look's density re-screens the same square.
+            let n = ((s / twilight_ui::nova::pitch(g.pitch())).round() as usize).max(1);
+            let p = if n == g.n { g.pitch() } else { s / n as f32 };
+            let reach = (cx0 - g.from).max(1.);
+            for &echo in copies {
+                let left = if echo { g.echo } else { cx0 };
+                for j in 0..n {
+                    for i in 0..n {
+                        let (u, v) = ((i as f32 + 0.5) / n as f32, (j as f32 + 0.5) / n as f32);
+                        let (dx, dy) = (left + u * s, cy0 + v * s);
+                        if echo && (g.under_cover(dx, dy, p * 0.5) || spot && dx + p * 0.5 > cx0) {
+                            continue;
+                        }
+                        let fade = if echo { g.ink_fade(dx) } else { 1. };
+                        if fade <= 0.002 {
+                            continue;
+                        }
+                        let sample = |s: &Option<Rc<Screen>>| s.as_ref().map_or(0., |s| s.at(u, v, dark));
+                        let ink = sample(&from) + (sample(&to) - sample(&from)) * morph;
+                        if ink <= 0.002 {
+                            continue;
+                        }
+                        // Entrance: the echo prints outwards from the cover.
+                        let away = cx0 - dx;
+                        let e = expo(grow * 1.9 - away.max(0.) / reach * 0.9);
+                        let roll = 1. + swell * (TAU * (away - phase) / WAVE).sin();
+                        let area = ((ink * fade).clamp(0., 1.) * 0.86 * roll).min(1.) * e;
+                        let r = twilight_ui::nova::dot(p * 0.5 * area.sqrt());
+                        if r < 0.45 || !clear_of_corners(dx, dy, r, g.w, g.h, g.r) {
+                            continue;
+                        }
+                        let d = px(r * 2.);
+                        w.paint_quad(fill(Bounds::new(point(o.x + px(dx - r), o.y + px(dy - r)), size(d, d)), ink_c).corner_radii(px(r)));
+                    }
+                }
+            }
+        },
+    )
+    .absolute()
+    .inset_0();
+    vec![card, paint.into_any_element()]
+}
+
+/// The stage's headline: as large as the room between the status line and the transport allows.
+pub(in crate::local_pages) fn stage_title(id: &'static str, title: &str, g: &Stage, ink: Hsla) -> Div {
+    let room = (g.h - g.pad - 100. - 20.) - (g.ty + 24. + 16. + 12. + 24.);
+    let sizes: &[f32] = if g.stacked { &[40., 34., 30., 26.] } else { &[54., 48., 42., 38., 34., 30., 27.] };
+    let ts = sizes
+        .iter()
+        .map(|&s| twilight_ui::nova::title(s))
+        .find(|&s| {
+            let tw = text_width(title, twilight_ui::nova::text(s));
+            let lines = if tw <= g.tw * 0.96 { 1. } else { 2. };
+            tw <= g.tw * 1.85 && lines * (s * 1.18).round() <= room
+        })
+        .unwrap_or(twilight_ui::nova::title(*sizes.last().unwrap()));
+    hei(ts, FontWeight::BOLD)
+        .mt(px(16.))
+        .w(px(g.tw))
+        .line_height(px((ts * 1.18).round()))
+        .text_color(ink)
+        .child(TrackedText::new(id, title.to_string()).tracking(px(-(ts * 0.015).min(1.))).line_clamp(2))
+}
+
+/// Playback position between the engine's ticks, so progress moves every frame.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::local_pages) fn playhead(key: &'static str, id: &str, reported: f64, playing: bool, duration: f64, mo: &Mo, w: &mut Window, cx: &mut App) -> f64 {
+    if !mo.on {
+        return reported;
+    }
+    let state = w.use_keyed_state(key, cx, |_, _| Clock { id: String::new(), pos: reported, at: Instant::now(), playing });
+    state.update(cx, |c, _| {
+        let predicted = c.pos + if c.playing { c.at.elapsed().as_secs_f64() } else { 0. };
+        if c.id != id || c.playing != playing || (predicted - reported).abs() > 0.9 {
+            c.id = id.to_string();
+            c.pos = reported;
+            c.at = Instant::now();
+            c.playing = playing;
+            return reported;
+        }
+        if duration > 0. { predicted.min(duration) } else { predicted }
+    })
+}
+
+/// A flat record: black disc, two grooves, the cover as its label.
+pub(in crate::local_pages) fn vinyl(cover: Option<&str>, side: f32, spinning: bool, mo: &Mo) -> Div {
+    let d = side * 0.94;
+    let inset = (side - d) / 2.;
+    let label = d * 0.36;
+    let groove = hex(0x2c2c31);
+    let shine = if spinning && mo.on { 0.5 + 0.5 * (mo.loop_clock() * 3.).sin() } else { 0.5 };
+    let mut el = div()
+        .absolute()
+        .left(px(inset))
+        .top(px(inset))
+        .size(px(d))
+        .rounded_full()
+        .bg(hex(0x131315))
+        .flex()
+        .items_center()
+        .justify_center();
+    for f in [0.86_f32, 0.7] {
+        el = el.child(
+            div()
+                .absolute()
+                .left(px(d * (1. - f) / 2.))
+                .top(px(d * (1. - f) / 2.))
+                .size(px(d * f))
+                .rounded_full()
+                .border_1()
+                .border_color(groove.opacity(0.7 + 0.3 * shine)),
+        );
+    }
+    el.child(
+        div()
+            .relative()
+            .size(px(label))
+            .rounded_full()
+            .bg(hex(0x3a3a40))
+            .when_some(cover.filter(|s| !s.trim().is_empty()), |d, src| {
+                d.child(img(resolve_image_source(src)).absolute().inset_0().size_full().rounded_full().object_fit(ObjectFit::Cover))
+            })
+            .child(div().absolute().left(px(label / 2. - 3.)).top(px(label / 2. - 3.)).size(px(6.)).rounded_full().bg(hex(0x131315))),
+    )
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -271,7 +503,7 @@ impl LocalPagesView {
                 div().mt(px(twilight_ui::nova::space(96.))).w_full().flex().flex_col().gap(px(twilight_ui::nova::space(88.))).child(rank).child(cal)
             });
         }
-        page = page.child(footer(&k, &tn));
+        page = page.child(footer(k.mute, tn.accent));
         if mo.want.get() {
             w.request_animation_frame();
         }
@@ -432,98 +664,22 @@ impl LocalPagesView {
 
         let duration = t.map_or(0., |t| if active && m.playback.duration_sec > 0. { m.playback.duration_sec } else { t.duration_sec });
         let position = if active {
-            self.echo_position(t.map_or("", |t| t.id.as_str()), m.playback.position_sec, playing, duration, mo, w, cx)
+            playhead("echo-progress", t.map_or("", |t| t.id.as_str()), m.playback.position_sec, playing, duration, mo, w, cx)
         } else {
             0.
         };
         let ratio = if duration > 0. { (position / duration).clamp(0., 1.) as f32 } else { 0. };
 
-        // ---- the echo
-        // The cover again, as a square dot screen in the cover's mid colour: one dot per cell,
-        // its area following the cell's tone. Dots never quite touch, so the grid always shows.
-        // The echo thins out towards the words and runs on under the cover, which hides its
-        // densest part. While music plays a slow swell rolls through the dots away from the
-        // cover. Without a track the placeholder spot prints twice, in the cover's place and
-        // as its echo, which then stops short of the spot.
-        let (from, to, morph) = self.echo_screen(t, mo, w, cx);
-        let travelled = {
-            let state = w.use_keyed_state("echo-flow", cx, |_, _| Flow { d: 0., at: Instant::now() });
-            // An ambient swell: paced by the look, and still when ambient motion is off.
-            let speed = (34. * play_k * twilight_ui::nova::pace()) as f64;
-            let on = mo.on && twilight_ui::nova::ambient();
-            state.update(cx, |f, _| {
-                let dt = f.at.elapsed().as_secs_f64().min(0.1);
-                f.at = Instant::now();
-                if on {
-                    f.d += dt * speed;
-                }
-                f.d
-            })
-        };
-        const WAVE: f32 = 210.;
-        let phase = (travelled % WAVE as f64) as f32;
-        let swell = 0.4 * play_k;
-        let grow = b.lin(0.12, 1.6);
         let card_k = b.out(0., 0.7);
-        let ink_c = tn.a;
-        let dark = k.dark;
-        let spot = t.is_none();
-        // The echo is ornament the look can turn off; the spot standing in for a missing
-        // cover still prints.
-        let copies: &'static [bool] = match (spot, twilight_ui::nova::halftone()) {
-            (true, true) => &[true, false],
-            (true, false) => &[false],
-            (false, true) => &[true],
-            (false, false) => &[],
-        };
-        let paint = canvas(
-            |_, _, _| (),
-            move |bounds, _, w, _| {
-                let o = bounds.origin;
-                let (cx0, cy0, s) = g.cover;
-                // The look's density re-screens the same square.
-                let n = ((s / twilight_ui::nova::pitch(g.pitch())).round() as usize).max(1);
-                let p = if n == g.n { g.pitch() } else { s / n as f32 };
-                let reach = (cx0 - g.from).max(1.);
-                for &echo in copies {
-                    let left = if echo { g.echo } else { cx0 };
-                    for j in 0..n {
-                        for i in 0..n {
-                            let (u, v) = ((i as f32 + 0.5) / n as f32, (j as f32 + 0.5) / n as f32);
-                            let (dx, dy) = (left + u * s, cy0 + v * s);
-                            if echo && (g.under_cover(dx, dy, p * 0.5) || spot && dx + p * 0.5 > cx0) {
-                                continue;
-                            }
-                            let fade = if echo { g.ink_fade(dx) } else { 1. };
-                            if fade <= 0.002 {
-                                continue;
-                            }
-                            let sample = |s: &Option<Rc<Screen>>| s.as_ref().map_or(0., |s| s.at(u, v, dark));
-                            let ink = sample(&from) + (sample(&to) - sample(&from)) * morph;
-                            if ink <= 0.002 {
-                                continue;
-                            }
-                            // Entrance: the echo prints outwards from the cover.
-                            let away = cx0 - dx;
-                            let e = expo(grow * 1.9 - away.max(0.) / reach * 0.9);
-                            let roll = 1. + swell * (TAU * (away - phase) / WAVE).sin();
-                            let area = ((ink * fade).clamp(0., 1.) * 0.86 * roll).min(1.) * e;
-                            let r = twilight_ui::nova::dot(p * 0.5 * area.sqrt());
-                            if r < 0.45 || !clear_of_corners(dx, dy, r, g.w, g.h, g.r) {
-                                continue;
-                            }
-                            let d = px(r * 2.);
-                            w.paint_quad(fill(Bounds::new(point(o.x + px(dx - r), o.y + px(dy - r)), size(d, d)), ink_c).corner_radii(px(r)));
-                        }
-                    }
-                }
-            },
-        )
-        .absolute()
-        .inset_0();
-
-        let feature = t.and_then(|_| ActiveThemeState::for_window(w, cx)?.home_feature_image());
-        let mut el = div()
+        let print = Print {
+            screen: screen_fade("echo-screen", t.and_then(|t| t.cover_url.as_deref()), mo, w, cx),
+            ink: tn.a,
+            dark: k.dark,
+            spot: t.is_none(),
+            grow: b.lin(0.12, 1.6),
+            swell: play_k,
+            phase: flow("echo-flow", play_k, mo, w, cx),
+        };        let mut el = div()
             .relative()
             .w(px(g.w))
             .h(px(g.h))
@@ -531,17 +687,7 @@ impl LocalPagesView {
             .overflow_hidden()
             .on_children_prepainted(record("echo-stage"))
             .child(probe)
-            .child(div().absolute().inset_0().rounded(px(g.r)).bg(tn.paper).opacity(card_k))
-            .when(feature.is_none(), |el| el.child(paint))
-            .when_some(feature, |el, image| {
-                let (center, height) = if g.stacked {
-                    (g.cover.0 * 0.55, (g.cover.0 * 1.1).min(g.ty - 16.))
-                } else {
-                    let gap = g.cover.0 - (g.tx + g.tw);
-                    (g.cover.0 - gap * 0.5, g.h.min(gap * 1.65))
-                };
-                el.child(super::feature_backdrop(image, center, height, tn.paper, dark).opacity(card_k))
-            });
+            .children(stage_ground(&g, tn.paper, card_k, print, w, cx));
 
         let cover_k = b.out(0.18, 1.1);
         el = match t {
@@ -552,55 +698,6 @@ impl LocalPagesView {
             None => el.child(self.echo_invite(h, k, tn, mo, &g, &b, w, cx)),
         };
         el.into_any_element()
-    }
-
-    /// The screen to print: the featured cover's, morphing from the previous one. A track
-    /// without a cover, or no track, prints a soft spot.
-    fn echo_screen(&self, t: Option<&LibraryTrackItem>, mo: &Mo, w: &mut Window, cx: &mut Context<Self>) -> (Option<Rc<Screen>>, Option<Rc<Screen>>, f32) {
-        let target = match t.and_then(|t| t.cover_url.as_deref()).filter(|s| !s.trim().is_empty()) {
-            Some(url) => cover_info(url, w, cx).ok().map(|info| (url.to_string(), info.screen.clone().unwrap_or_else(spot_screen))),
-            None => Some((String::new(), spot_screen())),
-        };
-        let state = w.use_keyed_state("echo-screen", cx, |_, _| ScreenFade { key: None, from: None, to: None, at: Instant::now() });
-        let on = mo.on;
-        let (from, to, k, moving) = state.update(cx, |s, _| {
-            if let Some((key, screen)) = target
-                && s.key.as_deref() != Some(key.as_str())
-            {
-                // A change mid-morph starts from the screen it was heading to.
-                s.from = s.to.take();
-                s.to = Some(screen);
-                s.key = Some(key);
-                s.at = Instant::now();
-            }
-            let x = s.at.elapsed().as_secs_f32() / TONE_SECS;
-            if !on {
-                return (None, s.to.clone(), 1., false);
-            }
-            (s.from.clone(), s.to.clone(), cubic_io(x), x < 1.)
-        });
-        if moving {
-            mo.want.set(true);
-        }
-        (from, to, k)
-    }
-
-    fn echo_position(&self, id: &str, reported: f64, playing: bool, duration: f64, mo: &Mo, w: &mut Window, cx: &mut Context<Self>) -> f64 {
-        if !mo.on {
-            return reported;
-        }
-        let state = w.use_keyed_state("echo-progress", cx, |_, _| Clock { id: String::new(), pos: reported, at: Instant::now(), playing });
-        state.update(cx, |c, _| {
-            let predicted = c.pos + if c.playing { c.at.elapsed().as_secs_f64() } else { 0. };
-            if c.id != id || c.playing != playing || (predicted - reported).abs() > 0.9 {
-                c.id = id.to_string();
-                c.pos = reported;
-                c.at = Instant::now();
-                c.playing = playing;
-                return reported;
-            }
-            if duration > 0. { predicted.min(duration) } else { predicted }
-        })
     }
 
     /// The cover as a flat square proof. Clicking it opens the lyrics.
@@ -722,24 +819,7 @@ impl LocalPagesView {
             ));
         }
 
-        // The headline is as large as the room between the status line and the transport allows.
-        let room = (g.h - g.pad - 100. - 20.) - (g.ty + 24. + 16. + 12. + 24.);
-        let sizes: &[f32] = if g.stacked { &[40., 34., 30., 26.] } else { &[54., 48., 42., 38., 34., 30., 27.] };
-        let ts = sizes
-            .iter()
-            .map(|&s| twilight_ui::nova::title(s))
-            .find(|&s| {
-                let tw = text_width(&t.title, twilight_ui::nova::text(s));
-                let lines = if tw <= g.tw * 0.96 { 1. } else { 2. };
-                tw <= g.tw * 1.85 && lines * (s * 1.18).round() <= room
-            })
-            .unwrap_or(twilight_ui::nova::title(*sizes.last().unwrap()));
-        let title = hei(ts, FontWeight::BOLD)
-            .mt(px(16.))
-            .w(px(g.tw))
-            .line_height(px((ts * 1.18).round()))
-            .text_color(k.ink)
-            .child(TrackedText::new("echo-title", t.title.clone()).tracking(px(-(ts * 0.015).min(1.))).line_clamp(2));
+        let title = stage_title("echo-title", &t.title, g, k.ink);
 
         // Artist and album, each a link.
         let (art_state, art_hv) = hover("echo-hv-artist", mo, w, cx);
@@ -1206,7 +1286,7 @@ impl LocalPagesView {
             };
             let slide = (2. * open * hv).max(side * peek);
             let is_current = m.active_track_id.as_deref() == Some(t.id.as_str());
-            let vinyl = self.echo_vinyl(t, side, is_current && m.playback.is_playing, mo);
+            let vinyl = vinyl(t.cover_url.as_deref(), side, is_current && m.playback.is_playing, mo);
             let (fill, on) = set[i % 3];
             let shape = set[(i + 1) % 3].0;
             let sleeve = div()
@@ -1300,48 +1380,6 @@ impl LocalPagesView {
             cx,
         );
         Some(div().relative().child(probe).child(head).child(row).into_any_element())
-    }
-
-    /// A flat record: black disc, two grooves, the cover as its label.
-    fn echo_vinyl(&self, t: &LibraryTrackItem, side: f32, spinning: bool, mo: &Mo) -> Div {
-        let d = side * 0.94;
-        let inset = (side - d) / 2.;
-        let label = d * 0.36;
-        let groove = hex(0x2c2c31);
-        let shine = if spinning && mo.on { 0.5 + 0.5 * (mo.loop_clock() * 3.).sin() } else { 0.5 };
-        let mut el = div()
-            .absolute()
-            .left(px(inset))
-            .top(px(inset))
-            .size(px(d))
-            .rounded_full()
-            .bg(hex(0x131315))
-            .flex()
-            .items_center()
-            .justify_center();
-        for f in [0.86_f32, 0.7] {
-            el = el.child(
-                div()
-                    .absolute()
-                    .left(px(d * (1. - f) / 2.))
-                    .top(px(d * (1. - f) / 2.))
-                    .size(px(d * f))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(groove.opacity(0.7 + 0.3 * shine)),
-            );
-        }
-        el.child(
-            div()
-                .relative()
-                .size(px(label))
-                .rounded_full()
-                .bg(hex(0x3a3a40))
-                .when_some(t.cover_url.as_deref().filter(|s| !s.trim().is_empty()), |d, src| {
-                    d.child(img(resolve_image_source(src)).absolute().inset_0().size_full().rounded_full().object_fit(ObjectFit::Cover))
-                })
-                .child(div().absolute().left(px(label / 2. - 3.)).top(px(label / 2. - 3.)).size(px(6.)).rounded_full().bg(hex(0x131315))),
-        )
     }
 
     // -----------------------------------------------------------------------------------------
@@ -1733,7 +1771,7 @@ impl LocalPagesView {
 }
 
 /// The sign-off: the dots mark over the wordmark, both printed in the same screen.
-fn footer(k: &Kit, tn: &Tone) -> AnyElement {
+pub(in crate::local_pages) fn footer(mute: Hsla, accent: Hsla) -> AnyElement {
     div()
         .mt(px(twilight_ui::nova::space(112.)))
         .w_full()
@@ -1741,8 +1779,8 @@ fn footer(k: &Kit, tn: &Tone) -> AnyElement {
         .flex_col()
         .items_center()
         .gap(px(16.))
-        .child(dots_mark(tn.accent, 22.))
-        .child(wordmark(k.mute, tn.accent, 20.))
+        .child(dots_mark(accent, 22.))
+        .child(wordmark(mute, accent, 20.))
         .into_any_element()
 }
 

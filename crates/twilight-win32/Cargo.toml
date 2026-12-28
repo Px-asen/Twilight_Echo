@@ -14,7 +14,6 @@ workspace = true
 visual-tests = []
 
 [dependencies]
-webview2-com = "=0.39.1"
 tempfile = "3.27"
 base64 = "0.22.1"
 crossbeam-channel = "0.5"
@@ -28,13 +27,42 @@ thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 url.workspace = true
-windows-core = "0.62"
-windows-registry = "0.6.0"
 
-[dev-dependencies]
+[target.'cfg(unix)'.dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
+global-hotkey = "0.7"
+souvlaki = "0.8.3"
+libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ashpd = { version = "0.13", default-features = false, features = ["async-io", "global_shortcuts"] }
+futures-util = "0.3"
+ksni = { version = "0.3", features = ["blocking"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+tray-icon = {version="0.21",default-features=false}
+block2 = "0.6"
+dispatch2 = "0.3"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "bitflags", "objc2-core-foundation", "objc2-core-graphics", "NSApplication", "NSColor", "NSEvent", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSOpenPanel", "NSPanel", "NSResponder", "NSRunningApplication", "NSSavePanel", "NSView", "NSWindow"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes", "CFString"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "objc2", "CGBitmapContext", "CGColorSpace", "CGContext", "CGImage"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-foundation", "NSArray", "NSData", "NSDictionary", "NSError", "NSEnumerator", "NSGeometry", "NSHTTPCookie", "NSNotification", "NSObject", "NSString", "NSURL", "NSURLRequest", "NSURLResponse", "NSValue"] }
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "bitflags", "block2", "objc2-app-kit", "objc2-core-foundation", "WKFrameInfo", "WKHTTPCookieStore", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKNavigationResponse", "WKOpenPanelParameters", "WKPreferences", "WKScriptMessage", "WKScriptMessageHandler", "WKSecurityOrigin", "WKSnapshotConfiguration", "WKUIDelegate", "WKURLSchemeHandler", "WKURLSchemeTask", "WKUserContentController", "WKUserScript", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore"] }
+
+[target.'cfg(windows)'.dev-dependencies]
 windows = { workspace = true, features = ["Graphics_Imaging", "Media_Control"] }
 
-[dependencies.windows]
+[target.'cfg(target_os = "windows")'.dependencies.webview2-com]
+version = "=0.39.1"
+
+[target.'cfg(target_os = "windows")'.dependencies.windows-core]
+version = "0.62"
+
+[target.'cfg(target_os = "windows")'.dependencies.windows-registry]
+version = "0.6.0"
+
+[target.'cfg(target_os = "windows")'.dependencies.windows]
 workspace = true
 features = [
     "Data_Xml_Dom",

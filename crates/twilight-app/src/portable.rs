@@ -1,4 +1,4 @@
-//! Side-by-side Windows preview packages and their offline installation check.
+//! Side-by-side desktop preview packages and their offline installation check.
 use anyhow::{Context as _, ensure};
 use gpui::{AppContext as _, WindowOptions};
 use serde_json::json;
@@ -20,10 +20,12 @@ pub(crate) fn is_preview_package() -> bool {
 /// Called once on the main thread, before starting GPUI or spawning the audio host.
 pub fn configure_preview_profile() -> anyhow::Result<()> {
     if is_preview_package() && env::var_os("TWILIGHT_GPUI_PROFILE").is_none() {
-        let local = env::var_os("LOCALAPPDATA").context("Windows LOCALAPPDATA is unavailable")?;
-        let profile = PathBuf::from(local)
-            .join("TwilightEchoGPUI")
-            .join("portable-preview");
+        #[cfg(windows)]
+        let root = PathBuf::from(env::var_os("LOCALAPPDATA").context("Windows LOCALAPPDATA is unavailable")?)
+            .join("TwilightEchoGPUI");
+        #[cfg(unix)]
+        let (root, _) = crate::unix_profile::directories()?;
+        let profile = root.join("portable-preview");
         unsafe { env::set_var("TWILIGHT_GPUI_PROFILE", profile) };
     }
     Ok(())
@@ -32,7 +34,11 @@ pub fn configure_preview_profile() -> anyhow::Result<()> {
 pub(crate) fn update_status() -> AppUpdateSnapshot {
     let mut snapshot = AppUpdateSnapshot::default();
     snapshot.preferences.auto_check = false;
-    snapshot.manual_update_instructions=Some(format!("将新版 {} 便携包解压到新文件夹，即可继续使用原有资料。", twilight_ui::PRODUCT_NAME));
+    snapshot.manual_update_instructions = Some(if cfg!(unix) && !is_preview_package() {
+        "请使用当前安装渠道更新，源码版可在更新代码后重新构建。".into()
+    } else {
+        format!("将新版 {} 便携包解压到新文件夹，即可继续使用原有资料。", twilight_ui::PRODUCT_NAME)
+    });
     snapshot
 }
 
@@ -55,11 +61,11 @@ pub fn check(out: PathBuf) -> anyhow::Result<()> {
     let res = root.join("resources");
     require_package_path(
         tae::host::locate_audio_host_exe(),
-        &root.join("twilight-audio-host.exe"),
+        &root.join(format!("twilight-audio-host{}", env::consts::EXE_SUFFIX)),
     )?;
     require_package_path(
         twilight_core::twilight_plugins::runtime::worker_host::locate_plugin_host_exe(),
-        &root.join("twilight-plugin-host.exe"),
+        &root.join(format!("twilight-plugin-host{}", env::consts::EXE_SUFFIX)),
     )?;
     require_package_path(
         twilight_core::hub::resolve_default_remote_static_root(),
@@ -71,8 +77,10 @@ pub fn check(out: PathBuf) -> anyhow::Result<()> {
     )?;
     require_package_path(
         tae::automix::resolve_7za_exe(),
-        &res.join("automix-stems/7za.exe"),
+        &res.join("automix-stems").join(if cfg!(windows) { "7za.exe" } else { "7zz" }),
     )?;
+    #[cfg(target_os = "linux")]
+    ensure!(root.join("twilight-webview").is_file(), "the embedded browser helper is missing from the package");
     for name in [
         "plugin-index/plugins.json",
         "plugin-index/trusted-publishers.json",
@@ -122,10 +130,26 @@ pub fn check(out: PathBuf) -> anyhow::Result<()> {
             "provider":provider.manifest.id,"providerManifest":provider.paths.manifest_path,"pluginHostPid":worker.pid,"pluginIsolation":worker.isolation_mode,"indexedPlugins":market.entries.len(),"temporaryProfile":true});
         Ok::<_,anyhow::Error>((rt,state))
     })?;
-    let result = Arc::new(Mutex::new(None));
+    report["appName"] = json!(twilight_ui::PRODUCT_NAME);
+    report["appVersion"] = json!(env!("CARGO_PKG_VERSION"));
+    report["platform"] = json!(env::consts::OS);
+    report["previewPackage"] = json!(is_preview_package());
+    #[cfg(windows)]
+    {
+        report["appUserModelId"] = json!(twilight_win32::app_identity::WINDOWS_APP_USER_MODEL_ID);
+        report["shaderDelivery"] = json!("embedded-dxbc");
+    }
+    #[cfg(unix)]
+    {
+        report["shaderDelivery"] = json!(if cfg!(target_os = "macos") { "embedded-metallib" } else { "embedded-wgsl" });
+    }
+    report["embeddedBrowser"] = json!(twilight_win32::webview_host::is_webview2_available());
+    report["screenshot"] = json!("window.png");
+    let result: Arc<Mutex<Option<anyhow::Result<()>>>> = Arc::new(Mutex::new(None));
     let slot = result.clone();
     let view_runtime = rt.clone();
     let image_path = out.join("window.png");
+    let report_path = out.join("installation-check.json");
     gpui_platform::application().run(move |cx| {
         let result = (|| {
             gpui_tokio::init(cx);
@@ -145,7 +169,11 @@ pub fn check(out: PathBuf) -> anyhow::Result<()> {
         })();
         let h = match result {
             Ok(h) => h,
-            Err(error) => { *slot.lock().unwrap()=Some(Err(error)); cx.quit(); return; }
+            Err(error) => {
+                record_check_result(&slot, Err(error));
+                cx.quit();
+                return;
+            }
         };
         cx.spawn(async move |cx| {
             // The shipping onboarding view enters over 320 ms. Let GPUI process its normal
@@ -166,18 +194,20 @@ pub fn check(out: PathBuf) -> anyhow::Result<()> {
                     );
                 }
                 let _ = w.draw(cx);
-                #[cfg(any(windows, feature = "visual-tests"))]
-                {
-                    let image = w.render_to_image()?;
-                    let first = image.pixels().next().context("empty GPU frame")?;
-                    ensure!(image.pixels().any(|pixel| pixel != first && pixel[3] != 0), "native window rendered no content");
-                    image.save(&image_path)?;
-                }
-                #[cfg(not(any(windows, feature = "visual-tests")))]
-                let _ = &image_path;
+                let image = w.render_to_image()?;
+                let first = image.pixels().next().context("empty GPU frame")?;
+                ensure!(image.pixels().any(|pixel| pixel != first && pixel[3] != 0), "native window rendered no content");
+                image.save(&image_path)?;
                 Ok::<_, anyhow::Error>(())
             }).and_then(|inner|inner);
-            *slot.lock().unwrap()=Some(result);
+            // The report must exist before quitting: on macOS `App::quit` ends the process from
+            // inside the platform run loop, so nothing after `run()` executes there.
+            let result = result.and_then(|()| {
+                report["hiddenWindowDrawn"] = json!(true);
+                fs::write(&report_path, serde_json::to_vec_pretty(&report)?)?;
+                Ok(())
+            });
+            record_check_result(&slot, result);
             cx.update(|cx|cx.quit());
         }).detach();
     });
@@ -188,19 +218,17 @@ pub fn check(out: PathBuf) -> anyhow::Result<()> {
         .context("native window did not initialize")?;
     executor.block_on(rt.shutdown_async())?;
     drawn?;
-    report["appName"] = json!(twilight_ui::PRODUCT_NAME);
-    report["appVersion"] = json!(env!("CARGO_PKG_VERSION"));
-    report["appUserModelId"] = json!(twilight_win32::app_identity::WINDOWS_APP_USER_MODEL_ID);
-    report["previewPackage"] = json!(is_preview_package());
-    report["hiddenWindowDrawn"] = json!(true);
-    #[cfg(windows)]
-    {
-        report["shaderDelivery"] = json!("embedded-dxbc");
-    }
-    report["screenshot"] = json!(cfg!(any(windows, feature = "visual-tests")).then_some("window.png"));
-    fs::write(
-        out.join("installation-check.json"),
-        serde_json::to_vec_pretty(&report)?,
-    )?;
     Ok(())
+}
+
+/// Stores the installation check outcome. On macOS `App::quit` runs `-[NSApplication terminate:]`,
+/// which ends the process with status 0 without returning from `Platform::run`, so an error has to
+/// be printed and turned into a non-zero exit status before the run loop stops.
+fn record_check_result(slot: &Mutex<Option<anyhow::Result<()>>>, result: anyhow::Result<()>) {
+    #[cfg(target_os = "macos")]
+    if let Err(error) = &result {
+        eprintln!("installation check failed: {error:#}");
+        std::process::exit(1);
+    }
+    *slot.lock().unwrap() = Some(result);
 }

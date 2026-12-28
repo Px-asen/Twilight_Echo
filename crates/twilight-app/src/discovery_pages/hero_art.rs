@@ -1,5 +1,5 @@
-//! GPUI's bitmap primitive is axis-aligned; bake the three transformed album sleeves and the
-//! CSS radial wash once, off the render thread. The pictures come from the shared artwork broker.
+//! Bake the CSS radial wash off the render thread. On the legacy sampling path
+//! the artwork broker's three sleeves are also flattened into the background.
 use super::*;
 use gpui::{ImageSource, RenderImage, Resource};
 use image::{DynamicImage, Frame, Rgba, RgbaImage, imageops::FilterType};
@@ -18,7 +18,7 @@ struct Key {
 pub(super) struct Hero {
     key: Option<Key>,
     pub measured:Option<u16>,
-    #[cfg(windows)] pub collage:Option<Entity<crate::streaming_components::legacy_collage::Collage>>,
+    pub collage:Option<Entity<crate::streaming_components::legacy_collage::Collage>>,
     pub image: Option<Arc<RenderImage>>,
 }
 enum Picture {
@@ -283,7 +283,6 @@ impl Pages {
         }
         self.hero.key = Some(k.clone());
         let key = k.clone();
-        #[cfg(windows)]
         if separate_sleeves {
             let sources=inputs.iter().flatten().cloned().collect::<Vec<_>>();
             let shell=self.shell.clone();

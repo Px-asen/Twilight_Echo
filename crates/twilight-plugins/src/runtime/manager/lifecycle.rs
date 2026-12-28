@@ -2,7 +2,6 @@ use super::*;
 
 impl PluginManagerInner {
     pub(super) async fn hibernate_idle_plugins_internal(&self, now_ms: u64) -> Vec<String> {
-        let _guard = self.lifecycle.lock().await;
         let wp_clip_active = self
             .wallpaper_catalog
             .lock()
@@ -22,18 +21,19 @@ impl PluginManagerInner {
                 .collect()
         };
 
-        let mut drained = Vec::new();
-        {
-            let mut active = self.active_runtimes.lock().await;
-            for id in candidate_ids {
-                if let Some(inst) = active.remove(&id) {
-                    drained.push((id, inst));
-                }
-            }
-        }
-
         let mut hibernated = Vec::new();
-        for (id, inst) in drained {
+        for id in candidate_ids {
+            // A plugin that is being started or used right now is not idle; try again next round.
+            let lock = self.lifecycle_lock(&id);
+            let Ok(_guard) = lock.try_lock() else {
+                continue;
+            };
+            if !self.idle_tracker.lock().unwrap().should_hibernate(&id, now_ms) {
+                continue;
+            }
+            let Some(inst) = self.active_runtimes.lock().await.remove(&id) else {
+                continue;
+            };
             if id == crate::runtime::wallpaper::ID {
                 *self.wallpaper_catalog.lock().unwrap() = None;
             }
@@ -61,7 +61,8 @@ impl PluginManager {
     /// Deactivates ANY plugin type (`Provider`, `Ui`, `Tool`, `Theme`, `Dsp`), calling JS `deactivate()`
     /// with bounded timeout and removing its runtime, provider registrations, and UI contributions.
     pub async fn deactivate_plugin(&self, id: &str) {
-        let _guard = self.inner.lifecycle.lock().await;
+        let lock = self.inner.lifecycle_lock(id);
+        let _guard = lock.lock().await;
         let instance = self.inner.active_runtimes.lock().await.remove(id);
         if id == crate::runtime::wallpaper::ID {
             *self.inner.wallpaper_catalog.lock().unwrap() = None;

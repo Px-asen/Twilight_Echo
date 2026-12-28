@@ -88,6 +88,22 @@ fn presentation(page: &Page) -> WallpaperPresentation {
     }
     p
 }
+#[cfg(target_os = "linux")]
+pub(super) fn interactive_view() -> Option<Arc<twilight_win32::remote_view::RemoteView>> {
+    LOCAL_PAGE.with(|cell| {
+        let state = cell.borrow();
+        let web = &state.active.as_ref()?.web;
+        (web.interactive && web.visible).then(|| web.handle.view().clone())
+    })
+}
+#[cfg(target_os = "macos")]
+pub(super) fn interactive_page() -> Option<Arc<twilight_win32::webview_host::NativePage>> {
+    LOCAL_PAGE.with(|cell| {
+        let state = cell.borrow();
+        let web = &state.active.as_ref()?.web;
+        (web.interactive && web.visible).then(|| web.handle.page().clone())
+    })
+}
 pub(super) fn surface() -> Option<Arc<MvVideoSurface>> {
     mini::surface()
 }
@@ -356,11 +372,7 @@ pub(super) fn tick(app: &mut TwilightDesktopApp, cx: &mut Context<TwilightDeskto
                     let _ = tx.try_send(bytes);
                 }
             }
-            let mut latest = None;
-            while let Ok(pixels) = web.decode_rx.try_recv() {
-                latest = Some(pixels)
-            }
-            if let Some((w, h, pixels)) = latest {
+            if let Some((w, h, pixels, is_bgra)) = web.latest_pixels() {
                 #[cfg(debug_assertions)]
                 { active.frame_size = (w, h); }
                 web.surface
@@ -368,7 +380,7 @@ pub(super) fn tick(app: &mut TwilightDesktopApp, cx: &mut Context<TwilightDeskto
                         width: w,
                         height: h,
                         pixels,
-                        is_bgra: false,
+                        is_bgra,
                         opacity: 1.,
                         uv_origin: [0., 0.],
                         uv_size: [1., 1.],

@@ -30,6 +30,8 @@ mod app;
 mod arena;
 mod asset_cache;
 mod assets;
+#[cfg(not(target_os = "windows"))]
+mod backdrop;
 mod bounds_tree;
 mod color;
 mod element;
@@ -120,6 +122,8 @@ pub use anyhow::Result;
 pub use app::*;
 pub use asset_cache::*;
 pub use assets::*;
+#[cfg(not(target_os = "windows"))]
+pub use backdrop::*;
 pub use color::*;
 pub use element::*;
 pub use elements::*;

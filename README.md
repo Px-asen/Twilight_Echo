@@ -215,7 +215,7 @@ Nova 是 Twilight Echo 迁移到 Rust + GPUI 之后重新设计的界面。它�
 
 ## <a name="download" href="#download"><img src="./assets/readme/mark-dot.svg" width="22" height="22" alt="" /></a> 下载
 
-Nova（GPUI 版）目前支持 **Windows x64**。
+Nova（GPUI 版）的发行包面向 **Windows x64**。Linux 和 macOS 的原生开发版可按 [Unix 桌面构建指南](./docs/GPUI_UNIX.md) 从源码构建，使用 ALSA 或 CoreAudio 输出。
 
 - **便携版**：在 [Releases](https://github.com/Px-asen/Twilight_Echo/releases) 下载 GPUI 便携 ZIP，整个解压到一个新文件夹，运行 `TwilightEcho-GPUI\twilight-echo-gpui.exe`。不要把 EXE 从旁边的 DLL、音频子进程和资源目录中单独移走。网页登录与 HTML 插件界面会按需使用系统自带的 Microsoft Edge WebView2 Runtime。
 - **安装版**：下载 `TwilightEcho-GPUI-<版本>-x64-setup.exe`，按当前用户安装，之后可以在应用内检查更新。

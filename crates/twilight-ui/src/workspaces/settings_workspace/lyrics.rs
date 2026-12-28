@@ -72,6 +72,18 @@ impl RenderOnce for Choice {
     }
 }
 
+fn choice_group(sc: &SectionColors) -> gpui::Div {
+    div()
+        .p(px(4.))
+        .rounded(px(12.))
+        .bg(sc.inner_bg)
+        .border_1()
+        .border_color(sc.border_c)
+        .flex()
+        .gap(px(4.))
+        .text_color(sc.ink)
+}
+
 impl SettingsPageView {
     fn lyric_row(
         &self,
@@ -91,15 +103,7 @@ impl SettingsPageView {
         choices: &[(&str, Value)],
         sc: &SectionColors,
     ) -> gpui::Div {
-        let mut row = div()
-            .p(px(4.))
-            .rounded(px(12.))
-            .bg(sc.inner_bg)
-            .border_1()
-            .border_color(sc.border_c)
-            .flex()
-            .gap(px(4.))
-            .text_color(sc.ink);
+        let mut row = choice_group(sc);
         for (label, value) in choices {
             row = row.child(Choice {
                 id: format!(
@@ -241,6 +245,23 @@ impl SettingsPageView {
             .child(self.target(
                 "playing-lyrics",
                 div().mt(px(24.)).mb(px(8.)).child(heading(crate::l(locale, "播放页歌词", "Now Playing Lyrics"))),
+            ))
+            .child(self.lyric_row(
+                "lyrics-page-style",
+                crate::l(locale, "播放页样式", "Now Playing style"),
+                crate::l(
+                    locale,
+                    "Apple Music 风格用封面颜色铺满整页，歌词靠右竖排滚动。两种样式也可以在播放页里随时切换。",
+                    "The Apple Music style fills the page with the cover's colors and scrolls lyrics on the right. You can also switch on the Now Playing page.",
+                ),
+                choice_group(sc).children([(false, crate::l(locale, "经典", "Classic")), (true, "Apple Music")].map(|(apple, label)| Choice {
+                    id: format!("lyrics-page-{}", if apple { "apple" } else { "classic" }),
+                    label: label.into(),
+                    selected: m.apple_lyrics_page == apple,
+                    command: Command::ApplePage(apple),
+                    callback: self.actions.on_playing_lyrics.clone(),
+                })),
+                sc,
             ))
             .child(self.target(
                 "lyrics-customizer",

@@ -766,6 +766,8 @@ impl Style {
                     BackgroundTag::Solid
                     | BackgroundTag::PatternSlash
                     | BackgroundTag::Checkerboard => color.solid,
+                    #[cfg(unix)]
+                    BackgroundTag::RadialLight => color.solid,
 
                     BackgroundTag::LinearGradient => color
                         .colors

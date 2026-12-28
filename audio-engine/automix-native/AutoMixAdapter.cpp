@@ -20,7 +20,7 @@
 #include <cerrno>
 #include <fcntl.h>
 #include <unistd.h>
-#if defined(__linux__) && !defined(__ANDROID__)
+#if (defined(__linux__) && !defined(__ANDROID__)) || defined(__APPLE__)
 #include <dlfcn.h>
 #endif
 #endif
@@ -67,7 +67,7 @@ std::string assetDirectory() {
     return {};
   file.resize(n);
   return utf8(std::filesystem::path(file).parent_path() / "automix-native");
-#elif defined(__linux__) && !defined(__ANDROID__)
+#elif (defined(__linux__) && !defined(__ANDROID__)) || defined(__APPLE__)
   Dl_info module{};
   if (!dladdr(reinterpret_cast<const void *>(&assetDirectory), &module) || !module.dli_fname)
     return {};

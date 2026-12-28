@@ -149,21 +149,7 @@ impl Pages {
             .rt
             .as_deref()
             .map(crate::library_projection::CoverResolver::new);
-        let cover = |v: &Value| {
-            resolver.as_ref().and_then(|r| {
-                r.provider_reference(
-                    v,
-                    &[
-                        "coverSmallSource",
-                        "coverSmall",
-                        "coverSource",
-                        "cover",
-                        "coverUrl",
-                    ],
-                )
-                .and_then(|origin| r.display(&origin, twilight_core::ArtworkSize::Grid))
-            })
-        };
+        let cover = |v: &Value, size| resolver.as_ref().and_then(|r| r.picture(v, size));
         let sections = self
             .home
             .sections
@@ -187,7 +173,7 @@ impl Pages {
                         artist: field(t, "artist").into(),
                         album: field(t, "album").into(),
                         duration: t["duration"].as_f64().unwrap_or_default(),
-                        cover: cover(t),
+                        cover: cover(t, twilight_core::ArtworkSize::Grid),
                     })
                     .collect(),
             })
@@ -201,7 +187,7 @@ impl Pages {
                 id: id(v),
                 name: string(v, "name"),
                 creator: string(v, "creatorName"),
-                cover: cover(v),
+                cover: cover(v, twilight_core::ArtworkSize::Full),
                 play_count: v["playCount"].as_u64().unwrap_or_default(),
                 track_count: v["trackCount"].as_u64().unwrap_or_default(),
             })

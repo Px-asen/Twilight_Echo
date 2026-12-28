@@ -201,6 +201,11 @@ impl OutputExtras {
             slot = &mut slot[part]
         }
         *slot = v;
+        if k == "stableDeviceId" && next["backend"] == "alsa" {
+            next["exclusiveMode"] = twilight_core::tae::types::alsa_direct(
+                next["stableDeviceId"].as_str().unwrap_or_default(),
+            ).into();
+        }
         if k == "backend" {
             next["stableDeviceId"] = "".into();
             if !matches!(next["backend"].as_str(), Some("wasapi" | "coreaudio")) {

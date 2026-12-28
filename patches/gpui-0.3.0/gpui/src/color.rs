@@ -747,6 +747,8 @@ pub(crate) enum BackgroundTag {
     LinearGradient = 1,
     PatternSlash = 2,
     Checkerboard = 3,
+    #[cfg(unix)]
+    RadialLight = 4,
 }
 
 /// A color space for color interpolation.
@@ -790,6 +792,8 @@ impl std::fmt::Debug for Background {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self.tag {
             BackgroundTag::Solid => write!(f, "Solid({:?})", self.solid),
+            #[cfg(unix)]
+            BackgroundTag::RadialLight => write!(f, "RadialLight({:?})", self.solid),
             BackgroundTag::LinearGradient => write!(
                 f,
                 "LinearGradient({}, {:?}, {:?})",
@@ -843,6 +847,16 @@ pub fn checkerboard(color: impl Into<Hsla>, size: f32) -> Background {
         tag: BackgroundTag::Checkerboard,
         solid: color.into(),
         gradient_angle_or_pattern_height: size,
+        ..Default::default()
+    }
+}
+
+/// Fade a tint smoothly to transparent at the inscribed ellipse's edge.
+#[cfg(unix)]
+pub fn radial_light(color: impl Into<Hsla>) -> Background {
+    Background {
+        tag: BackgroundTag::RadialLight,
+        solid: color.into(),
         ..Default::default()
     }
 }
@@ -943,6 +957,8 @@ impl Background {
             BackgroundTag::LinearGradient => self.colors.iter().all(|c| c.color.is_transparent()),
             BackgroundTag::PatternSlash => self.solid.is_transparent(),
             BackgroundTag::Checkerboard => self.solid.is_transparent(),
+            #[cfg(unix)]
+            BackgroundTag::RadialLight => self.solid.is_transparent(),
         }
     }
 }

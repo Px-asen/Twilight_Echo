@@ -62,7 +62,7 @@ pub fn resolve_preset_shell_profile(preset_id: BuiltInThemePresetId) -> PresetSh
             layout_key: preset_id.layout_key(),
             style_label: "Bohr Floating Shell",
             default_player_bar_mode: PlayerBarMode::Standard,
-            use_liquid_glass_chrome: true,
+            use_liquid_glass_chrome: false,
             default_rail_navigation: false,
             content_max_width_px: None,
             navigation: PresetNavigationStructure {

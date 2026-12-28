@@ -220,6 +220,8 @@ impl TwilightRuntime {
         self.warm_network_entries_cache().await;
         let plan = self.plugin_manager.discover_plugins().await?;
         let descriptors = self.plugin_manager.list_descriptors().await;
+        // Side by side, so one slow plugin does not keep the other sources waiting.
+        let mut starting = tokio::task::JoinSet::new();
         for id in &plan.ordered_ids {
             if descriptors.iter().any(|d| {
                 d.manifest.id == *id
@@ -235,11 +237,16 @@ impl TwilightRuntime {
                                     | twilight_plugins::TwilightPluginType::Dsp
                             )
                         }))
-            }) && let Err(err) = self.plugin_manager.ensure_plugin_active(id).await
-            {
-                warn!("unable to start enabled plugin {id}: {err}");
+            }) {
+                let (manager, id) = (self.plugin_manager.clone(), id.clone());
+                starting.spawn(async move {
+                    if let Err(err) = manager.ensure_plugin_active(&id).await {
+                        warn!("unable to start enabled plugin {id}: {err}");
+                    }
+                });
             }
         }
+        while starting.join_next().await.is_some() {}
         self.restore_discovery_station()?;
         self.watch_metadata_configuration();
         self.refresh_apple_identities();

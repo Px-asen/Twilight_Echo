@@ -573,5 +573,40 @@
       "resources/font/Inter-latin-wght-normal.woff2",
       "resources/font/Inter-latin-ext-wght-normal.woff2"
     ]
+  },
+  {
+    "file": "SpaceGrotesk-400.ttf",
+    "family": "Space Grotesk",
+    "weight": 400,
+    "characters": 230,
+    "sources": ["resources/font/SpaceGrotesk-latin-wght-normal.woff2"]
+  },
+  {
+    "file": "SpaceGrotesk-500.ttf",
+    "family": "Space Grotesk",
+    "weight": 500,
+    "characters": 230,
+    "sources": ["resources/font/SpaceGrotesk-latin-wght-normal.woff2"]
+  },
+  {
+    "file": "SpaceGrotesk-600.ttf",
+    "family": "Space Grotesk",
+    "weight": 600,
+    "characters": 230,
+    "sources": ["resources/font/SpaceGrotesk-latin-wght-normal.woff2"]
+  },
+  {
+    "file": "SpaceGrotesk-650.ttf",
+    "family": "Space Grotesk",
+    "weight": 650,
+    "characters": 230,
+    "sources": ["resources/font/SpaceGrotesk-latin-wght-normal.woff2"]
+  },
+  {
+    "file": "SpaceGrotesk-700.ttf",
+    "family": "Space Grotesk",
+    "weight": 700,
+    "characters": 230,
+    "sources": ["resources/font/SpaceGrotesk-latin-wght-normal.woff2"]
   }
 ]

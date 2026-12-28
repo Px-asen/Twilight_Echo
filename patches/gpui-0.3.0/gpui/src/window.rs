@@ -3272,7 +3272,7 @@ impl Window {
         }
     }
 
-    /// Linux (wayland) only: Set the window's input region, the area that receives pointer
+    /// Linux (X11 and Wayland): Set the window's input region, the area that receives pointer
     /// and touch input. Events outside it pass through to whatever is below the window.
     ///
     /// - `Some(rects)` restricts input to the union of `rects`, in window coordinates.
@@ -3280,6 +3280,26 @@ impl Window {
     /// - `None` resets the region to the default, so the whole window receives input again.
     pub fn set_input_region(&self, region: Option<&[Bounds<Pixels>]>) {
         self.platform_window.set_input_region(region);
+    }
+
+    /// Whether an interactive move must be initiated by the compositor (xdg-toplevel).
+    pub fn compositor_positions_window(&self) -> bool {
+        self.platform_window.compositor_positions_window()
+    }
+
+    /// Apply desktop overlay geometry in logical display coordinates.
+    pub fn set_overlay_bounds(&mut self, bounds: Bounds<Pixels>) {
+        self.platform_window.set_overlay_bounds(bounds);
+    }
+
+    /// Change desktop overlay stacking and task-list membership where supported.
+    pub fn set_overlay_level(&self, above: bool, taskbar: bool) {
+        self.platform_window.set_overlay_level(above, taskbar);
+    }
+
+    /// Query the live platform pointer, including when the window ignores mouse events.
+    pub fn platform_mouse_position(&self) -> Point<Pixels> {
+        self.platform_window.mouse_position()
     }
 
     /// Return the `WindowBounds` to indicate that how a window should be opened
@@ -3642,7 +3662,8 @@ impl Window {
     /// displays report their maximum rate. Returns `None` when the platform
     /// doesn't report it.
     pub fn refresh_interval(&self, cx: &App) -> Option<Duration> {
-        cx.display_refresh_interval(self.display_id?)
+        self.platform_window.monitor_refresh_interval()
+            .or_else(|| cx.display_refresh_interval(self.display_id?))
     }
 
     /// Registers a callback invoked when the window moves to another display
@@ -4540,7 +4561,7 @@ impl Window {
                 if custom.needs_follow_up_frame())
         }));
         #[cfg(not(target_os = "windows"))]
-        self.needs_present.set(false);
+        self.needs_present.set(self.rendered_frame.scene.is_adapting_to_backdrop());
         profiling::finish_frame!();
     }
 
@@ -5308,7 +5329,8 @@ impl Window {
         result
     }
 
-    pub(crate) fn with_element_opacity<R>(
+    /// Multiply the inherited opacity for a paint subtree.
+    pub fn with_element_opacity<R>(
         &mut self,
         opacity: Option<f32>,
         f: impl FnOnce(&mut Self) -> R,
@@ -5680,6 +5702,16 @@ impl Window {
         self.paint_transformed_layer(Point::default(), 1., offset, |window| {
             window.next_frame.scene.replay(0..snapshot.0.len(), &snapshot.0);
         });
+    }
+
+    /// Apply a per-primitive vertical fade without tinting the backdrop.
+    pub fn paint_vertical_fade<R>(&mut self, bounds: Bounds<Pixels>, coverage: fn(f32) -> f32, draw: impl FnOnce(&mut Self) -> R) -> R {
+        self.invalidator.debug_assert_paint();
+        let bounds = bounds.scale(self.scale_factor());
+        self.next_frame.scene.push_vertical_fade(bounds, coverage);
+        let result = draw(self);
+        self.next_frame.scene.pop_vertical_fade();
+        result
     }
 
     /// Fade a text run while keeping its original glyph alpha available for retained-paint
@@ -6255,6 +6287,12 @@ impl Window {
 
             self.next_frame.scene.insert_primitive(PolychromeSprite {
                 opacity_ramp: effect.device_ramp(scale_factor),
+                #[cfg(not(windows))]
+                projected_x: [0.; 4],
+                #[cfg(not(windows))]
+                projected_y: [0.; 4],
+                #[cfg(not(windows))]
+                projected_w: [0.; 4],
                 texture_coordinates: Bounds::new(point(0., 0.), size(1., 1.)),
                 corner_bounds: bounds,
                 order: 0,
@@ -6384,6 +6422,9 @@ impl Window {
             frame_index,
             grayscale,
             true,
+            None,
+            #[cfg(not(windows))]
+            None,
         )
     }
 
@@ -6409,7 +6450,61 @@ impl Window {
             frame_index,
             grayscale,
             false,
+            None,
+            #[cfg(not(windows))]
+            None,
         )
+    }
+
+    /// Restrict sampling to a video sub-rectangle, retaining the element's own
+    /// rounded clip instead of rounding the letterbox and crop boundaries.
+    #[cfg(not(windows))]
+    pub fn paint_cropped_image(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        picture: Bounds<Pixels>,
+        source: Bounds<Pixels>,
+        radii: Corners<Pixels>,
+        data: Arc<RenderImage>,
+    ) -> Result<()> {
+        self.paint_image_impl(bounds, picture, radii, data, 0, false, false, Some(source), None)
+    }
+
+    /// Paint a textured quad from screen-space (x, y, clip-w) vertices in
+    /// top-left, top-right, bottom-left, bottom-right order. The local clip
+    /// remains in the image's own axes, even under a perspective projection.
+    #[cfg(not(windows))]
+    pub fn paint_projected_image(
+        &mut self,
+        vertices: [[f32; 3]; 4],
+        local_size: Size<Pixels>,
+        uv: Bounds<f32>,
+        radii: Corners<Pixels>,
+        data: Arc<RenderImage>,
+        frame_index: usize,
+    ) -> Result<()> {
+        if vertices.iter().any(|v| v[2] <= 0. || !v.iter().all(|n| n.is_finite())) {
+            return Ok(());
+        }
+        let extent = |axis: usize| {
+            let values = vertices.map(|v| v[axis]);
+            let lo = values.into_iter().fold(f32::INFINITY, f32::min);
+            let hi = values.into_iter().fold(f32::NEG_INFINITY, f32::max);
+            (lo, hi - lo)
+        };
+        let (left, width) = extent(0);
+        let (top, height) = extent(1);
+        if width <= 0. || height <= 0. || local_size.width <= px(0.) || local_size.height <= px(0.) {
+            return Ok(());
+        }
+        let bounds = Bounds::new(point(px(left), px(top)), size(px(width), px(height)));
+        let projection = [
+            vertices.map(|v| (v[0] - left) / width),
+            vertices.map(|v| (v[1] - top) / height),
+            vertices.map(|v| v[2]),
+        ];
+        self.paint_image_impl(bounds, bounds, radii, data, frame_index, false, false, None,
+            Some((projection, local_size, uv)))
     }
 
     fn paint_image_impl(
@@ -6421,10 +6516,13 @@ impl Window {
         frame_index: usize,
         grayscale: bool,
         snap_image: bool,
+        sample_clip: Option<Bounds<Pixels>>,
+        #[cfg(not(windows))] projection: Option<([[f32; 4]; 3], Size<Pixels>, Bounds<f32>)>,
     ) -> Result<()> {
         self.invalidator.debug_assert_paint();
 
         let visible_bounds = bounds.intersect(&image_bounds);
+        let visible_bounds = sample_clip.map_or(visible_bounds, |clip| visible_bounds.intersect(&clip));
         if visible_bounds.size.width <= Pixels::ZERO || visible_bounds.size.height <= Pixels::ZERO {
             return Ok(());
         }
@@ -6490,15 +6588,33 @@ impl Window {
             ),
         );
 
+        let corner_bounds = self.snap_bounds(bounds);
+        #[cfg(not(windows))]
+        let ([projected_x, projected_y, projected_w], corner_bounds, texture_coordinates) =
+            match projection {
+                Some((vertices, local, uv)) => (vertices, Bounds::new(bounds.origin, local).scale(self.scale_factor()), uv),
+                None => ([[0.; 4]; 3], corner_bounds, texture_coordinates),
+            };
         let corner_radii = corner_radii
-            .clamp_radii_for_quad_size(bounds.size)
+            .clamp_radii_for_quad_size({
+                #[cfg(not(windows))]
+                { projection.map_or(bounds.size, |(_, local, _)| local) }
+                #[cfg(windows)]
+                { bounds.size }
+            })
             .scale(self.scale_factor());
         let opacity = self.element_opacity();
 
         self.next_frame.scene.insert_primitive(PolychromeSprite {
             opacity_ramp: [0.0; 4],
             texture_coordinates,
-            corner_bounds: self.snap_bounds(bounds),
+            corner_bounds,
+            #[cfg(not(windows))]
+            projected_x,
+            #[cfg(not(windows))]
+            projected_y,
+            #[cfg(not(windows))]
+            projected_w,
             order: 0,
             clamp_to_edge: 1,
             grayscale: grayscale.into(),
@@ -6520,7 +6636,7 @@ impl Window {
         bounds: Bounds<Pixels>,
         image_buffer: CFRetained<CVPixelBuffer>,
     ) {
-        use crate::PaintSurface;
+        use crate::{PaintSurface, PaintSurfaceSource};
 
         self.invalidator.debug_assert_paint();
 
@@ -6530,7 +6646,41 @@ impl Window {
             order: 0,
             bounds,
             content_mask,
-            image_buffer,
+            corner_radii: Corners::default(),
+            source: PaintSurfaceSource::CoreVideo(image_buffer),
+        });
+    }
+
+    /// Replaces the pixels already painted within `bounds` with an effect
+    /// computed from them. Lengths in `effect` are device pixels.
+    ///
+    /// This method should only be called as part of the paint phase of element drawing.
+    #[cfg(not(target_os = "windows"))]
+    pub fn paint_backdrop(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        effect: crate::BackdropEffect,
+    ) {
+        use crate::{PaintBackdrop, PaintSurface, PaintSurfaceSource};
+
+        self.invalidator.debug_assert_paint();
+
+        if bounds.size.width <= Pixels::ZERO || bounds.size.height <= Pixels::ZERO {
+            return;
+        }
+        let opacity = self.element_opacity();
+        let corner_radii = corner_radii
+            .clamp_radii_for_quad_size(bounds.size)
+            .scale(self.scale_factor());
+        let bounds = self.snap_bounds(bounds);
+        let content_mask = self.snapped_content_mask();
+        self.next_frame.scene.insert_primitive(PaintSurface {
+            order: 0,
+            bounds,
+            content_mask,
+            corner_radii,
+            source: PaintSurfaceSource::Backdrop(PaintBackdrop { effect, opacity }),
         });
     }
 
@@ -6578,6 +6728,19 @@ impl Window {
             corner_radii,
             source,
         });
+    }
+
+    /// Record a portable custom surface into the current paint layer.
+    #[cfg(not(windows))]
+    pub fn paint_custom_surface(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        surface: std::sync::Arc<dyn crate::CustomGpuSurface>,
+    ) {
+        if bounds.size.width <= Pixels::ZERO || bounds.size.height <= Pixels::ZERO { return; }
+        let corners = corner_radii.clamp_radii_for_quad_size(bounds.size);
+        self.with_content_mask(Some(ContentMask { bounds }), |w| surface.paint_gpui(w, bounds, corners));
     }
 
     /// Paint a custom DX11 shader surface into the scene at the current z-index.

@@ -64,6 +64,13 @@ impl Session {
 pub(super) struct Card {
     pub provider: Provider,
     pub state: Result<Session>,
+    /// The provider has not answered yet, so `state` is only a placeholder.
+    pub checking: bool,
+}
+/// Sources are shown as they answer: one slow provider must not hold back the others.
+pub(super) enum Progress {
+    Found(Vec<Card>),
+    Checked(Card),
 }
 pub(super) fn supports(p: &Provider, method: &str) -> bool {
     p.supported_methods.iter().any(|m| m == method)
@@ -153,9 +160,17 @@ pub(super) async fn verify(
         Err("登录状态暂时无法确认，请重试".into())
     }
 }
+#[cfg(test)]
 pub(super) async fn discover(
     r: Arc<TwilightRuntime>,
     cancel: Arc<AtomicBool>,
+) -> Result<Vec<Card>> {
+    discover_with(r, cancel, |_| ()).await
+}
+pub(super) async fn discover_with(
+    r: Arc<TwilightRuntime>,
+    cancel: Arc<AtomicBool>,
+    progress: impl Fn(Progress),
 ) -> Result<Vec<Card>> {
     loop {
         let (regs, warnings) = r
@@ -166,17 +181,28 @@ pub(super) async fn discover(
         if regs.is_empty() && !warnings.is_empty() {
             return Err(warnings.join("；"));
         }
+        progress(Progress::Found(
+            regs.iter()
+                .map(|p| Card {
+                    provider: p.clone(),
+                    state: Ok(Session::default()),
+                    checking: true,
+                })
+                .collect(),
+        ));
         let mut checking = tokio::task::JoinSet::new();
         for (i, p) in regs.into_iter().enumerate() {
             let r = r.clone();
             checking.spawn(async move {
                 let state = session(&r, &p).await;
-                (i, Card { provider: p, state })
+                (i, Card { provider: p, state, checking: false })
             });
         }
         let mut cards = Vec::new();
         while let Some(c) = checking.join_next().await {
-            cards.push(c.map_err(clean_error)?);
+            let card = c.map_err(clean_error)?;
+            progress(Progress::Checked(card.1.clone()));
+            cards.push(card);
         }
         cards.sort_by_key(|c| c.0);
         let current = r

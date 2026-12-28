@@ -42,6 +42,23 @@ use twilight_server::{
     unprotect_server_secret, upgrade_server, write_stored_zip,
 };
 
+// Run headless Unix cases in their own process, without mutating the test runner's environment.
+fn ran_with_machine_credentials() -> bool {
+    const BACKEND: &str = "TWILIGHT_SERVER_CREDENTIALS_BACKEND";
+    if cfg!(windows) || std::env::var(BACKEND).as_deref() == Ok("machine") {
+        return false;
+    }
+    let current = std::thread::current();
+    let name = current.name().expect("test harness thread name");
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name])
+        .env(BACKEND, "machine")
+        .status()
+        .unwrap();
+    assert!(status.success(), "{name} failed: {status}");
+    true
+}
+
 /// Generates a strictly SILENT (all-zero PCM, amplitude = 0) stereo 16-bit 44.1 kHz WAV file.
 fn write_silent_wav(path: &Path, duration_secs: f32) {
     let sample_rate: u32 = 44_100;
@@ -293,6 +310,9 @@ fn profile_init_lock_and_stale_pid_unlock() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn named_pipe_admin_ipc_remote_p4_and_core_rpc_lifecycle() {
+    if ran_with_machine_credentials() {
+        return;
+    }
     let tmp = tempfile::tempdir().unwrap();
     let prof_dir = tmp.path().join("srv");
     let lib_dir = tmp.path().join("lib");
@@ -314,15 +334,22 @@ async fn named_pipe_admin_ipc_remote_p4_and_core_rpc_lifecycle() {
     let run_raw = fs::read_to_string(prof_dir.join(SERVER_RUN_FILE)).unwrap();
     let run_json: Value = serde_json::from_str(&run_raw).unwrap();
     let pipe_addr = run_json["address"].as_str().unwrap().to_string();
+    #[cfg(windows)]
     assert!(pipe_addr.starts_with(r"\\.\pipe\twilight-server-"));
+    #[cfg(unix)]
+    assert!(Path::new(&pipe_addr).is_absolute());
     assert_eq!(run_json["token"].as_str().unwrap().len(), 64);
 
     // 2. Reject spoofed admin token on raw Named Pipe
     {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        #[cfg(windows)]
         use tokio::net::windows::named_pipe::ClientOptions;
 
+        #[cfg(windows)]
         let mut pipe = ClientOptions::new().open(&pipe_addr).unwrap();
+        #[cfg(unix)]
+        let mut pipe = tokio::net::UnixStream::connect(&pipe_addr).await.unwrap();
         let bad_req = json!({
             "token": "0".repeat(64),
             "request": { "kind": "status" }
@@ -526,7 +553,7 @@ async fn named_pipe_admin_ipc_remote_p4_and_core_rpc_lifecycle() {
         "remote non-admin plugin write must be rejected when remotePluginManagement=false, got {status_forbid}"
     );
 
-    // 5. Windows DPAPI credential protect / unprotect via RPC with stable cross-path entropy
+    // 5. Credential protection and retrieval via local RPC.
     let scope = format!(
         "plugin-settings:{}{}ncm/cookie",
         prof_dir.display(),
@@ -542,7 +569,7 @@ async fn named_pipe_admin_ipc_remote_p4_and_core_rpc_lifecycle() {
         }),
     )
     .await;
-    assert_eq!(protected_env["backend"], "windows-dpapi");
+    assert_eq!(protected_env["backend"], if cfg!(windows) { "windows-dpapi" } else { "aes-256-gcm-machine" });
 
     let unprotected = admin_rpc(
         &prof_dir,
@@ -1037,6 +1064,9 @@ async fn headless_dsp_parameters_vst3_scan_tedsp_and_plugin_management_policy() 
 
 #[test]
 fn backup_restore_sqlite_check_migration_personal_backup_and_live_upgrade_rollback() {
+    if ran_with_machine_credentials() {
+        return;
+    }
     let tmp = tempfile::tempdir().unwrap();
     let prof_dir = tmp.path().join("prod-data");
     initialize_server_profile(&prof_dir, &[]).unwrap();
@@ -1233,8 +1263,9 @@ fn backup_restore_sqlite_check_migration_personal_backup_and_live_upgrade_rollba
     let work_dir = tmp.path().join("upgrade-work");
     fs::create_dir_all(&src_app).unwrap();
     fs::create_dir_all(&tgt_app).unwrap();
-    fs::copy(&bin_path, src_app.join("twilight-server.exe")).unwrap();
-    fs::copy(&bin_path, tgt_app.join("twilight-server.exe")).unwrap();
+    let executable = format!("twilight-server{}", std::env::consts::EXE_SUFFIX);
+    fs::copy(&bin_path, src_app.join(&executable)).unwrap();
+    fs::copy(&bin_path, tgt_app.join(&executable)).unwrap();
     fs::write(src_app.join("package.json"), r#"{"version":"0.1.0"}"#).unwrap();
     fs::write(tgt_app.join("package.json"), r#"{"version":"0.2.0"}"#).unwrap();
     fs::write(
@@ -1242,10 +1273,10 @@ fn backup_restore_sqlite_check_migration_personal_backup_and_live_upgrade_rollba
         serde_json::to_vec_pretty(&json!({
             "format": "twilight-server-package",
             "version": 1,
-            "platform": "win32",
-            "arch": "x64",
+            "platform": if cfg!(windows) { "win32" } else if cfg!(target_os = "macos") { "darwin" } else { "linux" },
+            "arch": match std::env::consts::ARCH { "x86_64" => "x64", "aarch64" => "arm64", other => other },
             "applicationVersion": "0.2.0",
-            "binary": "twilight-server.exe"
+            "binary": executable
         }))
         .unwrap(),
     )
@@ -1253,9 +1284,15 @@ fn backup_restore_sqlite_check_migration_personal_backup_and_live_upgrade_rollba
 
     // Non-existent Windows SCM service query returns typed NotFound (real Win32 SCM call!)
     let missing_scm = query_windows_service_scm("TwilightEchoNonExistentServiceTest999");
+    #[cfg(windows)]
     assert!(
         matches!(missing_scm, Err(ServerError::NotFound(_))),
         "expected NotFound from real Win32 SCM query, got: {missing_scm:?}"
+    );
+    #[cfg(not(windows))]
+    assert!(
+        matches!(missing_scm, Err(ServerError::Runtime(ref message)) if message.contains("only supported on Windows")),
+        "expected unsupported-platform result from Windows SCM query, got: {missing_scm:?}"
     );
 
     let up_preview = upgrade_server(&UpgradeOptions {
