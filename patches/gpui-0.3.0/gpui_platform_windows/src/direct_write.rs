@@ -103,8 +103,14 @@ impl Drop for DirectWriteComponents {
 }
 
 struct DirectWriteState {
+    // WindowGlyphCache normally requests bounds immediately before the bitmap.
+    // Retain only the last monochrome analysis; interleaved requests can miss.
+    pending_glyph: parking_lot::Mutex<Option<(RenderGlyphParams, IDWriteGlyphRunAnalysis)>>,
     system_font_collection: IDWriteFontCollection1,
     custom_font_collection: IDWriteFontCollection1,
+    // Fallback mappings depend on the ordered family list and the two
+    // collections, not the selected face, weight or typography.
+    fallback_mappings: FxHashMap<FontFallbacks, IDWriteFontFallback>,
     fonts: Vec<FontInfo>,
     font_to_font_id: FxHashMap<Font, FontId>,
     font_info_cache: FxHashMap<usize, FontId>,
@@ -158,8 +164,10 @@ impl DirectWriteTextSystem {
         Ok(Self {
             components,
             state: RwLock::new(DirectWriteState {
+                pending_glyph: Default::default(),
                 system_font_collection,
                 custom_font_collection,
+                fallback_mappings: FxHashMap::default(),
                 fonts: Vec::new(),
                 font_to_font_id: FxHashMap::default(),
                 font_info_cache: FxHashMap::default(),
@@ -257,19 +265,20 @@ impl DirectWriteState {
         font: &Font,
     ) -> Option<FontId> {
         let select_font = |this: &mut DirectWriteState, font: &Font| -> Option<FontId> {
-            let info = [&this.custom_font_collection, &this.system_font_collection]
+            let mut info = [&this.custom_font_collection, &this.system_font_collection]
                 .into_iter()
                 .find_map(|font_collection| unsafe {
                     DirectWriteState::make_font_from_font_collection(
                         font,
                         font_collection,
                         &components.factory,
-                        &this.custom_font_collection,
-                        &this.system_font_collection,
                         &components.system_ui_font_name,
                     )
                 })?;
 
+            if let Some(list) = &font.fallbacks {
+                info.fallbacks = this.fallback_mapping(list, &components.factory);
+            }
             let font_id = FontId(this.fonts.len());
             let font_face_key = info.font_face.cast::<IUnknown>().unwrap().as_raw().addr();
             this.fonts.push(info);
@@ -290,6 +299,7 @@ impl DirectWriteState {
             .is_some();
             if font_collection_updated && let Some(collection) = collection {
                 self.system_font_collection = collection;
+                self.fallback_mappings.clear();
             }
             font_id = select_font(self, font);
         };
@@ -332,8 +342,29 @@ impl DirectWriteState {
         let set = unsafe { components.builder.CreateFontSet()? };
         let collection = unsafe { components.factory.CreateFontCollectionFromFontSet(&set)? };
         self.custom_font_collection = collection;
+        self.fallback_mappings.clear();
 
         Ok(())
+    }
+
+    fn fallback_mapping(
+        &mut self,
+        list: &FontFallbacks,
+        factory: &IDWriteFactory5,
+    ) -> Option<IDWriteFontFallback> {
+        if let Some(mapping) = self.fallback_mappings.get(list) {
+            return Some(mapping.clone());
+        }
+        let mapping = Self::generate_font_fallbacks(
+            list,
+            factory,
+            &self.custom_font_collection,
+            &self.system_font_collection,
+        )
+        .log_err()
+        .flatten()?;
+        self.fallback_mappings.insert(list.clone(), mapping.clone());
+        Some(mapping)
     }
 
     fn generate_font_fallbacks(
@@ -416,14 +447,12 @@ impl DirectWriteState {
         &Font {
             ref family,
             ref features,
-            ref fallbacks,
             weight,
             style,
+            ..
         }: &Font,
         collection: &IDWriteFontCollection1,
         factory: &IDWriteFactory5,
-        custom_font_collection: &IDWriteFontCollection1,
-        system_font_collection: &IDWriteFontCollection1,
         system_ui_font_name: &SharedString,
     ) -> Option<FontInfo> {
         const SYSTEM_UI_FONT_NAME: &str = ".SystemUIFont";
@@ -451,21 +480,11 @@ impl DirectWriteState {
                 let font_face = unsafe { font_face_ref.CreateFontFace().log_err()? };
                 let direct_write_features =
                     unsafe { Self::generate_font_features(factory, features).log_err()? };
-                let fallbacks = fallbacks.as_ref().and_then(|fallbacks| {
-                    Self::generate_font_fallbacks(
-                        fallbacks,
-                        factory,
-                        custom_font_collection,
-                        system_font_collection,
-                    )
-                    .log_err()
-                    .flatten()
-                });
                 let font_info = FontInfo {
                     font_family_h: font_family_h.clone(),
                     font_face,
                     features: direct_write_features,
-                    fallbacks,
+                    fallbacks: None,
                     font_collection: collection.clone(),
                 };
                 Some(font_info)
@@ -904,6 +923,9 @@ impl DirectWriteState {
             );
             if !bounds.is_empty() {
                 union = Some(union.map_or(bounds, |union| union.union(&bounds)));
+                if !params.is_emoji {
+                    *self.pending_glyph.lock() = Some((params.clone(), analysis));
+                }
             }
         }
         Ok(union.unwrap_or_default())
@@ -955,7 +977,11 @@ impl DirectWriteState {
         params: &RenderGlyphParams,
         glyph_bounds: Bounds<DevicePixels>,
     ) -> Result<Vec<u8>> {
-        let glyph_analysis = self.glyph_analysis(components, params)?;
+        let pending = self.pending_glyph.lock().take_if(|(key, _)| key == params);
+        let glyph_analysis = match pending {
+            Some((_, analysis)) => analysis,
+            None => self.glyph_analysis(components, params)?,
+        };
         if !params.subpixel_rendering {
             let mut bitmap_data =
                 vec![0u8; glyph_bounds.size.width.0 as usize * glyph_bounds.size.height.0 as usize];
@@ -1950,6 +1976,45 @@ mod tests {
     };
     use std::sync::Arc;
     use windows::Win32::Graphics::DirectWrite::{DWRITE_FONT_STRETCH_NORMAL, DWRITE_TEXT_METRICS};
+
+
+    #[test]
+    fn fallback_mappings_follow_family_order_and_font_collections() -> Result<()> {
+        let system = DirectWriteTextSystem::new()?;
+        let select = |family: &str, weight, list: &[&str]| -> Result<_> {
+            let id = system.font_id(&Font {
+                family: family.to_owned().into(),
+                weight,
+                fallbacks: Some(gpui::FontFallbacks::from_fonts(
+                    list.iter().map(|s| s.to_string()).collect(),
+                )),
+                ..Default::default()
+            })?;
+            let mapping = system.state.read().fonts[id.0].fallbacks.clone();
+            Ok((id, mapping))
+        };
+        let families = ["Segoe UI", "Consolas"];
+        let (regular, first) = select("Consolas", FontWeight::NORMAL, &families)?;
+        let (bold, shared) = select("Consolas", FontWeight::BOLD, &families)?;
+        assert_ne!(regular, bold);
+        assert!(first.is_some());
+        assert_eq!(first, shared);
+        let (_, reversed) = select("Consolas", FontWeight::NORMAL, &["Consolas", "Segoe UI"])?;
+        assert!(reversed.is_some());
+        assert_ne!(first, reversed);
+        assert!(select("Segoe UI", FontWeight::NORMAL, &[])?.1.is_none());
+        assert_eq!(system.state.read().fallback_mappings.len(), 2);
+
+        // Replacing the custom collection must retire the lookup even if
+        // existing fonts continue to hold their original mappings.
+        system.add_fonts(Vec::new())?;
+        assert!(system.state.read().fallback_mappings.is_empty());
+        let (_, fresh) = select("Segoe UI", FontWeight::NORMAL, &families)?;
+        assert!(fresh.is_some());
+        assert_ne!(first, fresh);
+        assert_eq!(system.state.read().fonts[regular.0].fallbacks, first);
+        Ok(())
+    }
 
     #[test]
     fn tab_intervals_are_cached_by_font_and_size() -> Result<()> {

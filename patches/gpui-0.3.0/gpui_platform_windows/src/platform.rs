@@ -8,13 +8,14 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    time::Instant,
 };
 
 use anyhow::{Context as _, Result, anyhow};
 use futures::channel::oneshot::Receiver;
 use gpui_util::{ResultExt, get_powershell, new_std_command};
 use itertools::Itertools;
-use parking_lot::RwLock;
+use parking_lot::{Condvar, Mutex, RwLock};
 use smallvec::SmallVec;
 use windows::{
     UI::ViewManagement::UISettings,
@@ -42,6 +43,7 @@ use windows::Win32::Graphics::Gdi::{RDW_INVALIDATE, RedrawWindow};
 struct TrackedWindow {
     handle: SafeHwnd,
     frame_signal: Arc<PlatformFrameSignal>,
+    frame_request: Arc<FrameRequest>,
     /// Whether the window was presentable at the last vsync. Only the vsync
     /// thread uses it.
     presentable: AtomicBool,
@@ -58,8 +60,6 @@ pub struct WindowsPlatform {
     raw_window_handles: Arc<RwLock<SmallVec<[TrackedWindow; 4]>>>,
     /// The windowing mode to start in, applied when `run` starts. Windowed when unset.
     initial_windowing: RefCell<Option<WindowingRequest>>,
-    /// Set to stop the current `VSyncProvider` thread, which runs while windowed.
-    vsync_stop: RefCell<Option<Arc<AtomicBool>>>,
     // The below members will never change throughout the entire lifecycle of the app.
     /// Created with `headless()`: never windowed, and without a real text system.
     headless: bool,
@@ -79,6 +79,7 @@ pub struct WindowsPlatform {
 }
 
 pub(crate) struct WindowsPlatformInner {
+    vsync: RefCell<Option<Arc<VsyncWorker>>>,
     state: WindowsPlatformState,
     raw_window_handles: std::sync::Weak<RwLock<SmallVec<[TrackedWindow; 4]>>>,
     // The below members will never change throughout the entire lifecycle of the app.
@@ -281,7 +282,6 @@ impl WindowsPlatform {
             handle,
             raw_window_handles,
             initial_windowing: RefCell::new(None),
-            vsync_stop: RefCell::new(None),
             headless,
             icon,
             background_executor,
@@ -461,17 +461,13 @@ impl WindowsPlatform {
 
     /// Stops vsync and releases the graphics session. No window may be open.
     fn detach_gpu(&self) {
-        if let Some(stop) = self.vsync_stop.borrow_mut().take() {
-            // Not joined: the thread can be sending this thread a message. It exits after its
-            // next vsync, and drops its reference to the devices then.
-            stop.store(true, Ordering::Release);
-        }
+        self.inner.stop_vsync();
         self.inner.state.graphics.borrow_mut().take();
     }
 
     fn begin_vsync_thread(&self, mut device_monitor: impl FnMut() -> Result<()> + Send + 'static) {
-        let stop = Arc::new(AtomicBool::new(false));
-        *self.vsync_stop.borrow_mut() = Some(stop.clone());
+        let worker = Arc::new(VsyncWorker::default());
+        *self.inner.vsync.borrow_mut() = Some(worker.clone());
         let validation_number = self.inner.validation_number;
         let all_windows = Arc::downgrade(&self.raw_window_handles);
 
@@ -479,10 +475,13 @@ impl WindowsPlatform {
             .name("VSyncProvider".to_owned())
             .spawn(move || {
                 let vsync_provider = VSyncProvider::new();
-                loop {
+                let mut active = false;
+                let mut retry = None;
+                while worker.wait(active, retry) {
                     let signal_source = vsync_provider.wait_for_vsync();
-                    let signal_at = PlatformFrameSignal::capture(gpui_scheduler::Instant::now);
-                    if stop.load(Ordering::Acquire) {
+                    let now = Instant::now();
+                    let signal_at = PlatformFrameSignal::capture(|| now);
+                    if worker.stopped.load(Ordering::Acquire) {
                         break;
                     }
                     if let Err(err) = device_monitor() {
@@ -491,9 +490,19 @@ impl WindowsPlatform {
                     let Some(all_windows) = all_windows.upgrade() else {
                         break;
                     };
-                    for hwnd in all_windows.read().iter() {
-                        let presentable = is_window_presentable(hwnd.as_raw());
-                        if hwnd.presentable.swap(presentable, Ordering::Relaxed) != presentable {
+                    let windows = all_windows.read();
+                    // A new session can register windows before the old worker exits.
+                    if worker.stopped.load(Ordering::Acquire) {
+                        break;
+                    }
+                    active = false;
+                    retry = None;
+                    let mut has_cloaked_window = false;
+                    for hwnd in windows.iter() {
+                        let shown = is_shown_and_not_minimized(hwnd.as_raw());
+                        let presentable = shown && !is_cloaked(hwnd.as_raw());
+                        let changed = hwnd.presentable.swap(presentable, Ordering::Relaxed) != presentable;
+                        if changed {
                             unsafe {
                                 PostMessageW(
                                     Some(hwnd.as_raw()),
@@ -504,7 +513,13 @@ impl WindowsPlatform {
                             }
                             .log_err();
                         }
-                        let action = vsync_frame_action(presentable, signal_at.is_some());
+                        has_cloaked_window |= shown && !presentable;
+                        let action = vsync_frame_action(
+                            presentable, changed, &hwnd.frame_request, signal_at.is_some(), now,
+                        );
+                        if let Some(at) = action.retry {
+                            retry = Some(retry.map_or(at, |other: Instant| other.min(at)));
+                        }
                         if action.clear_signal {
                             // Hidden, minimized or cloaked windows get no
                             // frames until they can be seen again, so drop
@@ -515,16 +530,122 @@ impl WindowsPlatform {
                             hwnd.frame_signal.record(signal_at, signal_source);
                         }
                         if action.redraw {
-                            unsafe {
+                            active = true;
+                            // The registry read lock keeps the handle alive. Never paint synchronously here.
+                            let result = unsafe {
                                 RedrawWindow(Some(hwnd.as_raw()), None, None, RDW_INVALIDATE)
-                                    .ok()
-                                    .log_err();
+                            };
+                            if result.ok().log_err().is_none() {
+                                hwnd.frame_request.request(now);
                             }
                         }
                     }
+                    // Resume compositor waits before the deadline. Never let a
+                    // sleeping window throttle another window's active frames.
+                    retry = worker_deadline(
+                        now,
+                        retry.map(|at| vsync_provider.resume_before(at)),
+                        has_cloaked_window,
+                    );
                 }
             })
             .unwrap();
+    }
+}
+
+// DWM may uncloak without a window message. When otherwise idle, check
+// periodically rather than keeping the whole worker running at display Hz.
+fn worker_deadline(now: Instant, retry: Option<Instant>, cloaked: bool) -> Option<Instant> {
+    if !cloaked {
+        return retry;
+    }
+    let check = now + std::time::Duration::from_millis(50);
+    Some(retry.map_or(check, |at| at.min(check)))
+}
+
+#[derive(Default)]
+struct VsyncWorker {
+    stopped: AtomicBool,
+    pending: Mutex<bool>,
+    ready: Condvar,
+}
+
+impl VsyncWorker {
+    fn wake(&self) {
+        *self.pending.lock() = true;
+        self.ready.notify_one();
+    }
+
+    fn wait(&self, active: bool, retry: Option<Instant>) -> bool {
+        // Latch wakeups that race the last registry scan before sleeping.
+        let mut pending = self.pending.lock();
+        if !active {
+            if let Some(at) = retry {
+                self.ready.wait_while_until(&mut pending, |pending| !*pending, at);
+            } else {
+                self.ready.wait_while(&mut pending, |pending| !*pending);
+            }
+        }
+        *pending = false;
+        !self.stopped.load(Ordering::Acquire)
+    }
+
+    fn stop(&self) {
+        self.stopped.store(true, Ordering::Release);
+        self.wake();
+    }
+}
+
+/// App::flush_effects repeats pending demand both before and after the
+/// frame pacer chooses a retry. Only a new wake may bring that retry forward.
+#[derive(Clone, Copy)]
+enum PendingFrame {
+    Ensure,
+    Requested(Instant),
+    Urgent,
+}
+
+#[derive(Default)]
+pub(crate) struct FrameRequest(Mutex<Option<PendingFrame>>);
+
+impl FrameRequest {
+    pub(crate) fn ensure(&self) -> bool {
+        let mut pending = self.0.lock();
+        if pending.is_some() {
+            return false;
+        }
+        *pending = Some(PendingFrame::Ensure);
+        true
+    }
+
+    pub(crate) fn request(&self, at: Instant) -> bool {
+        let mut pending = self.0.lock();
+        if matches!(*pending, Some(PendingFrame::Urgent))
+            || matches!(*pending, Some(PendingFrame::Requested(current)) if current <= at)
+        {
+            return false;
+        }
+        // An ensure already woke the worker to check the next vsync.
+        !matches!(pending.replace(PendingFrame::Requested(at)), Some(PendingFrame::Ensure))
+    }
+
+    pub(crate) fn urgent(&self) -> bool {
+        !matches!(self.0.lock().replace(PendingFrame::Urgent),
+            Some(PendingFrame::Urgent | PendingFrame::Ensure))
+    }
+
+    // At the end of a paced callback, fold in wakeups from the draw and
+    // its animation callbacks. Later invalidations may still wake earlier.
+    pub(crate) fn pace(&self, at: Instant) -> bool {
+        let mut pending = self.0.lock();
+        if matches!(*pending, Some(PendingFrame::Urgent)) {
+            return false;
+        }
+        match pending.replace(PendingFrame::Requested(at)) {
+            None => true,
+            Some(PendingFrame::Requested(previous)) => at < previous,
+            _ => false,
+        }
     }
 }
 
@@ -534,6 +655,7 @@ struct VsyncFrameAction {
     latch_signal: bool,
     clear_signal: bool,
     redraw: bool,
+    retry: Option<Instant>,
 }
 
 /// Decides what one vsync tick does to a window, given whether it can currently
@@ -544,18 +666,35 @@ struct VsyncFrameAction {
 /// by the caller, and the first vsync that finds them presentable again
 /// invalidates them so vsync can deliver a fresh frame request (Windows also
 /// sends `WM_PAINT` on restore and `WM_SHOWWINDOW` on show).
-fn vsync_frame_action(presentable: bool, has_signal_at: bool) -> VsyncFrameAction {
+fn vsync_frame_action(
+    presentable: bool,
+    changed: bool,
+    request: &FrameRequest,
+    has_signal_at: bool,
+    now: Instant,
+) -> VsyncFrameAction {
     if !presentable {
         return VsyncFrameAction {
             latch_signal: false,
             clear_signal: true,
             redraw: false,
+            retry: None,
         };
     }
+    let mut pending = request.0.lock();
+    let retry = match *pending {
+        Some(PendingFrame::Requested(at)) if at > now && !changed => Some(at),
+        _ => None,
+    };
+    let redraw = changed || (pending.is_some() && retry.is_none());
+    if redraw {
+        *pending = None;
+    }
     VsyncFrameAction {
-        latch_signal: has_signal_at,
+        latch_signal: redraw && has_signal_at,
         clear_signal: false,
-        redraw: true,
+        redraw,
+        retry,
     }
 }
 
@@ -859,8 +998,10 @@ impl Platform for WindowsPlatform {
         self.raw_window_handles.write().push(TrackedWindow {
             handle: handle.into(),
             frame_signal: window.state.frame_signal.clone(),
+            frame_request: window.state.frame_request.clone(),
             presentable: AtomicBool::new(false),
         });
+        self.inner.wake_vsync();
 
         Ok(Box::new(window))
     }
@@ -1265,11 +1406,24 @@ impl Platform for WindowsPlatform {
 }
 
 impl WindowsPlatformInner {
+    pub(crate) fn wake_vsync(&self) {
+        if let Some(worker) = self.vsync.borrow().as_ref() {
+            worker.wake();
+        }
+    }
+
+    fn stop_vsync(&self) {
+        if let Some(worker) = self.vsync.borrow_mut().take() {
+            worker.stop();
+        }
+    }
+
     fn new(context: &mut PlatformWindowCreateContext) -> Result<Rc<Self>> {
         let state = WindowsPlatformState::new();
         Ok(Rc::new(Self {
             state,
             raw_window_handles: context.raw_window_handles.clone(),
+            vsync: RefCell::new(None),
             dispatcher: context
                 .dispatcher
                 .as_ref()
@@ -1595,9 +1749,7 @@ unsafe fn power_saving_status(lparam: LPARAM) -> Option<bool> {
 
 impl Drop for WindowsPlatform {
     fn drop(&mut self) {
-        if let Some(stop) = self.vsync_stop.borrow_mut().take() {
-            stop.store(true, Ordering::Release);
-        }
+        self.inner.stop_vsync();
         unsafe {
             if let Some(notification) = self.suspend_resume_notification.borrow_mut().take() {
                 // SAFETY: notification was returned by RegisterSuspendResumeNotification.
@@ -2010,6 +2162,7 @@ unsafe fn username_and_password(credential: &CREDENTIALW) -> Result<(String, Vec
 #[cfg(test)]
 mod tests {
     use std::ffi::{OsStr, OsString};
+    use std::time::{Duration, Instant};
 
     use crate::clipboard::read_raw_clipboard_text;
     use crate::{read_from_clipboard, write_to_clipboard};
@@ -2021,7 +2174,7 @@ mod tests {
     use windows::core::{PCWSTR, PWSTR};
 
     use super::{
-        VsyncFrameAction, encode_restart_arguments, username_and_password, vsync_frame_action,
+        FrameRequest, VsyncFrameAction, encode_restart_arguments, username_and_password, vsync_frame_action,
     };
 
     #[cfg(not(feature = "d3d11"))]
@@ -2198,6 +2351,7 @@ mod tests {
                     latch_signal: false,
                     clear_signal: true,
                     redraw: false,
+                    retry: None,
                 },
             ),
             (
@@ -2207,6 +2361,7 @@ mod tests {
                     latch_signal: false,
                     clear_signal: true,
                     redraw: false,
+                    retry: None,
                 },
             ),
             (
@@ -2216,6 +2371,7 @@ mod tests {
                     latch_signal: false,
                     clear_signal: false,
                     redraw: true,
+                    retry: None,
                 },
             ),
             (
@@ -2225,11 +2381,207 @@ mod tests {
                     latch_signal: true,
                     clear_signal: false,
                     redraw: true,
+                    retry: None,
                 },
             ),
         ];
         for (presentable, has_signal_at, expected) in rows {
-            assert_eq!(vsync_frame_action(presentable, has_signal_at), expected);
+            let request = FrameRequest::default();
+            let now = Instant::now();
+            request.request(now);
+            assert_eq!(vsync_frame_action(presentable, false, &request, has_signal_at, now), expected);
+            assert_eq!(request.0.lock().is_some(), !presentable);
         }
+    }
+
+    #[test]
+    fn vsync_only_services_demand_or_restore_and_retains_hidden_requests() {
+        let request = FrameRequest::default();
+        let now = Instant::now();
+        let tick = |shown, changed| vsync_frame_action(shown, changed, &request, true, now);
+        assert!(!tick(true, false).redraw);
+        assert!(tick(true, true).redraw);
+        assert!(!tick(true, false).latch_signal);
+        request.request(now + Duration::from_secs(1));
+        let hidden = tick(false, true);
+        assert!(!hidden.redraw && hidden.retry.is_none());
+        assert!(request.0.lock().is_some());
+        assert!(tick(true, true).redraw);
+        assert!(!tick(true, false).redraw);
+    }
+
+    #[test]
+    fn vsync_immediate_work_preempts_an_inactive_retry_without_a_second_wake() {
+        let request = FrameRequest::default();
+        let now = Instant::now();
+        let later = now + Duration::from_millis(30);
+        assert!(request.request(later));
+        assert!(!request.request(later + Duration::from_millis(10)));
+        let early = vsync_frame_action(true, false, &request, true, now);
+        assert_eq!(early.retry, Some(later));
+        assert!(!early.redraw && !early.latch_signal);
+        assert!(request.request(now));
+        assert!(!request.request(later));
+        assert!(vsync_frame_action(true, false, &request, true, now).redraw);
+        assert!(!vsync_frame_action(true, false, &request, true, later).redraw);
+    }
+
+    #[test]
+    fn vsync_cloak_check_only_limits_idle_sleep() {
+        let now = Instant::now();
+        let check = now + Duration::from_millis(50);
+        let early = now + Duration::from_millis(12);
+        let late = now + Duration::from_secs(1);
+        assert_eq!(super::worker_deadline(now, None, false), None);
+        assert_eq!(super::worker_deadline(now, None, true), Some(check));
+        assert_eq!(super::worker_deadline(now, Some(early), true), Some(early));
+        assert_eq!(super::worker_deadline(now, Some(late), true), Some(check));
+        assert_eq!(super::worker_deadline(now, Some(late), false), Some(late));
+        assert!(super::VsyncWorker::default().wait(true, Some(late)));
+    }
+
+    #[test]
+    fn vsync_flush_does_not_override_pacing_or_mask_new_work() {
+        let request = FrameRequest::default();
+        let now = Instant::now();
+        let due = now + Duration::from_millis(30);
+        let tick = |time| vsync_frame_action(true, false, &request, true, time);
+        assert!(request.ensure());
+        assert!(tick(now).redraw);
+        // Reading power state and scheduling the retry each flush effects.
+        assert!(request.ensure());
+        assert!(!request.request(due));
+        assert!(!request.ensure());
+        assert_eq!(tick(now).retry, Some(due));
+        assert!(request.request(now));
+        assert!(!request.ensure());
+        assert!(tick(now).redraw);
+        assert!(!tick(due).redraw);
+    }
+
+    #[test]
+    fn vsync_pacing_keeps_urgent_events_and_allows_new_invalidations() {
+        let now = Instant::now();
+        let due = now + Duration::from_millis(32);
+        let request = FrameRequest::default();
+        let tick = |time| vsync_frame_action(true, false, &request, true, time);
+        assert!(request.request(now));
+        assert!(!request.pace(due));
+        assert_eq!(tick(now).retry, Some(due));
+        assert!(request.request(now));
+        assert!(tick(now).redraw);
+        for urgent_first in [true, false] {
+            if urgent_first {
+                assert!(request.urgent());
+                assert!(!request.pace(due));
+            } else {
+                assert!(request.pace(due));
+                assert!(request.urgent());
+            }
+            assert!(!request.request(due));
+            assert!(tick(now).redraw);
+            assert!(!tick(due).redraw);
+        }
+    }
+
+    #[test]
+    fn vsync_inactive_retries_preserve_draw_slots_beside_a_busy_window() {
+        let start = Instant::now();
+        let active = FrameRequest::default();
+        let inactive = FrameRequest::default();
+        let mut callbacks = 0;
+        let mut draws = 0;
+        let mut due = start;
+        inactive.request(start);
+        // At 180 Hz a draw wakes immediately, then GPUI paces its follow-up.
+        // Model the existing 30 Hz inactive limit and 1 ms pacing tolerance.
+        for tick in 0..1440 {
+            let now = start + Duration::from_secs_f64(tick as f64 / 180.);
+            active.request(now);
+            assert!(vsync_frame_action(true, false, &active, true, now).redraw);
+            inactive.ensure();
+            if vsync_frame_action(true, false, &inactive, true, now).redraw {
+                callbacks += 1;
+                inactive.ensure();
+                if now >= due {
+                    draws += 1;
+                    due = now + Duration::from_secs_f64(1. / 30.) - Duration::from_millis(1);
+                    inactive.request(now);
+                }
+                inactive.pace(due);
+            }
+        }
+        assert_eq!((draws, callbacks), (240, 240));
+    }
+
+    #[test]
+    #[ignore = "manual DWM timing probe; requires an awake display but no window"]
+    fn vsync_inactive_compositor_probe() {
+        let provider = crate::VSyncProvider::new();
+        let interval = Duration::from_secs_f64(1. / 30.);
+        let tolerance = Duration::from_millis(1);
+        for policy in ["immediate", "retry", "followup"] {
+            let worker = super::VsyncWorker::default();
+            let request = FrameRequest::default();
+            let mut waits = 0;
+            let mut callbacks = 0;
+            let mut slots = Vec::new();
+            let start = Instant::now();
+            let mut due = start;
+            let mut active = true;
+            let mut retry = None;
+            request.request(start);
+            while start.elapsed() < Duration::from_secs(8) {
+                assert!(worker.wait(active, retry));
+                provider.wait_for_vsync();
+                waits += 1;
+                let now = Instant::now();
+                let action = vsync_frame_action(true, false, &request, false, now);
+                active = action.redraw;
+                retry = action.retry.map(|at| provider.resume_before(at));
+                if !action.redraw {
+                    continue;
+                }
+                callbacks += 1;
+                let drew = now + tolerance >= due;
+                if drew {
+                    slots.push(now);
+                    if now.saturating_duration_since(due) > interval / 4 {
+                        due = now;
+                    }
+                    due += interval;
+                }
+                // The draw schedules an immediate animation tick. A paced
+                // follow-up retimes it before the next compositor wait.
+                if (drew || policy == "immediate") && request.request(now) {
+                    worker.wake();
+                }
+                if (policy == "followup" || (policy == "retry" && !drew))
+                    && request.pace(due - tolerance)
+                {
+                    worker.wake();
+                }
+            }
+            let mut gaps: Vec<_> = slots.windows(2).map(|pair| pair[1] - pair[0]).collect();
+            gaps.sort_unstable();
+            eprintln!(
+                "policy={policy} elapsed={:?} waits={waits} callbacks={callbacks} slots={} p95={:?}",
+                start.elapsed(), slots.len(), gaps[gaps.len() * 95 / 100]
+            );
+        }
+    }
+
+    #[test]
+    fn vsync_latches_a_wake_before_sleep_and_stops_when_parked() {
+        let worker = std::sync::Arc::new(super::VsyncWorker::default());
+        worker.wake();
+        assert!(worker.wait(false, None));
+        assert!(worker.wait(false, Some(Instant::now())));
+        let sleeper = worker.clone();
+        let thread = std::thread::spawn(move || {
+            sleeper.wait(false, Some(Instant::now() + Duration::from_secs(60)))
+        });
+        worker.stop();
+        assert!(!thread.join().unwrap());
     }
 }

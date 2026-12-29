@@ -41,6 +41,26 @@ fn logical_and_physical_declarations_share_priority_and_inline_shorthands() {
 }
 
 #[test]
+fn physical_and_mapped_cascades_preserve_layers_custom_properties_and_inline_priority() {
+    for edge in ["padding-right", "padding-inline-start"] {
+        let style = computed(
+            &format!(
+                "@layer first, second;
+                 @layer first {{ .control {{ {edge}:var(--gap)!important }} }}
+                 @layer second {{ .control {{ padding-right:2px!important }} }}
+                 .control {{ direction:rtl; --gap:9px; --ink:#739b89; color:var(--ink) }}"
+            ),
+            &[("padding", "1px 4px")],
+        );
+        assert_eq!(style.properties["padding-right"], "9px");
+        assert_eq!(style.properties["padding-left"], "4px");
+        assert_eq!(style.patch.color, Color::parse("#739b89"));
+        assert_eq!(style.variables["--gap"], "9px");
+        assert!(!style.properties.contains_key("--gap"));
+    }
+}
+
+#[test]
 fn logical_geometry_follows_inherited_flow_and_explicit_parent_property() {
     let sheet = NativeStylesheet::parse(".parent{direction:rtl;padding-right:11px}.control{writing-mode:vertical-rl;padding-inline-start:inherit;inline-size:90px;block-size:40px;border-start-start-radius:7px}").unwrap();
     let mut tree = ElementTree::default();

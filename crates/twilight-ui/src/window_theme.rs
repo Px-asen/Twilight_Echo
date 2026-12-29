@@ -1,7 +1,7 @@
 //! Preview themes belong to one hidden rendering window, never the application's global theme.
 use crate::ActiveThemeState;
 use gpui::{App, BorrowAppContext as _, Global, Window, WindowId};
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 #[derive(Default)]
 struct WindowThemes(HashMap<WindowId, ActiveThemeState>);
@@ -29,7 +29,7 @@ impl Global for WindowMediaThemes {}
 #[derive(PartialEq)]
 struct LiquidEnvironmentKey {
     revision: u64,
-    viewport: [u32; 2],
+    media: Option<twilight_theme::native_style::MediaEnvironment>,
     page: String,
     color: Option<String>,
     image: Option<String>,
@@ -40,8 +40,12 @@ struct LiquidEnvironmentKey {
 struct WindowLiquidTheme {
     key: LiquidEnvironmentKey,
     generation: u64,
-    resolved: ActiveThemeState,
-    _bitmap_bytes: Option<std::sync::Arc<[u8]>>,
+    resolved: Arc<ActiveThemeState>,
+    _bitmap_bytes: Option<Arc<[u8]>>,
+}
+enum LiquidSource<'a> {
+    Explicit(&'a ActiveThemeState),
+    Shell { theme_override: Option<&'a ActiveThemeState> },
 }
 #[derive(Default)]
 struct WindowLiquidThemes(HashMap<WindowId, WindowLiquidTheme>);
@@ -63,8 +67,26 @@ impl ActiveThemeState {
     pub fn liquid_theme_for_window<'a>(window: &Window, cx: &'a App) -> Option<&'a Self> {
         cx.try_global::<WindowLiquidThemes>()
             .and_then(|t| t.0.get(&window.window_handle().window_id()))
-            .map(|t| &t.resolved)
+            .map(|t| t.resolved.as_ref())
     }
+
+    /// Share the window's resolved theme across the shell's mutable app updates.
+    /// Even on a cache hit the source must reflect current media rules and overrides.
+    pub fn shell_theme(
+        window: &Window,
+        theme_override: Option<&Self>,
+        page: &str,
+        color: Option<&str>,
+        image: Option<&str>,
+        bitmap: Option<&twilight_gpu_fx::WallpaperImageBitmap>,
+        cx: &mut App,
+    ) -> Option<Arc<Self>> {
+        Self::sync_media_environment(window, theme_override, cx);
+        Self::resolve_liquid_theme(
+            window, LiquidSource::Shell { theme_override }, page, color, image, bitmap, cx,
+        )
+    }
+
     /// Resolve the same decoded page backdrop that the shell is about to paint.
     /// The cached result belongs to this window, including hidden Studio windows.
     pub fn sync_liquid_environment(
@@ -76,13 +98,35 @@ impl ActiveThemeState {
         bitmap: Option<&twilight_gpu_fx::WallpaperImageBitmap>,
         cx: &mut App,
     ) {
+        Self::resolve_liquid_theme(
+            window, LiquidSource::Explicit(source), page, color, image, bitmap, cx,
+        );
+    }
+
+    fn resolve_liquid_theme(
+        window: &Window,
+        source: LiquidSource<'_>,
+        page: &str,
+        color: Option<&str>,
+        image: Option<&str>,
+        bitmap: Option<&twilight_gpu_fx::WallpaperImageBitmap>,
+        cx: &mut App,
+    ) -> Option<Arc<Self>> {
         let id = window.window_handle().window_id();
+        let source = match source {
+            LiquidSource::Explicit(source) => source,
+            LiquidSource::Shell { theme_override } => Self::media_theme_for_window(window, cx)
+                .or(theme_override)
+                .or_else(|| Self::source_for_window(window, cx))?,
+        };
         let key = LiquidEnvironmentKey {
             revision: source.media_revision,
-            viewport: [
-                window.viewport_size().width.as_f32().to_bits(),
-                window.viewport_size().height.as_f32().to_bits(),
-            ],
+            // The backdrop samples the source bitmap or solid color, not its
+            // on-screen bounds. Only a media-derived source depends on the viewport.
+            media: cx.try_global::<WindowMediaThemes>()
+                .and_then(|themes| themes.0.get(&id))
+                .filter(|theme| theme.revision == source.media_revision)
+                .map(|theme| theme.environment),
             page: page.into(),
             color: color.map(str::to_owned),
             image: image.map(str::to_owned),
@@ -95,12 +139,12 @@ impl ActiveThemeState {
                 )
             }),
         };
-        if cx
+        if let Some(cached) = cx
             .try_global::<WindowLiquidThemes>()
             .and_then(|t| t.0.get(&id))
-            .is_some_and(|t| t.key == key)
+            .filter(|t| t.key == key)
         {
-            return;
+            return Some(cached.resolved.clone());
         }
         let mut resolved = source.clone();
         if let Some(bitmap) = bitmap {
@@ -123,15 +167,17 @@ impl ActiveThemeState {
             cx.set_global(WindowLiquidThemes::default());
         }
         static NEXT_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let resolved = Arc::new(resolved);
         cx.global_mut::<WindowLiquidThemes>().0.insert(
             id,
             WindowLiquidTheme {
                 key,
                 generation: NEXT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-                resolved,
+                resolved: resolved.clone(),
                 _bitmap_bytes: bitmap.map(|b| b.rgba_pixels.clone()),
             },
         );
+        Some(resolved)
     }
 
     pub fn media_theme_for_window<'a>(window: &Window, cx: &'a App) -> Option<&'a Self> {

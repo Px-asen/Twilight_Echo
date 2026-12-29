@@ -58,7 +58,6 @@ pub enum Event {
         error: Option<String>,
     },
     HomeShelvesRead(twilight_pages::local_pages::HomeShelves),
-    SyncHomePlayback,
     MetadataSetupSaved(Result<(), String>),
     NcmToplistsLoaded {
         generation: u64,
@@ -97,7 +96,41 @@ pub(crate) struct DomainState {
     maintenance: maintenance::MaintenanceState,
 }
 
+#[test]
+fn only_unchanged_library_polls_are_quiet() {
+    let domain = DomainState {
+        last_seen_library_revision: Some(2),
+        ..Default::default()
+    };
+    let quiet = |library_revision, watcher_changed, recent_revision, error| {
+        domain.unchanged_poll(&Event::WatcherTickFinished {
+            library_revision,
+            watcher_changed,
+            recent_revision,
+            error,
+        })
+    };
+    assert!(quiet(Some(2), false, None, None));
+    assert!(!quiet(Some(3), false, None, None));
+    assert!(!quiet(Some(2), true, None, None));
+    assert!(!quiet(Some(2), false, Some([1, 2]), None));
+    assert!(!quiet(Some(2), false, None, Some("read failed".into())));
+}
+
 impl DomainState {
+    pub(super) fn unchanged_poll(&self, event: &Event) -> bool {
+        match event {
+            Event::RequestWatcherTick => true,
+            Event::WatcherTickFinished {
+                library_revision: Some(revision),
+                watcher_changed: false,
+                recent_revision: None,
+                error: None,
+            } => self.last_seen_library_revision == Some(*revision),
+            _ => false,
+        }
+    }
+
     pub(crate) fn reset_curation_modal_guards(&mut self) {
         self.library_commands.draft=None;
         self.curation.reset_modal_guards();
@@ -170,7 +203,7 @@ impl TwilightDesktopApp {
         self.history_forward.clear();
         self.sync_shell_chrome(cx);
     }
-    pub(super) fn tick_local_domain(&mut self) {
+    pub(super) fn tick_local_domain(&mut self, cx: &mut Context<Self>) {
         if self.is_tour_mode {
             return;
         }
@@ -204,10 +237,10 @@ impl TwilightDesktopApp {
             .is_none_or(|t| t.elapsed() >= Duration::from_millis(250))
         {
             self.local_domain.last_home_playback_sync = Some(Instant::now());
-            push_event(
-                &self.event_queue,
-                AppEvent::LocalDomainEvent(Event::SyncHomePlayback),
-            );
+            // This timer runs on the UI thread already. Comparing the projected
+            // snapshot here avoids an event-queue wake and a full-window redraw
+            // when playback is paused or the home page is not changing.
+            self.sync_home_playback(cx);
         }
 
         if self.runtime.is_some()
@@ -454,7 +487,6 @@ impl TwilightDesktopApp {
                 }
             }
             Event::HomeShelvesRead(s)=>{if self.shell.read(cx).model.active_page_id=="local-home" {self.local_pages.update(cx,|p,cx|{if s.error.is_some() || (s.library_revision>=p.model.home_shelves.library_revision && s.statistics_revision>=p.model.home_shelves.statistics_revision){p.model.home_shelves=s;cx.notify();}});}}
-            Event::SyncHomePlayback => self.sync_home_playback(cx),
             Event::MetadataSetupSaved(res) => {
                 self.dialogs_host.update(cx, |dh, cx| {
                     dh.model.metadata_consent.saving = false;

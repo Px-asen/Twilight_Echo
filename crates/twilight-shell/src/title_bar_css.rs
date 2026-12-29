@@ -32,7 +32,7 @@ impl RenderOnce for Root {
         let sheet = BASELINE
             .get_or_init(|| {
                 std::sync::Arc::new(
-                    twilight_theme::native_style::NativeStylesheet::parse("")
+                    twilight_theme::native_style::NativeStylesheet::shell_baseline()
                         .expect("titlebar component CSS"),
                 )
             })
@@ -47,11 +47,22 @@ impl RenderOnce for Root {
             }
             .into(),
         );
-        root.document(twilight_ui::native_style_scope::StyleContext::document(
+        let mut document = twilight_ui::native_style_scope::StyleContext::document(
             sheet,
             theme.runtime.css_variables.clone(),
             &attributes,
-        ))
+        );
+        let immersive = self.classes.contains(&"title-bar-immersive");
+        // These built-in icons inherit the button's animated ink from GPUI.
+        // Reinjecting every sample into CSS invalidates the icon and both
+        // feedback pseudo-elements for the entire transition.
+        if !self.classes.contains(&"title-bar-liquid")
+            && cx.try_global::<twilight_ui::native_style_scope::NativeStyleAudit>().is_none()
+            && cx.try_global::<twilight_ui::audit::NativeUiAudit>().is_none()
+        {
+            document = document.with_native_color_inheritance();
+        }
+        root.document(document.reuse_component_styles(immersive, w, cx))
     }
 }
 pub(super) fn semantic(tag: &str, classes: &[&str]) -> SemanticElement {
@@ -379,7 +390,9 @@ pub(super) struct Icon(pub twilight_theme::ThemeIconSlot, pub f32);
 impl RenderOnce for Icon {
     fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
         let node = semantic("span", &["theme-icon", "title-bar-icon"])
-            .attribute("data-v-te-title-bar-icon", "");
+            .attribute("data-v-te-title-bar-icon", "")
+            // Match the native .flex() baseline used by layout below.
+            .baseline("display", "flex");
         let style = current(w, cx).map(|c| c.compute_shared(node.clone()));
         let side = style
             .as_ref()

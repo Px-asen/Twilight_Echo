@@ -58,6 +58,7 @@ pub struct WindowsWindowState {
 
     pub callbacks: Callbacks,
     pub frame_signal: Arc<PlatformFrameSignal>,
+    pub(crate) frame_request: Arc<FrameRequest>,
     pub input_handler: Cell<Option<PlatformInputHandler>>,
     pub ime_enabled: Cell<bool>,
     pub pending_surrogate: Cell<Option<u16>>,
@@ -175,6 +176,7 @@ impl WindowsWindowState {
             min_size,
             callbacks,
             frame_signal: Arc::new(PlatformFrameSignal::new()),
+            frame_request: Arc::default(),
             input_handler: Cell::new(input_handler),
             ime_enabled: Cell::new(true),
             pending_surrogate: Cell::new(pending_surrogate),
@@ -260,6 +262,25 @@ impl WindowsWindowState {
 }
 
 impl WindowsWindowInner {
+    pub(crate) fn wake_vsync(&self) {
+        if let Some(platform) = self.platform.upgrade() {
+            platform.wake_vsync();
+        }
+    }
+
+    pub(crate) fn request_vsync_frame(&self) {
+        // Activation, reentrant paint and direct manipulation bypass animation pacing.
+        if self.state.frame_request.urgent() && is_shown_and_not_minimized(self.hwnd) {
+            self.wake_vsync();
+        }
+    }
+
+    fn request_vsync_at(&self, at: Instant) {
+        if self.state.frame_request.request(at) && is_shown_and_not_minimized(self.hwnd) {
+            self.wake_vsync();
+        }
+    }
+
     pub(crate) fn unregister(&self) {
         if let Some(platform) = self.platform.upgrade() {
             platform.unregister_window(self.hwnd);
@@ -1102,6 +1123,32 @@ impl PlatformWindow for WindowsWindow {
             .borrow_mut()
             .draw(scene, self.state.background_appearance.get())
             .log_err();
+        // GPUI may keep presenting briefly after high-rate input without a new draw.
+        self.request_vsync_at(Instant::now());
+    }
+
+    fn schedule_frame(&self) {
+        // Repeated flushes should ensure service, not cancel a paced retry.
+        // New invalidations and on_next_frame also call frame_waker directly.
+        if self.state.frame_request.ensure() && is_shown_and_not_minimized(self.inner.hwnd) {
+            self.wake_vsync();
+        }
+    }
+
+    fn schedule_inactive_frame(&self, earliest: Instant) -> bool {
+        if self.state.frame_request.pace(earliest) && is_shown_and_not_minimized(self.inner.hwnd) {
+            self.wake_vsync();
+        }
+        true
+    }
+
+    fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {
+        let window = Rc::downgrade(&self.inner);
+        Some(Rc::new(move || {
+            if let Some(window) = window.upgrade() {
+                window.request_vsync_at(Instant::now());
+            }
+        }))
     }
 
     #[cfg(any(feature = "test-support", feature = "window-readback"))]
@@ -1754,10 +1801,14 @@ fn set_non_rude_hwnd(hwnd: HWND, non_rude: bool) {
 /// minimized, and not cloaked by DWM, which hides windows on other virtual
 /// desktops without changing their visible state.
 pub(crate) fn is_window_presentable(hwnd: HWND) -> bool {
-    unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() && !is_cloaked(hwnd) }
+    is_shown_and_not_minimized(hwnd) && !is_cloaked(hwnd)
 }
 
-fn is_cloaked(hwnd: HWND) -> bool {
+pub(crate) fn is_shown_and_not_minimized(hwnd: HWND) -> bool {
+    unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() }
+}
+
+pub(crate) fn is_cloaked(hwnd: HWND) -> bool {
     let mut cloaked = 0u32;
     unsafe {
         DwmGetWindowAttribute(

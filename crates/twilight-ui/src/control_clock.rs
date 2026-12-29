@@ -47,6 +47,10 @@ impl<T: Copy + PartialEq> Tween<T> {
                 .clamp(0., 1.)
         }
     }
+    /// A new timing cannot affect the current sample once this target is reached.
+    pub fn is_settled_at(&self, target: T, now: Instant) -> bool {
+        self.target == target && self.progress(now) >= 1.
+    }
     pub fn sample(
         &mut self,
         target: T,
@@ -102,5 +106,33 @@ pub fn policy(w: &Window, cx: &App) -> u32 {
         Some("full") => 280,
         _ if cx.reduce_motion() => 120,
         _ => 280,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[core::prelude::v1::test]
+    fn settled_requires_the_same_target_and_a_finished_delay_and_transition() {
+        let start = Instant::now();
+        let mut tween = Tween::new(0., start);
+        let timing = Timing { duration: 0.25, delay: 0.125, ..Default::default() };
+        let mix = |a: f32, b, t| a + (b - a) * t;
+        assert!(tween.is_settled_at(0., start));
+        assert!(!tween.is_settled_at(1., start));
+        tween.sample(1., timing, start, mix);
+        for ms in [50, 125, 250, 374] {
+            assert!(!tween.is_settled_at(1., start + Duration::from_millis(ms)));
+        }
+        let end = start + Duration::from_millis(375);
+        assert!(tween.is_settled_at(1., end));
+        assert!(!tween.is_settled_at(0., end));
+        tween.sample(0., timing, end, mix);
+        let during = end + Duration::from_millis(200);
+        assert!(!tween.is_settled_at(0., during));
+        assert_eq!(tween.sample(0., Timing::default(), during, mix), (0., false));
+        assert!(tween.is_settled_at(0., during));
     }
 }

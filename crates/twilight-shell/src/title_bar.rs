@@ -700,7 +700,12 @@ pub fn render_title_bar(model: &ShellViewModel, actions: &ShellActions) -> AnyEl
 // would keep the entire queue, spectrum, and playback state alive for a caption.
 #[derive(PartialEq)]
 struct CaptionInputs {
-    window: crate::view_model::ShellWindowState,
+    maximized: bool,
+    fullscreen: bool,
+    maximize_behavior: MaximizeBehavior,
+    close_only: bool,
+    immersive: bool,
+    dock_width: DockWidth,
     scale: f32,
     theme: u64,
     locale: twilight_core::AppLocale,
@@ -711,6 +716,7 @@ struct CaptionInputs {
     menu: bool,
     back: bool,
     back_hint: Option<String>,
+    forward_hint: Option<String>,
     account: (Option<String>, Option<String>, String),
     notices: (usize, usize, bool, bool),
     dock: Vec<crate::view_model::PageDockActionItem>,
@@ -720,12 +726,40 @@ struct CaptionInputs {
     keyboard: bool,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum DockWidth {
+    Narrow,
+    Compact,
+    Wide,
+}
+
+impl DockWidth {
+    fn for_width(width: f32) -> Self {
+        if width <= 640. {
+            Self::Narrow
+        } else if width <= 1020. {
+            Self::Compact
+        } else {
+            Self::Wide
+        }
+    }
+}
+
 impl CaptionInputs {
     fn new(m: &ShellViewModel, theme: u64, scale: f32, keyboard: bool) -> Self {
         Self {
-            window: m.window.clone(), scale, theme, locale: m.locale, preset: m.preset_id,
+            // GPUI already invalidates the cached view on a resize. Rendering
+            // uncached for every pixel would discard that frame's new cache.
+            maximized: m.window.maximized,
+            fullscreen: m.window.fullscreen,
+            maximize_behavior: m.window.maximize_behavior,
+            close_only: m.window.close_only,
+            immersive: m.window.immersive,
+            dock_width: DockWidth::for_width(m.window.width),
+            scale, theme, locale: m.locale, preset: m.preset_id,
             surface: m.title_surface, tool: m.active_tool, navigation: m.allows_primary_navigation(),
             menu: m.menu_open, back: m.can_go_back, back_hint: m.back_hint.clone(),
+            forward_hint: m.forward_hint.clone(),
             account: (m.logged_in_label.clone(), m.logged_in_avatar.clone(), m.login_button_hint.clone()),
             notices: (m.unread_notices, m.active_tasks, m.do_not_disturb, m.notifications_open),
             dock: m.page_dock_actions.clone(), center: m.title_center_pills.clone(),
@@ -1007,8 +1041,9 @@ pub fn render_title_bar_with_theme(
             .flex()
             .items_center();
         if !model.title_center_pills.is_empty() || !model.page_dock_actions.is_empty() {
-            let compact = model.window.width <= 1020.;
-            let narrow = model.window.width <= 640.;
+            let width = DockWidth::for_width(model.window.width);
+            let compact = width != DockWidth::Wide;
+            let narrow = width == DockWidth::Narrow;
             let mut row = div()
                 .id("page-dock-actions-scroll")
                 .flex()
@@ -1347,6 +1382,30 @@ pub fn render_title_bar_with_theme(
 #[cfg(test)]
 mod caption_tests {
     use super::*;
+
+    #[test]
+    fn caption_inputs_track_layout_breakpoints_not_each_resize_or_sidebar_tick() {
+        let mut m = ShellViewModel::default();
+        let key = |m: &ShellViewModel| CaptionInputs::new(m, 1, 1.5, false);
+        let wide = key(&m);
+        m.window.width = 1020.5;
+        m.window.height = 740.;
+        m.window.player_inset_left = 126.;
+        assert!(key(&m) == wide);
+        m.window.width = 1020.;
+        let compact = key(&m);
+        assert!(compact != wide);
+        m.window.width = 640.5;
+        assert!(key(&m) == compact);
+        m.window.width = 640.;
+        let narrow = key(&m);
+        assert!(narrow != compact);
+        m.window.immersive = true;
+        let immersive = key(&m);
+        assert!(immersive != narrow);
+        m.window.fullscreen = true;
+        assert!(key(&m) != immersive);
+    }
 
     #[test]
     fn caption_inputs_ignore_playback_but_follow_window_and_controls() {

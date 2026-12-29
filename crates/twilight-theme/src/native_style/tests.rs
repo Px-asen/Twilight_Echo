@@ -45,15 +45,43 @@ fn shared_cache_returns_the_same_leaf_and_ancestors_as_the_owned_cascade() {
     let parent = cache[&panel].clone();
     let generated = sheet.compute_shared_with_cache(&tree, pseudo, &defaults, env, &mut cache);
     assert_eq!(generated.patch.color, first.patch.color);
+    assert!(Arc::ptr_eq(&parent.variables, &first.variables));
+    assert!(Arc::ptr_eq(&first.variables, &generated.variables));
     for (node, expected) in [(panel, parent), (chosen, first), (pseudo, generated)] {
         let hit = sheet.compute_shared_with_cache(&tree, node, &defaults, env, &mut cache);
         assert!(Arc::ptr_eq(&hit, &expected));
         assert_eq!(*hit, sheet.compute_with_environment(&tree, node, &defaults, env));
         let mut owned = sheet.compute_with_cache(&tree, node, &defaults, env, &mut cache);
         assert_eq!(owned, *hit);
-        owned.variables.clear();
+        Arc::make_mut(&mut owned.variables).clear();
         assert_eq!(cache[&node].variables["--base"], "1px");
     }
+}
+
+#[test]
+fn literal_longhands_are_reused_without_freezing_variables_or_inheritance() {
+    let sheet = NativeStylesheet::parse(
+        ".parent { color: var(--ink) } .child { color: inherit; margin: 1px 2px 3px 4px; width: var(--size) }",
+    ).unwrap();
+    let cold = sheet.clone();
+    let mut tree = ElementTree::default();
+    let parent = tree.push(Element::new("div", &["parent"]), None);
+    let child = tree.push(Element::new("div", &["child"]), Some(parent));
+    for (ink, size) in [("#123456", "10px"), ("#654321", "20px")] {
+        let defaults = IndexMap::from([
+            ("--ink".into(), ink.into()),
+            ("--size".into(), size.into()),
+        ]);
+        let style = sheet.compute_with_environment(&tree, child, &defaults, None);
+        assert_eq!(style.patch.color, Color::parse(ink));
+        assert_eq!(style.properties["width"], size);
+        for (side, expected) in [("top", "1px"), ("right", "2px"), ("bottom", "3px"), ("left", "4px")] {
+            assert_eq!(style.properties[&format!("margin-{side}")], expected);
+        }
+    }
+    assert!(sheet.rules.iter().flat_map(|r| &r.declarations)
+        .any(|d| d.property == "margin" && d.targets.iter().all(|t| t.literal.get().is_some())));
+    assert_eq!(sheet, cold);
 }
 
 #[test]

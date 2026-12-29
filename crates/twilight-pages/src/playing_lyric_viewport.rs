@@ -5,6 +5,9 @@ use gpui::{App, Div, ScrollEvent};
 use std::time::{Duration, Instant};
 
 const GAP: f64 = 10.0;
+const PAINT_MARGIN: f64 = 40.;
+const MEASURE_MARGIN: f64 = 160.;
+const BROWSE_BATCH: usize = 12;
 const HEADER: f32 = 56.;
 const BROWSE_RESET: Duration = Duration::from_secs(5);
 
@@ -29,7 +32,7 @@ pub(super) struct Viewport {
     pub bar_height: f64,
     /// The bar has no backing of its own, so lyrics must not run behind it.
     pub bar_see_through: bool,
-    revision: u64,
+    pub(super) revision: u64,
     last_key: Option<FrameKey>,
     moving: bool,
     pub offset: f64,
@@ -41,20 +44,27 @@ pub(super) struct Viewport {
     last_frame: Option<Instant>,
     position: Option<f64>,
     stylesheet: Option<Arc<twilight_theme::native_style::NativeStylesheet>>,
-    theme_values: Option<String>,
+    theme_values: Option<Box<twilight_theme::ResolvedThemeRuntime>>,
     mask: twilight_gpu_fx::lyric_viewport_mask::LyricViewportMaskCache,
 }
 impl Viewport {
     pub fn refresh_style(&mut self, cx: &App) {
         let theme = twilight_ui::ActiveThemeState::try_global(cx).map(|t| t.playback_theme());
         let sheet = theme.and_then(|v| v.workshop_runtime.as_ref()).map(|v| v.native_stylesheet.clone());
-        let values = theme.map(|v| format!("{:?}:{:?}", v.runtime.data_attributes, v.runtime.css_variables));
+        let values = theme.map(|v| &v.runtime);
+        // Preserve declaration order without serializing the theme on every lyric frame.
+        let same_values = match (self.theme_values.as_deref(), values) {
+            (Some(a), Some(b)) => a.data_attributes.iter().eq(b.data_attributes.iter())
+                && a.css_variables.iter().eq(b.css_variables.iter()),
+            (None, None) => true,
+            _ => false,
+        };
         let same_sheet = match (&self.stylesheet, &sheet) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b), (None, None) => true, _ => false,
         };
-        if !same_sheet || self.theme_values != values {
+        if !same_sheet || !same_values {
             self.stylesheet = sheet;
-            self.theme_values = values;
+            self.theme_values = values.map(|runtime| Box::new(runtime.clone()));
             self.invalidate();
         }
     }
@@ -107,17 +117,56 @@ impl Viewport {
         }
         h.round() + GAP
     }
-    fn size(&mut self, w: f64, h: f64) -> bool {
+    fn near_viewport(&self, top: f64, row_height: f64, margin: f64) -> bool {
+        top + row_height >= -margin && top <= self.height.unwrap_or_default() + margin
+    }
+
+    fn needs_measurement(&self, i: usize, hot: bool, layout_hot: bool, next: usize) -> bool {
+        let heights = self.measured.get(i).copied().unwrap_or_default();
+        // Measure the active row's resting style and the next row's active
+        // style before the handoff, not every visible row's future highlight.
+        heights[usize::from(hot)].is_none()
+            && (hot == layout_hot
+                || ((!hot || i == next) && heights[usize::from(layout_hot)].is_some()))
+    }
+
+    // A wheel delta is relative to the playback anchor. Only the heights between
+    // it and the destination affect the scroll distance. Bound work for large jumps.
+    fn measure_on_path(&self, top: f64, height: f64, remaining: &mut usize) -> bool {
+        if *remaining == 0 || !self.browsing() {
+            return false;
+        }
+        let bottom = self.height.unwrap_or_default();
+        let between = if self.offset > 0. {
+            top < 0. && top + height >= -self.offset
+        } else {
+            top > bottom && top <= bottom - self.offset
+        };
+        if between {
+            *remaining -= 1;
+        }
+        between
+    }
+
+    fn resize(&mut self, w: f64, h: f64, max_width: f64) -> bool {
         if self.width == Some(w) && self.height == Some(h) {
             return false;
         }
-        if self.width != Some(w) {
+        // Workshop rules can replace max-width and change wrapping at media
+        // breakpoints. Only the built-in list has a known width cap.
+        if self.width != Some(w) && (self.stylesheet.is_some()
+            || self.width.is_none_or(|old| old.min(max_width) != w.min(max_width)))
+        {
             self.invalidate();
         }
         self.width = Some(w);
         self.height = Some(h);
         self.snap = true;
         true
+    }
+    #[cfg(test)]
+    fn size(&mut self, w: f64, h: f64) -> bool {
+        self.resize(w, h, f64::INFINITY)
     }
     fn measure(&mut self, index: usize, hot: bool, height: f64) -> bool {
         if self.measured.len() <= index {
@@ -791,6 +840,11 @@ impl PlayingMusicView {
             }));
             v.snap = true;
         }
+        // The row button changes horizontal padding at this breakpoint even
+        // when the containing column stays wider than the capped list.
+        if (self.model.viewport_width_px <= 760.) != (w <= 760.) {
+            v.invalidate();
+        }
         self.model.viewport_width_px = w;
         self.model.viewport_height_px = h;
         let dt = v
@@ -814,6 +868,11 @@ impl PlayingMusicView {
         // Artwork can animate at display rate even when the transport has sent no
         // new sample. Retain layout targets instead of walking and remeasuring the song.
         if v.snap || v.last_key != Some(key) {
+            // Correct estimates immediately after a snapped seek/resize. Do not
+            // animate a wrapped line through its neighbours or interrupt a scroll.
+            let settled_reflow = !v.moving && !key.browsing && v.last_key.is_some_and(|prior| {
+                prior.revision != key.revision && FrameKey { revision: key.revision, ..prior } == key
+            });
             let clock_only = !v.snap
                 && !jumped
                 && v.last_key.is_some_and(|prior| FrameKey { time: key.time, ..prior } == key);
@@ -825,7 +884,7 @@ impl PlayingMusicView {
                 // in the renderer. Resize/motion policy only snap geometry;
                 // lyrics_changed already resets the playhead for new content.
                 false,
-                std::mem::take(&mut v.snap) || jumped || !self.stage.full_motion,
+                std::mem::take(&mut v.snap) || settled_reflow || jumped || !self.stage.full_motion,
                 v,
                 clock_only,
             );
@@ -918,9 +977,10 @@ impl PlayingMusicView {
                 gpui::canvas(
                     move |b, _, cx| {
                         let _ = weak.update(cx, |view, cx| {
-                            if view.viewport.size(
+                            if view.viewport.resize(
                                 f64::from(f32::from(b.size.width)),
                                 f64::from(f32::from(b.size.height)),
+                                view.model.appearance.lyrics_max_width,
                             ) {
                                 cx.notify();
                             }
@@ -953,7 +1013,8 @@ impl PlayingMusicView {
         let Some(layout) = &self.controller.last_layout else {
             return lyric_css::surface(column.child(head).child(super::lyric_mask::wrap(css::surface(scroll, "div", &["lyrics-scroll"]), self.viewport.mask.clone(), covered)), lyric_css::column(&m.appearance, false)).into_any_element();
         };
-        let h = self.viewport.height.unwrap_or_default();
+        let mut remaining = BROWSE_BATCH;
+        let next = self.controller.playhead.scroll_to_index.saturating_add(1);
         // CSS max-width belongs to the actual list box, including during measurement.
         let mut list = div().absolute().inset_0().w_full().max_w(px(m.appearance.lyrics_max_width as f32)).mx_auto();
         let border = 1. / window.scale_factor();
@@ -968,13 +1029,24 @@ impl PlayingMusicView {
             let line = &m.lines[i];
             let top = self.controller.springs_pos_y[i].current_position();
             let current_hot = self.controller.playhead.hot.contains(&i);
+            let height = self.viewport.line_height(i, line, m, current_hot) - GAP;
+            let visible = target.opacity > 0. && self.viewport.near_viewport(top, height, PAINT_MARGIN);
+            let nearby = self.viewport.near_viewport(top, height, MEASURE_MARGIN)
+                || self.viewport.near_viewport(target.top, height, MEASURE_MARGIN);
+            if !nearby && self.controller.browse_layout.is_none() {
+                continue;
+            }
+            let layout_hot = self.controller.browse_layout.as_ref()
+                .map_or(current_hot, |browse| browse.playhead.hot.contains(&i));
             for hot in [!current_hot, current_hot] {
-            let row_height = self.viewport.line_height(i, line, m, hot) - GAP;
-            let visible = top + row_height >= -40. && top <= h + 40. && target.opacity > 0.;
             let measurement = hot != current_hot || !visible;
-            if measurement && self.viewport.measured.get(i).is_some_and(|v| v[usize::from(hot)].is_some()) { continue; }
-            // An offscreen line measures both of its states in one frame, so the two
-            // measurement rows need distinct ids. The visible row keeps a stable id.
+            if measurement && !self.viewport.needs_measurement(i, hot, layout_hot, next) {
+                continue;
+            }
+            if !nearby && (hot != layout_hot || !self.viewport.measure_on_path(target.top, height, &mut remaining)) {
+                continue;
+            }
+            // Keep the visible row's identity independent of the measurement passes.
             let row_key = if measurement { 1 + usize::from(hot) } else { 0 };
             let scale = if self.stage.full_motion {
                 RowScale {
@@ -1094,7 +1166,7 @@ impl PlayingMusicView {
                         let _ = weak.update(cx, |view, cx| {
                             if view
                                 .viewport
-                                .measure(i, hot, f64::from(f32::from(b.size.height)))
+                                .measure(i, hot, f64::from(f32::from(b.size.height))) && hot == layout_hot
                             {
                                 cx.notify()
                             }
@@ -1175,6 +1247,87 @@ mod tests {
         controller.tick_layout(&model, &timeline, 0.04, false, false, &viewport, true);
         assert_eq!(controller.playhead.scroll_to_index, 3);
         assert_eq!(controller.last_layout.as_ref().unwrap().lines[3].top, 215.);
+    }
+
+    #[test]
+    fn current_style_is_measured_first_and_alternate_is_cached_until_resize() {
+        let mut viewport = Viewport::default();
+        viewport.size(700., 500.);
+        for (index, hot) in [(0, true), (91, false)] {
+            assert!(viewport.needs_measurement(index, hot, hot, index));
+            assert!(!viewport.needs_measurement(index, !hot, hot, index));
+            viewport.measure(index, hot, 60.);
+            assert!(viewport.needs_measurement(index, !hot, hot, index));
+            assert_eq!(viewport.needs_measurement(index, !hot, hot, index + 1), hot);
+            viewport.measure(index, !hot, 108.);
+            for active in [true, false] {
+                assert!(!viewport.needs_measurement(index, active, active, index));
+                assert!(!viewport.needs_measurement(index, !active, active, index));
+            }
+        }
+        viewport.size(420., 500.);
+        assert!(viewport.needs_measurement(91, true, true, 92));
+    }
+
+    #[test]
+    fn capped_list_keeps_wrapping_until_the_content_width_changes() {
+        let mut viewport = Viewport::default();
+        viewport.resize(800., 500., 420.);
+        viewport.measure(5, false, 145.);
+        viewport.measure(5, true, 167.);
+        let revision = viewport.revision;
+        assert!(viewport.resize(420., 540., 420.));
+        assert_eq!(viewport.width, Some(420.));
+        assert_eq!(viewport.measured[5], [Some(145.), Some(167.)]);
+        assert_eq!(viewport.revision, revision);
+        assert!(viewport.resize(419., 540., 420.));
+        assert!(viewport.measured.is_empty());
+    }
+
+    #[test]
+    fn late_wrapping_reflows_browse_without_following_the_new_playhead() {
+        let (mut model, mut viewport) = browse_fixture();
+        let timeline = build_lyric_timeline(&model.lines);
+        let mut controller = PlayingMusicStageController::default();
+        let boundary = controller.tick_at(&model, &timeline, 0., true, true, &viewport).scroll_boundary;
+        viewport.browse_by(90., boundary, Instant::now());
+        let old = controller.tick_at(&model, &timeline, 0., false, false, &viewport);
+        let anchor = old.lines[2].top;
+        let below = old.lines[4].top;
+
+        model.position_sec = 8.2;
+        assert!(viewport.measure(3, false, 145.));
+        assert!(viewport.measure(3, true, 220.));
+        let reflow = controller.tick_at(&model, &timeline, 0.04, false, false, &viewport);
+        assert_eq!(reflow.lines[2].top, anchor);
+        assert_eq!(reflow.lines[4].top, below + 85.);
+        assert_eq!(reflow.scroll_boundary[1], boundary[1] + 85.);
+        assert_eq!(controller.playhead.scroll_to_index, 4);
+        assert!(!viewport.measure(3, false, 145.1));
+        viewport.browse_until = None;
+        viewport.offset = 0.;
+        let live = controller.tick_at(&model, &timeline, 0., false, false, &viewport);
+        assert_eq!(live.lines[4].top, 215.);
+    }
+
+    #[test]
+    fn browse_measurements_only_span_the_wheel_path_and_are_batched() {
+        let (_, mut viewport) = browse_fixture();
+        let mut remaining = BROWSE_BATCH;
+        assert!(!viewport.measure_on_path(-900., 70., &mut remaining));
+        viewport.browse_by(2900., [-4000., 4000.], Instant::now());
+        assert!(!viewport.measure_on_path(-3000., 70., &mut remaining));
+        assert!(!viewport.measure_on_path(900., 70., &mut remaining));
+        assert_eq!(remaining, BROWSE_BATCH);
+        let count = (0..30).filter(|i| {
+            viewport.measure_on_path(-2900. + f64::from(*i) * 70., 70., &mut remaining)
+        }).count();
+        assert_eq!(count, BROWSE_BATCH);
+        let mut remaining = BROWSE_BATCH;
+        viewport.browse_by(-5800., [-4000., 4000.], Instant::now());
+        assert!(viewport.measure_on_path(3300., 70., &mut remaining));
+        assert!(!viewport.measure_on_path(3500., 70., &mut remaining));
+        assert!(!viewport.measure_on_path(-900., 70., &mut remaining));
     }
 
     #[test]

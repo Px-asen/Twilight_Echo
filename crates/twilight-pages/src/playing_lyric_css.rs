@@ -143,9 +143,8 @@ pub(super) fn row_surface(element: Stateful<Div>, node: Element, audit: String, 
             let style = twilight_ui::native_style_scope::current(window, cx).map(|context| context.compute(node.clone()));
             cx.global_mut::<twilight_ui::audit::NativeUiAudit>().values.insert(audit.clone(), serde_json::json!({"properties":style.as_ref().map(|s| &s.properties),"fontPx":style.as_ref().map(|s| s.font_px),"classes":node.classes,"hover":node.state.hover,"focus":node.state.focus,"focusVisible":node.state.focus_visible,"disabled":node.state.disabled,"current":node.attributes.get("aria-current"),"outline":outline.map(|(width, offset, color, radius)| serde_json::json!({"width":width.as_f32(),"offset":offset.as_f32(),"radius":radius.as_f32(),"color":color}))}).to_string());
         }
-        element.on_hover(move |value, window, cx| {
+        element.on_hover(move |value, _, cx| {
             hover.update(cx, |hover, cx| { if *hover != *value { *hover = *value; cx.notify(); } });
-            window.refresh();
         })
     }).style_states(|element, css| element.hover(move |style| css.hover(style)))
 }
@@ -191,7 +190,10 @@ mod tests {
         let html = tree.push(Element::new("html", &[]).attribute("data-theme", "pureWhite"), None);
         let body = tree.push(Element::new("body", &[]), Some(html));
         let root = tree.push(super::super::css::semantic("div", &["playing-music"]), Some(body));
-        let appearance = LyricsAppearanceSettings::default();
+        // Exercise the layer sizes independently of the current preset defaults.
+        let mut appearance = LyricsAppearanceSettings::default();
+        appearance.styles.normal.font_size = 18.;
+        appearance.styles.translation.font_size = 14.;
         let column = tree.push(column(&appearance, false), Some(root));
         let list = tree.push(super::super::css::semantic("div", &["lyrics-list"]), Some(column));
         let row = tree.push(row(0, hot, true, true, if hot { &appearance.styles.active } else { &appearance.styles.normal }), Some(list));

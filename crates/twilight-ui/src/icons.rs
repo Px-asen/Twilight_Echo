@@ -181,11 +181,51 @@ pub fn decode_data_uri_asset(uri: &str) -> Option<(ImageFormat, Vec<u8>)> {
     Some((format, bytes))
 }
 
+// Embedded artwork is immutable. Reuse the encoded image before GPUI's pixel
+// cache, otherwise each rendition decodes base64 and builds an image ID again.
+#[derive(Default)]
+struct EmbeddedImages {
+    recent: std::collections::VecDeque<(Box<str>, Arc<Image>)>,
+    bytes: usize,
+}
+
+impl EmbeddedImages {
+    const MAX_BYTES: usize = 8 * 1024 * 1024;
+    const MAX_ENTRIES: usize = 32;
+
+    fn resolve(&mut self, uri: &str) -> Option<Arc<Image>> {
+        if let Some(i) = self.recent.iter().position(|(key, _)| &**key == uri) {
+            let entry = self.recent.remove(i).unwrap();
+            let image = entry.1.clone();
+            self.recent.push_front(entry);
+            return Some(image);
+        }
+        let (format, bytes) = decode_data_uri_asset(uri)?;
+        let cost = uri.len() + bytes.capacity();
+        let image = Arc::new(Image::from_bytes(format, bytes));
+        if cost <= Self::MAX_BYTES {
+            while self.recent.len() >= Self::MAX_ENTRIES || self.bytes + cost > Self::MAX_BYTES {
+                let (old_uri, old) = self.recent.pop_back().unwrap();
+                self.bytes -= old_uri.len() + old.bytes.capacity();
+            }
+            self.recent.push_front((uri.into(), image.clone()));
+            self.bytes += cost;
+        }
+        Some(image)
+    }
+}
+
+thread_local! {
+    static EMBEDDED: std::cell::RefCell<EmbeddedImages> = Default::default();
+}
+
 /// Converts a URL, filesystem path, or `data:` URI into a GPUI [`ImageSource`].
 pub fn resolve_image_source(url_or_path: &str) -> ImageSource {
     let trimmed = url_or_path.trim();
-    if let Some((format, bytes)) = decode_data_uri_asset(trimmed) {
-        return ImageSource::Image(Arc::new(Image::from_bytes(format, bytes)));
+    if trimmed.starts_with("data:")
+        && let Some(image) = EMBEDDED.with_borrow_mut(|cache| cache.resolve(trimmed))
+    {
+        return ImageSource::Image(image);
     }
     if let Some(file_rest) = trimmed.strip_prefix("file://") {
         let decoded = percent_decode_bytes(file_rest);
@@ -496,6 +536,47 @@ impl RenderOnce for PlayingBarsIndicator {
                 let mut q=gpui::fill(rect,fill); q.corner_radii=px(1.5).into(); w.paint_quad(q);
             }
         }).w(px(14.)).h(px(14.))
+    }
+}
+
+#[cfg(test)]
+mod embedded_image_tests {
+    use super::*;
+
+    #[test]
+    fn reuses_the_same_payload_without_confusing_formats_or_content() {
+        let image = |uri| match resolve_image_source(uri) {
+            ImageSource::Image(image) => image,
+            _ => panic!("expected embedded image"),
+        };
+        let a = image("data:image/png;base64,YQ==");
+        assert!(Arc::ptr_eq(&a, &image(" data:image/png;base64,YQ== ")));
+        assert_eq!(image("data:image/png;base64,Yg==").bytes, b"b");
+        assert_eq!(image("data:image/jpeg;base64,YQ==").format, ImageFormat::Jpeg);
+        assert!(matches!(resolve_image_source("data:image/png;base64,?"), ImageSource::Resource(_)));
+    }
+
+    #[test]
+    fn evicts_cold_entries_and_bypasses_oversized_images() {
+        let mut cache = EmbeddedImages::default();
+        let entry = |n| format!("data:image/svg+xml,%3Csvg%3E{n}%3C/svg%3E");
+        let first = cache.resolve(&entry(0)).unwrap();
+        let second = cache.resolve(&entry(1)).unwrap();
+        for i in 2..EmbeddedImages::MAX_ENTRIES {
+            cache.resolve(&entry(i)).unwrap();
+        }
+        cache.resolve(&entry(0)).unwrap();
+        cache.resolve(&entry(99)).unwrap();
+        assert!(Arc::ptr_eq(&first, &cache.resolve(&entry(0)).unwrap()));
+        assert!(!Arc::ptr_eq(&second, &cache.resolve(&entry(1)).unwrap()));
+        let long = " ".repeat(EmbeddedImages::MAX_BYTES / 4);
+        for i in 0..3 {
+            cache.resolve(&format!("data:image/svg+xml,<svg>{long}{i}</svg>")).unwrap();
+        }
+        assert_eq!(cache.recent.len(), 1);
+        let retained = cache.bytes;
+        assert!(cache.resolve(&format!("data:image/svg+xml,<svg>{long}{long}</svg>")).is_some());
+        assert_eq!(cache.bytes, retained);
     }
 }
 

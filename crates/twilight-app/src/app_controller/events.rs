@@ -259,6 +259,18 @@ pub(crate) fn push_event(queue: &SharedEventQueue, event: AppEvent) {
     }
 }
 
+// Always dispatch polls: handlers clear pending flags, and the inbox independently
+// notifies its view on scan progress. Skip only the redundant root invalidation.
+fn batch_needs_redraw(events: &[AppEvent], domain: &local_actions_controller::DomainState) -> bool {
+    events.iter().any(|event| match event {
+        AppEvent::LocalDomainEvent(e) => !domain.unchanged_poll(e),
+        AppEvent::Archive(e) => {
+            !matches!(**e, task_archive_controller::Event::Badge(Ok((_, None, None))))
+        }
+        _ => true,
+    })
+}
+
 impl TwilightDesktopApp {
     pub(super) fn spawn_background_ticker(&self, window: &mut Window, cx: &mut Context<Self>) {
         let eq = self.event_queue.clone();
@@ -274,14 +286,14 @@ impl TwilightDesktopApp {
                 eq.take_into(&mut events);
                 let keep_going = weak_app
                     .update_in(cx, |app, win, cx| {
-                        let had_events = !events.is_empty();
+                        let redraw = batch_needs_redraw(&events, &app.local_domain);
                         for ev in events.drain(..) {
                             app.dispatch_app_event(ev, win, cx);
                         }
                         if tick {
                             app.tick_live_state(win, cx);
                         }
-                        if had_events {
+                        if redraw {
                             cx.notify();
                         }
                     })
@@ -300,6 +312,25 @@ impl TwilightDesktopApp {
             }
         })
         .detach();
+    }
+}
+
+#[test]
+fn idle_polls_do_not_mask_badge_changes_or_other_events() {
+    use task_archive_controller::Event::Badge;
+    let domain = local_actions_controller::DomainState::default();
+    let poll = AppEvent::LocalDomainEvent(local_actions_controller::Event::RequestWatcherTick);
+    let badge = |result| AppEvent::Archive(Box::new(Badge(result)));
+    let mut batch = vec![poll, badge(Ok((1, None, None)))];
+    assert!(!batch_needs_redraw(&batch, &domain));
+    batch.push(AppEvent::Shell(ShellAction::OpenPlayingPage));
+    assert!(batch_needs_redraw(&batch, &domain));
+    for changed in [
+        Ok((2, Some(0), None)),
+        Ok((2, None, Some(false))),
+        Err("read failed".to_string()),
+    ] {
+        assert!(batch_needs_redraw(&[badge(changed)], &domain));
     }
 }
 

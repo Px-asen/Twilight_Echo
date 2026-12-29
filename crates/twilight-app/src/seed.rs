@@ -60,7 +60,7 @@ use twilight_windows::dynamic_island::{DynamicIslandLyricLine, DynamicIslandLyri
 /// Active seed track index (`夜曲 (Twilight Nocturne)` by `周杰伦`, row #6).
 pub const SEED_ACTIVE_TRACK_INDEX: usize = 5;
 
-/// Data URIs pointing to generated lossless raster album covers for tour & demo tracks.
+/// URIs pointing to generated lossless raster album covers for tour & demo tracks.
 #[derive(Debug, Clone, Default)]
 pub struct TourCoverAssets {
     pub blue_uri: String,
@@ -75,6 +75,22 @@ impl TourCoverAssets {
     /// Generates 6 vibrant concentric-vinyl 256x256 artwork PNGs under `cover_dir`
     /// and returns embedded `data:image/png;base64,...` URIs.
     pub fn generate_in(cover_dir: &Path) -> anyhow::Result<Self> {
+        Self::generate_with(cover_dir, |path| {
+            let png_bytes = fs::read(path)
+                .with_context(|| format!("failed to read generated cover {}", path.display()))?;
+            Ok(format!("data:image/png;base64,{}", encode_base64(&png_bytes)))
+        })
+    }
+
+    #[cfg(feature = "frame-metrics")]
+    pub(crate) fn generate_files_in(cover_dir: &Path) -> anyhow::Result<Self> {
+        Self::generate_with(&std::path::absolute(cover_dir)?, |path| Ok(path_to_file_uri(path)))
+    }
+
+    fn generate_with(
+        cover_dir: &Path,
+        uri: impl Fn(&Path) -> anyhow::Result<String>,
+    ) -> anyhow::Result<Self> {
         fs::create_dir_all(cover_dir)
             .with_context(|| format!("failed to create cover dir {}", cover_dir.display()))?;
 
@@ -129,12 +145,7 @@ impl TourCoverAssets {
             if !path.is_file() {
                 write_procedural_cover_png(&path, c0, c1, accent)?;
             }
-            let png_bytes = fs::read(&path)
-                .with_context(|| format!("failed to read generated cover {}", path.display()))?;
-            uris.push(format!(
-                "data:image/png;base64,{}",
-                encode_base64(&png_bytes)
-            ));
+            uris.push(uri(&path)?);
         }
 
         Ok(Self {
@@ -213,6 +224,37 @@ pub fn path_to_file_uri(path: &Path) -> String {
 #[cfg(test)]
 mod file_uri_tests {
     use super::*;
+
+    #[cfg(feature = "frame-metrics")]
+    #[test]
+    fn motion_tour_uses_the_same_artwork_for_both_sources() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let covers = dir.path().join("covers #1");
+        let files = build_seeded_state_bundle(&TourCoverAssets::generate_files_in(&covers)?);
+        let embedded = build_seeded_state_bundle(&TourCoverAssets::generate_in(&covers)?);
+        let mut artwork = std::collections::BTreeMap::new();
+        for entry in fs::read_dir(covers)? {
+            let path = entry?.path();
+            artwork.insert(
+                path_to_file_uri(&path),
+                format!("data:image/png;base64,{}", encode_base64(&fs::read(path)?)),
+            );
+        }
+        assert_eq!(artwork.len(), 6);
+        let tracks = &files.local_pages.tracks;
+        let mut seen = BTreeSet::new();
+        for (file, data) in tracks.iter().zip(&embedded.local_pages.tracks) {
+            let uri = file.cover_url.as_ref().unwrap();
+            assert_eq!(artwork.get(uri), data.cover_url.as_ref());
+            seen.insert(uri);
+        }
+        assert_eq!(seen.len(), artwork.len());
+        let active = &tracks[SEED_ACTIVE_TRACK_INDEX].cover_url;
+        assert_eq!(&files.playing_music.cover_url, active);
+        assert_eq!(&files.shell_playback.cover_url, active);
+        Ok(())
+    }
+
     #[test]
     fn canonical_windows_and_unc_artwork_keep_reserved_filename_characters() {
         assert_eq!(

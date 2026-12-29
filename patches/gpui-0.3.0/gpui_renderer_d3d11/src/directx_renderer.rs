@@ -76,6 +76,9 @@ use crate::directx_renderer::shader_resources::{ShaderModule, ShaderStage, shade
 const RENDER_TARGET_FORMAT: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
 const MAX_INSTANCE_BUFFER_SIZE: usize = 256 * 1024 * 1024;
 
+#[cfg(feature = "test-support")]
+mod timestamps;
+
 /// Renders GPUI scenes into a window using Direct3D 11.
 pub struct D3D11Renderer {
     hwnd: HWND,
@@ -97,6 +100,8 @@ pub struct D3D11Renderer {
     /// In that case we want to discard the first frame that we draw as we got reset in the middle of a frame
     /// meaning we lost all the allocated gpu textures and scene resources.
     skip_draws: bool,
+    #[cfg(feature = "test-support")]
+    timestamps: timestamps::Timer,
 }
 
 #[derive(Default)]
@@ -331,6 +336,8 @@ impl D3D11Renderer {
             width: 1,
             height: 1,
             skip_draws: false,
+            #[cfg(feature = "test-support")]
+            timestamps: Default::default(),
         })
     }
 
@@ -431,6 +438,8 @@ impl D3D11Renderer {
 
     fn handle_device_lost_impl(&mut self, directx_devices: &DirectXDevices) -> Result<()> {
         let disable_direct_composition = self.direct_composition.is_none();
+        #[cfg(feature = "test-support")]
+        { self.timestamps = Default::default(); }
 
         unsafe {
             #[cfg(debug_assertions)]
@@ -509,7 +518,14 @@ impl D3D11Renderer {
             // and so likely do not have the textures anymore that are required for drawing
             return Ok(());
         }
-        self.render(scene, background_appearance)?;
+        #[cfg(feature = "test-support")]
+        let timing = self.devices.as_ref().and_then(|d| self.timestamps.begin(d));
+        let rendered = self.render(scene, background_appearance);
+        #[cfg(feature = "test-support")]
+        if let Some(timing) = timing {
+            self.timestamps.end(timing);
+        }
+        rendered?;
         self.present()
     }
 

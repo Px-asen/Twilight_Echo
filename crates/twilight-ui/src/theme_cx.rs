@@ -1068,7 +1068,7 @@ impl ActiveThemeState {
             }
             let computed=ws.native_stylesheet.root_style(self.tone,&self.runtime.css_variables,&self.runtime.data_attributes);
             self.runtime.tokens.extend(computed.theme_tokens());
-            self.runtime.css_variables=computed.variables;
+            self.runtime.css_variables = std::sync::Arc::unwrap_or_clone(computed.variables);
         }
         if self.card_appearance.enabled {
             let card_theme = match self.tone {
@@ -1227,8 +1227,10 @@ impl ActiveThemeState {
         let before_tokens = before.theme_tokens();
         let changed_tokens: IndexMap<_,_> = after.theme_tokens().into_iter()
             .filter(|(key,value)| before_tokens.get(key) != Some(value)).collect();
-        for (key,value) in after.variables {
-            if before.variables.get(&key) != Some(&value) { self.runtime.css_variables.insert(key,value); }
+        for (key, value) in after.variables.iter() {
+            if before.variables.get(key) != Some(value) {
+                self.runtime.css_variables.insert(key.clone(), value.clone());
+            }
         }
         if changed_tokens.is_empty() { return; }
         let old_palette = build_bohr_palette(&self.tokens, &self.font_family);

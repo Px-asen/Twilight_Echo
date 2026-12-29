@@ -38,6 +38,12 @@ impl VSyncProvider {
         Self { interval, f }
     }
 
+    // Leave a tick for the first DwmFlush after parking, which can return
+    // early and fall back to a full interval of sleep.
+    pub(crate) fn resume_before(&self, deadline: Instant) -> Instant {
+        deadline - self.interval * 2
+    }
+
     pub(crate) fn wait_for_vsync(&self) -> FrameRequestSource {
         let vsync_start = Instant::now();
         let wait_succeeded = (self.f)();

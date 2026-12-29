@@ -331,36 +331,60 @@ pub(in crate::local_pages) fn stage_ground(g: &Stage, paper: Hsla, card_k: f32, 
             let n = ((s / twilight_ui::nova::pitch(g.pitch())).round() as usize).max(1);
             let p = if n == g.n { g.pitch() } else { s / n as f32 };
             let reach = (cx0 - g.from).max(1.);
+            // Test row centers against the clip expanded by the largest themed
+            // dot radius plus a pixel for snapping. Edge dots may still bleed in.
+            let clip = w.content_mask().bounds.dilate(px(twilight_ui::nova::dot(p * 0.5) + 1.));
+            if o.y + px(cy0 + s) < clip.top() || o.y + px(cy0) > clip.bottom() {
+                return;
+            }
             for &echo in copies {
                 let left = if echo { g.echo } else { cx0 };
-                for j in 0..n {
-                    for i in 0..n {
-                        let (u, v) = ((i as f32 + 0.5) / n as f32, (j as f32 + 0.5) / n as f32);
-                        let (dx, dy) = (left + u * s, cy0 + v * s);
-                        if echo && (g.under_cover(dx, dy, p * 0.5) || spot && dx + p * 0.5 > cx0) {
+                let paint = |w: &mut Window| {
+                    for j in 0..n {
+                        let v = (j as f32 + 0.5) / n as f32;
+                        let dy = cy0 + v * s;
+                        if o.y + px(dy) < clip.top() || o.y + px(dy) > clip.bottom() {
                             continue;
                         }
-                        let fade = if echo { g.ink_fade(dx) } else { 1. };
-                        if fade <= 0.002 {
-                            continue;
+                        for i in 0..n {
+                            let u = (i as f32 + 0.5) / n as f32;
+                            let dx = left + u * s;
+                            if echo && (g.under_cover(dx, dy, p * 0.5) || spot && dx + p * 0.5 > cx0) {
+                                continue;
+                            }
+                            let fade = if echo { g.ink_fade(dx) } else { 1. };
+                            if fade <= 0.002 {
+                                continue;
+                            }
+                            let sample = |s: &Option<Rc<Screen>>| s.as_ref().map_or(0., |s| s.at(u, v, dark));
+                            let ink = if morph == 1. {
+                                sample(&to)
+                            } else {
+                                let start = sample(&from);
+                                start + (sample(&to) - start) * morph
+                            };
+                            if ink <= 0.002 {
+                                continue;
+                            }
+                            // Entrance: the echo prints outwards from the cover.
+                            let away = cx0 - dx;
+                            let e = expo(grow * 1.9 - away.max(0.) / reach * 0.9);
+                            let roll = 1. + swell * (TAU * (away - phase) / WAVE).sin();
+                            let area = ((ink * fade).clamp(0., 1.) * 0.86 * roll).min(1.) * e;
+                            let r = twilight_ui::nova::dot(p * 0.5 * area.sqrt());
+                            if r < 0.45 || !clear_of_corners(dx, dy, r, g.w, g.h, g.r) {
+                                continue;
+                            }
+                            let d = px(r * 2.);
+                            w.paint_quad(fill(Bounds::new(point(o.x + px(dx - r), o.y + px(dy - r)), size(d, d)), ink_c).corner_radii(px(r)));
                         }
-                        let sample = |s: &Option<Rc<Screen>>| s.as_ref().map_or(0., |s| s.at(u, v, dark));
-                        let ink = sample(&from) + (sample(&to) - sample(&from)) * morph;
-                        if ink <= 0.002 {
-                            continue;
-                        }
-                        // Entrance: the echo prints outwards from the cover.
-                        let away = cx0 - dx;
-                        let e = expo(grow * 1.9 - away.max(0.) / reach * 0.9);
-                        let roll = 1. + swell * (TAU * (away - phase) / WAVE).sin();
-                        let area = ((ink * fade).clamp(0., 1.) * 0.86 * roll).min(1.) * e;
-                        let r = twilight_ui::nova::dot(p * 0.5 * area.sqrt());
-                        if r < 0.45 || !clear_of_corners(dx, dy, r, g.w, g.h, g.r) {
-                            continue;
-                        }
-                        let d = px(r * 2.);
-                        w.paint_quad(fill(Bounds::new(point(o.x + px(dx - r), o.y + px(dy - r)), size(d, d)), ink_c).corner_radii(px(r)));
                     }
+                };
+                // A grid of disjoint dots can share a draw order. Custom sizes can overlap.
+                if twilight_ui::nova::dot(p) <= p {
+                    w.paint_layer(paint);
+                } else {
+                    paint(w);
                 }
             }
         },
@@ -1471,6 +1495,9 @@ impl LocalPagesView {
             let paint = canvas(
                 |_, _, _| (),
                 move |bounds, _, w, _| {
+                    if !w.content_mask().bounds.intersects(&bounds) {
+                        return;
+                    }
                     let o = (bounds.origin.x.as_f32(), bounds.origin.y.as_f32());
                     let c = (s / 2., s / 2.);
                     let a0 = -PI / 2.;
@@ -1669,6 +1696,9 @@ impl LocalPagesView {
         let paint = canvas(
             |_, _, _| (),
             move |bounds, _, w, _| {
+                if !w.content_mask().bounds.intersects(&bounds.dilate(px(ring_r + 1.))) {
+                    return;
+                }
                 let o = (bounds.origin.x.as_f32(), bounds.origin.y.as_f32());
                 for (c, r, color, ring) in &dots {
                     if let Some(ring) = ring {

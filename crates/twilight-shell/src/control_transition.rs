@@ -219,19 +219,25 @@ pub(crate) fn resolve<E: Styled>(
             _ => timing(style, name),
         }
     };
-    let (bg, ink, alpha, moving) = motion.update(cx, |state, _| {
-        let (bg, a) =
-            state
-                .background
+    // Resizing rebuilds even stationary controls. Only parse the transition
+    // lists if a target changed, a transition is live, or the audit needs them.
+    let state = motion.read(cx);
+    let (bg, ink, alpha, moving) = if state.background.is_settled_at(colors[0], now)
+        && state.color.is_settled_at(colors[1], now)
+        && state.opacity.is_settled_at(opacity, now)
+    {
+        (colors[0].value, colors[1].value, opacity, false)
+    } else {
+        motion.update(cx, |state, _| {
+            let (bg, a) = state.background
                 .sample(colors[0], setting("background-color"), now, CssInk::mix);
-        let (ink, b) = state
-            .color
-            .sample(colors[1], setting("color"), now, CssInk::mix);
-        let (alpha, c) = state
-            .opacity
-            .sample(opacity, setting("opacity"), now, |a, b, p| a + (b - a) * p);
-        (bg.value, ink.value, alpha, a || b || c)
-    });
+            let (ink, b) = state.color
+                .sample(colors[1], setting("color"), now, CssInk::mix);
+            let (alpha, c) = state.opacity
+                .sample(opacity, setting("opacity"), now, |a, b, p| a + (b - a) * p);
+            (bg.value, ink.value, alpha, a || b || c)
+        })
+    };
     if moving {
         w.request_animation_frame();
     }

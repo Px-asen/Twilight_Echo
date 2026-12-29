@@ -221,11 +221,16 @@ pub(crate) fn wordmark(ink: Hsla, accent: Hsla, cap: f32) -> Canvas<()> {
     canvas(
         |_, _, _| (),
         move |b, _, win, _| {
-            for d in &print.dots {
-                let side = px(d.r * 2.);
-                let color = if d.accent { accent } else { ink };
-                win.paint_quad(fill(Bounds::new(point(b.origin.x + px(d.x - d.r), b.origin.y + px(d.y - d.r)), size(side, side)), color).corner_radii(px(d.r)));
+            if !win.content_mask().bounds.intersects(&b.dilate(px(2.))) {
+                return;
             }
+            win.paint_layer(|win| {
+                for d in &print.dots {
+                    let side = px(d.r * 2.);
+                    let color = if d.accent { accent } else { ink };
+                    win.paint_quad(fill(Bounds::new(point(b.origin.x + px(d.x - d.r), b.origin.y + px(d.y - d.r)), size(side, side)), color).corner_radii(px(d.r)));
+                }
+            });
         },
     )
     .w(px(w))
