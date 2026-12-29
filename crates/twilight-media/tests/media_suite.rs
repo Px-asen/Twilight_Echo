@@ -1181,6 +1181,37 @@ fn build_minimal_flac_bytes() -> Vec<u8> {
 }
 
 #[test]
+fn flac_utf8_tags_keep_latin_accents() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("accents.flac");
+    fs::write(&path, build_minimal_flac_bytes()).unwrap();
+    let res = write_tags_batch_with_rollback(
+        &dir.path().join("bak"),
+        &[TagWriteItem {
+            file_path: path.clone(),
+            tags: TagWriteInput {
+                title: TagFieldUpdate::Set("Über den Dächern".into()),
+                artists: TagFieldUpdate::Set(vec!["Björk".into(), "João Gilberto".into()]),
+                album: TagFieldUpdate::Set("Été à Málaga".into()),
+                album_artists: TagFieldUpdate::Set(vec!["Müller".into()]),
+                genres: TagFieldUpdate::Set(vec!["Música latina".into(), "Électro".into()]),
+                ..Default::default()
+            },
+        }],
+    )
+    .unwrap();
+    assert_eq!(res.state, TagWriteJournalState::Completed);
+    let meta = read_audio_metadata(&path, false).unwrap();
+    assert_eq!(meta.title, "Über den Dächern");
+    assert_eq!(meta.artists, ["Björk", "João Gilberto"]);
+    assert_eq!(meta.artist, "Björk; João Gilberto");
+    assert_eq!(meta.album, "Été à Málaga");
+    assert_eq!(meta.album_artists, ["Müller"]);
+    assert_eq!(meta.genres, ["Música latina", "Électro"]);
+    assert_eq!(meta.genre.as_deref(), Some("Música latina"));
+}
+
+#[test]
 fn flac_vorbis_fractional_bpm_clear_and_utf16_wav_work() {
     let dir = tempdir().unwrap();
     let backup_root = dir.path().join("bak");

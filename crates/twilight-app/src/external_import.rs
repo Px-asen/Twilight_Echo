@@ -289,8 +289,22 @@ impl Importer {
             }
         }));
     }
+    // The link RPC returns a preview before the background reader finishes.
+    // Keep busy separate so polling and cancellation can still run.
+    fn source_locked(&self) -> bool {
+        self.busy || self.stage["preview"]["reading"] == true
+    }
+
+    fn can_read_link(&self) -> bool {
+        !self.source_locked() && !self.url.trim().is_empty()
+    }
+
+    fn can_cancel_read(&self) -> bool {
+        !self.busy && self.stage["preview"]["reading"] == true
+    }
+
     fn choose_file(&mut self, cx: &mut Context<Self>) {
-        if self.busy {
+        if self.source_locked() {
             return;
         }
         let Some(svc) = self.svc.clone() else {
@@ -351,7 +365,7 @@ impl Importer {
         let Some(svc) = self.svc.clone() else {
             return;
         };
-        if self.busy || self.url.trim().is_empty() {
+        if !self.can_read_link() {
             return;
         }
         let [access, developer, user] = std::mem::take(&mut self.credentials);
@@ -380,7 +394,7 @@ impl Importer {
         );
     }
     fn draft_action(&mut self, op: &'static str, extra: Value, cx: &mut Context<Self>) {
-        if self.busy {
+        if self.source_locked() && !(op == "cancel" && self.can_cancel_read()) {
             return;
         }
         let Some(svc) = self.svc.clone() else {
@@ -409,7 +423,7 @@ impl Importer {
         };
         let p = self.stage["preview"].clone();
         let lease=self.stage["editLease"].clone();
-        if self.busy || p["complete"] != true || p["reading"] == true {
+        if self.source_locked() || p["complete"] != true {
             return;
         }
         let name = self.name.trim().to_owned();
@@ -439,5 +453,43 @@ impl Importer {
                 }
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn link_stays_locked_between_start_and_the_last_poll() {
+        let mut importer = Importer::new(None, Arc::new(|_| {}));
+        importer.url = "https://example.org/list".into();
+        assert!(importer.can_read_link());
+        importer.busy = true;
+        assert!(!importer.can_read_link());
+
+        importer.busy = false;
+        for count in [0, 100, 600] {
+            importer.receive(
+                json!({"preview":{"id":"list","reading":true,"count":count}}),
+                false,
+            );
+            assert!(!importer.can_read_link());
+            assert!(importer.source_locked());
+            assert!(importer.can_cancel_read());
+        }
+        importer.busy = true;
+        assert!(!importer.can_cancel_read());
+        importer.busy = false;
+        for complete in [false, true] {
+            importer.receive(
+                json!({"preview":{"reading":false,"complete":complete}}),
+                false,
+            );
+            assert!(importer.can_read_link());
+            assert!(!importer.can_cancel_read());
+        }
+        importer.url = " ".into();
+        assert!(!importer.can_read_link());
     }
 }

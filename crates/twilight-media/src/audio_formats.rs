@@ -392,9 +392,11 @@ pub fn repair_mojibake_text(value: &str) -> String {
 }
 
 pub fn choose_wave_text(primary: Option<&str>, wave_text: Option<&str>) -> Option<String> {
-    let primary_clean = primary
-        .map(repair_mojibake_text)
-        .filter(|s| !s.trim().is_empty());
+    choose_decoded_wave_text(primary.map(repair_mojibake_text).as_deref(), wave_text)
+}
+
+pub(crate) fn choose_decoded_wave_text(primary: Option<&str>, wave_text: Option<&str>) -> Option<String> {
+    let primary_clean = primary.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
     let wave_clean = wave_text
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
