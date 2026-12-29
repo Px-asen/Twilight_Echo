@@ -2469,6 +2469,7 @@ bool AudioPipeline::LatestControlCommandSlot::read(ControlCommand* command) cons
   snapshot.volume = doubleFromBits(volumeBits.load(std::memory_order_relaxed));
   snapshot.playbackRate = doubleFromBits(playbackRateBits.load(std::memory_order_relaxed));
   snapshot.revision = revision.load(std::memory_order_relaxed);
+  std::atomic_thread_fence(std::memory_order_acquire);
   const uint64_t after = sequence.load(std::memory_order_acquire);
   if (before != after || (after & 1U) != 0U) return false;
   *command = snapshot;
@@ -2502,6 +2503,7 @@ bool AudioPipeline::LatestRoutingCommandSlot::read(ControlCommand* command) cons
   snapshot.upmix.sideGain = floatFromBits(sideGainBits.load(std::memory_order_relaxed));
   snapshot.upmix.surroundDelayMs = floatFromBits(surroundDelayMsBits.load(std::memory_order_relaxed));
 
+  std::atomic_thread_fence(std::memory_order_acquire);
   const uint64_t after = sequence.load(std::memory_order_acquire);
   if (before != after || (after & 1U) != 0U) return false;
   snapshot.revision = after;
@@ -2534,6 +2536,7 @@ bool AudioPipeline::LatestDspGraphCommandSlot::read(ControlCommand* command) con
   snapshot.gaplessEnabled = gaplessEnabled.load(std::memory_order_relaxed);
   snapshot.crossfadeSeconds = doubleFromBits(crossfadeSecondsBits.load(std::memory_order_relaxed));
 
+  std::atomic_thread_fence(std::memory_order_acquire);
   const uint64_t after = sequence.load(std::memory_order_acquire);
   if (before != after || (after & 1U) != 0U || snapshot.dspEpoch == 0) return false;
   *command = snapshot;
