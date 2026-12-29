@@ -1129,6 +1129,7 @@ impl Shelf {
                         .bg(gpui::transparent_black())
                         .border_0()
                         .rounded_none()
+                        .shadow(vec![])
                         .placeholder(placeholder)
                         .track_focus(search)
                         .on_change(move |q, _, _| act.dispatch(&LocalPagesAction::SetSearchQuery(q))),

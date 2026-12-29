@@ -765,6 +765,7 @@ impl Board {
                         .bg(gpui::transparent_black())
                         .border_0()
                         .rounded_none()
+                        .shadow(vec![])
                         .placeholder(l(locale, "搜索歌单名称或类型", "Search playlists by name or type"))
                         .track_focus(focus)
                         .on_change(move |value, _, _| act.dispatch(&LocalPagesAction::SetPlaylistSearch(value))),

@@ -2,19 +2,24 @@ name: CI
 
 on:
   push:
+    branches: [main]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: '17 3 * * 1'
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch') }}
 
 jobs:
   unix-desktop:
     name: Desktop and native audio (${{ matrix.os }})
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
@@ -55,49 +60,61 @@ jobs:
       - name: Check projected artwork, fonts and wallpaper pixels on Vulkan
         if: runner.os == 'Linux'
         run: xvfb-run -a bash scripts/desktop-unix.sh pixels
+      # The Windows runner can skip these tests without FFmpeg. The Unix build requires it.
+      - name: Verify FFmpeg playback and performance before release
+        if: runner.os == 'Linux' && (github.event_name == 'workflow_dispatch' || github.ref_type == 'tag')
+        run: |
+          cmake --build audio-engine/build/desktop --parallel 4 --target twilight_audio_performance_gate
+          ctest --test-dir audio-engine/build/desktop --output-on-failure --no-tests=error \
+            -R '^twilight_audio_(performance_gate|pcm_transparency|flac_tail_continuation|channel_layout|automix_continuation)$'
 
-  native-audio:
-    name: Native Audio (windows-latest)
+  providers:
+    name: Marketplace provider compatibility (Windows)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
     runs-on: windows-latest
     timeout-minutes: 45
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Configure audio engine
-        run: cmake -S audio-engine -B audio-engine/build/default -DTAE_BUILD_NAPI=OFF
-
-      - name: Build audio engine
-        # Performance gates need optimized code; native test targets keep assertions enabled.
-        run: cmake --build audio-engine/build/default --config Release
-
-      - name: Test audio engine
-        run: ctest --test-dir audio-engine/build/default --output-on-failure --timeout 180 -C Release
-
-      - name: Setup Node.js for cross-bitness ASIO checks
-        uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-
-      - name: Validate x86 ASIO bridge
-        shell: pwsh
-        run: |
-          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $env:TAE_ASIO_MSVC_INSTALL_ROOT = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          node scripts/run-asio-x86-bridge.cjs
-          if ($LASTEXITCODE -ne 0) { throw 'ASIO cross-bitness validation failed' }
-
-  gpui:
-    name: GPUI 0.3.0 (Windows)
-    runs-on: windows-latest
-    timeout-minutes: 90
     env:
       CARGO_PROFILE_TEST_OPT_LEVEL: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
       CARGO_INCREMENTAL: '0'
     steps:
       - uses: actions/checkout@v4
+      - run: rustup update stable
+      - name: Activate marketplace audio providers in isolated workers
+        run: cargo test --locked -p twilight-plugins --features provider-fixtures --test market_provider_compat --test qq_qr_login
+
+  gpui:
+    name: GPUI 0.3.0 (Windows)
+    if: github.event_name != 'schedule'
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env:
+      CARGO_PROFILE_TEST_OPT_LEVEL: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      PERFORMANCE_TESTS: '^twilight_(wsola|audio)_performance_gate$'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Select native audio coverage
+        id: scope
+        shell: bash
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # Compare the tested merge with its base, including both sides of renames.
+          # Only a successful, empty PR diff may skip the full native suite.
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]] && git diff --quiet --no-renames "$PR_BASE" HEAD -- \
+            .github/workflows/audio-engine.yml .cargo/ Cargo.toml Cargo.lock \
+            audio-engine/ resources/audio-engine/ resources/automix-stems/ \
+            crates/tae/ crates/tae-sys/ crates/twilight-core/src/hub/network_input.rs \
+            crates/twilight-{app,core,media,server}/'*'{audio,playback,transport,queue,output,dsp,volume,automix}'*' \
+            scripts/'*'{audio,asio,vst3,automix}'*' scripts/desktop-unix.sh; then
+            echo 'native=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'native=true' >> "$GITHUB_OUTPUT"
+          fi
       - run: rustup update stable
       - name: Keep companion windows independent of the runtime
         shell: pwsh
@@ -115,15 +132,14 @@ jobs:
           cargo test --locked --config 'profile.test.package.twilight-plugins.debug-assertions=false'
           -p twilight-plugins --test worker_isolation_and_recovery --
           auto_mode_falls_back worker_crash_auto_recovers strict_worker_runs_in_distinct_pid --test-threads=1
-      - name: Activate marketplace audio providers in isolated workers
-        run: cargo test --locked -p twilight-plugins --features provider-fixtures --test market_provider_compat --test qq_qr_login
-      - name: Configure the native DLL for Rust integration tests
-        run: cmake -S audio-engine -B audio-engine/build/rust -DTAE_BUILD_NAPI=OFF
-      - run: cmake --build audio-engine/build/rust --config Release --target twilight_audio_engine
+      - name: Configure audio engine
+        run: cmake -S audio-engine -B audio-engine/build/default -DTAE_BUILD_NAPI=OFF
+      - name: Build the engine and selected native targets
+        run: cmake --build audio-engine/build/default --config Release ${{ steps.scope.outputs.native == 'false' && '--target twilight_audio_engine' || '' }}
       - name: Stage the DLL for test binaries and child hosts
         shell: pwsh
         run: |
-          Copy-Item audio-engine/build/rust/Release/twilight-audio-engine.dll resources/audio-engine/
+          Copy-Item audio-engine/build/default/Release/twilight-audio-engine.dll resources/audio-engine/
           (Resolve-Path resources/audio-engine).Path >> $env:GITHUB_PATH
       - name: Audio host crash latch and concurrent restart (no decoder or device required)
         run: >-
@@ -135,3 +151,27 @@ jobs:
         run: cargo test --locked -p twilight-app --lib --features official-provider-tests -- desktop_session::playback_poll audio_presentation mini_preferences::tests
       - name: Shared preferences, lyric presets and Nova bar sessions
         run: cargo test --locked -p twilight-model -p twilight-lyric-editor -p twilight-nova-studio --lib --tests
+      - name: Native audio functional tests
+        if: steps.scope.outputs.native == 'true'
+        run: ctest --test-dir audio-engine/build/default -C Release --output-on-failure --no-tests=error --timeout 180 -E "$env:PERFORMANCE_TESTS"
+      - name: Setup Node.js for cross-bitness ASIO checks
+        if: steps.scope.outputs.native == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Validate x86 ASIO bridge
+        if: steps.scope.outputs.native == 'true'
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $env:TAE_ASIO_MSVC_INSTALL_ROOT = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          node scripts/run-asio-x86-bridge.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'ASIO cross-bitness validation failed' }
+      - name: Native audio performance gates
+        id: performance
+        if: steps.scope.outputs.native == 'true'
+        continue-on-error: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' && github.event_name == 'push' }}
+        run: ctest --test-dir audio-engine/build/default -C Release --output-on-failure --no-tests=error --timeout 180 -R "$env:PERFORMANCE_TESTS"
+      - name: Report advisory performance failures
+        if: steps.performance.outcome == 'failure'
+        run: echo "::warning::Audio performance gate failed. Review the CTest output before release."

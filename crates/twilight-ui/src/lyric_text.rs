@@ -34,6 +34,37 @@ pub struct Bitmap {
     image_height: f32,
 }
 impl Bitmap {
+    /// Paint over the base run without changing its advance or clipping perpendicular ink.
+    pub fn highlight(&self, progress: f32, vertical: bool) -> impl IntoElement {
+        let texture = self.texture.clone();
+        let pad = self.pad;
+        let advance = if vertical { self.height } else { self.width };
+        gpui::canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| {
+                let length = if vertical { bounds.size.height } else { bounds.size.width };
+                highlight_bands(progress, pad, advance, length.as_f32(), |start, end, alpha| {
+                    let mut band = bounds;
+                    if vertical {
+                        band.origin.y += px(start);
+                        band.size.height = px(end - start);
+                    } else {
+                        band.origin.x += px(start);
+                        band.size.width = px(end - start);
+                    }
+                    window.with_element_opacity(Some(alpha), |window| {
+                        let _ = window.paint_image(band, bounds, Default::default(), texture.clone(), 0, false);
+                    });
+                });
+            },
+        )
+        .absolute()
+        .left(px(-pad))
+        .top(px(-pad))
+        .w(px(self.image_width))
+        .h(px(self.image_height))
+    }
+
     pub fn element(&self) -> gpui::Div {
         div()
             .relative()
@@ -48,6 +79,31 @@ impl Bitmap {
                     .w(px(self.image_width))
                     .h(px(self.image_height)),
             )
+    }
+}
+
+// Only the moving edge needs extra draws. Keep strips disjoint so coverage never stacks.
+fn highlight_bands(
+    progress: f32,
+    pad: f32,
+    advance: f32,
+    length: f32,
+    mut paint: impl FnMut(f32, f32, f32),
+) {
+    if progress <= 0. {
+        return;
+    }
+    if progress >= 1. {
+        paint(0., length, 1.);
+        return;
+    }
+    let edge = pad + advance * progress;
+    let step = 1_f32.min(advance * progress * 0.5).min(advance * (1. - progress) * 0.5);
+    let mut start = edge - 2. * step;
+    paint(0., start, 1.);
+    for alpha in [0.8, 0.6, 0.4, 0.2] {
+        paint(start, start + step, alpha);
+        start += step;
     }
 }
 struct Entry {
@@ -442,6 +498,27 @@ pub fn step_digits(text:&str,font:&Font,em:f32,ink:Hsla,w:&Window)->(Bitmap,Bitm
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn highlight_keeps_padding_at_both_ends_and_feathers_only_the_moving_edge() {
+        let bands = |progress| {
+            let mut result = Vec::new();
+            highlight_bands(progress, 16., 80., 112., |a, b, opacity| {
+                result.push((a, b, opacity));
+            });
+            result
+        };
+        assert!(bands(0.).is_empty());
+        assert_eq!(bands(1.), [(0., 112., 1.)]);
+        let half = bands(0.5);
+        assert_eq!(half[0], (0., 54., 1.));
+        assert_eq!(half.last().unwrap().1, 58.);
+        for pair in half.windows(2) {
+            assert_eq!(pair[0].1, pair[1].0);
+            assert!(pair[0].2 > pair[1].2);
+        }
+    }
+
     #[test]
     fn mixed_vertical_runs_keep_latin_shaping_and_upright_cjk() {
         assert_eq!(

@@ -297,6 +297,17 @@ fn capture(out: PathBuf, stage: &str) -> anyhow::Result<()> {
                 for id in ["sl-play-all", "sl-shuffle-all", "catalog-search-input", "catalog-tools-trigger", "sl-row-0"] {
                     anyhow::ensure!(first["controls"].get(id).is_some(), "missing {id}: {first}");
                 }
+                if tag.starts_with("focus-") {
+                    let at = centre(&first, "catalog-search-input", 0)
+                        .ok_or_else(|| anyhow::anyhow!("search input outside the viewport"))?;
+                    click_at(h, at, cx)?;
+                    frames(h, 3, cx).await?;
+                    shoot(h, &out, &format!("{tag}-focused"), cx)?;
+                    let focus = cx.update(|cx| cx.global::<twilight_ui::audit::NativeUiAudit>()
+                        .values.get("native-input-focus:sl-search").cloned().unwrap_or_default());
+                    anyhow::ensure!(serde_json::from_str::<Value>(&focus)?["focused"] == true, "search did not focus");
+                    return Ok(());
+                }
                 if let Some(at) = centre(&first, "sl-row-1", 0) {
                     hover_shot(h, &out, &format!("{tag}-0-row"), at, cx).await?;
                 }

@@ -1313,6 +1313,7 @@ impl LocalPagesView {
                         .bg(gpui::transparent_black())
                         .border_0()
                         .rounded_none()
+                        .shadow(vec![])
                         .placeholder(l(locale, "在这个流派里搜索歌曲、歌手或专辑", "Search this genre for tracks, artists or albums"))
                         .track_focus(search_focus.clone())
                         .on_change(move |q, _w, _cx| act_search.dispatch(&LocalPagesAction::SetSearchQuery(q))),

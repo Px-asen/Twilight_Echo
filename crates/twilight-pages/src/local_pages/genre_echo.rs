@@ -789,6 +789,7 @@ impl Board {
                         .bg(gpui::transparent_black())
                         .border_0()
                         .rounded_none()
+                        .shadow(vec![])
                         .placeholder(l(locale, "搜索流派", "Search genres"))
                         .track_focus(search_focus)
                         .on_change(move |q, _, _| act.dispatch(&LocalPagesAction::SetSearchQuery(q))),

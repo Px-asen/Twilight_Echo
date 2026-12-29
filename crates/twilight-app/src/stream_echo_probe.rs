@@ -1005,6 +1005,16 @@ async fn dash_flow(h: H, out: &Path, tag: &str, motion: bool, cx: &mut AsyncApp)
 }
 
 pub(super) fn run(out: PathBuf, stage: &str) -> anyhow::Result<()> {
+    // As with the song list, unoptimised discovery renders exceed the example's 1 MiB stack.
+    let stage = stage.to_owned();
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(move || capture(out, &stage))?
+        .join()
+        .map_err(|_| anyhow::anyhow!("stream capture panicked"))?
+}
+
+fn capture(out: PathBuf, stage: &str) -> anyhow::Result<()> {
     let list = stage.starts_with("stream-list");
     let library = stage.starts_with("stream-lib-") || stage == "stream-lib";
     let recent = stage.starts_with("stream-recent");
@@ -1117,6 +1127,22 @@ pub(super) fn run(out: PathBuf, stage: &str) -> anyhow::Result<()> {
                     cx.update(|cx| gpui_tokio::Tokio::spawn(cx, async move { rt.shutdown_async().await })).await??;
                     h.update(cx, |v, w, _| { v.runtime = None; w.remove_window(); })?;
                     return result;
+                }
+                if tag.starts_with("discover-") {
+                    pointer(h, 70., 700., cx)?;
+                    h.update(cx, |app, _, cx| app.navigate_page_root("discover", false, cx))?;
+                    for _ in 0..40 {
+                        frame(h, cx).await?;
+                        let page = h.update(cx, |app, _, cx| app.discovery_pages.read(cx).observed())?;
+                        if page["busy"] == false && page["items"] == 14 {
+                            frames(h, 12, cx).await?;
+                            let state = shoot(h, &out, &tag, cx)?;
+                            let at = centre(&state, "disc-card-900", 0)
+                                .ok_or_else(|| anyhow::anyhow!("missing discovery spotlight: {page}"))?;
+                            return hover_shot(h, &out, &format!("{tag}-hover"), at, cx).await;
+                        }
+                    }
+                    anyhow::bail!("discovery playlists never settled");
                 }
                 route(h, cx).await?;
                 pointer(h, 70., 700., cx)?;
