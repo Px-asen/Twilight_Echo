@@ -73,3 +73,12 @@ pnpm run test:desktop --list
 Node.js 24 和 pnpm 用于打包、插件工具和测试。桌面运行时由 Rust 程序与原生音频库组成。
 
 使用带 FFmpeg 的本地引擎时，运行 `cargo test --locked -p twilight-core --test zone_independent_bridge -- rejected_zone_checkpoint` 可验证声区保存失败后仍有音频输出，并可重试退出。该测试使用临时曲库和内存接收端。
+
+## CI 与发版验证
+
+发版前，在 GitHub **Actions → CI → Run workflow** 选择候选分支，等全量检查通过再打标签。推送 `v*` 标签也会触发全量检查。两种情况下性能测试失败都会让 CI 失败；Linux 还会用带 FFmpeg 的引擎验证播放管线，覆盖 Windows 缺少解码库时会跳过的用例。
+
+- 普通开发分支推送不单独跑 CI。每个 PR 在一个 Windows 任务中编译 GPUI，检查数据库、插件隔离、播放队列和崩溃恢复等核心行为。原生引擎默认只构建集成测试所需的 DLL。
+- 涉及音频引擎、Rust 播放链路或相关构建脚本的 PR 会在同一任务中加跑完整原生测试和 x86 ASIO 验证。推送到 `main` 时始终执行这些检查，并加跑 Linux 和 macOS。
+- PR 和 `main` 的日常检查中，WSOLA 和音频管线两项性能测试失败只发出警告。功能测试失败仍会让 CI 失败。
+- 第三方音源兼容性测试在每周一 03:17 UTC 单独运行，也包含在全量检查中。具体触发条件见 [CI 工作流](../.github/workflows/audio-engine.yml)。
