@@ -69,6 +69,55 @@ impl NativeStyleAudit {
     }
 }
 
+// Traversal order is only a lookup hint. Insertions and state changes must
+// still pass the complete cascade comparison before reusing a computed path.
+#[derive(Default)]
+struct StyleReplay {
+    cursor: usize,
+    paths: Vec<ReplaySlot>,
+    // Move the unconsumed suffix only on a mismatch. Adding a back button
+    // should not overwrite the next button's slot before we reach it.
+    pending: std::collections::VecDeque<ReplaySlot>,
+}
+
+impl StyleReplay {
+    fn next_path(&self) -> Option<&StyleContext> {
+        self.paths.get(self.cursor).or_else(|| self.pending.front()).map(|s| &s.path)
+    }
+
+    fn previous_path(&self) -> Option<&StyleContext> {
+        self.paths.get(self.cursor.checked_sub(1)?).map(|s| &s.path)
+    }
+
+    fn reuse(&mut self, context: &StyleContext) -> bool {
+        if let Some(entry) = self.paths.get(self.cursor) {
+            if context.can_replay(&entry.path) {
+                return true;
+            }
+            self.pending.extend(self.paths.drain(self.cursor..));
+        }
+        // Skip a small removed subtree, but keep misses bounded on theme changes.
+        let Some(index) = self.pending.iter().take(16)
+            .position(|entry| context.can_replay(&entry.path))
+        else {
+            return false;
+        };
+        self.pending.drain(..index);
+        self.paths.push(self.pending.pop_front().unwrap());
+        true
+    }
+}
+
+// Derived styles have the same lifetime as their validated base. Keep only
+// the last presented color, even for a continuously animating control.
+struct ReplaySlot {
+    path: StyleContext,
+    generated: Option<Arc<ComputedStyle>>,
+    presented: Option<(twilight_theme::native_style::Color, Arc<ComputedStyle>)>,
+}
+
+type SharedReplay = Arc<parking_lot::Mutex<StyleReplay>>;
+
 pub struct StyleContext {
     sheet: Arc<NativeStylesheet>,
     defaults: Arc<IndexMap<String, String>>,
@@ -81,6 +130,8 @@ pub struct StyleContext {
     semantic_root: bool,
     computed: RefCell<twilight_theme::native_style::ComputedStyleCache>,
     presented_colors: std::collections::BTreeMap<usize, twilight_theme::native_style::Color>,
+    native_color_inheritance: bool,
+    replay: Option<SharedReplay>,
 }
 impl Clone for StyleContext {
     fn clone(&self) -> Self {
@@ -91,6 +142,8 @@ impl Clone for StyleContext {
             layout_path: self.layout_path.clone(), computed: self.computed.clone(),
             semantic_document:self.semantic_document.clone(),semantic_root:self.semantic_root,
             presented_colors: self.presented_colors.clone(),
+            native_color_inheritance: self.native_color_inheritance,
+            replay: self.replay.clone(),
         }
     }
 }
@@ -142,7 +195,43 @@ impl StyleContext {
             semantic_document:None,semantic_root:false,
             computed: RefCell::new(Default::default()),
             presented_colors: Default::default(),
+            native_color_inheritance: false,
+            replay: None,
         }
+    }
+    /// For built-in documents whose foregrounds read the live GPUI text style.
+    /// Leave this off when CSS descendants consume the presented color.
+    pub fn with_native_color_inheritance(mut self) -> Self {
+        self.native_color_inheritance = true;
+        self
+    }
+
+    /// Reuse a small, self-contained component document across animation frames.
+    /// The keyed state belongs to this element in this window, not the stylesheet.
+    pub fn reuse_component_styles(self, immersive: bool, window: &mut Window, cx: &mut App) -> Self {
+        // Switching between regular and immersive chrome replaces the root
+        // class, invalidating every descendant. Retain one traversal of each.
+        let state = window.use_keyed_state("component-style-replay", cx, |_, _| {
+            <[SharedReplay; 2]>::default()
+        });
+        self.start_replay(state.read(cx)[usize::from(immersive)].clone())
+    }
+
+    fn start_replay(mut self, replay: SharedReplay) -> Self {
+        {
+            let mut slots = replay.lock();
+            slots.pending.clear();
+            slots.cursor = 0;
+            if let Some(first) = slots.paths.first().map(|slot| &slot.path) {
+                if Arc::ptr_eq(&first.sheet, &self.sheet) && first.defaults == self.defaults {
+                    self.defaults = first.defaults.clone();
+                } else {
+                    slots.paths.clear();
+                }
+            }
+        }
+        self.replay = Some(replay);
+        self
     }
     pub fn with_viewport(mut self, width: f32, height: f32) -> Self {
         // The desktop host exposes a mouse pointer to these native documents.
@@ -161,9 +250,26 @@ impl StyleContext {
     fn child(&self, element: Element) -> Self {
         self.clone().into_child(element)
     }
-    fn into_child(mut self, element: Element) -> Self {
+    fn into_child(mut self, mut element: Element) -> Self {
         let before = (!self.computed.get_mut().is_empty()).then(|| self.tree.clone());
-        self.parent = Arc::make_mut(&mut self.tree).push(element, Some(self.parent));
+        // Look ahead without consuming a style slot: constructing a descendant
+        // does not guarantee its style will be requested next (or at all).
+        element.parent = Some(self.parent);
+        let tree = self.replay.as_ref().and_then(|replay| {
+            let slots = replay.lock();
+            let matching_tree = |path: &StyleContext| {
+                let (leaf, ancestors) = path.tree.nodes.split_last()?;
+                (*leaf == element && ancestors == self.tree.nodes).then(|| path.tree.clone())
+            };
+            slots.next_path().and_then(matching_tree)
+                .or_else(|| slots.previous_path().and_then(matching_tree))
+        });
+        if let Some(tree) = tree {
+            self.parent = self.tree.nodes.len();
+            self.tree = tree;
+        } else {
+            self.parent = Arc::make_mut(&mut self.tree).push(element, Some(self.parent));
+        }
         if before.is_some_and(|tree| !self.sheet.preserves_computed_prefix(&tree, &self.tree)) {
             self.computed.get_mut().clear();
         }
@@ -223,12 +329,23 @@ impl StyleContext {
     /// Whether the same semantic child will see precisely the same cascade.
     /// The measurement cache is derived from these inputs and is not part of their identity.
     pub fn same_cascade(&self, other: &Self) -> bool {
+        self.environment == other.environment && self.same_document_path(other)
+    }
+
+    fn same_document_path(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.sheet,&other.sheet)
-            && self.parent==other.parent && self.environment==other.environment
+            && self.parent==other.parent
             && self.layout_path==other.layout_path && self.transformed==other.transformed
             && self.presented_colors==other.presented_colors
             && (Arc::ptr_eq(&self.defaults,&other.defaults)||self.defaults==other.defaults)
             && (Arc::ptr_eq(&self.tree,&other.tree)||self.tree==other.tree)
+    }
+    fn can_replay(&self, path: &Self) -> bool {
+        self.same_document_path(path)
+            && (self.environment == path.environment
+                || path.environment.zip(self.environment).is_some_and(|(before, after)| {
+                    self.sheet.can_replay_at_size(&path.computed.borrow(), before, after)
+                }))
     }
     pub fn compute(&self, element: Element) -> ComputedStyle {
         // The temporary child has dropped its cache, so its leaf is unique.
@@ -249,7 +366,72 @@ impl StyleContext {
         self.current_style_shared();
         self.computed.get_mut().get_mut(&self.parent).unwrap()
     }
+
+    fn replay_variant(
+        &self,
+        resolve: impl FnOnce(&mut ReplaySlot, &ComputedStyle) -> Arc<ComputedStyle>,
+    ) -> Option<Arc<ComputedStyle>> {
+        let mut replay = self.replay.as_ref()?.lock();
+        let index = replay.cursor.checked_sub(1)?;
+        let slot = replay.paths.get_mut(index)?;
+        let cache = self.computed.borrow();
+        let base = cache.get(&self.parent)?;
+        // A callback may already have visited another node.
+        if slot.path.parent != self.parent
+            || !Arc::ptr_eq(base, slot.path.computed.borrow().get(&self.parent)?)
+        {
+            return None;
+        }
+        Some(resolve(slot, base))
+    }
+
+    fn generated_style(&self) -> Option<Arc<ComputedStyle>> {
+        self.replay.as_ref()?;
+        self.current_style_shared();
+        self.replay_variant(|slot, base| {
+            slot.generated.get_or_insert_with(|| {
+                let mut style = clone_style(base);
+                style.patch = base.generated_paint_patch();
+                Arc::new(style)
+            }).clone()
+        })
+    }
+
     fn style_at(&self, target: usize) -> Arc<ComputedStyle> {
+        let Some(replay) = &self.replay else {
+            return self.compute_style(target);
+        };
+        if target == self.parent && !self.computed.borrow().contains_key(&target) {
+            let mut slots = replay.lock();
+            // A geometry query can be followed immediately by layout of the
+            // same node. Keep its slot current for generated/presented paint.
+            if let Some(path) = slots.previous_path()
+                && self.can_replay(path)
+            {
+                self.computed.replace(path.computed.borrow().clone());
+                return self.compute_style(target);
+            }
+            let slot = slots.cursor;
+            if slot < 128 {
+                let hit = slots.reuse(self);
+                slots.cursor += 1;
+                if hit {
+                    let path = &slots.paths[slot].path;
+                    self.computed.replace(path.computed.borrow().clone());
+                    return self.compute_style(target);
+                }
+                let style = self.compute_style(target);
+                let mut path = self.clone();
+                path.replay = None; // Stored paths must not retain the replay itself.
+                let entry = ReplaySlot { path, generated: None, presented: None };
+                slots.paths.push(entry);
+                return style;
+            }
+        }
+        self.compute_style(target)
+    }
+
+    fn compute_style(&self, target: usize) -> Arc<ComputedStyle> {
         let mut cache = self.computed.borrow_mut();
         let cached = cache.get(&target);
         let _timing = profile::measure(profile::Phase::Compute { cache_hit: cached.is_some() });
@@ -295,8 +477,22 @@ impl StyleContext {
             channel(rgba.r), channel(rgba.g), channel(rgba.b), channel(rgba.a),
         ]);
         self.presented_colors.insert(self.parent, color);
+        let presented = self.replay_variant(|slot, base| {
+            if let Some((previous, style)) = &slot.presented
+                && *previous == color
+            {
+                return style.clone();
+            }
+            let style = Arc::new(clone_style(base).with_presentation_color(color));
+            slot.presented = Some((color, style.clone()));
+            style
+        });
         if let Some(style) = self.computed.get_mut().get_mut(&self.parent) {
-            style_mut(style).set_presentation_color(color);
+            if let Some(presented) = presented {
+                *style = presented;
+            } else {
+                style_mut(style).set_presentation_color(color);
+            }
         }
     }
 }
@@ -896,14 +1092,23 @@ impl<E: GpuiElement + Styled> GpuiElement for NativeStyleScope<E> {
             let display = sheet.is_some_and(|s| s.has_display_rules());
             let stacking = sheet.is_some_and(|s| s.has_stacking_rules());
             let fixed_to_element = self.context.as_ref().is_some_and(|c| c.transformed);
+            // A baseline image belongs to this element, not to the cascade.
+            let mut generated = if self.generated_paint && self.baseline_image.is_none() {
+                self.context.as_ref().and_then(StyleContext::generated_style)
+            } else {
+                None
+            };
+            let needs_patch = self.generated_paint && generated.is_none();
             let mut fallback;
-            let cached = if let Some(context) = &mut self.context {
+            let cached = if let Some(style) = &mut generated {
+                style
+            } else if let Some(context) = &mut self.context {
                 context.layout_style()
             } else {
                 fallback = Arc::default();
                 &mut fallback
             };
-            let paint = PaintStyle::new(cached, self.generated_paint, self.baseline_image.take());
+            let paint = PaintStyle::new(cached, needs_patch, self.baseline_image.take());
             let computed = &*paint.style;
             self.measure_container = containers && computed.container.inline_size;
             if display {
@@ -1036,7 +1241,9 @@ impl<E: GpuiElement + Styled> GpuiElement for NativeStyleScope<E> {
             }
         }
         if self.inherit_presented_color {
-            if let (Some(context),Some(color))=(self.context.as_mut(),element.style().text.color) {
+            if let (Some(context),Some(color))=(self.context.as_mut(),element.style().text.color)
+                && !context.native_color_inheritance
+            {
                 context.present_color(color);
             }
         }
@@ -1176,6 +1383,227 @@ mod tests {
     use twilight_theme::native_style::Color;
 
     #[test]
+    fn component_replay_checks_the_cascade_not_just_traversal_order() {
+        let sheet = Arc::new(NativeStylesheet::parse(
+            "button{color:var(--ink)}button:hover{color:#ff0000}@media(max-width:640px){button{opacity:.5}}",
+        ).unwrap());
+        let replay = SharedReplay::default();
+        let render = |width, ink: &str, hover| {
+            let defaults = IndexMap::from([("--ink".into(), ink.into())]);
+            let mut button = Element::new("button", &[]);
+            button.state.hover = hover;
+            StyleContext::document(sheet.clone(), defaults, &IndexMap::new())
+                .start_replay(replay.clone())
+                .with_viewport(width, 600.)
+                .compute_shared(button)
+        };
+        let initial = render(800., "#123456", false);
+        assert!(Arc::ptr_eq(&initial, &render(800., "#123456", false)));
+        assert_eq!(render(800., "#123456", true).patch.color, Color::parse("#ff0000"));
+        assert_eq!(render(800., "#123456", false).patch.color, Color::parse("#123456"));
+        assert_eq!(render(800., "#654321", false).patch.color, Color::parse("#654321"));
+        assert_eq!(render(640., "#654321", false).patch.opacity, Some(0.5));
+        assert_eq!(Arc::strong_count(&replay), 1);
+    }
+
+    #[test]
+    fn component_tree_reuse_checks_ancestors_and_does_not_advance_replay() {
+        let sheet = Arc::new(NativeStylesheet::parse(
+            ".regular button{color:#123456}.changed button{color:#654321}",
+        ).unwrap());
+        let replay = SharedReplay::default();
+        let render = |class| {
+            let root = StyleContext::document(sheet.clone(), IndexMap::new(), &IndexMap::new())
+                .start_replay(replay.clone())
+                .descendant(Element::new("div", &[class]));
+            let _unused = root.descendant(Element::new("span", &[]));
+            let button = root.descendant(Element::new("button", &[]));
+            assert_eq!(replay.lock().cursor, 0);
+            let style = button.current_style_shared();
+            (button.tree, style)
+        };
+        let first = render("regular");
+        let same = render("regular");
+        assert!(Arc::ptr_eq(&first.0, &same.0));
+        assert!(Arc::ptr_eq(&first.1, &same.1));
+        let changed = render("changed");
+        assert!(!Arc::ptr_eq(&first.0, &changed.0));
+        assert_eq!(changed.1.patch.color, Color::parse("#654321"));
+    }
+
+    #[test]
+    fn adjacent_measurement_and_layout_share_one_replay_slot() {
+        use twilight_theme::native_style::PseudoElement;
+
+        let sheet = Arc::new(NativeStylesheet::parse(
+            "button::before{content:'';color:#123456}button::after{content:'';color:#abcdef}",
+        ).unwrap());
+        let replay = SharedReplay::default();
+        let render = || {
+            let button = StyleContext::document(sheet.clone(), IndexMap::new(), &IndexMap::new())
+                .start_replay(replay.clone())
+                .descendant(Element::new("button", &[]));
+            let before = Element::pseudo(PseudoElement::Before);
+            let measured = button.compute_shared(before.clone());
+            let layout = button.descendant(before);
+            let paint = layout.generated_style().unwrap();
+            assert!(Arc::ptr_eq(&measured, &layout.current_style_shared()));
+            assert_eq!(paint.patch.color, Color::parse("#123456"));
+            assert_eq!(replay.lock().cursor, 1);
+            let next = button.compute_shared(Element::pseudo(PseudoElement::After));
+            assert_eq!(next.patch.color, Color::parse("#abcdef"));
+            assert_eq!(replay.lock().cursor, 2);
+            (paint, next)
+        };
+        let first = render();
+        let second = render();
+        assert!(Arc::ptr_eq(&first.0, &second.0));
+        assert!(Arc::ptr_eq(&first.1, &second.1));
+    }
+
+    #[test]
+    fn adjacent_reads_recheck_baseline_media_and_presented_color() {
+        let sheet = Arc::new(NativeStylesheet::parse(
+            "button{color:#123456}@media(max-width:640px){span{opacity:.5}}",
+        ).unwrap());
+        let mut parent = StyleContext::document(sheet, IndexMap::new(), &IndexMap::new())
+            .start_replay(SharedReplay::default()).with_viewport(800., 600.)
+            .descendant(Element::new("button", &[]));
+        parent.current_style_shared();
+        let icon = Element::new("span", &[]);
+        let measured = parent.compute_shared(icon.clone());
+        let flex = icon.baseline("display", "flex");
+        let layout = parent.compute_shared(flex.clone());
+        assert!(!Arc::ptr_eq(&measured, &layout));
+        assert_eq!(layout.properties["display"], "flex");
+        parent.present_color(gpui::rgb(0xabcdef).into());
+        let animated = parent.compute_shared(flex.clone());
+        assert_eq!(animated.patch.color, Color::parse("#abcdef"));
+        let narrow = parent.with_viewport(640., 600.).compute_shared(flex);
+        assert_eq!(narrow.patch.opacity, Some(0.5));
+    }
+
+    #[test]
+    fn caption_replay_matches_full_sheet_across_dock_breakpoints() {
+        let full = Arc::new(NativeStylesheet::parse("").unwrap());
+        let shell = Arc::new(NativeStylesheet::shell_baseline().unwrap());
+        let defaults = IndexMap::from([("--te-font-size-body".into(), "14px".into())]);
+        for classes in [&["title-bar"][..], &["title-bar", "title-bar-immersive"][..]] {
+            let replay = SharedReplay::default();
+            let render = |sheet, width, cached| {
+                let mut doc = StyleContext::document(sheet, defaults.clone(), &IndexMap::new());
+                if cached {
+                    doc = doc.start_replay(replay.clone());
+                }
+                let root = doc.with_viewport(width, 760.).descendant(
+                    Element::new("div", classes).attribute("data-v-te-title-bar", ""),
+                );
+                let root_style = root.current_style_shared();
+                let dock = root.descendant(Element::new("div", &["page-dock"])
+                    .attribute("data-v-te-page-dock", ""));
+                let dock_style = dock.current_style_shared();
+                let label = dock.compute_shared(Element::new("span", &["page-dock-action-label"])
+                    .attribute("data-v-te-page-dock", ""));
+                (root_style, dock_style, label)
+            };
+            let wide = render(shell.clone(), 1280., true);
+            assert!(Arc::ptr_eq(&wide.2, &render(shell.clone(), 1040., true).2));
+            for width in [1040., 1020., 641., 640., 1280.] {
+                let actual = render(shell.clone(), width, true);
+                assert_eq!(actual, render(full.clone(), width, false));
+                assert_eq!(actual.2.properties.get("display").is_some_and(|v| v == "none"), width <= 1020.);
+            }
+        }
+    }
+
+    #[test]
+    fn caption_replay_recomputes_viewport_dependent_ancestor_fonts() {
+        let sheet = Arc::new(NativeStylesheet::shell_baseline().unwrap());
+        for unit in ["vw", "cqw"] {
+            let replay = SharedReplay::default();
+            let render = |width| {
+                let doc = StyleContext::document(sheet.clone(), IndexMap::new(), &IndexMap::new())
+                    .start_replay(replay.clone()).with_viewport(width, 600.);
+                let parent = doc.descendant(Element::new("div", &[])
+                    .baseline("font-size", &format!("2{unit}")));
+                parent.current_style_shared();
+                parent.compute_shared(Element::new("span", &[]))
+            };
+            assert_eq!(render(800.).font_px, 16.);
+            assert_eq!(render(1000.).font_px, 20.);
+        }
+    }
+
+    #[test]
+    fn replay_variants_follow_the_base_style_and_last_presented_color() {
+        let sheet = Arc::new(NativeStylesheet::parse(
+            "button{color:var(--ink)}button:hover{color:#ff0000}",
+        ).unwrap());
+        let replay = SharedReplay::default();
+        let render = |hover, ink: &str, color| {
+            let mut button = Element::new("button", &[]);
+            button.state.hover = hover;
+            let mut context = StyleContext::document(
+                sheet.clone(), IndexMap::from([("--ink".into(), ink.into())]), &IndexMap::new(),
+            ).start_replay(replay.clone()).descendant(button);
+            let paint = context.generated_style().unwrap();
+            let base = context.current_style_shared();
+            assert_eq!(paint.patch, base.generated_paint_patch());
+            context.present_color(gpui::rgb(color).into());
+            (paint, context.current_style_shared())
+        };
+        let first = render(false, "#123456", 0x112233);
+        profile::begin();
+        let same = render(false, "#123456", 0x112233);
+        assert_eq!(profile::finish().unwrap().deep_clones, 0);
+        assert!(Arc::ptr_eq(&first.0, &same.0));
+        assert!(Arc::ptr_eq(&first.1, &same.1));
+        let changed = render(false, "#123456", 0x987654);
+        assert!(Arc::ptr_eq(&first.0, &changed.0));
+        assert_eq!(first.1.patch.color, Color::parse("#112233"));
+        assert_eq!(changed.1.patch.color, Color::parse("#987654"));
+        let hovered = render(true, "#123456", 0x987654);
+        assert_eq!(hovered.0.patch.color, Color::parse("#ff0000"));
+        assert!(!Arc::ptr_eq(&changed.1, &hovered.1));
+        let themed = render(false, "#445566", 0x987654);
+        assert_eq!(themed.0.patch.color, Color::parse("#445566"));
+    }
+
+    #[test]
+    fn replay_does_not_store_a_parents_paint_in_the_last_child_slot() {
+        let sheet = Arc::new(NativeStylesheet::parse(
+            "button{color:#123456}span{color:#654321}",
+        ).unwrap());
+        let parent = StyleContext::document(sheet, IndexMap::new(), &IndexMap::new())
+            .start_replay(SharedReplay::default())
+            .descendant(Element::new("button", &[]));
+        parent.current_style_shared();
+        let child = parent.descendant(Element::new("span", &[]));
+        child.current_style_shared();
+        assert!(parent.generated_style().is_none());
+        assert_eq!(child.generated_style().unwrap().patch.color, Color::parse("#654321"));
+    }
+
+    #[test]
+    fn replayed_controls_inherit_the_current_animation_color() {
+        let sheet = Arc::new(NativeStylesheet::parse("button{color:#112233}").unwrap());
+        let replay = SharedReplay::default();
+        let render = |color| {
+            let mut parent = StyleContext::document(sheet.clone(), IndexMap::new(), &IndexMap::new())
+                .start_replay(replay.clone())
+                .descendant(Element::new("button", &[]));
+            let base = parent.current_style_shared();
+            parent.present_color(gpui::rgb(color).into());
+            (base, parent.compute_shared(Element::new("span", &[])))
+        };
+        let (before, first) = render(0xabcdef);
+        let (after, second) = render(0x998877);
+        assert!(Arc::ptr_eq(&before, &after));
+        assert_eq!(first.patch.color, Color::parse("#abcdef"));
+        assert_eq!(second.patch.color, Color::parse("#998877"));
+    }
+
+    #[test]
     fn shared_reads_reuse_the_cached_cascade_and_owned_reads_are_independent() {
         let sheet = Arc::new(NativeStylesheet::parse(
             ".panel{--ink:#123456;display:grid}.caption{color:var(--ink)}",
@@ -1204,7 +1632,7 @@ mod tests {
         let mut owned = panel.current_style();
         assert_eq!(profile::finish().unwrap().deep_clones, 1);
         assert_eq!(owned, *first);
-        owned.variables.clear();
+        Arc::make_mut(&mut owned.variables).clear();
         assert_eq!(panel.current_style_shared().variables["--ink"], "#123456");
     }
 

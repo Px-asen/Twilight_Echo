@@ -279,6 +279,7 @@ impl WindowsWindowInner {
     }
 
     fn handle_size_msg(self: &Rc<Self>, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
+        self.wake_vsync();
         // Minimizing and restoring both arrive as `WM_SIZE`; the deferred report
         // reads `IsIconic` at delivery, so one call covers both directions.
         self.report_visibility();
@@ -892,6 +893,11 @@ impl WindowsWindowInner {
 
     fn handle_activate_msg(self: &Rc<Self>, wparam: WPARAM) -> Option<isize> {
         let activated = wparam.loword() > 0;
+        if activated {
+            self.request_vsync_frame();
+        } else {
+            self.wake_vsync();
+        }
 
         let events = self
             .state
@@ -1382,6 +1388,7 @@ impl WindowsWindowInner {
         handle: HWND,
         wparam: WPARAM,
     ) -> Option<isize> {
+        self.wake_vsync();
         self.report_visibility();
         if wparam.0 == 1 {
             self.draw_window(handle, false);
@@ -1476,15 +1483,15 @@ impl WindowsWindowInner {
             }
             // Validate the region so a nested message pump doesn't keep
             // re-dispatching WM_PAINT for the still-invalid region in a busy
-            // loop until the in-progress draw unwinds. The vsync thread
-            // re-invalidates presentable windows on each vsync (see
-            // `begin_vsync_thread`), so the deferred frame still gets drawn,
-            // at most one vsync late. A window that stops being presentable
-            // is not re-invalidated by vsync until it can be presented again.
+            // loop until the in-progress draw unwinds. Retry at the next
+            // vsync, or on restore if the window becomes hidden.
             unsafe { ValidateRect(Some(handle), None).ok().log_err() };
+            self.request_vsync_frame();
             return Some(0);
         };
         let mut request_frame = self.state.callbacks.request_frame.take()?;
+        // A new invalidation arriving during this frame must survive it.
+        unsafe { ValidateRect(Some(handle), None).ok().log_err() };
 
         self.state.direct_manipulation.update();
 
@@ -1498,7 +1505,10 @@ impl WindowsWindowInner {
             }
         }
 
-        let force_render = force_render || self.state.force_render_pending.take();
+        if self.state.direct_manipulation.needs_updates() {
+            self.request_vsync_frame();
+        }
+        let force_render = self.state.force_render_pending.take() || force_render;
         if force_render {
             // Re-enable drawing after a device loss recovery. The forced render
             // will rebuild the scene with fresh atlas textures.
@@ -1517,7 +1527,6 @@ impl WindowsWindowInner {
 
         self.state.callbacks.request_frame.set(Some(request_frame));
         self.update_ime_enabled(handle);
-        unsafe { ValidateRect(Some(handle), None).ok().log_err() };
 
         Some(0)
     }

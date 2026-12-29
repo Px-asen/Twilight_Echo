@@ -1722,6 +1722,11 @@ struct FramePacer {
 }
 
 impl FramePacer {
+    fn earliest_retry(&self, interval: Duration) -> Instant {
+        self.last_frame.expect("only a paced frame can be deferred")
+            + interval.saturating_sub(FRAME_INTERVAL_TOLERANCE)
+    }
+
     fn should_defer(&mut self, now: Instant, minimum_interval: Option<Duration>) -> bool {
         if let Some(interval) = minimum_interval
             && let Some(last_frame) = self.last_frame
@@ -2301,10 +2306,9 @@ impl Window {
                 // arrived re-entrantly while a draw is on this thread's stack
                 // (e.g. via a nested message pump in the Windows window
                 // procedure), drawing would nest draws, and even touching the
-                // App would panic on its already-mutable borrow. Skip instead;
-                // the platform leaves the window invalidated (or re-invalidates
-                // it), so a fresh request arrives once the in-progress draw
-                // unwinds. Remember force_render so the deferred frame still
+                // App would panic on its already-mutable borrow. Re-arm the
+                // platform without borrowing App: it may have validated the
+                // paint region already. Remember force_render so the deferred frame still
                 // bypasses the view cache.
                 //
                 // Returning here skips `complete_frame`, which on Wayland would
@@ -2315,6 +2319,7 @@ impl Window {
                 if draw_in_progress() {
                     log::debug!("deferring re-entrant window draw request");
                     deferred_force_render |= request_frame_options.force_render;
+                    invalidator.wake_platform();
                     #[cfg(feature = "profiler")]
                     profiler::journal::record_reentrant_frame_skipped(window_id, Instant::now());
                     return;
@@ -2326,7 +2331,13 @@ impl Window {
                     mem::take(&mut deferred_force_render) || request_frame_options.force_render;
 
                 let power_state = handle
-                    .update(&mut cx, |_, _, cx| (cx.thermal_state(), cx.power_mode()))
+                    .update(&mut cx, |_, _window, cx| {
+                        #[cfg(feature = "profiler")]
+                        {
+                            _window.window_profiler.frame_callbacks += 1;
+                        }
+                        (cx.thermal_state(), cx.power_mode())
+                    })
                     .with_context(|| {
                         format!(
                             "reading power state for frame request for window {:?}",
@@ -2374,7 +2385,7 @@ impl Window {
                     // Don't lose a pending forced render to throttling.
                     deferred_force_render |= force_render;
                     // Deferred by throttling: ask demand-driven platforms to retry.
-                    handle
+                    let scheduled = handle
                         .update(&mut cx, |_, window, _| {
                             // Animation limits only apply without other demand,
                             // so no input or invalidation waits on them.
@@ -2384,7 +2395,17 @@ impl Window {
                             {
                                 window.window_profiler.record_frame_throttled();
                             }
+                            if inactive_without_high_rate_input
+                                && let Some(interval) = inactive_frame_interval
+                                && Some(interval) == min_frame_interval
+                                && window.platform_window.schedule_inactive_frame(
+                                    frame_pacer.earliest_retry(interval),
+                                )
+                            {
+                                return true;
+                            }
                             window.platform_window.schedule_frame();
+                            false
                         })
                         .with_context(|| {
                             format!(
@@ -2395,7 +2416,9 @@ impl Window {
                         .log_err();
                     // The demand is still unserved; platforms that stop
                     // requesting frames for idle windows need a wakeup to retry.
-                    invalidator.wake_platform();
+                    if scheduled != Some(true) {
+                        invalidator.wake_platform();
+                    }
                     #[cfg(feature = "profiler")]
                     profiler::journal::record_frame_skipped(
                         window_id,
@@ -2479,15 +2502,28 @@ impl Window {
                         .log_err();
                 }
 
-                handle
+                let paced_followup = handle
                     .update(&mut cx, |_, window, _| {
                         if window.invalidator.is_dirty()
                             || window.needs_present.get()
                             || !window.next_frame_callbacks.borrow().is_empty()
                             || window.scene_animation_interval.get().is_some()
                         {
+                            // Schedule the next eligible tick directly. An immediate
+                            // animation wake would just re-enter should_defer.
+                            if has_frame_demand && inactive_without_high_rate_input
+                                && !active.get()
+                                && let Some(interval) = inactive_frame_interval
+                                && Some(interval) == min_frame_interval
+                                && window.platform_window.schedule_inactive_frame(
+                                    frame_pacer.earliest_retry(interval),
+                                )
+                            {
+                                return true;
+                            }
                             window.platform_window.schedule_frame();
                         }
+                        false
                     })
                     .with_context(|| {
                         format!(
@@ -2502,10 +2538,10 @@ impl Window {
                 // after this frame (the window was re-invalidated mid-draw, or
                 // animations scheduled next-frame callbacks), re-arm the frame
                 // source explicitly.
-                if invalidator.is_dirty()
+                if paced_followup != Some(true) && (invalidator.is_dirty()
                     || needs_present.get()
                     || !next_frame_callbacks.borrow().is_empty()
-                    || scene_animation_interval.get().is_some()
+                    || scene_animation_interval.get().is_some())
                 {
                     invalidator.wake_platform();
                 }
@@ -4675,7 +4711,7 @@ impl Window {
         #[cfg(feature = "profiler")]
         let request_layout_start = Instant::now();
         #[cfg(feature = "profiler")]
-        let prepaint_start = Instant::now();
+        let (mut request_time, mut layout_time) = (Duration::ZERO, Duration::ZERO);
         let mut attempts = 0;
         let mut root_element = loop {
             attempts += 1;
@@ -4684,6 +4720,8 @@ impl Window {
             let requested_autoscroll = self.requested_autoscroll;
             let window_control_count = self.next_frame.window_control_hitboxes.len();
             let result = self.transact(|window| {
+                #[cfg(feature = "profiler")]
+                let pass_start = Instant::now();
                 let mut element = window.root.as_ref().unwrap().clone().into_any_element();
                 let layout_id = element.request_layout(window, cx);
                 window
@@ -4691,7 +4729,15 @@ impl Window {
                     .as_mut()
                     .unwrap()
                     .stretch_auto_size_to_fill(layout_id, root_size, scale_factor);
-                element.prepaint_as_root(Point::default(), root_size.into(), window, cx);
+                #[cfg(feature = "profiler")]
+                let layout_start = Instant::now();
+                element.layout_as_root(root_size.into(), window, cx);
+                #[cfg(feature = "profiler")]
+                {
+                    request_time += layout_start.duration_since(pass_start);
+                    layout_time += Instant::now().duration_since(layout_start);
+                }
+                element.prepaint_at(Point::default(), window, cx);
                 window.prepaint_deferred_draws(0, cx);
                 if window.layout_retry_requested && attempts < 8 {
                     Err(())
@@ -4786,11 +4832,11 @@ impl Window {
 
         #[cfg(feature = "profiler")]
         self.window_profiler
-            .record_draw_phases(profiler::DrawPhases {
-                request_layout: prepaint_start.duration_since(request_layout_start),
-                prepaint: paint_start.duration_since(prepaint_start),
+            .record_root_phases(profiler::DrawPhases {
+                request_layout: request_time,
+                prepaint: paint_start.duration_since(request_layout_start) - request_time,
                 paint: Instant::now().duration_since(paint_start),
-            });
+            }, layout_time, attempts);
 
         // a11y may have been activated/deactivated halfway through the frame
         let a11y_active_start_of_frame = self.a11y.is_active();
@@ -5944,7 +5990,13 @@ impl Window {
 
         let is_rectangle =
             quad.border_widths == Edges::default() && quad.corner_radii == Corners::default();
-        if has_background && is_rectangle {
+        // A tiny rounded fill costs less as one shaded quad than an interior
+        // and four separately clipped strips (e.g. a halftone cover).
+        let tiny_fill = !has_border
+            && quad.border_widths == Edges::default()
+            && quad.bounds.size.width.0 <= 12.
+            && quad.bounds.size.height.0 <= 12.;
+        if has_background && (is_rectangle || tiny_fill) {
             self.next_frame.scene.insert_primitive(quad);
             return;
         }
@@ -10442,6 +10494,20 @@ mod tests {
                 assert_eq!(window.insets(), crate::WindowInsets::default());
             })
             .unwrap();
+    }
+
+    #[test]
+    fn frame_throttle_retry_matches_the_first_eligible_instant() {
+        let mut pacer = super::FramePacer::default();
+        let start = super::Instant::now();
+        let interval = Duration::from_micros(33_333);
+        assert!(!pacer.should_defer(start, Some(interval)));
+        for step in 1..=3 {
+            let due = pacer.earliest_retry(interval);
+            assert_eq!(due, start + interval * step - super::FRAME_INTERVAL_TOLERANCE);
+            assert!(pacer.should_defer(due - Duration::from_micros(1), Some(interval)));
+            assert!(!pacer.should_defer(due, Some(interval)));
+        }
     }
 
     #[test]

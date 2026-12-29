@@ -1458,6 +1458,11 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn on_button_layout_changed(&self, _callback: Box<dyn FnMut()>) {}
     fn draw(&self, scene: &Scene);
     fn schedule_frame(&self) {}
+    /// Returns true if the platform armed a retry for an inactive window.
+    /// A normal frame request must still be able to wake it sooner.
+    fn schedule_inactive_frame(&self, _earliest: Instant) -> bool {
+        false
+    }
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas>;
     fn is_subpixel_rendering_supported(&self) -> bool;
 

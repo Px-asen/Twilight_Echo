@@ -29,6 +29,13 @@ pub(super) fn init(
 }
 pub(super) fn init_with(root:&Path,tone:ThemeMode,restart:bool,io:&tokio::runtime::Runtime,
     configure:impl FnOnce(&mut twilight_core::TwilightRuntimeConfig)->anyhow::Result<()>) -> anyhow::Result<Arc<TwilightRuntime>> {
+    init_with_duration(root,tone,restart,io,None,configure)
+}
+pub(super) fn init_with_duration(
+    root: &Path, tone: ThemeMode, restart: bool, io: &tokio::runtime::Runtime,
+    first_track_secs: Option<u32>,
+    configure: impl FnOnce(&mut twilight_core::TwilightRuntimeConfig) -> anyhow::Result<()>,
+) -> anyhow::Result<Arc<TwilightRuntime>> {
     let mut cfg = twilight_core::TwilightRuntimeConfig::isolated(root, None);
     cfg.auto_activate_bundled_providers = false;
     cfg.bundled_plugins_dir = Some(root.join("absent"));
@@ -64,7 +71,11 @@ pub(super) fn init_with(root:&Path,tone:ThemeMode,restart:bool,io:&tokio::runtim
         let mut rows = Vec::new();
         fs::create_dir_all(root.join("music"))?;
         for (i,(id, title, artist, album, hz, bits, secs)) in raw.iter().enumerate() {
-            let secs = if id == "a2" && std::env::var_os("TWILIGHT_GPUI_LONG_RESUME").is_some() { &1260 } else { secs };
+            let secs = match id.as_str() {
+                "a1" => first_track_secs.as_ref().unwrap_or(secs),
+                "a2" if std::env::var_os("TWILIGHT_GPUI_LONG_RESUME").is_some() => &1260,
+                _ => secs,
+            };
             let file = root.join("music").join(format!("{id}.wav"));
             let channels:u16=if id=="a1" && std::env::var_os("TWILIGHT_GPUI_HOME_SIGNAL").is_some(){2}else{1};
             let stride = (*bits / 8) * channels;

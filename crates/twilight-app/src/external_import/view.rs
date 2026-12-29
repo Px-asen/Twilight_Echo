@@ -154,7 +154,7 @@ impl Importer {
             options,
         )
         .open(open)
-        .disabled(self.busy)
+        .disabled(self.source_locked())
         .w_full()
         .on_toggle(move |open, _, cx| {
             let _ = handle.update(cx, |s, cx| {
@@ -202,11 +202,11 @@ impl Importer {
                 )
                 .text_center(),
             );
-        col().gap(px(10.)).child(action("file",file,"选择歌单文件",!self.busy,cx,|s,cx|s.choose_file(cx)))
+        col().gap(px(10.)).child(action("file",file,"选择歌单文件",!self.source_locked(),cx,|s,cx|s.choose_file(cx)))
             .child(label("每个文件最多 8 MiB、每份歌单最多 20,000 条。FPL / FPLite 使用“歌单文件桥接”插件，或从 foobar2000 导出 M3U8。",12.,p.fg_muted,false).line_height(px(20.)))
     }
     fn link_tab(&self, p: &BohrPalette, cx: &Context<Self>) -> Div {
-        let mut d=col().gap(px(10.)).child(input("link","歌单分享链接","网易云、QQ、Spotify、Apple Music…",&self.url,false,self.busy,p,cx,|s,v,cx|{s.url=v;s.detect(cx)},|s,cx|s.link(cx)))
+        let mut d=col().gap(px(10.)).child(input("link","歌单分享链接","网易云、QQ、Spotify、Apple Music…",&self.url,false,self.source_locked(),p,cx,|s,v,cx|{s.url=v;s.detect(cx)},|s,cx|s.link(cx)))
             .child(label("国内音源复用已启用插件。Spotify、Apple Music、TIDAL 支持有权限时直读；受限时可切换文件导入。",12.,p.fg_muted,false).line_height(px(20.)));
         if matches!(self.platform.as_str(), "spotify" | "apple" | "tidal") {
             d = d.child(action(
@@ -222,7 +222,7 @@ impl Importer {
                     false,
                 )),
                 "本次读取授权",
-                !self.busy,
+                !self.source_locked(),
                 cx,
                 |s, cx| {
                     s.auth_open = !s.auth_open;
@@ -242,7 +242,7 @@ impl Importer {
                         "",
                         &self.credentials[i],
                         true,
-                        self.busy,
+                        self.source_locked(),
                         p,
                         cx,
                         move |s, v, _| s.credentials[i] = v,
@@ -256,7 +256,7 @@ impl Importer {
                         "US",
                         &self.country,
                         false,
-                        self.busy,
+                        self.source_locked(),
                         p,
                         cx,
                         |s, v, _| s.country = v.chars().take(2).collect(),
@@ -273,7 +273,7 @@ impl Importer {
         }
         d.child(row().child(button(
             "read",
-            if self.busy {
+            if self.source_locked() {
                 "正在读取…"
             } else if self.target_id.is_some() {
                 "读取更新预览"
@@ -281,7 +281,7 @@ impl Importer {
                 "读取歌单"
             },
             true,
-            !self.busy && !self.url.trim().is_empty(),
+            self.can_read_link(),
             p,
             cx,
             |s, cx| s.link(cx),
@@ -301,7 +301,7 @@ impl Importer {
                 "",
                 &self.name,
                 false,
-                self.busy,
+                self.source_locked(),
                 p,
                 cx,
                 |s, v, _| s.name = v.chars().take(80).collect(),
@@ -345,7 +345,7 @@ impl Importer {
                     false,
                 )),
                 "识别列",
-                !self.busy,
+                !self.source_locked(),
                 cx,
                 |s, cx| {
                     s.columns_open = !s.columns_open;
@@ -465,7 +465,7 @@ impl Importer {
                         false,
                     )),
                 "覆盖本地成员编辑",
-                !self.busy,
+                !self.source_locked(),
                 cx,
                 |s, cx| {
                     s.overwrite = !s.overwrite;
@@ -482,7 +482,7 @@ impl Importer {
                     "discard",
                     "丢弃暂存",
                     false,
-                    !self.busy,
+                    !self.source_locked(),
                     p,
                     cx,
                     |s, cx| s.draft_action("discard", json!({}), cx),
@@ -508,7 +508,7 @@ impl Importer {
                         "保存到歌单"
                     },
                     true,
-                    !self.busy && preview["complete"] == true && preview["reading"] != true,
+                    !self.source_locked() && preview["complete"] == true,
                     p,
                     cx,
                     |s, cx| s.save(cx),
@@ -642,7 +642,7 @@ impl Render for Importer {
                             false,
                         )),
                     t,
-                    !self.busy,
+                    !self.source_locked(),
                     cx,
                     move |s, cx| {
                         s.mode_file = file;
@@ -698,7 +698,7 @@ impl Render for Importer {
                         "cancel-read",
                         "取消读取",
                         false,
-                        !self.busy,
+                        self.can_cancel_read(),
                         &p,
                         cx,
                         |s, cx| s.draft_action("cancel", json!({}), cx),

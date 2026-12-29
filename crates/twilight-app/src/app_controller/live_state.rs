@@ -50,7 +50,7 @@ impl TwilightDesktopApp {
     }
 
     pub(super) fn tick_live_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.tick_local_domain();
+        self.tick_local_domain(cx);
         self.tick_window_domain();
         if !self.audio_presentation_suspended {
             self.tick_dsp_domain(window, cx);
@@ -290,6 +290,20 @@ impl TwilightDesktopApp {
             self.playing_music.update(cx, |page, cx| {
                 if !cinema {
                     page.reset_movie_hover();
+                }
+                // A live video surface can change pixels in place. Without one,
+                // don't invalidate a stationary lyrics page on every 50 ms tick.
+                if projection.surface.is_none()
+                    && page.mv_surface.is_none()
+                    && !page.model.mv_enabled
+                    && !chrome_changed
+                    && page.movie_animating == projection.advancing
+                    && page.model.mv_chrome_revealed == shown
+                    && page.model.movie == projection.controls
+                    && page.model.mv_mode == projection.mode
+                    && page.model.mv_original_audio == projection.wanted
+                {
+                    return;
                 }
                 page.movie_animating = projection.advancing;
                 page.model.mv_chrome_revealed = shown;

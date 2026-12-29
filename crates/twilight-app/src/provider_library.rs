@@ -121,9 +121,24 @@ impl Detail {
     fn row(&self, i: usize) -> Option<&Value> {
         self.parts.track(i).or_else(||self.pages.get(&(i / 200 * 200)).and_then(|p|p.get(i % 200)))
     }
-    fn refresh_list_len(&mut self,old:usize,new:usize){
-      if old==0&&new>0{self.list.reset_with_uniform_height(new+1,px(if self.card["id"]=="recent"{68.}else{64.}));}
-      else if old!=new{self.list.splice(old.min(new)+1..old+1,new.saturating_sub(old));}
+    fn inherit_artist_scroll(&self, scroll: &gpui::ScrollHandle) {
+        let offset = -scroll.offset().y;
+        if offset > px(0.) {
+            self.list.scroll_to(gpui::ListOffset { item_ix: 0, offset_in_item: offset });
+        }
+    }
+    fn refresh_list_len(&mut self, old: usize, new: usize) {
+        if old == 0 && new > 0 {
+            // The header is already scrollable while we wait for the first rows.
+            let at = self.list.logical_scroll_top();
+            let height = if self.card["id"] == "recent" { 68. } else { 64. };
+            self.list.reset_with_uniform_height(new + 1, px(height));
+            if at != gpui::ListOffset::default() {
+                self.list.scroll_to(at);
+            }
+        } else if old != new {
+            self.list.splice(old.min(new) + 1..old + 1, new.saturating_sub(old));
+        }
     }
     fn receive(&mut self, w: ProviderBrowseWindow, header: bool) {
         if header {
@@ -150,6 +165,38 @@ impl Detail {
         self.pages.insert(w.offset, w.items);
     }
 }
+#[cfg(test)]
+mod detail_tests {
+    use super::*;
+
+    #[test]
+    fn first_rows_keep_header_scroll_but_new_details_start_at_top() {
+        let mut d = Detail::new(json!({"id": "artist"}));
+        let at = gpui::ListOffset { item_ix: 0, offset_in_item: px(87.) };
+        d.list.scroll_to(at);
+        d.refresh_list_len(0, 200);
+        assert_eq!(d.list.logical_scroll_top(), at);
+        assert_eq!(d.list.item_count(), 201);
+
+        let mut other = Detail::new(json!({"id": "album"}));
+        other.refresh_list_len(0, 10);
+        assert_eq!(other.list.logical_scroll_top(), gpui::ListOffset::default());
+    }
+
+    #[test]
+    fn artist_scroll_transfers_then_yields_to_new_input() {
+        let frame = gpui::ScrollHandle::new();
+        frame.set_offset(gpui::point(px(0.), px(-45.)));
+        let mut d = Detail::new(json!({"id": "artist"}));
+        d.inherit_artist_scroll(&frame);
+        assert_eq!(d.list.logical_scroll_top().offset_in_item, px(45.));
+        let latest = gpui::ListOffset { item_ix: 0, offset_in_item: px(65.) };
+        d.list.scroll_to(latest);
+        d.refresh_list_len(0, 10);
+        assert_eq!(d.list.logical_scroll_top(), latest);
+    }
+}
+
 pub struct Library {
     search_editor_only: bool,
     search_editor_motion:twilight_ui::dialog_motion::DialogTransition,

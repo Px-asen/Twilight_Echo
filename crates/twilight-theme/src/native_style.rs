@@ -52,6 +52,7 @@ pub use media::MediaEnvironment;
 pub use properties::{Color, LayoutPatch, Length, StylePatch};
 use selector::{CandidateKey, Selector};
 pub use selector::{Element, ElementState, ElementTree, PseudoElement};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use value::{Expression, Variables};
 
@@ -60,6 +61,7 @@ pub struct NativeStylesheet {
     inline_images: InlineImages,
     rules: Vec<Rule>,
     rule_index: RuleIndex,
+    replay_conditions: Vec<Condition>,
     capabilities: SheetCapabilities,
     keyframes: BTreeMap<String, Vec<keyframes::Definition>>,
     prefix_sensitive: Vec<Selector>,
@@ -207,21 +209,52 @@ enum Baseline {
 #[derive(Clone, Debug, PartialEq)]
 struct Declaration {
     property: String,
-    targets: Vec<String>,
+    targets: Vec<DeclarationTarget>,
     value: Expression,
+    has_variables: bool,
     important: bool,
     order: usize,
     baseline: Baseline,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Priority {
+#[derive(Clone, Debug)]
+struct DeclarationTarget {
+    name: String,
+    literal: std::sync::OnceLock<Option<String>>,
+}
+
+impl PartialEq for DeclarationTarget {
+    fn eq(&self, other: &Self) -> bool {
+        // Warming a declaration must not change stylesheet equality.
+        self.name == other.name
+    }
+}
+
+impl Declaration {
+    fn longhand(&self, target: &str, variables: &mut Variables<'_>) -> Option<String> {
+        let mut parse = || {
+            let value = variables.resolve(&self.value)?;
+            computed_longhand(&self.property, target, &value)
+        };
+        // Inheritance, flow and relative lengths still resolve at the element.
+        // Cache only the parser result for this exact shorthand expansion.
+        if !self.has_variables
+            && let Some(entry) = self.targets.iter().find(|t| t.name == target)
+        {
+            return entry.literal.get_or_init(parse).clone();
+        }
+        parse()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Priority<'a> {
     important: bool,
-    layer: Vec<u32>,
+    layer: &'a [u32],
     specificity: u32,
     order: usize,
 }
-impl Ord for Priority {
+impl Ord for Priority<'_> {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         let importance = self.important.cmp(&other.important);
         if importance.is_ne() {
@@ -242,7 +275,7 @@ impl Ord for Priority {
             .then(self.order.cmp(&other.order))
     }
 }
-impl PartialOrd for Priority {
+impl PartialOrd for Priority<'_> {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
         Some(self.cmp(other))
     }
@@ -251,7 +284,7 @@ impl PartialOrd for Priority {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ComputedStyle {
     /// Resolved values are inherited as values, never re-evaluated in descendants.
-    pub variables: IndexMap<String, String>,
+    pub variables: std::sync::Arc<IndexMap<String, String>>,
     pub patch: StylePatch,
     /// Named effects from the same cascade as this node. Empty for non-animated nodes.
     pub animations: Vec<keyframes::Effect>,
@@ -260,6 +293,8 @@ pub struct ComputedStyle {
     pub container: ContainerDescriptor,
     pub font_px: f32,
     pub root_font_px: f32,
+    // Font size is baked into the cascade; box lengths resolve at layout/paint.
+    requires_same_viewport: bool,
     /// Measured layout content box for acceptance and descendant queries.
     pub content_size: Option<ContainerSize>,
     authored: IndexMap<String, String>,
@@ -411,6 +446,21 @@ impl NativeStylesheet {
     pub fn has_container_rules(&self) -> bool {
         self.capabilities.container
     }
+
+    /// Only for replay of the same semantic path, sheet and document variables.
+    /// Check every ancestor, including fonts supplied through custom properties.
+    pub fn can_replay_at_size(
+        &self,
+        cache: &ComputedStyleCache,
+        before: MediaEnvironment,
+        after: MediaEnvironment,
+    ) -> bool {
+        cache.values().all(|s| !s.requires_same_viewport)
+            && self.replay_conditions.iter().all(|condition| match condition {
+                Condition::Media(query) => query.matches(Some(before)) == query.matches(Some(after)),
+                Condition::Container(_) => false,
+            })
+    }
     pub fn inline_image(&self, handle: &str) -> Option<&str> {
         let index = handle.strip_prefix("te-inline:")?.parse::<usize>().ok()?;
         self.inline_images.0.get(index).map(String::as_str)
@@ -464,10 +514,15 @@ impl NativeStylesheet {
     }
     /// Pass `compile_workshop_theme(project).css`, including generated controls.
     pub fn parse(css: &str) -> Result<Self, String> {
-        super::css::on_parser_worker(|| Self::parse_on_worker(css)).map_err(|e| e.to_string())?
+        super::css::on_parser_worker(|| Self::parse_on_worker(css, false)).map_err(|e| e.to_string())?
     }
 
-    fn parse_on_worker(css: &str) -> Result<Self, String> {
+    /// A standalone native caption has no page components or Workshop rules.
+    pub fn shell_baseline() -> Result<Self, String> {
+        super::css::on_parser_worker(|| Self::parse_on_worker("", true)).map_err(|e| e.to_string())?
+    }
+
+    fn parse_on_worker(css: &str, shell_only: bool) -> Result<Self, String> {
         if let Some((_, message)) = super::css::container_syntax::entry_errors(css).first() {
             return Err((*message).into());
         }
@@ -489,134 +544,25 @@ impl NativeStylesheet {
         }
         let mut layers = LayerOrder::default();
         let mut order = 0;
-        let globals = StyleSheet::parse(
-            include_str!("native_style/global_base.css"),
-            ParserOptions {
-                error_recovery: true,
-                ..Default::default()
-            },
-        )
-        .map_err(|e| e.to_string())?;
-        out.collect(
-            &globals.rules.0,
-            &[],
-            &mut layers,
-            &mut order,
-            Baseline::Global,
-            &[],
-        );
-        let baseline = StyleSheet::parse(
-            include_str!("native_style/settings_base.css"),
-            ParserOptions {
-                error_recovery: true,
-                ..Default::default()
-            },
-        )
-        .map_err(|e| e.to_string())?;
-        out.collect(
-            &baseline.rules.0,
-            &[],
-            &mut layers,
-            &mut order,
-            Baseline::Settings,
-            &[],
-        );
-        let shell = StyleSheet::parse(
-            include_str!("native_style/shell_base.css"),
-            ParserOptions {
-                error_recovery: true,
-                ..Default::default()
-            },
-        )
-        .map_err(|e| e.to_string())?;
-        out.collect(
-            &shell.rules.0,
-            &[],
-            &mut layers,
-            &mut order,
-            Baseline::Shell,
-            &[],
-        );
-        let library = StyleSheet::parse(
-            include_str!("native_style/library_base.css"),
-            ParserOptions {
-                error_recovery: true,
-                ..Default::default()
-            },
-        )
-        .map_err(|e| e.to_string())?;
-        out.collect(
-            &library.rules.0,
-            &[],
-            &mut layers,
-            &mut order,
-            Baseline::Library,
-            &[],
-        );
-        let home = StyleSheet::parse(
-            include_str!("native_style/home_base.css"),
-            ParserOptions {
-                error_recovery: true,
-                ..Default::default()
-            },
-        )
-        .map_err(|e| e.to_string())?;
-        out.collect(
-            &home.rules.0,
-            &[],
-            &mut layers,
-            &mut order,
-            Baseline::Home,
-            &[],
-        );
-        let archive = StyleSheet::parse(
-            include_str!("native_style/archive_base.css"),
-            ParserOptions {
-                error_recovery: true,
-                ..Default::default()
-            },
-        )
-        .map_err(|e| e.to_string())?;
-        out.collect(
-            &archive.rules.0,
-            &[],
-            &mut layers,
-            &mut order,
-            Baseline::Archive,
-            &[],
-        );
-        let streaming = StyleSheet::parse(
-            include_str!("native_style/streaming_base.css"),
-            ParserOptions {
-                error_recovery: true,
-                ..Default::default()
-            },
-        )
-        .map_err(|e| e.to_string())?;
-        out.collect(
-            &streaming.rules.0,
-            &[],
-            &mut layers,
-            &mut order,
-            Baseline::Streaming,
-            &[],
-        );
-        let playing = StyleSheet::parse(
-            include_str!("native_style/playing_base.css"),
-            ParserOptions {
-                error_recovery: true,
-                ..Default::default()
-            },
-        )
-        .map_err(|e| e.to_string())?;
-        out.collect(
-            &playing.rules.0,
-            &[],
-            &mut layers,
-            &mut order,
-            Baseline::Playing,
-            &[],
-        );
+        for (baseline, source) in [
+            (Baseline::Global, include_str!("native_style/global_base.css")),
+            (Baseline::Settings, include_str!("native_style/settings_base.css")),
+            (Baseline::Shell, include_str!("native_style/shell_base.css")),
+            (Baseline::Library, include_str!("native_style/library_base.css")),
+            (Baseline::Home, include_str!("native_style/home_base.css")),
+            (Baseline::Archive, include_str!("native_style/archive_base.css")),
+            (Baseline::Streaming, include_str!("native_style/streaming_base.css")),
+            (Baseline::Playing, include_str!("native_style/playing_base.css")),
+        ] {
+            if shell_only && !matches!(baseline, Baseline::Global | Baseline::Shell) {
+                continue;
+            }
+            let base = StyleSheet::parse(
+                source,
+                ParserOptions { error_recovery: true, ..Default::default() },
+            ).map_err(|e| e.to_string())?;
+            out.collect(&base.rules.0, &[], &mut layers, &mut order, baseline, &[]);
+        }
         out.unsupported.clear();
         out.collect(
             &sheet.rules.0,
@@ -662,6 +608,13 @@ impl NativeStylesheet {
         baseline: Baseline,
         conditions: &[Condition],
     ) {
+        // Include conditional keyframes as well as style rules. One check per
+        // distinct query instead of visiting every selector on each resize.
+        for condition in conditions {
+            if !self.replay_conditions.contains(condition) {
+                self.replay_conditions.push(condition.clone());
+            }
+        }
         for rule in rules {
             match rule {
                 CssRule::LayerStatement(statement) => {
@@ -748,13 +701,14 @@ impl NativeStylesheet {
                                 continue;
                             }
                             let value = Expression::from_property(property);
+                            let has_variables = value.has_variables();
                             // Invalid specified values are ignored by CSS. Values
                             // containing var() instead participate in cascade and
                             // may only become invalid after substitution.
                             if (matches!(property, Property::Unparsed(_))
                                 || line_clamp_property(&name)
                                 || matches!(name.as_str(), "font-kerning" | "font-variant-numeric" | "font-feature-settings" | "caret-color"))
-                                && !value.has_variables()
+                                && !has_variables
                                 && !matches!(
                                     property
                                         .value_to_css_string(PrinterOptions::default())
@@ -775,8 +729,12 @@ impl NativeStylesheet {
                             }
                             declarations.push(Declaration {
                                 property: name,
-                                targets,
+                                targets: targets.into_iter().map(|name| DeclarationTarget {
+                                    name,
+                                    literal: Default::default(),
+                                }).collect(),
                                 value,
+                                has_variables,
                                 important,
                                 order: *order,
                                 baseline,
@@ -890,8 +848,11 @@ impl NativeStylesheet {
         let parent = tree.nodes[element]
             .parent
             .map(|p| self.compute_element(tree, p, defaults, environment, cache, baselines));
-        let inherited = parent.as_ref().map(|s| &s.variables).unwrap_or(defaults);
-        let mut winners: IndexMap<String, (Priority, &Declaration)> = IndexMap::new();
+        let inherited = parent.as_ref().map(|s| s.variables.as_ref()).unwrap_or(defaults);
+        // Borrow the stylesheet's names and layers for this cascade. Only
+        // flow-relative properties need a distinct physical name.
+        type Winners<'a> = IndexMap<Cow<'a, str>, (Priority<'a>, &'a Declaration, &'a str)>;
+        let mut winners = Winners::new();
         for rule_id in self.rule_index.candidates(&tree.nodes[element]) {
             let rule = &self.rules[rule_id];
             if rule.baseline != Baseline::None && !baselines.has(rule.baseline) {
@@ -921,16 +882,17 @@ impl NativeStylesheet {
                 }
                 let priority = Priority {
                     important: declaration.important,
-                    layer: rule.layer.clone(),
+                    layer: &rule.layer,
                     specificity,
                     order: declaration.order,
                 };
                 for target in &declaration.targets {
+                    let target = target.name.as_str();
                     if winners
                         .get(target)
-                        .is_none_or(|(prev, _)| prev <= &priority)
+                        .is_none_or(|(prev, _, _)| prev <= &priority)
                     {
-                        winners.insert(target.clone(), (priority.clone(), declaration));
+                        winners.insert(Cow::Borrowed(target), (priority, declaration, target));
                     }
                 }
             }
@@ -938,7 +900,7 @@ impl NativeStylesheet {
         let mut custom: IndexMap<String, Expression> = winners
             .iter()
             .filter(|(name, _)| name.starts_with("--"))
-            .map(|(name, (_, d))| (name.clone(), d.value.clone()))
+            .map(|(_, (_, d, name))| (name.to_string(), d.value.clone()))
             .collect();
         // Component settings use inline custom properties in the original DOM.
         // Resolve them at this element before any var() consumer or inherited
@@ -950,8 +912,8 @@ impl NativeStylesheet {
             .filter(|(name, _)| name.starts_with("--"))
         {
             if winners
-                .get(name)
-                .is_some_and(|(priority, _)| priority.important)
+                .get(name.as_str())
+                .is_some_and(|(priority, _, _)| priority.important)
             {
                 continue;
             }
@@ -972,8 +934,8 @@ impl NativeStylesheet {
             affected_variables.remove(name);
             let authored = !inline_custom.contains(name)
                 && winners
-                    .get(name)
-                    .is_some_and(|(_, declaration)| declaration.baseline == Baseline::None);
+                    .get(name.as_str())
+                    .is_some_and(|(_, declaration, _)| declaration.baseline == Baseline::None);
             if authored
                 || (expression.inherits_value()
                     && inherited_affected.is_some_and(|set| set.contains(name)))
@@ -998,8 +960,13 @@ impl NativeStylesheet {
         if tree.nodes[element].parent.is_none() {
             affected_variables.retain(|name| !defaults.contains_key(name));
         }
+        // Nodes without local custom properties inherit the entire resolved table.
+        let inherits_all = custom.is_empty();
         let mut variables = Variables::new(inherited, custom);
-        let computed_variables = variables.all();
+        let computed_variables = match &parent {
+            Some(parent) if inherits_all => parent.variables.clone(),
+            _ => std::sync::Arc::new(variables.all()),
+        };
         let mut properties = tree.nodes[element].baseline.clone();
         // Flow-relative and physical declarations share one cascade. Compute
         // the element's flow first, including variables, inline and inheritance.
@@ -1013,11 +980,10 @@ impl NativeStylesheet {
             };
             let mut value = winners
                 .get(name)
-                .and_then(|(_, declaration)| variables.resolve(&declaration.value))
-                .and_then(|raw| computed_longhand(name, name, &raw));
+                .and_then(|(_, declaration, _)| declaration.longhand(name, &mut variables));
             if winners
                 .get(name)
-                .is_none_or(|(priority, _)| !priority.important)
+                .is_none_or(|(priority, _, _)| !priority.important)
             {
                 if let Some(inline) = tree.nodes[element].inline.get(name) {
                     if let Some(inline) = computed_longhand(name, name, inline) {
@@ -1049,25 +1015,28 @@ impl NativeStylesheet {
                 })
                 .cloned()
         };
-        let mut physical_winners: IndexMap<String, (Priority, &Declaration, &str)> =
-            IndexMap::new();
-        for (name, (priority, declaration)) in
-            winners.iter().filter(|(name, _)| !name.starts_with("--"))
-        {
-            let physical = flow.physical(name).unwrap_or_else(|| name.clone());
-            if physical_winners
-                .get(&physical)
-                .is_none_or(|(previous, _, _)| previous <= priority)
-            {
-                physical_winners.insert(physical, (priority.clone(), declaration, name));
+        let mut mapped = Winners::new();
+        let physical_winners = if winners.keys().any(|name| logical::supported(name)) {
+            for (name, &winner) in &winners {
+                if name.starts_with("--") {
+                    continue;
+                }
+                let physical = flow.physical(name).map(Cow::Owned).unwrap_or_else(|| name.clone());
+                if mapped.get(&physical).is_none_or(|previous| previous.0 <= winner.0) {
+                    mapped.insert(physical, winner);
+                }
             }
-        }
+            &mapped
+        } else {
+            &winners
+        };
         let mut authored = IndexMap::new();
-        for (name, (_, declaration, source_name)) in &physical_winners {
-            let raw = variables.resolve(&declaration.value);
-            let value = raw
-                .as_deref()
-                .and_then(|v| computed_longhand(&declaration.property, source_name, v));
+        for (name, (_, declaration, source_name)) in physical_winners {
+            let name = name.as_ref();
+            if name.starts_with("--") {
+                continue;
+            }
+            let value = declaration.longhand(source_name, &mut variables);
             let value = match value.as_deref() {
                 Some("inherit") => inherited_property(source_name)
                     .or_else(|| Some(properties::initial(name).into())),
@@ -1096,7 +1065,6 @@ impl NativeStylesheet {
                 } else {
                     value
                 };
-                properties.insert(name.clone(), value.clone());
                 if declaration.baseline == Baseline::None
                     || (matches!(
                         declaration.baseline,
@@ -1107,8 +1075,9 @@ impl NativeStylesheet {
                             | Baseline::Playing
                     ) && declaration.value.references_any(&affected_variables))
                 {
-                    authored.insert(name.clone(), value);
+                    authored.insert(name.to_owned(), value.clone());
                 }
+                properties.insert(name.to_owned(), value);
             }
         }
         // Text inheritance is distinct from inheritance of custom properties.
@@ -1131,7 +1100,7 @@ impl NativeStylesheet {
                 let physical = flow.physical(&target).unwrap_or_else(|| target.clone());
                 inline_targets.push(target.clone());
                 if physical_winners
-                    .get(&physical)
+                    .get(physical.as_str())
                     .is_none_or(|(priority, _, _)| !priority.important)
                 {
                     if let Some(computed) = computed_longhand(name, &target, value) {
@@ -1177,7 +1146,8 @@ impl NativeStylesheet {
         // paint consumes their physical counterparts exactly once.
         for name in winners
             .keys()
-            .chain(inline_targets.iter())
+            .map(|name| name.as_ref())
+            .chain(inline_targets.iter().map(String::as_str))
             .filter(|name| logical::supported(name))
         {
             if let Some(value) = flow
@@ -1185,13 +1155,16 @@ impl NativeStylesheet {
                 .and_then(|physical| properties.get(&physical))
                 .cloned()
             {
-                properties.insert(name.clone(), value);
+                properties.insert(name.to_owned(), value);
             }
         }
         let parent_font = parent.as_ref().map(|p| p.font_px).unwrap_or(16.);
         let inherited_root_font = parent.as_ref().map(|p| p.root_font_px).unwrap_or(16.);
         // Compute relative font sizes where they are declared; descendants inherit
         // the computed pixel value rather than multiplying an inherited em again.
+        let requires_same_viewport = properties.get("font-size").is_some_and(|size| {
+            size.strip_suffix("px").and_then(|n| n.parse::<f32>().ok()).is_none()
+        });
         let font_px = properties
             .get("font-size")
             .and_then(|v| {
@@ -1247,6 +1220,7 @@ impl NativeStylesheet {
                 })
             });
         let result = ComputedStyle {
+            requires_same_viewport,
             animations,
             variables: computed_variables,
             patch,
@@ -1258,12 +1232,12 @@ impl NativeStylesheet {
             authored,
             authored_variables: winners
                 .iter()
-                .filter(|(name, (_, declaration))| {
+                .filter(|(name, (_, declaration, _))| {
                     name.starts_with("--")
                         && declaration.baseline == Baseline::None
-                        && !inline_custom.contains(*name)
+                        && !inline_custom.contains(name.as_ref())
                 })
-                .map(|(name, _)| name.clone())
+                .map(|(name, _)| name.to_string())
                 .collect(),
             affected_variables,
         };

@@ -164,9 +164,14 @@ pub fn hover(key: impl Into<ElementId>, mo: &Mo, w: &mut Window, cx: &mut App) -
 
 pub fn track_hover(state: &Entity<Hover>) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
     let state = state.clone();
-    move |over, w, cx| {
-        state.update(cx, |s, _| s.over = *over);
-        w.refresh();
+    move |over, _, cx| {
+        state.update(cx, |s, cx| {
+            if s.over != *over {
+                s.over = *over;
+                // use_keyed_state notifies its owning view, leaving unrelated chrome cached.
+                cx.notify();
+            }
+        });
     }
 }
 

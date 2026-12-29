@@ -32,6 +32,31 @@ use serde::{Deserialize, Serialize};
 use crate::{Action, App, WindowId};
 use crate::{SharedString, TasksIncluded};
 
+/// Collect GPU scene intervals for a single-window test on this UI thread.
+/// Queries retain only a weak reference so late results never cross phases.
+#[cfg(all(windows, feature = "test-support"))]
+pub mod gpu_samples {
+    use std::{cell::RefCell, rc::{Rc, Weak}, time::Duration};
+
+    /// Results arrive asynchronously, excluding Present and display scanout.
+    pub type Samples = RefCell<Vec<Duration>>;
+    thread_local! {
+        static CURRENT: RefCell<Weak<Samples>> = const { RefCell::new(Weak::new()) };
+    }
+
+    /// Drop the returned handle to stop sampling.
+    pub fn start() -> Rc<Samples> {
+        let samples = Rc::new(Samples::default());
+        CURRENT.set(Rc::downgrade(&samples));
+        samples
+    }
+
+    #[doc(hidden)]
+    pub fn current() -> Option<Weak<Samples>> {
+        CURRENT.with_borrow(|sink| (sink.strong_count() > 0).then(|| sink.clone()))
+    }
+}
+
 #[cfg(feature = "profiler")]
 #[doc(hidden)]
 pub fn get_all_timings(included: gpui::TasksIncluded) -> Vec<gpui::ThreadTaskTimings> {
@@ -984,6 +1009,14 @@ pub enum FrameEvent {
 #[cfg(feature = "profiler")]
 #[derive(Clone)]
 pub struct FrameDurationSnapshot {
+    /// Rendering and layout requests, root layout, remaining prepaint, paint (ns).
+    pub phase_histograms: [Histogram<u64>; 4],
+    /// Number of root layout passes, including retries.
+    pub layout_passes: u64,
+    /// Non-reentrant platform callbacks, including those which found no work.
+    pub frame_callbacks: u64,
+    /// All presentations, even outside an animation.
+    pub presents: u64,
     /// Histogram of durations from the first invalidation through presentation, in nanoseconds.
     pub dirty_to_present_histogram: Histogram<u64>,
     /// Histogram of `Window::draw` durations, in nanoseconds.
@@ -1192,6 +1225,8 @@ enum WindowActivity {
 /// profiler buffer only while tracing is enabled.
 #[cfg(feature = "profiler")]
 pub struct WindowProfiler {
+    pub(crate) frame_callbacks: u64,
+    presents: u64,
     window_id: WindowId,
     active_activities: SmallVec<[WindowActivity; 4]>,
     active_actions: SmallVec<[(&'static str, Instant); 2]>,
@@ -1214,6 +1249,8 @@ pub struct WindowProfiler {
     /// can fail.
     empty_histogram: Histogram<u64>,
     draw_phases: DrawPhases,
+    phase_histograms: [Histogram<u64>; 4],
+    layout_passes: u64,
     /// For each view phase in progress, the time spent in views nested
     /// inside it so far.
     nested_view_time: SmallVec<[Duration; 16]>,
@@ -1224,6 +1261,8 @@ impl WindowProfiler {
     /// Creates a profiler for a window.
     pub fn new(window_id: WindowId) -> anyhow::Result<Self> {
         let profiler = Self {
+            frame_callbacks: 0,
+            presents: 0,
             window_id,
             active_activities: SmallVec::new(),
             active_actions: SmallVec::new(),
@@ -1255,6 +1294,8 @@ impl WindowProfiler {
             empty_histogram: Histogram::new(3)
                 .map_err(|error| anyhow::anyhow!("Failed to create frame histogram: {error}"))?,
             draw_phases: DrawPhases::default(),
+            phase_histograms: [(); 4].map(|_| Histogram::new(3).expect("valid precision")),
+            layout_passes: 0,
             nested_view_time: SmallVec::new(),
         };
         journal::record_frame_pending(window_id, Instant::now());
@@ -1372,6 +1413,16 @@ impl WindowProfiler {
         self.draw_phases = phases;
     }
 
+    pub(crate) fn record_root_phases(&mut self, phases: DrawPhases, layout: Duration, passes: u64) {
+        self.record_draw_phases(phases);
+        self.layout_passes += passes;
+        // Keep the trace's inclusive prepaint while reporting non-overlapping histograms.
+        let times = [phases.request_layout, layout, phases.prepaint - layout, phases.paint];
+        for (histogram, duration) in self.phase_histograms.iter_mut().zip(times) {
+            record_duration(histogram, duration);
+        }
+    }
+
     /// Records the start of one phase of drawing a view, returning its start
     /// time to pass to [`WindowProfiler::end_view`].
     pub fn begin_view(&mut self) -> Instant {
@@ -1447,6 +1498,7 @@ impl WindowProfiler {
         next_frame_scheduled: bool,
         scene_animating: bool,
     ) {
+        self.presents += 1;
         self.record_present_at(
             present_start,
             present_end,
@@ -1468,6 +1520,10 @@ impl WindowProfiler {
     /// Returns a snapshot of the current frame-duration histograms.
     pub fn frame_duration_snapshot(&self) -> FrameDurationSnapshot {
         FrameDurationSnapshot {
+            phase_histograms: self.phase_histograms.clone(),
+            layout_passes: self.layout_passes,
+            frame_callbacks: self.frame_callbacks,
+            presents: self.presents,
             dirty_to_present_histogram: self.dirty_to_present_histogram.clone(),
             draw_duration_histogram: self.draw_duration_histogram.clone(),
             present_interval_histogram: self.present_interval_histogram.clone(),

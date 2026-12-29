@@ -16,11 +16,11 @@ use lofty::mpeg::MpegFile;
 use lofty::ogg::{OpusFile, VorbisFile};
 use lofty::picture::PictureType;
 use lofty::probe::Probe;
-use lofty::tag::{ItemKey, Tag};
+use lofty::tag::{ItemKey, Tag, TagType};
 use serde::{Deserialize, Serialize};
 
 use crate::audio_formats::{
-    NcmFileIdentity, WaveMetadata, choose_wave_text, decode_ncm_comment_identity,
+    NcmFileIdentity, WaveMetadata, choose_decoded_wave_text, decode_ncm_comment_identity,
     ncm_file_tag_matches, read_dff_metadata, read_dsf_metadata, read_mp4_alac_format,
     read_wave_metadata, repair_mojibake_text,
 };
@@ -490,9 +490,17 @@ fn format_sylt_frame(sylt: &SynchronizedTextFrame<'_>) -> Option<String> {
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
+// Only legacy tags may need recovery from mislabelled Latin-1 bytes. Reinterpreting
+// decoded Unicode (e.g. Vorbis comments in FLAC) can turn "ör" into a CJK glyph.
+fn decode_tag_text(tag: &Tag, raw: &str) -> String {
+    match tag.tag_type() {
+        TagType::VorbisComments | TagType::Mp4Ilst | TagType::Ape => raw.trim().to_owned(),
+        _ => repair_mojibake_text(raw),
+    }
+}
+
 fn split_multi_value_string(raw: &str) -> Vec<String> {
-    let clean = repair_mojibake_text(raw);
-    let parts: Vec<&str> = clean.split([';', '/', '\0']).collect();
+    let parts: Vec<&str> = raw.split([';', '/', '\0']).collect();
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for part in parts {
@@ -520,7 +528,7 @@ fn collect_artist_fields(tags: &[&Tag], key: ItemKey) -> Vec<String> {
         let mut seen = HashSet::new();
         tag.get_strings(key)
             .flat_map(|s| s.split('\0'))
-            .map(repair_mojibake_text)
+            .map(|s| decode_tag_text(tag, s))
             .map(|s| s.trim().chars().take(1024).collect::<String>())
             .filter(|s| !s.is_empty() && seen.insert(s.to_lowercase()))
             .take(IDENTITY_TAG_MAX_LIST_ITEMS)
@@ -537,7 +545,7 @@ fn collect_tag_text_values(tag: &Tag, key: ItemKey) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for raw in tag.get_strings(key) {
-        let repaired = repair_mojibake_text(raw);
+        let repaired = decode_tag_text(tag, raw);
         let t = repaired.trim();
         if t.is_empty() {
             continue;
@@ -710,7 +718,7 @@ fn extract_extra_container_fields(
                             }
                         }
                         Frame::Comment(c) => {
-                            raw_comments.push(c.content.to_string());
+                            raw_comments.push(repair_mojibake_text(&c.content));
                         }
                         Frame::UserText(ut) => {
                             let desc = ut.description.to_uppercase();
@@ -967,7 +975,7 @@ fn read_dsd_audio_metadata(path: &Path, ext: &str, include_cover: bool) -> Resul
                     }
                 }
                 Frame::Comment(c) => {
-                    raw_comments.push(c.content.to_string());
+                    raw_comments.push(repair_mojibake_text(&c.content));
                 }
                 Frame::UserText(ut) => {
                     let desc = ut.description.to_uppercase();
@@ -1030,7 +1038,7 @@ fn build_metadata_from_tags(
 ) -> Result<AudioMetadata> {
     let fallback_title = fallback_title_from_path(path);
     let primary_title = first_clean_text(tags_vec, &[ItemKey::TrackTitle], 1024);
-    let title = choose_wave_text(
+    let title = choose_decoded_wave_text(
         primary_title.as_deref(),
         wave_meta.and_then(|w| w.title.as_deref()),
     )
@@ -1052,7 +1060,7 @@ fn build_metadata_from_tags(
     }
     let album_artist = (!album_artists.is_empty()).then(|| album_artists.join("; "));
 
-    let artist = choose_wave_text(
+    let artist = choose_decoded_wave_text(
         primary_artist.as_deref(),
         wave_meta.and_then(|w| w.artist.as_deref()),
     )
@@ -1064,7 +1072,7 @@ fn build_metadata_from_tags(
     }
 
     let primary_album = first_clean_text(tags_vec, &[ItemKey::AlbumTitle], 1024);
-    let album = choose_wave_text(
+    let album = choose_decoded_wave_text(
         primary_album.as_deref(),
         wave_meta.and_then(|w| w.album.as_deref()),
     )
@@ -1076,7 +1084,7 @@ fn build_metadata_from_tags(
     {
         genres = split_multi_value_string(wg);
     }
-    let genre = choose_wave_text(
+    let genre = choose_decoded_wave_text(
         genres.first().map(String::as_str),
         wave_meta.and_then(|w| w.genre.as_deref()),
     );
@@ -1128,10 +1136,10 @@ fn build_metadata_from_tags(
     let mut all_comments = raw_comments.to_vec();
     for tag in tags_vec {
         for c in tag.get_strings(ItemKey::Comment) {
-            all_comments.push(c.to_string());
+            all_comments.push(decode_tag_text(tag, c));
         }
         for c in tag.get_strings(ItemKey::Description) {
-            all_comments.push(c.to_string());
+            all_comments.push(decode_tag_text(tag, c));
         }
     }
 
@@ -1153,7 +1161,6 @@ fn build_metadata_from_tags(
 
     let comment = all_comments
         .into_iter()
-        .map(|c| repair_mojibake_text(&c))
         .find(|c| {
             let trimmed = c.trim();
             !trimmed.is_empty() && !trimmed.to_ascii_lowercase().starts_with("163 key(")

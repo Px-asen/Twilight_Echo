@@ -14,7 +14,13 @@ impl TwilightDesktopApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let app = Self::build_session(tour_out_dir.is_some(), window, cx);
+        let tour = tour_out_dir.as_ref().map(|_| {
+            let pid = std::process::id();
+            let dir = std::env::temp_dir().join(format!("twilight-gpui-tour-{pid}-{}", now_epoch_ms()));
+            let covers = TourCoverAssets::generate_in(&dir.join("covers")).unwrap_or_default();
+            (covers, TourTempGuard(Some(dir)))
+        });
+        let app = Self::build_session(tour, window, cx);
         if let Some(out_dir) = tour_out_dir {
             let scenes = if extra_tour { EXTRA_TOUR_SCENES } else { TOUR_SCENES };
             app.spawn_screenshot_tour(out_dir, scenes, window, cx);
@@ -22,7 +28,12 @@ impl TwilightDesktopApp {
         app
     }
 
-    pub(super) fn build_session(is_tour_mode: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(super) fn build_session(
+        tour: Option<(TourCoverAssets, TourTempGuard)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let is_tour_mode = tour.is_some();
         ActiveThemeState::init_global(cx);
         if is_tour_mode {
             ActiveThemeState::update_global(cx, |theme| {
@@ -36,15 +47,8 @@ impl TwilightDesktopApp {
             _ => BuiltInThemePresetId::TwilightEchoDefault,
         };
 
-        let pid = std::process::id();
-        let temp_tour_dir = is_tour_mode.then(|| {
-            std::env::temp_dir().join(format!("twilight-gpui-tour-{pid}-{}", now_epoch_ms()))
-        });
-
-        let tour_covers = temp_tour_dir
-            .as_ref()
-            .map(|dir| TourCoverAssets::generate_in(&dir.join("covers")).unwrap_or_default())
-            .unwrap_or_default();
+        let (tour_covers, tour_guard) =
+            tour.unwrap_or_else(|| (TourCoverAssets::default(), TourTempGuard(None)));
         let mut bundle = if is_tour_mode {
             build_seeded_state_bundle(&tour_covers)
         } else {
@@ -213,7 +217,7 @@ impl TwilightDesktopApp {
             active_track_index: initial_track_index,
             seed_bundle: bundle,
             tour_covers,
-            _tour_temp_guard: TourTempGuard(temp_tour_dir),
+            _tour_temp_guard: tour_guard,
             is_tour_mode,
             search_library_target: None,
             history_back: Vec::new(),

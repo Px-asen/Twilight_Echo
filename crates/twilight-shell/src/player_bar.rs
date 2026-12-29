@@ -3916,26 +3916,37 @@ pub(crate) fn render_player_bar_interactive_with_theme(
             },
             COMPACT_VISUALIZER_BAND_COUNT,
         );
-        let mut skyline = div()
-            .flex()
-            .flex_row()
-            .items_end()
-            .w_full()
-            .h(px(geometry.visualizer_stage_height_px))
-            .gap(px(1.0))
-            .px(px(1.0))
-            .pb(px(3.0));
-        for level in bands {
-            let h_px = (44.0 * level.max(0.07)).clamp(3.0, 44.0);
-            skyline = skyline.child(div().flex_1().h(px(h_px)).rounded_full().bg(accent.opacity(
-                if model.playback.is_playing {
-                    0.68
-                } else {
-                    0.30
+        let ink = accent.opacity(if model.playback.is_playing { 0.68 } else { 0.30 });
+        // One layout box for the strip. The bars never overlap, so they can share a layer.
+        bar = bar.child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    // Equal flex widths, with 1px between bars and at either end.
+                    let pitch = (bounds.size.width.as_f32() - 1.) / bands.len() as f32;
+                    let width = pitch - 1.;
+                    if width <= 0. {
+                        return;
+                    }
+                    let bottom = bounds.bottom() - px(3.);
+                    window.paint_layer(|window| {
+                        for (index, level) in bands.into_iter().enumerate() {
+                            let height = (44. * level.max(0.07)).clamp(3., 44.);
+                            let x = bounds.origin.x + px(1. + index as f32 * pitch);
+                            let rect = gpui::Bounds::new(
+                                point(x, bottom - px(height)),
+                                gpui::size(px(width), px(height)),
+                            );
+                            window.paint_quad(
+                                gpui::fill(rect, ink).corner_radii(px(width.min(height) * 0.5)),
+                            );
+                        }
+                    });
                 },
-            )));
-        }
-        bar = bar.child(skyline);
+            )
+            .w_full()
+            .h(px(geometry.visualizer_stage_height_px)),
+        );
     }
 
     bar = bar.child(

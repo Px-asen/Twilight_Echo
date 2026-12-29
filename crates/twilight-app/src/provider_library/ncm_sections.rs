@@ -413,7 +413,11 @@ impl Library {
                             if let Some(card) = set.artist {
                                 f.entity = card.clone();
                                 if at_top && s.detail.is_none() {
-                                    s.section_songs(NcmSongs::Artist, card, cx)
+                                    let scroll = (f.tab == Tab::Songs).then(|| f.scroll.clone());
+                                    s.section_songs(NcmSongs::Artist, card, cx);
+                                    if let (Some(scroll), Some(detail)) = (scroll, &s.detail) {
+                                        detail.inherit_artist_scroll(&scroll);
+                                    }
                                 }
                             }
                         }
