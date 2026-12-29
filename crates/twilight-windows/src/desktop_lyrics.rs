@@ -1280,11 +1280,21 @@ impl DesktopLyricsWindow {
         };
         let clipped = extent * scale > available + 1.0;
         let fade = clipped.then_some(content_extent);
-        let mut col = div().flex().justify_center().overflow_hidden();
+        // GPUI masks both axes. Let ink extend above/below a horizontal slot; the
+        // raster fade already masks overflow along its advance.
+        let mut col = div().flex().justify_center();
         let mut content = div().flex().flex_shrink_0();
         if vertical {
             col = col
                 .w(px(vertical_slot_width))
+                .when(clipped, |col| {
+                    // Clip long runs at the top and bottom, but leave a glyph's
+                    // breadth on each side without changing the column spacing.
+                    let bleed = eff.font_size;
+                    col.w(px(vertical_slot_width + 2. * bleed))
+                        .mx(px(-bleed))
+                        .overflow_hidden()
+                })
                 .flex_shrink_0()
                 .h_full()
                 .flex_col()
@@ -1313,9 +1323,6 @@ impl DesktopLyricsWindow {
                     _ => content.items_center(),
                 }
             };
-            if clipped {
-                content = content.overflow_hidden();
-            }
         }
         let mut main_font = gpui::font(pal.font_family.clone());
         main_font.weight = FontWeight(eff.font_weight as f32);
@@ -1468,23 +1475,15 @@ impl DesktopLyricsWindow {
             let mut fill_style = base_style;
             fill_style.color = pal.active;
             fill_style.end_color = Some(pal.active_end);
+            // The base owns the full shadow and outline, regardless of playback.
+            fill_style.shadow = 0.;
+            fill_style.outline = 0.;
             let highlight = self
                 .text_cache
                 .borrow_mut()
                 .get(&word.text, fill_style, window);
-            if progress > 0.001 {
-                let mut fill = div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .overflow_hidden()
-                    .child(highlight.element());
-                fill = if vertical {
-                    fill.w(px(base.width)).h(px(base.height * progress))
-                } else {
-                    fill.h(px(base.height)).w(px(base.width * progress))
-                };
-                word_box = word_box.child(fill);
+            if progress > 0. {
+                word_box = word_box.child(highlight.highlight(progress, vertical));
             }
             offset += if vertical { base.height } else { base.width };
             row = row.child(word_box);

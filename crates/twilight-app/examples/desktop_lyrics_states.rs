@@ -144,6 +144,7 @@ fn main() -> anyhow::Result<()> {
     let finished = result.clone();
     gpui_platform::application().run(move |cx: &mut App| {
         twilight_app::fonts::register_bundled_fonts(cx).expect("packaged fonts");
+        twilight_ui::ActiveThemeState::init_global(cx);
         cx.set_quit_mode(gpui::QuitMode::Explicit);
         cx.set_global(twilight_ui::audit::NativeUiAudit::default());
         cx.spawn(async move |cx| {

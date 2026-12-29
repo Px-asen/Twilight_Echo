@@ -1629,6 +1629,7 @@ impl LocalPagesView {
                         .bg(gpui::transparent_black())
                         .border_0()
                         .rounded_none()
+                        .shadow(vec![])
                         .placeholder(tools.placeholder)
                         .track_focus(search_focus)
                         .on_change(move |q, _, _| search.dispatch(&LocalPagesAction::SetSearchQuery(q)))

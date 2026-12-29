@@ -468,10 +468,11 @@ impl Pages {
         let plate = at(hue, if k.dark { 0.66 } else { 0.62 } + if sunny(hue) { 0.1 } else { 0. }, 0.13);
         let face = |v: &Value, url: Option<String>| -> AnyElement {
             match url {
-                Some(u) => img(twilight_ui::resolve_image_source(&u)).absolute().inset_0().size_full().object_fit(ObjectFit::Cover).into_any_element(),
+                Some(u) => img(twilight_ui::resolve_image_source(&u)).absolute().inset_0().size_full().rounded(px(radius)).object_fit(ObjectFit::Cover).into_any_element(),
                 None => div()
                     .absolute()
                     .inset_0()
+                    .rounded(px(radius))
                     .bg(tn.b)
                     .flex()
                     .items_center()
@@ -484,7 +485,7 @@ impl Pages {
         // The block sweeps in from the left, covers the frame, then pulls away to the right.
         let wipe_in = b.out(0.06, 0.5);
         let wipe_out = b.out(0.5, 0.65);
-        let block = div().absolute().top_0().bottom_0().left(px(s * wipe_out)).w(px((s * (wipe_in - wipe_out)).max(0.))).bg(tn.accent);
+        let block = div().absolute().top_0().bottom_0().left(px(s * wipe_out)).w(px((s * (wipe_in - wipe_out)).max(0.))).rounded(px(radius)).bg(tn.accent);
         let knob = div()
             .absolute()
             .left(px(s / 2. - 30.))
@@ -521,7 +522,7 @@ impl Pages {
         }
         sleeve = sleeve
             .child(block)
-            .child(div().absolute().inset_0().bg(hex(0x000000).opacity(0.18 * hv + 0.22 * busy)))
+            .child(div().absolute().inset_0().rounded(px(radius)).bg(hex(0x000000).opacity(0.18 * hv + 0.22 * busy)))
             .child(posed(knob.opacity(hv), 0.7 + 0.3 * hv, 0., 0.));
         let lift = 8. * hv;
         let el = div()

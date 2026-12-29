@@ -1256,6 +1256,7 @@ impl LocalPagesView {
                         .bg(gpui::transparent_black())
                         .border_0()
                         .rounded_none()
+                        .shadow(vec![])
                         .placeholder(l(locale, "搜索歌曲、歌手、专辑或文件夹", "Search tracks, artists, albums, or folders"))
                         .track_focus(search_focus.clone())
                         .on_change(move |q, _w, _cx| act_search.dispatch(&LocalPagesAction::SetSearchQuery(q))),
