@@ -229,6 +229,7 @@ exports.check = async ({
         series.push({
           source: +data.ids['val-loudness'],
           sourceTap: await probe('window.__observedAnalyzer'),
+          crestDb: measured.readout[2],
           native: measured.readout[3],
           nativeTap: measured.levels
         })
@@ -256,7 +257,14 @@ exports.check = async ({
         series.every((s) => Math.abs(s.sourceTap.peak - s.nativeTap[0]) < 0.08),
         'capture peak at the same physical input and saved software gain'
       )
-      assert(source[1] > -60 && meter[1] > -60 && Math.abs(source[0] - meter[0]) < 0.25)
+      assert(source[1] > -60 && meter[1] > -60)
+      // The old document used a spectrum-height ratio, not a crest factor in dB.
+      assert(
+        series.every(({ crestDb, nativeTap: [peak, rms] }) =>
+          [crestDb, peak, rms].every(Number.isFinite) && Math.abs(crestDb - (peak - rms)) < 0.001
+        ),
+        'crest factor uses the peak and RMS from the same native block'
+      )
       if (plainSine)
         assert(
           series.every((s) => Math.abs(s.source - s.native) < 0.16),
@@ -382,9 +390,9 @@ exports.check = async ({
     if (plainSine) {
       const [r, l] = (await instrument()).readout.slice(2)
       assert(
-        Math.abs(+still.ids['val-dynamic-range'] - r) < 0.25 &&
+        Math.abs(10 * Math.log10(2) - r) < 0.25 &&
           Math.abs(+still.ids['val-loudness'] - l) < 0.45,
-        'paused meters preserve the steady reading on both players'
+        'paused meters preserve the sine crest factor and measured loudness'
       )
     }
     if (process.env.TWILIGHT_GPUI_VIS_INPUT_ONLY !== '1') {

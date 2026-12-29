@@ -15,8 +15,6 @@ pub(super) struct Analyzer {
     active: bool,
     smoothed: bool,
     pub waveform: Vec<f32>,
-    pub loudness: Option<f32>,
-    pub range: Option<f32>,
     peak: Option<f32>,
     rms: Option<f32>,
     lufs: Option<f32>,
@@ -35,8 +33,6 @@ impl Default for Analyzer {
             active: false,
             smoothed: false,
             waveform: vec![],
-            loudness: None,
-            range: None,
             peak: None,
             rms: None,
             lufs: None,
@@ -75,9 +71,9 @@ impl Analyzer {
         *self = Self::default()
     }
     pub fn freeze(&mut self) {
-        let readings = (self.range, self.loudness, self.rate);
+        let readings = (self.peak, self.rms, self.lufs, self.rate);
         self.clear();
-        (self.range, self.loudness, self.rate) = readings;
+        (self.peak, self.rms, self.lufs, self.rate) = readings;
         self.waveform.resize(256, 0.);
     }
     pub fn active(&self) -> bool {
@@ -93,7 +89,23 @@ impl Analyzer {
         self.prev.fill(0.);
         self.next.fill(0.);
     }
-    pub fn raw_levels(&self)->(Option<f32>,Option<f32>,Option<f32>){(self.peak,self.rms,self.lufs)}
+    pub fn raw_levels(&self) -> (Option<f32>, Option<f32>, Option<f32>) {
+        if self.active { (self.peak, self.rms, self.lufs) } else { (None, None, None) }
+    }
+    pub fn crest_db(&self) -> Option<f32> {
+        // The native tap measures both values in the same block, floored at -120 dBFS.
+        let (peak, rms) = (self.peak?, self.rms?);
+        (rms > -120. && peak >= rms).then_some(peak - rms)
+    }
+    pub fn crest_fill(&self) -> f32 {
+        self.crest_db().map_or(0., |db| unit(db / 15.))
+    }
+    pub fn level(&self) -> Option<f32> {
+        self.lufs.or(self.rms)
+    }
+    pub fn using_rms(&self) -> bool {
+        self.lufs.is_none() && self.rms.is_some()
+    }
     pub fn sample_rate(&self) -> u32 {
         self.rate
     }
@@ -144,7 +156,7 @@ impl Analyzer {
         self.received = now;
         self.active = true;
         self.smoothed = true;
-        let finite = |d: f64| d.is_finite().then_some(d as f32);
+        let finite = |d: f64| (d as f32).is_finite().then_some(d as f32);
         self.peak = finite(peak);
         self.rms = finite(rms);
         self.lufs = lufs.and_then(finite);
@@ -189,7 +201,6 @@ impl Analyzer {
                 * 0.35
         }
         let max = (self.rate as f32 / 2.).clamp(20., 20000.);
-        let mut sum = 0.;
         for (i, &v) in raw.iter().enumerate() {
             let mut level = v;
             if i < BASS && v >= 0.14 {
@@ -207,23 +218,10 @@ impl Analyzer {
                 level = unit(level * (1. + depth * contour * 0.5))
             }
             let target = contrast(level);
-            sum += target * target;
             let h = &mut self.heights[i];
             let tau = if target > *h { 0.014 } else { 0.16 };
             *h += (target - *h) * (1. - (-dt / tau).exp());
         }
-        let rms = (sum / N as f32).sqrt() * 255. / 128.;
-        self.loudness = Some(
-            self.lufs
-                .or(self.rms)
-                .unwrap_or_else(|| rms.max(0.0001).log10() * 10. - 6.)
-                .clamp(-60., 0.),
-        );
-        let peak = self.peak.map_or_else(
-            || self.heights.iter().copied().fold(0., f32::max),
-            |v| 10f32.powf(v.max(-60.) / 20.),
-        );
-        self.range = Some((peak / (rms + 0.05) * 1.5).max(1.));
         &self.heights
     }
 }
@@ -243,11 +241,13 @@ mod tests {
         assert_eq!(m.paint(1.)[75], 0.);
         let h = m.paint(1.064);
         assert!(h[75] > h[74] && h[74] > 0. && h[0] == 0.);
-        assert_eq!(m.loudness, Some(-19.7));
+        assert_eq!(m.level(), Some(-19.7));
+        assert!(!m.using_rms());
+        assert_eq!(m.crest_db(), Some(14.));
         m.clear();
         assert!(!m.active());
         assert_eq!(m.paint(2.)[75], 0.);
-        assert_eq!(m.range, None)
+        assert_eq!(m.crest_db(), None)
     }
     #[test]
     fn pause_after_a_control_clears_the_last_presented_bars() {
@@ -260,7 +260,36 @@ mod tests {
         assert!(a.paint(0.2).iter().all(|v| *v == 0.));
         assert!(!a.active());
         assert!(a.waveform.iter().all(|v| *v == 0.));
-        assert_eq!(a.loudness, Some(-20.));
+        assert_eq!(a.level(), Some(-20.));
+        assert!(a.using_rms());
+        assert_eq!(a.crest_db(), Some(4.));
+        assert_eq!(a.raw_levels(), (None, None, None));
+    }
+    #[test]
+    fn crest_uses_the_tap_even_when_the_spectrum_changes() {
+        let mut a = Analyzer::default();
+        for (i, bars) in [[0.; N], [1.; N]].iter().enumerate() {
+            a.ingest(i as f64, 48000, bars, &[], -3., -12., Some(-14.));
+            a.paint(i as f64 + 0.1);
+            assert_eq!(a.crest_db(), Some(9.));
+            assert_eq!(a.crest_fill(), 0.6);
+        }
+        a.ingest(2., 48000, &[0.; N], &[], -1., -23., None);
+        assert_eq!(a.crest_db(), Some(22.));
+        assert_eq!(a.crest_fill(), 1.);
+        a.ingest(3., 48000, &[0.; N], &[], -6., -6., None);
+        assert_eq!(a.crest_db(), Some(0.));
+    }
+    #[test]
+    fn missing_or_silent_levels_do_not_create_a_crest() {
+        let mut a = Analyzer::default();
+        for (peak, rms) in [(-120., -120.), (-40., -20.), (f64::NAN, -20.), (-3., f64::NAN)] {
+            a.ingest(0., 48000, &[0.5; N], &[], peak, rms, None);
+            a.paint(0.1);
+            assert_eq!(a.crest_db(), None);
+            assert_eq!(a.crest_fill(), 0.);
+        }
+        assert_eq!(a.level(), None);
     }
     #[test]
     fn ticks_end_at_the_actual_nyquist() {
