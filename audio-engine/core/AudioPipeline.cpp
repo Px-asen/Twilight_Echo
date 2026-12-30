@@ -2449,10 +2449,14 @@ AudioPipeline::AudioPipeline()
   }
 }
 
+// In all three slots, reading any new relaxed payload store pairs the writer's
+// release fence with the reader's acquire fence. The closing sequence check
+// must then see at least the odd increment that started that publication.
 void AudioPipeline::LatestControlCommandSlot::publish(const ControlCommand& command) noexcept {
   // Volume and PlaybackRate share this coalescing slot. Callers must snapshot both
   // fields on the command so a later Volume publish cannot reset rate to 1.0.
   sequence.fetch_add(1, std::memory_order_acq_rel);
+  std::atomic_thread_fence(std::memory_order_release);
   volumeBits.store(doubleBits(command.volume), std::memory_order_relaxed);
   playbackRateBits.store(doubleBits(command.playbackRate), std::memory_order_relaxed);
   type.store(static_cast<uint8_t>(command.type), std::memory_order_relaxed);
@@ -2478,6 +2482,7 @@ bool AudioPipeline::LatestControlCommandSlot::read(ControlCommand* command) cons
 
 void AudioPipeline::LatestRoutingCommandSlot::publish(const ControlCommand& command) noexcept {
   sequence.fetch_add(1, std::memory_order_acq_rel);
+  std::atomic_thread_fence(std::memory_order_release);
   routingMode.store(static_cast<uint32_t>(command.routingMode), std::memory_order_relaxed);
   centerGainBits.store(floatBits(command.upmix.centerGain), std::memory_order_relaxed);
   lfeGainBits.store(floatBits(command.upmix.lfeGain), std::memory_order_relaxed);
@@ -2513,6 +2518,7 @@ bool AudioPipeline::LatestRoutingCommandSlot::read(ControlCommand* command) cons
 
 void AudioPipeline::LatestDspGraphCommandSlot::publish(const ControlCommand& command) noexcept {
   sequence.fetch_add(1, std::memory_order_acq_rel);
+  std::atomic_thread_fence(std::memory_order_release);
   revision.store(command.revision, std::memory_order_relaxed);
   dspEpoch.store(command.dspEpoch, std::memory_order_relaxed);
   activeGraphBits.store(pointerBits(command.activeDspGraph), std::memory_order_relaxed);

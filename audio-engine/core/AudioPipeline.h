@@ -224,6 +224,8 @@ class AudioPipeline {
   static void setBackendFactoryForTests(BackendFactory factory);
 
  private:
+  friend void testLatestCommandSlotSnapshots();
+
   void refreshQueueReplayGainTagsLocked(const QueueItem& item);
   enum class ControlCommandType : uint8_t {
     Volume,

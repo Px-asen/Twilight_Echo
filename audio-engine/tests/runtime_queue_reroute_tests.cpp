@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <barrier>
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
@@ -6274,6 +6275,80 @@ std::string FFmpegDecoder::streamTitle() const {
 
 void FFmpegDecoder::pollStreamMetadata() {}
 
+void testLatestCommandSlotSnapshots() {
+  using Command = AudioPipeline::ControlCommand;
+  using Type = AudioPipeline::ControlCommandType;
+  AudioPipeline::LatestControlCommandSlot control;
+  AudioPipeline::LatestRoutingCommandSlot routing;
+  AudioPipeline::LatestDspGraphCommandSlot dsp;
+  const auto a = std::make_unique<DspChain>();
+  const auto b = std::make_unique<DspChain>();
+
+  // Each slot can skip publications independently, but all fields within
+  // one accepted snapshot must identify the same publication.
+  constexpr uint64_t batches = 64;
+  constexpr uint64_t batchSize = 256;
+  std::barrier phase(2);
+  std::thread writer([&] {
+    for (uint64_t batch = 0; batch < batches; ++batch) {
+      phase.arrive_and_wait();
+      for (uint64_t i = 1; i <= batchSize; ++i) {
+        const uint64_t n = batch * batchSize + i;
+        const bool odd = n % 2 != 0;
+        Command c;
+        c.revision = n;
+        c.type = odd ? Type::Volume : Type::PlaybackRate;
+        c.volume = n;
+        c.playbackRate = n + 1;
+        control.publish(c);
+
+        c.type = Type::Routing;
+        c.routingMode = odd ? ChannelRoutingMode::StereoTo51 : ChannelRoutingMode::StereoTo71;
+        c.upmix.centerGain = static_cast<float>(n);
+        c.upmix.surroundDelayMs = static_cast<float>(n + 1);
+        routing.publish(c);
+
+        c.type = Type::DspGraph;
+        c.dspEpoch = n + 1;
+        c.activeDspGraph = odd ? a.get() : b.get();
+        c.preloadDspGraph = odd ? b.get() : a.get();
+        c.gaplessEnabled = odd;
+        c.crossfadeSeconds = n;
+        dsp.publish(c);
+      }
+    }
+  });
+
+  const auto check = [&](uint64_t expected) {
+    Command c;
+    if (control.read(&c)) {
+      assert(!expected || c.revision == expected);
+      assert(c.type == (c.revision % 2 ? Type::Volume : Type::PlaybackRate));
+      assert(c.volume == c.revision && c.playbackRate == c.revision + 1);
+    } else assert(!expected);
+    if (routing.read(&c)) {
+      const uint64_t n = c.revision / 2;  // Routing uses the even sequence as its revision.
+      assert(!expected || n == expected);
+      assert(c.routingMode == (n % 2 ? ChannelRoutingMode::StereoTo51 : ChannelRoutingMode::StereoTo71));
+      assert(c.upmix.centerGain == n && c.upmix.surroundDelayMs == n + 1);
+    } else assert(!expected);
+    if (dsp.read(&c)) {
+      const bool odd = c.revision % 2 != 0;
+      assert(!expected || c.revision == expected);
+      assert(c.dspEpoch == c.revision + 1 && c.crossfadeSeconds == c.revision);
+      assert(c.activeDspGraph == (odd ? a.get() : b.get()));
+      assert(c.preloadDspGraph == (odd ? b.get() : a.get()));
+      assert(c.gaplessEnabled == odd);
+    } else assert(!expected);
+  };
+  for (uint64_t batch = 0; batch < batches; ++batch) {
+    phase.arrive_and_wait();
+    for (uint64_t i = 0; i < batchSize; ++i) check(0);
+  }
+  writer.join();
+  check(batches * batchSize);
+}
+
 }  // namespace twilight::audio
 
 // CTest keeps successful output quiet; on a hang or failure the last case is visible.
@@ -6413,6 +6488,7 @@ int main() {
   RUN_RUNTIME_CASE(testFallbackStatusPreservesStableTransportState());
   RUN_RUNTIME_CASE(testVolumeCommandApplicationIsRealtimeSafe());
   RUN_RUNTIME_CASE(testVolumeCommandCallbackWorkIsBoundedAndUsesPortableAtomics());
+  RUN_RUNTIME_CASE(testLatestCommandSlotSnapshots());
   RUN_RUNTIME_CASE(testDecodeStreamReaperRetiresOutsideAudioCallback());
   RUN_RUNTIME_CASE(testCrossfadePromotionClearsStaleLocalPreloadState());
   RUN_RUNTIME_CASE(testRenderSideDecodeStreamRetirementDoesNotAllocateOrDestroy());
