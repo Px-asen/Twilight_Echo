@@ -391,6 +391,11 @@ pub fn detail(
         .child(div().flex().flex_wrap().items_center().gap(px(8.)).mt(px(7.))
             .child(button("playlist-play-all", l(locale, "播放全部", "Play All"), "play", Action::PlayAllTracks))
             .child(button("playlist-shuffle", l(locale, "随机播放", "Shuffle"), "random", Action::ShuffleAllTracks))
+                .child(button("playlist-edit",l(locale,"编辑歌单","Edit Playlist"),"pencil",Action::ContextCommand("playlist:edit".into())))
+                .child(button("playlist-history",l(locale,"操作记录","History"),"history",Action::ContextCommand("playlist:history".into())))
+                .child(button("playlist-manage",l(locale,"批量管理","Manage"),"list-check", Action::ContextCommand("playlist:manage".into())))
+                .child(button("playlist-group",l(locale,"合并显示同录音","Group recordings"),"list", Action::ContextCommand("playlist:group".into())))
+                .child(button("playlist-clean",l(locale,"检查重复","Find duplicates"),"search", Action::ContextCommand("playlist:clean".into())))
             .manual("div", &["library-play-actions"], "manual-play-actions"))
         .manual("div", &["title-group"], "manual-title-group");
     let header = div().w_full().flex().flex_wrap().items_center().justify_between()
@@ -420,6 +425,9 @@ pub fn detail(
                 "",
                 Action::SelectWholeCatalog,
             ),
+            ("manual-batch-next",l(locale,"下一首播放","Play Next"),"list",Action::ContextCommand("manual:batch:next".into())),
+            ("manual-invert",l(locale,"反选","Invert selection"),"list-check",Action::ContextCommand("playlist:invert".into())),
+            ("manual-batch-pick",l(locale,"添加到歌单","Add to Playlist"),"plus",Action::ContextCommand("manual:batch:pick".into())),
             (
                 "manual-batch-append",
                 l(locale, "添加到播放队列", "Add to Play Queue"),
@@ -466,7 +474,7 @@ pub fn detail(
                 "manual-batch-move",
                 l(locale, "移动到歌单", "Move to Playlist"),
                 "arrow-right-arrow-left",
-                Action::ContextCommand("manual:batch:move-dialog".into()),
+                Action::ContextCommand("manual:batch:move-pick".into()),
             ),
             (
                 "sl-bulk-remove",
@@ -561,9 +569,9 @@ pub fn detail(
             .manual("div", &["empty-state"], "manual-empty").into_any_element()
     } else {
         div().w_full().flex_shrink_0().px(px(18.)).pt(px(12.)).pb(px(18.))
-            .when(selected > 0, |table| table.child(selection.manual("div", &["selection-toolbar"], "manual-selection")))
+            .when(selected > 0 || p.selection.managing, |table| table.child(selection.manual("div", &["selection-toolbar"], "manual-selection")))
             .child(div().w_full().flex().flex_col()
-                .child(div().w_full().flex_shrink_0().child(catalog_table::heading(selected > 0, dark, cx))
+                .child(div().w_full().flex_shrink_0().child(catalog_table::heading(selected > 0 || p.selection.managing, dark, cx))
                     .manual("thead", &[], "manual-thead"))
                 .child(div().w_full().flex_shrink_0().child(css::rows(p, total, dark, cx))
                     .manual("tbody", &[], "manual-tbody"))
@@ -649,10 +657,8 @@ impl RenderOnce for ManualSelectedBar {
                 "manual-batch-favorite",
                 l(locale, "切换应用收藏", "Toggle Favorite"),
             ),
-            (
-                "manual-batch-menu",
-                l(locale, "加入 / 移动到歌单", "Add / Move to Playlist"),
-            ),
+            ("manual-batch-pick",l(locale,"添加到歌单","Add to Playlist")),
+            ("manual-batch-move-pick",l(locale,"移动到歌单","Move to Playlist")),
             (
                 "manual-batch-remove",
                 l(locale, "从歌单移除", "Remove from Playlist"),

@@ -289,8 +289,8 @@ pub fn builtin_navigation_pages_for(locale: AppLocale) -> Vec<NavigationPageDefi
             title: pick_locale(locale, "歌单", "Playlists").to_string(),
             description: pick_locale(
                 locale,
-                "应用收藏、应用歌单与聚合歌单",
-                "Favorites, local playlists, and aggregate playlists",
+                "应用收藏与我的歌单",
+                "Favorites and my playlists",
             )
             .to_string(),
             default_visible: true,

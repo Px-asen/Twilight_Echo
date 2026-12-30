@@ -179,6 +179,14 @@ impl gpui::Render for ShelfTip {
     }
 }
 
+#[derive(Clone)]
+pub(crate) struct CardDrag(pub String,pub String);
+impl gpui::Render for CardDrag {
+    fn render(&mut self,_:&mut Window,_:&mut Context<Self>)->impl IntoElement{
+        div().bg(gpui::rgb(0x26292d)).text_color(gpui::white()).px(px(14.)).py(px(9.)).rounded(px(8.)).child(self.1.clone())
+    }
+}
+
 #[derive(gpui::IntoElement)]
 struct CardActions {
     item: PlaylistCardItem,
@@ -243,7 +251,7 @@ impl RenderOnce for CardActions {
             .flex()
             .flex_col()
             .gap(px(4.))
-            .when(p.is_aggregate, |d| {
+            .map(|d| {
                 let (zh, en) = if p.pinned {
                     ("取消置顶", "Unpin")
                 } else {
@@ -364,7 +372,7 @@ pub(crate) fn create_dialog(
     let panel = div()
         .id("shelf-create-aggregate")
         .role(Role::Dialog)
-        .aria_label(l(locale, "新建聚合歌单", "New Aggregate Playlist"))
+        .aria_label(l(locale, "新建歌单", "New Playlist"))
         .tab_group()
         .occlude()
         .w(px(400.))
@@ -385,14 +393,14 @@ pub(crate) fn create_dialog(
                 .mb(px(16.))
                 .text_size(px(16.))
                 .font_weight(FontWeight::BOLD)
-                .child(l(locale, "新建聚合歌单", "New Aggregate Playlist")),
+                .child(l(locale, "新建歌单", "New Playlist")),
         )
         .child(observed(
             "shelf-aggregate-name".into(),
             BohrInput::new("dlg-text-input", d.model.playlist_name_input.clone()).playlist_name_motion(true)
                 .track_focus(handles[0].clone())
                 .disabled(pending)
-                .placeholder(l(locale, "聚合歌单名称", "Aggregate playlist name"))
+                .placeholder(l(locale, "歌单名称", "Playlist name"))
                 .on_change(move |value, _, _| {
                     edit.dispatch(&DialogsAction::SetInputText {
                         dialog: DialogKind::CreateAggregatePlaylist,

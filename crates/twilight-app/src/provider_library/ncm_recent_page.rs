@@ -546,7 +546,7 @@ impl Library {
                         p.card_bg,
                         p.fg,
                         p.card_border,
-                        cx.listener(|s, _, _, cx| s.play(0, false, false, cx)),
+                        cx.listener(|s, _, _, cx| s.play_all(cx)),
                     ))
                     .child(button(
                         "stream-shuffle",

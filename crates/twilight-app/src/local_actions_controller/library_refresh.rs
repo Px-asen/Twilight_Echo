@@ -462,6 +462,7 @@ impl TwilightDesktopApp {
                     page.model.total_library_duration_sec = view.total_duration;
                     if let Some(playlist) = page.model.selected_playlist.as_mut() {
                         playlist.title = view.playlist.name.clone();
+                        playlist.is_aggregate = view.aggregate.is_some();
                         playlist.track_count = view.playlist.item_count.max(0) as usize;
                     }
                     install_rows(page, rows, preserve);

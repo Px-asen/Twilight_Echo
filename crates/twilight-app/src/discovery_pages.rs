@@ -40,6 +40,7 @@ pub struct Pages {
     catalogue: Value,
     list: DiscoveryListing,
     detail: Option<Entity<provider_library::Library>>,
+    retained_detail: Option<(String, Entity<provider_library::Library>)>,
     detail_key: Option<String>,
     shell: Option<gpui::WeakEntity<twilight_shell::AppShellView>>,
     tag: String,
@@ -88,6 +89,7 @@ impl Pages {
             catalogue: Value::Null,
             list: Default::default(),
             detail: None,
+            retained_detail: None,
             detail_key: None,
             shell: None,
             tag: "全部".into(),
@@ -522,7 +524,11 @@ impl Pages {
         .detach();
         cx.notify()
     }
-    fn detail_child(&self,id:String,cx:&mut Context<Self>)->Entity<provider_library::Library>{
+    fn detail_child(&mut self,id:String,cx:&mut Context<Self>)->Entity<provider_library::Library>{
+        if let Some((provider, child)) = &self.retained_detail && provider == &id {
+            return child.clone();
+        }
+        let provider = id.clone();
         let cb=self.signal.clone();
         let rt = self.rt.clone();
         let child = cx.new(|_| {
@@ -541,6 +547,7 @@ impl Pages {
                 }),
             )
         });
+        self.retained_detail = Some((provider, child.clone()));
         child
     }
     fn open_chart_artist(&mut self,artist:Value,cx:&mut Context<Self>){
@@ -565,8 +572,7 @@ impl Pages {
             .as_ref()
             .map(|p| p.id.clone())
             .unwrap_or_default();
-        // The next visit creates a new Library entity. Keep the original card identity
-        // so reopening it during a back transition can inherit the fading image's pose.
+        // Preserve the card identity across back transitions.
         self.detail_key=Some(format!("{}:{}:{}",id,
             if card["section"]==true {"section"} else {"playlist"},card["id"]));
         let child=self.detail_child(id,cx);

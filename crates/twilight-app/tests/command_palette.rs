@@ -106,7 +106,7 @@ fn palette_preedit_filters_the_full_local_playlist_index_without_song_results() 
     assert!(model.media.is_empty());
     assert_eq!(model.rows.len(),1);
     assert_eq!(model.rows[0].target,Target::Playlist("target".into()));
-    assert!(model.rows[0].description.contains("聚合歌单"));
+    assert!(model.rows[0].description.contains("我的歌单"));
     assert!(!model.has_more);
     model.media_has_more=true;
     rebuild(&mut model,&context,"中文目标");

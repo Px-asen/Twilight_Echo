@@ -455,6 +455,7 @@ pub struct SelectionLeaseManager {
     pub content_revision: u64,
     pub history_revision: u64,
     pub total_items: usize,
+    pub managing: bool,
     pub selected_ranges: Vec<SelectionRange>,
     pub anchor_index: Option<usize>,
     pub cursor_index: Option<usize>,
@@ -467,6 +468,7 @@ impl SelectionLeaseManager {
             content_revision,
             history_revision,
             total_items,
+            managing:false,
             selected_ranges: Vec::new(),
             anchor_index: None,
             cursor_index: None,
@@ -485,6 +487,7 @@ impl SelectionLeaseManager {
             self.content_revision = content_revision;
             self.history_revision = history_revision;
             self.total_items = total_items;
+            self.managing=false;
             self.selected_ranges.clear();
             self.anchor_index = None;
             self.cursor_index = None;
@@ -501,7 +504,21 @@ impl SelectionLeaseManager {
         self.selected_ranges.iter().map(|&(s, e)| e - s).sum()
     }
 
+    pub fn invert(&mut self) {
+        let mut start=0;
+        let mut result=Vec::new();
+        for &(a,b) in &self.selected_ranges {
+            if start<a {result.push((start,a));}
+            start=b;
+        }
+        if start<self.total_items { result.push((start,self.total_items)); }
+        self.lease_id+=1;
+        self.selected_ranges=result;
+        self.anchor_index=None;
+    }
+
     pub fn clear(&mut self) {
+        self.managing=false;
         self.selected_ranges.clear();
         self.anchor_index = None;
         self.lease_id += 1;
@@ -886,6 +903,7 @@ pub enum LocalPagesAction {
     HomeShelfQueue{album:Option<String>,track:Option<String>,revision:i64},
 
     ShelfPin { id:String, pinned:bool },
+    ShelfMove { from:String, to:String },
     PlayAggregateAll,
     EditAggregate(twilight_core::twilight_db::aggregate_view::AggregateEdit),
     AlbumRating(crate::album_rating::AlbumRatingAction),

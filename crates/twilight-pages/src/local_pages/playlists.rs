@@ -34,10 +34,8 @@ impl LocalPagesView {
         for p in &self.model.playlists {
             let kind = if p.external_source_label.is_some() {
                 l(locale, "外部歌单", "External")
-            } else if p.is_aggregate {
-                l(locale, "聚合", "Aggregate")
             } else {
-                l(locale, "应用", "App")
+                l(locale, "自建", "Mine")
             };
             if !query.is_empty()
                 && !format!(
@@ -52,12 +50,16 @@ impl LocalPagesView {
             }
             count += 1;
             let open = self.actions.clone();
+            let reorder=self.actions.clone();
+            let to=p.id.clone();
             let id = p.id.clone();
             let audit_id = format!("pl-card-{}", p.id);
             let cover = crate::playlist_shelf::cover(p, self.playlist_artwork.as_ref());
             grid = grid.child(css::interactive(
                 div()
                     .id(SharedString::from(format!("pl-surface-{}", p.id)))
+                    .on_drag(crate::playlist_shelf::CardDrag(p.id.clone(),p.title.clone()),|d,_,_,cx|cx.new(|_|d.clone()))
+                    .on_drop(move|d:&crate::playlist_shelf::CardDrag,_,_|reorder.dispatch(&LocalPagesAction::ShelfMove{from:d.0.clone(),to:to.clone()}))
                     .relative()
                     .min_w_0()
                     .rounded(px(8.))
@@ -312,17 +314,12 @@ impl LocalPagesView {
                             .flex()
                             .flex_wrap()
                             .gap(px(8.))
+                            .child(button("pl-history",l(locale,"操作记录","History"),"history",LocalPagesAction::ContextCommand("playlist:history".into())))
                             .child(button(
                                 "pl-new-btn",
                                 l(locale, "新建歌单", "New Playlist"),
                                 "plus",
                                 LocalPagesAction::CreatePlaylist { aggregate: false },
-                            ))
-                            .child(button(
-                                "pl-new-agg-btn",
-                                l(locale, "新建聚合歌单", "New Aggregate Playlist"),
-                                "sitemap",
-                                LocalPagesAction::CreatePlaylist { aggregate: true },
                             ))
                             .child(
                                 button(

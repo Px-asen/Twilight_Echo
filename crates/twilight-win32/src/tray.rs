@@ -40,6 +40,7 @@ const WM_TRAY_CALLBACK: u32 = WM_APP + 10;
 const WM_TRAY_UPDATE: u32 = WM_APP + 11;
 const WM_TRAY_SHUTDOWN: u32 = WM_APP + 12;
 const WM_TRAY_BALLOON: u32 = WM_APP + 13;
+const WM_NATIVE_MENU: u32 = WM_APP + 14;
 
 pub use crate::tray_menu::*;
 /// RAII wrapper around a Win32 `HMENU` built from [`build_tray_menu_entries`].
@@ -255,11 +256,15 @@ unsafe extern "system" fn tray_wnd_proc(
                         let _ = state.tx.send(TrayEvent::RestoreMainWindow);
                     }
                     WM_RBUTTONUP | WM_CONTEXTMENU => {
-                        state.show_context_menu();
+                        if state.tx.send(TrayEvent::PlaybackPanel).is_err(){state.show_context_menu()}
                     }
                     _ => {}
                 }
             }
+            LRESULT(0)
+        }
+        WM_NATIVE_MENU => {
+            if !ptr.is_null(){unsafe { &*ptr }.show_context_menu()}
             LRESULT(0)
         }
         WM_TRAY_UPDATE => {
@@ -446,6 +451,11 @@ impl SystemTrayHost {
         true
     }
 
+    pub fn native_menu(&self) {
+        if let Some(w)=self.worker.lock().as_ref(){
+            let _=unsafe{PostMessageW(Some(HWND(w.hwnd_raw as *mut c_void)),WM_NATIVE_MENU,WPARAM(0),LPARAM(0))};
+        }
+    }
     pub fn events(&self) -> &Receiver<TrayEvent> {
         &self.event_rx
     }

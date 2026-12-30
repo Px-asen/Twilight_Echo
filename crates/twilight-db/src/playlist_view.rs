@@ -114,7 +114,9 @@ pub fn open_playlist(
         let library_revision=get_browse_revision_conn(&tx,"library")?;
         let metadata_revision=get_browse_revision_conn(&tx,"metadata")?;
         let has_provider_rows=tx.query_row("SELECT EXISTS(SELECT 1 FROM playlist_items WHERE playlist_id=?1 AND source NOT IN ('','local','playlist-import'))",[id],|r|r.get::<_,bool>(0))?;
-        if playlist.kind=="aggregate"{
+        if matches!(playlist.kind.as_str(),"manual"|"aggregate") && !playlist.is_favorites_backing &&
+            serde_json::from_str::<Value>(&playlist.metadata_json)?["groupRecordings"]
+                .as_bool().unwrap_or(playlist.kind=="aggregate") {
             let ids=tx.prepare("SELECT entry_id FROM playlist_items WHERE playlist_id=?1 ORDER BY position")?.query_map([id],|r|r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
             let mut snapshot=PlaylistSnapshot{playlist,library_revision,metadata_revision,has_provider_rows,manual_resolution:None,aggregate:None,entry_ids:ids.into(),total_duration:0.};
             crate::aggregate_view::project(&tx,&mut snapshot,query)?;tx.commit()?;return Ok(snapshot)
@@ -167,7 +169,7 @@ pub fn open_playlist(
 }
 
 pub(crate) fn validate_snapshot(conn: &Connection, view: &PlaylistSnapshot) -> DbResult<()> {
-    if let Some(group)=&view.aggregate && crate::music_search::read_versions(conn)?.0!=group.version{return Err(DbError::invalid_arg("歌曲版本已变化，请重新打开聚合歌单"));}
+    if let Some(group)=&view.aggregate && crate::music_search::read_versions(conn)?.0!=group.version{return Err(DbError::invalid_arg("歌曲版本已变化，请重新打开歌单"));}
     if let Some(r)=&view.manual_resolution { let actual=crate::music_search::read_versions(conn)?.0; if r.stamp!=actual {return Err(DbError::StaleRevision{expected:r.stamp.revision,actual:actual.revision})} }
     let revision: Option<i64> = conn
         .query_row(

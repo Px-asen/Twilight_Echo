@@ -252,7 +252,10 @@ pub fn render(
                     .child(stats),
             ),
     );
+    let expand = actions.clone();
     header = header
+        .child(choice("playlist-ungroup".into(), l(locale, "展开全部音源", "Show all sources").into(), true, &p,
+            move |_,_,_| expand.dispatch(&Action::ContextCommand("playlist:group".into()))))
         .child(choice(
             "aggregate-play-all".into(),
             l(locale, "播放全部", "Play All").into(),
@@ -289,7 +292,7 @@ pub fn render(
                 .child(
                     BohrInput::new("aggregate-detail-search", page.model.search_query.clone())
                         .w_full()
-                        .placeholder(l(locale, "在聚合歌单内搜索", "Search in aggregate playlist"))
+                        .placeholder(l(locale, "在歌单内搜索", "Search in playlist"))
                         .prefix_prime_icon("search", 14.)
                         .on_change(move |s, _, _| query.dispatch(&Action::SetSearchQuery(s))),
                 ),

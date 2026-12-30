@@ -747,7 +747,7 @@ impl Library {
         // Actions.
         let mut pills = div().flex().flex_wrap().items_center().gap(px(10.));
         let add = |el: AnyElement, n: usize| rise(div().child(el), b.out(0.42 + n as f32 * 0.05, 0.9), 12.);
-        let play = self.echo_pill("stream-play-all", "播放全部".into(), 0, true, !disabled, fr, mo, |s, _, cx| s.play(0, false, false, cx), w, cx);
+        let play = self.echo_pill("stream-play-all", "播放全部".into(), 0, true, !disabled, fr, mo, |s, _, cx| s.play_all(cx), w, cx);
         pills = pills.child(add(play, 0));
         let shuffle = self.echo_pill(
             "stream-shuffle",

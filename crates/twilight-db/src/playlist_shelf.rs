@@ -23,7 +23,7 @@ pub fn create_aggregate(
 ) -> DbResult<String> {
     cancelled(cancel)?;
     if name.trim().is_empty() {
-        return Err(DbError::invalid_arg("请输入聚合歌单名称"));
+        return Err(DbError::invalid_arg("请输入歌单名称"));
     }
     let name = normalize_playlist_name(name)?;
     db.write(|tx|{
@@ -40,11 +40,31 @@ pub fn set_pinned(db: &TwilightDb, id: &str, pinned: bool) -> DbResult<bool> {
     db.write(|tx|{
         let record:Option<(String,bool)>=tx.query_row("SELECT kind, COALESCE(json_type(metadata_json,'$.pinnedAt')='text' AND length(json_extract(metadata_json,'$.pinnedAt'))>0,0) FROM playlists WHERE id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
         let (kind,was)=record.ok_or_else(||DbError::NotFound("歌单已被删除".into()))?;
-        if kind!="aggregate"{return Err(DbError::invalid_arg("请选择聚合歌单"));}
+        if !matches!(kind.as_str(),"manual"|"aggregate"|"favorites"|"imported"){return Err(DbError::invalid_arg("请选择歌单"));}
         if was==pinned{return Ok(false);}
         let now=now_epoch_ms();
         tx.execute("UPDATE playlists SET metadata_json=CASE WHEN ?1 THEN json_set(metadata_json,'$.pinnedAt',strftime('%Y-%m-%dT%H:%M:%fZ','now')) ELSE json_remove(metadata_json,'$.pinnedAt') END,revision=revision+1,updated_at=?2 WHERE id=?3",params![pinned,now,id])?;
         bump_browse_revision_tx(tx,"playlists",now)?;
+        Ok(true)
+    })
+}
+
+pub fn move_card(db:&TwilightDb,from:&str,to:&str)->DbResult<bool>{
+    if from==to{return Ok(false)}
+    db.write(|tx|{
+        let mut rows=tx.prepare("SELECT id,coalesce(json_extract(metadata_json,'$.pinnedAt'),'') <> '' AS pinned
+            FROM playlists ORDER BY pinned DESC,coalesce(json_extract(metadata_json,'$.shelfOrder'),9223372036854775807),
+            json_extract(metadata_json,'$.pinnedAt') DESC,updated_at DESC,id")?
+            .query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,bool>(1)?)))?.collect::<Result<Vec<_>,_>>()?;
+        let index=|id:&str|rows.iter().position(|r|r.0==id).ok_or_else(||DbError::invalid_arg("歌单已变化，请刷新"));
+        let (a,b)=(index(from)?,index(to)?);
+        if rows[a].1!=rows[b].1{return Err(DbError::invalid_arg("请先调整歌单的置顶状态"))}
+        let item=rows.remove(a);
+        rows.insert(b,item);
+        let mut save=tx.prepare("UPDATE playlists SET metadata_json=json_set(metadata_json,'$.shelfOrder',?2)
+            WHERE id=?1 AND json_extract(metadata_json,'$.shelfOrder') IS NOT ?2")?;
+        for (index,(id,_)) in rows.iter().enumerate(){save.execute(params![id,index as i64])?;}
+        bump_browse_revision_tx(tx,"playlists",now_epoch_ms())?;
         Ok(true)
     })
 }
@@ -128,7 +148,10 @@ mod tests {
         assert!(create_aggregate(&db, "  ", None).is_err());
         assert!(create_aggregate(&db, &"🎧".repeat(41), None).is_err());
         assert!(create_aggregate(&db, "cancelled", Some(&AtomicBool::new(true))).is_err());
-        assert!(set_pinned(&db, &manual, true).is_err());
+        assert!(set_pinned(&db, &manual, true).unwrap());
+        assert!(move_card(&db,&manual,&id).is_err());
+        assert!(set_pinned(&db,&manual,false).unwrap());
+        assert!(move_card(&db,&manual,&id).unwrap());
         assert!(set_pinned(&db, &id, true).unwrap());
         let record = || {
             list_playlists(&db)

@@ -156,6 +156,9 @@ impl Library {
             .or_else(|| self.home.clone().map(EntitySource::Library))
     }
     pub(in crate::provider_library) fn remember_entity_origin(&mut self) {
+        if let Some(d) = &mut self.detail {
+            d.reset_requests();
+        }
         self.sections.history.push(EntityOrigin {
             detail: self.detail.take(),
             error: std::mem::take(&mut self.error),
@@ -176,15 +179,17 @@ impl Library {
         self.error = origin.error;
         // Opening a cover cancels the artist's in-flight browse and page requests.
         // An already loaded scope can be reused; missing rows fetch again on demand.
-        if self.sections.artist_collection() && let Some(d) = self.detail.as_mut() {
+        if let Some(d) = self.detail.as_mut() {
             if d.scope.is_none() && self.error.is_empty() {
                 let card = d.card.clone();
                 self.open_with(card, false, cx);
                 return true;
             }
-            if std::mem::take(&mut d.pending).contains(&0) {
-                let header = d.order["complete"] != true;
-                self.fetch(0, header, cx);
+            if let (Some(src), Some(lease)) = (&self.external, &d.scope) {
+                src.mark_opened(&lease.scope);
+            }
+            if d.scope.is_some() && d.total == 0 {
+                if d.parts.enabled { self.fetch_parts(0, cx); } else { self.fetch(0, false, cx); }
             }
         }
         (self.signal)(Signal::Chrome);

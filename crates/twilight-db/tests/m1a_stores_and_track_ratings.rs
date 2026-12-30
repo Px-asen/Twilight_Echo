@@ -78,7 +78,7 @@ fn seed_track_catalog(db: &TwilightDb) {
 
 #[test]
 fn schema_tables_and_browse_revisions_are_seeded() {
-    assert_eq!(SCHEMA_VERSION, 22);
+    assert_eq!(SCHEMA_VERSION, 23);
     let db = TwilightDb::open_in_memory().unwrap();
     db.read(|conn| {
         let ver: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;

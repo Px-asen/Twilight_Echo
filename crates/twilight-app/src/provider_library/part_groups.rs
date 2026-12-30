@@ -72,6 +72,16 @@ impl PartRow {
     }
 }
 impl PartView {
+    pub(super) fn reset_requests(&mut self) {
+        self.failed.clear();
+        self.pending.clear();
+    }
+    pub(super) fn preferences(&self) -> Value {
+        json!(self.prefs)
+    }
+    pub(super) fn inherit_preferences(&mut self, previous: &Self) {
+        self.prefs.clone_from(&previous.prefs);
+    }
     pub fn observed(&self) -> Value {
         json!({"enabled":self.enabled,"rows":self.total,"pending":self.pending.len(),"grouped":self.grouped,"preferences":self.prefs})
     }
@@ -119,7 +129,7 @@ impl PartView {
             .and_then(|previous| self.row(previous))
             .is_some_and(|row| matches!(row, PartRow::Track { grouped: true, .. }))
     }
-    fn receive(&mut self, page: twilight_core::ProviderBrowseRows) {
+    pub(super) fn receive(&mut self, page: twilight_core::ProviderBrowseRows) {
         self.total = page.total_rows;
         self.pending.remove(&page.offset);
         self.failed.remove(&page.offset);
@@ -165,8 +175,9 @@ impl Library {
             return;
         }
         let Some(lease) = d.scope.clone() else { return };
-        let offset = offset / 200 * 200;
-        if d.parts.pages.contains_key(&offset)
+        let display = offset;
+        let offset = display / 200 * 200;
+        if d.parts.row(display).is_some()
             || d.parts.failed.contains(&offset)
             || !d.parts.pending.insert(offset)
         {
@@ -180,7 +191,7 @@ impl Library {
         let job = gpui_tokio::Tokio::spawn(cx, async move {
             lease
                 .rt
-                .provider_browse_rows(&lease.scope, offset, &order, &groups, &cancel)
+                .visible_browse_rows(&lease.scope, display, &order, &groups, &cancel)
                 .await
         });
         cx.spawn(async move |this, cx| {
@@ -195,13 +206,7 @@ impl Library {
                 d.parts.pending.remove(&offset);
                 match result {
                     Ok(Ok(page)) => {
-                        let old = d.parts.len(d.total);
-                        d.total = page.filtered_total;
-                        d.duration = page.duration;
-                        d.count = d.count.max(d.total);
-                        d.parts.receive(page);
-                        let new = d.parts.len(d.total);
-                        d.refresh_list_len(old, new);
+                        d.receive_parts(page);
                     }
                     Ok(Err(e)) => {
                         d.parts.failed.insert(offset);
@@ -353,7 +358,7 @@ mod tests {
             enabled: true,
             ..Default::default()
         };
-        state.receive(twilight_core::ProviderBrowseRows{offset:0,total_rows:4,filtered_total:411,duration:10.,rows:vec![
+        state.receive(twilight_core::ProviderBrowseRows{offset:0,total_rows:4,filtered_total:411,loaded:411,complete:true,duration:10.,rows:vec![
             json!({"kind":"group","group":{"id":"g","title":"Show","count":410,"total":410,"playing":false,"representative":{"id":"first"}},"expanded":true}),
             json!({"kind":"track","index":400,"track":{"id":"p401","mediaPart":{"index":401}},"grouped":true}),
             json!({"kind":"track","index":410,"track":{"id":"single"},"grouped":false}),

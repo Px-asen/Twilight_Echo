@@ -23,9 +23,9 @@ pub(super) struct PlaybackPoll {
     idle: Option<(PlaybackTransportState, u64, f64)>,
     last_tick: Option<Instant>,
     entry: Option<QueueEntryView>,
-    snapshot: Option<Value>,
+    pub(super) snapshot: Option<Value>,
     stream_title: Option<String>,
-    tray: TrayMenuState,
+    pub(super) tray: TrayMenuState,
     tray_dirty: bool,
     thumbbar: ThumbbarState,
     smtc: MediaSession,
@@ -122,7 +122,7 @@ impl PlaybackPoll {
         }
     }
 
-    fn track(&self) -> Option<&TrackRecord> {
+    pub(super) fn track(&self) -> Option<&TrackRecord> {
         self.entry.as_ref()?.track.as_ref()
     }
 

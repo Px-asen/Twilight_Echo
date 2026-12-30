@@ -222,7 +222,7 @@ pub fn edit(db: &crate::TwilightDb, view: &PlaylistSnapshot, cmd: AggregateEdit)
     let data = view
         .aggregate
         .as_ref()
-        .ok_or_else(|| crate::DbError::invalid_arg("请选择聚合歌单"))?;
+        .ok_or_else(|| crate::DbError::invalid_arg("请先开启同录音合并显示"))?;
     db.write(|tx|{
         crate::playlist_view::validate_snapshot(tx,view)?;
         let id=&view.playlist.id;let mut doc:Value=serde_json::from_str(&view.playlist.metadata_json)?;let now=crate::library::now_epoch_ms();

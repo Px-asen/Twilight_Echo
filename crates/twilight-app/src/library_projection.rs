@@ -983,8 +983,11 @@ pub fn populate_playlists(runtime: &TwilightRuntime, model: &mut LocalPagesViewM
         let metadata: serde_json::Value =
             serde_json::from_str(&playlist.metadata_json).unwrap_or_default();
         (
+            metadata["pinnedAt"].as_str().unwrap_or("").is_empty(),
+            metadata["shelfOrder"].as_i64().unwrap_or(i64::MAX),
             std::cmp::Reverse(metadata["pinnedAt"].as_str().unwrap_or("").to_owned()),
             std::cmp::Reverse(playlist.updated_at),
+            playlist.id.clone(),
         )
     });
     model.playlist_migration_conflicts =

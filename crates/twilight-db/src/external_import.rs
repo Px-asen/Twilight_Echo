@@ -140,19 +140,29 @@ pub fn detail(db: &TwilightDb, q: &Value) -> DbResult<Value> {
     };
     db.read(|c|{
         let tx=c.unchecked_transaction()?;
-        let (name,meta):(String,String)=tx.query_row("SELECT name,metadata_json FROM playlists WHERE id=?1 AND kind='imported'",[id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?.ok_or_else(||DbError::NotFound("外部歌单已被删除".into()))?;
+        let (name,meta,revision):(String,String,i64)=tx.query_row("SELECT name,metadata_json,revision FROM playlists WHERE id=?1 AND kind='imported'",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?.ok_or_else(||DbError::NotFound("外部歌单已被删除".into()))?;
         let imported=serde_json::from_str::<Value>(&meta)?["imported"].clone();
         let counts={let mut counts=json!({});let mut stmt=tx.prepare("SELECT json_extract(external_entry_json,'$.resolution.state'),COUNT(*) FROM playlist_items WHERE playlist_id=?1 GROUP BY 1")?;
             for row in stmt.query_map([id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?)))?{let (k,n)=row?;counts[k]=n.into();}counts};
         let filter="playlist_id=?1 AND (?2='' OR instr(lower(coalesce(json_extract(external_entry_json,'$.original.title'),'')||' '||coalesce(json_extract(external_entry_json,'$.original.artist'),'')||' '||coalesce(json_extract(external_entry_json,'$.original.album'),'')),?2)>0)";
-        let total:i64=tx.query_row(&format!("SELECT count(*) FROM playlist_items WHERE {filter}"),params![id,needle],|r|r.get(0))?;
+        let filter=match q["sort"].as_str(){
+            Some("unmatched")=>format!("{filter} AND json_extract(external_entry_json,'$.resolution.state') IN ('missing','ambiguous','pending')"),
+            Some("failed")=>format!("{filter} AND json_extract(external_entry_json,'$.resolution.state') IN ('network','rate-limit','login','cancelled')"),
+            _=>filter.to_string()
+        };
+        // Keep selection and Shift ranges aligned with the filtered order across all pages.
+        let keys = tx.prepare(&format!("SELECT entry_id FROM playlist_items WHERE {filter} ORDER BY {sort}"))?
+            .query_map(params![id,needle], |r| r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let total = keys.len() as i64;
         let offset=q["offset"].as_i64().unwrap_or(0).max(0).min(total.saturating_sub(1).max(0)/200*200);
         let rows={let mut stmt=tx.prepare(&format!("SELECT external_entry_json,(SELECT coalesce(cover_ref,cover_source) FROM tracks WHERE id=playlist_items.track_id AND source=playlist_items.source) FROM playlist_items WHERE {filter} ORDER BY {sort} LIMIT 200 OFFSET ?3"))?;
             stmt.query_map(params![id,needle,offset],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?)))?.map(|v|{let (raw,cover)=v?;let mut e:Value=serde_json::from_str(&raw)?;if let Some(obj)=e["original"].as_object_mut(){obj.remove("locations");}
                 let art=e["original"].as_object_mut().and_then(|v|v.remove("cover"));
                 if let Some(t)=e["resolution"].get_mut("track"){*t=json!({"id":t["id"],"source":t["source"],"title":t["title"],"artist":t["artist"],"cover":cover.map(Value::from).or_else(||t.get("cover").cloned()).or(art)});}
                 let manual=e["manualBinding"].is_object();e.as_object_mut().unwrap().remove("manualBinding");e["manual"]=manual.into();Ok(e)}).collect::<DbResult<Vec<_>>>()?};
-        let out=json!({"id":id,"name":name,"data":imported,"counts":counts,"query":q["query"],"sort":q["sort"],"rows":rows,"total":total,"offset":offset,"revision":get_browse_revision_conn(&tx,"playlists")?});tx.commit()?;Ok(out)
+        let retry=tx.prepare("SELECT entry_id FROM playlist_items WHERE playlist_id=?1 AND json_extract(external_entry_json,'$.resolution.state') IN ('missing','network','rate-limit','login','cancelled') AND json_extract(external_entry_json,'$.manualBinding') IS NULL ORDER BY position")?
+            .query_map([id],|r|r.get::<_,String>(0))?.collect::<Result<Vec<_>,_>>()?;
+        let out=json!({"keys":keys,"playlistRevision":revision,"id":id,"name":name,"data":imported,"counts":counts,"retryIds":retry,"query":q["query"],"sort":q["sort"],"rows":rows,"total":total,"offset":offset,"revision":get_browse_revision_conn(&tx,"playlists")?});tx.commit()?;Ok(out)
     })
 }
 fn track(t: library::TrackRecord) -> DbResult<Value> {

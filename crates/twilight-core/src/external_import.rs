@@ -276,12 +276,20 @@ impl ExternalImports {
     ) -> Result<()> {
         let r = self.runtime()?;
         let r2 = r.clone();
+        let all = entry.is_none();
         let (view, i) =
             tokio::task::spawn_blocking(move || db::playable(r2.app().db(), &id, entry.as_deref()))
                 .await
                 .map_err(|e| e.to_string())?
                 .map_err(|e| e.to_string())?;
-        r.play_saved_playlist(Arc::new(view), i, PlaybackOrderMode::Sequential, cancel)
+        let mode = match r.app().playback().play_mode() {
+            PlaybackOrderMode::Heart => PlaybackOrderMode::Sequential,
+            mode => mode,
+        };
+        let start = if all && mode == PlaybackOrderMode::Shuffle {
+            uuid::Uuid::new_v4().as_u128() as usize % view.entry_ids.len()
+        } else { i };
+        r.play_saved_playlist(Arc::new(view), start, mode, cancel)
             .await
             .map_err(|e| e.to_string())?;
         Ok(())

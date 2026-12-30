@@ -155,6 +155,8 @@ impl TwilightDesktopApp {
             last_audit: String::new(),
             library_view: None,
             playlist_view: None,
+            playlist_picker: None,
+            playlist_tools: None,
             track_context: None,
             track_context_request: 0,
             playing_lyrics: Default::default(),

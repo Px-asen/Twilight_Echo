@@ -65,6 +65,9 @@ async fn market_packages_activate_and_stream_in_isolated_workers() {
         (KUGOU, "kugou", "kugou", None),
         (YTM, "ytm", "ytmusic", None),
         (QQMUSIC_PLUGIN_ID, "qq", "qqmusic", None),
+        (KUGOU, "kugou", "kugou", Some("0.4.3")),
+        (YTM, "ytm", "ytmusic", Some("1.1.2")),
+        (QQMUSIC_PLUGIN_ID, "qq", "qqmusic", Some("0.4.8")),
         (QQMUSIC_PLUGIN_ID, "qq", "qqmusic", Some(NEXT_QQ)),
     ] {
         let item = index["plugins"]
@@ -123,14 +126,25 @@ async fn market_packages_activate_and_stream_in_isolated_workers() {
             inspect_manifest_compatibility(&manifest).unwrap().0,
             "版本未适配"
         );
-        assert!(
-            manager
-                .list_registered_providers()
-                .await
-                .iter()
-                .any(|p| p.plugin_id == id && p.id == provider),
-            "{id}"
-        );
+        let registered = manager
+            .list_registered_providers()
+            .await
+            .into_iter()
+            .find(|p| p.plugin_id == id && p.id == provider)
+            .unwrap_or_else(|| panic!("missing provider {id} {version}"));
+        if matches!(
+            (id, version),
+            (KUGOU, "0.4.3") | (YTM, "1.1.2") | (QQMUSIC_PLUGIN_ID, "0.4.8")
+        ) {
+            let supports = |method| registered.supported_methods.iter().any(|m| m == method);
+            assert!(
+                supports("fetchPlaylistTracksPage"),
+                "{id} {version} did not register playlist pagination"
+            );
+            if id == QQMUSIC_PLUGIN_ID {
+                assert!(supports("readPlaylistImportPage"));
+            }
+        }
         if id == KUGOU || id == YTM {
             // Search, playback and account flows for every pin are covered by the crate tests.
             continue;
@@ -175,6 +189,7 @@ async fn market_packages_activate_and_stream_in_isolated_workers() {
             .await
             .unwrap();
         assert_eq!(page["total"], 1);
+        let calls_before = manager.fixture_qq_calls().len();
         let source = manager
             .resolve_recording(id, provider, &page["items"][0], "auto", false)
             .await
@@ -192,9 +207,11 @@ async fn market_packages_activate_and_stream_in_isolated_workers() {
                 manager
                     .fixture_qq_calls()
                     .iter()
+                    .skip(calls_before)
                     .filter(|s| s.ends_with(" UrlGetVkey"))
                     .count(),
-                if unpublished.is_some() { 4 } else { 2 }
+                2,
+                "QQ Music {version}"
             );
             let login = manager
                 .invoke_provider(id, provider, "openOfficialLogin", &[], None)

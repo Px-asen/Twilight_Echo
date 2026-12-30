@@ -208,6 +208,18 @@ impl Importer {
     fn link_tab(&self, p: &BohrPalette, cx: &Context<Self>) -> Div {
         let mut d=col().gap(px(10.)).child(input("link","歌单分享链接","网易云、QQ、Spotify、Apple Music…",&self.url,false,self.source_locked(),p,cx,|s,v,cx|{s.url=v;s.detect(cx)},|s,cx|s.link(cx)))
             .child(label("国内音源复用已启用插件。Spotify、Apple Music、TIDAL 支持有权限时直读；受限时可切换文件导入。",12.,p.fg_muted,false).line_height(px(20.)));
+        d=d.child(action("link-help",row().py(px(4.)).child(label(if self.link_help{"收起导入帮助"}else{"如何获取歌单链接？"},13.,p.primary,true)),
+            "如何获取歌单链接？",true,cx,|s,cx|{s.link_help=!s.link_help;cx.notify()}));
+        if self.link_help {
+            for line in [
+                "打开歌单，在手机的分享菜单或电脑的「…」中复制链接。可以粘贴整段分享文案。",
+                "QQ 音乐  ·  y.qq.com/n/ryqq/playlist/123 或 QQ:123。先启用 QQ 音乐音源；受限歌单请登录有权限的账号。",
+                "网易云  ·  music.163.com/playlist?id=123 或 网易云:123，也支持 163cn.tv 分享短链。",
+                "Spotify  ·  open.spotify.com/playlist/…   TIDAL  ·  tidal.com/playlist/…  受限内容需访问令牌。",
+                "Apple Music  ·  music.apple.com/cn/playlist/…  私人资料库需开发者和用户令牌。",
+                "短链无法识别时，请在浏览器打开再复制完整地址。遇到 500003 请检查插件版本与登录权限，也可切换到文件导入 M3U8 或 CSV。",
+            ]{d=d.child(label(line,13.,p.fg_muted,false).line_height(px(20.)))}
+        }
         if matches!(self.platform.as_str(), "spotify" | "apple" | "tidal") {
             d = d.child(action(
                 "auth-expand",

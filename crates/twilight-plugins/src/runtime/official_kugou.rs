@@ -43,6 +43,7 @@ pub(crate) const ID: &str = "com.twilightecho.provider.kugou";
 pub(crate) const PINS: &[(&str, &str)] = &[
     ("0.3.0", "eba0429af28bd7974b474e97a9ebb65eab22fca6b5bbd576daaac8bfe8016203"),
     ("0.4.2", "76adac7c61b9ecb4f5550b9738af3de1abe29ef1ba7c8f03015683691d97928f"),
+    ("0.4.3", "861f63274f6ecf0744a50e423ff84ca3a8ffbc5d7be32787ab47ad412f011ac0"),
 ];
 pub(super) fn entry(m: &TwilightPluginManifest, root: &Path) -> Result<Option<Entry>> {
     let Some(&(version, digest)) = PINS.iter().find(|(v, _)| *v == m.version) else {

@@ -262,7 +262,7 @@ fn validate(tx: &Connection, lists: &[Value]) -> DbResult<()> {
     Ok(())
 }
 
-fn local_revision(tx: &Connection, id: &str) -> DbResult<Option<i64>> {
+pub(crate) fn local_revision(tx: &Connection, id: &str) -> DbResult<Option<i64>> {
     Ok(tx
         .query_row("SELECT revision FROM playlists WHERE id=?1", [id], |r| {
             r.get(0)
@@ -436,10 +436,15 @@ pub fn resolve_conflict(
 }
 
 fn retain_recovery(tx: &Transaction<'_>, origin: &str, id: &str, now: i64) -> DbResult<i64> {
-    let header:Option<String>=tx.query_row("SELECT json_object('id',id,'name',name,'kind',kind,'description',description,'cover_ref',cover_ref,'is_favorites_backing',is_favorites_backing,'aggregate_rule_json',aggregate_rule_json,'external_source_path',external_source_path,'revision',revision,'created_at',created_at,'updated_at',updated_at,'metadata_json',metadata_json) FROM playlists WHERE id=?1",[id],|r|r.get(0)).optional()?;
-    let items:String=tx.query_row("SELECT json_group_array(json(row)) FROM (SELECT json_object('position',position,'entry_id',entry_id,'track_id',track_id,'source',source,'portable_path',portable_path,'portable_path_rev',portable_path_rev,'snapshot_json',snapshot_json,'added_at',added_at,'external_entry_json',external_entry_json) AS row FROM playlist_items WHERE playlist_id=?1 ORDER BY position)",[id],|r|r.get(0))?;
+    let (header,items)=capture_contents(tx,id)?;
     tx.execute("INSERT INTO legacy_playlist_recovery(source_root,playlist_id,header_json,items_json,created_at) VALUES(?1,?2,?3,?4,?5)",params![origin,id,header,items,now])?;
     Ok(tx.last_insert_rowid())
+}
+
+pub(crate) fn capture_contents(tx:&Transaction<'_>,id:&str)->DbResult<(Option<String>,String)>{
+    let header:Option<String>=tx.query_row("SELECT json_object('id',id,'name',name,'kind',kind,'description',description,'cover_ref',cover_ref,'is_favorites_backing',is_favorites_backing,'aggregate_rule_json',aggregate_rule_json,'external_source_path',external_source_path,'revision',revision,'created_at',created_at,'updated_at',updated_at,'metadata_json',metadata_json) FROM playlists WHERE id=?1",[id],|r|r.get(0)).optional()?;
+    let items:String=tx.query_row("SELECT json_group_array(json(row)) FROM (SELECT json_object('position',position,'entry_id',entry_id,'track_id',track_id,'source',source,'portable_path',portable_path,'portable_path_rev',portable_path_rev,'snapshot_json',snapshot_json,'added_at',added_at,'external_entry_json',external_entry_json) AS row FROM playlist_items WHERE playlist_id=?1 ORDER BY position)",[id],|r|r.get(0))?;
+    Ok((header,items))
 }
 
 /// Restore the exact pre-replacement header/members only while the result remains untouched.
@@ -448,7 +453,15 @@ pub fn restore_replacement(db: &TwilightDb, recovery_id: i64) -> DbResult<()> {
         let row:Option<(String,String,Option<String>,String,Option<i64>,bool)>=tx.query_row("SELECT source_root,playlist_id,header_json,items_json,replaced_revision,restored FROM legacy_playlist_recovery WHERE id=?1",[recovery_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional()?;
         let (origin,id,header,items,expected,restored)=row.ok_or_else(||DbError::NotFound("迁移恢复记录不存在".into()))?;
         if restored||local_revision(tx,&id)?!=expected{return Err(DbError::Sync("歌单已再次修改，无法直接撤销此替换".into()));}
-        tx.execute("DELETE FROM playlists WHERE id=?1",[&id])?;
+        restore_contents(tx,&id,header,&items,expected)?;
+        tx.execute("UPDATE legacy_playlist_recovery SET restored=1 WHERE id=?1",[recovery_id])?;
+        tx.execute("UPDATE legacy_playlist_imports SET keep_local=1,conflict=NULL WHERE source_root=?1 AND playlist_id=?2",params![origin,id])?;
+        bump_browse_revision_tx(tx,"playlists",now_epoch_ms())?;Ok(())
+    })
+}
+
+pub(crate) fn restore_contents(tx:&Transaction<'_>,id:&str,header:Option<String>,items:&str,expected:Option<i64>)->DbResult<()>{
+        tx.execute("DELETE FROM playlists WHERE id=?1",[id])?;
         if let Some(header)=header {
             let v:Value=serde_json::from_str(&header)?;
             tx.execute("INSERT INTO playlists(id,name,kind,description,cover_ref,is_favorites_backing,aggregate_rule_json,external_source_path,revision,created_at,updated_at,metadata_json) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",params![id,v["name"].as_str(),v["kind"].as_str(),v["description"].as_str(),v["cover_ref"].as_str(),v["is_favorites_backing"].as_i64(),v["aggregate_rule_json"].as_str(),v["external_source_path"].as_str(),expected.unwrap_or(0).max(v["revision"].as_i64().unwrap_or(0))+1,v["created_at"].as_i64(),v["updated_at"].as_i64(),v["metadata_json"].as_str()])?;
@@ -456,10 +469,7 @@ pub fn restore_replacement(db: &TwilightDb, recovery_id: i64) -> DbResult<()> {
                 tx.execute("INSERT INTO playlist_items(playlist_id,position,entry_id,track_id,source,portable_path,portable_path_rev,snapshot_json,added_at,external_entry_json) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",params![id,item["position"].as_i64(),item["entry_id"].as_str(),item["track_id"].as_str(),item["source"].as_str(),item["portable_path"].as_str(),item["portable_path_rev"].as_str(),item["snapshot_json"].as_str(),item["added_at"].as_i64(),item["external_entry_json"].as_str()])?;
             }
         }
-        tx.execute("UPDATE legacy_playlist_recovery SET restored=1 WHERE id=?1",[recovery_id])?;
-        tx.execute("UPDATE legacy_playlist_imports SET keep_local=1,conflict=NULL WHERE source_root=?1 AND playlist_id=?2",params![origin,id])?;
-        bump_browse_revision_tx(tx,"playlists",now_epoch_ms())?;Ok(())
-    })
+        Ok(())
 }
 
 pub fn track_source(id: &str, snapshot: &Value) -> String {

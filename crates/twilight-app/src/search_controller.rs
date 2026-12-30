@@ -798,6 +798,12 @@ impl TwilightDesktopApp {
         if keys.is_empty() {
             return;
         }
+        if matches!(&action,StreamingAction::AddTracksToPlaylist{playlist_id:None,new_name:None,..}) {
+            let tracks=keys.iter().map(|k|page.row_or_source(k).map(|r|r.track.clone())).collect::<Option<Vec<_>>>();
+            if let Some(rows)=tracks {self.open_playlist_picker(crate::playlist_picker::Input::Tracks(rows),cx)}
+            else { self.report_error("搜索结果已变化，请重新选择".into(),cx); }
+            return;
+        }
         self.cancel_search_work();
         let request = self.search_request;
         let cancel = Arc::new(AtomicBool::new(false));
@@ -907,7 +913,7 @@ impl TwilightDesktopApp {
                             )
                             .await
                             .map_err(|e| e.to_string())?;
-                        Ok(format!("已将 {added} 首歌曲添加到聚合歌单"))
+                        Ok(format!("已将 {added} 首歌曲添加到歌单"))
                     }
                     StreamingAction::AddTracksToProviderPlaylist { playlist_id, .. } => {
                         let pid_val = serde_json::from_str::<serde_json::Value>(&playlist_id)

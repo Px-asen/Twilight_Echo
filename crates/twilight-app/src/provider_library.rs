@@ -12,15 +12,17 @@ pub use recent_selection::{RecentLocalAction, RecentTicket};
 mod ncm_sections;
 pub(crate) use ncm_sections::track_artists;
 mod scroll_controls;
+mod playlist_cache;
 mod view;
 use gpui::{Context, ListAlignment, ListState, prelude::*, px};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    time::{Duration, Instant},
 };
 use twilight_core::{ProviderBrowse, ProviderBrowseWindow, ProviderLibrary, TwilightRuntime};
 #[derive(Clone, Debug)]
@@ -86,6 +88,9 @@ struct Detail {
     sort: &'static str,
     desc: bool,
     total: usize,
+    loaded: usize,
+    more: bool,
+    key: Option<playlist_cache::Key>,
     count: usize,
     duration: f64,
     pages: BTreeMap<usize, Vec<Value>>,
@@ -94,6 +99,7 @@ struct Detail {
     selected: Option<usize>,
     selection: actions::RangeSelection,
     failed: BTreeSet<usize>,
+    loaded_at: Instant,
 }
 impl Detail {
     fn new(card: Value) -> Self {
@@ -108,6 +114,9 @@ impl Detail {
             sort: "default",
             desc: false,
             total: 0,
+            loaded: 0,
+            more: false,
+            key: None,
             count: 0,
             duration: 0.,
             pages: Default::default(),
@@ -116,6 +125,7 @@ impl Detail {
             selected: None,
             selection: Default::default(),
             failed: Default::default(),
+            loaded_at: Instant::now(),
         }
     }
     fn row(&self, i: usize) -> Option<&Value> {
@@ -140,16 +150,31 @@ impl Detail {
             self.list.splice(old.min(new) + 1..old + 1, new.saturating_sub(old));
         }
     }
-    fn receive(&mut self, w: ProviderBrowseWindow, header: bool) {
-        if header {
-            self.count = w.total;
-            self.duration = w.duration;
+    fn display_len(&self) -> usize {
+        self.parts.len(self.total) + usize::from(self.more && (self.parts.enabled || self.loaded >= self.total))
+    }
+    fn receive_parts(&mut self, rows: twilight_core::ProviderBrowseRows) {
+        if rows.loaded < self.loaded { return; }
+        let old = self.display_len();
+        self.total = rows.filtered_total;
+        self.loaded = rows.loaded;
+        self.count = rows.loaded;
+        self.more = !rows.complete;
+        self.duration = if rows.complete { rows.duration } else { 0. };
+        self.parts.receive(rows);
+        self.refresh_list_len(old, self.display_len());
+    }
+    fn receive(&mut self, w: ProviderBrowseWindow) {
+        // Windows for the same immutable session can finish out of order.
+        if w.loaded >= self.loaded && (self.more || self.loaded == 0 || w.complete) {
+            let old = self.display_len();
+            self.loaded = w.loaded;
+            self.more = !w.complete;
+            self.count = if w.complete { w.loaded } else { w.total.max(w.loaded) };
+            self.total = if w.complete { w.total } else { self.count };
+            self.duration = if w.complete { w.duration } else { 0. };
+            self.refresh_list_len(old, self.display_len());
         }
-        // A refreshed snapshot of the same folder can shrink without changing its title.
-        // Do not let a previously loaded page spill past the new count.
-        let old=self.parts.len(self.total);
-        self.total=w.total;
-        let new=self.parts.len(self.total);self.refresh_list_len(old,new);
         self.pending.remove(&w.offset);
         self.failed.remove(&w.offset);
         if self.pages.len() >= 5
@@ -221,6 +246,7 @@ pub struct Library {
     recent_select: Option<&'static str>,
     recent_sources: Vec<(String,String,String)>,
     detail: Option<Detail>,
+    detail_cache: playlist_cache::Cache,
     current: Option<(String, usize)>,
     nav: Flag,
     query_cancel: Flag,
@@ -273,6 +299,7 @@ impl Library {
             recent_select: None,
             recent_sources: vec![],
             detail: None,
+            detail_cache: Default::default(),
             current: None,
             nav: flag(),
             query_cancel: flag(),
@@ -425,7 +452,7 @@ impl Library {
         invalidate(&mut self.play_cancel);
         self.keep_home();
         self.pending_catalog=None;
-        self.detail = None;
+        self.keep_detail();
         self.menu = Menu::None;
     }
     fn keep_home(&mut self) {
@@ -466,7 +493,12 @@ impl Library {
         invalidate(&mut self.play_cancel);
         self.keep_home();
         self.pending_catalog=None;
-        self.detail = None;
+        if force {
+            self.detail_cache.clear();
+            self.detail = None;
+        } else {
+            self.keep_detail();
+        }
         self.error.clear();
         self.menu = Menu::None;
         self.busy = true;
@@ -497,6 +529,7 @@ impl Library {
                     }
                     Ok(Err(e)) if s.home.is_some() => s.notice(e.to_string(), true, cx),
                     Ok(Ok(lib)) => {
+                        s.detail_cache.retain_context(lib.playlist_cache_context().as_deref());
                         s.error = lib.error.clone().unwrap_or_default();
                         s.home = Some(Arc::new(lib));
                         s.load_saved(twilight_core::NcmShelf::Albums,cx);
@@ -520,6 +553,8 @@ impl Library {
             cx.notify();
             return;
         }
+        self.detail_cache.clear();
+        self.detail = None;
         self.load(Some(id), false, cx)
     }
     pub fn back(&mut self, cx: &mut Context<Self>) -> bool {
@@ -538,7 +573,7 @@ impl Library {
         invalidate(&mut self.nav);
         invalidate(&mut self.query_cancel);
         invalidate(&mut self.play_cancel);
-        self.detail = None;
+        self.keep_detail();
         self.menu = Menu::None;
         self.error.clear();
         self.busy = false;
@@ -578,26 +613,85 @@ impl Library {
     fn open_with_scroll(&mut self, card: Value, force: bool, scroll: Option<gpui::ListOffset>, cx: &mut Context<Self>) {
         // Associate autoplay with this navigation request; a failed or canceled open
         // must not start the next, unrelated playlist.
-        let play_first=std::mem::take(&mut self.sections.play_first);
+        let play_first = std::mem::take(&mut self.sections.play_first);
+        let Some(rt) = self.rt.clone() else { return };
+        if !self.main_recent && self.home.is_none() && self.external.is_none() { return }
+        let key = self.playlist_key(&card);
+        let background = force && self.detail.as_ref().is_some_and(|d| {
+            d.scope.is_some() && (self.main_recent || (key.is_some() && key == d.key))
+        });
+        invalidate(&mut self.nav);
+        self.menu = Menu::None;
+        self.error.clear();
+        if !background {
+            self.recent_anchor = None;
+            self.recent_select = None;
+            self.ncm.reset();
+            self.commands.clear();
+            invalidate(&mut self.play_cancel);
+            invalidate(&mut self.query_cancel);
+            self.keep_detail();
+            self.detail = Some(Detail::new(card.clone()));
+            self.detail.as_mut().unwrap().key = key.clone();
+        }
+        self.busy = !background || self.main_recent;
+        (self.signal)(Signal::Chrome);
+        cx.notify();
+        if !force && let Some(key) = &key {
+            self.detail_cache.retain_context(Some(&key.context));
+            if let Some(mut cached) = self.detail_cache.take(key) {
+                let lease = cached.scope.as_ref().unwrap().clone();
+                let f = self.nav.clone();
+                let cancel = f.clone();
+                let check = gpui_tokio::Tokio::spawn(cx, async move {
+                    rt.cached_browse_is_current(&lease.scope, &cancel).await
+                });
+                cx.spawn(async move |this, cx| {
+                    let valid = matches!(check.await, Ok(true));
+                    let _ = this.update(cx, |s, cx| {
+                        if f.load(Ordering::Acquire) { return; }
+                        if !valid {
+                            s.detail_cache.clear();
+                            s.request_detail(card, false, scroll, play_first, cx);
+                            return;
+                        }
+                        let stale = cached.loaded_at.elapsed() >= Duration::from_secs(300);
+                        if let Some(src) = &s.external {
+                            src.mark_opened(&cached.scope.as_ref().unwrap().scope);
+                        }
+                        cached.card = card.clone();
+                        s.detail = Some(cached);
+                        s.busy = false;
+                        cx.notify();
+                        if play_first { s.play_all(cx); }
+                        s.request_detail(card, stale, None, false, cx);
+                    });
+                }).detach();
+                return;
+            }
+        }
+        self.request_detail(card, force, scroll, play_first, cx);
+    }
 
+    fn request_detail(&mut self, card: Value, force: bool, scroll: Option<gpui::ListOffset>, play_first: bool, cx: &mut Context<Self>) {
         let Some(r) = self.rt.clone() else { return };
         let (home, external) = (self.home.clone(), self.external.clone());
-        let recent_opts=self.sections.recent.clone();
-        let kind=self.sections.songs.as_ref().map(|v|match v{twilight_core::NcmSongs::Liked(_)=>twilight_core::NcmSongs::Liked(force),other=>other.clone()});
-        let main_recent=self.main_recent;
-        if !main_recent && home.is_none() && external.is_none() { return }
-        let background=main_recent && force && self.detail.as_ref().is_some_and(|d|d.scope.is_some());
-        if !background {
-            self.recent_anchor=None;self.recent_select=None;
-            self.ncm.reset();self.commands.clear();invalidate(&mut self.play_cancel);
-            self.detail=Some(Detail::new(card.clone()));self.menu=Menu::None;
-        }
-        // An ordinary statistics tick replaces the immutable snapshot when ready. It is not
-        // a navigation action and must not cancel a row the user is in the middle of playing.
-        invalidate(&mut self.nav);invalidate(&mut self.query_cancel);
-        self.error.clear();
-        self.busy = true;
-        (self.signal)(Signal::Chrome);
+        let recent_opts = self.sections.recent.clone();
+        let kind = self.sections.songs.as_ref().map(|v| match v {
+            twilight_core::NcmSongs::Liked(_) => twilight_core::NcmSongs::Liked(force),
+            other => other.clone()
+        });
+        let main_recent = self.main_recent;
+        let prior = self.detail.as_ref().filter(|d| d.scope.is_some());
+        let refresh = prior.is_some() && !main_recent;
+        let order = prior.filter(|_| refresh).map(|d| d.order.clone()).unwrap_or_else(|| json!({}));
+        let expected_order = order.clone();
+        let display = prior.filter(|_| refresh).map_or(0, |d| d.list.logical_scroll_top().item_ix.saturating_sub(1));
+        let offset = display / 200 * 200;
+        let cached_pages: Vec<_> = prior.filter(|d| refresh && !d.parts.enabled)
+            .into_iter().flat_map(|d| d.pages.iter().map(|(&start, rows)| (start, rows.len()))).collect();
+        let groups = prior.filter(|d| refresh && d.parts.enabled).map(|d| d.parts.preferences());
+        let expected_groups = groups.clone();
         let f = self.nav.clone();
         let cancel = f.clone();
         let job = gpui_tokio::Tokio::spawn(cx, async move {
@@ -617,52 +711,141 @@ impl Library {
                 },
                 _ => unreachable!(),
             }};
-            Ok::<_, twilight_core::CoreError>((
-                Lease {
-                    rt: r,
-                    scope: w.scope.clone(),
-                    io: tokio::runtime::Handle::current(),
-                },
-                w, sources, revision,
-            ))
+            let lease = Lease {
+                rt: r.clone(),
+                scope: w.scope.clone(),
+                io: tokio::runtime::Handle::current(),
+            };
+            let mut parts = None;
+            let mut page = w;
+            let mut extra = Vec::new();
+            if let Some(prefs) = groups {
+                let mut rows = r.visible_browse_rows(&lease.scope, display, &order, &prefs, &cancel).await?;
+                if offset > 0 && rows.rows.is_empty() && rows.total_rows > 0 {
+                    let end = (rows.total_rows - 1) / 200 * 200;
+                    rows = r.provider_browse_rows(&lease.scope, end, &order, &prefs, &cancel).await?;
+                }
+                parts = Some(rows);
+            } else if refresh {
+                let projected = !order["query"].as_str().unwrap_or("").trim().is_empty()
+                    || order["sort"].as_str().is_some_and(|sort| sort != "default");
+                if offset != 0 || projected || display >= page.items.len()
+                    || cached_pages.iter().any(|&(start, len)| start == 0 && len > page.items.len()) {
+                    page = r.provider_browse_window(&lease.scope, offset, 200, &order, &cancel).await?;
+                }
+                if offset > 0 && page.items.is_empty() && page.total > 0 {
+                    let end = (page.total - 1) / 200 * 200;
+                    page = r.provider_browse_window(&lease.scope, end, 200, &order, &cancel).await?;
+                }
+                // Rehydrate only pages already local to the new lease, without
+                // pulling the rest of the remote playlist for comparison.
+                for (start, len) in cached_pages {
+                    if start != page.offset && start < page.total && start < page.loaded && len > 0 {
+                        extra.push(r.provider_browse_window(&lease.scope, start,
+                            len.min(page.loaded - start), &order, &cancel).await?);
+                    }
+                }
+            }
+            Ok::<_, twilight_core::CoreError>((lease, page, parts, extra, sources, revision))
         });
         cx.spawn(async move |this, cx| {
             let res = job.await;
             let _ = this.update(cx, |s, cx| {
-                if f.load(Ordering::Acquire) {
-                    return;
-                }
+                if f.load(Ordering::Acquire) { return; }
                 s.busy = false;
                 match res {
-                    Ok(Ok((lease, w, sources, revision))) => {
+                    Ok(Ok((lease, page, parts, extra, sources, revision))) => {
+                        let Some(old) = s.detail.as_ref() else { return };
+                        if refresh && (old.order != expected_order || old.selection.len() != 0
+                            || expected_groups.is_some_and(|prefs| prefs != old.parts.preferences())) {
+                            if old.selection.len() != 0 {
+                                s.notice("已保留选区，结束多选后可刷新歌单".into(), false, cx);
+                            }
+                            return;
+                        }
                         s.recent_sources = sources;
-                        s.recent_revision=revision;
-                        if let Some(d) = s.detail.as_mut() {
-                            let complete = w.complete;
-                            let prior_scroll=if background {Some(d.list.logical_scroll_top())}else{scroll};
-                            if background {*d=Detail::new(d.card.clone());}
-                            d.parts.enabled=lease.scope.provider=="bili"&&!matches!(s.sections.songs,Some(twilight_core::NcmSongs::Artist));
-                            d.scope = Some(Arc::new(lease));
-                            d.receive(w, true);
-                            if let Some(mut at)=prior_scroll {at.item_ix=at.item_ix.min(d.total);d.list.scroll_to(at);}
-                            // The Electron header reports duration for all rows, never just the first page.
-                            if d.parts.enabled {
-                                s.fetch_parts(0,cx);
-                            } else if !complete {
-                                s.fetch(0, true, cx);
+                        s.recent_revision = revision;
+                        let mut d = Detail::new(old.card.clone());
+                        d.key = old.key.clone();
+                        if refresh {
+                            d.query = old.query.clone();
+                            d.sort = old.sort;
+                            d.desc = old.desc;
+                            d.order = old.order.clone();
+                            d.parts.inherit_preferences(&old.parts);
+                        }
+                        d.parts.enabled = lease.scope.provider == "bili"
+                            && !matches!(s.sections.songs,Some(twilight_core::NcmSongs::Artist));
+                        d.scope = Some(Arc::new(lease));
+                        let need_parts = d.parts.enabled && parts.is_none();
+                        if let Some(rows) = parts {
+                            d.receive_parts(rows);
+                        } else {
+                            d.receive(page);
+                            for window in extra { d.receive(window); }
+                        }
+                        if refresh {
+                            let latest = old.list.logical_scroll_top().item_ix.saturating_sub(1);
+                            if display != latest && latest < old.parts.len(old.total)
+                                && (if d.parts.enabled { d.parts.row(latest).is_none() } else { d.row(latest).is_none() }) {
+                                // Scrolling while a refresh is pending must never
+                                // replace visible rows with a shorter prefix.
+                                return;
+                            }
+                            if !d.parts.enabled && old.total == d.total && old.count == d.count
+                                && old.more == d.more && old.loaded == d.loaded && old.pages == d.pages {
+                                d.list = old.list.clone();
+                                d.pages = std::mem::take(&mut s.detail.as_mut().unwrap().pages);
                             }
                         }
-                        if s.main_recent {s.find_recent_anchor(cx);}
-                        if play_first {s.play(0,false,false,cx)}
+                        let old = s.detail.as_ref().unwrap();
+                        if let Some(src) = &s.external { src.mark_opened(&d.scope.as_ref().unwrap().scope); }
+                        if refresh || (main_recent && old.scope.is_some()) {
+                            d.restore_position(old);
+                        } else if let Some(mut at) = scroll {
+                            at.item_ix = at.item_ix.min(d.total);
+                            d.list.scroll_to(at);
+                        } else if old.scope.is_none() {
+                            d.restore_position(old);
+                        }
+                        invalidate(&mut s.query_cancel);
+                        s.detail = Some(d);
+                        if need_parts { s.fetch_parts(0, cx); }
+                        if main_recent { s.find_recent_anchor(cx); }
+                        if play_first { s.play_all(cx); }
                     }
-                    Ok(Err(e)) => s.error = e.to_string(),
-                    Err(e) => s.error = e.to_string(),
+                    Ok(Err(e)) => s.detail_failed(e.to_string(), cx),
+                    Err(e) => s.detail_failed(e.to_string(), cx),
                 }
                 cx.notify();
             });
-        })
-        .detach();
-        cx.notify();
+        }).detach();
+    }
+    fn detail_failed(&mut self, message: String, cx: &mut Context<Self>) {
+        self.error = message;
+        let Some(lease) = self.detail.as_ref().and_then(|d| d.scope.clone()) else { return };
+        if self.main_recent { return; }
+        let f = self.nav.clone();
+        let cancel = f.clone();
+        let scope = lease.scope.clone();
+        let rt = lease.rt.clone();
+        let check = gpui_tokio::Tokio::spawn(cx, async move {
+            rt.cached_browse_is_current(&scope, &cancel).await
+        });
+        cx.spawn(async move |this, cx| {
+            if matches!(check.await, Ok(true)) { return; }
+            let _ = this.update(cx, |s, cx| {
+                if !f.load(Ordering::Acquire) && let Some(d) = &mut s.detail
+                    && d.scope.as_ref().is_some_and(|current| Arc::ptr_eq(current, &lease)) {
+                    invalidate(&mut s.query_cancel);
+                    invalidate(&mut s.play_cancel);
+                    s.commands.clear();
+                    s.detail_cache.clear();
+                    *d = Detail::new(d.card.clone());
+                    cx.notify();
+                }
+            });
+        }).detach();
     }
     fn fetch(&mut self, offset: usize, header: bool, cx: &mut Context<Self>) {
         let Some(d) = self.detail.as_mut() else {
@@ -670,7 +853,7 @@ impl Library {
         };
         let Some(lease) = &d.scope else { return };
         let off = offset / 200 * 200;
-        if (!header && (d.pages.contains_key(&off) || d.failed.contains(&off)))
+        if (!header && (d.row(offset).is_some() || d.failed.contains(&off)))
             || !d.pending.insert(off)
         {
             return;
@@ -695,14 +878,15 @@ impl Library {
                 let Some(d) = s.detail.as_mut() else { return };
                 d.pending.remove(&off);
                 match res {
-                    Ok(Ok(w)) => d.receive(w, header),
+                    Ok(Ok(w)) => d.receive(w),
                     e => {
                         d.failed.insert(off);
-                        s.error = match e {
+                        let message = match e {
                             Ok(Err(e)) => e.to_string(),
                             Err(e) => e.to_string(),
                             _ => unreachable!(),
-                        }
+                        };
+                        s.detail_failed(message, cx);
                     }
                 }
                 cx.notify();
@@ -719,7 +903,7 @@ impl Library {
         d.query = query;
         d.sort = sort;
         d.desc = desc;
-        d.order = json!({"query":d.query,"sort":sort,"direction":if desc{"desc"}else{"asc"},"complete":true});
+        d.order = json!({"query":d.query,"sort":sort,"direction":if desc{"desc"}else{"asc"}});
         self.ncm.reset();
         self.commands.clear();
         d.selection = Default::default();
@@ -730,10 +914,50 @@ impl Library {
         d.failed.clear();
         d.list.reset(1);
         d.total = 0;
+        d.loaded = 0;
+        d.more = false;
         self.error.clear();
         self.menu = Menu::None;
         if d.parts.enabled {self.fetch_parts(0,cx)}else{self.fetch(0, false, cx)};
         cx.notify();
+    }
+    fn play_all(&mut self, cx: &mut Context<Self>) {
+        self.play_collection(false, cx);
+    }
+    fn play_collection(&mut self, shuffle: bool, cx: &mut Context<Self>) {
+        let random = shuffle || self.rt.as_ref().is_some_and(|r| r.app().playback().play_mode() == twilight_core::PlaybackOrderMode::Shuffle);
+        let Some(d) = &self.detail else { return };
+        if !random || !d.more {
+            let first = if random && d.total > 1 { (uuid::Uuid::new_v4().as_u128() % d.total as u128) as usize } else { 0 };
+            self.play(first, shuffle, false, cx);
+            return;
+        }
+        let Some(lease) = d.scope.clone() else { return };
+        let mut order = d.order.clone();
+        order["complete"] = true.into();
+        invalidate(&mut self.play_cancel);
+        let f = self.play_cancel.clone();
+        let cancel = f.clone();
+        let job = gpui_tokio::Tokio::spawn(cx, async move {
+            lease.rt.provider_browse_window(&lease.scope, 0, 200, &order, &cancel).await
+        });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |s, cx| {
+                if f.load(Ordering::Acquire) { return; }
+                match result {
+                    Ok(Ok(w)) => {
+                        let Some(d) = s.detail.as_mut().filter(|d|
+                            d.scope.as_ref().is_some_and(|l| l.scope.id == w.scope.id)) else { return; };
+                        d.receive(w);
+                        s.play_collection(shuffle, cx);
+                    }
+                    Ok(Err(e)) => s.detail_failed(e.to_string(), cx),
+                    Err(e) => s.error = e.to_string(),
+                }
+                cx.notify();
+            });
+        }).detach();
     }
     fn play(&mut self, i: usize, shuffle: bool, movie: bool, cx: &mut Context<Self>) {
         let Some(d) = self.detail.as_mut() else {
@@ -754,14 +978,7 @@ impl Library {
         let keep_lease=lease.clone();
         let r = lease.rt.clone();
         let scope = lease.scope.clone();
-        let mut order = d.order.clone();
-        let shuffle = if shuffle && d.sort != "default" {
-            order["sort"] = "random".into();
-            order["seed"] = (uuid::Uuid::new_v4().as_u128() as u32).into();
-            false
-        } else {
-            shuffle
-        };
+        let order = d.order.clone();
         d.selected = Some(i);
         self.menu = Menu::None;
         self.error.clear();

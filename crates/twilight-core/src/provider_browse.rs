@@ -156,6 +156,8 @@ pub struct ProviderBrowseWindow {
     pub positions: Vec<usize>,
     pub offset: usize,
     pub total: usize,
+    /// False when the provider has more pages but has not supplied an exact total yet.
+    pub total_known: bool,
     pub loaded: usize,
     pub complete: bool,
     pub duration: f64,
@@ -163,6 +165,8 @@ pub struct ProviderBrowseWindow {
 #[derive(Debug, Clone)]
 pub struct ProviderBrowseRows {
     pub rows: Vec<Value>,
+    pub loaded: usize,
+    pub complete: bool,
     pub offset: usize,
     pub total_rows: usize,
     pub filtered_total: usize,
@@ -397,8 +401,11 @@ impl TwilightRuntime {
             .as_str()
             .ok_or_else(|| CoreError::Conflict(crate::i18n::pick(locale, "音源未打开", "Audio source is not open").into()))?
             .into();
+        // Opening the scope has already read a provider page. Do not wait for
+        // more network round trips just to fill a 200-row UI window.
+        let first = session["loaded"].as_u64().unwrap_or(0).clamp(1, 200) as usize;
         let result = self
-            .provider_browse_window(&scope, 0, 200, &json!({}), cancel)
+            .provider_browse_window(&scope, 0, first, &json!({}), cancel)
             .await;
         if result.is_err() {
             let _ = self.close_provider_browse(&scope).await;
@@ -416,16 +423,29 @@ impl TwilightRuntime {
         let mut q = json!({"id":scope.id,"offset":offset,"limit":limit});
         copy_options(ordering, &mut q);
         let mut v = self.browse_call(scope, "browse.page", q, cancel).await?;
+        let loaded = v["loaded"].as_u64().unwrap_or(0) as usize;
+        let complete = v["complete"] == true;
+        let total_known = v["total"].is_number() || complete;
+        let total = v["filteredTotal"]
+            .as_u64()
+            .map(|n| n as usize)
+            .unwrap_or(loaded);
         Ok(ProviderBrowseWindow {
             scope: scope.clone(),
             items: serde_json::from_value(v["items"].take())?,
             positions: serde_json::from_value(v["positions"].take())?,
             offset,
-            total: v["filteredTotal"].as_u64().unwrap_or(0) as usize,
-            loaded: v["loaded"].as_u64().unwrap_or(0) as usize,
-            complete: v["complete"] == true,
+            total,
+            total_known,
+            loaded,
+            complete,
             duration: v["duration"].as_f64().unwrap_or(0.),
         })
+    }
+    /// Verify both the live account and ownership of the retained session. A
+    /// non-empty snapshot always has row zero locally, including after filters.
+    pub async fn cached_browse_is_current(&self, scope: &ProviderBrowse, cancel: &AtomicBool) -> bool {
+        self.provider_browse_window(scope, 0, 1, &json!({}), cancel).await.is_ok()
     }
     /// Project the complete filtered session into video groups and 20-part pages.
     /// Returned track indices remain indices in browse.page, not display rows.
@@ -443,11 +463,27 @@ impl TwilightRuntime {
         let mut result = self.browse_call(scope, "browse.rows", query, cancel).await?;
         Ok(ProviderBrowseRows {
             rows: serde_json::from_value(result["rows"].take())?,
+            loaded: result["loaded"].as_u64().unwrap_or(0) as usize,
+            complete: result["complete"] == true,
             offset,
             total_rows: result["totalRows"].as_u64().unwrap_or(0) as usize,
             filtered_total: result["filteredTotal"].as_u64().unwrap_or(0) as usize,
             duration: result["duration"].as_f64().unwrap_or(0.),
         })
+    }
+    /// Groups can compress hundreds of source tracks into one visible row. Advance
+    /// the source cursor only until the requested display row exists.
+    pub async fn visible_browse_rows(
+        &self, scope: &ProviderBrowse, display: usize, order: &Value, groups: &Value,
+        cancel: &AtomicBool,
+    ) -> CoreResult<ProviderBrowseRows> {
+        let mut query = order.clone();
+        query["complete"] = false.into();
+        loop {
+            let rows = self.provider_browse_rows(scope, display / 200 * 200, &query, groups, cancel).await?;
+            if rows.complete || display < rows.total_rows { return Ok(rows); }
+            self.provider_browse_window(scope, rows.loaded, 1, &json!({}), cancel).await?;
+        }
     }
     /// Locate in the complete filtered snapshot, without selecting a row or changing playback.
     pub async fn locate_browse_track(&self, scope:&ProviderBrowse, id:&str, ordering:&Value, cancel:&AtomicBool)->CoreResult<Option<usize>> {
@@ -709,7 +745,7 @@ impl TwilightRuntime {
         let meta=meta.to_string();
         tokio::task::spawn_blocking(move || {
             let mut rows = BufReader::new(file).lines();
-            let mode=if shuffle{PlaybackOrderMode::Shuffle}else if history.is_some() && expected.play_mode!=PlaybackOrderMode::Heart {expected.play_mode}else{PlaybackOrderMode::Sequential};
+            let mode=if shuffle{PlaybackOrderMode::Shuffle}else if expected.play_mode!=PlaybackOrderMode::Heart {expected.play_mode}else{PlaybackOrderMode::Sequential};
             let order=if mode==PlaybackOrderMode::Shuffle{QueueOrder::Shuffle}else{QueueOrder::Original};
             app.playback().play_prepared_list(&expected,&cancel,mode,|db|{
                 let read=|_:usize|{
@@ -738,7 +774,7 @@ if cancel.load(Ordering::Acquire) {
                 if let Some((revision,_))=history{
                     twilight_db::queue::create_recent_query_queue(db,delivered,selected_ordinal,order,crate::playback::to_queue_play_mode(mode),revision,&meta,read)
                 }else{
-                    twilight_db::queue::create_browse_queue(db,delivered,selected_ordinal,order,&meta,read)
+                    twilight_db::queue::create_browse_queue_with_mode(db,delivered,selected_ordinal,order,crate::playback::to_queue_play_mode(mode),&meta,read)
                 }
                 })
         })

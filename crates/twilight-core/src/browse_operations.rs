@@ -65,6 +65,9 @@ impl TwilightRuntime {
 
     /// Append full ordered history ranges; only prime the first item if append starts playback.
     pub async fn append_recent_selection(&self,scope:&ProviderBrowse,sel:&BrowseSelection,cancel:Arc<AtomicBool>)->CoreResult<usize> {
+        self.enqueue_browse_selection(scope,sel,false,cancel).await
+    }
+    pub async fn enqueue_browse_selection(&self,scope:&ProviderBrowse,sel:&BrowseSelection,next:bool,cancel:Arc<AtomicBool>)->CoreResult<usize> {
         let before=self.app.playback().snapshot();
         let empty=before.window.as_ref().and_then(|w|w.current.as_ref()).is_none();
         let rows=self.collect_browse_tracks(scope,sel,&cancel).await?;
@@ -83,7 +86,7 @@ impl TwilightRuntime {
         self.browse_anchor(scope,sel,&cancel).await?;
         let count=items.len();let app=self.app.clone();
         tokio::task::spawn_blocking(move||{
-            app.playback().insert_saved_member_items(&items,false,&before,&cancel)?;
+            app.playback().insert_saved_member_items(&items,next,&before,&cancel)?;
             app.playback().save_playback_session(app.settings().snapshot().playback_resume_mode)
         }).await.map_err(|e|CoreError::Conflict(e.to_string()))??;
         Ok(count)
@@ -242,6 +245,13 @@ impl TwilightRuntime {
         let ids = [id.clone()];
         tokio::select! {biased;_=cancellation(cancel)=>Err(CoreError::Conflict(crate::i18n::pick(self.app.resolved_locale(), "操作已取消", "Operation cancelled").into())),r=pm.invoke_provider(&p.plugin_id,"ncm","isTrackLiked",&ids,None)=>Ok(r?.as_bool().unwrap_or(false))}
     }
+    pub async fn playlist_selection_snapshots(&self, scope:&ProviderBrowse, sel:&BrowseSelection, cancel:&AtomicBool) -> CoreResult<Vec<Value>> {
+        self.browse_anchor(scope,sel,cancel).await?;
+        let staged=self.browse_stage(scope,sel,false,cancel).await?;
+        self.browse_anchor(scope,sel,cancel).await?;
+        Ok(read_rows(staged.file).collect::<twilight_db::DbResult<Vec<Value>>>()?)
+    }
+
     pub async fn browse_menu_info(
         &self,
         scope: &ProviderBrowse,
@@ -344,20 +354,21 @@ impl TwilightRuntime {
                 })
                 .await
                 .map_err(|e| CoreError::Conflict(e.to_string()))??;
+                let skipped = count.saturating_sub(added);
                 Ok(BrowseReceipt::Notice(if added == 0 {
                     crate::i18n::pick(
                         locale,
-                        "所选歌曲已在聚合歌单中",
-                        "Selected tracks are already in the aggregate playlist",
+                        "所选歌曲已在歌单中",
+                        "Selected tracks are already in the playlist",
                     )
                     .into()
                 } else {
                     match locale {
                         crate::i18n::AppLocale::ZhCn => {
-                            format!("已将 {added} 首歌曲加入聚合歌单")
+                            format!("已将 {added} 首歌曲加入歌单，跳过重复 {skipped} 首")
                         }
                         crate::i18n::AppLocale::EnUs => {
-                            format!("Added {added} track(s) to aggregate playlist")
+                            format!("Added {added} track(s) to playlist; skipped {skipped} duplicate(s)")
                         }
                     }
                 }))

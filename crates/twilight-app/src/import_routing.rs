@@ -64,6 +64,16 @@ impl TwilightDesktopApp {
                 }
                 self.open_saved_playlist(id, !from_detail, cx);
             }
+            Signal::Changed => self.refresh_playlist_shelf(cx),
+            Signal::Pick(members, moving, count) => {
+                if self.shared.lock().is_ok_and(|state| {
+                    state.imported_id.as_ref() == Some(&members.playlist_id)
+                }) {
+                    self.open_playlist_picker(
+                        crate::playlist_picker::Input::Imported(members, moving, count), cx,
+                    );
+                }
+            }
             Signal::Playing => {
                 if let Some(r) = self.runtime.clone() {
                     self.refresh_playback(&r, cx)

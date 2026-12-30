@@ -86,7 +86,7 @@ impl Library {
                 "play",
                 disabled,
                 Some(Rc::new(
-                    cx.listener(|s, _, _, cx| s.play(0, false, false, cx)),
+                    cx.listener(|s, _, _, cx| s.play_all(cx)),
                 )),
             ),
             stage::button(
@@ -95,23 +95,7 @@ impl Library {
                 "随机",
                 "arrow-right-arrow-left",
                 disabled,
-                Some(Rc::new(cx.listener(|s, _, _, cx| {
-                    if let Some(d) = &s.detail {
-                        let total = if d.sort == "default" {
-                            d.total.min(200)
-                        } else {
-                            usize::from(d.total > 0)
-                        };
-                        if total > 0 {
-                            s.play(
-                                (uuid::Uuid::new_v4().as_u128() % total as u128) as usize,
-                                true,
-                                false,
-                                cx,
-                            );
-                        }
-                    }
-                }))),
+                Some(Rc::new(cx.listener(|s, _, _, cx| s.play_collection(true, cx)))),
             ),
         ];
         if matches!(self.sections.songs, Some(twilight_core::NcmSongs::Liked(_)))
@@ -153,6 +137,11 @@ impl Library {
                 Some(Rc::new(cx.listener(|s, _, _, cx| s.toggle_downloads(cx)))),
             ));
         }
+        actions.push(stage::button(
+            "stream-batch-actions", &["stage-btn","stage-btn-ghost"],
+            if d.selection.managing {"退出批量"}else{"批量管理"}, "list-check", disabled,
+            Some(Rc::new(cx.listener(|s,_,_,cx|s.manage(cx)))),
+        ));
         let hero = stage::Hero {
             kind: kind.into(),
             title: string(&d.card, "name"),
@@ -160,7 +149,7 @@ impl Library {
             count_label: format!("{count} 首"),
             count: d.total,
             duration: d.duration,
-            description,
+            description: d.progress().unwrap_or(description),
             intro: string(&d.card, "intro"),
             cover: self.css_cover(
                 if kind == "ranking" {
@@ -225,7 +214,7 @@ impl Library {
             });
         } else {
             let mut head = stage::column();
-            if d.selection.len() > 0 {
+            if d.selection.len() > 0 || d.selection.managing {
                 head = head.child(self.css_selection(cx));
             }
             head = head.child(stage::heading(width, no_like));
@@ -260,11 +249,17 @@ impl Library {
             known.is_none() && !d.batch.failed,
             Some(Rc::new(cx.listener(|s, _, _, cx| s.batch_favorite(cx)))),
         ));
+        actions=actions
+            .child(stage::button("stream-select-all",&["stage-mini-btn"],"全选","list-check",false,Some(Rc::new(cx.listener(|s,_,_,cx|s.batch_select(false,cx))))))
+            .child(stage::button("stream-invert",&["stage-mini-btn"],"反选","list",false,Some(Rc::new(cx.listener(|s,_,_,cx|s.batch_select(true,cx))))))
+            .child(stage::button("stream-append",&["stage-mini-btn"],"加入队列","list",d.selection.len()==0,Some(Rc::new(cx.listener(|s,_,_,cx|s.enqueue_batch(false,cx))))))
+            .child(stage::button("stream-next",&["stage-mini-btn"],"下一首播放","list",d.selection.len()==0,Some(Rc::new(cx.listener(|s,_,_,cx|s.enqueue_batch(true,cx))))))
+            .child(stage::button("stream-pick",&["stage-mini-btn"],"添加到歌单","plus",d.selection.len()==0,Some(Rc::new(cx.listener(|s,_,_,cx|s.batch_pick(cx))))));
         if self.ncm_enabled() && self.active_supports("addTracksToPlaylist") {
             actions = actions.child(stage::button(
                 "stream-ncm-batch-add",
                 &["stage-mini-btn"],
-                "添加到歌单",
+                "管理网易云歌单",
                 "plus",
                 false,
                 Some(Rc::new(
@@ -419,7 +414,7 @@ impl Library {
             focus: Some(focus),
             index: i,
             id,
-            title,
+            title: if d.selection.managing {format!("{}  {title}",if selected{"☑"}else{"☐"})}else{title},
             artists,
             album: string(&track, "album"),
             duration: track["duration"].as_f64().unwrap_or(0.),

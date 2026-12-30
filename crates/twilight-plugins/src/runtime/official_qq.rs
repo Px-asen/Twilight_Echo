@@ -12,6 +12,7 @@ const LEGACY: &str = "0.3.2";
 pub(crate) const PINS: &[(&str, &str)] = &[
     (LEGACY, "4a370494f6f44d27922269ea219f011dd437a46f9ac9132a12470ca5b0abaffe"),
     ("0.4.7", "fda903c59d425393e3cd1d896f4ef777fe57505e555d1aff1cd4eb26167e8090"),
+    ("0.4.8", "2f51ed6107d421593482e9154fe443d74611428c05375632773d03fb19d5a548"),
     ("0.4.11", "3d63a4017c105e404527910b974b41be28931e2682c85af402899f75418259f7"),
 ];
 const PEM: &str = include_str!("qqmusic_device_public.pem");
