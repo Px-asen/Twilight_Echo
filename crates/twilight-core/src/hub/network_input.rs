@@ -72,6 +72,7 @@ impl CoreNetworkInputProvider {
             library_store: NetworkLibraryStore::new(&library_path),
             entries_cache: Default::default(),
             io_runtime,
+            decoder_host: std::sync::OnceLock::new(),
         }
     }
 
@@ -151,6 +152,10 @@ impl CoreNetworkInputProvider {
 
 impl InputProvider for CoreNetworkInputProvider {
     fn open(&self, source: &str) -> Option<Box<dyn SeekableInputStream>> {
+        let path = Path::new(source);
+        if path.is_absolute() && let Some(host) = self.decoder_host.get() && host.supports(path) {
+            return host.open(path).map_err(|error| warn!(%error, "decoder open failed")).ok();
+        }
         if source.starts_with("twilight-provider://audio/") {
             return self.provider_audio.get()?.open(source);
         }

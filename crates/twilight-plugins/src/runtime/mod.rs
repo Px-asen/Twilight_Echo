@@ -4,6 +4,7 @@
 pub(crate) mod abort;
 pub mod fetch_body;
 pub mod coordinator;
+pub mod filesystem;
 pub mod host_api;
 pub mod manager;
 pub(crate) mod official_bili;

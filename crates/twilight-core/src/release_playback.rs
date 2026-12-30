@@ -48,6 +48,7 @@ fn denied(locale: crate::i18n::AppLocale) -> CoreError {
     ))
 }
 fn local_file(
+    scanner: Option<&crate::LibraryScanner>,
     settings: &AppSettings,
     raw: &str,
     locale: crate::i18n::AppLocale,
@@ -66,7 +67,7 @@ fn local_file(
             denied(locale)
         }
     })?;
-    if !path.is_file() || !crate::scanner::is_supported_audio_path(&path) {
+    if !path.is_file() || !scanner.map_or_else(|| crate::scanner::is_supported_audio_path(&path), |s| s.is_supported_audio_path(&path)) {
         return Err(denied(locale));
     }
     if settings
@@ -107,16 +108,17 @@ struct LocalAudio {
 impl LocalAudio {
     #[cfg_attr(not(test), allow(dead_code))]
     fn verify(&self, settings: &AppSettings) -> CoreResult<PathBuf> {
-        self.verify_for(settings, crate::i18n::AppLocale::ZhCn)
+        self.verify_for(None, settings, crate::i18n::AppLocale::ZhCn)
     }
     fn verify_for(
         &self,
+        scanner: Option<&crate::LibraryScanner>,
         settings: &AppSettings,
         locale: crate::i18n::AppLocale,
     ) -> CoreResult<PathBuf> {
-        let path = local_file(settings, &self.raw, locale)?;
+        let path = local_file(scanner, settings, &self.raw, locale)?;
         if let Some(d) = &self.disc
-            && (local_file(settings, d, locale)? != path
+            && (local_file(scanner, settings, d, locale)? != path
                 || !path
                     .extension()
                     .is_some_and(|e| e.eq_ignore_ascii_case("iso")))
@@ -239,7 +241,7 @@ impl TwilightRuntime {
         };
         let locale = self.app.resolved_locale();
         let local = if recording { None } else if let Some(file) = local_audio_for(&track, &provider, url.as_deref(), locale)? {
-            Some((file.clone(), file.verify_for(&self.app.settings().snapshot(), locale)?))
+            Some((file.clone(), file.verify_for(Some(self.app.scanner()), &self.app.settings().snapshot(), locale)?))
         } else { None };
         let app = self.app.clone();
         tokio::task::spawn_blocking(move || {
@@ -248,7 +250,7 @@ impl TwilightRuntime {
                     return Err(twilight_db::DbError::invalid_arg("catalog source changed"));
                 }
                 if let Some((file, path)) = &local
-                    && file.verify_for(&app.settings().snapshot(), locale).ok().as_ref() != Some(path) {
+                    && file.verify_for(Some(app.scanner()), &app.settings().snapshot(), locale).ok().as_ref() != Some(path) {
                     return Err(twilight_db::DbError::invalid_arg("source permission changed"));
                 }
                 if expires.is_some_and(|at| at <= now_epoch_ms()) {
@@ -398,7 +400,8 @@ impl TwilightRuntime {
             };
             let local=if let Some(file)=local_audio_for(&track,&candidate.provider,url.as_deref(),locale)? {
                 let settings=self.app.settings().snapshot();
-                Some(tokio::task::spawn_blocking(move||file.verify_for(&settings,locale).map(|p|(file,p))).await.map_err(|e|CoreError::Conflict(e.to_string()))??)
+                let scanner = self.app.scanner().clone();
+                Some(tokio::task::spawn_blocking(move||file.verify_for(Some(&scanner), &settings,locale).map(|p|(file,p))).await.map_err(|e|CoreError::Conflict(e.to_string()))??)
             }else{None};
             if expires.is_some_and(|e|e<=now_epoch_ms()){return Err(CoreError::NotFound(crate::i18n::pick(locale, "音源播放地址已过期", "Source playback URL expired").into()))}
             Ok((item,url,expires,local))
@@ -433,7 +436,7 @@ impl TwilightRuntime {
             tokio::task::spawn_blocking(move || {
                 app.playback().play_prepared_collection(&exp, &guard, |_| {
                     if let Some((raw, path)) = local
-                        && raw.verify_for(&app.settings().snapshot(), locale).ok().as_ref() != Some(&path)
+                        && raw.verify_for(Some(app.scanner()), &app.settings().snapshot(), locale).ok().as_ref() != Some(&path)
                     {
                         return Err(twilight_db::DbError::invalid_arg(crate::i18n::pick(
                             locale,

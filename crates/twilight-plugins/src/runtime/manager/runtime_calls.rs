@@ -1,6 +1,30 @@
 use super::*;
 
 impl ActivePluginRuntime {
+    pub(super) async fn decoder_call(
+        &self,
+        decoder_id: &str,
+        method: &str,
+        args: &[Value],
+        timeout: Duration,
+    ) -> Result<Value> {
+        match &self.kind {
+            ActiveRuntimeKind::Worker(w) => {
+                let args_json = serde_json::to_string(args)?;
+                w.coordinator()
+                    .execute_scoped(RpcCircuit::Plugin, None, || {
+                        w.call_js_bridge(
+                            "__invokeDecoder",
+                            json!([decoder_id, method, args_json]),
+                            Some(timeout),
+                        )
+                    })
+                    .await
+            }
+            ActiveRuntimeKind::InProcess(i) => i.invoke_decoder_method(decoder_id, method, args).await,
+        }
+    }
+
     pub(super) fn is_alive(&self) -> bool {
         match &self.kind {
             ActiveRuntimeKind::Worker(w) => w.is_alive(),

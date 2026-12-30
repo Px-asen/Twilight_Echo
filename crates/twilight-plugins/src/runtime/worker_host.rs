@@ -1038,6 +1038,17 @@ pub(crate) fn sanitize_registrations_for_manifest(
     };
     let mut rejections = Vec::new();
 
+    for (key, reg) in regs.decoders {
+        if let Ok(mut declared) = super::host_api::declared_decoder(manifest, &key) {
+            declared.name = reg.name.clone();
+            if reg == declared {
+                sanitized.decoders.insert(key, reg);
+                continue;
+            }
+        }
+        rejections.push(format!("plugin `{}` submitted invalid decoder `{key}`", manifest.id));
+    }
+
     for (key, mut reg) in regs.providers {
         if !manifest.plugin_type.contains(&TwilightPluginType::Provider) {
             rejections.push(format!(
@@ -1265,10 +1276,16 @@ impl IsolatedPluginWorker {
 
         #[cfg(windows)]
         let job = {
-            let mem_cap = init
-                .memory_limit_bytes
-                .saturating_mul(2)
-                .max(256 * 1024 * 1024);
+            let decoder_process_cap = if init
+                .manifest
+                .plugin_type
+                .contains(&TwilightPluginType::Decoder)
+            {
+                crate::runtime::manager::DEFAULT_DECODER_PROCESS_MEMORY_LIMIT_BYTES
+            } else {
+                256 * 1024 * 1024
+            };
+            let mem_cap = init.memory_limit_bytes.saturating_mul(2).max(decoder_process_cap);
             win32::PluginWorkerJob::create(mem_cap).ok()
         };
 
@@ -2002,6 +2019,21 @@ async fn execute_reverse_host_op(
     };
 
     match op {
+        ReverseHostOp::FilesystemRead { op, path, offset, length } => {
+            state
+                .require_permission_err(TwilightPluginPermission::FilesystemRead)
+                .map_err(to_wire)?;
+            crate::runtime::filesystem::call_filesystem_async(
+                state.ctx.host_services.clone(),
+                Arc::new(state.ctx.manifest.clone()),
+                op,
+                path,
+                offset,
+                length,
+            )
+            .await
+            .map_err(to_wire)
+        }
         ReverseHostOp::PlaylistBridge { op, path } => {
             state.require_permission_err(TwilightPluginPermission::FilesystemRead).map_err(to_wire)?;
             let filesystem = state.ctx.playlist_bridge.as_ref()

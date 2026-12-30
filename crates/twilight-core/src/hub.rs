@@ -8,6 +8,7 @@
 //!   `ChromecastClient`, `RemoteHttpServer`)
 
 mod bootstrap;
+pub(crate) mod decoder;
 mod experience_host;
 mod host_services;
 mod listening_sync;
@@ -348,6 +349,7 @@ pub struct CoreNetworkInputProvider {
     library_store: NetworkLibraryStore,
     entries_cache: SyncRwLock<HashMap<String, NetworkEntry>>,
     io_runtime: Arc<IoRuntimeGuard>,
+    decoder_host: std::sync::OnceLock<Arc<decoder::PluginDecoderHost>>,
 }
 
 struct ActiveSyncGroupSession {

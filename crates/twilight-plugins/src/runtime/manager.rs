@@ -10,6 +10,8 @@ mod js_runtime;
 mod lifecycle;
 mod providers;
 mod registrations;
+mod decoder;
+pub use decoder::DecoderSession;
 mod runtime_calls;
 mod sandbox;
 mod sandbox_rpc;
@@ -58,7 +60,7 @@ use crate::runtime::worker_protocol::{
 };
 use crate::trust::hex_sha256;
 use crate::types::{
-    TwilightMediaProviderRegistration, TwilightPluginDescriptor, TwilightPluginInstallPreview,
+    TwilightDecoderRegistration, TwilightMediaProviderRegistration, TwilightPluginDescriptor, TwilightPluginInstallPreview,
     TwilightPluginManifest, TwilightPluginSource, TwilightPluginStateRecord, TwilightPluginStatus,
     TwilightPluginType, TwilightUiContribution, inspect_manifest_compatibility,
 };
@@ -79,6 +81,9 @@ use tokio::sync::{Mutex, RwLock, broadcast, oneshot};
 use tokio::task::JoinHandle;
 
 pub const DEFAULT_JS_MEMORY_LIMIT_BYTES: usize = 128 * 1024 * 1024;
+/// Decoder plugins may hold a decrypted metadata block and a read-ahead window while probing.
+pub const DEFAULT_DECODER_JS_MEMORY_LIMIT_BYTES: usize = 256 * 1024 * 1024;
+pub const DEFAULT_DECODER_PROCESS_MEMORY_LIMIT_BYTES: usize = 1024 * 1024 * 1024;
 pub const DEFAULT_JS_STACK_SIZE_BYTES: usize = 384 * 1024;
 pub const MAX_SAFE_JS_STACK_SIZE_BYTES: usize = 512 * 1024;
 pub const DEFAULT_ACTIVATION_TIMEOUT_MS: u64 = 15_000;
@@ -87,6 +92,17 @@ pub(crate) fn clamp_js_stack_size_bytes(requested: usize) -> usize {
     requested.clamp(64 * 1024, MAX_SAFE_JS_STACK_SIZE_BYTES)
 }
 pub const DEFAULT_RPC_TIMEOUT_MS: u64 = 30_000;
+
+pub fn memory_limit_for_manifest(manifest: &TwilightPluginManifest) -> usize {
+    if manifest
+        .plugin_type
+        .contains(&TwilightPluginType::Decoder)
+    {
+        DEFAULT_DECODER_JS_MEMORY_LIMIT_BYTES
+    } else {
+        DEFAULT_JS_MEMORY_LIMIT_BYTES
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -331,6 +347,7 @@ struct PluginManagerInner {
     provider_epoch: AtomicU64,
     provider_generations: RwLock<BTreeMap<String, u64>>,
     provider_order: Arc<RwLock<Vec<String>>>,
+    decoder_index: std::sync::RwLock<Vec<TwilightDecoderRegistration>>,
     ui_contributions: Arc<RwLock<BTreeMap<String, Vec<TwilightUiContribution>>>>,
     experiences_index: Arc<RwLock<BTreeMap<String, Vec<PluginExperience>>>>,
     idle_tracker: Arc<std::sync::Mutex<PluginHostIdleTracker>>,
@@ -478,6 +495,7 @@ impl PluginManager {
             provider_epoch: AtomicU64::new(1),
             provider_generations: RwLock::new(BTreeMap::new()),
             provider_order: Arc::new(RwLock::new(Vec::new())),
+            decoder_index: Default::default(),
             ui_contributions: Arc::new(RwLock::new(BTreeMap::new())),
             experiences_index: Arc::new(RwLock::new(BTreeMap::new())),
             idle_tracker: Arc::new(std::sync::Mutex::new(idle_tracker)),

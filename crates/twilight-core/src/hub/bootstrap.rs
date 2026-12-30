@@ -90,6 +90,9 @@ impl TwilightRuntime {
             ncm_gateway.clone(),
             Some(host_services),
         ));
+        let decoder_host = Arc::new(decoder::PluginDecoderHost::new(&plugin_manager, &io_runtime));
+        let _ = network_input_provider.decoder_host.set(decoder_host.clone());
+        app.scanner().attach_decoder_host(decoder_host);
         let qishui_auth = plugin_manager.qishui_auth().clone();
 
         let sync_groups_catalog_path = config

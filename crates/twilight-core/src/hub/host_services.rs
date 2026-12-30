@@ -19,6 +19,10 @@ pub(super) fn create(
 }
 
 impl HostServices for TwilightRuntimeHostServices {
+    fn decoder_library_roots(&self) -> Vec<PathBuf> {
+        self.app.settings().shared_snapshot().library_folders.iter().map(PathBuf::from).collect()
+    }
+
     fn official_ncm_login(
         &self,
         cancel: tokio::sync::oneshot::Receiver<()>,

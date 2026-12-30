@@ -4,7 +4,7 @@ export const TAE_DSP_PLUGIN_ABI_VERSION_V2 = 2 as const
 
 export type NativeDspChannelLayout = 'mono' | 'stereo' | '5.1' | '7.1'
 
-export type TwilightPluginType = 'provider' | 'tool' | 'ui' | 'theme' | 'dsp'
+export type TwilightPluginType = 'provider' | 'tool' | 'ui' | 'theme' | 'dsp' | 'decoder'
 
 export type TwilightPluginPermission =
   | 'network'
@@ -51,6 +51,46 @@ export interface TwilightPluginManifest {
   signature?: unknown
   /** Optional serial Android provider entry. Desktop continues to use main/binary. */
   androidRuntime?: TwilightAndroidPluginRuntime
+}
+
+export interface TwilightDecoderContribution {
+  id: string
+  name?: string
+  extensions: string[]
+  magic?: string[]
+  priority?: number
+}
+
+export interface TwilightDecoderMetadata {
+  title?: string
+  artist?: string
+  album?: string
+  durationMs: number
+  sampleRate?: number
+  bitDepth?: number
+  channels?: number
+  bitrate?: number
+  albumArtist?: string
+  trackNumber?: number
+  discNumber?: number
+  genre?: string
+}
+
+export interface TwilightDecoderRegistration extends TwilightDecoderContribution {
+  probe(path: string): Promise<{
+    format: string
+    metadata: TwilightDecoderMetadata
+    cover?: { mime: string; data: number[] }
+  }>
+  open(path: string): Promise<{ handleId: string | number; size: number }>
+  /** Return standard base64 or a byte view, from the logical stream at position. */
+  readAt(handleId: string | number, position: number, length: number): Promise<string | Uint8Array>
+  close(handleId: string | number): void | Promise<void>
+}
+
+export interface TwilightFilesystemApi {
+  stat(path: string): Promise<{ size: number }>
+  readRange(path: string, offset: number, length: number): Promise<Uint8Array>
 }
 
 /** API v4: isolated, packaged page, panel or sidebar interface. No preload or Node access. */
@@ -1403,6 +1443,12 @@ export interface TwilightApi {
   events: TwilightEventsApi
   player: TwilightPlayerApi
   providers: TwilightProvidersApi
+  /** Local format decoder registration (requires plugin type `decoder`). */
+  decoders?: {
+    register(registration: TwilightDecoderRegistration): Promise<void>
+  }
+  /** Bounded access to user-authorized library files (requires `filesystem:read`). */
+  files?: TwilightFilesystemApi
   ui: TwilightUiApi
   themes: TwilightThemesApi
   /** Host-owned dynamic island window (requires `ui:inject`). */

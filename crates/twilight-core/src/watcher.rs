@@ -109,6 +109,7 @@ fn normalize_and_dedup_exclusions(paths: impl IntoIterator<Item = String>) -> Ve
 /// Thread-safe filesystem watcher service coordinating `notify::RecommendedWatcher`
 /// handles, debounce coalescing, exclusion filtering, and active write suppression.
 pub struct LibraryWatcherService {
+    pub(crate) scanner: Arc<std::sync::OnceLock<std::sync::Weak<crate::LibraryScanner>>>,
     debounce: Duration,
     roots: Arc<Mutex<Vec<PathBuf>>>,
     statuses: Arc<Mutex<BTreeMap<PathBuf, FolderWatchStatus>>>,
@@ -140,7 +141,9 @@ impl LibraryWatcherService {
             let _ = tx_clone.send(WatchMessage::Event(res));
         })?;
 
+        let scanner = Arc::new(std::sync::OnceLock::new());
         let handle = spawn_debounce_worker(DebounceWorkerCtx {
+            scanner: scanner.clone(),
             debounce,
             rx: raw_rx,
             roots: Arc::clone(&roots),
@@ -153,6 +156,7 @@ impl LibraryWatcherService {
         })?;
 
         Ok(Self {
+            scanner,
             debounce,
             roots,
             statuses,
@@ -335,6 +339,7 @@ impl Drop for LibraryWatcherService {
 }
 
 struct DebounceWorkerCtx {
+    scanner: Arc<std::sync::OnceLock<std::sync::Weak<crate::LibraryScanner>>>,
     debounce: Duration,
     rx: Receiver<WatchMessage>,
     roots: Arc<Mutex<Vec<PathBuf>>>,
@@ -377,6 +382,7 @@ fn spawn_debounce_worker(ctx: DebounceWorkerCtx) -> CoreResult<JoinHandle<()>> {
                     Ok(WatchMessage::Event(Ok(event))) => {
                         ingest_raw_event(
                             &event,
+                            ctx.scanner.get().and_then(std::sync::Weak::upgrade).as_deref(),
                             &ctx.roots.lock(),
                             &ctx.exclusions.lock(),
                             &ctx.suppressed.lock(),
@@ -415,6 +421,7 @@ fn spawn_debounce_worker(ctx: DebounceWorkerCtx) -> CoreResult<JoinHandle<()>> {
 
 fn ingest_raw_event(
     event: &Event,
+    scanner: Option<&crate::LibraryScanner>,
     roots: &[PathBuf],
     exclusions: &[String],
     suppressed: &HashSet<String>,
@@ -459,7 +466,7 @@ fn ingest_raw_event(
 
         let effective = if base_kind == WatchChangeKind::Reconcile {
             Some((root.clone(), WatchChangeKind::Reconcile))
-        } else if is_watchable_library_path(path) {
+        } else if is_watchable_library_path(path) || scanner.is_some_and(|s| s.is_supported_audio_path(path)) {
             Some((path.clone(), base_kind))
         } else if looks_like_directory_event(path) {
             Some((

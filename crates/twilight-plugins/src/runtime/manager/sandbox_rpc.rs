@@ -100,6 +100,30 @@ impl Drop for ActiveCtxRpcGuard<'_> {
 }
 
 impl SandboxedPluginInstance {
+    pub async fn invoke_decoder_method(
+        &self,
+        decoder_id: &str,
+        method: &str,
+        args: &[Value],
+    ) -> Result<Value> {
+        let decoder_owned = decoder_id.to_string();
+        let method_owned = method.to_string();
+        let args_json = serde_json::to_string(args)?;
+        self.coordinator
+            .execute_scoped(
+                RpcCircuit::Plugin,
+                None,
+                || async {
+                    self.call_js_bridge(
+                        "__invokeDecoder",
+                        json!([decoder_owned, method_owned, args_json]),
+                    )
+                    .await
+                },
+            )
+            .await
+    }
+
     /// Invokes a registered media provider method inside JS under RPC concurrency/circuit guards.
     pub async fn invoke_provider_method(
         &self,

@@ -157,7 +157,7 @@ impl PluginManager {
 
         let StartedPlugin {
             runtime,
-            regs,
+            mut regs,
             health_state,
             mode_label,
         } = match host_exe {
@@ -171,6 +171,10 @@ impl PluginManager {
             }
         };
 
+        let decoders = sanitize_registrations_for_manifest(&entry.manifest, PluginRuntimeRegistrations {
+            decoders: std::mem::take(&mut regs.decoders),
+            ..Default::default()
+        }).0.decoders;
         if let Err(err) = self.inner.apply_registrations(plugin_id, regs).await {
             runtime.shutdown().await;
             if plugin_id == crate::runtime::wallpaper::ID {
@@ -184,6 +188,15 @@ impl PluginManager {
             return Err(err);
         }
 
+        // Only publish activation-time routes. Late worker snapshots must not
+        // bring back a disabled decoder or invalidate an open stream.
+        {
+            let mut routes = self.inner.decoder_index.write().unwrap();
+            routes.retain(|d| d.plugin_id != plugin_id);
+            routes.extend(decoders.into_values());
+            routes.sort_by(|a, b| b.priority.cmp(&a.priority)
+                .then(a.plugin_id.cmp(&b.plugin_id)).then(a.id.cmp(&b.id)));
+        }
         let pid_opt = runtime.pid();
         self.inner
             .active_runtimes
@@ -198,7 +211,7 @@ impl PluginManager {
             rec.health_state = health_state;
             rec.pid = pid_opt;
             rec.alive = true;
-            rec.memory_limit_bytes = DEFAULT_JS_MEMORY_LIMIT_BYTES;
+            rec.memory_limit_bytes = memory_limit_for_manifest(&entry.manifest);
             rec.last_error = None;
             if was_crashed {
                 rec.restart_count = rec.restart_count.saturating_add(1);
@@ -326,7 +339,7 @@ impl PluginManager {
             external_qishui_qr_backend: self.inner.qishui_auth.has_external_qr_backend(),
             enable_qqmusic_official_login: self.inner.qishui_auth.has_qqmusic_official_sign_in()
                 || self.inner.host_services.official_qqmusic_login_available(),
-            memory_limit_bytes: DEFAULT_JS_MEMORY_LIMIT_BYTES,
+            memory_limit_bytes: memory_limit_for_manifest(&entry.manifest),
             max_stack_size_bytes: DEFAULT_JS_STACK_SIZE_BYTES,
             activation_timeout_ms: DEFAULT_ACTIVATION_TIMEOUT_MS,
             rpc_timeout_ms: DEFAULT_RPC_TIMEOUT_MS,
@@ -406,7 +419,7 @@ impl PluginManager {
             qishui_auth: self.inner.qishui_auth.clone(),
             host_services: self.inner.host_services.clone(),
             allow_loopback_http: self.inner.config.allow_loopback_http,
-            memory_limit_bytes: DEFAULT_JS_MEMORY_LIMIT_BYTES,
+            memory_limit_bytes: memory_limit_for_manifest(&entry.manifest),
             max_stack_size_bytes: DEFAULT_JS_STACK_SIZE_BYTES,
             activation_timeout: Duration::from_millis(DEFAULT_ACTIVATION_TIMEOUT_MS),
             rpc_timeout: Duration::from_millis(DEFAULT_RPC_TIMEOUT_MS),
