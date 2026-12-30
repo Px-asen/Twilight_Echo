@@ -30,6 +30,13 @@ pub struct DiscoveryContext {
     principal: Value,
 }
 impl DiscoveryContext {
+    pub fn playlist_cache_context(&self) -> Option<String> {
+        let p = self.active.as_ref()?;
+        (!self.stamp.is_empty()).then(|| {
+            json!([p.plugin_id, p.id, self.stamp, self.logged_in, self.principal]).to_string()
+        })
+    }
+
     pub fn supports(&self, m: &str) -> bool {
         self.active.as_ref().is_some_and(|p| has(p, m))
     }

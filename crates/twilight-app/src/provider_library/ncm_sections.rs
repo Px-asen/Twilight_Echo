@@ -183,7 +183,7 @@ impl Library {
         invalidate(&mut self.nav);
         invalidate(&mut self.play_cancel);
         invalidate(&mut self.query_cancel);
-        self.detail = None;
+        self.keep_detail();
         self.menu = Menu::None;
         self.error.clear();
         self.busy = false;

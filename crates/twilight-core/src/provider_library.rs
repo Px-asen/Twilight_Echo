@@ -69,6 +69,14 @@ pub struct ProviderLibrary {
     context: String,
 }
 impl ProviderLibrary {
+    /// In-memory key only. Keep the principal separate from the plugin's storage epoch.
+    pub fn playlist_cache_context(&self) -> Option<String> {
+        let p = self.active.as_ref()?;
+        (self.logged_in && self.error.is_none() && !self.context.is_empty()).then(|| {
+            json!([p.plugin_id, p.id, self.context, self.account()]).to_string()
+        })
+    }
+
     pub fn active_supports(&self, method: &str) -> bool {
         self.logged_in
             && self

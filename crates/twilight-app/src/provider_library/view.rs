@@ -333,7 +333,29 @@ impl Render for Library {
                         if ix == 0 {
                             s.header(&p, w, cx)
                         } else {
-                            if s.detail.as_ref().unwrap().parts.enabled {
+                            let Some(d) = &s.detail else { return div().into_any_element() };
+                            let i = ix - 1;
+                            if !d.parts.enabled && d.row(i).is_none() {
+                                let page = i / 200 * 200;
+                                if d.failed.contains(&page) {
+                                    return row().id(("retry-page", i)).h(px(64.)).justify_center()
+                                        .cursor_pointer().role(gpui::Role::Button).aria_label("重新加载歌曲")
+                                        .child(ink("加载失败，点击重试", 14., p.primary, true))
+                                        .on_click(cx.listener(move |s, _, _, cx| {
+                                            if let Some(d) = &mut s.detail { d.failed.remove(&page); }
+                                            s.error.clear();
+                                            s.fetch(i, false, cx);
+                                            cx.notify();
+                                        })).into_any_element();
+                                }
+                                if i == d.total && d.more {
+                                    s.fetch(i, false, cx);
+                                    return row().h(px(64.)).justify_center()
+                                        .child(ink("正在加载更多歌曲…", 14., p.fg_muted, false))
+                                        .into_any_element();
+                                }
+                            }
+                            if d.parts.enabled {
                                 match s.detail.as_ref().unwrap().parts.row(ix-1) {
                                     Some(super::part_groups::PartRow::Track{index,..})=>s.track(index,&p,w,cx),
                                     Some(other)=>s.part_group(other,ix-1,&p,w,cx),

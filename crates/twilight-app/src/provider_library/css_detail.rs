@@ -86,7 +86,7 @@ impl Library {
                 "play",
                 disabled,
                 Some(Rc::new(
-                    cx.listener(|s, _, _, cx| s.play(0, false, false, cx)),
+                    cx.listener(|s, _, _, cx| s.play_all(cx)),
                 )),
             ),
             stage::button(
@@ -95,23 +95,7 @@ impl Library {
                 "随机",
                 "arrow-right-arrow-left",
                 disabled,
-                Some(Rc::new(cx.listener(|s, _, _, cx| {
-                    if let Some(d) = &s.detail {
-                        let total = if d.sort == "default" {
-                            d.total.min(200)
-                        } else {
-                            usize::from(d.total > 0)
-                        };
-                        if total > 0 {
-                            s.play(
-                                (uuid::Uuid::new_v4().as_u128() % total as u128) as usize,
-                                true,
-                                false,
-                                cx,
-                            );
-                        }
-                    }
-                }))),
+                Some(Rc::new(cx.listener(|s, _, _, cx| s.play_collection(true, cx)))),
             ),
         ];
         if matches!(self.sections.songs, Some(twilight_core::NcmSongs::Liked(_)))
@@ -160,7 +144,7 @@ impl Library {
             count_label: format!("{count} 首"),
             count: d.total,
             duration: d.duration,
-            description,
+            description: d.progress().unwrap_or(description),
             intro: string(&d.card, "intro"),
             cover: self.css_cover(
                 if kind == "ranking" {

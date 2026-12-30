@@ -9,6 +9,12 @@ pub(super) struct Source {
     opened: Arc<parking_lot::Mutex<Option<String>>>,
 }
 impl Source {
+    pub(super) fn playlist_cache_context(&self) -> Option<String> {
+        self.context.playlist_cache_context()
+    }
+    pub(super) fn mark_opened(&self, scope: &ProviderBrowse) {
+        *self.opened.lock() = Some(scope.id.clone());
+    }
     pub(super) fn active(
         &self,
     ) -> Option<&twilight_core::twilight_plugins::types::TwilightMediaProviderRegistration> {
@@ -74,7 +80,7 @@ impl Source {
         force: bool,
         cancel: &AtomicBool,
     ) -> twilight_core::CoreResult<ProviderBrowseWindow> {
-        let page = if let Some(
+        if let Some(
             kind @ (twilight_core::NcmSongs::Album | twilight_core::NcmSongs::Artist),
         ) = kind
         {
@@ -85,11 +91,7 @@ impl Source {
         } else {
             rt.open_discovery_card(&self.context, card, force, cancel)
                 .await
-        }?;
-        if !cancel.load(Ordering::Acquire) {
-            *self.opened.lock() = Some(page.scope.id.clone());
         }
-        Ok(page)
     }
 }
 impl Library {

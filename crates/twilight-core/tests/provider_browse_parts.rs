@@ -9,7 +9,7 @@ async fn complete_part_projection_keeps_queue_indices_after_page_200() {
     let plugins = temp.path().join("plugins");
     let plugin = plugins.join("com.example.parts");
     fs::create_dir_all(&plugin).unwrap();
-    fs::write(plugin.join("plugin.json"),json!({"id":"com.example.parts","version":"1.0.0","name":"Parts fixture","description":"Complete projection fixture","author":"Twilight QA","license":"MIT","main":"index.mjs","type":["provider"],"permissions":["library:read"],"engines":{"twilightEcho":">=0.20.0"},"apiVersion":4}).to_string()).unwrap();
+    fs::write(plugin.join("plugin.json"),json!({"id":"com.example.parts","version":"1.0.0","name":"Parts fixture","description":"Complete projection fixture","author":"Twilight QA","license":"MIT","main":"index.mjs","type":["provider"],"permissions":["network","library:read"],"engines":{"twilightEcho":">=0.20.0"},"apiVersion":4}).to_string()).unwrap();
     fs::write(plugin.join("index.mjs"),r#"
 export async function activate(ctx){await ctx.twilight.providers.register({id:'parts-fixture',name:'Parts',capabilities:['library','playlist'],
 async fetchPlaylistTracksPage(id,offset=0,limit=200){return{tracks:Array.from({length:Math.min(limit,411-offset)},(_,n)=>{const i=offset+n;return{id:'parts-fixture:'+i,source:'parts-fixture',sourceTrackId:String(i),title:i<410?'Part '+String(i+1).padStart(3,'0'):'Encore',artist:'Fixture',album:'Session',duration:20,...(i<410?{mediaPart:{groupId:'show',groupTitle:'410-part show',count:410,index:i+1,title:'Movement '+(i+1)}}:{})}}),total:411,hasMore:offset+limit<411,nextOffset:offset+limit}},
@@ -29,6 +29,11 @@ async getPlaybackUrl(){throw Error('Projection must not request audio')}})}
     let first=runtime.open_provider_browse(json!({"providerId":"parts-fixture","method":"fetchPlaylistTracksPage","args":["show",0,200],"paging":{"offsetArg":1,"limitArg":2}}),&cancel).await.unwrap();
     assert_eq!(first.items.len(), 200);
     assert!(!first.complete);
+    let prefix = runtime.visible_browse_rows(&first.scope, 0, &json!({}), &json!({}), &cancel).await.unwrap();
+    assert_eq!((prefix.loaded, prefix.complete, prefix.total_rows), (200, false, 1));
+    let next = runtime.visible_browse_rows(&first.scope, 1, &json!({}), &json!({}), &cancel).await.unwrap();
+    assert_eq!((next.loaded, next.complete, next.total_rows), (411, true, 2));
+    assert_eq!(next.rows[1]["index"], 410);
     let folded = runtime
         .provider_browse_rows(&first.scope, 0, &json!({}), &json!({}), &cancel)
         .await

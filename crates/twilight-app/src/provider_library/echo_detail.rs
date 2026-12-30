@@ -862,7 +862,6 @@ impl Library {
         let total = d.total;
         let disabled = self.busy || total == 0;
         let loading = total == 0 && (self.busy || !d.pending.is_empty());
-        let shuffle_span = if d.sort == "default" { total.min(200) } else { usize::from(total > 0) };
         let title = {
             let t = string(&card, "name");
             if t.trim().is_empty() { kind_label(kind).to_owned() } else { t }
@@ -892,7 +891,7 @@ impl Library {
             *n += 1;
             rise(div().child(el), k, 12.)
         };
-        let play = self.echo_pill("stream-play-all", "播放全部".into(), 0, true, !disabled, fr, mo, |s, _, cx| s.play(0, false, false, cx), w, cx);
+        let play = self.echo_pill("stream-play-all", "播放全部".into(), 0, true, !disabled, fr, mo, |s, _, cx| s.play_all(cx), w, cx);
         pills = pills.child(add(play, &mut n));
         let shuffle = self.echo_pill(
             "stream-shuffle",
@@ -902,11 +901,7 @@ impl Library {
             !disabled,
             fr,
             mo,
-            move |s, _, cx| {
-                if shuffle_span > 0 {
-                    s.play((uuid::Uuid::new_v4().as_u128() % shuffle_span as u128) as usize, true, false, cx);
-                }
-            },
+            |s, _, cx| s.play_collection(true, cx),
             w,
             cx,
         );
@@ -1004,7 +999,7 @@ impl Library {
                 if has_row {
                     s.echo_toggle(cx);
                 } else if s.detail.as_ref().is_some_and(|d| d.total > 0) && !s.busy {
-                    s.play(0, false, false, cx);
+                    s.play_all(cx);
                 }
             }))
             .child(cover_img)
@@ -1285,7 +1280,9 @@ impl Library {
         let loading = shown == 0 && (busy || !d.pending.is_empty());
         let shown = if loading { all } else { shown };
         let count_k = glide("sd-echo-count", shown as f32, 0.45, mo, w, cx);
-        let count_text = if shown == all {
+        let count_text = if let Some(progress) = d.progress() {
+            progress
+        } else if shown == all {
             format!("{} 首", grouped(count_k.round().max(0.) as u64))
         } else {
             format!("{} / {} 首", grouped(count_k.round().max(0.) as u64), grouped(all as u64))
