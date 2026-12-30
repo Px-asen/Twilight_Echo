@@ -11,9 +11,13 @@ use std::{
     time::{Duration, Instant},
 };
 pub(crate) const ID: &str = "com.twilightecho.provider.ytmusic";
-// Both archives ship the same desktop entry.
+// The first two archives ship the same desktop entry.
 const MAIN_DIGEST: &str = "395d61c1e3d37208b96afa766de3a08e53f70440eaf7b03db3a05ee7bf82f032";
-pub(crate) const PINS: &[(&str, &str)] = &[("1.0.5", MAIN_DIGEST), ("1.1.1", MAIN_DIGEST)];
+pub(crate) const PINS: &[(&str, &str)] = &[
+    ("1.0.5", MAIN_DIGEST),
+    ("1.1.1", MAIN_DIGEST),
+    ("1.1.2", "27bdbeebd162f594203eebb894d3eb0ca4f8643ba0f692903f308884732eeabf"),
+];
 
 pub(super) fn entry(m: &TwilightPluginManifest, root: &Path) -> Result<Option<Entry>> {
     let Some(&(version, digest)) = PINS.iter().find(|(v, _)| *v == m.version) else {
