@@ -263,6 +263,23 @@ pub fn run(out: PathBuf) -> anyhow::Result<()> {
                 frame(h,cx).await?;
                 shot(h,&out,"picker-result",cx)?;
                 anyhow::ensure!(personal::get_playlist_items(rt.app().db(),"imported")?.len()==408,"batch truncated");
+                press(h,"playlist-picker-confirm",false,cx).await?;
+                frame(h,cx).await?;
+                h.update(cx,|v,_,cx|v.handle_local_action(LocalPagesAction::ContextCommand("playlist:history".into()),cx))?;
+                frame(h,cx).await?;
+                shot(h,&out,"playlist-history",cx)?;
+                let key=twilight_core::twilight_db::playlist_history::list(rt.app().db())?[0].id;
+                press(h,&format!("pl-tool-{key}"),false,cx).await?;
+                for _ in 0..90 {
+                    frame(h,cx).await?;
+                    if personal::get_playlist_items(rt.app().db(),"imported")?.is_empty(){break}
+                }
+                anyhow::ensure!(personal::get_playlist_items(rt.app().db(),"imported")?.is_empty(),"undo did not restore the empty list");
+                frame(h,cx).await?;
+                h.update(cx,|v,_,cx|v.handle_local_action(LocalPagesAction::ContextCommand("playlist:edit".into()),cx))?;
+                frame(h,cx).await?;
+                shot(h,&out,"playlist-editor",cx)?;
+                press(h,"pl-tool-close",false,cx).await?;
                 return Ok(())
             }
             controls::run(h,&out,&rt,cx).await?;

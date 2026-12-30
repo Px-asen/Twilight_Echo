@@ -16,6 +16,24 @@ pub enum PlaylistMutation {
     Delete { id: String },
 }
 
+pub fn edit_details(db:&TwilightDb,id:&str,revision:i64,name:&str,description:&str,reset_cover:bool)->DbResult<()>{
+    let name=normalize_playlist_name(name)?;
+    let description=description.trim();
+    if description.chars().count()>500 {return Err(DbError::invalid_arg("歌单简介最多 500 字"))}
+    db.write(|tx|{
+        let now=now_epoch_ms();
+        let before=crate::playlist_history::capture(tx,id)?;
+        if tx.query_row("SELECT EXISTS(SELECT 1 FROM playlists WHERE id<>?1 AND name=?2 AND name<>(SELECT name FROM playlists WHERE id=?1))",params![id,name],|r|r.get::<_,bool>(0))?{
+            return Err(DbError::invalid_arg("已存在同名歌单"))
+        }
+        let saved=tx.execute("UPDATE playlists SET name=?3,description=?4,cover_ref=CASE WHEN ?5 THEN NULL ELSE cover_ref END,revision=revision+1,updated_at=?6 WHERE id=?1 AND revision=?2 AND kind IN ('manual','aggregate')",params![id,revision,name,description,reset_cover,now])?;
+        if saved!=1{return Err(DbError::invalid_arg("歌单已变化或不可编辑，请重新打开"))}
+        crate::playlist_history::record(tx,"编辑",vec![before])?;
+        bump_browse_revision_tx(tx,"playlists",now)?;
+        Ok(())
+    })
+}
+
 impl PlaylistMutation {
     pub fn source_id(&self) -> &str {
         match self {
@@ -111,7 +129,9 @@ fn apply_mutation(
             }
             PlaylistMutation::Delete{..}=>{
                 if favorites {return if preserve_default {Ok(id.to_owned())} else {Err(DbError::invalid_arg("默认收藏歌单不能删除"))};}
+                let before=crate::playlist_history::capture(tx,id)?;
                 tx.execute("DELETE FROM playlists WHERE id=?1",[id])?;
+                crate::playlist_history::record(tx,"删除",vec![before])?;
                 bump_browse_revision_tx(tx,"playlists",now)?;
                 id.to_owned()
             }

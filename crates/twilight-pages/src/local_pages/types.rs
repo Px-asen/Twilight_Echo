@@ -903,6 +903,7 @@ pub enum LocalPagesAction {
     HomeShelfQueue{album:Option<String>,track:Option<String>,revision:i64},
 
     ShelfPin { id:String, pinned:bool },
+    ShelfMove { from:String, to:String },
     PlayAggregateAll,
     EditAggregate(twilight_core::twilight_db::aggregate_view::AggregateEdit),
     AlbumRating(crate::album_rating::AlbumRatingAction),

@@ -267,13 +267,13 @@ mod tests {
                 record("ambiguous1", "D:/First/Collision.flac"), record("ambiguous2", "D:/Second/Collision.flac"),
             ]).unwrap();
             db.write(|tx| {
-                tx.execute_batch("DROP INDEX tracks_plugin_import_path; DROP INDEX tracks_plugin_import_reverse; PRAGMA user_version=21;")?;
+                tx.execute_batch("DROP TABLE playlist_history; DROP INDEX tracks_plugin_import_path; DROP INDEX tracks_plugin_import_reverse; PRAGMA user_version=21;")?;
                 Ok(())
             }).unwrap();
         }
         let db = TwilightDb::open(&path).unwrap();
         db.read(|conn| {
-            assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i32>(0))?, 22);
+            assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i32>(0))?, crate::schema::SCHEMA_VERSION);
             assert_eq!(match_path(conn, "d:/MUSIC/SAME.flac")?.as_deref(), Some("newer"));
             assert_eq!(match_path(conn, "100%_hit.flac")?.as_deref(), Some("literal"));
             assert_eq!(match_path(conn, "collision.flac")?, None);

@@ -36,6 +36,7 @@ pub struct Importer {
     credentials: [String; 3],
     country: String,
     auth_open: bool,
+    link_help: bool,
     columns_open: bool,
     mapping: Value,
     mapping_draft: bool,
@@ -73,6 +74,7 @@ impl Importer {
             credentials: Default::default(),
             country: "US".into(),
             auth_open: false,
+            link_help: false,
             columns_open: false,
             mapping: json!({}),mapping_draft:false,scroll:Default::default(),
             #[cfg(feature="visual-tests")] fixture_pick:None,
@@ -134,6 +136,7 @@ impl Importer {
         self.url.clear();
         self.name.clear();
         self.auth_open = false;
+        self.link_help = false;
         self.columns_open = false;
         self.mapping = json!({});self.mapping_draft=false;self.scroll=Default::default();
         self.playlist_index = 0;
@@ -292,7 +295,7 @@ impl Importer {
         let Some(svc) = self.svc.clone() else {
             return;
         };
-        let link = self.url.clone();
+        let link = share_link(&self.url);
         if link.trim().is_empty() {
             return;
         }
@@ -336,7 +339,7 @@ impl Importer {
 
     fn can_read_link(&self) -> bool {
         !self.source_locked() && !self.url.trim().is_empty()
-            && (self.cooldown() == 0 || self.stage["preview"]["source"]["url"] != self.url.trim())
+            && (self.cooldown() == 0 || self.stage["preview"]["source"]["url"] != share_link(&self.url))
     }
 
     fn can_cancel_read(&self) -> bool {
@@ -409,7 +412,7 @@ impl Importer {
             return;
         }
         let [access, developer, user] = std::mem::take(&mut self.credentials);
-        let link = self.url.clone();
+        let link = share_link(&self.url);
         let origin = self.credential_origin.clone();
         let country = self.country.clone();
         self.run(
@@ -494,6 +497,30 @@ impl Importer {
             },
         );
     }
+}
+
+fn share_link(input:&str)->String{
+    let text=input.trim();
+    if let Some((platform,id))=text.split_once([':', '：']) {
+        let id=id.trim();
+        if !id.is_empty() && id.len()<=20 && id.bytes().all(|v|v.is_ascii_digit()){
+            match platform.trim().to_ascii_lowercase().as_str(){
+                "qq"|"qq音乐"=>return format!("https://y.qq.com/n/ryqq/playlist/{id}"),
+                "网易云"|"网易云音乐"|"ncm"=>return format!("https://music.163.com/playlist?id={id}"),
+                _=>{}
+            }
+        }
+    }
+    let Some(start)=text.find("https://").or_else(||text.find("http://")) else{return text.to_owned()};
+    text[start..].split(|c:char|c.is_whitespace()||"，。；！？）】》」”<>".contains(c)).next().unwrap_or_default()
+        .trim_end_matches(['.',',',')',']','"']).to_owned()
+}
+
+#[test]
+fn shared_playlist_text(){
+    assert_eq!(share_link("分享《夏天》https://y.qq.com/n/ryqq/playlist/123。来自手机"),share_link("QQ：123"));
+    assert_eq!(share_link("ncm:123"),"https://music.163.com/playlist?id=123");
+    assert_eq!(share_link("123"),"123");
 }
 
 #[cfg(test)]

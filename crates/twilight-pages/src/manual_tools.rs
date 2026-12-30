@@ -391,6 +391,8 @@ pub fn detail(
         .child(div().flex().flex_wrap().items_center().gap(px(8.)).mt(px(7.))
             .child(button("playlist-play-all", l(locale, "播放全部", "Play All"), "play", Action::PlayAllTracks))
             .child(button("playlist-shuffle", l(locale, "随机播放", "Shuffle"), "random", Action::ShuffleAllTracks))
+                .child(button("playlist-edit",l(locale,"编辑歌单","Edit Playlist"),"pencil",Action::ContextCommand("playlist:edit".into())))
+                .child(button("playlist-history",l(locale,"操作记录","History"),"history",Action::ContextCommand("playlist:history".into())))
                 .child(button("playlist-manage",l(locale,"批量管理","Manage"),"list-check", Action::ContextCommand("playlist:manage".into())))
                 .child(button("playlist-group",l(locale,"合并显示同录音","Group recordings"),"list", Action::ContextCommand("playlist:group".into())))
                 .child(button("playlist-clean",l(locale,"检查重复","Find duplicates"),"search", Action::ContextCommand("playlist:clean".into())))

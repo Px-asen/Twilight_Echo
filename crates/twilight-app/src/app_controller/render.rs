@@ -443,6 +443,9 @@ impl Render for TwilightDesktopApp {
             root = root.child(self.render_shell_overlay_host(cx));
         }
         root = root.child(playback_overlay.painter());
+        if let Some(tools) = self.playlist_tools.clone() {
+            root = root.child(div().absolute().inset_0().child(tools));
+        }
         if let Some(picker) = self.playlist_picker.clone() {
             root = root.child(div().absolute().inset_0().child(picker));
         }

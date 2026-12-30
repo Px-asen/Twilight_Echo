@@ -116,6 +116,7 @@ pub struct Provider {
     pub name: String,
     pub writable: bool,
     pub can_create: bool,
+    pub can_read_tracks: bool,
     pub playlists: Vec<Value>,
     pub error: Option<String>,
     generation: u64,
@@ -162,6 +163,7 @@ impl Provider {
         let has = |method: &str| reg.supported_methods.iter().any(|m| m == method);
         let writable = has("fetchUserLibrary") && has("addTracksToPlaylist");
         let can_create = writable && has("createPlaylist");
+        let can_read_tracks = has("fetchPlaylistTracks");
         let has_account = reg.capabilities.contains(&Capability::Login) && has("checkLogin");
         let generation = rt
             .plugin_manager()
@@ -178,6 +180,7 @@ impl Provider {
             name: reg.name,
             writable,
             can_create,
+            can_read_tracks,
             playlists: Vec::new(),
             error: None,
             generation,
@@ -237,6 +240,13 @@ impl Provider {
             }
         }
         Ok(Some(p))
+    }
+    pub async fn missing_tracks(&self, rt:&TwilightRuntime, playlist:&Value, tracks:&[Value])->CoreResult<Vec<Value>> {
+        self.live(rt).await?;
+        let list = rt.plugin_manager().invoke_account_provider(&self.plugin,&self.id,self.generation,
+            "fetchPlaylistTracks",&[playlist.clone(),json!(true)]).await?;
+        let rows = list.as_array().ok_or_else(||CoreError::Conflict("无法核对目标歌单".into()))?;
+        missing(&self.id, rows, tracks, rt.app().resolved_locale())
     }
     pub async fn add_snapshots(&self,rt:&TwilightRuntime,playlist:&Value,tracks:&[Value])->CoreResult<()> {
         self.live(rt).await?;
@@ -332,4 +342,21 @@ impl Provider {
         }
         Ok(created)
     }
+}
+
+fn missing(provider:&str, rows:&[Value], tracks:&[Value], locale:crate::i18n::AppLocale) -> CoreResult<Vec<Value>> {
+    let key = |t:&Value|Target::snapshot_id(t,t["id"].as_str().unwrap_or_default(),provider,locale);
+    let present=rows.iter().map(key).collect::<CoreResult<std::collections::HashSet<_>>>()?;
+    let mut pending=Vec::new();
+    for t in tracks {
+        if !present.contains(&key(t)?) { pending.push(t.clone()); }
+    }
+    Ok(pending)
+}
+
+#[test]
+fn partial_cloud_write_keeps_only_unconfirmed_tracks() {
+    let selected=[json!({"id":"ncm:1"}),json!({"id":"ncm:2"}),json!({"id":"ncm:3"})];
+    let found=[json!({"ncmSongId":1}),json!({"ncmSongId":"3"})];
+    assert_eq!(missing("ncm",&found,&selected,crate::i18n::AppLocale::ZhCn).unwrap(), vec![selected[1].clone()]);
 }

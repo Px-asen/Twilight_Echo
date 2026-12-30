@@ -117,16 +117,22 @@ impl Members {
                 Edit::Remove => None,
                 Edit::Add(id) | Edit::Move(id) => Some(id),
             };
+            let mut before=Vec::new();
+            if !matches!(action,Edit::Add(_)){
+                before.push(crate::playlist_history::capture(tx,&self.playlist_id)?);
+            }
             let added = if let Some(target) = target {
                 if *target == self.playlist_id && matches!(action, Edit::Move(_)) {
                     return Err(DbError::invalid_arg("请选择其他目标歌单"));
                 }
+                before.push(crate::playlist_history::capture(tx,target)?);
                 crate::playlist_membership::append_tx(tx, target, &tracks, now)?
             } else {
                 0
             };
             if matches!(action, Edit::Add(_)) {
                 check()?;
+                if added>0 {crate::playlist_history::record(tx,"添加",before)?;}
                 return Ok(added);
             }
             // The source relation can hold a retired ID even though playback and
@@ -134,6 +140,7 @@ impl Members {
             let removed =
                 crate::playlist_membership::remove_tx(tx, &self.playlist_id, &source_ids, now)?;
             check()?;
+            crate::playlist_history::record(tx,if target.is_some(){"移动"}else{"移除"},before)?;
             Ok(removed)
         })
     }

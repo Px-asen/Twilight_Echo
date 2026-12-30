@@ -1015,6 +1015,26 @@ impl TwilightDesktopApp {
     }
     pub(super) fn handle_local_action(&mut self, action: LocalPagesAction, cx: &mut Context<Self>) {
         if let LocalPagesAction::ContextCommand(k)=&action
+            && matches!(k.as_str(),"playlist:history"|"playlist:edit")
+            && let Some(rt)=self.runtime.clone() {
+            let view=if k=="playlist:edit" {self.playlist_view.clone()}else{None};
+            let tools=crate::playlist_tools::Panel::open(rt,view,cx);
+            cx.subscribe(&tools,move|s,_,event:&crate::playlist_tools::Done,cx|{
+                s.playlist_tools=None;
+                if event.changed {
+                    s.refresh_playlist_shelf(cx);
+                    if s.playlist_view.is_some(){s.refresh_library_view(cx)}
+                }
+                if let Some(id)=&event.cover {
+                    s.handle_local_action(LocalPagesAction::Maintenance(twilight_pages::local_pages::MaintenanceAction::PickPlaylistCover{playlist_id:id.clone()}),cx)
+                }
+                cx.notify();
+            }).detach();
+            self.playlist_tools=Some(tools);
+            cx.notify();
+            return
+        }
+        if let LocalPagesAction::ContextCommand(k)=&action
             && let Some(view)=self.playlist_view.clone() {
             if matches!(k.as_str(),"playlist:manage"|"playlist:invert"){
                 self.local_pages.update(cx,|p,cx|{
@@ -1867,6 +1887,15 @@ impl TwilightDesktopApp {
             }
             LocalPagesAction::NavigatePage(page_id) => {
                 self.follow_local_page_link(&page_id, cx);
+            }
+            LocalPagesAction::ShelfMove{from,to}=>{
+                if self.is_tour_mode{return}
+                let Some(rt)=self.runtime.clone()else{return};
+                let q=self.event_queue.clone();
+                cx.background_executor().spawn(async move{
+                    let result=twilight_core::twilight_db::playlist_shelf::move_card(rt.app().db(),&from,&to).map_err(|e|e.to_string());
+                    push_event(&q,AppEvent::ShelfPinFinished(result));
+                }).detach();
             }
             LocalPagesAction::ShelfPin{id,pinned}=>{
                 if self.is_tour_mode{

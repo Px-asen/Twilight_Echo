@@ -8,7 +8,7 @@ use crate::error::DbResult;
 pub const TWILIGHT_APP_ID: i32 = 0x5457_5233;
 
 /// Current SQLite user schema version for `twilight.sqlite`.
-pub const SCHEMA_VERSION: i32 = 22;
+pub const SCHEMA_VERSION: i32 = 23;
 
 /// Applies WAL, mmap, cache, and integrity pragmas to a read-write connection.
 pub fn configure_writer_connection(conn: &Connection) -> DbResult<()> {
@@ -247,6 +247,15 @@ pub fn apply_schema(conn: &Connection) -> DbResult<()> {
         let tx = conn.unchecked_transaction()?;
         tx.execute_batch(crate::plugin_playlist_import::INDEX_SQL)?;
         tx.pragma_update(None, "user_version", 22)?;
+        tx.commit()?;
+    }
+    if current_version < 23 {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch("CREATE TABLE playlist_history(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, created_at INTEGER NOT NULL,
+            label TEXT NOT NULL, deleted INTEGER NOT NULL, snapshots TEXT NOT NULL CHECK(json_valid(snapshots))
+        ) STRICT;")?;
+        tx.pragma_update(None, "user_version", 23)?;
         tx.commit()?;
     }
     crate::library::upgrade_local_credit_index(conn)?;

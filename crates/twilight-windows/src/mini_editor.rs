@@ -1363,14 +1363,14 @@ impl Render for InlineMiniEditor {
                             .flex_1()
                             .gap(px(3.))
                             .child(text(
-                                l(locale, "迷你播放器显示在任务栏", "Show Mini Player in taskbar"),
+                                l(locale, "显示迷你播放器的独立任务栏图标", "Show a separate Mini Player taskbar icon"),
                                 13.,
                                 pal.text,
                             ))
                             .child(text(
                                 l(
                                     locale,
-                                    "开启后可从任务栏独立唤回迷你播放器；关闭后仅剩下悬浮小窗。",
+                            "点击任务栏图标可唤回悬浮小窗，播放控件仍显示在小窗中。",
                                     "When enabled, Mini Player can be restored from the taskbar independently; when disabled, it stays a floating window only.",
                                 ),
                                 12.,
@@ -1395,7 +1395,7 @@ impl Render for InlineMiniEditor {
                         )
                         .id("settings-mini-taskbar")
                         .role(Role::Switch)
-                        .aria_label(l(locale, "迷你播放器显示在任务栏", "Show Mini Player in taskbar"))
+                        .aria_label(l(locale, "显示迷你播放器的独立任务栏图标", "Show a separate Mini Player taskbar icon"))
                         .aria_toggled(on.into())
                         .focusable()
                         .tab_stop(true)

@@ -508,6 +508,9 @@ pub fn install_with_launch_args(
     Ok(())
 }
 
+#[cfg(windows)]
+mod tray_panel;
+
 struct DesktopSession {
     context: SessionContext,
     paths: twilight_core::AppCorePaths,
@@ -533,6 +536,8 @@ struct DesktopSession {
     #[cfg(windows)]
     taskbar_hook: Option<TaskbarWindowHook>,
     tray: SystemTrayHost,
+    #[cfg(windows)]
+    tray_panel: Option<WindowHandle<tray_panel::Panel>>,
     smtc: WindowsSmtcService,
     smtc_enabled: bool,
     playback_poll: PlaybackPoll,
@@ -630,6 +635,8 @@ impl DesktopSession {
             #[cfg(windows)]
             taskbar_hook: None,
             tray,
+            #[cfg(windows)]
+            tray_panel: None,
             smtc: WindowsSmtcService::with_default_identity(),
             smtc_enabled: false,
             playback_poll: PlaybackPoll::default(),
@@ -1905,6 +1912,8 @@ impl DesktopSession {
         let events: Vec<_> = self.tray.events().try_iter().collect();
         for event in events {
             match event {
+                #[cfg(windows)]
+                TrayEvent::PlaybackPanel => self.open_tray_panel(cx),
                 TrayEvent::Quit => self.quit(cx),
                 TrayEvent::ToggleAfterglow => {
                     let entering = self.phase == AfterglowModePhase::Inactive;
@@ -2091,6 +2100,16 @@ impl DesktopSession {
             self.restore_accelerator.as_deref().unwrap_or(AFTERGLOW_RESTORE_ACCELERATORS[0]),
             |menu| self.tray.update(menu),
         );
+        #[cfg(windows)]
+        if let Some(window)=self.tray_panel {
+            let poll=&self.playback_poll;
+            if window.update(cx,|panel,_,cx|{
+                panel.sync(&poll.tray,state.volume, runtime.artwork().revision(),||{
+                    crate::library_projection::CoverResolver::new(runtime)
+                        .playback_cover(poll.track(),poll.snapshot.as_ref(),twilight_core::ArtworkSize::Grid)
+                },cx)
+            }).is_err(){self.tray_panel=None;}
+        }
     }
 
     fn taskbar_event(&mut self, event: TaskbarEvent, cx: &mut Context<Self>) {

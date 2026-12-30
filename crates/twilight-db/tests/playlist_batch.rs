@@ -11,6 +11,60 @@ use twilight_db::{
 fn track(id: &str, source: &str) -> Value {
     json!({"id":id,"source":source,"title":"Coast","artist":"Meridian Ensemble","album":"Bay","duration":20,"filePath":if source=="local"{"C:/Music/coast.flac"}else{""},"fileName":"Coast.flac"})
 }
+
+#[test]
+fn details_are_fenced_and_order_survives_undo() {
+    use twilight_db::{
+        playlist_history, playlist_lifecycle::edit_details, playlist_shelf::move_card,
+    };
+    let db = TwilightDb::open_in_memory().unwrap();
+    let a = list(&db, "a", &[track("test:a", "test")]);
+    let b = list(&db, "b", &[track("test:b", "test")]);
+    let version = view(&db, &a).playlist.revision;
+    edit_details(&db, &a, version, "New", "Description", true).unwrap();
+    assert!(edit_details(&db, &a, version, "Wrong", "", false).is_err());
+    save(
+        &db,
+        &Target::Existing(a.clone()),
+        &[track("test:c", "test")],
+        None,
+        false,
+    )
+    .unwrap();
+    let key = playlist_history::list(&db).unwrap()[0].id;
+    assert!(move_card(&db, &a, &b).unwrap());
+    let order = |id: &str| {
+        serde_json::from_str::<Value>(&view(&db, id).playlist.metadata_json).unwrap()["shelfOrder"]
+            .as_i64()
+            .unwrap()
+    };
+    let pos = order(&a);
+    assert_ne!(order(&b), pos);
+    playlist_history::restore(&db, key).unwrap();
+    assert_eq!(order(&a), pos);
+    assert_eq!(view(&db, &a).playlist.description, "Description");
+}
+
+#[test]
+fn imported_failures_are_filtered_before_paging_and_manual_bindings_survive() {
+    let db = TwilightDb::open_in_memory().unwrap();
+    db.write(|tx|{
+        tx.execute("INSERT INTO playlists(id,name,kind,created_at,updated_at) VALUES('p','Original','imported',1,1)",[])?;
+        for i in 0..205 {
+            let state=match i{201|202=>"network",203=>"ambiguous",204=>"missing",_=>"local"};
+            let mut e=json!({"entryId":i.to_string(),"resolution":{"state":state},"original":{"title":"Song"}});
+            if i==202 {e["manualBinding"]=json!({"id":"test:a"});}
+            tx.execute("INSERT INTO playlist_items(playlist_id,position,entry_id,track_id,added_at,external_entry_json) VALUES('p',?1,?2,?2,1,?3)",rusqlite::params![i,i.to_string(),e.to_string()])?;
+        }
+        Ok(())
+    }).unwrap();
+    let page = |filter: &str| {
+        twilight_db::external_import::detail(&db, &json!({"id":"p","sort":filter})).unwrap()
+    };
+    assert_eq!(page("failed")["total"], 2);
+    assert_eq!(page("unmatched")["rows"][0]["entryId"], "203");
+    assert_eq!(page("playlist")["retryIds"], json!(["201", "204"]));
+}
 fn view(db: &TwilightDb, id: &str) -> PlaylistSnapshot {
     open_playlist(db, id, &Default::default()).unwrap()
 }
@@ -99,6 +153,53 @@ fn move_rolls_back_and_preserves_occurrences() {
     );
     assert_eq!(view(&db, &id).entry_ids.as_ref(), &initial.entry_ids[..1]);
     assert_eq!(view(&db, &dest).entry_ids.len(), 1);
+    let action = twilight_db::playlist_history::list(&db).unwrap()[0].id;
+    twilight_db::playlist_history::restore(&db, action).unwrap();
+    assert_eq!(view(&db, &id).entry_ids, initial.entry_ids);
+    assert_eq!(view(&db, &dest).entry_ids.len(), 1);
+}
+#[test]
+fn a_later_change_blocks_both_halves_of_a_move() {
+    use twilight_db::playlist_history::*;
+    let db = TwilightDb::open_in_memory().unwrap();
+    let a = self::list(&db, "Source", &[track("test:a", "test")]);
+    let b = self::list(&db, "Destination", &[track("test:b", "test")]);
+    let selection = Members::capture(&db, &view(&db, &a), 0, &[]).unwrap();
+    let to = Target::Existing(b.clone());
+    save(
+        &db,
+        &to,
+        &selection.snapshots().unwrap(),
+        Some(&selection),
+        true,
+    )
+    .unwrap();
+    let key = list(&db).unwrap()[0].id;
+    save(&db, &to, &[track("test:c", "test")], None, false).unwrap();
+    assert!(restore(&db, key).is_err());
+    assert_eq!(get_playlist_items(&db, &a).unwrap().len(), 0);
+    assert_eq!(get_playlist_items(&db, &b).unwrap().len(), 3);
+}
+#[test]
+fn recycle_restores_each_occurrence_once() {
+    use twilight_db::{playlist_history, playlist_lifecycle::*};
+    let db = TwilightDb::open_in_memory().unwrap();
+    let id = list(
+        &db,
+        "Night",
+        &[track("test:a", "test"), track("test:b", "test")],
+    );
+    let initial = view(&db, &id);
+    mutate_playlist(&db, &PlaylistMutation::Delete { id: id.clone() }, None).unwrap();
+    let key = playlist_history::list(&db)
+        .unwrap()
+        .iter()
+        .find(|v| v.deleted)
+        .unwrap()
+        .id;
+    playlist_history::restore(&db, key).unwrap();
+    assert_eq!(view(&db, &id).entry_ids, initial.entry_ids);
+    assert!(playlist_history::restore(&db, key).is_err());
 }
 #[test]
 fn cleanup_keeps_other_versions_and_refuses_stale_preview() {

@@ -85,8 +85,8 @@ impl Picker {
             };
             let cancel = Arc::new(AtomicBool::new(false));
             let browse = match &input {
-                Input::Browse(scope,_)=>Some(scope.clone()),
-                _=>None,
+                Input::Browse(scope, _) => Some(scope.clone()),
+                _ => None,
             };
             if clean.is_none() {
                 let db = rt.app().db().clone();
@@ -239,6 +239,31 @@ impl Picker {
                 self.creating = false;
                 self.name.clear()
             }
+            if let Some(p) = self.cloud.clone().filter(|p| p.can_read_tracks)
+                && let Some(id) = p
+                    .playlists
+                    .iter()
+                    .find(|x| format!("remote:{}", x["id"]) == key)
+                    .map(|x| x["id"].clone())
+            {
+                let rows = self.tracks.clone();
+                let rt = self.rt.clone();
+                let target = key.clone();
+                let task = gpui_tokio::Tokio::spawn(cx, async move {
+                    p.missing_tracks(&rt, &id, &rows)
+                        .await
+                        .map(|v| rows.len() - v.len())
+                });
+                cx.spawn(async move |weak, cx| {
+                    if let Ok(Ok(count)) = task.await {
+                        let _ = weak.update(cx, |s, cx| {
+                            s.hits.insert(target, count);
+                            cx.notify()
+                        });
+                    }
+                })
+                .detach();
+            }
             self.checked.insert(key);
         }
         cx.notify();
@@ -338,16 +363,16 @@ impl Picker {
         let moving = self.moving;
         let total = parts.len();
         self.status = "正在保存…".into();
-        let scope=self.browse.clone();
-        let flag=self.cancel.clone();
+        let scope = self.browse.clone();
+        let flag = self.cancel.clone();
         cx.notify();
         cx.spawn(async move |weak, cx| {
             for (i, job) in parts.into_iter().enumerate() {
-                let browse=scope.clone();
+                let browse = scope.clone();
                 let runtime = rt.clone();
                 let source = members.clone();
                 let request = job.clone();
-                let cancel=flag.clone();
+                let cancel = flag.clone();
                 if weak
                     .update(cx, |s, cx| {
                         s.status = format!("正在处理 {}/{} · {}", i + 1, total, job.name);
@@ -359,7 +384,9 @@ impl Picker {
                 }
                 let handle = cx.update(|cx| {
                     gpui_tokio::Tokio::spawn(cx, async move {
-                        if let Some(scope)=browse && !runtime.cached_browse_is_current(&scope,&cancel).await {
+                        if let Some(scope) = browse
+                            && !runtime.cached_browse_is_current(&scope, &cancel).await
+                        {
                             anyhow::bail!("音源或账号已变化，请重新选择");
                         }
                         let db = runtime.app().db();
@@ -368,15 +395,41 @@ impl Picker {
                             Write::Saved(target) => {
                                 let (_, added) =
                                     db::save(db, target, rows, source.as_deref(), moving)?;
-                                Ok::<_, anyhow::Error>((added, rows.len() - added, 0))
+                                Ok::<_, anyhow::Error>((added, rows.len() - added, 0, None))
                             }
                             Write::Cloud(p, id) => {
-                                p.add_snapshots(&runtime, id, rows).await?;
-                                Ok((0, 0, rows.len()))
+                                if !p.can_read_tracks {
+                                    p.add_snapshots(&runtime, id, rows).await?;
+                                    return Ok((0, 0, rows.len(), None));
+                                }
+                                let pending = p.missing_tracks(&runtime, id, rows).await?;
+                                let skipped = rows.len() - pending.len();
+                                if pending.is_empty() {
+                                    return Ok((0, skipped, 0, None));
+                                }
+                                let write = p.add_snapshots(&runtime, id, &pending).await;
+                                let (missing, reason) =
+                                    match p.missing_tracks(&runtime, id, &pending).await {
+                                        Ok(v) => (
+                                            v,
+                                            write
+                                                .err()
+                                                .map(|e| e.to_string())
+                                                .unwrap_or_else(|| "平台尚未确认".into()),
+                                        ),
+                                        Err(e) => (pending, format!("结果未确认：{e}")),
+                                    };
+                                let confirmed = rows.len() - skipped - missing.len();
+                                Ok((
+                                    confirmed,
+                                    skipped,
+                                    0,
+                                    (!missing.is_empty()).then_some((missing, reason)),
+                                ))
                             }
                             Write::Clean(view, ids) => {
                                 db::clean(db, view, ids)?;
-                                Ok((ids.len(), 0, 0))
+                                Ok((ids.len(), 0, 0, None))
                             }
                         }
                     })
@@ -387,7 +440,16 @@ impl Picker {
                     .and_then(|v| v.map_err(|e| e.to_string()));
                 let _ = weak.update(cx, |s, cx| {
                     match result {
-                        Ok((added, skipped, submitted)) => {
+                        Ok((added, skipped, submitted, remaining)) => {
+                            if let Some((rows, reason)) = remaining {
+                                s.problems.push((
+                                    Job {
+                                        rows: Arc::new(rows),
+                                        ..job
+                                    },
+                                    reason,
+                                ))
+                            }
                             s.added += added;
                             s.skipped += skipped;
                             s.submitted += submitted
@@ -415,7 +477,7 @@ impl Picker {
                             )
                         } else {
                             format!(
-                                "新增 {} · 跳过 {} · 云端提交 {} · 失败 {failed}",
+                                "新增 {} · 跳过 {} · 仅提交 {} · 待重试 {failed}",
                                 s.added, s.skipped, s.submitted
                             )
                         };
@@ -574,7 +636,10 @@ impl Render for Picker {
                         body = body.child(row(
                             format!("remote:{}", item["id"]),
                             name.into(),
-                            "云端".into(),
+                            self.hits
+                                .get(&format!("remote:{}", item["id"]))
+                                .map(|n| format!("已有 {n} 首"))
+                                .unwrap_or_else(|| "云端".into()),
                         ));
                         shown += 1;
                     }
@@ -593,6 +658,19 @@ impl Render for Picker {
         } else {
             for (job, err) in &self.problems {
                 body = body.child(div().py(px(6.)).child(format!("{}：{}", job.name, err)));
+                if matches!(job.write, Write::Cloud(..)) {
+                    for track in job.rows.iter() {
+                        body = body.child(
+                            div().text_color(p.fg_muted).child(
+                                track["title"]
+                                    .as_str()
+                                    .or_else(|| track["id"].as_str())
+                                    .unwrap_or("未知歌曲")
+                                    .to_owned(),
+                            ),
+                        );
+                    }
+                }
             }
         }
         let count = self.checked.len() + usize::from(self.creating && !self.name.trim().is_empty());

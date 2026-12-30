@@ -34,6 +34,7 @@ mod lyric_deck;
 pub mod provider_library;
 #[cfg(feature="full")]
 mod playlist_picker;
+mod playlist_tools;
 #[cfg(feature="full")]
 pub mod cloud_library;
 #[cfg(feature="full")]

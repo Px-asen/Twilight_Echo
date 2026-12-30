@@ -519,6 +519,8 @@ impl Board {
                     w,
                     cx,
                 ))
+                .child(action_pill("pl-history",l(locale,"操作记录","History"),false,
+                    Some(LocalPagesAction::ContextCommand("playlist:history".into())), Mark::Import,tn,mo,&view.actions,w,cx))
                 .child(action_pill(
                     "pl-import-ext-btn",
                     l(locale, "导入外部歌单", "Import Playlist"),
@@ -949,9 +951,9 @@ impl Board {
             );
         let card = div().on_children_prepainted(move |b, _, cx| twilight_ui::audit::record(card_id.clone(), b, cx)).child(card);
 
-        // Pin (aggregates only) and delete, over the cover's top-right corner.
+        // Pin and delete, over the cover's top-right corner.
         let mut controls = div().absolute().top(px(10.)).right(px(10.)).flex().gap(px(6.));
-        if p.is_aggregate {
+        {
             let (zh, en) = if p.pinned { ("取消置顶", "Unpin") } else { ("置顶", "Pin") };
             controls = controls.child(self.corner_button(
                 view,
@@ -979,8 +981,12 @@ impl Board {
         let pick = p.id.clone();
         let track = track_hover(&state);
         let surface_id = format!("pl-surface-{}", p.id);
+        let reorder=view.actions.clone();
+        let to=p.id.clone();
         let surface = div()
             .id(SharedString::from(surface_id.clone()))
+            .on_drag(crate::playlist_shelf::CardDrag(p.id.clone(),p.title.clone()),|d,_,_,cx|cx.new(|_|d.clone()))
+            .on_drop(move|d:&crate::playlist_shelf::CardDrag,_,_|reorder.dispatch(&LocalPagesAction::ShelfMove{from:d.0.clone(),to:to.clone()}))
             .relative()
             .w_full()
             .min_w_0()

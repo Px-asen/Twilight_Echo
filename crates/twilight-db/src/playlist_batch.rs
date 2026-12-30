@@ -110,6 +110,11 @@ pub fn save(
             let key=track["id"].as_str().filter(|k|!k.is_empty()).ok_or_else(||DbError::invalid_arg("歌曲缺少标识"))?;
             if seen.insert(key.to_owned()){unique.push(track.clone());}
         }
+        let mut before=Vec::new();
+        if moving && let Some(m)=members {
+            before.push(crate::playlist_history::capture(tx,&m.playlist_id)?);
+        }
+        before.push(crate::playlist_history::capture(tx,&id)?);
         let added=append_tx(tx,&id,&unique,now)?;
         if moving {
             let m=members.ok_or_else(||DbError::invalid_arg("无法移动来源歌曲"))?;
@@ -117,6 +122,9 @@ pub fn save(
             remove_entries(tx,&m.playlist_id,m.tracks.iter().map(|r|r.item.entry_id.as_str()),now)?;
         }
         tx.execute("UPDATE playlists SET metadata_json=json_set(metadata_json,'$.lastAddedAt',?2) WHERE id=?1",params![id,now])?;
+        if added>0 || moving {
+            crate::playlist_history::record(tx,if moving{"移动"}else{"添加"},before)?;
+        }
         Ok((id,added))
     })
 }
@@ -201,11 +209,13 @@ pub fn clean(db: &TwilightDb, view: &PlaylistSnapshot, selected: &HashSet<String
     db.write(|tx| {
         validate_snapshot(tx, view)?;
         editable(tx, &view.playlist.id)?;
+        let before=crate::playlist_history::capture(tx,&view.playlist.id)?;
         remove_entries(
             tx,
             &view.playlist.id,
             selected.iter().map(String::as_str),
             now_epoch_ms(),
-        )
+        )?;
+        crate::playlist_history::record(tx,"清理重复",vec![before])
     })
 }

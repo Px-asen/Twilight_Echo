@@ -179,6 +179,14 @@ impl gpui::Render for ShelfTip {
     }
 }
 
+#[derive(Clone)]
+pub(crate) struct CardDrag(pub String,pub String);
+impl gpui::Render for CardDrag {
+    fn render(&mut self,_:&mut Window,_:&mut Context<Self>)->impl IntoElement{
+        div().bg(gpui::rgb(0x26292d)).text_color(gpui::white()).px(px(14.)).py(px(9.)).rounded(px(8.)).child(self.1.clone())
+    }
+}
+
 #[derive(gpui::IntoElement)]
 struct CardActions {
     item: PlaylistCardItem,
@@ -243,7 +251,7 @@ impl RenderOnce for CardActions {
             .flex()
             .flex_col()
             .gap(px(4.))
-            .when(p.is_aggregate, |d| {
+            .map(|d| {
                 let (zh, en) = if p.pinned {
                     ("取消置顶", "Unpin")
                 } else {

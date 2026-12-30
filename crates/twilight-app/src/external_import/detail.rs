@@ -587,7 +587,7 @@ impl Detail {
             .filter_map(Value::as_i64)
             .sum::<i64>();
         let running = self.page["progress"]["running"] == true;
-        let pending = ["pending", "login", "network", "rate-limit", "cancelled"]
+        let pending = ["login", "network", "rate-limit", "cancelled"]
             .iter()
             .map(|k| n(k))
             .sum::<i64>();
@@ -650,9 +650,9 @@ impl Detail {
                             ))
                             .child(label(
                                 format!(
-                                    "{all} 首    本地 {}    流媒体 {}    待处理 {pending}",
-                                    n("local"),
-                                    n("streaming")
+                                    "{all} 首    已匹配 {}    未匹配 {}    失败 {pending}",
+                                    n("local")+n("streaming"),
+                                    n("missing")+n("ambiguous")+n("pending")
                                 ),
                                 13.,
                                 p.fg_muted,
@@ -684,6 +684,13 @@ impl Detail {
                                             }
                                         },
                                     ))
+                                    .when(!running && self.page["retryIds"].as_array().is_some_and(|v|!v.is_empty()),|d|
+                                        d.child(button("detail-retry-failed","重试失败和缺失项",false,!self.pending,p,cx,|s,cx|{
+                                            let entries=s.page["retryIds"].clone();
+                                            if entries.as_array().is_some_and(|v|!v.is_empty()){
+                                                s.cmd("match",json!({"entries":entries}),false,cx)
+                                            }
+                                        })))
                                     .child(button(
                                         "detail-rematch",
                                         if running {
@@ -1012,6 +1019,8 @@ impl Render for Detail {
             self.sort.clone(),
             [
                 ("playlist", "原始顺序"),
+                ("unmatched","仅未匹配"),
+                ("failed","仅失败"),
                 ("title", "按歌名"),
                 ("artist", "按艺术家"),
                 ("album", "按专辑"),

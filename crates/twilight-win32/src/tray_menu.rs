@@ -364,6 +364,8 @@ pub fn build_tray_menu_entries(state: &TrayMenuState) -> Vec<TrayMenuEntry> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrayEvent {
+    #[cfg(windows)]
+    PlaybackPanel,
     ToggleAfterglow,
     RestoreMainWindow,
     Previous,

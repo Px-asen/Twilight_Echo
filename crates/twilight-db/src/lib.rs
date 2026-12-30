@@ -62,6 +62,7 @@ pub mod playlist_lifecycle;
 pub mod playlist_order;
 pub mod playlist_membership;
 pub mod playlist_batch;
+pub mod playlist_history;
 pub mod manual_members;
 mod manual_resolution;
 pub mod manual_documents;
