@@ -7,7 +7,7 @@ use std::{
     collections::{HashMap, HashSet},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 use twilight_core::{
@@ -16,14 +16,20 @@ use twilight_core::{
     twilight_db::{manual_members::Members, playlist_batch as db, playlist_view::PlaylistSnapshot},
 };
 use twilight_ui::{ActiveThemeState, BohrInput};
+#[cfg(all(test, windows))]
+mod tests;
 
 pub enum Input {
     Tracks(Vec<Value>),
     Members(Arc<Members>, bool),
+    Imported(Arc<Members>, bool, usize),
     Browse(ProviderBrowse, BrowseSelection),
     Clean(Arc<PlaylistSnapshot>),
 }
-pub struct Closed(pub bool);
+pub struct Closed {
+    pub complete: bool,
+    pub changed: bool,
+}
 impl EventEmitter<Closed> for Picker {}
 
 #[derive(Clone)]
@@ -38,7 +44,20 @@ struct Job {
     write: Write,
     rows: Arc<Vec<Value>>,
 }
+impl Job {
+    fn count(&self) -> usize {
+        match &self.write {
+            Write::Clean(_, ids) => ids.len(),
+            _ => self.rows.len(),
+        }
+    }
+}
 pub struct Picker {
+    unmatched: usize,
+    checking: HashSet<String>,
+    check_failed: HashSet<String>,
+    progress: Arc<AtomicUsize>,
+    total: usize,
     rt: Arc<TwilightRuntime>,
     members: Option<Arc<Members>>,
     moving: bool,
@@ -72,11 +91,14 @@ impl Drop for Picker {
 impl Picker {
     pub fn open(rt: Arc<TwilightRuntime>, input: Input, cx: &mut gpui::App) -> Entity<Self> {
         cx.new(|cx: &mut Context<Self>| {
-            let moving = matches!(input, Input::Members(_, true));
-            let members = if let Input::Members(m, _) = &input {
-                Some(m.clone())
-            } else {
-                None
+            let (members, moving, unmatched) = match &input {
+                Input::Imported(m, moving, total) => (
+                    Some(m.clone()),
+                    *moving,
+                    total.saturating_sub(m.tracks.len()),
+                ),
+                Input::Members(m, moving) => (Some(m.clone()), *moving, 0),
+                _ => (None, false, 0),
             };
             let clean = if let Input::Clean(view) = &input {
                 Some(view.clone())
@@ -117,7 +139,7 @@ impl Picker {
                             db::duplicates(db, &v)?,
                         ));
                     }
-                    Input::Members(m, _) => m.snapshots()?,
+                    Input::Members(m, _) | Input::Imported(m, ..) => m.snapshots()?,
                     Input::Tracks(rows) => rows,
                     Input::Browse(scope, sel) => {
                         runtime
@@ -165,6 +187,11 @@ impl Picker {
                 rt,
                 members,
                 moving,
+                unmatched,
+                checking: Default::default(),
+                check_failed: Default::default(),
+                progress: Default::default(),
+                total: 0,
                 clean,
                 browse,
                 duplicates: vec![],
@@ -232,6 +259,71 @@ impl Picker {
         })
         .detach();
     }
+    // Only visible destinations enter preflight. A completed request repaints the
+    // viewport, so scrolling or filtering never leaves a stale queue of reads.
+    fn preflight(&mut self, key: String, cx: &mut Context<Self>) {
+        if self.busy
+            || self.complete
+            || !self.problems.is_empty()
+            || self.checking.len() >= 2
+            || self.hits.contains_key(&key)
+            || self.check_failed.contains(&key)
+            || self.checking.contains(&key)
+        {
+            return;
+        }
+        let Some(provider) = self
+            .cloud
+            .clone()
+            .filter(|p| p.writable && p.can_read_tracks)
+        else {
+            return;
+        };
+        let Some(id) = provider
+            .playlists
+            .iter()
+            .find(|v| format!("remote:{}", v["id"]) == key)
+            .map(|v| v["id"].clone())
+        else {
+            return;
+        };
+        self.checking.insert(key.clone());
+        let rows = self.tracks.clone();
+        let rt = self.rt.clone();
+        let p = provider.clone();
+        let task = gpui_tokio::Tokio::spawn(cx, async move {
+            let result = p.missing_tracks(&rt, &id, &rows).await.ok()?;
+            p.is_current(&rt).await.then_some(rows.len() - result.len())
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await.ok().flatten();
+            let _ = weak.update(cx, |s, cx| {
+                s.checking.remove(&key);
+                if !s.busy
+                    && !s.complete
+                    && s.problems.is_empty()
+                    && s.cloud.as_ref().is_some_and(|p| p.same_account(&provider))
+                {
+                    if let Some(count) = result {
+                        s.hits.insert(key, count);
+                    } else {
+                        s.check_failed.insert(key);
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+    fn cloud_note(&self, key: &str, readable: bool) -> String {
+        match self.hits.get(key) {
+            Some(&n) if n == self.tracks.len() => "已全部包含".into(),
+            Some(n) => format!("已有 {n} 首"),
+            None if !readable => "不支持查重".into(),
+            None if self.check_failed.contains(key) => "查重失败".into(),
+            None => "正在查重…".into(),
+        }
+    }
     fn toggle(&mut self, key: String, cx: &mut Context<Self>) {
         if !self.checked.remove(&key) {
             if self.moving {
@@ -239,32 +331,11 @@ impl Picker {
                 self.creating = false;
                 self.name.clear()
             }
-            if let Some(p) = self.cloud.clone().filter(|p| p.can_read_tracks)
-                && let Some(id) = p
-                    .playlists
-                    .iter()
-                    .find(|x| format!("remote:{}", x["id"]) == key)
-                    .map(|x| x["id"].clone())
-            {
-                let rows = self.tracks.clone();
-                let rt = self.rt.clone();
-                let target = key.clone();
-                let task = gpui_tokio::Tokio::spawn(cx, async move {
-                    p.missing_tracks(&rt, &id, &rows)
-                        .await
-                        .map(|v| rows.len() - v.len())
-                });
-                cx.spawn(async move |weak, cx| {
-                    if let Ok(Ok(count)) = task.await {
-                        let _ = weak.update(cx, |s, cx| {
-                            s.hits.insert(target, count);
-                            cx.notify()
-                        });
-                    }
-                })
-                .detach();
+            self.checked.insert(key.clone());
+            if key.starts_with("remote:") {
+                self.check_failed.remove(&key);
+                self.preflight(key, cx);
             }
-            self.checked.insert(key);
         }
         cx.notify();
     }
@@ -315,13 +386,19 @@ impl Picker {
 
     fn close(&self, cx: &mut Context<Self>) {
         if !self.busy {
-            cx.emit(Closed(
-                self.complete || self.added + self.submitted + self.skipped > 0,
-            ))
+            cx.emit(Closed {
+                complete: self.complete,
+                changed: self.complete || self.added + self.submitted + self.skipped > 0,
+            })
         }
     }
+    fn retry_new(&self) -> bool {
+        self.problems
+            .iter()
+            .any(|(job, _)| matches!(job.write, Write::Saved(db::Target::New(_))))
+    }
     fn confirm(&mut self, cx: &mut Context<Self>) {
-        if !self.ready || self.busy {
+        if !self.ready || self.busy || (self.retry_new() && self.name.trim().is_empty()) {
             return;
         }
         if self.complete {
@@ -331,12 +408,23 @@ impl Picker {
         let jobs = if self.problems.is_empty() {
             self.jobs()
         } else {
-            self.problems.drain(..).map(|(j, _)| j).collect()
+            self.problems
+                .drain(..)
+                .map(|(mut j, _)| {
+                    if let Write::Saved(db::Target::New(name)) = &mut j.write {
+                        *name = self.name.trim().to_owned();
+                        j.name = name.clone();
+                    }
+                    j
+                })
+                .collect()
         };
         if jobs.is_empty() {
             return;
         }
         self.busy = true;
+        self.total = jobs.iter().map(Job::count).sum();
+        let mut processed = 0;
         let mut parts = Vec::new();
         for j in jobs {
             if matches!(j.write, Write::Cloud(..)) {
@@ -347,7 +435,7 @@ impl Picker {
                     .filter(|t| seen.insert(t["id"].clone()))
                     .cloned()
                     .collect::<Vec<_>>();
-                self.skipped += j.rows.len() - rows.len();
+                processed += j.rows.len() - rows.len();
                 for chunk in rows.chunks(200) {
                     parts.push(Job {
                         rows: Arc::new(chunk.to_vec()),
@@ -358,11 +446,40 @@ impl Picker {
                 parts.push(j)
             }
         }
+        self.skipped += processed;
+        self.progress = Arc::new(AtomicUsize::new(processed));
+        let progress = self.progress.clone();
         let rt = self.rt.clone();
         let members = self.members.clone();
         let moving = self.moving;
         let total = parts.len();
         self.status = "正在保存…".into();
+        let watch = progress.clone();
+        cx.spawn(async move |weak, cx| {
+            let mut shown = 0;
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(60))
+                    .await;
+                if !weak
+                    .update(cx, |s, cx| {
+                        if !s.busy || !Arc::ptr_eq(&s.progress, &watch) {
+                            return false;
+                        }
+                        let n = watch.load(Ordering::Relaxed);
+                        if n != shown {
+                            shown = n;
+                            cx.notify();
+                        }
+                        true
+                    })
+                    .unwrap_or(false)
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
         let scope = self.browse.clone();
         let flag = self.cancel.clone();
         cx.notify();
@@ -373,9 +490,11 @@ impl Picker {
                 let source = members.clone();
                 let request = job.clone();
                 let cancel = flag.clone();
+                let meter = progress.clone();
+                let end = processed + job.count();
                 if weak
                     .update(cx, |s, cx| {
-                        s.status = format!("正在处理 {}/{} · {}", i + 1, total, job.name);
+                        s.status = format!("正在处理 · {}", job.name);
                         cx.notify()
                     })
                     .is_err()
@@ -393,8 +512,14 @@ impl Picker {
                         let rows = &request.rows;
                         match &request.write {
                             Write::Saved(target) => {
-                                let (_, added) =
-                                    db::save(db, target, rows, source.as_deref(), moving)?;
+                                let (_, added) = db::save_with_progress(
+                                    db,
+                                    target,
+                                    rows,
+                                    source.as_deref(),
+                                    moving,
+                                    &|n| meter.store(processed + n, Ordering::Relaxed),
+                                )?;
                                 Ok::<_, anyhow::Error>((added, rows.len() - added, 0, None))
                             }
                             Write::Cloud(p, id) => {
@@ -404,6 +529,7 @@ impl Picker {
                                 }
                                 let pending = p.missing_tracks(&runtime, id, rows).await?;
                                 let skipped = rows.len() - pending.len();
+                                meter.store(processed + skipped, Ordering::Relaxed);
                                 if pending.is_empty() {
                                     return Ok((0, skipped, 0, None));
                                 }
@@ -438,6 +564,8 @@ impl Picker {
                     .await
                     .map_err(|e| e.to_string())
                     .and_then(|v| v.map_err(|e| e.to_string()));
+                processed = end;
+                progress.store(processed, Ordering::Relaxed);
                 let _ = weak.update(cx, |s, cx| {
                     match result {
                         Ok((added, skipped, submitted, remaining)) => {
@@ -459,22 +587,11 @@ impl Picker {
                     if i + 1 == total {
                         s.busy = false;
                         s.complete = s.problems.is_empty();
-                        let failed = s
-                            .problems
-                            .iter()
-                            .map(|(j, _)| match &j.write {
-                                Write::Clean(_, ids) => ids.len(),
-                                _ => j.rows.len(),
-                            })
-                            .sum::<usize>();
+                        let failed = s.problems.iter().map(|(j, _)| j.count()).sum::<usize>();
                         s.status = if s.clean.is_some() {
                             format!("已清理 {} 条 · 失败 {failed} 条", s.added)
                         } else if s.moving && s.complete {
-                            format!(
-                                "已移动 {} 首，其中目标已有 {} 首",
-                                s.tracks.len(),
-                                s.skipped
-                            )
+                            format!("已移动 {} 首，去重 {} 首", s.tracks.len(), s.skipped)
                         } else {
                             format!(
                                 "新增 {} · 跳过 {} · 仅提交 {} · 待重试 {failed}",
@@ -523,7 +640,18 @@ impl Render for Picker {
             let hover = p.primary_soft;
             {
                 let audit_key = format!("pl-pick:{key}");
-                div().on_children_prepainted(move |b, _, cx| {
+                let check = key.starts_with("remote:")
+                    && self.cloud.as_ref().is_some_and(|p| p.can_read_tracks)
+                    && !self.hits.contains_key(&key)
+                    && !self.check_failed.contains(&key)
+                    && !self.checking.contains(&key)
+                    && self.checking.len() < 2;
+                let dest = key.clone();
+                let weak = cx.weak_entity();
+                div().on_children_prepainted(move |b, w, cx| {
+                    if check && b.iter().any(|r| r.intersects(&w.content_mask().bounds)) {
+                        let _ = weak.update(cx, |s, cx| s.preflight(dest.clone(), cx));
+                    }
                     twilight_ui::audit::record(audit_key.clone(), b, cx)
                 })
             }
@@ -542,8 +670,16 @@ impl Render for Picker {
             .hover(move |s| s.bg(hover))
             .child(
                 div()
-                    .text_color(if checked { p.primary } else { p.fg_muted })
-                    .child(if checked { "☑" } else { "☐" }),
+                    .size(px(17.))
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(if checked { p.primary } else { p.fg_muted })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(checked, |d| {
+                        d.bg(p.primary).text_color(p.on_accent).child("✓")
+                    }),
             )
             .child(div().min_w_0().flex_1().truncate().child(label))
             .child(div().text_size(px(12.)).text_color(p.fg_muted).child(note))
@@ -636,10 +772,10 @@ impl Render for Picker {
                         body = body.child(row(
                             format!("remote:{}", item["id"]),
                             name.into(),
-                            self.hits
-                                .get(&format!("remote:{}", item["id"]))
-                                .map(|n| format!("已有 {n} 首"))
-                                .unwrap_or_else(|| "云端".into()),
+                            self.cloud_note(
+                                &format!("remote:{}", item["id"]),
+                                provider.can_read_tracks,
+                            ),
                         ));
                         shown += 1;
                     }
@@ -657,8 +793,23 @@ impl Render for Picker {
             }
         } else {
             for (job, err) in &self.problems {
-                body = body.child(div().py(px(6.)).child(format!("{}：{}", job.name, err)));
-                if matches!(job.write, Write::Cloud(..)) {
+                let state = if matches!(job.write, Write::Cloud(..)) {
+                    "待确认"
+                } else {
+                    "未写入"
+                };
+                body = body.child(div().py(px(6.)).text_color(p.danger).child(format!(
+                    "{} · {} 首{}：{}",
+                    job.name,
+                    job.count(),
+                    state,
+                    err.trim_start_matches("invalid argument: ")
+                )));
+                if let Write::Clean(_, ids) = &job.write {
+                    for d in self.duplicates.iter().filter(|d| ids.contains(&d.entry)) {
+                        body = body.child(div().text_color(p.fg_muted).child(d.label.clone()));
+                    }
+                } else {
                     for track in job.rows.iter() {
                         body = body.child(
                             div().text_color(p.fg_muted).child(
@@ -674,9 +825,13 @@ impl Render for Picker {
             }
         }
         let count = self.checked.len() + usize::from(self.creating && !self.name.trim().is_empty());
-        let enabled =
-            !self.busy && self.ready && (count > 0 || self.complete || !self.problems.is_empty());
-        let action = if self.complete {
+        let enabled = !self.busy
+            && self.ready
+            && (!self.retry_new() || !self.name.trim().is_empty())
+            && (count > 0 || self.complete || !self.problems.is_empty());
+        let action = if self.busy {
+            "处理中…".into()
+        } else if self.complete {
             "完成".into()
         } else if !self.problems.is_empty() {
             "重试失败项".into()
@@ -689,7 +844,7 @@ impl Render for Picker {
         };
         let size = w.viewport_size();
         let height = if self.complete || self.busy {
-            px(186.)
+            px(218.)
         } else {
             px(500.)
         };
@@ -729,6 +884,14 @@ impl Render for Picker {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(title),
                     )
+                    .when(self.unmatched > 0, |d| {
+                        d.child(
+                            div()
+                                .text_color(p.fg_muted)
+                                .text_size(px(13.))
+                                .child(format!("{} 首未匹配，保留在导入副本中", self.unmatched)),
+                        )
+                    })
                     .when(!frozen, |d| {
                         d.child(
                             div()
@@ -779,7 +942,7 @@ impl Render for Picker {
                                 }),
                         )
                     })
-                    .when(self.creating && !frozen, |d| {
+                    .when((self.creating && !frozen) || self.retry_new(), |d| {
                         d.child(
                             BohrInput::new("playlist-picker-name", self.name.clone())
                                 .placeholder("歌单名称")
@@ -793,6 +956,23 @@ impl Render for Picker {
                         )
                     })
                     .child(body)
+                    .when(self.busy, |d| {
+                        let done = self.progress.load(Ordering::Relaxed);
+                        d.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(12.))
+                                .child(
+                                    div().flex_1().rounded_full().bg(p.subtle_bg).child(
+                                        div().h(px(6.)).rounded_full().bg(p.primary).w(
+                                            gpui::relative(done as f32 / self.total.max(1) as f32),
+                                        ),
+                                    ),
+                                )
+                                .child(format!("{done} / {} 首", self.total)),
+                        )
+                    })
                     .when(!self.status.is_empty(), |d| {
                         d.child(
                             div()

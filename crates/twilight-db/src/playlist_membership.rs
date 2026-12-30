@@ -186,9 +186,15 @@ pub(crate) fn append_tx(
     tracks: &[Value],
     now: i64,
 ) -> DbResult<usize> {
+    append_with_progress(tx, id, tracks, now, &|_| {})
+}
+
+pub(crate) fn append_with_progress(
+    tx: &Transaction<'_>, id: &str, tracks: &[Value], now: i64, progress: &dyn Fn(usize),
+) -> DbResult<usize> {
     let (kind, favorites) = kind(tx, id)?;
     if kind == "imported" {
-        return crate::queue_external_playlist::append_many_tx(tx, id, tracks, now);
+        return crate::queue_external_playlist::append_with_progress(tx, id, tracks, now, progress);
     }
     if !matches!(kind.as_str(), "manual" | "aggregate") {
         return Err(DbError::invalid_arg("请选择可写歌单"));
@@ -206,7 +212,7 @@ pub(crate) fn append_tx(
     let mut added = Vec::new();
     let mut count = 0;
     let mut changed = false;
-    for v in tracks {
+    for (index,v) in tracks.iter().enumerate() {
         let tid = v["id"]
             .as_str()
             .filter(|s| !s.is_empty())
@@ -237,6 +243,7 @@ pub(crate) fn append_tx(
                 added.push(v.clone());
             }
         }
+        progress(index+1);
     }
     if favorites && changed {
         publish_favorites(tx, &before, &added, now)?;

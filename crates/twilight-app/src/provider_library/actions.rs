@@ -342,7 +342,7 @@ impl Library {
         let picker=crate::playlist_picker::Picker::open(rt,crate::playlist_picker::Input::Browse(scope,selection),cx);
         cx.subscribe(&picker,move|s,_,event:&crate::playlist_picker::Closed,cx|{
             s.commands.picker=None;
-            if event.0 && let Some(d)=&mut s.detail && d.scope.as_ref().is_some_and(|l|l.scope.id==id)
+            if event.complete && let Some(d)=&mut s.detail && d.scope.as_ref().is_some_and(|l|l.scope.id==id)
                 && d.selection.ranges()==ranges {d.selection=Default::default();d.batch=Default::default();}
             cx.notify()
         }).detach();

@@ -42,6 +42,31 @@ impl Members {
         if view.aggregate.is_some() || !matches!(view.playlist.kind.as_str(), "manual" | "aggregate") {
             return Err(DbError::invalid_arg("请先展开全部音源"));
         }
+        Self::from_view(db, view, index, ranges)
+    }
+
+    /// Capture exactly the matched occurrences in display order. Do not turn a
+    /// placeholder into a playable track or remove it as part of a move.
+    pub fn capture_imported(db: &TwilightDb, id: &str, revision: i64, keys: &[String]) -> DbResult<Self> {
+        let (mut view, _) = crate::external_import::playable(db, id, None)?;
+        if view.playlist.revision != revision {
+            return Err(DbError::invalid_arg("歌单已更新，请重新选择"));
+        }
+        let mut available: HashSet<_> = view.entry_ids.iter().collect();
+        let ordered: Vec<_> = keys.iter().filter(|k| available.remove(*k)).cloned().collect();
+        if ordered.is_empty() {
+            return Err(DbError::invalid_arg("所选条目尚未匹配音源"));
+        }
+        let n = ordered.len();
+        view.entry_ids = ordered.into();
+        Self::from_view(db, &view, 0, &[(0, n)])
+    }
+
+    pub(crate) fn imported(&self) -> bool {
+        self.view.playlist.kind == "imported"
+    }
+
+    fn from_view(db: &TwilightDb, view: &PlaylistSnapshot, index: usize, ranges: &[(usize,usize)]) -> DbResult<Self> {
         let (rows, uses_selection) = playlist_view::context_rows(db, view, index, ranges)?;
         let clicked = rows
             .iter()
@@ -187,6 +212,10 @@ impl Members {
     /// Re-read surviving selected occurrences in the source's latest order. A concurrent
     /// deletion stays deleted, while a changed identity cannot silently replace a selection.
     pub(crate) fn current(&self, tx: &Transaction<'_>) -> DbResult<Vec<Value>> {
+        if self.imported() {
+            playlist_view::validate_snapshot(tx, &self.view)?;
+            return self.snapshots();
+        }
         Ok(self.current_with_ids(tx)?.0)
     }
     fn current_with_ids(&self, tx: &Transaction<'_>) -> DbResult<(Vec<Value>, HashSet<String>)> {

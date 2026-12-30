@@ -64,6 +64,54 @@ fn imported_failures_are_filtered_before_paging_and_manual_bindings_survive() {
     assert_eq!(page("failed")["total"], 2);
     assert_eq!(page("unmatched")["rows"][0]["entryId"], "203");
     assert_eq!(page("playlist")["retryIds"], json!(["201", "204"]));
+    assert_eq!(page("playlist")["keys"].as_array().unwrap().len(),205);
+    assert_eq!(page("failed")["keys"], json!(["201","202"]));
+}
+
+#[test]
+fn imported_move_is_occurrence_scoped_and_undoable() {
+    use twilight_db::{external_import,playlist_history};
+    let db=TwilightDb::open_in_memory().unwrap();
+    let dest=list(&db,"Target",&[track("test:b","test")]);
+    let meta=json!({"imported":{"membershipRevision":0,"generation":"before"}});
+    db.write(|tx|{
+        tx.execute("INSERT INTO playlists(id,name,kind,created_at,updated_at,metadata_json) VALUES('p','Original','imported',1,1,?1)",[meta.to_string()])?;
+        Ok(())
+    }).unwrap();
+    let t=track("test:a","test");
+    twilight_db::playlist_membership::append_snapshots(&db,"p",&[t.clone(),t,track("test:c","test")]).unwrap();
+    db.write(|tx|{
+        tx.execute("UPDATE playlist_items SET external_entry_json=json_remove(json_set(external_entry_json,'$.resolution.state','missing'),'$.resolution.track','$.manualBinding') WHERE playlist_id='p' AND position=2",[])?;
+        Ok(())
+    }).unwrap();
+    let original=external_import::document(&db,"p").unwrap();
+    let v=view(&db,"p");
+    let rev=v.playlist.revision;
+    let picked=Members::capture_imported(&db,"p",rev,&v.entry_ids[1..]).unwrap();
+    let rows=picked.snapshots().unwrap();
+    assert_eq!(rows.len(),1);
+    assert_eq!(rows[0]["id"],"test:a");
+    assert!(save(&db,&Target::Existing("gone".into()),&rows,Some(&picked),true).is_err());
+    assert_eq!(original,external_import::document(&db,"p").unwrap());
+    use std::sync::atomic::{AtomicUsize,Ordering};
+    let progress=AtomicUsize::new(0);
+    let target=Target::Existing(dest.clone());
+    save_with_progress(&db,&target,&rows,Some(&picked),true,&|i|progress.store(i,Ordering::Relaxed)).unwrap();
+    assert_eq!(progress.load(Ordering::Relaxed),1);
+    let doc=external_import::document(&db,"p").unwrap();
+    assert_eq!(doc["imported"]["entries"][0],original["imported"]["entries"][0]);
+    assert_eq!(doc["imported"]["entries"][1]["position"],1);
+    assert_eq!(doc["imported"]["entries"][1]["resolution"]["state"],"missing");
+    assert_ne!(doc["imported"]["generation"],original["imported"]["generation"]);
+    assert_eq!(view(&db,&dest).entry_ids.len(),2);
+    assert!(save(&db,&target,&rows,Some(&picked),true).is_err());
+    assert!(remove_imported(&db,"p",rev,&v.entry_ids[..1]).is_err());
+    playlist_history::restore(&db,playlist_history::list(&db).unwrap()[0].id).unwrap();
+    assert_eq!(external_import::document(&db,"p").unwrap()["imported"]["entries"],original["imported"]["entries"]);
+    assert_eq!(view(&db,&dest).entry_ids.len(),1);
+    let v=view(&db,"p");
+    remove_imported(&db,"p",v.playlist.revision,&v.entry_ids[1..2]).unwrap();
+    assert_eq!(view(&db,"p").entry_ids.as_ref(), &[v.entry_ids[0].clone(),v.entry_ids[2].clone()]);
 }
 fn view(db: &TwilightDb, id: &str) -> PlaylistSnapshot {
     open_playlist(db, id, &Default::default()).unwrap()

@@ -991,12 +991,22 @@ impl TwilightDesktopApp {
 
     pub(super) fn open_playlist_picker(&mut self,input:crate::playlist_picker::Input,cx:&mut Context<Self>){
         let Some(rt)=self.runtime.clone() else{return};
+        let imported=match &input {
+            crate::playlist_picker::Input::Imported(m, ..)=>Some(m.playlist_id.clone()),
+            _=>None,
+        };
         let picker=crate::playlist_picker::Picker::open(rt,input,cx);
         let lease=self.local_pages.read(cx).selection.lease_id;
         cx.subscribe(&picker,move|s,_,event:&crate::playlist_picker::Closed,cx|{
             s.playlist_picker=None;
-            if event.0{
-                s.local_pages.update(cx,|p,cx|{p.selection.clear_if_lease(lease);cx.notify()});
+            if event.complete {
+                if let Some(id)=&imported {
+                    s.external_detail.update(cx,|detail,cx|detail.batch_finished(id,cx));
+                } else {
+                    s.local_pages.update(cx,|p,cx|{p.selection.clear_if_lease(lease);cx.notify()});
+                }
+            }
+            if event.changed {
                 s.refresh_playlist_shelf(cx);
                 if s.playlist_view.is_some(){s.refresh_library_view(cx)}
             }

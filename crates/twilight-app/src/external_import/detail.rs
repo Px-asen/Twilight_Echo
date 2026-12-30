@@ -9,7 +9,12 @@ use std::{
     time::Duration,
 };
 use twilight_ui::{ActiveThemeState, BohrPalette, BohrSelect, SelectOption};
+mod batch;
+#[cfg(all(test, windows))]
+mod tests;
 pub struct Detail {
+    browsing: batch::Browsing,
+    batch: batch::Batch,
     svc: Option<Arc<ExternalImports>>,
     covers: Option<crate::library_projection::CoverResolver>,
     art_rev: u64,
@@ -131,6 +136,8 @@ impl Detail {
             .and_then(|s| s.runtime().ok())
             .map(|r| crate::library_projection::CoverResolver::new(&r));
         Self {
+            browsing: Default::default(),
+            batch: Default::default(),
             svc,
             covers,
             art_rev: 0,
@@ -169,7 +176,7 @@ impl Detail {
     }
     pub fn leave(&mut self, cx: &mut Context<Self>) {
         self.rev += 1;
-        self.id = None;
+        self.remember();
         self.page = Value::Null;
         self.request = None;
         self.listen = None;
@@ -189,10 +196,8 @@ impl Detail {
     }
     pub fn enter(&mut self, id: String, cx: &mut Context<Self>) {
         self.leave(cx);
+        self.restore_browse(&id);
         self.id = Some(id);
-        self.query.clear();
-        self.sort = "playlist".into();
-        self.offset = 0;
         self.sort_open = false;
         self.export_fmt = "m3u8".into();
         self.export_open = false;
@@ -240,6 +245,10 @@ impl Detail {
             self.sort_open = false;
             cx.notify();
             true
+        } else if self.batch.active {
+            self.batch = Default::default();
+            cx.notify();
+            true
         } else {
             false
         }
@@ -275,6 +284,7 @@ impl Detail {
                         s.offset = v["offset"].as_u64().unwrap_or(0) as usize;
                         if v != s.page {
                             s.page = v;
+                            s.sync_browse();
                             cx.notify();
                         }
                     }
@@ -290,7 +300,7 @@ impl Detail {
         &mut self,
         cx: &mut Context<Self>,
         work: impl Future<Output = Result<Value>> + Send + 'static,
-        done: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+        done: impl FnOnce(&mut Self, Value, &mut Context<Self>) + 'static,
     ) {
         if self.pending {
             return;
@@ -306,7 +316,7 @@ impl Detail {
                 if s.rev == rev {
                     s.pending = false;
                     match out {
-                        Ok(_) => done(s, cx),
+                        Ok(value) => done(s, value, cx),
                         Err(e) if s.selected.is_object() => s.message = e,
                         Err(e) => s.error = e,
                     }
@@ -327,7 +337,7 @@ impl Detail {
                 svc.play(id, entry, c).await?;
                 Ok(Value::Null)
             },
-            |s, _| (s.signal)(Signal::Playing),
+            |s, _, _| (s.signal)(Signal::Playing),
         );
     }
     fn cmd(&mut self, op: &'static str, extra: Value, close: bool, cx: &mut Context<Self>) {
@@ -336,7 +346,7 @@ impl Detail {
         };
         let mut arg = extra;
         arg["id"] = id.into();
-        self.run(cx, async move { svc.act(op, arg).await }, move |s, cx| {
+        self.run(cx, async move { svc.act(op, arg).await }, move |s, _, cx| {
             if close {
                 s.close_match();
             }
@@ -1043,7 +1053,7 @@ impl Render for Detail {
         .on_select(move |v, _, cx| {
             let _ = selected.update(cx, |s, cx| {
                 s.sort = v.to_string();
-                s.offset = 0;
+                s.reset_page(0);
                 s.sort_open = false;
                 s.load(false, cx);
                 cx.notify();
@@ -1051,7 +1061,10 @@ impl Render for Detail {
         });
         let mut body = col()
             .id("import-detail-scroll")
-            .size_full()
+            .track_scroll(&self.browsing.scroll)
+            .w_full()
+            .flex_1()
+            .min_h_0()
             .overflow_y_scroll()
             .px(px((w.viewport_size().width.as_f32() * 0.044).min(48.)))
             .pt(px(24.))
@@ -1076,12 +1089,16 @@ impl Render for Detail {
                                 cx,
                                 |s, v, cx| {
                                     s.query = v;
-                                    s.offset = 0;
+                                    s.reset_page(0);
                                     s.load(false, cx);
                                 },
                                 |_, _| {},
                             )),
                     )
+                    .when(!self.batch.active, |d| d.child(button(
+                        "batch-start", "批量管理", false, !self.pending, &p, cx,
+                        |s, cx| { s.batch.active = true; cx.notify(); },
+                    )))
                     .child(select),
             );
         if !self.error.is_empty() {
@@ -1201,7 +1218,7 @@ impl Render for Detail {
             .pb(px(8.))
             .border_b_1()
             .border_color(p.card_border)
-            .child(label("#", 12., p.fg_muted, true).w(px(if compact { 28. } else { 38. })))
+            .child(label(if self.batch.active { "选择" } else { "#" }, 12., p.fg_muted, true).w(px(if compact { 28. } else { 38. })))
             .child(label("歌曲 / 艺术家", 12., p.fg_muted, true).flex_1())
             .when(!compact, |d| {
                 d.child(label("专辑", 12., p.fg_muted, true).w(gpui::relative(0.19)))
@@ -1214,7 +1231,7 @@ impl Render for Detail {
                 })),
             )
             .child(label("时长", 12., p.fg_muted, true).w(px(if compact { 44. } else { 50. })))
-            .child(label("操作", 12., p.fg_muted, true).w(px(if compact { 98. } else { 104. })));
+            .child(label(if self.batch.active { "原始序号" } else { "操作" }, 12., p.fg_muted, true).w(px(if compact { 98. } else { 104. })));
         let mut table = col()
             .id("import-detail-table")
             .role(Role::Table)
@@ -1223,6 +1240,8 @@ impl Render for Detail {
         for (i, e) in list(&self.page["rows"]).iter().enumerate() {
             let id = val(e, "entryId", "").to_owned();
             let play = id.clone();
+            let right = id.clone();
+            let checked = self.batch.picked.contains(&id);
             let enabled = playable(e);
             let menu = e.clone();
             let match_e = e.clone();
@@ -1239,25 +1258,43 @@ impl Render for Detail {
                 .border_color(p.card_border)
                 .on_mouse_down(
                     MouseButton::Right,
-                    cx.listener(move |s, _, _, cx| s.open_match(&menu, cx)),
+                    cx.listener(move |s, _, w, cx| {
+                        if !s.batch.active {
+                            s.open_match(&menu, cx);
+                        } else if !s.pending {
+                            s.focus_batch(w, cx);
+                            if !s.batch.picked.contains(&right) {
+                                s.batch.picked.clear();
+                                s.toggle_entry(&right, false, cx);
+                            }
+                        }
+                    }),
                 )
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |s, e: &gpui::MouseDownEvent, _, cx| {
-                        if e.click_count == 2 && enabled {
+                    cx.listener(move |s, e: &gpui::MouseDownEvent, w, cx| {
+                        if s.pending { return; }
+                        s.focus_batch(w, cx);
+                        if s.batch.active || e.modifiers.control || e.modifiers.shift {
+                            if e.click_count == 1 {
+                                s.toggle_entry(&id, e.modifiers.shift, cx);
+                            }
+                        } else if e.click_count == 2 && enabled {
                             s.play(Some(id.clone()), cx)
                         }
                     }),
                 )
-                .child(
-                    label(
-                        format!("{}", e["position"].as_u64().unwrap_or(0) + 1),
-                        13.,
-                        p.fg_muted,
-                        false,
-                    )
-                    .w(px(if compact { 28. } else { 38. })),
-                )
+                .when(checked, |r| r.bg(p.primary_soft))
+                .when(self.batch.active, |r| r.cursor_pointer().hover(|d| d.bg(p.primary_soft)))
+                .child(if self.batch.active {
+                    row().child(div().size(px(17.)).rounded(px(4.)).border_1()
+                        .border_color(if checked { p.primary } else { p.fg_muted })
+                        .flex().items_center().justify_center()
+                        .when(checked, |d| d.bg(p.primary).child(label("✓", 13., p.on_accent, true))))
+                } else {
+                    label(format!("{}", e["position"].as_u64().unwrap_or(0) + 1),
+                          13., p.fg_muted, false)
+                }.w(px(if compact { 28. } else { 38. })))
                 .child(
                     row()
                         .flex_1()
@@ -1283,7 +1320,7 @@ impl Render for Detail {
                                     title,
                                     enabled,
                                     cx,
-                                    move |s, cx| s.play(Some(play.clone()), cx),
+                                    move |s, cx| if !s.batch.active { s.play(Some(play.clone()), cx) },
                                 ))
                                 .child(
                                     label(
@@ -1327,6 +1364,10 @@ impl Render for Detail {
                     row()
                         .gap(px(6.))
                         .w(px(if compact { 98. } else { 104. }))
+                        .when(self.batch.active, |r| r.child(label(
+                            format!("{}", e["position"].as_u64().unwrap_or(0) + 1), 13., p.fg_muted, false,
+                        )))
+                        .when(!self.batch.active, |r| r
                         .child(action(
                             &format!("choose-{i}"),
                             row()
@@ -1354,7 +1395,7 @@ impl Render for Detail {
                             true,
                             cx,
                             move |_, cx| Self::copy(&info, cx),
-                        )),
+                        ))),
                 ),
             );
         }
@@ -1387,7 +1428,7 @@ impl Render for Detail {
                                 cx,
                                 |s, cx| {
                                     s.query.clear();
-                                    s.offset = 0;
+                                    s.reset_page(0);
                                     s.load(false, cx);
                                     cx.notify();
                                 },
@@ -1415,7 +1456,7 @@ impl Render for Detail {
                                 &p,
                                 cx,
                                 |s, cx| {
-                                    s.offset = s.offset.saturating_sub(200);
+                                    s.reset_page(s.offset.saturating_sub(200));
                                     s.load(false, cx);
                                 },
                             ))
@@ -1437,7 +1478,7 @@ impl Render for Detail {
                                 &p,
                                 cx,
                                 |s, cx| {
-                                    s.offset += 200;
+                                    s.reset_page(s.offset + 200);
                                     s.load(false, cx);
                                 },
                             )),
@@ -1447,6 +1488,11 @@ impl Render for Detail {
             .relative()
             .size_full()
             .min_h_0()
+            .flex()
+            .flex_col()
+            .track_focus(&self.focus_handle(cx))
+            .on_key_down(cx.listener(|s, e: &KeyDownEvent, _, cx| s.batch_key(e, cx)))
+            .when(self.batch.active, |d| d.child(self.toolbar(&p, cx)))
             .child(body)
             .when(self.selected.is_object(), |d| {
                 d.child(self.chooser(&p, w, cx))

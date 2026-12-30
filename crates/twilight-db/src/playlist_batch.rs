@@ -3,7 +3,7 @@ use crate::{
     DbError, DbResult, TwilightDb,
     library::now_epoch_ms,
     manual_members::Members,
-    playlist_membership::{append_tx, target_by_name},
+    playlist_membership::{append_with_progress, target_by_name},
     playlist_view::{PlaylistSnapshot, validate_snapshot},
 };
 use rusqlite::{Connection, Transaction, params};
@@ -78,6 +78,15 @@ pub fn save(
     members: Option<&Members>,
     moving: bool,
 ) -> DbResult<(String, usize)> {
+    save_with_progress(db,target,tracks,members,moving,&|_|{})
+}
+
+/// Progress covers processed entries, not committed rows. Only the return value
+/// confirms a write, including both sides of a move.
+pub fn save_with_progress(
+    db:&TwilightDb, target:&Target, tracks:&[Value], members:Option<&Members>,
+    moving:bool, progress:&(dyn Fn(usize) + Sync),
+) -> DbResult<(String,usize)> {
     db.write(|tx|{
         let now=now_epoch_ms();
         let id=match target{
@@ -115,17 +124,35 @@ pub fn save(
             before.push(crate::playlist_history::capture(tx,&m.playlist_id)?);
         }
         before.push(crate::playlist_history::capture(tx,&id)?);
-        let added=append_tx(tx,&id,&unique,now)?;
+        let skipped=rows.len()-unique.len();
+        progress(skipped);
+        let added=append_with_progress(tx,&id,&unique,now,&|n|progress(skipped+n))?;
         if moving {
             let m=members.ok_or_else(||DbError::invalid_arg("无法移动来源歌曲"))?;
-            editable(tx,&m.playlist_id)?;
-            remove_entries(tx,&m.playlist_id,m.tracks.iter().map(|r|r.item.entry_id.as_str()),now)?;
+            if m.imported() {
+                let ids:Vec<_>=m.tracks.iter().map(|r|r.item.entry_id.clone()).collect();
+                crate::queue_external_playlist::remove_entries_tx(tx,&m.playlist_id,&ids,now)?;
+            } else {
+                editable(tx,&m.playlist_id)?;
+                remove_entries(tx,&m.playlist_id,m.tracks.iter().map(|r|r.item.entry_id.as_str()),now)?;
+            }
         }
         tx.execute("UPDATE playlists SET metadata_json=json_set(metadata_json,'$.lastAddedAt',?2) WHERE id=?1",params![id,now])?;
         if added>0 || moving {
             crate::playlist_history::record(tx,if moving{"移动"}else{"添加"},before)?;
         }
         Ok((id,added))
+    })
+}
+
+pub fn remove_imported(db:&TwilightDb,id:&str,revision:i64,keys:&[String])->DbResult<()> {
+    db.write(|tx|{
+        if !tx.query_row("SELECT EXISTS(SELECT 1 FROM playlists WHERE kind='imported' AND id=?1 AND revision=?2)",params![id,revision],|r|r.get::<_,bool>(0))? {
+            return Err(DbError::invalid_arg("导入歌单已更新，请重新选择"));
+        }
+        let before=crate::playlist_history::capture(tx,id)?;
+        crate::queue_external_playlist::remove_entries_tx(tx,id,keys,now_epoch_ms())?;
+        crate::playlist_history::record(tx,"移除",vec![before])
     })
 }
 

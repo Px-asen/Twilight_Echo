@@ -14,6 +14,8 @@ pub enum Signal {
     Back,
     Refresh(String),
     Playing,
+    Pick(Arc<twilight_core::twilight_db::manual_members::Members>, bool, usize),
+    Changed,
 }
 pub(super) type SendSignal = Arc<dyn Fn(Signal) + Send + Sync>;
 type Result<T> = std::result::Result<T, String>;

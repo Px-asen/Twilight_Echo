@@ -20,22 +20,34 @@ pub fn remove_track(db:&crate::TwilightDb,view:&crate::playlist_view::PlaylistSn
     db.write(|tx|{
         crate::playlist_view::validate_snapshot(tx,view)?;
         if view.playlist.kind!="imported" {return Err(DbError::invalid_arg("当前不是导入歌单"))}
-        let id=&view.playlist.id;let mut metadata:Value=serde_json::from_str(&view.playlist.metadata_json)?;
+        let id=&view.playlist.id;
+        let removed=tx.execute("DELETE FROM playlist_items WHERE playlist_id=?1 AND (entry_id=?2 OR json_extract(external_entry_json,'$.resolution.track.id')=?2)",params![id,track_id])?;
+        if removed==0{return Ok(0)}
+        finish_removal(tx,id,crate::library::now_epoch_ms())?;
+        Ok(removed)
+    })
+}
+
+pub(crate) fn remove_entries_tx(tx:&Transaction<'_>,id:&str,entries:&[String],now:i64)->DbResult<()> {
+    let n=tx.execute("DELETE FROM playlist_items WHERE playlist_id=?1 AND entry_id IN (SELECT value FROM json_each(?2))",params![id,serde_json::to_string(entries)?])?;
+    if n==0 || n!=entries.len(){return Err(DbError::invalid_arg("所选导入条目已变化"))}
+    finish_removal(tx,id,now)
+}
+
+fn finish_removal(tx:&Transaction<'_>,id:&str,now:i64)->DbResult<()> {
+        let raw:String=tx.query_row("SELECT metadata_json FROM playlists WHERE kind='imported' AND id=?1",[id],|r|r.get(0))?;
+        let mut metadata:Value=serde_json::from_str(&raw)?;
         let imported=metadata["imported"].as_object_mut().ok_or_else(||DbError::invalid_arg("导入歌单来源记录不完整"))?;
         let generation=imported.get("generation").and_then(Value::as_str).ok_or_else(||DbError::invalid_arg("导入歌单缺少匹配版本"))?.to_owned();
         let membership=imported.get("membershipRevision").and_then(Value::as_u64).filter(|n|*n<9_007_199_254_740_991).ok_or_else(||DbError::invalid_arg("导入歌单成员版本无效"))?;
-        let removed=tx.execute("DELETE FROM playlist_items WHERE playlist_id=?1 AND (entry_id=?2 OR json_extract(external_entry_json,'$.resolution.track.id')=?2)",params![id,track_id])?;
-        if removed==0{return Ok(0)}
         if imported.get("refreshGeneration").is_none_or(Value::is_null){imported.insert("refreshGeneration".into(),generation.into());}
         imported.insert("generation".into(),uuid::Uuid::new_v4().to_string().into());
         imported.insert("membershipRevision".into(),(membership+1).into());
         imported.insert("locallyEdited".into(),true.into());
         let entries={let mut s=tx.prepare("SELECT entry_id FROM playlist_items WHERE playlist_id=?1 ORDER BY position")?;s.query_map([id],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?};
         for (position,entry) in entries.into_iter().enumerate(){tx.execute("UPDATE playlist_items SET position=?3,external_entry_json=json_set(external_entry_json,'$.position',?3) WHERE playlist_id=?1 AND entry_id=?2",params![id,entry,position])?;}
-        let now=crate::library::now_epoch_ms();
         tx.execute("UPDATE playlists SET metadata_json=?2,revision=revision+1,updated_at=?3 WHERE id=?1",params![id,metadata.to_string(),now])?;
-        bump_browse_revision_tx(tx,"playlists",now)?;Ok(removed)
-    })
+        bump_browse_revision_tx(tx,"playlists",now)?;Ok(())
 }
 
 pub(crate) fn append_many_tx(
@@ -44,6 +56,10 @@ pub(crate) fn append_many_tx(
     snapshots: &[Value],
     now: i64,
 ) -> DbResult<usize> {
+    append_with_progress(tx,id,snapshots,now,&|_|{})
+}
+
+pub(crate) fn append_with_progress(tx:&Transaction<'_>,id:&str,snapshots:&[Value],now:i64,progress:&dyn Fn(usize))->DbResult<usize>{
     if snapshots.is_empty() {
         return Ok(0);
     }
@@ -147,6 +163,7 @@ pub(crate) fn append_many_tx(
          VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
         params![id,count+offset,entry["entryId"].as_str(),track_id,source,path,reverse_playlist_path(&path),stored.to_string(),now,entry.to_string()],
       )?;
+        progress(offset+1);
     }
     let written = tx.execute(
         "UPDATE playlists SET metadata_json=?2,revision=revision+1,updated_at=?3
