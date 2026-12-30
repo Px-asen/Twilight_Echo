@@ -891,9 +891,10 @@ TAE_Result TwilightAudioEngine::play(const std::string& source, double startTime
     } else {
       item = queue_.current().value_or(makeManualQueueItem(source));
       if (item.source.empty() || item.source != source) {
-        // Prefer the queued item matching this source so host-injected loudnorm
-        // measurements (measuredIntegratedLufs / measuredTruePeakDb) are kept.
-        if (auto matched = queue_.findBySource(source)) {
+        // EOF can advance the cursor between LoadQueue and Play. Select the
+        // item we actually open before computing its index and successor.
+        // An already matching cursor above wins for same-source CUE entries.
+        if (auto matched = queue_.selectBySource(source)) {
           item = *matched;
         } else {
           item = makeManualQueueItem(source);

@@ -53,8 +53,8 @@ class QueueManager {
   std::optional<QueueItem> upcoming() const;
   /** Absolute index of upcoming(), or nullopt when the queue has no next item. */
   std::optional<int> upcomingIndex() const;
-  /** Linear search by source path; used so host-injected loudnorm fields survive Play(source). */
-  std::optional<QueueItem> findBySource(const std::string& source) const;
+  /** Select the first matching queued source. A miss leaves the cursor unchanged. */
+  std::optional<QueueItem> selectBySource(const std::string& source);
   std::optional<QueueItem> next();
   std::optional<QueueItem> previous();
   std::optional<QueueItem> advanceAfterEnd();
