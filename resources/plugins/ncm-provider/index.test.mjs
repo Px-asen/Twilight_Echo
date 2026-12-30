@@ -381,6 +381,20 @@ test('native metadata distinguishes absent text, missing identities, errors and 
   } finally { ncmProvider.deactivate() }
 })
 
+test('readPlaylistImportPage propagates cancellation before loading song details', async () => {
+  const controller = new AbortController()
+  let calls = 0
+  const provider = await activateProvider(async () => {
+    calls++
+    controller.abort(new Error('cancel page'))
+    return { playlist: { name: 'Mix', trackCount: 1, trackIds: [{ id: 1 }] } }
+  })
+  try {
+    await assert.rejects(provider.readPlaylistImportPage('77', 0, 100, { signal: controller.signal }), /cancel page/)
+    assert.equal(calls, 1)
+  } finally { ncmProvider.deactivate() }
+})
+
 test('readPlaylistImportPage preserves repeated IDs and missing songs across complete pages',async()=>{
   const requests=[]
   const provider=await activateProvider(async path=>{

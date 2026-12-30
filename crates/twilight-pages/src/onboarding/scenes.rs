@@ -738,7 +738,7 @@ impl Ui<'_> {
                     )
                 } else if !m.audio_error.is_empty() {
                     dev = dev
-                        .child(txt(&m.audio_error, 13., self.muted))
+                        .child(twilight_shell::user_notice::setup_message(loc, &m.audio_error, "devices-error").text_size(px(13.)).text_color(self.muted))
                         .child(self.button(
                             "devices-retry",
                             l(loc, "重新读取设备", "Reload Devices"),

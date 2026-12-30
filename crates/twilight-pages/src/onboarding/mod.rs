@@ -589,7 +589,7 @@ pub(super) fn render(
     let mut main = u.scene(w,cx);
     u.rise.resolve(w,cx);
     if !m.message.is_empty() && scene != Scene::Finish {
-        main = main.child(txt(m.message.clone(), 13., color(0xf06473)).text_center())
+        main = main.child(twilight_shell::user_notice::setup_message(locale, &m.message, "wizard-message").text_size(px(13.)).text_color(color(0xf06473)).text_center())
     }
     let motion = m.live["motionPreference"] != "off"
         && m.live["motionPreference"] != "reduced"
@@ -706,7 +706,7 @@ pub(super) fn render(
         .read(cx)
         .clone();
     let hint = if !m.message.is_empty() && scene == Scene::Finish {
-        txt(&m.message, 13., color(0xf06473))
+        twilight_shell::user_notice::setup_message(locale, &m.message, "finish-message").text_size(px(13.)).text_color(color(0xf06473))
     } else {
         txt(
             l(

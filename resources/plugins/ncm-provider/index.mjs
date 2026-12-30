@@ -1647,15 +1647,15 @@ async function fetchPlaylistTracks(playlistId, force = false) {
 
 // Both readers retain the returned occurrence IDs, including unavailable songs and repeats.
 // Browsing can show a restricted ID list; importing must still require a complete one.
-async function readPlaylistPageData(playlistId, offset, limit, requireComplete) {
+async function readPlaylistPageData(playlistId, offset, limit, requireComplete, signal) {
   if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 200) throw new Error('Invalid playlist import page')
-  const detail = await requestOptionalAuthRead(`/playlist/detail?id=${encodeURIComponent(String(playlistId))}`, { attempts: 3, label: 'playlist import detail' })
+  const detail = await requestOptionalAuthRead(`/playlist/detail?id=${encodeURIComponent(String(playlistId))}`, { attempts: 3, label: 'playlist import detail', signal })
   const playlist = detail?.playlist
   if (!playlist || !Array.isArray(playlist.trackIds) || (requireComplete && Number.isFinite(playlist.trackCount) && playlist.trackCount !== playlist.trackIds.length)) throw new Error('歌单权限不足或返回了不完整的条目，请登录后重试，或使用文件导入')
   if (playlist.trackIds.length > 20000) throw new Error('歌单超过 20,000 条上限')
   const refs = playlist.trackIds.slice(offset, offset + limit)
   const ids = refs.map(ref => Number(ref?.id ?? ref)).filter(id => Number.isSafeInteger(id) && id > 0)
-  const details = ids.length ? await requestOptionalAuthRead(`/song/detail?ids=${ids.join(',')}`, { attempts: 3, label: 'playlist import songs' }) : { songs: [] }
+  const details = ids.length ? await requestOptionalAuthRead(`/song/detail?ids=${ids.join(',')}`, { attempts: 3, label: 'playlist import songs', signal }) : { songs: [] }
   if (!Array.isArray(details.songs)) throw new Error('歌曲详情读取中断，请重试')
   const songMap = items => new Map((items || []).filter(song => song?.id != null).map(song => [String(song.id), song]))
   const byId = songMap(details.songs)
@@ -1686,8 +1686,8 @@ async function fetchPlaylistTracksPage(playlistId, offset = 0, limit = 100) {
     nextOffset: page.nextOffset, hasMore: page.hasMore }
 }
 
-async function readPlaylistImportPage(playlistId, offset = 0, limit = 100) {
-  const page = await readPlaylistPageData(playlistId, offset, limit, true)
+async function readPlaylistImportPage(playlistId, offset = 0, limit = 100, requestContext) {
+  const page = await readPlaylistPageData(playlistId, offset, limit, true, requestContext?.signal)
   const songs = page.entries.map(({ id, song, unavailableReason }) => {
     if (!song) return { platform: 'ncm', platformId: id ? String(id) : undefined, unavailableReason }
     const rawCover = song.al?.picUrl || song.album?.picUrl || null

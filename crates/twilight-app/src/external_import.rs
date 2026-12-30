@@ -112,6 +112,10 @@ impl Importer {
                 s.mode_file = s.target["source"]["kind"] == "file";
                 s.detect(cx);
                 s.receive(out["stage"].clone(), true);
+                if s.url.is_empty() && let Some(url) = s.stage["preview"]["source"]["url"].as_str() {
+                    s.url = url.to_owned();
+                    s.detect(cx);
+                }
                 s.start_poll(cx);
             },
         );
@@ -148,6 +152,23 @@ impl Importer {
     pub(crate) fn supply_probe_file(&mut self,path:std::path::PathBuf){self.fixture_pick=Some(path);}
     #[cfg(feature="visual-tests")]
     pub(crate) fn probe_scroll(&self)->gpui::ScrollHandle{self.scroll.clone()}
+    #[cfg(feature="visual-tests")]
+    pub(crate) fn probe_import_failure(&mut self, active: bool, cx: &mut Context<Self>) {
+        self.url = if active { "https://music.163.com/playlist?id=77".into() } else { String::new() };
+        self.stage = if active {
+            json!({"preview":{"source":{"url":self.url},"page":2,"count":100,"total":205,
+                "failedAt":chrono::Utc::now().timestamp_millis(),
+                "error":"plugin circuit open: plugin com.twilightecho.provider.ncm playlist import circuit breaker open (82426ms remaining)\nfirst: network timeout\nlast: rate limited"}})
+        } else { Value::Null };
+        assert!(!self.can_read_link());
+        if active {
+            let at = self.stage["preview"]["failedAt"].as_i64().unwrap();
+            self.stage["preview"]["failedAt"] = (at - 83_000).into();
+            assert!(self.can_read_link());
+            self.stage["preview"]["failedAt"] = at.into();
+        }
+        cx.notify();
+    }
     fn close(&mut self, cx: &mut Context<Self>) {
         self.leave(cx);
         (self.signal)(Signal::Close);
@@ -224,7 +245,16 @@ impl Importer {
                         }
                         if !s.busy {
                             match out {
-                                Ok(Ok(v)) if v["unchanged"] == true => {}
+                                Ok(Ok(v)) if v["unchanged"] == true => {
+                                    if s.stage["queued"] != v["queued"] {
+                                        s.stage["queued"] = v["queued"].clone();
+                                        cx.notify();
+                                    }
+                                    if s.stage["preview"]["error"].as_str().is_some_and(|e| e.contains("ms remaining)")) {
+                                        cx.notify();
+                                        if s.cooldown() == 0 { return false; }
+                                    }
+                                }
                                 Ok(Ok(v)) if v.is_null() => {
                                     s.receive(v, true);
                                     cx.notify();
@@ -295,8 +325,18 @@ impl Importer {
         self.busy || self.stage["preview"]["reading"] == true
     }
 
+    fn cooldown(&self) -> u64 {
+        let preview = &self.stage["preview"];
+        twilight_shell::user_notice::remaining(
+            preview["error"].as_str().unwrap_or_default(),
+            preview["failedAt"].as_i64().unwrap_or_default(),
+            chrono::Utc::now().timestamp_millis(),
+        )
+    }
+
     fn can_read_link(&self) -> bool {
         !self.source_locked() && !self.url.trim().is_empty()
+            && (self.cooldown() == 0 || self.stage["preview"]["source"]["url"] != self.url.trim())
     }
 
     fn can_cancel_read(&self) -> bool {

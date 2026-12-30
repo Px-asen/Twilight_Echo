@@ -207,7 +207,9 @@ async fn bounded_provider_pages_cancel_stale_mapping_and_refresh_copy() -> Resul
     };
     let a = start(779).await?;
     let key = a["preview"]["id"].as_str().unwrap();
-    await_state(&s, key, |v| v["preview"]["count"] == 100).await?;
+    let reading = await_state(&s, key, |v| v["preview"]["count"] == 100).await?;
+    assert_eq!(reading["preview"]["page"], 2);
+    assert!(start(779).await.is_err(), "duplicate reader must not start");
     let canceled = s.act("cancel", json!({"id":key})).await?;
     assert_eq!(canceled["preview"]["complete"], false);
     assert_eq!(canceled["preview"]["count"], 100);
@@ -231,6 +233,16 @@ async fn bounded_provider_pages_cancel_stale_mapping_and_refresh_copy() -> Resul
     .await?;
     assert_eq!(bad["preview"]["complete"], false);
     assert!(bad["preview"]["error"].is_string());
+    let interrupted = start(782).await?;
+    let resume_id = interrupted["preview"]["id"].as_str().unwrap();
+    let partial = await_state(&s, resume_id, |v| v["preview"]["reading"] == false).await?;
+    assert_eq!(partial["preview"]["count"], 100);
+    assert!(partial["preview"]["firstError"].as_str().unwrap().contains("timeout"));
+    let resumed = start(782).await?;
+    assert_eq!(resumed["preview"]["id"], resume_id);
+    let complete = await_state(&s, resume_id, |v| v["preview"]["reading"] == false).await?;
+    assert_eq!(complete["preview"]["complete"], true, "{complete}");
+    assert_eq!(complete["preview"]["count"], 205);
     let good = start(781).await?;
     let id = good["preview"]["id"].as_str().unwrap();
     let final_doc = await_state(&s, id, |v| {

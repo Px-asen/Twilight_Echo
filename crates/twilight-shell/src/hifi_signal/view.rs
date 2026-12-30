@@ -357,10 +357,10 @@ impl Console<'_> {
             })
             .when(!s.raw.is_empty(), |d| {
                 d.child(
-                    text(&s.raw, 10., self.muted)
-                        .font_family(MONO)
-                        .truncate()
-                        .opacity(0.75),
+                    div().text_color(self.muted).child(twilight_ui::overlays::TechnicalDetails {
+                        id: "signal-details",
+                        text: s.raw.clone(),
+                    }),
                 )
             });
         let vol = (self.volume * 100.).round() as i32;

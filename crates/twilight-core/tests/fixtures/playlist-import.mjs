@@ -1,6 +1,8 @@
 // Offline QA source. Does not request, store or inspect anyone's real authorization.
 export async function activate(ctx) {
   let aborted = false
+  let firstPages = 0
+  let failedOnce = false
   await ctx.twilight.providers.register({
     id: 'qqmusic',
     name: 'Harbor Import',
@@ -14,6 +16,13 @@ export async function activate(ctx) {
     async readPlaylistImportPage(id, offset, limit, opt) {
       if (!opt?.signal || opt.credentials || arguments.length !== 4)
         throw Error('Unexpected provider read context')
+      if (id === '782') {
+        if (offset === 0 && ++firstPages > 1) throw Error('read first page twice')
+        if (offset === 100 && !failedOnce) {
+          failedOnce = true
+          throw Error('network timeout')
+        }
+      }
       if (id === '779' && offset > 0) {
         await new Promise((_, reject) => {
           const stop = () => {

@@ -159,7 +159,7 @@ pub struct PluginRuntimeEvent {
     pub message: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum RpcPriority {
     High,
@@ -189,6 +189,7 @@ enum ProviderCall {
 impl ProviderCall {
     fn circuit(self, method: &str) -> RpcCircuit {
         match self {
+            Self::Metadata if method == "readPlaylistImportPage" => RpcCircuit::ImportPage,
             Self::Metadata => RpcCircuit::Metadata,
             Self::MovieSearch => RpcCircuit::Movie,
             _ if method == "getTrackMv" => RpcCircuit::Movie,

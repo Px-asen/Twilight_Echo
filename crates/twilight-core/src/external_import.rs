@@ -186,11 +186,21 @@ impl ExternalImports {
                 None => Value::Null,
             };
         }
-        self.program().await?.program.act(op, q).await.map_err(|e| {
+        let program = &self.program().await?.program;
+        if op == "link" && q.is_object() {
+            q["epoch"] = self.runtime()?.plugin_manager().provider_epoch().into();
+        }
+        let mut result = program.act(op, q).await.map_err(|e| {
             e.to_string()
                 .trim_start_matches("JS runtime error: ")
                 .to_owned()
-        })
+        })?;
+        if op == "status" && let Some(plugin) = result["plugin"].as_str()
+            .or_else(|| result["preview"]["plugin"].as_str()) {
+            let queued = self.runtime()?.plugin_manager().playlist_import_queued(plugin).await;
+            result["queued"] = queued.into();
+        }
+        Ok(result)
     }
     pub async fn candidates(&self, query: &str, cancel: Arc<AtomicBool>) -> Result<Value> {
         self.candidate_page(query, 50, None, cancel).await

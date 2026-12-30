@@ -22,7 +22,6 @@ fn provider_timeout_for_method(
         "openOfficialLogin" => default_rpc.max(Duration::from_secs(240)),
         "fetchPlaylistTracks"
         | "fetchPlaylistTracksPage"
-        | "readPlaylistImportPage"
         | "fetchUserLibrary"
         | "fetchLikedTracks"
         | "fetchLikedTracksPage"
@@ -90,6 +89,7 @@ impl PluginManager {
             args,
             None,
             ProviderCall::Regular,
+            RpcPriority::Normal,
             None,
         )
         .await
@@ -195,6 +195,7 @@ impl PluginManager {
                 } else {
                     ProviderCall::Regular
                 },
+                options.priority,
                 options.timeout_override,
             )
             .await?;
@@ -331,6 +332,7 @@ impl PluginManager {
             args,
             None,
             ProviderCall::MovieSearch,
+            RpcPriority::Normal,
             None,
         )
         .await
@@ -399,6 +401,7 @@ impl PluginManager {
                 &[],
                 None,
                 ProviderCall::Cancellable,
+                RpcPriority::High,
                 None,
             )
             .await?;
@@ -436,9 +439,14 @@ impl PluginManager {
             args,
             key,
             ProviderCall::Cancellable,
+            RpcPriority::Normal,
             None,
         )
         .await
+    }
+
+    pub async fn playlist_import_queued(&self, plugin: &str) -> bool {
+        self.inner.coordinators.read().await.get(plugin).is_some_and(|c| c.import_queued())
     }
 
     /// First-party identification/enrichment calls also receive the API v4 invocation signal.
@@ -456,6 +464,7 @@ impl PluginManager {
             args,
             None,
             ProviderCall::Metadata,
+            if method == "readPlaylistImportPage" { RpcPriority::High } else { RpcPriority::Low },
             None,
         )
         .await
@@ -470,6 +479,7 @@ impl PluginManager {
         args: &[Value],
         key: Option<&str>,
         invocation: ProviderCall,
+        priority: RpcPriority,
         timeout_override: Option<Duration>,
     ) -> Result<Value> {
         self.inner.idle_tracker.lock().unwrap().begin_rpc(
@@ -489,9 +499,26 @@ impl PluginManager {
         {
             b.check_record_origin(t)?;
         }
-        let call = rt
-            .provider_call(provider_id, method, args, key, invocation, timeout)
-            .await;
+        // Only coalesce read-only metadata. The read gate spans queueing and execution,
+        // so an account change cannot share or observe an earlier account's response.
+        let call = if matches!(invocation, ProviderCall::Metadata)
+            && matches!(method, "readPlaylistImportPage" | "searchSongs" | "searchRecordingIdentities"
+                | "fetchAlbumMetadata" | "fetchTrackMetadata" | "fetchArtistMetadata")
+        {
+            let gate = self.account_call_gate(plugin_id, provider_id).await;
+            let _account = gate.read().await;
+            let coordinator = rt.rpc_coordinator();
+            let read_key = serde_json::to_string(&(
+                coordinator.current_epoch(), rt.generation, provider_id, method, args
+            ))?;
+            let runtime = rt.clone();
+            let (provider, name, input) = (provider_id.to_owned(), method.to_owned(), args.to_vec());
+            coordinator.share_read(read_key, async move {
+                runtime.provider_call(&provider, &name, &input, None, invocation, priority, timeout).await
+            }).await
+        } else {
+            rt.provider_call(provider_id, method, args, key, invocation, priority, timeout).await
+        };
         #[cfg(feature = "provider-fixtures")]
         if plugin_id == "com.twilightecho.provider.qqmusic" && call.is_err() {
             self.inner.http.qq_fixture_record(method);

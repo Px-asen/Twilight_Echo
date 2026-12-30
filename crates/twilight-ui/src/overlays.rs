@@ -15,6 +15,47 @@ use std::rc::Rc;
 use std::sync::Arc;
 use twilight_theme::ThemeIconSlot;
 
+/// Keep diagnostic text out of the normal reading path.
+#[derive(IntoElement)]
+pub struct TechnicalDetails {
+    pub id: &'static str,
+    pub text: String,
+}
+
+impl RenderOnce for TechnicalDetails {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let locale = crate::ActiveLocaleState::current(cx);
+        let state = window.use_keyed_state(self.id, cx, |_, _| false);
+        let open = *state.read(cx);
+        let title = if open {
+            crate::l(locale, "收起技术详情", "Hide technical details")
+        } else {
+            crate::l(locale, "展开技术详情", "Show technical details")
+        };
+        let toggle = move |w: &mut Window, cx: &mut App| {
+            state.update(cx, |value, _| *value = !*value);
+            w.refresh();
+        };
+        let click = toggle.clone();
+        let audit_id = self.id;
+        div().min_w_0().flex().flex_col().gap(px(4.))
+            .text_size(px(12.)).line_height(px(18.))
+            .child(div()
+                .on_children_prepainted(move |b, _, cx| crate::audit::record(audit_id.to_string(), b, cx))
+                .id(self.id).role(gpui::Role::Button).aria_label(title)
+                .tab_index(0).cursor_pointer().underline()
+                .on_click(move |_, w, cx| { cx.stop_propagation(); click(w, cx) })
+                .on_key_down(move |e, w, cx| {
+                    if e.keystroke.key == "enter" {
+                        cx.stop_propagation();
+                        toggle(w, cx);
+                    }
+                }).child(title))
+            .when(open, |d| d.child(div().id(ElementId::Name(format!("{}-body", self.id).into()))
+                .max_h(px(108.)).overflow_y_scroll().whitespace_normal().child(self.text)))
+    }
+}
+
 /// Exponential per-frame value smoother (`Interpolation.ValueAt` semantics from `useSmoothedValue.ts`).
 ///
 /// Turns stepped playback or spectrum updates into continuous motion while snapping large jumps

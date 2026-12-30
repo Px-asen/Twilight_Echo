@@ -658,7 +658,16 @@ impl Render for Importer {
             self.link_tab(&p, cx)
         });
         let doc = &self.stage["preview"];
+        let locale = twilight_ui::ActiveLocaleState::current(cx);
+        let page = doc["page"].as_u64().unwrap_or(1);
         if doc["reading"] == true {
+            let phase = if self.stage["queued"] == true {
+                twilight_ui::l(locale, "排队中", "Queued")
+            } else if doc["retrying"] == true {
+                twilight_ui::l(locale, "重试中", "Retrying")
+            } else {
+                twilight_ui::l(locale, "读取中", "Reading")
+            };
             let n = doc["count"].as_f64().unwrap_or(0.);
             let total = doc["total"].as_f64().unwrap_or(1.).max(1.);
             panel = panel.child(
@@ -668,6 +677,8 @@ impl Render for Importer {
                     .gap(px(8.))
                     .rounded(px(10.))
                     .bg(p.subtle_bg)
+                    .child(label(if locale.is_en() { format!("Page {page} · {phase}") }
+                        else { format!("第 {page} 页 · {phase}") }, 13., p.fg_muted, true))
                     .child(
                         div()
                             .h(px(5.))
@@ -711,8 +722,23 @@ impl Render for Importer {
             &self.error
         };
         if !msg.is_empty() {
+            let from_read = self.error.is_empty() && doc["page"].is_number();
+            let mut notice = twilight_shell::user_notice::import_notice(
+                locale, msg,
+                if from_read { doc["firstError"].as_str().unwrap_or_default() } else { "" },
+                if from_read { self.cooldown() } else { 0 },
+            );
+            if from_read {
+                notice.title = if locale.is_en() { format!("Page {page} · {}", notice.title) }
+                    else { format!("第 {page} 页 · {}", notice.title) };
+            }
             panel = panel.child(
-                label(msg, 13., p.danger, false)
+                col().gap(px(4.)).text_color(p.fg_muted)
+                    .child(label(notice.title, 14., p.danger, true))
+                    .child(label(notice.advice, 13., p.fg_muted, false))
+                    .child(twilight_ui::overlays::TechnicalDetails {
+                        id: "import-error-details", text: notice.details,
+                    })
                     .line_height(px(20.8))
                     .bg(p.danger.opacity(0.08))
                     .p(px(12.))

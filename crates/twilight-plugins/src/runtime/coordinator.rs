@@ -10,7 +10,9 @@ use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use super::manager::RpcPriority;
+use futures::{FutureExt, future::{BoxFuture, WeakShared}};
+use tokio::sync::Notify;
 use tokio::time::Instant;
 use url::Url;
 
@@ -42,6 +44,7 @@ pub struct PluginCircuitSnapshot {
 pub(super) enum RpcCircuit {
     Plugin,
     Metadata,
+    ImportPage,
     Movie,
 }
 
@@ -49,45 +52,46 @@ pub(super) enum RpcCircuit {
 struct Breaker {
     consecutive_failures: u32,
     open_until: Option<Instant>,
+    first: Option<String>,
+    last: String,
 }
 
 #[derive(Debug, Default)]
 struct CircuitState {
     breakers: HashMap<RpcCircuit, Breaker>,
-    queued: usize,
+    queue: Vec<(RpcPriority, RpcCircuit, Arc<Notify>)>,
     in_flight: usize,
     idempotency: HashMap<String, (Instant, Value)>,
 }
 
-struct QueuedCounterGuard {
-    state: Arc<std::sync::Mutex<CircuitState>>,
-    armed: bool,
+/// Queue ownership follows the caller, even when it is cancelled between wake and poll.
+struct Slot<'a> {
+    owner: &'a PluginRpcCoordinator,
+    waiting: Option<Arc<Notify>>,
 }
 
-impl Drop for QueuedCounterGuard {
-    fn drop(&mut self) {
-        if self.armed
-            && let Ok(mut st) = self.state.lock()
-        {
-            st.queued = st.queued.saturating_sub(1);
+impl CircuitState {
+    fn wake_next(&self, limit: usize) {
+        if self.in_flight < limit && let Some((_, _, next)) = self.queue.first() {
+            next.notify_one();
         }
     }
 }
 
-struct InFlightCounterGuard {
-    state: Arc<std::sync::Mutex<CircuitState>>,
-    armed: bool,
-}
-
-impl Drop for InFlightCounterGuard {
+impl Drop for Slot<'_> {
     fn drop(&mut self) {
-        if self.armed
-            && let Ok(mut st) = self.state.lock()
-        {
-            st.in_flight = st.in_flight.saturating_sub(1);
+        let mut st = self.owner.state.lock().unwrap();
+        if let Some(ticket) = &self.waiting {
+            st.queue.retain(|(_, _, n)| !Arc::ptr_eq(ticket, n));
+        } else {
+            st.in_flight -= 1;
         }
+        st.wake_next(self.owner.max_concurrent);
     }
 }
+
+type ReadFuture = BoxFuture<'static, std::result::Result<Value, Arc<PluginError>>>;
+type PendingReads = Vec<(std::sync::Weak<String>, WeakShared<ReadFuture>)>;
 
 /// Coordinates per-plugin RPC calls with concurrency bounds, queueing cap,
 /// exponential circuit-breaking, idempotency caching, and epoch quarantine on crash/hibernation.
@@ -95,7 +99,7 @@ impl Drop for InFlightCounterGuard {
 pub struct PluginRpcCoordinator {
     plugin_id: String,
     epoch: Arc<AtomicU64>,
-    semaphore: Arc<Semaphore>,
+    reads: Arc<std::sync::Mutex<PendingReads>>,
     max_concurrent: usize,
     max_queued: usize,
     failure_threshold: u32,
@@ -132,7 +136,7 @@ impl PluginRpcCoordinator {
         Self {
             plugin_id: plugin_id.into(),
             epoch: Arc::new(AtomicU64::new(1)),
-            semaphore: Arc::new(Semaphore::new(max_c)),
+            reads: Default::default(),
             max_concurrent: max_c,
             max_queued,
             failure_threshold: failure_threshold.max(1),
@@ -163,6 +167,10 @@ impl PluginRpcCoordinator {
         }
     }
 
+    pub(super) fn import_queued(&self) -> bool {
+        self.state.lock().unwrap().queue.iter().any(|(_, scope, _)| *scope == RpcCircuit::ImportPage)
+    }
+
     pub async fn snapshot(&self) -> PluginCircuitSnapshot {
         let st = self.state.lock().expect("coordinator mutex poisoned");
         let now = Instant::now();
@@ -176,7 +184,7 @@ impl PluginRpcCoordinator {
             open: rem > 0,
             open_remaining_ms: rem,
             in_flight: st.in_flight,
-            queued: st.queued,
+            queued: st.queue.len(),
             late_quarantined_count: self.late_quarantined.load(Ordering::Relaxed),
         }
     }
@@ -199,11 +207,14 @@ impl PluginRpcCoordinator {
                 let label = match circuit {
                     RpcCircuit::Plugin => "",
                     RpcCircuit::Metadata => "metadata ",
+                    RpcCircuit::ImportPage => "playlist import ",
                     RpcCircuit::Movie => "MV ",
                 };
+                let breaker = &st.breakers[&circuit];
                 return Err(PluginError::CircuitOpen(format!(
-                    "plugin `{}` {label}circuit breaker open ({}ms remaining)",
-                    self.plugin_id, (until - now).as_millis()
+                    "plugin `{}` {label}circuit breaker open ({}ms remaining)\nfirst: {}\nlast: {}",
+                    self.plugin_id, (until - now).as_millis().max(1),
+                    breaker.first.as_deref().unwrap_or_default(), breaker.last
                 )));
             }
             Ok(())
@@ -224,80 +235,120 @@ impl PluginRpcCoordinator {
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<Value>>,
     {
-        let start_epoch = self.current_epoch();
-        let now = Instant::now();
+        self.schedule(scope, idempotency_key, RpcPriority::Normal, op).await
+    }
 
-        let mut queued_guard = QueuedCounterGuard {
-            state: self.state.clone(),
-            armed: false,
+    /// No result cache or detached task: the last subscriber dropping cancels the bridge.
+    pub(super) async fn share_read(
+        &self,
+        key: String,
+        op: impl Future<Output = Result<Value>> + Send + 'static,
+    ) -> Result<Value> {
+        let shared = {
+            let mut reads = self.reads.lock().unwrap();
+            reads.retain(|(k, _)| k.strong_count() != 0);
+            let pending = reads.iter().find_map(|(k, f)| {
+                if *k.upgrade()? == key { f.upgrade() } else { None }
+            });
+            pending.unwrap_or_else(|| {
+                let key = Arc::new(key);
+                let weak = Arc::downgrade(&key);
+                let f = async move {
+                    let _key = key;
+                    op.await.map_err(Arc::new)
+                }.boxed().shared();
+                reads.push((weak, f.downgrade().unwrap()));
+                f
+            })
         };
+        shared.await.map_err(|err| Arc::try_unwrap(err).unwrap_or_else(|e| {
+            use PluginError::*;
+            match &*e {
+                InvalidInput(s) => InvalidInput(s.clone()),
+                PermissionDenied(s) => PermissionDenied(s.clone()),
+                Security(s) => Security(s.clone()),
+                NotFound(s) => NotFound(s.clone()),
+                CircuitOpen(s) => CircuitOpen(s.clone()),
+                Aborted(s) => Aborted(s.clone()),
+                Timeout(s) => Timeout(s.clone()),
+                Network(s) => Network(s.clone()),
+                Runtime(s) => Runtime(s.clone()),
+                _ => Other(e.to_string()),
+            }
+        }))
+    }
 
-        {
-            let mut st = self.state.lock().expect("coordinator mutex poisoned");
+    pub(super) async fn schedule<F, Fut>(
+        &self,
+        scope: RpcCircuit,
+        idempotency_key: Option<&str>,
+        priority: RpcPriority,
+        op: F,
+    ) -> Result<Value>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<Value>>,
+    {
+        let start_epoch = self.current_epoch();
+        let deadline = (scope == RpcCircuit::ImportPage).then(||
+            Instant::now() + Duration::from_millis(super::manager::DEFAULT_RPC_TIMEOUT_MS)
+        );
+        let mut slot = {
+            let mut st = self.state.lock().unwrap();
+            let now = Instant::now();
             st.idempotency.retain(|_, (exp, _)| *exp > now);
-
             if let Some(key) = idempotency_key
                 && let Some((_, cached)) = st.idempotency.get(key)
             {
                 return Ok(cached.clone());
             }
-
             self.check_circuit(&st, scope, now)?;
-
-            if st.in_flight >= self.max_concurrent {
-                if st.queued >= self.max_queued {
+            let waiting = if st.in_flight < self.max_concurrent && st.queue.is_empty() {
+                st.in_flight += 1;
+                None
+            } else {
+                if st.queue.len() >= self.max_queued {
                     return Err(PluginError::CircuitOpen(format!(
-                        "plugin `{}` RPC queue full (max {})",
-                        self.plugin_id, self.max_queued
+                        "plugin `{}` RPC queue full (max {})", self.plugin_id, self.max_queued
                     )));
                 }
-                st.queued += 1;
-                queued_guard.armed = true;
-            }
-        }
-
-        let permit_res: std::result::Result<OwnedSemaphorePermit, _> =
-            self.semaphore.clone().acquire_owned().await;
-        let _permit = match permit_res {
-            Ok(p) => p,
-            Err(_) => {
-                drop(queued_guard);
-                return Err(PluginError::Runtime("RPC semaphore closed".into()));
-            }
+                let ticket = Arc::new(Notify::new());
+                // Stable order within each priority.
+                let pos = st.queue.partition_point(|(p, _, _)| *p <= priority);
+                st.queue.insert(pos, (priority, scope, ticket.clone()));
+                st.wake_next(self.max_concurrent);
+                Some(ticket)
+            };
+            Slot { owner: self, waiting }
         };
 
-        let mut in_flight_guard = InFlightCounterGuard {
-            state: self.state.clone(),
-            armed: false,
-        };
-
-        {
-            let mut st = self.state.lock().expect("coordinator mutex poisoned");
-            if queued_guard.armed {
-                st.queued = st.queued.saturating_sub(1);
-                queued_guard.armed = false;
+        while let Some(ticket) = &slot.waiting {
+            if let Some(end) = deadline {
+                tokio::time::timeout_at(end, ticket.notified()).await
+                    .map_err(|_| PluginError::Timeout("playlist import queue".into()))?;
+            } else {
+                ticket.notified().await;
             }
+            let mut st = self.state.lock().unwrap();
             if self.current_epoch() != start_epoch {
                 self.late_quarantined.fetch_add(1, Ordering::Relaxed);
-                return Err(PluginError::Aborted(format!(
-                    "plugin `{}` epoch changed while RPC queued (late response quarantined)",
-                    self.plugin_id
-                )));
+                return Err(PluginError::Aborted("epoch changed while RPC queued".into()));
             }
-            // The circuit can open while this call is waiting for a slot.
             self.check_circuit(&st, scope, Instant::now())?;
-            st.in_flight += 1;
-            in_flight_guard.armed = true;
+            if st.in_flight < self.max_concurrent && Arc::ptr_eq(&st.queue[0].2, ticket) {
+                st.queue.remove(0);
+                st.in_flight += 1;
+                slot.waiting = None;
+                st.wake_next(self.max_concurrent);
+            }
         }
-
-        let outcome = op().await;
-
-        let mut st = self.state.lock().expect("coordinator mutex poisoned");
-        if in_flight_guard.armed {
-            st.in_flight = st.in_flight.saturating_sub(1);
-            in_flight_guard.armed = false;
-        }
-
+        let outcome = if let Some(end) = deadline {
+            tokio::time::timeout_at(end, op()).await
+                .unwrap_or_else(|_| Err(PluginError::Timeout("playlist import page".into())))
+        } else {
+            op().await
+        };
+        let mut st = self.state.lock().unwrap();
         if self.current_epoch() != start_epoch {
             self.late_quarantined.fetch_add(1, Ordering::Relaxed);
             return Err(PluginError::Aborted(format!(
@@ -321,9 +372,13 @@ impl PluginRpcCoordinator {
                 let trips_breaker = !matches!(
                     err,
                     PluginError::InvalidInput(_) | PluginError::PermissionDenied(_)
+                    | PluginError::Aborted(_) | PluginError::CircuitOpen(_)
                 );
                 if trips_breaker {
                     let breaker = st.breakers.entry(scope).or_default();
+                    breaker.last = crate::redact_sensitive_text(&err.to_string())
+                        .lines().next().unwrap_or_default().chars().take(512).collect();
+                    breaker.first.get_or_insert_with(|| breaker.last.clone());
                     breaker.consecutive_failures = breaker.consecutive_failures.saturating_add(1);
                     if breaker.consecutive_failures >= self.failure_threshold {
                         let shift = (breaker.consecutive_failures - self.failure_threshold).min(10);
@@ -332,6 +387,9 @@ impl PluginRpcCoordinator {
                             .saturating_mul(mult)
                             .min(self.max_cooldown.as_millis() as u64);
                         breaker.open_until = Some(Instant::now() + Duration::from_millis(delay_ms));
+                        if scope == RpcCircuit::ImportPage {
+                            self.check_circuit(&st, scope, Instant::now())?;
+                        }
                     }
                 }
                 Err(err)
@@ -343,6 +401,68 @@ impl PluginRpcCoordinator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn rpc_coordinator_priority_shared_reads_and_cancellation() {
+        let c = PluginRpcCoordinator::with_limits("p", 1, 2, 3, Duration::from_secs(1),
+            Duration::from_secs(1), Duration::ZERO);
+        let mut active = Box::pin(c.execute(None, std::future::pending));
+        assert!(futures::poll!(&mut active).is_pending());
+        let mut low = Box::pin(c.schedule(RpcCircuit::Metadata, None, RpcPriority::Low,
+            || async { Ok(Value::Null) }));
+        assert!(futures::poll!(&mut low).is_pending());
+        let run = c.clone();
+        let mut first = Box::pin(c.share_read("page".into(), async move {
+            run.schedule(RpcCircuit::ImportPage, None, RpcPriority::High,
+                || async { Ok(Value::Bool(true)) }).await
+        }));
+        let mut second = Box::pin(c.share_read("page".into(), async { panic!("duplicate page") }));
+        assert!(futures::poll!(&mut first).is_pending());
+        assert!(futures::poll!(&mut second).is_pending());
+        assert!(c.import_queued());
+        assert!(matches!(c.execute(None, std::future::pending).await, Err(PluginError::CircuitOpen(_))));
+        drop(first);
+        drop(active);
+        assert!(futures::poll!(&mut low).is_pending());
+        assert_eq!(second.await.unwrap(), true);
+        low.await.unwrap();
+        let run = c.clone();
+        let mut flight = Box::pin(c.share_read("page".into(), async move {
+            run.execute(None, std::future::pending).await
+        }));
+        let mut joined = Box::pin(c.share_read("page".into(), async { panic!("duplicate flight") }));
+        assert!(futures::poll!(&mut flight).is_pending());
+        assert!(futures::poll!(&mut joined).is_pending());
+        drop(flight);
+        assert_eq!(c.snapshot().await.in_flight, 1);
+        drop(joined);
+        assert_eq!(c.snapshot().await.in_flight, 0);
+        assert_eq!(c.snapshot().await.queued, 0);
+    }
+
+    #[tokio::test]
+    async fn rpc_coordinator_import_preserves_causes_and_ignores_cancellation() {
+        let c = PluginRpcCoordinator::new("p");
+        for _ in 0..3 {
+            c.execute_scoped(RpcCircuit::Metadata, None, || async {
+                Err(PluginError::Network("catalog".into()))
+            }).await.unwrap_err();
+            c.execute_scoped(RpcCircuit::ImportPage, None, || async {
+                Err(PluginError::Aborted("cancel".into()))
+            }).await.unwrap_err();
+        }
+        for cause in ["offline token=private", "timeout", "rate limited"] {
+            let err = c.execute_scoped(RpcCircuit::ImportPage, None, || async {
+                Err(PluginError::Network(cause.into()))
+            }).await.unwrap_err();
+            if cause == "rate limited" { assert!(matches!(err, PluginError::CircuitOpen(_))); }
+            else { assert!(matches!(err, PluginError::Network(_))); }
+        }
+        let err = c.execute_scoped(RpcCircuit::ImportPage, None, std::future::pending).await.unwrap_err().to_string();
+        assert!(err.contains("offline") && err.contains("rate limited") && !err.contains("private"));
+        assert!(err.contains("ms remaining"));
+        c.execute(None, || async { Ok(Value::Null) }).await.unwrap();
+    }
 
     #[tokio::test]
     async fn rpc_coordinator_keeps_plugin_protection_across_optional_success_and_reset() {

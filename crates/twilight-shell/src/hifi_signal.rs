@@ -9,6 +9,57 @@ use twilight_core::{
     tae::types::{AudioProcessingSettings, OutputStageStatus, PlaybackInfo},
 };
 pub(crate) use view::Console;
+
+/// The deck and settings panel must agree even with an older driver or unknown code.
+pub fn signal_reason(locale: AppLocale, code: &str, raw: &str, capability: &str) -> [String; 4] {
+    let en = locale == AppLocale::EnUs;
+    let details = twilight_core::twilight_plugins::redact_sensitive_text(
+        &if raw.is_empty() || raw == capability { capability.into() }
+        else if capability.is_empty() { raw.into() } else { format!("{raw}\n{capability}") }
+    );
+    let fallback = if raw.contains("Lossless PCM decoded through non-identical PCM format")
+        || capability.contains("Lossless PCM decoded through non-identical PCM format") {
+        "integer_passthrough_unavailable"
+    } else { code };
+    let code = fallback;
+    let msg = |part: &str| {
+        if let Some(node) = code.strip_prefix("dsp_node_") {
+            let name_key = format!("audio.dspNode.{node}");
+            let name = if has_message(&name_key) {
+                translate(locale, &name_key)
+            } else {
+                return String::new();
+            };
+            return translate_with(
+                locale,
+                &format!("audio.reason.dsp_node.{part}"),
+                &[("node", name.into())].into(),
+            );
+        }
+        let k = format!("audio.reason.{code}.{part}");
+        if has_message(&k) {
+            translate(locale, &k)
+        } else {
+            String::new()
+        }
+    };
+
+    let label = msg("label");
+    if label.is_empty() {
+        if code.is_empty() && details.is_empty() { return Default::default(); }
+        return if en {
+            ["Bit-perfect output not confirmed".into(),
+             "Playback can continue. The output may differ from the source.".into(),
+             "Check the device format, effects and exclusive mode.".into(), details]
+        } else {
+            ["无法确认比特完美输出".into(),
+             "可以继续播放，输出信号可能与音源不同。".into(),
+             "如需原样输出，请检查设备格式、音效和独占模式。".into(), details]
+        };
+    }
+    [label, msg("explain"), msg("fix"), details]
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Switch {
     Exclusive,
@@ -251,34 +302,17 @@ impl HifiPanelState {
         let o = &info.output_info;
         let code = first(&[&o.perfect_reason_code, &info.perfect_reason_code]);
         let raw = first(&[&o.perfect_reason, &info.perfect_reason]).trim();
-        let msg = |part: &str| {
-            if let Some(node) = code.strip_prefix("dsp_node_") {
-                let name_key = format!("audio.dspNode.{node}");
-                let name = if has_message(&name_key) {
-                    translate(locale, &name_key)
-                } else {
-                    node.to_owned()
-                };
-                return translate_with(
-                    locale,
-                    &format!("audio.reason.dsp_node.{part}"),
-                    &[("node", name.into())].into(),
-                );
-            }
-            let k = format!("audio.reason.{code}.{part}");
-            if has_message(&k) {
-                translate(locale, &k)
-            } else {
-                String::new()
-            }
-        };
         let is_en = locale == AppLocale::EnUs;
         let sdm = o.dsd_conversion == "pcm-to-dsd" && o.actual_dsd_rate > 0;
         let sdm_fallback = o.dsd_conversion == "pcm-fallback" && !o.is_dsd && !info.is_dsd;
         let transport = if o.dsd_mode == "dop" { "DoP" } else { "Native" };
-        let label = msg("label");
-        let why = first(&[&label, o.capability_reason.trim(), raw]);
         let perfect = o.source_exact && o.output_perfect;
+        let [why, explanation, fix, details] = if perfect {
+            Default::default()
+        } else {
+            signal_reason(locale, code, raw, o.capability_reason.trim())
+        };
+        let why = why.as_str();
         let reason = if perfect || why.is_empty() {
             String::new()
         } else if is_en {
@@ -640,15 +674,9 @@ impl HifiPanelState {
         );
         sig.reason_code = code.into();
         sig.reason = reason;
-        sig.explanation = msg("explain");
-        sig.fix = msg("fix");
-        sig.raw = if raw == label {
-            String::new()
-        } else if raw.chars().count() > 160 {
-            raw.chars().take(157).chain("...".chars()).collect()
-        } else {
-            raw.into()
-        };
+        sig.explanation = explanation;
+        sig.fix = fix;
+        sig.raw = details;
         sig.diagnostics = format!(
             "Underrun {} · Drop {} · Restart {} · Lost {} · Recovery {}{} · {}",
             d.session_underrun_count,
