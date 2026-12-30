@@ -337,8 +337,13 @@ pub fn create_prepared_playlist_queue(db:&TwilightDb,view:&crate::playlist_view:
         create_queue_from_rows(tx,None,total,order,Some(mode),Some(selected),"playlist",Some(&meta),None,read)})
 }
 pub fn create_browse_queue(db:&TwilightDb,total:usize,selected:usize,order:QueueOrder,meta:&str,read:impl FnMut(usize)->DbResult<QueueInsertItem>+Send)->DbResult<LibraryQueueSnapshot>{
-    if selected>=total{return Err(crate::DbError::invalid_arg("所选曲目已不在浏览列表中"))}
     let mode=if order==QueueOrder::Shuffle{QueuePlayMode::Shuffle}else{QueuePlayMode::Sequential};
+    create_browse_queue_with_mode(db,total,selected,order,mode,meta,read)
+}
+
+/// Keep the selected occurrence and loop policy independent of queue ordering.
+pub fn create_browse_queue_with_mode(db:&TwilightDb,total:usize,selected:usize,order:QueueOrder,mode:QueuePlayMode,meta:&str,read:impl FnMut(usize)->DbResult<QueueInsertItem>+Send)->DbResult<LibraryQueueSnapshot>{
+    if selected>=total{return Err(crate::DbError::invalid_arg("所选曲目已不在浏览列表中"))}
     db.write(|tx|create_queue_from_rows(tx,None,total,order,Some(mode),Some(selected),"streaming",Some(meta),None,read))
 }
 /// A local recent list is a library query. Validate its source identities and order at the point

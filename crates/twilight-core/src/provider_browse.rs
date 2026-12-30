@@ -709,7 +709,7 @@ impl TwilightRuntime {
         let meta=meta.to_string();
         tokio::task::spawn_blocking(move || {
             let mut rows = BufReader::new(file).lines();
-            let mode=if shuffle{PlaybackOrderMode::Shuffle}else if history.is_some() && expected.play_mode!=PlaybackOrderMode::Heart {expected.play_mode}else{PlaybackOrderMode::Sequential};
+            let mode=if shuffle{PlaybackOrderMode::Shuffle}else if expected.play_mode!=PlaybackOrderMode::Heart {expected.play_mode}else{PlaybackOrderMode::Sequential};
             let order=if mode==PlaybackOrderMode::Shuffle{QueueOrder::Shuffle}else{QueueOrder::Original};
             app.playback().play_prepared_list(&expected,&cancel,mode,|db|{
                 let read=|_:usize|{
@@ -738,7 +738,7 @@ if cancel.load(Ordering::Acquire) {
                 if let Some((revision,_))=history{
                     twilight_db::queue::create_recent_query_queue(db,delivered,selected_ordinal,order,crate::playback::to_queue_play_mode(mode),revision,&meta,read)
                 }else{
-                    twilight_db::queue::create_browse_queue(db,delivered,selected_ordinal,order,&meta,read)
+                    twilight_db::queue::create_browse_queue_with_mode(db,delivered,selected_ordinal,order,crate::playback::to_queue_play_mode(mode),&meta,read)
                 }
                 })
         })

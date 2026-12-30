@@ -933,6 +933,22 @@ impl TwilightDesktopApp {
         self.play_displayed_library_row(runtime,view,Some(index),mode,cx);
     }
 
+    fn play_library_all(&mut self, mode: PlaybackOrderMode, cx: &mut Context<Self>) {
+        let start = if mode == PlaybackOrderMode::Shuffle {
+            if let Some(view) = &self.playlist_view {
+                let eligible = (0..view.entry_ids.len()).filter(|&i| {
+                    view.aggregate.as_ref().is_none_or(|a| !a.rows[i].preference_unavailable)
+                }).collect::<Vec<_>>();
+                if eligible.is_empty() { return; }
+                eligible[uuid::Uuid::new_v4().as_u128() as usize % eligible.len()]
+            } else if let (Some(view), Some(rt)) = (self.library_view.clone(), self.runtime.clone()) {
+                self.play_displayed_library_row(rt, view, None, mode, cx);
+                return;
+            } else { 0 }
+        } else { 0 };
+        self.play_library_index(start, mode, cx);
+    }
+
     pub(super) fn current_library_mode(&self)->PlaybackOrderMode {
         match self.runtime.as_ref().map(|r|r.app().playback().play_mode()) {
             Some(mode) if mode!=PlaybackOrderMode::Heart=>mode,
@@ -1337,7 +1353,7 @@ impl TwilightDesktopApp {
             LocalPagesAction::PlayAllTracks => {
                 if self.online_play(None,false,cx){return;}
                 if self.library_view.is_some() || self.playlist_view.is_some() {
-                    self.play_library_index(0, self.current_library_mode(), cx);
+                    self.play_library_all(self.current_library_mode(), cx);
                     return;
                 }
                 self.activate_track_index(0, cx);
@@ -1348,7 +1364,7 @@ impl TwilightDesktopApp {
                     self.play_displayed_library_row(rt,view,None,PlaybackOrderMode::Shuffle,cx);return;
                 }
                 if self.playlist_view.is_some() {
-                    self.play_library_index(0, PlaybackOrderMode::Shuffle, cx);
+                    self.play_library_all(PlaybackOrderMode::Shuffle, cx);
                     return;
                 }
                 self.shell.update(cx, |sh, _| {
