@@ -877,6 +877,7 @@ impl Library {
             s.split_whitespace().collect::<Vec<_>>().join(" ")
         };
         let heart_mode = matches!(self.sections.songs, Some(twilight_core::NcmSongs::Liked(_))) && self.active_supports("fetchIntelligenceList");
+        let selected_count = d.selection.len();
         let downloads = self.rt.as_ref().map(|r| r.downloads().counts().0).unwrap_or(0);
         let show_downloads = self.active_supports("createDownload") || downloads > 0;
         let cw = fr.cw;
@@ -906,6 +907,10 @@ impl Library {
             cx,
         );
         pills = pills.child(add(shuffle, &mut n));
+        if selected_count > 0 {
+            let el = self.echo_pill("stream-batch-actions", format!("批量操作 ({selected_count})"), 2, false, true, fr, mo, |s, _, cx| s.open_batch_menu_from_echo(cx), w, cx);
+            pills = pills.child(add(el, &mut n));
+        }
         if heart_mode {
             let el = self.echo_pill("stream-heart-mode", "心动模式".into(), 2, false, !disabled, fr, mo, |s, _, cx| s.start_heart_mode(None, cx), w, cx);
             pills = pills.child(add(el, &mut n));

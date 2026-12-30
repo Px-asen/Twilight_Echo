@@ -246,6 +246,57 @@ impl Library {
         cx.stop_propagation();
         cx.notify();
     }
+    pub(super) fn open_batch_menu(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(d) = &self.detail else { return };
+        let Some(i) = d.selection.ranges().first().map(|r| r.start) else { return };
+        self.row_menu(i, gpui::point(px(36.), px(148.)), w, cx);
+    }
+
+    pub(super) fn open_batch_menu_from_echo(&mut self, cx: &mut Context<Self>) {
+        let Some(d) = &self.detail else { return };
+        let Some(i) = d.selection.ranges().first().map(|r| r.start) else { return };
+        let Some(t) = d.row(i) else { return };
+        let Some(lease) = &d.scope else { return };
+        let selection = BrowseSelection {
+            row: i,
+            track_id: t["id"].as_str().unwrap_or_default().into(),
+            order: d.order.clone(),
+            ranges: d.selection.bands.clone(),
+        };
+        let scope = lease.scope.clone();
+        let rt = lease.rt.clone();
+        invalidate(&mut self.commands.probe);
+        let f = self.commands.probe.clone();
+        let cancel = f.clone();
+        self.commands.popup = Some(Popup {
+            pos: gpui::point(px(36.), px(148.)),
+            scope: scope.clone(),
+            selection: selection.clone(),
+            has_mv: false,
+            can_download: false,
+            info: None,
+        });
+        self.commands.prompt = None;
+        let job = gpui_tokio::Tokio::spawn(cx, async move {
+            rt.browse_menu_info(&scope, &selection, &cancel).await
+        });
+        cx.spawn(async move |this, cx| {
+            let res = job.await;
+            let _ = this.update(cx, |s, cx| {
+                if f.load(Ordering::Acquire) { return; }
+                match res {
+                    Ok(Ok(info)) => {
+                        if let Some(p) = s.commands.popup.as_mut() { p.info = Some(info); }
+                    }
+                    Ok(Err(e)) => s.notice(e.to_string(), true, cx),
+                    Err(e) => s.notice(e.to_string(), true, cx),
+                }
+                cx.notify();
+            });
+        }).detach();
+        cx.notify();
+    }
+
     pub(super) fn row_menu(
         &mut self,
         i: usize,

@@ -344,6 +344,7 @@ impl TwilightRuntime {
                 })
                 .await
                 .map_err(|e| CoreError::Conflict(e.to_string()))??;
+                let skipped = count.saturating_sub(added);
                 Ok(BrowseReceipt::Notice(if added == 0 {
                     crate::i18n::pick(
                         locale,
@@ -354,10 +355,10 @@ impl TwilightRuntime {
                 } else {
                     match locale {
                         crate::i18n::AppLocale::ZhCn => {
-                            format!("已将 {added} 首歌曲加入聚合歌单")
+                            format!("已将 {added} 首歌曲加入聚合歌单，跳过重复 {skipped} 首")
                         }
                         crate::i18n::AppLocale::EnUs => {
-                            format!("Added {added} track(s) to aggregate playlist")
+                            format!("Added {added} track(s) to aggregate playlist; skipped {skipped} duplicate(s)")
                         }
                     }
                 }))

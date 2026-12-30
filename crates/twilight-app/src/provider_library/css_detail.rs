@@ -137,6 +137,17 @@ impl Library {
                 Some(Rc::new(cx.listener(|s, _, _, cx| s.toggle_downloads(cx)))),
             ));
         }
+        if d.selection.len() > 0 {
+            let selected = d.selection.len();
+            actions.push(stage::button(
+                "stream-batch-actions",
+                &["stage-btn", "stage-btn-ghost"],
+                &format!("批量操作 ({selected})"),
+                "list-check",
+                false,
+                Some(Rc::new(cx.listener(|s, _, w, cx| s.open_batch_menu(w, cx)))),
+            ));
+        }
         let hero = stage::Hero {
             kind: kind.into(),
             title: string(&d.card, "name"),
