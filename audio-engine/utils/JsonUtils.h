@@ -16,10 +16,36 @@ inline std::string number(double value) {
   return result.ec == std::errc{} ? std::string(buffer, result.ptr) : "0";
 }
 
+// Host diagnostics can contain local code-page bytes. Keep valid UTF-8 intact,
+// rejecting overlong encodings, surrogate code points and values above U+10FFFF.
+inline size_t utf8SequenceLength(const std::string& value, size_t pos) {
+  const auto lead = static_cast<unsigned char>(value[pos]);
+  if (lead < 0xc2 || lead > 0xf4) return 0;
+  const size_t length = lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4;
+  if (value.size() - pos < length) return 0;
+  const auto second = static_cast<unsigned char>(value[pos + 1]);
+  if ((lead == 0xe0 && second < 0xa0) || (lead == 0xed && second >= 0xa0) ||
+      (lead == 0xf0 && second < 0x90) || (lead == 0xf4 && second >= 0x90)) return 0;
+  for (size_t i = 1; i < length; ++i) {
+    if ((value[pos + i] & 0xc0) != 0x80) return 0;
+  }
+  return length;
+}
+
 inline std::string escape(const std::string& value) {
   std::string out;
   out.reserve(value.size() + 8);
-  for (char ch : value) {
+  for (size_t i = 0; i < value.size(); ++i) {
+    const auto ch = static_cast<unsigned char>(value[i]);
+    if (ch >= 0x80) {
+      if (const size_t length = utf8SequenceLength(value, i)) {
+        out.append(value, i, length);
+        i += length - 1;
+      } else {
+        out += "\xef\xbf\xbd";
+      }
+      continue;
+    }
     switch (ch) {
       case '\\':
         out += "\\\\";
@@ -36,8 +62,21 @@ inline std::string escape(const std::string& value) {
       case '\t':
         out += "\\t";
         break;
+      case '\b':
+        out += "\\b";
+        break;
+      case '\f':
+        out += "\\f";
+        break;
       default:
-        out += ch;
+        if (ch < 0x20) {
+          constexpr char hex[] = "0123456789abcdef";
+          out += "\\u00";
+          out += hex[ch >> 4];
+          out += hex[ch & 0x0f];
+        } else {
+          out += static_cast<char>(ch);
+        }
         break;
     }
   }

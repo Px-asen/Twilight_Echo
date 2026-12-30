@@ -58,8 +58,8 @@ impl Instrument {
         (
             bpm.or(self.live_bpm),
             kind,
-            self.signal.range,
-            self.signal.loudness,
+            self.signal.crest_db(),
+            self.signal.level(),
         )
     }
     pub fn control(&mut self) {
@@ -548,14 +548,17 @@ impl PlayingMusicView {
             root = root.child(body.child(label(name, 10., MUTED, 600)).child(v));
         }
         let top = sy + 92.6667 - 6.;
-        let plot = Rect::new(x + 26., top + 18., rw - 26., 254.);
+        // Reserve the waveform, its time scale and both meters before sizing the plot.
+        let wave_h = (h - top - 278.).clamp(32., 48.);
+        let plot_h = (h - top - 40. - wave_h - 40. - 125.).clamp(70., 254.);
+        let plot = Rect::new(x + 26., top + 18., rw - 26., plot_h);
         root = root
             .child(
                 pos(plot)
                     .child(charts::spectrum(bars, inst.signal.sample_rate()))
                     .child(marker("vis-spectrum")),
             )
-            .child(pos(Rect::new(x, top + 272., rw, 2.)).bg(rgb(0x2b2b2b)));
+            .child(pos(Rect::new(x, plot.y + plot.h, rw, 2.)).bg(rgb(0x2b2b2b)));
         for (f, t) in charts::HZ {
             if let Some(u) = analysis::frequency_tick(f, inst.signal.sample_rate()) {
                 let offset = (u * plot.w - 16.).clamp(0., (plot.w - 32.).max(0.));
@@ -586,7 +589,7 @@ impl PlayingMusicView {
                 .text_right(),
             )
         }
-        let wave = Rect::new(x, top + 294., rw, 48.);
+        let wave = Rect::new(x, plot.y + plot.h + 22., rw, wave_h);
         let time = m.position_sec;
         let total = m.duration_sec;
         let ux = if total > 0. {
@@ -617,7 +620,7 @@ impl PlayingMusicView {
                         }
                     }),
             )
-            .child(pos(Rect::new(here, wave.y, 2., 48.)).bg(rgb(RED)))
+            .child(pos(Rect::new(here, wave.y, 2., wave.h)).bg(rgb(RED)))
             .child(
                 pos(Rect::new(here - 17., wave.y - 24., 34., 19.))
                     .rounded(px(1.))
@@ -632,7 +635,7 @@ impl PlayingMusicView {
             let xx = x + (rw - 38.) * u;
             root = root.child(
                 at(
-                    Rect::new(xx, wave.y + 54., 38., 16.),
+                    Rect::new(xx, wave.y + wave.h + 6., 38., 16.),
                     duration(total * i as f64 / 5.),
                     10.,
                     GREY,
@@ -642,16 +645,20 @@ impl PlayingMusicView {
                 .when(i == 5, |d| d.text_right()),
             )
         }
-        let my = wave.y + 88.;
-        for (lab, number, off, span, pad) in [
-            ("DYNAMIC RANGE", inst.signal.range, 0., 0.20, 15.),
-            ("LOUDNESS*", inst.signal.loudness, 0.20, 0.28, 30.),
+        let my = wave.y + wave.h + 40.;
+        let (level_name, level_unit) = if inst.signal.using_rms() {
+            ("RMS", "dBFS")
+        } else {
+            ("LOUDNESS*", "LUFS")
+        };
+        let level = inst.signal.level();
+        let fill = level.map_or(0., |v| ((v + 40.) / 40.).clamp(0., 1.));
+        for (lab, number, unit, fraction, off, span, pad) in [
+            ("CREST FACTOR", inst.signal.crest_db(), "dB", inst.signal.crest_fill(), 0., 0.20, 15.),
+            (level_name, level, level_unit, fill, 0.20, 0.28, 30.),
         ] {
             let sx = x + rw * off;
             let ww = rw * span - pad;
-            let level = number
-                .map_or(0., |v| if off == 0. { v / 15. } else { (v + 40.) / 40. })
-                .clamp(0., 1.);
             root = root
                 .child(at(Rect::new(sx, my + 12., ww, 16.), lab, 10., MUTED, 500))
                 .child(
@@ -665,12 +672,12 @@ impl PlayingMusicView {
                             DARK,
                             400,
                         ))
-                        .child(label("dB", 10., GREY, 500)),
+                        .child(label(unit, 10., GREY, 500)),
                 )
                 .child(
                     pos(Rect::new(sx, my + 72., ww, 3.))
                         .bg(rgba(0x0000000f))
-                        .child(div().h_full().w(px(ww * level)).bg(rgb(RED))),
+                        .child(div().h_full().w(px(ww * fraction)).bg(rgb(RED))),
                 );
         }
         let meta = x + rw * 0.48;
@@ -688,7 +695,11 @@ impl PlayingMusicView {
             .child(
                 at(
                     Rect::new(x, my + 99.7, rw, 15.),
-                    "*estimated short-window RMS metrics",
+                    if inst.signal.using_rms() {
+                        "Short-window peak minus RMS (0-15 dB)"
+                    } else {
+                        "Short-window peak minus RMS (0-15 dB)    *Estimated loudness"
+                    },
                     9.,
                     MUTED,
                     400,

@@ -8,6 +8,7 @@
 #include "../dsp/KissFftAdapterUtils.h"
 #include "../dsp/ParametricEqProcessorUtils.h"
 #include "../dsp/ReplayGainProcessorUtils.h"
+#include "../utils/JsonUtils.h"
 
 #include <atomic>
 #include <cassert>
@@ -585,6 +586,29 @@ void testGraphDoubleProcessingUsesPreparedSampleCount() {
   }
 }
 
+void testVst3StatusEscapesHostDiagnostics() {
+  DspChain chain;
+  DspConfig config;
+  config.enabled = true;
+  chain.configure(config);
+  chain.prepare(testFormat());
+  std::string error;
+  // Model a bridge diagnostic containing a non-UTF-8 byte between valid characters.
+  const std::string reason = "host \xe4\xb8\xad\xff\xf0\x9f\x8e\xa7";
+  const std::string graph = R"({"graph":{"nodes":[{"id":"fx","type":"vst3Plugin","enabled":true,"params":{"vst3BypassReason":")"
+      + reason + R"("}}]}})";
+  require(chain.configureGraphJson(graph, &error));
+  const auto status = chain.graphStatusJson();
+  require(status.find("\"bypassReason\":\"host \xe4\xb8\xad\xef\xbf\xbd\xf0\x9f\x8e\xa7\"") != std::string::npos);
+  require(status.find("\"bypassed\":true") != std::string::npos);
+  require(json_utils::escape(std::string("\0\b\f\x1f\n\r\t\"\\", 9)) == R"(\u0000\b\f\u001f\n\r\t\"\\)");
+  for (const auto* bad : {"\xc0\x80", "\xe0\x9f\xbf", "\xed\xa0\x80", "\xf0\x80\x80\x80",
+                          "\xf4\x90\x80\x80", "\xf5\x80\x80\x80", "\xe2\x82", "\x80"}) {
+    const auto escaped = json_utils::escape(std::string(bad) + "ok");
+    require(escaped.starts_with("\xef\xbf\xbd") && escaped.ends_with("ok"));
+  }
+}
+
 void testBassGraphUsesPreparedSpeakerLayout() {
   DspChain chain;
   DspConfig config; config.enabled = true; config.clipGuard = false;
@@ -719,6 +743,7 @@ int main() {
   testConvolverRealtimeStateIsSharedWithRenderClone();
   testGraphDoubleProcessingUsesPreparedSampleCount();
   testBassGraphUsesPreparedSpeakerLayout();
+  testVst3StatusEscapesHostDiagnostics();
   testNamedCrossfeedGraphAndLegacyPaths();
   {
     CountingProcessor inactive(false);
