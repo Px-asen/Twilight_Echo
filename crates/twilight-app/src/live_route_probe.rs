@@ -457,14 +457,59 @@ async fn check_workshop_scope(h: H, rt: &TwilightRuntime, out: &Path, cx: &mut A
 }
 
 pub fn run_nova_layouts(out: PathBuf) -> anyhow::Result<()> {
-    survey(out, true)
+    survey(out, Scenario::Layouts)
 }
 
 pub fn run(out: PathBuf) -> anyhow::Result<()> {
-    survey(out, false)
+    survey(out, Scenario::Routes)
 }
 
-fn survey(out: PathBuf, nova_layouts: bool) -> anyhow::Result<()> {
+pub fn run_progress_caps(out: PathBuf) -> anyhow::Result<()> {
+    survey(out, Scenario::ProgressCaps)
+}
+
+enum Scenario { Routes, Layouts, ProgressCaps }
+
+async fn check_progress_caps(h: H, rt: &TwilightRuntime, out: &Path, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    super::navigation_motion_probe::resize(h, 1264., 900., cx).await?;
+    let album: String = rt.app().db().read(|conn| {
+        Ok(conn.query_row("SELECT album_key FROM tracks WHERE id='catalog-local-1'", [], |row| row.get(0))?)
+    })?;
+    h.update(cx, |app, _, cx| {
+        app.navigate_to_page("albums", cx);
+        app.handle_local_action(LocalPagesAction::OpenAlbum(album), cx);
+    })?;
+    let ready = |app: &TwilightDesktopApp, cx: &App| {
+        let pages = app.local_pages.read(cx);
+        pages.model.detail_section == LibraryDetailSection::AlbumDetail
+            && pages.library_rows.as_ref().is_some_and(|r| r.total == 2)
+    };
+    for _ in 0..20 {
+        frame(h, cx).await?;
+        if h.update(cx, |app, _, cx| ready(app, cx))? { break; }
+    }
+    anyhow::ensure!(h.update(cx, |app, _, cx| ready(app, cx))?, "test album did not load");
+    for _ in 0..8 { frame(h, cx).await?; }
+    // The offline fixture has one-second tracks. Pause so the same few pixels
+    // remain visible across the album ribbon, player bar and Apple layout.
+    for page in ["album", "apple"] {
+        if page == "apple" {
+            h.update(cx, |app, _, cx| {
+                app.set_playing_layout(twilight_core::NowPlayingLayout::AppleMusic, cx);
+                app.set_playing_page_open(true, cx);
+            })?;
+        }
+        for (label, pos) in [("start", 0.), ("short", 0.005), ("near-end", 0.995)] {
+            rt.app().playback().seek(pos)?;
+            h.update(cx, |app, _, cx| app.refresh_playback(rt, cx))?;
+            for _ in 0..4 { frame(h, cx).await?; }
+            snap(h, out, &format!("{page}-{label}"), cx)?;
+        }
+    }
+    Ok(())
+}
+
+fn survey(out: PathBuf, scenario: Scenario) -> anyhow::Result<()> {
     fs::create_dir_all(&out)?;
     let tmp = tempfile::tempdir()?;
     unsafe {
@@ -483,7 +528,10 @@ fn survey(out: PathBuf, nova_layouts: bool) -> anyhow::Result<()> {
         cx.spawn(async move|cx|{let done=async{
             let h=cx.update(|cx|{let mut o=main_window_options(cx);o.show=false;o.focus=false;o.window_bounds=Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(gpui::point(px(0.),px(0.)),gpui::size(px(1264.),px(727.)))));cx.open_window_sync(o,|w,cx|cx.new(|cx|TwilightDesktopApp::new(None,w,cx)))})?;
             frame(h,cx).await?;
-            if nova_layouts {
+            if matches!(scenario, Scenario::ProgressCaps) {
+                return check_progress_caps(h, &rt, &out, cx).await;
+            }
+            if matches!(scenario, Scenario::Layouts) {
                 return check_nova_layouts(h, &rt, &out, cx).await;
             }
             let mut observations=Vec::new();

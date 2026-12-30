@@ -376,35 +376,28 @@ impl PlaybackCoordinator {
         };
         let items = self.native_items_for_queue(&win, mode, is_auto, &mut cursor.base_items);
         let native_mode = to_native_play_mode_str(mode);
-        let mut rebound_items = false;
-        if cursor.items != items || cursor.mode != native_mode || cursor.preferences_rev != pref_rev {
-            let items_changed = cursor.items != items;
-            cursor.failed = true;
-            if !stack
+        let items_changed = cursor.items != items;
+        let mut observe_automix = true;
+        if items_changed || cursor.mode != native_mode || cursor.preferences_rev != pref_rev {
+            let applied = stack
                 .engine
-                .rebind_queue(&items, 0, native_mode, Some(item), info.queue_index)?
-            {
-                return Err(CoreError::Conflict(
-                    crate::i18n::pick(
-                        self.resolved_locale(),
-                        "原生队列已变化，后台续播衔接未完成",
-                        "Native queue changed; background transition did not complete",
-                    )
-                    .into(),
-                ));
-            }
-            cursor.items = items;
-            cursor.revision = stack.engine.queue_state()?.revision;
-            cursor.mode = native_mode.into();
-            cursor.preferences_rev = pref_rev;
-            cursor.failed = false;
-            if items_changed {
-                self.automix
-                    .invalidate_if_active(Some(stack), "next_source_changed");
-                rebound_items = true;
+                .rebind_queue(&items, 0, native_mode, Some(item), info.queue_index)
+                .inspect_err(|_| cursor.failed = true)?;
+            // A promotion can win the handoff. Keep the acknowledged window for
+            // the next poll, but still deliver this tick's listening/timer boundary.
+            observe_automix = applied && !items_changed;
+            if applied {
+                cursor.revision = stack.engine.queue_state().inspect_err(|_| cursor.failed = true)?.revision;
+                cursor.items = items;
+                cursor.mode = native_mode.into();
+                cursor.preferences_rev = pref_rev;
+                if items_changed {
+                    self.automix
+                        .invalidate_if_active(Some(stack), "next_source_changed");
+                }
             }
         }
-        if !rebound_items {
+        if observe_automix {
             if win.next.is_some() && cursor.items.len() >= 2 {
                 self.automix
                     .observe(stack, &win, &cursor.items[0], &cursor.items[1], &info);

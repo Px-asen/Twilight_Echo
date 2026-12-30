@@ -1198,7 +1198,7 @@ impl LocalPagesView {
                 .rounded_full()
                 .overflow_hidden()
                 .bg(mix(base, f.text, hv * 0.6))
-                .when(current, |d| d.child(div().h_full().w(relative(play.progress)).rounded_full().bg(f.pill)));
+                .when(current, |d| d.child(twilight_ui::controls::rounded_progress_fill(play.progress, f.pill)));
             let cell = if clickable {
                 control_raw(
                     format!("album-echo-band-{i}"),

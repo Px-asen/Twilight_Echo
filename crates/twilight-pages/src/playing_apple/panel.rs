@@ -536,7 +536,9 @@ impl PlayingMusicView {
                             .rounded_full()
                             .overflow_hidden()
                             .bg(Hsla::white().opacity(0.24))
-                            .child(div().h_full().w(px(width * ratio as f32)).bg(Hsla::white().opacity(0.8 + 0.2 * grow))),
+                            .child(twilight_ui::controls::rounded_progress_fill(
+                                ratio as f32, Hsla::white().opacity(0.8 + 0.2 * grow),
+                            )),
                     ),
             )
     }
@@ -602,7 +604,7 @@ impl PlayingMusicView {
                             .child(
                                 div().absolute().left(px(0.)).top(px(9. * s)).w_full().h(px(8. * s)).rounded_full().overflow_hidden()
                                     .bg(Hsla::white().opacity(0.22))
-                                    .child(div().h_full().w(px(width * level)).bg(Hsla::white())),
+                                    .child(twilight_ui::controls::rounded_progress_fill(level, Hsla::white())),
                             ),
                     )
             }
