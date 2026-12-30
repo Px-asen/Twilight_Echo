@@ -158,6 +158,76 @@ fn poll_native_throttles_sync_hotplug_on_cadence_and_diagnostic_drift() {
 }
 
 #[test]
+fn poll_native_retries_declined_rebind_after_promotion() {
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("tone.wav");
+    write_test_wav(&wav);
+    let engine = Arc::new(Engine::new().unwrap());
+    let coord = PlaybackCoordinator::new(
+        TwilightDb::open_in_memory().unwrap(),
+        Some(NativeAudioStack::from_engine(engine.clone())),
+        PlaybackWorkspacePersistence::new(
+            dir.path().join("session.json"),
+            dir.path().join("workspace.json"),
+        ),
+        &AppSettings {
+            audio_output: tae::OutputBackend::from_wire("bridge-pcm"),
+            audio_device: "48000/2".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let entries: Vec<_> = (0..3)
+        .map(|i| QueueInsertItem {
+            track_id: format!("tone-{i}"),
+            snapshot_json: Some(serde_json::json!({"source": wav, "duration": 4}).to_string()),
+        })
+        .collect();
+    let wait_for_promotion = || {
+        let deadline = Instant::now() + Duration::from_secs(7);
+        while engine.playback_info().unwrap().queue_index != 1 {
+            assert!(Instant::now() < deadline, "next occurrence did not start");
+            coord.consume_headless_pcm(4096).unwrap();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    for mode in [PlaybackOrderMode::ListLoop, PlaybackOrderMode::Shuffle] {
+        coord.load_tracks(&entries, 0, mode, "test", true).unwrap();
+        wait_for_promotion();
+        // A stale expected segment forces the real TAE compare-and-swap to decline,
+        // without racing the audio thread or changing the occurrence or source.
+        let revision = engine.queue_state().unwrap().revision;
+        let expected = {
+            let mut guard = coord.native_window.lock();
+            let item = &mut guard.as_mut().unwrap().items[1];
+            let expected = item.clone();
+            item.cue_start_seconds = Some(0.25);
+            item.cue_end_seconds = Some(3.75);
+            expected
+        };
+        coord.poll_native(now_epoch_ms()).unwrap();
+        assert_eq!(engine.queue_state().unwrap().revision, revision);
+        let second = coord.snapshot().window.unwrap().current.unwrap().entry_id;
+        assert_eq!(second, expected.id);
+        coord.set_play_mode(PlaybackOrderMode::Repeat).unwrap();
+        let latest = coord.set_play_mode(mode).unwrap().window.unwrap();
+        let third = latest.next.unwrap().entry_id;
+        coord.native_window.lock().as_mut().unwrap().items[1] = expected;
+        coord.poll_native(now_epoch_ms()).unwrap();
+        assert!(engine.queue_state().unwrap().revision > revision);
+        let rebound = coord.snapshot().window.unwrap();
+        assert_eq!(rebound.current.unwrap().entry_id, second);
+        assert_eq!(rebound.next.unwrap().entry_id, third);
+        wait_for_promotion();
+        coord.poll_native(now_epoch_ms()).unwrap();
+        assert_eq!(coord.snapshot().window.unwrap().current.unwrap().entry_id, third);
+        coord.stop().unwrap();
+    }
+}
+
+#[test]
 fn poll_native_handles_engine_generation_drift_and_host_crash_into_paused() {
     let dir = tempfile::tempdir().unwrap();
     let wav = dir.path().join("tone.wav");

@@ -77,14 +77,18 @@ impl RenderOnce for ProgressFill {
             *last = now;
             clock.value() / 100.
         });
-        let mut fill = div()
-            .relative()
-            .w(relative(value as f32))
-            .h_full()
-            .bg(self.background)
-            .when(self.rounded, |d| d.rounded_full());
+        let ratio = value as f32;
+        let mut fill = div().relative().size_full();
+        if self.rounded {
+            fill = fill.child(twilight_ui::controls::rounded_progress_fill(ratio, self.background));
+        } else {
+            fill = fill.child(div().h_full().w(relative(ratio)).bg(self.background));
+        }
         if self.standard {
-            fill = fill.child(marker("pb-standard-track-fill"));
+            fill = fill.child(
+                div().absolute().left_0().top_0().h_full().w(relative(ratio))
+                    .child(marker("pb-standard-track-fill")),
+            );
         }
         fill
     }

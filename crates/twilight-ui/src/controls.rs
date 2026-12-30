@@ -872,6 +872,50 @@ pub fn ratio_to_range_value(ratio: f64, min: f64, max: f64, step: f64) -> f64 {
     normalize_range_value(min + (max - min) * u, min, max, step)
 }
 
+fn progress_geometry(track: Bounds<Pixels>, ratio: f32) -> Option<(Bounds<Pixels>, Bounds<Pixels>)> {
+    let width = track.size.width * ratio.clamp(0., 1.);
+    if width <= px(0.) || track.size.height <= px(0.) {
+        return None;
+    }
+    let mut visible = track;
+    visible.size.width = width;
+    let mut pill = track;
+    pill.size.width = width.max(track.size.height).min(track.size.width);
+    Some((pill, visible))
+}
+
+/// Keep the track's cap even when the played part is shorter than its diameter.
+/// GPUI's overflow mask alone only clips to a rectangle.
+pub fn rounded_progress_fill(ratio: f32, color: impl Into<Background>) -> impl IntoElement {
+    let background = color.into();
+    canvas(
+        |_, _, _| (),
+        move |track, _, window, _| {
+            let Some((pill, bounds)) = progress_geometry(track, ratio) else { return };
+            let radius = pill.size.width.min(pill.size.height) * 0.5;
+            window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+                window.paint_quad(gpui::fill(pill, background).corner_radii(radius));
+            });
+        },
+    )
+    .size_full()
+}
+
+#[test]
+fn progress_caps_preserve_short_fills_without_advancing_the_position() {
+    let track = Bounds::new(point(px(11.), px(8.)), gpui::size(px(100.), px(8.)));
+    assert!(progress_geometry(track, 0.).is_none());
+    for (ratio, painted, visible) in [(0.02, 8., 2.), (0.5, 50., 50.), (0.99, 99., 99.), (1., 100., 100.)] {
+        let (pill, mask) = progress_geometry(track, ratio).unwrap();
+        assert_eq!(pill.origin, track.origin);
+        assert_eq!(mask.origin, track.origin);
+        assert_eq!(pill.size.width, px(painted));
+        assert_eq!(mask.size.width, px(visible));
+    }
+    let narrow = Bounds::new(track.origin, gpui::size(px(4.), px(8.)));
+    assert_eq!(progress_geometry(narrow, 0.5).unwrap().0, narrow);
+}
+
 /// Player seek scrub bar (`22px` hit box, `3px` idle -> `7px` hover/scrub track, optional A-B loop,
 /// `SmoothedProgressFill` `tau=160ms`).
 #[derive(IntoElement)]
@@ -991,13 +1035,7 @@ impl RenderOnce for ProgressScrubBar {
             .rounded(px(999.0))
             .bg(track_bg)
             .overflow_hidden()
-            .child(
-                div()
-                    .h_full()
-                    .w(gpui::relative(fill_pct * 0.01))
-                    .rounded(px(999.0))
-                    .bg(fill_bg),
-            );
+            .child(rounded_progress_fill(fill_pct * 0.01, fill_bg));
 
         if !self.disabled {
             track = track.group_hover(group_name.clone(), |s| s.h(px(PROGRESS_HOVER_HEIGHT_PX)));

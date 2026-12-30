@@ -694,7 +694,10 @@ impl LocalPagesView {
         let state = w.use_keyed_state("sl-echo-clock", cx, |_, _| Clock { id: String::new(), pos: reported, at: Instant::now(), playing });
         state.update(cx, |c, _| {
             let predicted = c.pos + if c.playing { c.at.elapsed().as_secs_f64() } else { 0. };
-            if c.id != id || c.playing != playing || (predicted - reported).abs() > 0.9 {
+            // A paused seek is an exact position, not drift in a running clock.
+            if c.id != id || c.playing != playing || (!playing && c.pos != reported)
+                || (predicted - reported).abs() > 0.9
+            {
                 c.id = id.to_string();
                 c.pos = reported;
                 c.at = Instant::now();
