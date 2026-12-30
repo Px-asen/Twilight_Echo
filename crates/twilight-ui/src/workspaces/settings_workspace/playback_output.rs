@@ -458,6 +458,12 @@ impl SettingsPageView {
                         );
                     }
                 }
+                if let Some(text) = copy.get("diag.reasonDetails").filter(|s| !s.is_empty()) {
+                    diag_box = diag_box.child(div().text_color(sc.muted).child(crate::overlays::TechnicalDetails {
+                        id: "output-reason-details",
+                        text: text.clone(),
+                    }));
+                }
                 content = content.child(self.target("output-diagnostic-panel", diag_box));
             }
             content = content.child(self.target("audio-output-device-panel", self.output_device_panel(sc, pal, viewport_width, locale)));

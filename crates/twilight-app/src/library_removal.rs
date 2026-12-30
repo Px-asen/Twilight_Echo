@@ -51,14 +51,14 @@ struct Outcome {
     revision: Option<i64>,
     failures: Vec<(String, String)>,
 }
-fn authorized(roots: &[PathBuf], path: &Path) -> anyhow::Result<PathBuf> {
+fn authorized(scanner: &twilight_core::LibraryScanner, roots: &[PathBuf], path: &Path) -> anyhow::Result<PathBuf> {
     anyhow::ensure!(
-        path.is_absolute() && twilight_core::scanner::is_supported_audio_path(path),
+        path.is_absolute() && scanner.is_supported_audio_path(path),
         "不是本地音频文件"
     );
     let file = std::fs::canonicalize(path)?;
     anyhow::ensure!(
-        file.is_file() && twilight_core::scanner::is_supported_audio_path(&file),
+        file.is_file() && scanner.is_supported_audio_path(&file),
         "不是本地音频文件"
     );
     anyhow::ensure!(
@@ -125,7 +125,7 @@ fn execute(
     }
     for f in files {
         let r = (|| -> anyhow::Result<usize> {
-            let path = authorized(&roots, Path::new(&f.path))?;
+            let path = authorized(core.scanner(), &roots, Path::new(&f.path))?;
             db::claim(core.db(), &f)?;
             // The engine may hold the next (preloaded) source as well as the current one.
             let matches_path = |raw: &str| {
@@ -160,7 +160,7 @@ fn execute(
             let result = db::recycle_claimed(core.db(), &f, |raw| {
                 release?;
                 // A directory junction could have changed since preparation.
-                let current = authorized(&roots, raw).map_err(|e| e.to_string())?;
+                let current = authorized(core.scanner(), &roots, raw).map_err(|e| e.to_string())?;
                 if current != path {
                     return Err("文件位置已变化，请刷新后重试".into());
                 }

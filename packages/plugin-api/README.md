@@ -29,6 +29,67 @@ through the bridge's `appearance` event on connect and host appearance changes.
 See `docs/plugin-sidebar-widgets.md` and `sdk/examples/sidebar-widget` in the
 Twilight Echo repository for the complete runnable example and lifecycle contract.
 
+### Local audio decoders
+
+For a new local extension, declare a JavaScript entry in `plugin.json` and
+register the decoder during activation. Example manifest fields:
+
+```json
+{
+  "apiVersion": 4,
+  "type": ["decoder"],
+  "main": "index.js",
+  "permissions": ["filesystem:read"],
+  "contributes": {
+    "decoders": [{ "id": "demo", "extensions": [".demo"], "magic": ["TEST"], "priority": 10 }]
+  }
+}
+```
+
+A minimal plugin for a file containing a four-byte `TEST` prefix and a WAV
+payload (replace the example metadata with values from the file):
+
+```js
+module.exports = {
+  async activate({ twilight: { decoders, files } }) {
+    const handles = new Map()
+    let next = 0
+    await decoders.register({
+      id: 'demo', extensions: ['.demo'],
+      async probe(path) {
+        return { format: 'WAV', metadata: { title: 'Example', durationMs: 1000,
+          sampleRate: 48000, bitDepth: 16, channels: 2 } }
+      },
+      async open(path) {
+        const { size } = await files.stat(path)
+        const handleId = next++
+        handles.set(handleId, path)
+        return { handleId, size: size - 4 }
+      },
+      async readAt(id, position, length) {
+        return files.readRange(handles.get(id), position + 4, length)
+      },
+      close(id) { handles.delete(id) }
+    })
+  }
+}
+```
+
+Enable the plugin, add the folder to the library, then scan it. Built-in audio
+formats keep their native readers. Other extensions match case-insensitively,
+highest priority first. Optional `magic` entries match alternative file prefixes
+(literal UTF-8 or hex); omitted registration options inherit the manifest.
+A failed probe reports the plugin error. Optional top-level `cover` takes
+`{ mime: 'image/png', data: number[] }`.
+
+The host checks absolute paths against current library folders and declared
+extensions on each file request. Reads must stay within the file and may not
+exceed 8 MiB. Stream positions and size are in bytes of the returned audio,
+not the input file. Return standard base64 or a Uint8Array. Reads may be out
+of order; keep each handle independent until close.
+
+### Themes
+
 Themes are declared in `plugin.json` under `contributes.themes`. The legacy
 `twilight.themes.register()` signature is retained for API v1 source
 compatibility but rejects at runtime.

@@ -1,6 +1,6 @@
 const path = require('node:path')
 
-const PLUGIN_TYPES = new Set(['provider', 'tool', 'ui', 'theme', 'dsp'])
+const PLUGIN_TYPES = new Set(['provider', 'tool', 'ui', 'theme', 'dsp', 'decoder'])
 const PLUGIN_PERMISSIONS = new Set([
   'network',
   'filesystem:read',
@@ -128,6 +128,48 @@ function validateThemeContributions(raw, type, apiVersion) {
   }
 }
 
+function validateDecoderContributions(raw, type) {
+  const decoders = raw.contributes?.decoders
+  if (decoders === undefined) {
+    if (type.includes('decoder')) throw new Error('decoder plugins must declare contributes.decoders')
+    return
+  }
+  if (!raw.main?.trim()) throw new Error('decoder requires a main entry')
+  if (!type.includes('decoder')) throw new Error('contributes.decoders requires plugin type decoder')
+  if (!raw.permissions?.includes('filesystem:read')) {
+    throw new Error('decoder plugins require filesystem:read permission')
+  }
+  if (!Array.isArray(decoders) || decoders.length < 1 || decoders.length > 32) {
+    throw new Error('contributes.decoders must contain 1..=32 entries')
+  }
+  const ids = new Set()
+  for (const decoder of decoders) {
+    if (!isRecord(decoder)) throw new Error('decoder contribution must be an object')
+    if (typeof decoder.id !== 'string' || !decoder.id.trim() || decoder.id !== decoder.id.trim() || Buffer.byteLength(decoder.id) > 64 || ids.has(decoder.id)) {
+      throw new Error('decoder contribution id is invalid or duplicated')
+    }
+    ids.add(decoder.id)
+    if (decoder.name !== undefined && (typeof decoder.name !== 'string' || !decoder.name.trim())) {
+      throw new Error('decoder contribution name must be a non-empty string')
+    }
+    if (!Array.isArray(decoder.extensions) || decoder.extensions.length < 1 || decoder.extensions.length > 32) {
+      throw new Error('decoder contribution extensions must contain 1..=32 entries')
+    }
+    for (const extension of decoder.extensions) {
+      if (typeof extension !== 'string' || !/^\.[A-Za-z0-9_-]{1,15}$/.test(extension)) {
+        throw new Error('decoder contribution extension must look like .ncm')
+      }
+    }
+    if (decoder.priority !== undefined && (!Number.isInteger(decoder.priority) || Math.abs(decoder.priority) > 10000)) {
+      throw new Error('decoder contribution priority must be an integer')
+    }
+    if (decoder.magic !== undefined && (!Array.isArray(decoder.magic) || decoder.magic.length > 16 ||
+      decoder.magic.some(v => typeof v !== 'string' || !v.length || Buffer.byteLength(v) > 64))) {
+      throw new Error('decoder contribution magic must be an array of strings')
+    }
+  }
+}
+
 function isSupportedSemverRange(range) {
   if (range === '*') return true
   if (SEMVER_PATTERN.test(range)) return true
@@ -174,6 +216,7 @@ function validatePluginManifest(raw) {
       throw new Error(`plugin.json contains unknown type: ${String(item)}`)
   }
   validateThemeContributions(raw, type, raw.apiVersion)
+  validateDecoderContributions(raw, type)
   const experiences = raw.contributes?.experiences
   if (experiences !== undefined) {
     if (raw.apiVersion < 4 || !type.includes('ui') || !raw.permissions?.includes('ui:inject'))

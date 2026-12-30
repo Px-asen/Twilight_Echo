@@ -1,6 +1,30 @@
 use super::*;
 
 impl ActivePluginRuntime {
+    pub(super) async fn decoder_call(
+        &self,
+        decoder_id: &str,
+        method: &str,
+        args: &[Value],
+        timeout: Duration,
+    ) -> Result<Value> {
+        match &self.kind {
+            ActiveRuntimeKind::Worker(w) => {
+                let args_json = serde_json::to_string(args)?;
+                w.coordinator()
+                    .execute_scoped(RpcCircuit::Plugin, None, || {
+                        w.call_js_bridge(
+                            "__invokeDecoder",
+                            json!([decoder_id, method, args_json]),
+                            Some(timeout),
+                        )
+                    })
+                    .await
+            }
+            ActiveRuntimeKind::InProcess(i) => i.invoke_decoder_method(decoder_id, method, args).await,
+        }
+    }
+
     pub(super) fn is_alive(&self) -> bool {
         match &self.kind {
             ActiveRuntimeKind::Worker(w) => w.is_alive(),
@@ -89,6 +113,14 @@ impl ActivePluginRuntime {
         }
     }
 
+    pub(super) fn rpc_coordinator(&self) -> &PluginRpcCoordinator {
+        match &self.kind {
+            ActiveRuntimeKind::Worker(w) => w.coordinator(),
+            ActiveRuntimeKind::InProcess(i) => &i.coordinator,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn provider_call(
         &self,
         provider_id: &str,
@@ -96,6 +128,7 @@ impl ActivePluginRuntime {
         args: &[Value],
         idempotency_key: Option<&str>,
         call: ProviderCall,
+        priority: RpcPriority,
         timeout: Duration,
     ) -> Result<Value> {
         let args_json = serde_json::to_string(args)?;
@@ -109,22 +142,14 @@ impl ActivePluginRuntime {
         } else {
             ("__invokeProvider", json!([provider_id, method, args_json]))
         };
-        match &self.kind {
-            ActiveRuntimeKind::Worker(w) => {
-                w.coordinator()
-                    .execute_scoped(circuit, idempotency_key, || {
-                        w.call_js_bridge(bridge, input, Some(timeout))
-                    })
-                    .await
-            }
-            ActiveRuntimeKind::InProcess(i) => {
-                i.coordinator
-                    .execute_scoped(circuit, idempotency_key, || {
-                        i.call_js_bridge_inner(None, bridge, input, Some(timeout))
-                    })
-                    .await
-            }
-        }
+        self.rpc_coordinator()
+            .schedule(circuit, idempotency_key, priority, || async {
+                match &self.kind {
+                    ActiveRuntimeKind::Worker(w) => w.call_js_bridge(bridge, input, Some(timeout)).await,
+                    ActiveRuntimeKind::InProcess(i) => i.call_js_bridge_inner(None, bridge, input, Some(timeout)).await,
+                }
+            })
+            .await
     }
 
     pub(super) async fn shutdown(&self) {

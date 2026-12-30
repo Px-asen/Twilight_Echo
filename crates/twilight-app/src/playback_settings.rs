@@ -359,58 +359,31 @@ pub fn project_runtime(info: &twilight_core::tae::PlaybackInfo, m: &mut Model) {
 }
 
 fn project_output_diagnostics(info: &twilight_core::tae::PlaybackInfo, m: &mut Model, locale: AppLocale) {
-    use twilight_core::i18n::{has_message, translate, translate_with};
     let o = &info.output_info;
     fn first<'a>(a: &'a str, b: &'a str) -> &'a str {
         if !a.trim().is_empty() { a.trim() } else { b.trim() }
     }
     let code = first(&o.perfect_reason_code, &info.perfect_reason_code);
     let raw = first(&o.perfect_reason, &info.perfect_reason);
-    let msg = |part: &str| -> String {
-        if let Some(node) = code.strip_prefix("dsp_node_") {
-            let name_key = format!("audio.dspNode.{node}");
-            let name = if has_message(&name_key) {
-                translate(locale, &name_key)
-            } else {
-                node.to_owned()
-            };
-            return translate_with(
-                locale,
-                &format!("audio.reason.dsp_node.{part}"),
-                &[("node", twilight_core::i18n::MessageArg::from(name))]
-                    .into_iter()
-                    .collect(),
-            );
-        }
-        if code.is_empty() {
-            return String::new();
-        }
-        let k = format!("audio.reason.{code}.{part}");
-        if has_message(&k) {
-            translate(locale, &k)
-        } else {
-            String::new()
-        }
-    };
-
+    let [label, explain, fix, details] = twilight_shell::hifi_signal::signal_reason(
+        locale, code, raw, o.capability_reason.trim(),
+    );
     let perfect = o.source_exact && o.output_perfect;
     let reason_label = if perfect {
         pick(locale, "已达成 Source Exact 与 Output Perfect 直通", "Source Exact and Output Perfect passthrough active").to_string()
     } else {
-        let lbl = msg("label");
-        first(&lbl, first(&o.capability_reason, raw)).to_string()
+        label
     };
     let reason_explain = if perfect {
         pick(locale, "输入音频未经重采样与混音器改写，以原生格式送达音频设备。",
             "Audio reaches your device in its original format without resampling or mixer changes.").to_string()
     } else {
-        let exp = msg("explain");
-        first(&exp, &o.capability_reason).to_string()
+        explain
     };
     let reason_fix = if perfect {
         String::new()
     } else {
-        msg("fix")
+        fix
     };
 
     let active = !info.source.is_empty();
@@ -496,6 +469,7 @@ fn project_output_diagnostics(info: &twilight_core::tae::PlaybackInfo, m: &mut M
     m.recovery.copy.insert("diag.reasonLabel".into(), reason_label);
     m.recovery.copy.insert("diag.reasonExplain".into(), reason_explain);
     m.recovery.copy.insert("diag.reasonFix".into(), reason_fix);
+    m.recovery.copy.insert("diag.reasonDetails".into(), if perfect { String::new() } else { details });
     m.recovery.copy.insert("diag.chainText".into(), chain);
     m.recovery.copy.insert("diag.latencyText".into(), latency);
     m.recovery.copy.insert("diag.underrunText".into(), underrun);

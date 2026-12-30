@@ -7,6 +7,24 @@ const extract = require('extract-zip')
 const { initCommand, packCommand } = require('../lib/cli.cjs')
 const { validatePluginManifest } = require('../lib/manifest.cjs')
 
+test('decoder requires a bounded declaration, a main entry and filesystem permission', () => {
+  const decoder = { id: 'demo', extensions: ['.demo'], magic: ['TEST'], priority: 10 }
+  const manifest = {
+    id: 'test.demo', name: 'Demo', author: 'test', license: 'MIT', description: 'Demo',
+    apiVersion: 4, version: '1.0.0', engines: { twilightEcho: '*' }, main: 'index.js',
+    type: ['decoder'], permissions: ['filesystem:read'], contributes: { decoders: [decoder] }
+  }
+  assert.deepEqual(validatePluginManifest(manifest).contributes.decoders, [decoder])
+  for (const patch of [{ type: ['tool'] }, { permissions: [] }, { contributes: {} }, { main: undefined }]) {
+    assert.throws(() => validatePluginManifest({ ...manifest, ...patch }))
+  }
+  for (const patch of [{ extensions: ['..'] }, { priority: 1.5 }, { magic: [''] }]) {
+    assert.throws(() => validatePluginManifest({
+      ...manifest, contributes: { decoders: [{ ...decoder, ...patch }] }
+    }))
+  }
+})
+
 async function tempDir() {
   return fs.mkdtemp(path.join(os.tmpdir(), 'twilight-plugin-cli-'))
 }

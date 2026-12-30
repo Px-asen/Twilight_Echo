@@ -207,6 +207,7 @@ impl AppCore {
             .schedule_after_boot(&db, legacy_error.as_deref());
 
         let watcher = Arc::new(LibraryWatcherService::start(DEFAULT_WATCH_DEBOUNCE, None)?);
+        let _ = watcher.scanner.set(Arc::downgrade(&scanner));
         watcher.set_exclusions(current_settings.library_exclusions.clone());
         if current_settings.watch_library {
             let roots: Vec<PathBuf> = current_settings

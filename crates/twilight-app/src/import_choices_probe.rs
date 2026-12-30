@@ -61,7 +61,15 @@ pub(in crate::app_controller::manual_members_probe) async fn run(h:H,out:&Path,r
     h.update(c,|a,w,cx|{crate::capture::present_motion_fixture(w,1264.,727.)?;a.navigate_page_root("playlists",true,cx);Ok::<_,anyhow::Error>(())})??;
     crate::app_controller::navigation_motion_probe::resize(h,1264.,727.,c).await?;
     if h.update(c,|a,_,cx|a.shell.read(cx).model.menu_open)?{hit(h,"tb-menu",MouseButton::Left,c).await?;}
-    open(h,c).await?;pick(h,c,&xml).await?;let initial=state(h,c)?;choice(h,c,"apple-playlist",1).await?;
+    open(h,c).await?;
+    h.update(c, |a,_,cx| a.external_import.update(cx, |v,cx| v.probe_import_failure(true,cx)))?;
+    until(h,c,"cooldown drawn",|_|true).await?;
+    photo(h,c,out,"import-cooldown")?;
+    press(h,c,"import-error-details").await?;
+    photo(h,c,out,"import-technical-details")?;
+    press(h,c,"import-error-details").await?;
+    h.update(c, |a,_,cx| a.external_import.update(cx, |v,cx| v.probe_import_failure(false,cx)))?;
+    pick(h,c,&xml).await?;let initial=state(h,c)?;choice(h,c,"apple-playlist",1).await?;
     let picked=until(h,c,"Side B selected",|s|s["name"]=="Side B" && s["rows"].as_array().is_some_and(|v|v.len()==2)).await?;
     let stale_edit=replay(h,c,"configure",json!({"id":initial["id"],"revision":initial["revision"],"editLease":initial["lease"],"playlistIndex":0})).await?.unwrap_err();
     anyhow::ensure!(stale_edit.contains("更新"),"{stale_edit}");

@@ -13,7 +13,7 @@ use crate::runtime::qishui::QishuiAuthBridge;
 use crate::types::{
     INTERNAL_NCM_PLUGIN_ID, OverlayNotification, QISHUI_PLUGIN_ID, QQMUSIC_PLUGIN_ID,
     TWILIGHT_MEDIA_PROVIDER_METHODS, TWILIGHT_PLUGIN_API_VERSION, TwilightMediaProviderCapability,
-    TwilightMediaProviderRegistration, TwilightPluginManifest, TwilightPluginPermission,
+    TwilightDecoderRegistration, TwilightMediaProviderRegistration, TwilightPluginManifest, TwilightPluginPermission,
     TwilightPluginType, TwilightProviderUiMetadata, TwilightUiContribution,
     normalize_overlay_config,
 };
@@ -40,6 +40,11 @@ pub mod async_trait_shim {
     /// Host callbacks implemented by the application shell (`twilight-core` / `twilight-shell`)
     /// so plugins can observe/control playback, query the library, update themes, and emit UI overlays.
     pub trait HostServices: Send + Sync {
+        /// Read at the time of each request, including during a library import.
+        fn decoder_library_roots(&self) -> Vec<std::path::PathBuf> {
+            Vec::new()
+        }
+
         fn official_ncm_login(&self, _cancel: tokio::sync::oneshot::Receiver<()>) -> BoxFuture<'_, Result<String>> {
             Box::pin(async { Err(crate::PluginError::Runtime("此宿主不支持官方网页登录，请使用二维码".into())) })
         }
@@ -201,6 +206,7 @@ pub mod async_trait_shim {
 #[derive(Debug, Clone, Default)]
 pub struct PluginRuntimeRegistrations {
     pub providers: BTreeMap<String, TwilightMediaProviderRegistration>,
+    pub decoders: BTreeMap<String, TwilightDecoderRegistration>,
     pub provider_order: Vec<String>,
     pub commands: BTreeMap<String, Value>,
     pub ui_contributions: Vec<TwilightUiContribution>,
@@ -374,6 +380,63 @@ pub fn install_twilight_host_api(
                         }
                     })
                 })
+                .map_err(|e| PluginError::Runtime(e.to_string()))?,
+            )
+            .map_err(|e| PluginError::Runtime(e.to_string()))?;
+    }
+
+    {
+        let manifest = deps.manifest.clone();
+        let regs = deps.registrations.clone();
+        globals
+            .set(
+                "__twilight_host_register_decoder",
+                Function::new(ctx.clone(), move |meta_json: String| {
+                    let manifest = manifest.clone();
+                    let regs = regs.clone();
+                    Promised(async move {
+                        let result = register_decoder_metadata(&manifest, &regs, &meta_json).await;
+                        match result {
+                            Ok(()) => json!({ "ok": true }).to_string(),
+                            Err(error) => json!({ "error": error.to_string() }).to_string(),
+                        }
+                    })
+                })
+                .map_err(|e| PluginError::Runtime(e.to_string()))?,
+            )
+            .map_err(|e| PluginError::Runtime(e.to_string()))?;
+    }
+
+    // Bounded local file bridge used by decoder plugins. The actual path check is
+    // repeated for every operation so a settings change immediately revokes access.
+    {
+        let sh = shared.clone();
+        let services = deps.host_services.clone();
+        let manifest = Arc::new(deps.manifest.clone());
+        globals
+            .set(
+                "__twilight_host_files_call",
+                Function::new(
+                    ctx.clone(),
+                    move |op: String, path: String, offset: Option<u64>, length: Option<usize>| {
+                        let sh = sh.clone();
+                        let services = services.clone();
+                        let manifest = manifest.clone();
+                        Promised(async move {
+                            if let Err(err) = sh.require_permission(TwilightPluginPermission::FilesystemRead) {
+                                return json!({ "error": err }).to_string();
+                            }
+                            match crate::runtime::filesystem::call_filesystem_async(
+                                services, manifest, op, path, offset, length,
+                            )
+                            .await
+                            {
+                                Ok(value) => json!({ "ok": value }).to_string(),
+                                Err(error) => json!({ "error": redact_sensitive_text(&error.to_string()) }).to_string(),
+                            }
+                        })
+                    },
+                )
                 .map_err(|e| PluginError::Runtime(e.to_string()))?,
             )
             .map_err(|e| PluginError::Runtime(e.to_string()))?;
@@ -688,6 +751,7 @@ pub fn install_twilight_host_api(
             TwilightPluginType::Ui => "ui",
             TwilightPluginType::Theme => "theme",
             TwilightPluginType::Dsp => "dsp",
+            TwilightPluginType::Decoder => "decoder",
         })
         .collect();
 
@@ -1310,6 +1374,54 @@ async fn register_provider_metadata(
     Ok(())
 }
 
+async fn register_decoder_metadata(
+    manifest: &TwilightPluginManifest,
+    regs: &Arc<Mutex<PluginRuntimeRegistrations>>,
+    meta_json: &str,
+) -> Result<()> {
+    let raw: Value = serde_json::from_str(meta_json)?;
+    let id = raw["id"].as_str().unwrap_or_default();
+    let mut registration = declared_decoder(manifest, id)?;
+    let extensions: Vec<String> = serde_json::from_value(raw["extensions"].clone())?;
+    if registration.extensions != extensions
+        || raw.get("priority").is_some_and(|n| n != registration.priority)
+        || raw.get("magic").is_some_and(|m| m != &json!(registration.magic))
+    {
+        return Err(PluginError::InvalidInput("decoder must match contributes.decoders".into()));
+    }
+    if let Some(name) = raw["name"].as_str() {
+        registration.name = name.to_owned();
+    }
+    let mut regs = regs.lock().await;
+    if regs.decoders.contains_key(id) {
+        return Err(PluginError::InvalidInput("duplicate decoder registration".into()));
+    }
+    regs.decoders.insert(id.to_owned(), registration);
+    Ok(())
+}
+
+pub(crate) fn declared_decoder(manifest: &TwilightPluginManifest, id: &str) -> Result<TwilightDecoderRegistration> {
+    if !manifest.plugin_type.contains(&TwilightPluginType::Decoder)
+        || !manifest.permissions.contains(&TwilightPluginPermission::FilesystemRead)
+    {
+        return Err(PluginError::PermissionDenied("decoder requires type decoder and filesystem:read".into()));
+    }
+    let item = manifest.contributes.as_ref().and_then(|c| c["decoders"].as_array())
+        .and_then(|items| items.iter().find(|entry| entry["id"] == id))
+        .ok_or_else(|| PluginError::InvalidInput(format!("undeclared decoder: {id}")))?;
+    let mut extensions: Vec<String> = serde_json::from_value(item["extensions"].clone())?;
+    extensions.iter_mut().for_each(|s| s.make_ascii_lowercase());
+    Ok(TwilightDecoderRegistration {
+        id: id.to_owned(),
+        name: item["name"].as_str().unwrap_or(id).to_owned(),
+        plugin_id: manifest.id.clone(),
+        extensions,
+        magic: item.get("magic").cloned().map(serde_json::from_value).transpose()?.unwrap_or_default(),
+        priority: item["priority"].as_i64().unwrap_or_default() as i32,
+        supported_methods: ["probe", "open", "readAt", "close"].map(String::from).to_vec(),
+    })
+}
+
 fn infer_capability_for_method(method: &str) -> Option<TwilightMediaProviderCapability> {
     match method {
         "searchSongs"
@@ -1363,6 +1475,7 @@ const JS_HOST_API_BOOTSTRAP: &str = r#"
     const cfg = global.__twilight_context_config;
     const internal = global.__twilight_internal || (global.__twilight_internal = {});
     internal.providers = new Map();
+    internal.decoders = new Map();
     internal.commands = new Map();
     internal.eventListeners = new Map();
     internal.experienceActionHandlers = new Map();
@@ -1572,6 +1685,32 @@ const JS_HOST_API_BOOTSTRAP: &str = r#"
                 internal.providers.delete(String(id));
             },
         },
+        decoders: {
+            async register(decoderObj) {
+                if (!decoderObj || typeof decoderObj !== "object") throw new TypeError("decoders.register expects an object");
+                const id = String(decoderObj.id || "").trim();
+                const name = String(decoderObj.name || id).trim();
+                if (!id || !name) throw new Error("decoder must specify non-empty id and name");
+                const methods = ["probe", "open", "readAt", "close"].filter((m) => typeof decoderObj[m] === "function");
+                if (methods.length !== 4) throw new Error("decoder must implement probe, open, readAt and close");
+                const extensions = Array.isArray(decoderObj.extensions) ? decoderObj.extensions.map((v) => String(v).trim().toLowerCase()) : [];
+                const meta = { id, name, extensions, magic: decoderObj.magic, priority: decoderObj.priority };
+                unwrapHost(await global.__twilight_host_register_decoder(JSON.stringify(meta)));
+                internal.decoders.set(id, decoderObj);
+            },
+        },
+        files: {
+            async stat(path) {
+                return unwrapHost(await global.__twilight_host_files_call("stat", String(path), null, null));
+            },
+            async readRange(path, offset, length) {
+                if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length < 0 || length > 8388608)
+                    throw new RangeError("Invalid decoder file range");
+                const encoded = unwrapHost(await global.__twilight_host_files_call("readRange", String(path), offset, length));
+                const bytes = global.__twilight_bytes_decode(encoded, "base64");
+                return bytes;
+            },
+        },
         internal: {
             generateQrDataUrl(text) {
                 return unwrapHost(global.__twilight_host_qr_png(String(text || "")));
@@ -1681,6 +1820,8 @@ const JS_HOST_API_BOOTSTRAP: &str = r#"
         clipboard: twilight.clipboard,
         providers: twilight.providers,
         mediaProviders: twilight.mediaProviders,
+        decoders: twilight.decoders,
+        files: twilight.files,
     };
 
     const fmtErr = (err) => {
@@ -1708,6 +1849,22 @@ const JS_HOST_API_BOOTSTRAP: &str = r#"
             const args = JSON.parse(argsJson || "[]");
             const out = await fn.apply(p, args);
             global.__twilight_rpc_resolve(rpcId, JSON.stringify({ value: out === undefined ? null : out }));
+        } catch (err) {
+            global.__twilight_rpc_reject(rpcId, fmtErr(err), String(err?.name || "Error"));
+        }
+    };
+
+    internal.__invokeDecoder = async function (rpcId, decoderId, method, argsJson) {
+        try {
+            const decoder = internal.decoders.get(decoderId);
+            if (!decoder) throw new Error("registered decoder not found: " + decoderId);
+            const fn = decoder[method];
+            if (typeof fn !== "function") throw new Error("decoder " + decoderId + " does not implement method " + method);
+            const args = JSON.parse(argsJson || "[]");
+            const out = await fn.apply(decoder, args);
+            const value = method === "readAt" && out instanceof Uint8Array
+                ? global.__twilight_bytes_encode(out, "base64") : out;
+            global.__twilight_rpc_resolve(rpcId, JSON.stringify({ value: value ?? null }));
         } catch (err) {
             global.__twilight_rpc_reject(rpcId, fmtErr(err), String(err?.name || "Error"));
         }

@@ -18,6 +18,7 @@ pub enum TwilightPluginType {
     Ui,
     Theme,
     Dsp,
+    Decoder,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -143,6 +144,26 @@ pub struct TwilightPluginManifest {
     pub android_runtime: Option<TwilightAndroidPluginRuntime>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_files: Option<Vec<String>>,
+}
+
+/// A local audio format decoder registered by a sandboxed plugin.
+///
+/// The host only keeps routing metadata here. The plugin owns format probing,
+/// decryption and the seekable byte stream implementation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TwilightDecoderRegistration {
+    pub id: String,
+    pub name: String,
+    pub plugin_id: String,
+    #[serde(default)]
+    pub extensions: Vec<String>,
+    #[serde(default)]
+    pub magic: Vec<String>,
+    #[serde(default)]
+    pub priority: i32,
+    #[serde(default)]
+    pub supported_methods: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

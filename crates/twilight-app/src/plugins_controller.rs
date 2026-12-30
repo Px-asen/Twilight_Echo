@@ -210,6 +210,7 @@ fn plugin_type_label(t: TwilightPluginType) -> &'static str {
         TwilightPluginType::Ui => "ui",
         TwilightPluginType::Theme => "theme",
         TwilightPluginType::Dsp => "dsp",
+        TwilightPluginType::Decoder => "decoder",
     }
 }
 

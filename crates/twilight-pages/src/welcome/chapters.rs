@@ -863,7 +863,9 @@ impl WelcomeView {
             );
         } else if !m.audio_error.is_empty() {
             let retry = self.pill(look, "devices-retry", Some("arrow-counter-clockwise"), l(locale, "重新读取", "Retry"), true, |this, cx| this.act(Action::Devices, cx), cx);
-            rows.push(kit::row(look, l(locale, "没能读取到设备", "Couldn't read devices"), Some(m.audio_error.clone().into()), retry).into_any_element());
+            rows.push(kit::row(look, l(locale, "没能读取到设备", "Couldn't read devices"), None, retry).into_any_element());
+            rows.push(twilight_shell::user_notice::setup_message(locale, &m.audio_error, "welcome-devices-error")
+                .text_color(tone.soft).text_size(px(13.)).into_any_element());
         }
         if devices.is_object() {
             let entries: Vec<Value> = std::iter::once(json!({"id":"auto","label": l(locale, "系统默认", "System default")}))

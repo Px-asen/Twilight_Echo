@@ -6,7 +6,7 @@ use std::path::Path;
 
 use rusqlite::Connection;
 
-use super::{DiscoveredFile, ScanObserver, is_cue_sheet_path, is_supported_audio_path, scan_path};
+use super::{DiscoveredFile, ScanObserver, is_cue_sheet_path, LibraryScanner, scan_path};
 use crate::watcher::{LibraryWatchChange, MAX_BATCHED_WATCH_EVENTS_PER_ROOT, WatchChangeKind};
 
 pub(super) struct WatchedFiles {
@@ -42,6 +42,7 @@ impl WatchedFiles {
 }
 
 pub(super) fn discover(
+    scanner: &LibraryScanner,
     changes: &[LibraryWatchChange],
     observer: &dyn ScanObserver,
 ) -> Option<WatchedFiles> {
@@ -53,7 +54,7 @@ pub(super) fn discover(
     for change in changes {
         if !observer.checkpoint()
             || change.kind == WatchChangeKind::Reconcile
-            || !is_supported_audio_path(&change.path)
+            || !scanner.is_supported_audio_path(&change.path)
         {
             return None;
         }
@@ -98,7 +99,7 @@ pub(super) fn discover(
             if is_cue_sheet_path(&path) && entry.file_type().ok()?.is_file() {
                 return None;
             }
-            if !is_supported_audio_path(&path) {
+            if !scanner.is_supported_audio_path(&path) {
                 continue;
             }
             let portable = scan_path(&path.to_string_lossy());

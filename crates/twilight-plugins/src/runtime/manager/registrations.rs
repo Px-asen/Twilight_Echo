@@ -76,6 +76,7 @@ impl PluginManagerInner {
             self.startup_order.write().await.retain(|v| v != id);
         }
         self.ui_contributions.write().await.remove(id);
+        self.decoder_index.write().unwrap().retain(|d| d.plugin_id != id);
     }
 }
 

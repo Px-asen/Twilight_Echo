@@ -5,7 +5,7 @@ use crate::error::PluginError;
 use crate::experience::ExperienceUiSchema;
 use crate::runtime::host_api::PluginRuntimeRegistrations;
 use crate::types::{
-    OverlayNotification, TwilightMediaProviderRegistration, TwilightPluginManifest,
+    OverlayNotification, TwilightDecoderRegistration, TwilightMediaProviderRegistration, TwilightPluginManifest,
     TwilightUiContribution,
 };
 use serde::{Deserialize, Serialize};
@@ -139,6 +139,7 @@ impl WireError {
 #[serde(rename_all = "camelCase")]
 pub struct PluginRuntimeRegistrationsSnapshot {
     pub providers: BTreeMap<String, TwilightMediaProviderRegistration>,
+    pub decoders: BTreeMap<String, TwilightDecoderRegistration>,
     pub provider_order: Vec<String>,
     pub commands: BTreeMap<String, Value>,
     pub ui_contributions: Vec<TwilightUiContribution>,
@@ -154,6 +155,7 @@ impl From<&PluginRuntimeRegistrations> for PluginRuntimeRegistrationsSnapshot {
     fn from(r: &PluginRuntimeRegistrations) -> Self {
         Self {
             providers: r.providers.clone(),
+            decoders: r.decoders.clone(),
             provider_order: r.provider_order.clone(),
             commands: r.commands.clone(),
             ui_contributions: r.ui_contributions.clone(),
@@ -171,6 +173,7 @@ impl PluginRuntimeRegistrationsSnapshot {
     pub fn into_registrations(self) -> PluginRuntimeRegistrations {
         PluginRuntimeRegistrations {
             providers: self.providers,
+            decoders: self.decoders,
             provider_order: self.provider_order,
             commands: self.commands,
             ui_contributions: self.ui_contributions,
@@ -333,6 +336,12 @@ pub enum ReverseHostOp {
     PlaylistBridge {
         op: String,
         path: String,
+    },
+    FilesystemRead {
+        op: String,
+        path: String,
+        offset: Option<u64>,
+        length: Option<usize>,
     },
     HttpBodyRead { fetch_id: u64 },
     HttpFetch {

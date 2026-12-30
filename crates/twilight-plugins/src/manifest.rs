@@ -194,6 +194,132 @@ fn validate_theme_schema_version(obj: &Map<String, Value>, api_version: u32) -> 
     Ok(())
 }
 
+fn validate_decoder_contributions(
+    obj: &Map<String, Value>,
+    plugin_type: &[TwilightPluginType],
+) -> Result<()> {
+    let Some(decoders) = obj
+        .get("contributes")
+        .and_then(Value::as_object)
+        .and_then(|c| c.get("decoders"))
+    else {
+        if plugin_type.contains(&TwilightPluginType::Decoder) {
+            return Err(PluginError::InvalidInput(
+                "decoder plugins must declare contributes.decoders".into(),
+            ));
+        }
+        return Ok(());
+    };
+    if !plugin_type.contains(&TwilightPluginType::Decoder) {
+        return Err(PluginError::InvalidInput(
+            "contributes.decoders requires plugin type `decoder`".into(),
+        ));
+    }
+    if obj
+        .get("main")
+        .and_then(Value::as_str)
+        .is_none_or(|s| s.trim().is_empty())
+    {
+        return Err(PluginError::InvalidInput(
+            "decoder requires a main entry".into(),
+        ));
+    }
+    if !obj
+        .get("permissions")
+        .and_then(Value::as_array)
+        .is_some_and(|items| items.iter().any(|v| v.as_str() == Some("filesystem:read")))
+    {
+        return Err(PluginError::InvalidInput(
+            "decoder plugins require `filesystem:read` permission".into(),
+        ));
+    }
+    let Some(items) = decoders.as_array() else {
+        return Err(PluginError::InvalidInput(
+            "contributes.decoders must be an array".into(),
+        ));
+    };
+    if items.is_empty() || items.len() > 32 {
+        return Err(PluginError::InvalidInput(
+            "contributes.decoders must contain 1..=32 entries".into(),
+        ));
+    }
+    let mut ids = BTreeSet::new();
+    for item in items {
+        let Some(decoder) = item.as_object() else {
+            return Err(PluginError::InvalidInput(
+                "decoder contribution must be an object".into(),
+            ));
+        };
+        let id = decoder
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty() && *s == s.trim() && s.len() <= 64)
+            .ok_or_else(|| {
+                PluginError::InvalidInput("decoder contribution id is invalid".into())
+            })?;
+        if !ids.insert(id.to_string()) {
+            return Err(PluginError::InvalidInput(format!(
+                "duplicate decoder contribution id `{id}`"
+            )));
+        }
+        if let Some(name) = decoder.get("name")
+            && (!name.is_string() || name.as_str().is_none_or(|s| s.trim().is_empty()))
+        {
+            return Err(PluginError::InvalidInput(
+                "decoder contribution name must be a non-empty string".into(),
+            ));
+        }
+        let Some(extensions) = decoder.get("extensions").and_then(Value::as_array) else {
+            return Err(PluginError::InvalidInput(
+                "decoder contribution extensions must be a non-empty array".into(),
+            ));
+        };
+        if extensions.is_empty() || extensions.len() > 32 {
+            return Err(PluginError::InvalidInput(
+                "decoder contribution extensions must contain 1..=32 entries".into(),
+            ));
+        }
+        for extension in extensions {
+            let valid = extension.as_str().is_some_and(|s| {
+                s.len() <= 16
+                    && s.starts_with('.')
+                    && s.len() > 1
+                    && s.bytes()
+                        .skip(1)
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            });
+            if !valid {
+                return Err(PluginError::InvalidInput(
+                    "decoder contribution extension must look like `.ncm`".into(),
+                ));
+            }
+        }
+        if let Some(priority) = decoder.get("priority")
+            && priority
+                .as_i64()
+                .is_none_or(|n| !(-10_000..=10_000).contains(&n))
+        {
+            return Err(PluginError::InvalidInput(
+                "decoder contribution priority must be an integer".into(),
+            ));
+        }
+        if let Some(magic) = decoder.get("magic")
+            && (!magic.is_array()
+                || magic.as_array().is_some_and(|items| {
+                    items.len() > 16
+                        || items
+                            .iter()
+                            .any(|v| v.as_str().is_none_or(|s| s.is_empty() || s.len() > 64))
+                }))
+        {
+            return Err(PluginError::InvalidInput(
+                "decoder contribution magic must be an array of strings".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Validates and parses a raw `plugin.json` value against Twilight Echo v1..v4 manifest rules.
 pub fn validate_plugin_manifest(raw: &Value) -> Result<TwilightPluginManifest> {
     let obj = raw
@@ -260,6 +386,7 @@ pub fn validate_plugin_manifest(raw: &Value) -> Result<TwilightPluginManifest> {
             "ui" => TwilightPluginType::Ui,
             "theme" => TwilightPluginType::Theme,
             "dsp" => TwilightPluginType::Dsp,
+            "decoder" => TwilightPluginType::Decoder,
             other => {
                 return Err(PluginError::InvalidInput(format!(
                     "plugin.json 含有未知插件类型：{other}"
@@ -270,6 +397,7 @@ pub fn validate_plugin_manifest(raw: &Value) -> Result<TwilightPluginManifest> {
             plugin_type.push(t);
         }
     }
+    validate_decoder_contributions(obj, &plugin_type)?;
 
     let canonical = canonicalize_plugin_manifest_paths(obj)?;
     let main = canonical
@@ -418,4 +546,105 @@ pub fn validate_plugin_manifest(raw: &Value) -> Result<TwilightPluginManifest> {
         android_runtime,
         runtime_files,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn decoder_manifest(with_contribution: bool) -> Value {
+        let mut value = json!({
+            "id": "com.example.decoder",
+            "name": "Example Decoder",
+            "version": "1.0.0",
+            "description": "test",
+            "author": "test",
+            "license": "MIT",
+            "type": ["decoder"],
+            "main": "dist/index.js",
+            "engines": {"twilightEcho": ">=1.0.0"},
+            "apiVersion": 4,
+            "permissions": ["filesystem:read"]
+        });
+        if with_contribution {
+            value["contributes"] = json!({
+                "decoders": [{
+                    "id": "ncm",
+                    "name": "NCM",
+                    "extensions": [".ncm"],
+                    "priority": 10,
+                    "magic": ["4e434d"]
+                }]
+            });
+        }
+        value
+    }
+
+    #[test]
+    fn decoder_rejects_invalid_routes_and_spoofed_worker_registrations() {
+        use crate::runtime::host_api::{PluginRuntimeRegistrations, declared_decoder};
+        use crate::runtime::worker_host::sanitize_registrations_for_manifest;
+        let mut raw = decoder_manifest(true);
+        let mut manifest = validate_plugin_manifest(&raw).unwrap();
+        let route = declared_decoder(&manifest, "ncm").unwrap();
+        let mut regs = PluginRuntimeRegistrations::default();
+        regs.decoders.insert(route.id.clone(), route.clone());
+        assert!(
+            sanitize_registrations_for_manifest(&manifest, regs.clone())
+                .1
+                .is_empty()
+        );
+        for mut fake in [route.clone(), route.clone(), route.clone()]
+            .into_iter()
+            .enumerate()
+        {
+            match fake.0 {
+                0 => fake.1.plugin_id = "another.plugin".into(),
+                1 => fake.1.extensions.push(".txt".into()),
+                _ => fake.1.supported_methods.clear(),
+            }
+            let mut bad = regs.clone();
+            bad.decoders.insert(route.id.clone(), fake.1);
+            assert!(
+                sanitize_registrations_for_manifest(&manifest, bad)
+                    .0
+                    .decoders
+                    .is_empty()
+            );
+        }
+        manifest.permissions.clear();
+        assert!(
+            sanitize_registrations_for_manifest(&manifest, regs)
+                .0
+                .decoders
+                .is_empty()
+        );
+        raw["contributes"]["decoders"][0]["extensions"] = json!([".."]);
+        assert!(validate_plugin_manifest(&raw).is_err());
+        raw["permissions"] = json!([]);
+        assert!(
+            validate_plugin_manifest(&raw)
+                .unwrap_err()
+                .to_string()
+                .contains("filesystem:read")
+        );
+    }
+
+    #[test]
+    fn decoder_manifest_requires_contribution() {
+        let error = validate_plugin_manifest(&decoder_manifest(false)).unwrap_err();
+        assert!(error.to_string().contains("contributes.decoders"));
+    }
+
+    #[test]
+    fn decoder_manifest_accepts_filesystem_permission_and_extension() {
+        let manifest = validate_plugin_manifest(&decoder_manifest(true)).unwrap();
+        assert_eq!(manifest.plugin_type, vec![TwilightPluginType::Decoder]);
+        assert!(
+            manifest
+                .permissions
+                .contains(&TwilightPluginPermission::FilesystemRead)
+        );
+    }
 }

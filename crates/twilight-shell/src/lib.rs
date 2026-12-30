@@ -7,6 +7,7 @@ pub mod echo;
 mod hifi_nova;
 mod hifi_tools;
 pub mod hifi_signal;
+pub mod user_notice;
 pub mod hifi_dsp;
 pub mod hifi_output;
 mod hifi_surface;

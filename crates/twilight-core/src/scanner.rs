@@ -30,8 +30,11 @@ use twilight_media::cue::{
     CueBaseTrackMetadata, ParsedCueSheet, decode_and_parse_cue, resolve_cue_audio_path,
     resolve_cue_tracks,
 };
-use twilight_media::tags::{AudioMetadata, ReplayGainTags, TrackIdentityTags, read_audio_metadata};
+use twilight_media::tags::{
+    AudioMetadata, ReplayGainTags, TrackIdentityScope, TrackIdentityTags, read_audio_metadata,
+};
 use walkdir::WalkDir;
+use crate::hub::decoder::PluginDecoderHost;
 
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::{AppLocale, pick};
@@ -360,6 +363,7 @@ pub struct LibraryScanner {
     db: TwilightDb,
     sacd_probe: std::sync::OnceLock<Arc<dyn SacdIsoProbe>>,
     settings: std::sync::OnceLock<std::sync::Weak<SettingsStore>>,
+    decoder_host: std::sync::OnceLock<Arc<PluginDecoderHost>>,
     scan_lock: Mutex<()>,
     pub(crate) catalog_index: crate::catalog_index::CatalogIndex,
 }
@@ -371,6 +375,7 @@ impl LibraryScanner {
             db,
             sacd_probe: std::sync::OnceLock::new(),
             settings: std::sync::OnceLock::new(),
+            decoder_host: Default::default(),
             scan_lock: Mutex::new(()),
             catalog_index: Default::default(),
         }
@@ -378,6 +383,14 @@ impl LibraryScanner {
 
     pub(crate) fn attach_settings(&self, settings: &Arc<SettingsStore>) {
         let _ = self.settings.set(Arc::downgrade(settings));
+    }
+
+    pub(crate) fn attach_decoder_host(&self, host: Arc<PluginDecoderHost>) {
+        let _ = self.decoder_host.set(host);
+    }
+
+    pub fn is_supported_audio_path(&self, path: &Path) -> bool {
+        is_supported_audio_path(path) || self.decoder_host.get().is_some_and(|h| h.supports(path))
     }
 
     fn resolved_locale(&self) -> AppLocale {
@@ -486,7 +499,7 @@ impl LibraryScanner {
 
         let mut watched = None;
         if let Some(changes) = changes {
-            watched = watch_paths::discover(changes, observer);
+            watched = watch_paths::discover(self, changes, observer);
             checkpoint!();
         }
         let scoped = match &watched {
@@ -555,7 +568,7 @@ impl LibraryScanner {
                 }
                 let path = entry.path();
                 let is_cue = is_cue_sheet_path(path);
-                let is_audio = !is_cue && is_supported_audio_path(path);
+                let is_audio = !is_cue && self.is_supported_audio_path(path);
                 if !is_cue && !is_audio && exclusions.is_empty() {
                     continue;
                 }
@@ -609,9 +622,11 @@ impl LibraryScanner {
         let mut sidecars: HashMap<String, Vec<PreparedCue>> = HashMap::new();
         let mut invalid_sheets = HashSet::new();
         let mut targets_by_sheet = HashMap::new();
+        let extra = self.decoder_host.get().map(|host| host.extensions()).unwrap_or_default();
+        let extensions: Vec<_> = SUPPORTED_AUDIO_EXTENSIONS.into_iter().chain(extra.iter().map(String::as_str)).collect();
         for cue in &discovered_cues {
             checkpoint!();
-            match prepare_cue(cue) {
+            match prepare_cue(cue, &extensions) {
                 Ok(None) => continue,
                 Ok(Some(prepared)) => {
                     targets_by_sheet.insert(prepared.path.clone(), prepared.backing.clone());
@@ -752,6 +767,7 @@ impl LibraryScanner {
                         f,
                         cover_dir.as_deref(),
                         self.sacd_probe.get().map(Arc::as_ref),
+                        self.decoder_host.get().map(Arc::as_ref),
                         known.files.get(&f.portable_path),
                         sidecars
                             .get(&f.portable_path)
@@ -815,6 +831,8 @@ impl LibraryScanner {
                 if (under_scanned_root(path)
                     || watched_paths.as_ref().is_some_and(|paths| paths.contains(path)))
                     && !active.contains(path.as_str())
+                    // A disabled or not-yet-started decoder is not a file deletion.
+                    && (is_supported_audio_path(Path::new(path)) || !Path::new(path).try_exists().unwrap_or(true))
                     && let Some(prior) = known.tracks.get(&file.file_key)
                 {
                     missing_track_ids.extend(prior.iter().map(|t| t.id.clone()));
@@ -1209,6 +1227,7 @@ fn parse_single_audio_file(
     file: &DiscoveredFile,
     cover_cache_dir: Option<&Path>,
     sacd_probe: Option<&dyn SacdIsoProbe>,
+    decoder_host: Option<&PluginDecoderHost>,
     prior: Option<&KnownFileInfo>,
     sidecars: &[PreparedCue],
     known: &KnownState,
@@ -1217,7 +1236,15 @@ fn parse_single_audio_file(
     // Do not change native IDs for previously unseen paths: case folding is for matching only.
     let original = normalize_portable_library_path(&file.abs_path.to_string_lossy());
     let file_key = compute_stable_hex_id("file:", &original);
-    let mut parsed = extract_audio(file, cover_cache_dir, sacd_probe, file_key, sidecars, locale)?;
+    let mut parsed = extract_audio(
+        file,
+        cover_cache_dir,
+        sacd_probe,
+        decoder_host,
+        file_key,
+        sidecars,
+        locale,
+    )?;
     parsed.physical.root_id = prior.and_then(|p| p.root_id.clone());
     let previous = prior
         .and_then(|p| known.tracks.get(&p.file_key))
@@ -1294,12 +1321,21 @@ fn extract_audio(
     file: &DiscoveredFile,
     cover_cache_dir: Option<&Path>,
     sacd_probe: Option<&dyn SacdIsoProbe>,
+    decoder_host: Option<&PluginDecoderHost>,
     file_key: String,
     sidecars: &[PreparedCue],
     locale: AppLocale,
 ) -> ParsedAudioResult {
     let abs_str = file.abs_path.to_string_lossy().into_owned();
     let original_path = normalize_portable_library_path(&abs_str);
+
+    if !is_supported_audio_path(&file.abs_path) {
+        let raw = decoder_host.ok_or("decoder unavailable")?.probe(&file.abs_path)
+            .map_err(|e| format!("{}: decoder probe: {e}", file.abs_path.display()))?;
+        let meta = decoder_audio_metadata(file, raw)
+            .map_err(|e| format!("{}: {e}", file.abs_path.display()))?;
+        return build_audio_from_metadata(file, cover_cache_dir, file_key, original_path, sidecars, meta);
+    }
 
     // Check SACD .iso container expansion first when a probe is available
     let is_iso = file
@@ -1399,7 +1435,25 @@ fn extract_audio(
             }
             other => format!("{}: {other}", file.abs_path.display()),
         })?;
+    build_audio_from_metadata(
+        file,
+        cover_cache_dir,
+        file_key,
+        original_path,
+        sidecars,
+        meta,
+    )
+}
 
+fn build_audio_from_metadata(
+    file: &DiscoveredFile,
+    cover_cache_dir: Option<&Path>,
+    file_key: String,
+    original_path: String,
+    sidecars: &[PreparedCue],
+    meta: AudioMetadata,
+) -> ParsedAudioResult {
+    let abs_str = file.abs_path.to_string_lossy().into_owned();
     let (cover_ref, cover_cached) =
         if let (Some(dir), Some(cover)) = (cover_cache_dir, meta.cover.as_ref()) {
             match store_cached_cover(dir, &cover.mime_type, &cover.data) {
@@ -1555,6 +1609,129 @@ fn extract_audio(
     })
 }
 
+fn decoder_value_u64(value: &serde_json::Value, key: &str) -> Option<u64> {
+    value
+        .get(key)
+        .and_then(|v| v.as_u64().or_else(|| v.as_str()?.trim().parse().ok()))
+}
+
+fn decoder_value_string(value: &serde_json::Value, key: &str) -> Option<String> {
+    value
+        .get(key)
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn decoder_cover(value: &serde_json::Value) -> Option<twilight_media::tags::ExtractedCover> {
+    let mime = value
+        .get("mimeType")
+        .or_else(|| value.get("mime"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("image/jpeg")
+        .to_string();
+    let data = value.get("data")?;
+    let bytes = if let Some(encoded) = data.as_str() {
+        use base64::Engine;
+        base64::engine::general_purpose::STANDARD.decode(encoded).ok()?
+    } else {
+        data.as_array()?
+            .iter()
+            .map(|v| v.as_u64().and_then(|n| u8::try_from(n).ok()))
+            .collect::<Option<Vec<_>>>()?
+    };
+    (!bytes.is_empty()).then_some(twilight_media::tags::ExtractedCover {
+        mime_type: mime,
+        data: bytes,
+        pic_type: "FrontCover".to_string(),
+    })
+}
+
+fn decoder_audio_metadata(
+    file: &DiscoveredFile,
+    raw: serde_json::Value,
+) -> Result<AudioMetadata, String> {
+    let metadata = raw.get("metadata").unwrap_or(&raw);
+    let format = decoder_value_string(metadata, "format")
+        .or_else(|| decoder_value_string(&raw, "format"))
+        .or_else(|| {
+            file.abs_path
+                .extension()
+                .and_then(|s| s.to_str())
+                .map(|s| s.to_ascii_uppercase())
+        });
+    let duration_seconds = decoder_value_u64(metadata, "durationMs")
+        .or_else(|| decoder_value_u64(&raw, "durationMs"))
+        .map(|v| v as f64 / 1000.0)
+        .or_else(|| metadata.get("durationSeconds").and_then(|v| v.as_f64()))
+        .or_else(|| raw.get("durationSeconds").and_then(|v| v.as_f64()))
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .ok_or_else(|| "decoder probe did not return durationMs or durationSeconds".to_string())?;
+    let title = decoder_value_string(metadata, "title").unwrap_or_default();
+    let artist = decoder_value_string(metadata, "artist").unwrap_or_default();
+    let album = decoder_value_string(metadata, "album").unwrap_or_default();
+    let album_artist = decoder_value_string(metadata, "albumArtist");
+    let genre = decoder_value_string(metadata, "genre");
+    let release_date = decoder_value_string(metadata, "releaseDate")
+        .or_else(|| decoder_value_string(metadata, "year"));
+    let year = release_date.as_deref().and_then(|v| v.get(..4)).and_then(|v| v.parse().ok());
+    let cover = metadata
+        .get("cover")
+        .or_else(|| raw.get("cover"))
+        .and_then(decoder_cover);
+    let artists = metadata
+        .get("artists")
+        .and_then(|v| v.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    Ok(AudioMetadata {
+        title,
+        artist,
+        artists,
+        album,
+        album_artist,
+        album_artists: Vec::new(),
+        release_date,
+        year,
+        genre,
+        genres: Vec::new(),
+        composer: None,
+        conductor: None,
+        lyricist: None,
+        work: None,
+        movement: None,
+        disc_subtitle: None,
+        comment: None,
+        bpm: None,
+        initial_key: None,
+        isrc: None,
+        track_number: decoder_value_u64(metadata, "trackNumber").and_then(|v| u32::try_from(v).ok()),
+        track_total: decoder_value_u64(metadata, "trackTotal").and_then(|v| u32::try_from(v).ok()),
+        disc_number: decoder_value_u64(metadata, "discNumber").and_then(|v| u32::try_from(v).ok()),
+        disc_total: decoder_value_u64(metadata, "discTotal").and_then(|v| u32::try_from(v).ok()),
+        duration_seconds,
+        format,
+        sample_rate: decoder_value_u64(metadata, "sampleRate").and_then(|v| u32::try_from(v).ok()),
+        bitrate: decoder_value_u64(metadata, "bitrate").and_then(|v| u32::try_from(v).ok()),
+        bit_depth: decoder_value_u64(metadata, "bitDepth").and_then(|v| u16::try_from(v).ok()),
+        channels: decoder_value_u64(metadata, "channels").and_then(|v| u8::try_from(v).ok()),
+        replay_gain: ReplayGainTags::default(),
+        embedded_cue_sheet: None,
+        embedded_lyrics: None,
+        cover,
+        audio_fingerprint: None,
+        ncm_identity: None,
+        identity_tags: TrackIdentityTags::new(TrackIdentityScope::AudioFile),
+    })
+}
+
 // The matcher consumes native IDs as strings and durations in seconds. Never
 // promote an incomplete file credit to an explicit identity.
 fn catalog_tags(tags: &TrackIdentityTags) -> serde_json::Value {
@@ -1639,7 +1816,7 @@ fn match_sheets(sheets: &[PreparedCue], duration: f64) -> SheetMatch<'_> {
         _ => SheetMatch::None,
     }
 }
-fn prepare_cue(cue: &DiscoveredFile) -> Result<Option<PreparedCue>, String> {
+fn prepare_cue(cue: &DiscoveredFile, extensions: &[&str]) -> Result<Option<PreparedCue>, String> {
     if cue.size > twilight_media::cue::MAX_CUE_BYTES as i64 {
         return Err(format!("{}: CUE sheet too large", cue.abs_path.display()));
     }
@@ -1655,7 +1832,7 @@ fn prepare_cue(cue: &DiscoveredFile) -> Result<Option<PreparedCue>, String> {
     let audio_path = resolve_cue_audio_path(
         cue.abs_path.parent().unwrap_or_else(|| Path::new("")),
         &sheet.file_refs[0],
-        &SUPPORTED_AUDIO_EXTENSIONS,
+        extensions,
     )
     .map_err(|e| format!("{}: {e}", cue.abs_path.display()))?;
     // Source discovery is per audio directory. A parent sheet cannot govern a child file,

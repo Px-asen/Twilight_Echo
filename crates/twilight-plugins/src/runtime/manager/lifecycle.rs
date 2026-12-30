@@ -188,6 +188,7 @@ impl PluginManager {
         };
         *self.inner.wallpaper_catalog.lock().unwrap() = None;
         self.inner.official_tickets.lock().unwrap().clear();
+        self.inner.decoder_index.write().unwrap().clear();
         for inst in instances {
             inst.shutdown().await;
         }

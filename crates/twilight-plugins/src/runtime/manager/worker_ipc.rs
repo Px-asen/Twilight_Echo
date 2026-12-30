@@ -21,6 +21,7 @@ pub(super) fn install_worker_ipc_overrides(
         install_kugou_fetch(ctx, bridge)?;
     }
     install_settings(ctx, bridge)?;
+    install_files(ctx, bridge)?;
     install_ncm(ctx, bridge)?;
     install_auth(ctx, bridge)?;
     if has_tickets {
@@ -30,6 +31,30 @@ pub(super) fn install_worker_ipc_overrides(
         install_wallpaper(ctx, bridge)?;
     }
     install_network(ctx, bridge)?;
+    Ok(())
+}
+
+fn install_files(ctx: &Ctx<'_>, bridge: &Arc<WorkerReverseBridge>) -> Result<()> {
+    let globals = ctx.globals();
+    let br = Arc::clone(bridge);
+    globals
+        .set(
+            "__twilight_host_files_call",
+            Function::new(ctx.clone(), move |op: String, path: String, offset: Option<u64>, length: Option<usize>| {
+                let br = Arc::clone(&br);
+                Promised(async move {
+                    match br
+                        .call_async(ReverseHostOp::FilesystemRead { op, path, offset, length })
+                        .await
+                    {
+                        Ok(value) => json!({ "ok": value }).to_string(),
+                        Err(error) => json!({ "error": redact_sensitive_text(&error.message) }).to_string(),
+                    }
+                })
+            })
+            .map_err(|e| PluginError::Runtime(e.to_string()))?,
+        )
+        .map_err(|e| PluginError::Runtime(e.to_string()))?;
     Ok(())
 }
 

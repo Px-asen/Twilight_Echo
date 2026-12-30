@@ -67,7 +67,7 @@ pub(in crate::hub) fn authorize(
     let locale = rt.app().resolved_locale();
     let path = std::fs::canonicalize(raw)
         .map_err(|_| CoreError::NotFound(crate::i18n::pick(locale, "找不到要投送的音频文件", "Audio file to cast not found").into()))?;
-    if !path.is_file() || !crate::scanner::is_supported_audio_path(&path) {
+    if !path.is_file() || !rt.app().scanner().is_supported_audio_path(&path) {
         return Err(denied(locale));
     }
     let store = rt.app().settings();

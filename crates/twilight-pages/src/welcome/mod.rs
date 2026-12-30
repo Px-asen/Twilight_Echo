@@ -1075,7 +1075,7 @@ impl WelcomeView {
                     .text_size(px(12.5 * k))
                     .line_height(px(12.5 * k * 1.5))
                     .text_color(tone.danger)
-                    .child(m.message.clone()),
+                    .child(twilight_shell::user_notice::setup_message(locale, &m.message, "welcome-message")),
             );
         }
 
@@ -1338,7 +1338,7 @@ impl WelcomeView {
                     .text_size(px(12.5 * k))
                     .text_color(tone.danger)
                     .text_center()
-                    .child(m.message.clone()),
+                    .child(twilight_shell::user_notice::setup_message(look.locale, &m.message, "welcome-finish-message")),
             );
         }
         column = column.child(div().h(px(34. * k))).child(Posed::new(footer, self.pose(count, 0.04, k, t, leave), self.rise[FOOTER_SLOT].clone()));
