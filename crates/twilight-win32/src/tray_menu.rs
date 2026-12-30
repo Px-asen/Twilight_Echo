@@ -106,6 +106,12 @@ impl TrayMenuState {
         self.track_id.is_some() || self.track_title.as_deref().is_some_and(|t| !t.is_empty())
     }
 
+    pub fn can_set_mode(&self, mode: TrayPlayMode) -> bool {
+        self.core_system_player_active
+            || !self.afterglow_active
+            || !matches!(mode, TrayPlayMode::Shuffle | TrayPlayMode::Heart)
+    }
+
     pub fn signature(&self) -> String {
         format!(
             "{}|{}|{}|{}|{:?}|{}|{}|{}|{}|{}|{}|{}|{}",
@@ -226,9 +232,7 @@ pub fn build_tray_menu_entries(state: &TrayMenuState) -> Vec<TrayMenuEntry> {
         .map(|&(mode, _, id)| TrayMenuEntry {
             id,
             label: mode.localized_label(locale).to_string(),
-            enabled: state.core_system_player_active
-                || !afterglow
-                || (mode != TrayPlayMode::Shuffle && mode != TrayPlayMode::Heart),
+            enabled: state.can_set_mode(mode),
             kind: TrayMenuEntryKind::Radio {
                 checked: mode == state.play_mode,
             },

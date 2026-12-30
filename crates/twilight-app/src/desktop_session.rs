@@ -1911,55 +1911,7 @@ impl DesktopSession {
         }
         let events: Vec<_> = self.tray.events().try_iter().collect();
         for event in events {
-            match event {
-                #[cfg(windows)]
-                TrayEvent::PlaybackPanel => self.open_tray_panel(cx),
-                TrayEvent::Quit => self.quit(cx),
-                TrayEvent::ToggleAfterglow => {
-                    let entering = self.phase == AfterglowModePhase::Inactive;
-                    let result = if entering {
-                        self.enter(AfterglowEntryMode::Manual, cx)
-                    } else {
-                        self.restore(cx)
-                    };
-                    if let Err(error) = result {
-                        if entering {
-                            let body = match error.to_string().as_str() {
-                                "afterglow_restore_shortcut_unavailable" => {
-                                    "恢复快捷键都被占用了".to_string()
-                                }
-                                other => other.to_string(),
-                            };
-                            self.emit_toast_notification("暂时无法进入余晖模式", &body, true);
-                        }
-                        self.fail(error.to_string());
-                    }
-                }
-                TrayEvent::RestoreMainWindow => self.show_ui(None, cx),
-                TrayEvent::OpenSettings => self.show_ui(
-                    Some(AppEvent::Shell(
-                        twilight_shell::view_model::ShellAction::OpenTool(TitleBarTool::Settings),
-                    )),
-                    cx,
-                ),
-                TrayEvent::OpenMiniPlayer => self.show_ui(Some(AppEvent::ShowMiniPlayer(true)), cx),
-                TrayEvent::ToggleDesktopLyrics => self.toggle_desktop_lyrics(runtime,cx),
-                TrayEvent::ToggleFavorite => self.transport(cx, Transport::Favorite),
-                TrayEvent::ToggleDesktopLyricsLock => self.toggle_desktop_lyrics_lock(runtime, cx),
-                TrayEvent::TogglePlay => self.transport(cx, Transport::Toggle),
-                TrayEvent::Previous => self.transport(cx, Transport::Previous),
-                TrayEvent::Next => self.transport(cx, Transport::Next),
-                TrayEvent::SetPlayMode(mode) => self.transport(
-                    cx,
-                    Transport::Mode(match mode {
-                        TrayPlayMode::Sequential => PlaybackOrderMode::Sequential,
-                        TrayPlayMode::ListLoop => PlaybackOrderMode::ListLoop,
-                        TrayPlayMode::Repeat => PlaybackOrderMode::Repeat,
-                        TrayPlayMode::Shuffle => PlaybackOrderMode::Shuffle,
-                        TrayPlayMode::Heart => PlaybackOrderMode::Heart,
-                    }),
-                ),
-            }
+            self.handle_tray_event(event, runtime, cx);
         }
         let events: Vec<_> = self.smtc.events().try_iter().collect();
         for event in events {
@@ -2101,14 +2053,69 @@ impl DesktopSession {
             |menu| self.tray.update(menu),
         );
         #[cfg(windows)]
-        if let Some(window)=self.tray_panel {
-            let poll=&self.playback_poll;
-            if window.update(cx,|panel,_,cx|{
-                panel.sync(&poll.tray,state.volume, runtime.artwork().revision(),||{
-                    crate::library_projection::CoverResolver::new(runtime)
-                        .playback_cover(poll.track(),poll.snapshot.as_ref(),twilight_core::ArtworkSize::Grid)
-                },cx)
-            }).is_err(){self.tray_panel=None;}
+        if let Some(window) = self.tray_panel
+            && window.update(cx, |panel, _, cx| {
+                panel.sync(&self.playback_poll.tray, state.volume, cx)
+            }).is_err()
+        {
+            self.tray_panel = None;
+        }
+    }
+
+    fn handle_tray_event(
+        &mut self,
+        event: TrayEvent,
+        runtime: &TwilightRuntime,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            #[cfg(windows)]
+            TrayEvent::PlaybackPanel => self.open_tray_panel(cx),
+            TrayEvent::Quit => self.quit(cx),
+            TrayEvent::ToggleAfterglow => {
+                let entering = self.phase == AfterglowModePhase::Inactive;
+                let result = if entering {
+                    self.enter(AfterglowEntryMode::Manual, cx)
+                } else {
+                    self.restore(cx)
+                };
+                if let Err(error) = result {
+                    if entering {
+                        let body = match error.to_string().as_str() {
+                            "afterglow_restore_shortcut_unavailable" => {
+                                "恢复快捷键都被占用了".to_string()
+                            }
+                            other => other.to_string(),
+                        };
+                        self.emit_toast_notification("暂时无法进入余晖模式", &body, true);
+                    }
+                    self.fail(error.to_string());
+                }
+            }
+            TrayEvent::RestoreMainWindow => self.show_ui(None, cx),
+            TrayEvent::OpenSettings => self.show_ui(
+                Some(AppEvent::Shell(
+                    twilight_shell::view_model::ShellAction::OpenTool(TitleBarTool::Settings),
+                )),
+                cx,
+            ),
+            TrayEvent::OpenMiniPlayer => self.show_ui(Some(AppEvent::ShowMiniPlayer(true)), cx),
+            TrayEvent::ToggleDesktopLyrics => self.toggle_desktop_lyrics(runtime, cx),
+            TrayEvent::ToggleFavorite => self.transport(cx, Transport::Favorite),
+            TrayEvent::ToggleDesktopLyricsLock => self.toggle_desktop_lyrics_lock(runtime, cx),
+            TrayEvent::TogglePlay => self.transport(cx, Transport::Toggle),
+            TrayEvent::Previous => self.transport(cx, Transport::Previous),
+            TrayEvent::Next => self.transport(cx, Transport::Next),
+            TrayEvent::SetPlayMode(mode) => self.transport(
+                cx,
+                Transport::Mode(match mode {
+                    TrayPlayMode::Sequential => PlaybackOrderMode::Sequential,
+                    TrayPlayMode::ListLoop => PlaybackOrderMode::ListLoop,
+                    TrayPlayMode::Repeat => PlaybackOrderMode::Repeat,
+                    TrayPlayMode::Shuffle => PlaybackOrderMode::Shuffle,
+                    TrayPlayMode::Heart => PlaybackOrderMode::Heart,
+                }),
+            ),
         }
     }
 
