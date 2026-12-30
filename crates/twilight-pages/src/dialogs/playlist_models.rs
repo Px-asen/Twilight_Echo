@@ -22,7 +22,7 @@ impl PlaylistDialogMode {
         match self {
             Self::Create | Self::CreateAlbum => l(locale, "创建歌单", "Create Playlist"),
             Self::CreateLibrary => l(locale, "新建歌单", "New Playlist"),
-            Self::CreateAggregateMembers => l(locale, "新建聚合歌单", "New Aggregate Playlist"),
+            Self::CreateAggregateMembers => l(locale, "新建歌单", "New Playlist"),
             Self::Move => l(locale, "移动到其他歌单", "Move to Another Playlist"),
             Self::Rename => l(locale, "重命名歌单", "Rename Playlist"),
             Self::Copy => l(locale, "复制歌单", "Duplicate Playlist"),

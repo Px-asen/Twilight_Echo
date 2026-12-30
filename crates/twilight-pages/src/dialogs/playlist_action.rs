@@ -109,12 +109,12 @@ impl DialogsHostView {
                     .child(if aggregate && self.model.playlist_member_count > 1 {
                         if locale.is_en() {
                             format!(
-                                "New Aggregate Playlist · Add {} tracks",
+                                "New Playlist · Add {} tracks",
                                 self.model.playlist_member_count
                             )
                         } else {
                             format!(
-                                "新建聚合歌单，并加入 {} 首歌曲",
+                                "新建歌单，并加入 {} 首歌曲",
                                 self.model.playlist_member_count
                             )
                         }
@@ -257,7 +257,7 @@ impl DialogsHostView {
                 BohrInput::new("dlg-text-input", self.model.playlist_name_input.clone())
                     .playlist_name_motion(aggregate || glass_create)
                     .placeholder(if aggregate {
-                        l(locale, "聚合歌单名称", "Aggregate playlist name")
+                        l(locale, "歌单名称", "Playlist name")
                     } else if glass_create {
                         l(locale, "请输入歌单名称", "Enter playlist name")
                     } else if create {

@@ -511,7 +511,7 @@ impl Render for Library {
             .child(panel)
             .children(self.overlays(&p,w.viewport_size(),cx))
             .children(self.ncm_overlay(&p,w,cx))
-            .children(self.batch_remove_overlay(&p,w,cx)).into_any_element()
+            .children(self.batch_remove_overlay(&p,w,cx)).children(self.commands.picker.clone().map(|picker|div().absolute().inset_0().child(picker))).into_any_element()
     }
 }
 impl Library {

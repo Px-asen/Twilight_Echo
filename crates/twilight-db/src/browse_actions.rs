@@ -27,7 +27,7 @@ impl AggregateTarget {
         };
         db.read(|c|{
             let existing:Option<String>=if let Some(id)=id{
-                Some(c.query_row("SELECT id FROM playlists WHERE id=?1 AND kind='aggregate' AND external_source_path IS NULL",[id],|r|r.get(0)).optional()?.ok_or_else(||DbError::NotFound("聚合歌单已变化，请重新选择".into()))?)
+                Some(c.query_row("SELECT id FROM playlists WHERE id=?1 AND kind='aggregate' AND external_source_path IS NULL",[id],|r|r.get(0)).optional()?.ok_or_else(||DbError::NotFound("歌单已变化，请重新选择".into()))?)
             }else{c.query_row("SELECT id FROM playlists WHERE name=?1 AND kind='aggregate' AND external_source_path IS NULL ORDER BY created_at LIMIT 1",[&name],|r|r.get(0)).optional()?};
             Ok(Self{id:existing,name})
         })
@@ -54,7 +54,7 @@ impl AggregateTarget {
             if let Some(fence)=fence{fence.check(tx)?;}
             let now=now_epoch_ms();
             let id=if let Some(id)=&self.id{
-                if !tx.query_row("SELECT EXISTS(SELECT 1 FROM playlists WHERE id=?1 AND kind='aggregate' AND external_source_path IS NULL)",[id],|r|r.get::<_,bool>(0))?{return Err(DbError::NotFound("聚合歌单已变化，请重新选择".into()))}id.clone()
+                if !tx.query_row("SELECT EXISTS(SELECT 1 FROM playlists WHERE id=?1 AND kind='aggregate' AND external_source_path IS NULL)",[id],|r|r.get::<_,bool>(0))?{return Err(DbError::NotFound("歌单已变化，请重新选择".into()))}id.clone()
             }else{
                 if tx.query_row("SELECT EXISTS(SELECT 1 FROM playlists WHERE name=?1 AND kind='aggregate')",[&self.name],|r|r.get::<_,bool>(0))?{return Err(DbError::invalid_arg("读取期间已创建同名歌单，请重新选择"))}
                 let id=format!("pl_{}",uuid::Uuid::new_v4());

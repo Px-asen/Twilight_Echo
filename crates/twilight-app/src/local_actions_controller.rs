@@ -989,7 +989,56 @@ impl TwilightDesktopApp {
         }).detach();
     }
 
+    pub(super) fn open_playlist_picker(&mut self,input:crate::playlist_picker::Input,cx:&mut Context<Self>){
+        let Some(rt)=self.runtime.clone() else{return};
+        let picker=crate::playlist_picker::Picker::open(rt,input,cx);
+        let lease=self.local_pages.read(cx).selection.lease_id;
+        cx.subscribe(&picker,move|s,_,event:&crate::playlist_picker::Closed,cx|{
+            s.playlist_picker=None;
+            if event.0{
+                s.local_pages.update(cx,|p,cx|{p.selection.clear_if_lease(lease);cx.notify()});
+                s.refresh_playlist_shelf(cx);
+                if s.playlist_view.is_some(){s.refresh_library_view(cx)}
+            }
+            cx.notify()
+        }).detach();
+        self.playlist_picker=Some(picker);
+        cx.notify()
+    }
+    fn pick_library_tracks(&mut self, tracks:&[twilight_core::twilight_db::library::TrackRecord],cx:&mut Context<Self>){
+        let Some(rt)=self.runtime.as_ref() else{return};
+        let result=rt.app().db().read(|conn|tracks.iter().map(|t|twilight_core::twilight_db::music_search::track_data(conn,t)).collect::<twilight_core::twilight_db::DbResult<Vec<_>>>());
+        match result {
+            Ok(items)=>self.open_playlist_picker(crate::playlist_picker::Input::Tracks(items),cx),
+            Err(e)=>self.report_error(e.to_string(),cx),
+        }
+    }
     pub(super) fn handle_local_action(&mut self, action: LocalPagesAction, cx: &mut Context<Self>) {
+        if let LocalPagesAction::ContextCommand(k)=&action
+            && let Some(view)=self.playlist_view.clone() {
+            if matches!(k.as_str(),"playlist:manage"|"playlist:invert"){
+                self.local_pages.update(cx,|p,cx|{
+                    if k=="playlist:invert" {p.selection.managing=true;p.selection.invert();}
+                    else if p.selection.managing {p.selection.clear()}
+                    else {p.selection.managing=true}
+                    cx.notify()
+                });
+                return;
+            }
+            if k=="playlist:group" {
+                if let Some(rt)=&self.runtime{
+                    match twilight_core::twilight_db::playlist_batch::set_grouped(rt.app().db(),&view,view.aggregate.is_none()){
+                        Ok(())=>{self.local_pages.update(cx,|p,cx|{p.selection.clear();cx.notify()});self.refresh_library_view(cx);}
+                        Err(e)=>self.report_error(e.to_string(),cx),
+                    }
+                }
+                return;
+            }
+            if k=="playlist:clean" {
+                self.open_playlist_picker(crate::playlist_picker::Input::Clean(view),cx);
+                return;
+            }
+        }
         if !self.is_tour_mode && self.handle_manual_member_action(&action,cx){return;}
         if !matches!(action, LocalPagesAction::ContextCommand(_)) {
             self.dismiss_track_context(cx);
@@ -1086,6 +1135,7 @@ impl TwilightDesktopApp {
                         }
                         self.set_playing_page_open(true,cx);
                     }
+                    "playlist-pick" => self.pick_library_tracks(&context.tracks,cx),
                     "playlist-create" => {
                         self.playlist_edit_target = None;
                         self.playlist_create_tracks = context.tracks.clone();
@@ -1448,6 +1498,7 @@ impl TwilightDesktopApp {
                     _ => {
                         let double=self.runtime.as_ref().is_some_and(|rt| rt.app().settings().snapshot().track_activation_mode==twilight_core::TrackActivationMode::DoubleClick);
                         let play=self.local_pages.update(cx,|page,cx| {
+                        let gesture=if page.selection.managing && matches!(gesture,Gesture::Click{shift:false,..}){Gesture::Toggle}else{gesture};
                             let play=page.catalog_gesture.activate(&mut page.selection,index,gesture,double,Instant::now());
                             cx.notify(); play
                         });
@@ -1963,7 +2014,7 @@ impl TwilightDesktopApp {
                         Ok(_) => {
                             if let Some((draft,lease))=self.local_domain.library_commands.draft.take(){
                                 let count=draft.tracks.len();
-                                self.local_pages.update(cx,|p,cx|{p.selection.clear_if_lease(lease);p.model.catalog_notice=format!("聚合歌单已保存，已处理 {count} 首");cx.notify();});
+                                self.local_pages.update(cx,|p,cx|{p.selection.clear_if_lease(lease);p.model.catalog_notice=format!("歌单已保存，已处理 {count} 首");cx.notify();});
                             }
                             self.manual_playlist_created(cx);
                             self.playlist_create_tracks.clear();

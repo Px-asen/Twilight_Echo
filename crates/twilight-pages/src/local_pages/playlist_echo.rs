@@ -15,7 +15,7 @@
 
 use super::catalog_table::control_raw;
 use super::echo_kit::*;
-use super::shelf_echo::{Mark, action_pill, cover_tone, plus_mark};
+use super::shelf_echo::{Mark, action_pill, cover_tone};
 use super::song_echo::{Kit, STAGE_RADIUS, solid_wash};
 use super::{LocalPagesAction, LocalPagesView, PlaylistCardItem, folder_echo};
 use crate::dialogs::PlaylistDialogMode;
@@ -39,12 +39,10 @@ const SWAP_SECS: f32 = 0.34;
 /// Lines ruled beside the featured cover.
 const LEDGER: usize = 7;
 
-/// 1 for the user's own playlists, 2 for aggregates, 3 for imported ones.
+/// Imported copies retain their source label; both saved formats share one shelf.
 fn kind_of(p: &PlaylistCardItem) -> usize {
     if p.external_source_label.is_some() {
         3
-    } else if p.is_aggregate {
-        2
     } else {
         1
     }
@@ -53,7 +51,6 @@ fn kind_of(p: &PlaylistCardItem) -> usize {
 fn kind_label(kind: usize, locale: UiLocale) -> &'static str {
     match kind {
         1 => l(locale, "自建", "Mine"),
-        2 => l(locale, "聚合", "Aggregate"),
         3 => l(locale, "外部", "Imported"),
         _ => l(locale, "全部", "All"),
     }
@@ -63,7 +60,6 @@ fn kind_label(kind: usize, locale: UiLocale) -> &'static str {
 fn matches(p: &PlaylistCardItem, query: &str, locale: UiLocale) -> bool {
     let classic = match kind_of(p) {
         3 => l(locale, "外部歌单", "External"),
-        2 => l(locale, "聚合", "Aggregate"),
         _ => l(locale, "应用", "App"),
     };
     format!("{} {classic} {} {}", p.title, kind_label(kind_of(p), locale), p.external_source_label.as_deref().unwrap_or(""))
@@ -459,9 +455,6 @@ impl Board {
         if songs > 0 {
             figs.push((songs, l(locale, "首歌曲", "songs")));
         }
-        if counts[2] > 0 {
-            figs.push((counts[2], l(locale, "个聚合", "aggregate")));
-        }
         if counts[3] > 0 {
             figs.push((counts[3], l(locale, "个外部", "imported")));
         }
@@ -833,31 +826,6 @@ impl Board {
             row
         });
 
-        let (ast, av) = hover("pl-echo-hv-aggregate", mo, w, cx);
-        let wash = solid_wash(&k, &tn);
-        let aggregate = control_raw("pl-new-agg-btn".into(), LocalPagesAction::CreatePlaylist { aggregate: true }, &view.actions)
-            .role(Role::Button)
-            .aria_label(l(locale, "新建聚合歌单", "New Aggregate Playlist"))
-            .on_hover(track_hover(&ast))
-            .h(px(46.))
-            .pl(px(16.))
-            .pr(px(20.))
-            .flex_shrink_0()
-            .rounded_full()
-            .bg(mix(k.field, wash, av))
-            .flex()
-            .items_center()
-            .gap(px(9.))
-            .focus_visible(move |s| s.border_2().border_color(Hsla { a: 1., ..wash }))
-            .child(posed(plus_mark(mix(tn.a, tn.accent, av), 13., 1.7), 1. + 0.15 * av, 0., 0.))
-            .child(
-                hei(13.5, FontWeight::MEDIUM)
-                    .line_height(px(20.))
-                    .whitespace_nowrap()
-                    .text_color(mix(k.ink, tn.accent, av))
-                    .child(l(locale, "新建聚合歌单", "New Aggregate Playlist")),
-            );
-
         let row = if narrow {
             div()
                 .w_full()
@@ -865,7 +833,7 @@ impl Board {
                 .flex_col()
                 .gap(px(12.))
                 .child(field.w_full())
-                .child(div().w_full().flex().flex_wrap().items_center().gap(px(10.)).children(segments).child(aggregate))
+                .child(div().w_full().flex().flex_wrap().items_center().gap(px(10.)).children(segments))
         } else {
             div()
                 .w_full()
@@ -874,8 +842,6 @@ impl Board {
                 .gap(px(12.))
                 .child(field)
                 .children(segments)
-                .child(div().flex_1().min_w(px(8.)))
-                .child(aggregate)
         };
         rise(row, b.out(0.3, 0.9), 14.)
     }

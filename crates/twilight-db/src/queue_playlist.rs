@@ -16,7 +16,7 @@ pub struct Destination {
 /// The source picker follows the persisted document order, not last-modified time.
 pub fn destinations(db: &TwilightDb, track_id: &str) -> DbResult<Vec<Destination>> {
     db.read(|conn| {
-        let mut statement=conn.prepare("SELECT p.id,p.name,(SELECT count(*) FROM playlist_items i WHERE i.playlist_id=p.id),EXISTS(SELECT 1 FROM playlist_items i WHERE i.playlist_id=p.id AND CASE WHEN p.kind='imported' THEN i.entry_id ELSE i.track_id END=?1) FROM playlists p WHERE p.kind IN ('manual','imported')")?;
+        let mut statement=conn.prepare("SELECT p.id,p.name,(SELECT count(*) FROM playlist_items i WHERE i.playlist_id=p.id),EXISTS(SELECT 1 FROM playlist_items i WHERE i.playlist_id=p.id AND CASE WHEN p.kind='imported' THEN i.entry_id ELSE i.track_id END=?1) FROM playlists p WHERE (p.kind IN ('manual','imported') OR (p.kind='aggregate' AND p.external_source_path IS NULL))")?;
         let mut rows:Vec<Destination>=statement.query_map([track_id],|r|Ok(Destination{id:r.get(0)?,name:r.get(1)?,count:r.get(2)?,contains:r.get(3)?}))?.collect::<rusqlite::Result<_>>()?;
         drop(statement);
         let order = crate::playlist_order::ordered_ids_conn(conn)?

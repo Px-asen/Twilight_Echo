@@ -190,8 +190,8 @@ pub(crate) fn append_tx(
     if kind == "imported" {
         return crate::queue_external_playlist::append_many_tx(tx, id, tracks, now);
     }
-    if kind != "manual" {
-        return Err(DbError::invalid_arg("请选择应用歌单或导入歌单"));
+    if !matches!(kind.as_str(), "manual" | "aggregate") {
+        return Err(DbError::invalid_arg("请选择可写歌单"));
     }
     let before = if favorites {
         effective_members(tx)?
@@ -254,8 +254,8 @@ pub(crate) fn remove_tx(
     now: i64,
 ) -> DbResult<usize> {
     let (kind, favorites) = kind(tx, id)?;
-    if kind != "manual" {
-        return Err(DbError::invalid_arg("当前不是普通歌单"));
+    if !matches!(kind.as_str(), "manual" | "aggregate") {
+        return Err(DbError::invalid_arg("当前歌单不可编辑"));
     }
     let before = if favorites {
         effective_members(tx)?

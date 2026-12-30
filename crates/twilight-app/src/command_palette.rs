@@ -182,11 +182,7 @@ pub(crate) fn local_playlists_for(db: &TwilightDb, locale: AppLocale) -> CoreRes
                 "{} {} · {}",
                 playlist.item_count,
                 pick(locale, "首", if playlist.item_count == 1 { "track" } else { "tracks" }),
-                if playlist.kind == "aggregate" {
-                    pick(locale, "聚合歌单", "Combined playlist")
-                } else {
-                    pick(locale, "本地歌单", "Local playlist")
-                }
+                    pick(locale, "我的歌单", "My playlists")
             ),
             terms: String::new(),
             group: pick(locale, "歌单", "Playlists").into(),

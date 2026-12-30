@@ -590,50 +590,9 @@ pub(super) fn render(
                             "provider-like" => {
                                 bus_sel.emit(&StreamingAction::LikeProviderTrack(ids_sel.clone()))
                             }
-                            "local-pl-new" => bus_sel.emit(&StreamingAction::AddTracksToPlaylist {
-                                track_ids: ids_sel.clone(),
-                                playlist_id: None,
-                                new_name: Some(
-                                    twilight_ui::l(
-                                        locale,
-                                        "搜索收藏歌单",
-                                        "Search Favorites",
-                                    )
-                                    .into(),
-                                ),
+                            "search-add-playlist" => bus_sel.emit(&StreamingAction::AddTracksToPlaylist {
+                                track_ids: ids_sel.clone(), playlist_id: None, new_name: None,
                             }),
-                            _ if cmd.starts_with("local-pl:") => {
-                                bus_sel.emit(&StreamingAction::AddTracksToPlaylist {
-                                    track_ids: ids_sel.clone(),
-                                    playlist_id: Some(cmd["local-pl:".len()..].into()),
-                                    new_name: None,
-                                });
-                            }
-                            _ if cmd.starts_with("prov-pl:") => {
-                                bus_sel.emit(&StreamingAction::AddTracksToProviderPlaylist {
-                                    track_ids: ids_sel.clone(),
-                                    playlist_id: cmd["prov-pl:".len()..].into(),
-                                });
-                            }
-                            "agg-pl-new" => bus_sel.emit(&StreamingAction::AddTracksToAggregate {
-                                track_ids: ids_sel.clone(),
-                                aggregate_id: None,
-                                new_name: Some(
-                                    twilight_ui::l(
-                                        locale,
-                                        "跨源聚合歌单",
-                                        "Cross-Source Playlist",
-                                    )
-                                    .into(),
-                                ),
-                            }),
-                            _ if cmd.starts_with("agg-pl:") => {
-                                bus_sel.emit(&StreamingAction::AddTracksToAggregate {
-                                    track_ids: ids_sel.clone(),
-                                    aggregate_id: Some(cmd["agg-pl:".len()..].into()),
-                                    new_name: None,
-                                });
-                            }
                             _ if cmd.starts_with("dl:") => {
                                 bus_sel.emit(&StreamingAction::DownloadTrackWithQuality {
                                     track_id: primary_id.clone(),
@@ -2123,62 +2082,8 @@ pub(crate) fn build_search_context_menu_entries_for(
             ),
         ));
     }
-    if !status.context_menu_local_playlists.is_empty()
-        || !status.context_menu_provider_playlists.is_empty()
-    {
-        let mut pl_entries = vec![ContextMenuEntry::action(
-            "local-pl-new",
-            twilight_ui::l(locale, "新建本地歌单并添加", "New Local Playlist & Add"),
-        )];
-        for (pid, pname) in &status.context_menu_local_playlists {
-            pl_entries.push(ContextMenuEntry::action(
-                format!("local-pl:{pid}"),
-                pname.clone(),
-            ));
-        }
-        for (pid, pname) in &status.context_menu_provider_playlists {
-            pl_entries.push(ContextMenuEntry::action(
-                format!("prov-pl:{pid}"),
-                if locale.is_en() {
-                    format!("{pname} (Online)")
-                } else {
-                    format!("{pname}（在线）")
-                },
-            ));
-        }
-        entries.push(ContextMenuEntry::Submenu {
-            id: "search-add-playlist".into(),
-            label: if locale.is_en() {
-                format!("Add to Playlist{suffix}")
-            } else {
-                format!("添加到歌单{suffix}")
-            }
-            .into(),
-            entries: pl_entries,
-        });
-    }
-    {
-        let mut agg_entries = vec![ContextMenuEntry::action(
-            "agg-pl-new",
-            twilight_ui::l(locale, "新建聚合歌单并添加", "New Aggregate Playlist & Add"),
-        )];
-        for (pid, pname) in &status.context_menu_aggregate_playlists {
-            agg_entries.push(ContextMenuEntry::action(
-                format!("agg-pl:{pid}"),
-                pname.clone(),
-            ));
-        }
-        entries.push(ContextMenuEntry::Submenu {
-            id: "search-add-aggregate".into(),
-            label: if locale.is_en() {
-                format!("Add to Aggregate Playlist{suffix}")
-            } else {
-                format!("添加到聚合歌单{suffix}")
-            }
-            .into(),
-            entries: agg_entries,
-        });
-    }
+    entries.push(ContextMenuEntry::action("search-add-playlist",
+        format!("{}{suffix}",twilight_ui::l(locale,"添加到歌单","Add to Playlist"))));
     if status.context_menu_can_download && count == 1 {
         entries.push(ContextMenuEntry::Submenu {
             id: "search-download-quality".into(),

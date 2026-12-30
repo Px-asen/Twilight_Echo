@@ -444,6 +444,7 @@ pub struct TwilightDesktopApp {
     pub(crate) last_audit: String,
     pub(crate) library_view: Option<Arc<Mutex<LibraryView>>>,
     pub(crate) playlist_view: Option<Arc<twilight_core::twilight_db::playlist_view::PlaylistSnapshot>>,
+    playlist_picker: Option<Entity<crate::playlist_picker::Picker>>,
     pub(crate) track_context: Option<Arc<crate::library_context::TrackContext>>,
     pub(crate) track_context_request: u64,
     pub(crate) playing_lyrics:crate::playing_lyrics::LoadSlot,

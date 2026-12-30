@@ -82,18 +82,19 @@ impl Target {
         provider: &str,
         locale: crate::i18n::AppLocale,
     ) -> CoreResult<Value> {
+        Self::snapshot_id(&self.snapshot, &self.entry.track_id, provider, locale)
+    }
+    fn snapshot_id(snapshot:&Value, track_id:&str, provider:&str, locale:crate::i18n::AppLocale) -> CoreResult<Value> {
         if provider == "ncm" {
-            if let Some(id) = self.snapshot["ncmSongId"]
+            if let Some(id) = snapshot["ncmSongId"]
                 .as_u64()
-                .or_else(|| self.snapshot["ncmSongId"].as_str()?.parse().ok())
-                .or_else(|| self.entry.track_id.strip_prefix("ncm:")?.parse().ok())
+                .or_else(|| snapshot["ncmSongId"].as_str()?.parse().ok())
+                .or_else(|| track_id.strip_prefix("ncm:")?.parse().ok())
                 .filter(|n| *n > 0 && *n <= 9_007_199_254_740_991)
             {
                 return Ok(id.into());
             }
-        } else if let Some(id) = self
-            .entry
-            .track_id
+        } else if let Some(id) = track_id
             .strip_prefix(&format!("{provider}:"))
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -144,10 +145,11 @@ impl Provider {
         Ok(())
     }
     pub async fn load(rt: &TwilightRuntime, target: &Target) -> CoreResult<Option<Self>> {
-        let locale = rt.app().resolved_locale();
-        let Some(source) = target.source() else {
-            return Ok(None);
-        };
+        let Some(source) = target.source() else {return Ok(None)};
+        Self::for_source(rt,source).await
+    }
+    pub async fn for_source(rt:&TwilightRuntime,source:String)->CoreResult<Option<Self>> {
+        let locale=rt.app().resolved_locale();
         let Some(reg) = rt
             .plugin_manager()
             .list_registered_providers()
@@ -235,6 +237,24 @@ impl Provider {
             }
         }
         Ok(Some(p))
+    }
+    pub async fn add_snapshots(&self,rt:&TwilightRuntime,playlist:&Value,tracks:&[Value])->CoreResult<()> {
+        self.live(rt).await?;
+        if !self.writable || !self.playlists.iter().any(|p|p["owned"]==true && &p["id"]==playlist){
+            return Err(CoreError::invalid_arg("目标歌单不可写"))
+        }
+        let mut ids=Vec::with_capacity(tracks.len());
+        for t in tracks {
+            let id=t["id"].as_str().unwrap_or_default();
+            if t["source"]!=self.id && !id.starts_with(&format!("{}:",self.id)){
+                return Err(CoreError::invalid_arg("所选歌曲并非全部来自目标平台"))
+            }
+            ids.push(Target::snapshot_id(t,id,&self.id,rt.app().resolved_locale())?);
+        }
+        let reply=rt.plugin_manager().invoke_account_provider(&self.plugin,&self.id,self.generation,
+            "addTracksToPlaylist",&[playlist.clone(),Value::Array(ids)]).await?;
+        if reply==false {return Err(CoreError::Conflict("音源未确认写入".into()))}
+        Ok(())
     }
     pub async fn add(
         &self,

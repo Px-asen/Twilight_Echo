@@ -34,10 +34,8 @@ impl LocalPagesView {
         for p in &self.model.playlists {
             let kind = if p.external_source_label.is_some() {
                 l(locale, "外部歌单", "External")
-            } else if p.is_aggregate {
-                l(locale, "聚合", "Aggregate")
             } else {
-                l(locale, "应用", "App")
+                l(locale, "自建", "Mine")
             };
             if !query.is_empty()
                 && !format!(
@@ -317,12 +315,6 @@ impl LocalPagesView {
                                 l(locale, "新建歌单", "New Playlist"),
                                 "plus",
                                 LocalPagesAction::CreatePlaylist { aggregate: false },
-                            ))
-                            .child(button(
-                                "pl-new-agg-btn",
-                                l(locale, "新建聚合歌单", "New Aggregate Playlist"),
-                                "sitemap",
-                                LocalPagesAction::CreatePlaylist { aggregate: true },
                             ))
                             .child(
                                 button(

@@ -444,7 +444,7 @@ pub(crate) fn rows(
     let owner = cx.entity_id();
     let tracks = p.model.tracks.clone();
     let ranges = p.selection.selected_ranges.clone();
-    let selecting = p.selection.selected_count() > 0;
+    let selecting = p.selection.selected_count() > 0 || p.selection.managing;
     let active = p.model.active_track_id.clone();
     let generation = p.model.content_revision;
     let actions = p.actions.clone();

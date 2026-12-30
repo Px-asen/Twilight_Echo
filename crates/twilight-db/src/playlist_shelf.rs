@@ -23,7 +23,7 @@ pub fn create_aggregate(
 ) -> DbResult<String> {
     cancelled(cancel)?;
     if name.trim().is_empty() {
-        return Err(DbError::invalid_arg("请输入聚合歌单名称"));
+        return Err(DbError::invalid_arg("请输入歌单名称"));
     }
     let name = normalize_playlist_name(name)?;
     db.write(|tx|{
@@ -40,7 +40,7 @@ pub fn set_pinned(db: &TwilightDb, id: &str, pinned: bool) -> DbResult<bool> {
     db.write(|tx|{
         let record:Option<(String,bool)>=tx.query_row("SELECT kind, COALESCE(json_type(metadata_json,'$.pinnedAt')='text' AND length(json_extract(metadata_json,'$.pinnedAt'))>0,0) FROM playlists WHERE id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
         let (kind,was)=record.ok_or_else(||DbError::NotFound("歌单已被删除".into()))?;
-        if kind!="aggregate"{return Err(DbError::invalid_arg("请选择聚合歌单"));}
+        if kind!="aggregate"{return Err(DbError::invalid_arg("请选择歌单"));}
         if was==pinned{return Ok(false);}
         let now=now_epoch_ms();
         tx.execute("UPDATE playlists SET metadata_json=CASE WHEN ?1 THEN json_set(metadata_json,'$.pinnedAt',strftime('%Y-%m-%dT%H:%M:%fZ','now')) ELSE json_remove(metadata_json,'$.pinnedAt') END,revision=revision+1,updated_at=?2 WHERE id=?3",params![pinned,now,id])?;

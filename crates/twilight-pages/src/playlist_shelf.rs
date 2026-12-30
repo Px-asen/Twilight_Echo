@@ -364,7 +364,7 @@ pub(crate) fn create_dialog(
     let panel = div()
         .id("shelf-create-aggregate")
         .role(Role::Dialog)
-        .aria_label(l(locale, "新建聚合歌单", "New Aggregate Playlist"))
+        .aria_label(l(locale, "新建歌单", "New Playlist"))
         .tab_group()
         .occlude()
         .w(px(400.))
@@ -385,14 +385,14 @@ pub(crate) fn create_dialog(
                 .mb(px(16.))
                 .text_size(px(16.))
                 .font_weight(FontWeight::BOLD)
-                .child(l(locale, "新建聚合歌单", "New Aggregate Playlist")),
+                .child(l(locale, "新建歌单", "New Playlist")),
         )
         .child(observed(
             "shelf-aggregate-name".into(),
             BohrInput::new("dlg-text-input", d.model.playlist_name_input.clone()).playlist_name_motion(true)
                 .track_focus(handles[0].clone())
                 .disabled(pending)
-                .placeholder(l(locale, "聚合歌单名称", "Aggregate playlist name"))
+                .placeholder(l(locale, "歌单名称", "Playlist name"))
                 .on_change(move |value, _, _| {
                     edit.dispatch(&DialogsAction::SetInputText {
                         dialog: DialogKind::CreateAggregatePlaylist,

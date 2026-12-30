@@ -23,7 +23,6 @@ struct Captured {
     members: Arc<Members>,
     favorite: bool,
     targets: Vec<(String, String)>,
-    aggregates: Vec<(String, String)>,
     lease: u64,
 }
 fn entries(c: &Captured, local: Option<&crate::library_context::TrackContext>, locale: twilight_ui::UiLocale) -> Vec<Entry> {
@@ -37,8 +36,8 @@ fn entries(c: &Captured, local: Option<&crate::library_context::TrackContext>, l
     let command =
         |id: &str, label: &str| Entry::action(format!("manual:{id}"), format!("{label}{suf}"));
     let mut out = vec![command("append", l(locale, "添加到播放队列", "Add to Queue"))];
-    if n == 1 {
         out.push(command("next", l(locale, "下一首播放", "Play Next")));
+    if n == 1 {
         if local.is_none() {
             out.push(command("movie", l(locale, "播放 MV", "Play Music Video")).disabled(matches!(
                 c.members.tracks[0].item.source.as_str(),
@@ -96,33 +95,8 @@ fn entries(c: &Captured, local: Option<&crate::library_context::TrackContext>, l
             out.push(command("rematch", l(locale, "重新匹配音源", "Rematch Source")));
         }
     }
-    for (key, title) in [("add", l(locale, "加入到歌单", "Add to Playlist"))] {
-        let mut items = vec![Entry::action("manual:create", l(locale, "创建新歌单", "New Playlist…"))];
-        for (id, name) in &c.targets {
-            items.push(Entry::action(format!("manual:{key}:{id}"), name.clone()));
-        }
-        if !items.is_empty() {
-            out.push(Entry::Submenu {
-                id: format!("manual:targets:{key}").into(),
-                label: format!("{title}{suf}").into(),
-                entries: items,
-            });
-        }
-    }
-    let mut aggregate = vec![Entry::action("manual:aggregate-create", l(locale, "新建聚合歌单…", "New Combined Playlist…"))];
-    aggregate.extend(
-        c.aggregates
-            .iter()
-            .map(|(id, name)| Entry::action(format!("manual:aggregate:{id}"), name.clone())),
-    );
-    if c.aggregates.is_empty() {
-        aggregate.push(Entry::action("manual:aggregate-empty", l(locale, "暂无聚合歌单", "No combined playlists")).disabled(true));
-    }
-    out.push(Entry::Submenu {
-        id: "manual:targets:aggregate".into(),
-        label: format!("{}{suf}", l(locale, "添加到聚合歌单", "Add to Combined Playlist")).into(),
-        entries: aggregate,
-    });
+    out.push(command("pick", l(locale,"添加到歌单","Add to Playlist")));
+    out.push(command("move-pick", l(locale,"移动到歌单","Move to Playlist")));
     out.push(command("remove", l(locale, "从当前歌单移除", "Remove from This Playlist")));
     out.push(Entry::action("manual:appearance", l(locale, "定制此区域外观", "Customize Appearance")));
     out
@@ -152,7 +126,7 @@ impl TwilightDesktopApp {
         let Some(view) = self
             .playlist_view
             .clone()
-            .filter(|v| v.playlist.kind == "manual")
+            .filter(|v| v.aggregate.is_none() && matches!(v.playlist.kind.as_str(),"manual"|"aggregate"))
         else {
             return false;
         };
@@ -353,21 +327,11 @@ impl TwilightDesktopApp {
                     .into_iter()
                     .map(|p| (p.id, p.name))
                     .collect();
-                let mut aggregates = twilight_core::twilight_db::personal::list_playlists(db)?
-                    .into_iter()
-                    .filter(|p| p.kind == "aggregate")
-                    .map(|p| (p.id, p.name))
-                    .collect::<Vec<_>>();
-                let order = twilight_core::twilight_db::playlist_order::ordered_ids(db)?;
-                aggregates.sort_by_key(|(id, _)| {
-                    order.iter().position(|k| k == id).unwrap_or(usize::MAX)
-                });
                 Ok((
                     Arc::new(Captured {
                         members: Arc::new(m),
                         favorite: fav,
                         targets,
-                        aggregates,
                         lease,
                     }),
                     local,
@@ -417,6 +381,10 @@ impl TwilightDesktopApp {
             return;
         };
         if self.manual_members.running {
+            return;
+        }
+        if matches!(cmd.as_str(),"pick"|"move-pick"){
+            self.open_playlist_picker(crate::playlist_picker::Input::Members(c.members.clone(),cmd=="move-pick"),cx);
             return;
         }
         if cmd == "move-dialog" {

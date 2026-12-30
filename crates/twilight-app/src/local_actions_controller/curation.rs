@@ -2887,15 +2887,7 @@ impl TwilightDesktopApp {
             CurationAction::BulkAddPlaylist => {
                 let tracks = self.resolve_selected_tracks(cx);
                 if !tracks.is_empty() {
-                    self.playlist_edit_target = None;
-                    self.playlist_create_tracks = tracks;
-                    self.dialogs_host.update(cx, |host, cx| {
-                        host.model.playlist_dialog_mode = PlaylistDialogMode::Create;
-                        host.model.playlist_dialog_error.clear();
-                        host.model.playlist_name_input.clear();
-                        host.model.active_dialog = Some(DialogKind::PlaylistAction);
-                        cx.notify();
-                    });
+                    self.pick_library_tracks(&tracks,cx);
                 }
             }
             CurationAction::BulkRemoveFromLibrary | CurationAction::BulkMoveToTrash => {

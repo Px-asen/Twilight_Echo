@@ -241,7 +241,7 @@ fn manual_playlist(tx: &Transaction<'_>, id: &str) -> DbResult<()> {
         )
         .optional()?;
     let (kind, external) = kind.ok_or_else(|| DbError::NotFound("歌单已被删除".into()))?;
-    if kind != "manual" || external.is_some() {
+    if !matches!(kind.as_str(), "manual" | "aggregate") || external.is_some() {
         return Err(DbError::invalid_arg("歌单类型已变化，请重新读取后重试"));
     }
     Ok(())

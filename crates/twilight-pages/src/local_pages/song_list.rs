@@ -188,11 +188,6 @@ impl LocalPagesView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if self.model.detail_section == LibraryDetailSection::PlaylistDetail
-            && self
-                .model
-                .selected_playlist
-                .as_ref()
-                .is_some_and(|p| p.is_aggregate)
             && let Some(v) = &self.aggregate_view
             && Some(&v.playlist.id) == self.model.selected_playlist.as_ref().map(|p| &p.id)
         {
@@ -301,7 +296,7 @@ impl LocalPagesView {
         let catalog_rows=catalog||folder_detail||artist_songs;
         if self.model.song_display_mode == SongListDisplayMode::Table
             && self.model.detail_section == LibraryDetailSection::PlaylistDetail
-            && self.model.selected_playlist.as_ref().is_some_and(|p| !p.is_aggregate && p.external_source_label.is_none())
+            && self.model.selected_playlist.as_ref().is_some_and(|p| p.external_source_label.is_none())
         {
             return crate::manual_tools::detail(self, dark, window, cx);
         }

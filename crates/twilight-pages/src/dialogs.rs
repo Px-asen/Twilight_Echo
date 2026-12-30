@@ -174,7 +174,7 @@ impl DialogKind {
                 "ReplayGain Loudness Analysis",
             ),
             Self::PlaylistAction => l(locale, "创建歌单", "Create Playlist"),
-            Self::CreateAggregatePlaylist => l(locale, "新建聚合歌单", "New Aggregate Playlist"),
+            Self::CreateAggregatePlaylist => l(locale, "新建歌单", "New Playlist"),
             Self::NcmPlaylist => l(locale, "云端歌单选项", "Cloud Playlist Options"),
             Self::NavigationPages => l(locale, "编辑页面", "Edit Pages"),
             Self::PlaylistMigration => l(locale, "原版歌单迁移", "Legacy Playlist Migration"),

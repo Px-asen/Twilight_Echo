@@ -388,21 +388,8 @@ impl TrackContext {
                 if library.matched{entries.push(ContextMenuEntry::action("library:clear-match", l(locale, "取消流媒体匹配", "Remove Streaming Match")));}
             }
             if library.bookmark.is_some(){entries.push(ContextMenuEntry::action("library:bookmark", l(locale, "从书签继续", "Resume from Bookmark")));}
-            let mut targets=vec![ContextMenuEntry::action("library:aggregate-create", l(locale, "新建聚合歌单…", "New Combined Playlist…"))];
-            targets.extend(library.aggregates.iter().map(|(id,name)|ContextMenuEntry::action(format!("library:aggregate:{id}"),name.clone())));
-            if library.aggregates.is_empty(){targets.push(ContextMenuEntry::action("library:aggregate-empty", l(locale, "暂无聚合歌单", "No combined playlists")).disabled(true));}
-            entries.push(ContextMenuEntry::Submenu{id:"library:aggregate-targets".into(),label:format!("{}{suffix}", l(locale, "添加到聚合歌单", "Add to Combined Playlist")).into(),entries:targets});
         }
-        // `playlists` MUST remain the LAST submenu (locked by `addRowToPlaylistViaContext`).
-        let mut playlists = vec![ContextMenuEntry::action("playlist-create", l(locale, "创建新歌单...", "New Playlist…"))];
-        playlists.extend(self.playlists.iter().map(|(id, name)| {
-            ContextMenuEntry::action(format!("playlist-add:{id}"), name.clone())
-        }));
-        entries.push(ContextMenuEntry::Submenu {
-            id: "playlists".into(),
-            label: format!("{}{suffix}", l(locale, "加入到歌单", "Add to Playlist")).into(),
-            entries: playlists,
-        });
+        entries.push(ContextMenuEntry::action("playlist-pick",format!("{}{suffix}",l(locale,"添加到歌单","Add to Playlist"))));
         if self.playlist_id.is_some() {
             entries.push(ContextMenuEntry::action(
                 "playlist-remove",
@@ -580,7 +567,7 @@ mod tests {
         let tag = create_tag_local(core.db(), "Late Night", Some("#3b82f6")).unwrap();
         let view = LibraryView::open(core.db().clone(), &LibraryQuery::default()).unwrap();
 
-        // Single-track menu index locks (0..=9 + playlists LAST submenu).
+        // Single-track menu index locks.
         let single = TrackContext::capture(&core, Some(&view), "t1", &[]).unwrap();
         let entries = single.entries();
         assert_eq!(action_id(&entries[0]), Some("append"));
@@ -598,7 +585,7 @@ mod tests {
         let submenus: Vec<&str> = entries.iter().filter_map(submenu_id).collect();
         assert_eq!(
             submenus,
-            vec!["rate", "tags", "library:aggregate-targets", "playlists"]
+            vec!["rate", "tags"]
         );
 
         // Multi-source track exposes `source-picker`.
@@ -611,7 +598,7 @@ mod tests {
                 .any(|e| action_id(e) == Some("source-picker"))
         );
 
-        // Multi-track menu index locks (0..=4 + playlists LAST submenu).
+        // Multi-track menu index locks.
         let batch = TrackContext::capture(&core, Some(&view), "t1", &[(0, 2)]).unwrap();
         let batch_entries = batch.entries();
         assert_eq!(action_id(&batch_entries[0]), Some("append"));
@@ -620,7 +607,10 @@ mod tests {
         assert_eq!(action_id(&batch_entries[3]), Some("ban"));
         assert_eq!(action_id(&batch_entries[4]), Some("remove-from-library"));
         let batch_submenus: Vec<&str> = batch_entries.iter().filter_map(submenu_id).collect();
-        assert_eq!(batch_submenus, vec!["tags", "library:aggregate-targets", "playlists"]);
+        assert_eq!(batch_submenus, vec!["tags"]);
+        for menu in [&entries,&batch_entries] {
+            assert_eq!(menu.iter().filter(|e|action_id(e)==Some("playlist-pick")).count(),1);
+        }
 
         // Execute Ban toggle (None -> Ban -> None).
         single.run(&core, "ban").unwrap();

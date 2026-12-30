@@ -39,8 +39,8 @@ impl Members {
         index: usize,
         ranges: &[(usize, usize)],
     ) -> DbResult<Self> {
-        if view.playlist.kind != "manual" {
-            return Err(DbError::invalid_arg("当前不是普通歌单"));
+        if view.aggregate.is_some() || !matches!(view.playlist.kind.as_str(), "manual" | "aggregate") {
+            return Err(DbError::invalid_arg("请先展开全部音源"));
         }
         let (rows, uses_selection) = playlist_view::context_rows(db, view, index, ranges)?;
         let clicked = rows
@@ -83,7 +83,7 @@ impl Members {
     pub fn destinations(&self, db: &TwilightDb) -> DbResult<Vec<PlaylistRecord>> {
         let mut rows: Vec<_> = crate::personal::list_playlists(db)?
             .into_iter()
-            .filter(|p| matches!(p.kind.as_str(), "manual" | "imported"))
+            .filter(|p| matches!(p.kind.as_str(), "manual" | "aggregate" | "imported"))
             .collect();
         let order: HashMap<_, _> = crate::playlist_order::ordered_ids(db)?
             .into_iter()
@@ -179,7 +179,7 @@ impl Members {
     }
     /// Re-read surviving selected occurrences in the source's latest order. A concurrent
     /// deletion stays deleted, while a changed identity cannot silently replace a selection.
-    fn current(&self, tx: &Transaction<'_>) -> DbResult<Vec<Value>> {
+    pub(crate) fn current(&self, tx: &Transaction<'_>) -> DbResult<Vec<Value>> {
         Ok(self.current_with_ids(tx)?.0)
     }
     fn current_with_ids(&self, tx: &Transaction<'_>) -> DbResult<(Vec<Value>, HashSet<String>)> {
@@ -244,7 +244,7 @@ fn snapshot(conn: &Connection, row: &PlaylistRow) -> DbResult<Value> {
     )?)
 }
 fn editable(tx: &Transaction<'_>, id: &str) -> DbResult<()> {
-    if !tx.query_row("SELECT EXISTS(SELECT 1 FROM playlists WHERE id=?1 AND kind='manual' AND external_source_path IS NULL)",[id],|r|r.get::<_,bool>(0))?{return Err(DbError::invalid_arg("歌单已移除或归外部来源管理"))}
+    if !tx.query_row("SELECT EXISTS(SELECT 1 FROM playlists WHERE id=?1 AND kind IN ('manual','aggregate') AND external_source_path IS NULL)",[id],|r|r.get::<_,bool>(0))?{return Err(DbError::invalid_arg("歌单已移除或归外部来源管理"))}
     Ok(())
 }
 fn touch(tx: &Transaction<'_>, id: &str, now: i64) -> DbResult<()> {

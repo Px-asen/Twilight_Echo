@@ -61,6 +61,7 @@ pub mod pinyin;
 pub mod playlist_lifecycle;
 pub mod playlist_order;
 pub mod playlist_membership;
+pub mod playlist_batch;
 pub mod manual_members;
 mod manual_resolution;
 pub mod manual_documents;

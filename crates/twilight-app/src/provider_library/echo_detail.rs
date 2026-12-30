@@ -781,7 +781,7 @@ impl Library {
         let (total, loading, selecting) = self
             .detail
             .as_ref()
-            .map_or((0, false, false), |d| (d.total, self.busy || !d.pending.is_empty(), d.selection.len() > 0));
+            .map_or((0, false, false), |d| (d.total, self.busy || !d.pending.is_empty(), d.selection.len() > 0 || d.selection.managing));
         if total == 0 {
             col = col.child(if loading { self.echo_skeleton(&fr, &mo) } else { self.echo_empty(&fr, &mo, w, cx) });
         } else {
@@ -877,7 +877,7 @@ impl Library {
             s.split_whitespace().collect::<Vec<_>>().join(" ")
         };
         let heart_mode = matches!(self.sections.songs, Some(twilight_core::NcmSongs::Liked(_))) && self.active_supports("fetchIntelligenceList");
-        let selected_count = d.selection.len();
+        let managing=d.selection.managing;
         let downloads = self.rt.as_ref().map(|r| r.downloads().counts().0).unwrap_or(0);
         let show_downloads = self.active_supports("createDownload") || downloads > 0;
         let cw = fr.cw;
@@ -907,10 +907,8 @@ impl Library {
             cx,
         );
         pills = pills.child(add(shuffle, &mut n));
-        if selected_count > 0 {
-            let el = self.echo_pill("stream-batch-actions", format!("批量操作 ({selected_count})"), 2, false, true, fr, mo, |s, _, cx| s.open_batch_menu_from_echo(cx), w, cx);
-            pills = pills.child(add(el, &mut n));
-        }
+        let el=self.echo_pill("stream-batch-actions",if managing{"退出批量".into()}else{"批量管理".into()},2,false,!disabled,fr,mo,|s,_,cx|s.manage(cx),w,cx);
+        pills=pills.child(add(el,&mut n));
         if heart_mode {
             let el = self.echo_pill("stream-heart-mode", "心动模式".into(), 2, false, !disabled, fr, mo, |s, _, cx| s.start_heart_mode(None, cx), w, cx);
             pills = pills.child(add(el, &mut n));
@@ -1579,8 +1577,13 @@ impl Library {
             favorite_ready,
             Box::new(|s, _, cx| s.batch_favorite(cx)),
         )];
+        buttons.push(("stream-select-all","全选",0,true,Box::new(|s,_,cx|s.batch_select(false,cx))));
+        buttons.push(("stream-invert","反选",0,true,Box::new(|s,_,cx|s.batch_select(true,cx))));
+        buttons.push(("stream-pick","添加到歌单",0,count>0,Box::new(|s,_,cx|s.batch_pick(cx))));
+        buttons.push(("stream-append","加入队列",0,count>0,Box::new(|s,_,cx|s.enqueue_batch(false,cx))));
+        buttons.push(("stream-next","下一首播放",0,count>0,Box::new(|s,_,cx|s.enqueue_batch(true,cx))));
         if can_add {
-            buttons.push(("stream-ncm-batch-add", "添加到歌单", 0, true, Box::new(|s, w, cx| s.ncm_batch(false, w, cx))));
+            buttons.push(("stream-ncm-batch-add", "管理网易云歌单", 0, true, Box::new(|s, w, cx| s.ncm_batch(false, w, cx))));
         }
         buttons.push(("stream-batch-remove", if owned { "从歌单移除" } else { "移除" }, 1, true, Box::new(|s, w, cx| s.batch_remove(w, cx))));
         buttons.push((
@@ -1872,7 +1875,7 @@ impl Library {
                     .child(figure(13., FontWeight::MEDIUM).text_color(mix(k.mute, accent, cur)).child((display + 1).to_string())),
             )
             .child(play);
-        row = row.child(index_cell);
+        row=if d.selection.managing {row.child(div().w(px(index_w)).flex().justify_center().text_size(px(18.)).text_color(accent).child(if selected{"☑"}else{"☐"}))}else{row.child(index_cell)};
 
         // Cover.
         let cover = match cover_url.as_deref().filter(|u| !u.trim().is_empty()) {

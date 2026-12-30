@@ -93,7 +93,7 @@ impl SongSearchPage {
             .find(|v| Self::row_key(&v.track).is_ok_and(|k| k == key))
     }
 
-    fn row_or_source(&self, key: &str) -> Option<&Variant> {
+    pub fn row_or_source(&self, key: &str) -> Option<&Variant> {
         self.row(key).or_else(|| {
             self.items.iter().find(|v| {
                 twilight_db::playlist_migration::source_key(&v.track).is_ok_and(|k| k == key)
@@ -903,14 +903,16 @@ impl TwilightRuntime {
             }
         }
         if local_records.len() != tracks.len() {
-            return Err(CoreError::InvalidArgument(
-                crate::i18n::pick(
-                    locale,
-                    "仅本地歌曲可加入本地歌单；跨音源歌曲请加入聚合歌单",
-                    "Only local tracks can be added to a local playlist; please add cross-source tracks to an aggregate playlist",
-                )
-                .into(),
-            ));
+            let target=if let Some(id)=playlist_id {
+                twilight_db::playlist_batch::Target::Existing(id)
+            } else {
+                twilight_db::playlist_batch::Target::New(create_name.unwrap_or_default())
+            };
+            let db=self.app.db().clone();
+            return tokio::task::spawn_blocking(move || {
+                cancelled_for(&cancel,locale)?;
+                twilight_db::playlist_batch::save(&db,&target,&tracks,None,false).map_err(Into::into)
+            }).await.map_err(|e|CoreError::Conflict(e.to_string()))?;
         }
         let db = self.app.db().clone();
         let pid = playlist_id;

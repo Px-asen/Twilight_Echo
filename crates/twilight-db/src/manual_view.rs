@@ -21,7 +21,7 @@ pub fn open_view(
             ..Default::default()
         },
     )?;
-    if view.playlist.kind != "manual" {
+    if view.aggregate.is_some() || !matches!(view.playlist.kind.as_str(), "manual" | "aggregate") {
         return crate::playlist_view::open_playlist(db, id, query);
     }
     let visible = view.entry_ids.iter().cloned().collect::<HashSet<_>>();

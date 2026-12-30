@@ -234,11 +234,37 @@ pub fn run(out: PathBuf) -> anyhow::Result<()> {
             if std::env::var_os("TWILIGHT_GPUI_DIALOG_MOTION").is_some(){motion::run(h,&out,&rt,cx).await?;return Ok(());}
             if std::env::var_os("TWILIGHT_GPUI_CATALOG_KEYBOARD").is_some(){catalog_keyboard::run(h,&out,&rt,cx).await?;return Ok(());}
             if shelf_mode {playlist_library::exercise(h,&out,&rt,cx).await?;return Ok(());}
-            ready(h,cx).await?;press(h,"tb-menu",false,cx).await?;frame(h,cx).await?;shot(h,&out,"manual-initial",cx)?;
+            ready(h,cx).await?;
+            if std::env::var_os("TWILIGHT_GPUI_UNIFIED_PICKER").is_none(){press(h,"tb-menu",false,cx).await?;}
+            frame(h,cx).await?;shot(h,&out,"manual-initial",cx)?;
             if export_mode {export::exercise(h,&out,&rt,cx).await?;return Ok(());}
             if files_mode {inbox_files::exercise(h,&out,&rt,cx).await?;return Ok(());}
             if info_mode {track_info::exercise(h,&out,&rt,cx).await?;return Ok(());}
             if single_mode {single::exercise(h,&out,&rt,cx).await?;return Ok(());}
+            if std::env::var_os("TWILIGHT_GPUI_UNIFIED_PICKER").is_some(){
+                h.update(cx,|v,_,cx|v.handle_local_action(LocalPagesAction::SelectWholeCatalog,cx))?;
+                frame(h,cx).await?;
+                shot(h,&out,"picker-batch",cx)?;
+                anyhow::ensure!(h.update(cx,|v,_,cx|v.local_pages.read(cx).selection.selected_count())?==408);
+                press(h,"manual-batch-pick",false,cx).await?;
+                for _ in 0..90 {
+                    frame(h,cx).await?;
+                    if cx.update(|cx|cx.global::<twilight_ui::audit::NativeUiAudit>().elements.contains_key("pl-pick:imported")){break;}
+                }
+                shot(h,&out,"picker-open",cx)?;
+                press(h,"pl-pick:imported",false,cx).await?;
+                frame(h,cx).await?;
+                shot(h,&out,"picker-selected",cx)?;
+                press(h,"playlist-picker-confirm",false,cx).await?;
+                for _ in 0..100 {
+                    frame(h,cx).await?;
+                    if personal::get_playlist_items(rt.app().db(),"imported")?.len()==408{break;}
+                }
+                frame(h,cx).await?;
+                shot(h,&out,"picker-result",cx)?;
+                anyhow::ensure!(personal::get_playlist_items(rt.app().db(),"imported")?.len()==408,"batch truncated");
+                return Ok(())
+            }
             controls::run(h,&out,&rt,cx).await?;
             scroll(h,-16000.,cx).await?;shot(h,&out,"manual-middle",cx)?;
             anyhow::ensure!(cx.update(|cx|cx.global::<twilight_ui::audit::NativeUiAudit>().elements.keys().any(|k|k.strip_prefix("sl-row-").and_then(|s|s.parse::<usize>().ok()).is_some_and(|i|i>200))),"virtual page did not reach rows after 200");

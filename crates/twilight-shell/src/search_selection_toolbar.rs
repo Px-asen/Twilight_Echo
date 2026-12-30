@@ -74,8 +74,11 @@ pub(super) fn render(
             "list",
             twilight_ui::l(locale, "添加到歌单", "Add to Playlist"),
             "",
-            model.search_status.can_manage_ncm_playlists,
-            StreamingAction::PickSearchNcmPlaylist,
+            true,
+            StreamingAction::AddTracksToPlaylist {
+                track_ids:model.search_tracks.iter().filter(|r|model.selected_track_ids.contains(&r.id)).map(|r|r.id.clone()).collect(),
+                playlist_id:None,new_name:None,
+            },
         ),
         (
             "search-batch-delete",

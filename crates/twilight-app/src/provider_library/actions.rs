@@ -13,6 +13,7 @@ use twilight_ui::{
 
 #[derive(Default)]
 pub(super) struct RangeSelection {
+    pub(super) managing:bool,
     bands: Vec<Range<usize>>,
     anchor: Option<usize>,
     last_selection_click: Option<Instant>,
@@ -134,6 +135,7 @@ struct Prompt {
     pending: bool,
 }
 pub(super) struct Commands {
+    pub(super) picker:Option<gpui::Entity<crate::playlist_picker::Picker>>,
     pub(super) removal: Option<super::batch::Removal>,
     popup: Option<Popup>,
     prompt: Option<Prompt>,
@@ -149,6 +151,7 @@ pub(super) struct Commands {
 impl Default for Commands {
     fn default() -> Self {
         Self {
+            picker:None,
             removal: None,
             popup: None,
             prompt: None,
@@ -168,6 +171,7 @@ impl Commands {
         json!({"row":self.popup.as_ref().map(|p|p.selection.row),"ready":self.popup.as_ref().is_some_and(|p|p.info.is_some()),"favorite":self.popup.as_ref().and_then(|p|p.info.as_ref()).map(|v|v.favorite),"lists":self.popup.as_ref().and_then(|p|p.info.as_ref()).map(|v|&v.aggregates),"creating":self.prompt.is_some(),"downloadsOpen":self.downloads_open,"receipt":self.notice_epoch,"notice":self.notice,"recentStatus":self.recent_status})
     }
     pub(super) fn clear(&mut self) {
+        self.picker=None;
         self.recent_status.clear();
         if let Some((_,cancel))=self.recent_job.take(){cancel.store(true,Ordering::Release);}
         invalidate(&mut self.probe);
@@ -206,6 +210,7 @@ impl Library {
         let single=self.rt.as_ref().is_some_and(|r|r.app().settings().snapshot().track_activation_mode==twilight_core::TrackActivationMode::SingleClick);
         let m=e.modifiers();
         let Some(d)=&mut self.detail else{return};
+        if d.selection.managing {d.selection.click(i,true,m.shift);cx.notify();return;}
         let play=d.selection.row_click(i,e.click_count(),m.control||m.platform,m.shift,single,Instant::now());
         d.selected=Some(i);cx.notify();
         if play {self.play(i,false,false,cx)}
@@ -215,9 +220,9 @@ impl Library {
         let Some(d)=&mut self.detail else{return false};
         match e.keystroke.key.as_str(){
             "a" if (e.keystroke.modifiers.control||e.keystroke.modifiers.platform)&&d.total>0=>{
-                if !e.is_held {d.selection.all(d.total);}
+                if !e.is_held {self.batch_select(false,cx);}
             }
-            "escape" if d.selection.len()>0=>{d.selection=Default::default();}
+            "escape" if d.selection.len()>0||d.selection.managing=>{d.selection=Default::default();}
             _=>return false,
         }
         w.prevent_default();cx.stop_propagation();cx.notify();true
@@ -246,57 +251,104 @@ impl Library {
         cx.stop_propagation();
         cx.notify();
     }
-    pub(super) fn open_batch_menu(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(d) = &self.detail else { return };
-        let Some(i) = d.selection.ranges().first().map(|r| r.start) else { return };
-        self.row_menu(i, gpui::point(px(36.), px(148.)), w, cx);
+    pub(super) fn manage(&mut self,cx:&mut Context<Self>){
+        if let Some(d)=&mut self.detail{
+            if d.selection.managing {d.selection=Default::default()}else{d.selection.managing=true}
+            cx.notify()
+        }
     }
-
-    pub(super) fn open_batch_menu_from_echo(&mut self, cx: &mut Context<Self>) {
-        let Some(d) = &self.detail else { return };
-        let Some(i) = d.selection.ranges().first().map(|r| r.start) else { return };
-        let Some(t) = d.row(i) else { return };
-        let Some(lease) = &d.scope else { return };
-        let selection = BrowseSelection {
-            row: i,
-            track_id: t["id"].as_str().unwrap_or_default().into(),
-            order: d.order.clone(),
-            ranges: d.selection.bands.clone(),
-        };
-        let scope = lease.scope.clone();
-        let rt = lease.rt.clone();
-        invalidate(&mut self.commands.probe);
-        let f = self.commands.probe.clone();
-        let cancel = f.clone();
-        self.commands.popup = Some(Popup {
-            pos: gpui::point(px(36.), px(148.)),
-            scope: scope.clone(),
-            selection: selection.clone(),
-            has_mv: false,
-            can_download: false,
-            info: None,
-        });
-        self.commands.prompt = None;
-        let job = gpui_tokio::Tokio::spawn(cx, async move {
-            rt.browse_menu_info(&scope, &selection, &cancel).await
-        });
-        cx.spawn(async move |this, cx| {
-            let res = job.await;
-            let _ = this.update(cx, |s, cx| {
-                if f.load(Ordering::Acquire) { return; }
-                match res {
-                    Ok(Ok(info)) => {
-                        if let Some(p) = s.commands.popup.as_mut() { p.info = Some(info); }
+    pub(super) fn batch_select(&mut self,invert:bool,cx:&mut Context<Self>){
+        let Some(d)=&mut self.detail else{return};
+        if d.more && d.loaded>=d.total {
+            let Some(lease)=d.scope.clone() else{return};
+            let id=lease.scope.id.clone();
+            let version=d.selection.version;
+            let original=d.order.clone();
+            let mut query=original.clone();
+            query["complete"]=true.into();
+            let cancel=self.query_cancel.clone();
+            self.notice("正在读取全部歌曲…".into(),false,cx);
+            let job=gpui_tokio::Tokio::spawn(cx,async move{
+                lease.rt.provider_browse_window(&lease.scope,0,200,&query,&cancel).await
+            });
+            cx.spawn(async move|weak,cx|{
+                let result=job.await;
+                let _=weak.update(cx,|s,cx|{
+                    let Some(d)=s.detail.as_mut().filter(|d|d.scope.as_ref().is_some_and(|x|x.scope.id==id)
+                        && d.selection.version==version && d.order==original)else{return};
+                    match result{
+                        Ok(Ok(w)) if w.complete=>{d.receive(w);s.batch_select(invert,cx);}
+                        Ok(Err(e))=>s.notice(e.to_string(),true,cx),
+                        _=>s.notice("未能读取完整歌单，请重试".into(),true,cx),
                     }
-                    Ok(Err(e)) => s.notice(e.to_string(), true, cx),
-                    Err(e) => s.notice(e.to_string(), true, cx),
+                });
+            }).detach();
+            return;
+        }
+        let n=d.total;
+        if invert {
+            let mut start=0;
+            let mut result=Vec::new();
+            for r in &d.selection.bands{
+                if start<r.start {result.push(start..r.start);}
+                start=r.end;
+            }
+            if start<n {result.push(start..n);}
+            d.selection.bands=result; d.selection.anchor=None; d.selection.changed();
+        }else{d.selection.all(n)}
+        d.selection.managing=true;
+        cx.notify()
+    }
+    pub(super) fn enqueue_batch(&mut self,next:bool,cx:&mut Context<Self>){
+        if let Some((scope,sel))=self.batch_selection(){self.queue_selection(scope,sel,next,cx);}
+    }
+    fn queue_selection(&mut self,scope:ProviderBrowse,sel:BrowseSelection,next:bool,cx:&mut Context<Self>){
+        let Some(rt)=self.rt.clone()else{return};
+        invalidate(&mut self.commands.action);
+        let cancel=self.commands.action.clone();
+        let check=cancel.clone();
+        let ranges=sel.ranges.clone();
+        let id=scope.id.clone();
+        let task=gpui_tokio::Tokio::spawn(cx,async move{rt.enqueue_browse_selection(&scope,&sel,next,cancel).await});
+        cx.spawn(async move|weak,cx|{
+            let result=task.await;
+            let _=weak.update(cx,|s,cx|{
+                if check.load(Ordering::Acquire){return}
+                match result{
+                    Ok(Ok(n))=>{
+                        if let Some(d)=&mut s.detail && d.scope.as_ref().is_some_and(|l|l.scope.id==id) && d.selection.ranges()==ranges{
+                            d.selection=Default::default();d.batch=Default::default();
+                        }
+                        s.notice(format!("已将 {n} 首歌曲加入播放队列"),false,cx)
+                    }
+                    Ok(Err(e))=>s.notice(e.to_string(),true,cx),
+                    Err(e)=>s.notice(e.to_string(),true,cx),
                 }
-                cx.notify();
             });
         }).detach();
+    }
+    pub(super) fn batch_pick(&mut self,cx:&mut Context<Self>){
+        if let Some((scope,selection))=self.batch_selection(){
+            self.pick_tracks(scope,selection,cx);
+        }else if let Some(index)=self.detail.as_ref().and_then(|d|d.selection.ranges().first()).map(|r|r.start){
+            self.fetch(index,false,cx);
+            self.notice("正在加载选区，请稍后再试".into(),false,cx);
+        }
+    }
+    fn pick_tracks(&mut self,scope:ProviderBrowse,selection:BrowseSelection,cx:&mut Context<Self>){
+        let Some(rt)=self.rt.clone()else{return};
+        let id=scope.id.clone();
+        let ranges=selection.ranges.clone();
+        let picker=crate::playlist_picker::Picker::open(rt,crate::playlist_picker::Input::Browse(scope,selection),cx);
+        cx.subscribe(&picker,move|s,_,event:&crate::playlist_picker::Closed,cx|{
+            s.commands.picker=None;
+            if event.0 && let Some(d)=&mut s.detail && d.scope.as_ref().is_some_and(|l|l.scope.id==id)
+                && d.selection.ranges()==ranges {d.selection=Default::default();d.batch=Default::default();}
+            cx.notify()
+        }).detach();
+        self.commands.picker=Some(picker);
         cx.notify();
     }
-
     pub(super) fn row_menu(
         &mut self,
         i: usize,
@@ -460,7 +512,8 @@ impl Library {
                 self.play(row, false, id == "mv", cx);
                 return;
             }
-            "next" => Cmd::PlayNext,
+            "playlist-pick"=>{self.pick_tracks(p.scope,p.selection,cx);return;}
+            "enqueue"|"next"=>{self.queue_selection(p.scope,p.selection,id=="next",cx);return;}
             "copy" => Cmd::Copy,
             "favorite" => {
                 let Some(info) = p.info else { return };
@@ -663,7 +716,7 @@ impl Library {
             } else {
                 String::new()
             };
-            let mut entries = vec![action("play", "播放"), action("next", "下一首播放")];
+            let mut entries = vec![action("play", "播放"), Entry::action("next",format!("下一首播放{suffix}")),Entry::action("enqueue",format!("加入队列{suffix}"))];
             if pop.has_mv {
                 entries.push(action("mv", "播放 MV"))
             }
@@ -708,52 +761,7 @@ impl Library {
                     ),
                 ));
             }
-            if self.active_supports("addTracksToPlaylist") && let Some(home) = &self.home
-                && home.logged_in
-                && home.active.as_ref().is_some_and(|r| {
-                    r.id == pop.scope.provider
-                        && r.supported_methods
-                            .iter()
-                            .any(|m| m == "addTracksToPlaylist")
-                })
-            {
-                let mut owned = home
-                    .playlists
-                    .iter()
-                    .filter(|v| v["owned"] == true)
-                    .map(|v| {
-                        Entry::action(
-                            format!("ncm:{}", v["id"]),
-                            v["name"].as_str().unwrap_or_default().to_owned(),
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                if owned.is_empty(){owned.push(Entry::action("ncm-no-target","暂无自建歌单").disabled(true));}
-                if home.active_supports("createPlaylist") {
-                    owned.insert(0,Entry::action("ncm-create","创建新歌单"));
-                }
-                owned.push(Entry::action("ncm-picker","选择歌单…"));
-                {
-                    entries.push(Entry::Submenu {
-                        id: "ncm-lists".into(),
-                        label: format!("添加到歌单{suffix}").into(),
-                        entries: owned,
-                    })
-                }
-            }
-            let mut lists = vec![action("new-aggregate", "新建聚合歌单…")];
-            if let Some(info) = status {
-                lists.extend(
-                    info.aggregates
-                        .iter()
-                        .map(|(id, name)| Entry::action(format!("aggregate:{id}"), name.clone())),
-                )
-            }
-            entries.push(Entry::Submenu {
-                id: "aggregate-lists".into(),
-                label: format!("添加到聚合歌单{suffix}").into(),
-                entries: lists,
-            });
+            entries.push(Entry::action("playlist-pick",format!("添加到歌单{suffix}")));
             if pop.can_download {
                 entries.push(Entry::Submenu {
                     id: "provider-download".into(),
@@ -837,9 +845,9 @@ impl Library {
                                         .border_color(p.card_border)
                                         .child(super::view::ink(
                                             if count > 1 {
-                                                format!("新建聚合歌单，并加入 {count} 首歌曲")
+                                                format!("新建歌单，并加入 {count} 首歌曲")
                                             } else {
-                                                "新建聚合歌单".into()
+                                                "新建歌单".into()
                                             },
                                             16.,
                                             p.fg,
@@ -853,7 +861,7 @@ impl Library {
                                             )
                                             .select_on_mount(true)
                                             .disabled(prompt.pending)
-                                            .placeholder("聚合歌单名称")
+                                            .placeholder("歌单名称")
                                             .on_cancel(move |_, cx| {
                                                 exit.update(cx, |s, cx| {
                                                     if s.commands
@@ -950,7 +958,7 @@ impl Library {
             return;
         }
         if p.name.trim().is_empty() {
-            p.error = "请输入聚合歌单名称".into();
+            p.error = "请输入歌单名称".into();
             cx.notify();
             return;
         }
