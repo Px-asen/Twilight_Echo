@@ -325,11 +325,15 @@ async fn live_ncm_provider_mjs_activates_and_executes_all_core_flows() {
                     )
                 } else if path_line.contains("/api/clientlog/encrypt/upload") {
                     let s = String::from_utf8_lossy(body_slice);
-                    if let Some(idx) = s.find("filename=\"") {
-                        let name = s[idx + 10..].split('"').next().unwrap_or("");
-                        scrobble_parts.lock().await.push(name.to_string());
-                    }
-                    json!({ "code": 200 }).to_string().into_bytes()
+                    let name = s.split_once("filename=\"").unwrap().1.split('"').next().unwrap();
+                    let mut seen = scrobble_parts.lock().await;
+                    seen.push(name.to_string());
+                    match seen.len() {
+                        3 => json!({"code":403, "data":{"successfiles":[name]}}),
+                        4 => json!({"code":200, "data":{"successfiles":[]}}),
+                        6 => json!({"code":200, "data":{"successfiles":["unrelated"]}}),
+                        _ => json!({"code":200, "data":{"successfiles":[name]}}),
+                    }.to_string().into_bytes()
                 } else {
                     json!({ "code": 200 }).to_string().into_bytes()
                 };
@@ -617,8 +621,21 @@ async fn live_ncm_provider_mjs_activates_and_executes_all_core_flows() {
     assert_eq!(report["submitted"], true);
     let parts = scrobble_parts.lock().await.clone();
     assert_eq!(parts.len(), 2);
-    assert!(parts[0].ends_with("_plv.ncbl"));
-    assert!(parts[1].ends_with("_pld.ncbl"));
+    assert!(parts.iter().all(|name| name.starts_with("op_")));
+    assert_ne!(parts[0], parts[1]);
+    for (key, expected, count) in [
+        ("denied", "PLV", 3),
+        ("empty", "PLV", 4),
+        ("partial", "PLD", 6),
+    ] {
+        let err = manager.invoke_provider(
+            INTERNAL_NCM_PLUGIN_ID, "ncm", "reportListening",
+            &[json!({"id":3001, "accountId":10086, "time":37, "total":180})],
+            Some(key),
+        ).await.unwrap_err();
+        assert!(err.to_string().contains(expected), "{err}");
+        assert_eq!(scrobble_parts.lock().await.len(), count);
+    }
 
     manager.shutdown_all().await;
     server.abort();

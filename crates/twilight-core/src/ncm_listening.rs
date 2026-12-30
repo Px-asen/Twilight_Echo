@@ -44,7 +44,8 @@ impl Song {
                 .to_owned(),
             duration_secs: snapshot["duration"]
                 .as_f64()
-                .or_else(|| row.map(|t| t.duration))
+                .filter(|v| *v > 0.)
+                .or_else(|| row.map(|t| t.duration).filter(|v| *v > 0.))
                 .unwrap_or(clock_duration)
                 .max(0.0) as u64,
         }))
@@ -56,21 +57,24 @@ struct ActiveScrobble {
     account_generation: u64,
     last_pos: f64,
     accrued_secs: f64,
-    reported: bool,
+    epoch: u64,
 }
 
 impl ActiveScrobble {
-    async fn report(&mut self, rt: &Arc<TwilightRuntime>) {
-        self.reported = true;
+    async fn report(self, rt: &Arc<TwilightRuntime>, ended: bool) {
+        let elapsed = (self.accrued_secs.floor() as u64).min(self.song.duration_secs);
+        if elapsed < twilight_plugins::ncm::listening::NCM_SCROBBLE_MIN_PLAYED_SECONDS {
+            return;
+        }
         TwilightRuntime::dispatch_scrobble_report(
             rt,
             self.account_generation,
-            &self.song.occurrence,
             self.song.track_id,
             &self.song.title,
             &self.song.artist,
-            self.accrued_secs.floor() as u64,
+            elapsed,
             self.song.duration_secs,
+            ended,
         )
         .await;
     }
@@ -83,6 +87,14 @@ pub(super) struct Observer {
 }
 
 impl Observer {
+    pub(super) async fn finish(&mut self, rt: &Arc<TwilightRuntime>) {
+        if let Some(active) = self.active.take()
+            && rt.app.settings().snapshot().ncm_listening_sync_enabled
+        {
+            active.report(rt, false).await;
+        }
+    }
+
     pub(super) async fn poll(
         &mut self,
         rt: &Arc<TwilightRuntime>,
@@ -96,17 +108,10 @@ impl Observer {
             return Ok(());
         };
         let entry = state.window.as_ref().and_then(|w| w.current.as_ref());
-        // An idle player does not need to keep querying the catalog. Keep the
-        // position baseline for an already observed, paused occurrence.
         let ended = state.clock.state == PlaybackTransportState::Ended;
-        if state.clock.state != PlaybackTransportState::Playing {
-            let Some(a) = &mut self.active else {
-                return Ok(());
-            };
-            if !ended && entry.is_some_and(|e| a.song.occurrence == e.entry_id) {
-                a.last_pos = state.clock.position.max(0.0);
-                return Ok(());
-            }
+        let playing = state.clock.state == PlaybackTransportState::Playing;
+        if !playing && self.active.is_none() {
+            return Ok(());
         }
         let song = entry
             .map(|e| Song::read(rt.app.db(), e, state.clock.duration))
@@ -160,36 +165,44 @@ impl Observer {
             // Don't flush time for a song the user has just unlinked.
             self.active = None;
         }
-        if (changed_occurrence || ended)
-            && let Some(mut prev) = self.active.take()
-            && !prev.reported
-            && prev.accrued_secs >= 10.0
-        {
-            prev.report(rt).await;
-        }
-        if ended {
-            return Ok(());
-        }
-        let Some(song) = song else { return Ok(()) };
-        let a = self.active.get_or_insert_with(|| ActiveScrobble {
-            song,
-            account_generation: generation,
-            last_pos: pos,
-            accrued_secs: 0.0,
-            reported: false,
-        });
-        if state.clock.state == PlaybackTransportState::Playing {
+        let mut wrapped = false;
+        if !changed_occurrence && let Some(a) = &mut self.active {
+            if let Some(s) = &song
+                && s.duration_secs > 0
+            {
+                a.song.duration_secs = s.duration_secs;
+            }
+            let total = a.song.duration_secs as f64;
+            wrapped =
+                playing && total > 0. && a.last_pos >= total - 2. && pos <= 2. && pos < a.last_pos;
             let delta = pos - a.last_pos;
-            if delta > 0.0 && delta <= 5.0 {
+            if state.clock.epoch == a.epoch && delta > 0.0 && delta <= 5.0 {
                 a.accrued_secs += delta;
             }
+            a.last_pos = pos;
+            a.epoch = state.clock.epoch;
         }
-        a.last_pos = pos;
-        if !a.reported
-            && a.song.duration_secs > 0
-            && a.accrued_secs >= (a.song.duration_secs as f64 * 0.5).clamp(10.0, 240.0)
+        // Only one pair per play. Sending at half-time would permanently truncate PLD.
+        if (changed_occurrence
+            || ended
+            || wrapped
+            || state.clock.state == PlaybackTransportState::Idle)
+            && let Some(prev) = self.active.take()
         {
-            a.report(rt).await;
+            prev.report(rt, wrapped || (ended && !changed_occurrence))
+                .await;
+        }
+        if playing
+            && self.active.is_none()
+            && let Some(song) = song
+        {
+            self.active = Some(ActiveScrobble {
+                song,
+                account_generation: generation,
+                last_pos: pos,
+                accrued_secs: 0.0,
+                epoch: state.clock.epoch,
+            });
         }
         Ok(())
     }

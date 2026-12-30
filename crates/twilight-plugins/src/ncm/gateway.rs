@@ -8,7 +8,7 @@ use crate::ncm::crypto::{
     render_qr_png_data_uri, weapi, xeapi_decrypt_response, xeapi_encrypt_with_server_key,
     xeapi_sign,
 };
-use crate::ncm::ncbl::{ScrobbleNcblRequest, build_ncbl_multipart_body, build_scrobble_ncbl_pair};
+use crate::ncm::ncbl::{ScrobbleNcblRequest, build_listening_logs, build_ncbl_multipart_body};
 use crate::proxy::{ProxyAwareHttpClient, read_response_bounded};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
@@ -1091,42 +1091,86 @@ impl PureRustNcmGateway {
         raw_cookie: &str,
     ) -> Result<NcmGatewayResponse> {
         let song_id = str_param(query, "id")?;
-        let source_id = str_opt(query, "sourceid").unwrap_or_default();
-        let source_type = str_opt(query, "source").unwrap_or_else(|| "playlist".into());
-        let played_seconds = int_param(query, "time", 0).max(0) as u64;
-        let end_action = str_opt(query, "end").unwrap_or_else(|| "playend".into());
-        let bitrate = int_param(query, "bitrate", 320).max(0) as u32;
-        let timestamp_ms = chrono::Utc::now().timestamp_millis();
-
-        let cookies = Self::parse_raw_cookie_map(raw_cookie);
-        let user_id = cookies
-            .get("__remember_me")
-            .cloned()
-            .or_else(|| str_opt(query, "uid"))
+        let played = int_param(query, "time", 0);
+        let total = int_param(query, "total", played);
+        if played <= 0 || total <= 0 || song_id.parse::<u64>().unwrap_or(0) == 0 {
+            return Err(PluginError::InvalidInput("无效的歌曲或听歌时长".into()));
+        }
+        let mut cookies = Self::parse_raw_cookie_map(raw_cookie);
+        if cookies.get("MUSIC_U").is_none_or(String::is_empty) {
+            return Err(PluginError::InvalidInput("请先登录网易云音乐".into()));
+        }
+        let user_id = str_opt(query, "uid")
+            .or_else(|| cookies.get("uid").cloned())
             .unwrap_or_default();
-
-        let (plv, pld) = build_scrobble_ncbl_pair(&ScrobbleNcblRequest {
-            song_id,
-            source_id,
-            source_type,
-            played_seconds,
-            device_id: self.device_id().await,
-            os: self.config.os.clone(),
-            app_ver: self.config.app_ver.clone(),
-            user_id,
-            timestamp_ms,
-            end_action,
-            bitrate,
-        })?;
+        let device_id = match cookies.get("deviceId").or_else(|| cookies.get("sDeviceId")) {
+            Some(id) if !id.is_empty() => id.clone(),
+            _ => self.device_id().await,
+        };
+        let mut app_ver = cookies
+            .get("appver")
+            .cloned()
+            .unwrap_or_else(|| self.config.app_ver.clone());
+        if app_ver.split('.').count() == 3
+            && let Some(code) = cookies.get("versioncode")
+        {
+            app_ver.push('.');
+            app_ver.push_str(code);
+        }
+        cookies.insert("os".into(), "pc".into());
+        cookies.insert("appver".into(), app_ver.clone());
+        cookies.insert("deviceId".into(), device_id.clone());
+        cookies
+            .entry("channel".into())
+            .or_insert_with(|| "netease".into());
+        // Use the same session in both logs and the HTTP request. Never echo it in receipts.
+        let mut meta = serde_json::json!({});
+        for field in [
+            "JSESSIONID-WYYY",
+            "MUSIC_U",
+            "NMTID",
+            "WEVNSM",
+            "WNMCID",
+            "__csrf",
+            "_iuqxldmzr_",
+            "_ntes_nnid",
+            "_ntes_nuid",
+            "channel",
+            "clientSign",
+            "mode",
+            "ntes_kaola_ad",
+            "osver",
+        ] {
+            if let Some(value) = cookies.get(field) {
+                meta[field] = Value::String(value.clone());
+            }
+        }
+        let cookie_header = Self::format_cookie_header(&cookies);
+        let source_id = str_opt(query, "sourceid")
+            .filter(|id| id != "0")
+            .unwrap_or_else(|| song_id.clone());
+        let (plv, pld) = build_listening_logs(
+            &ScrobbleNcblRequest {
+                song_id,
+                source_id,
+                source_type: str_opt(query, "source").unwrap_or_else(|| "list".into()),
+                played_seconds: played as u64,
+                device_id,
+                os: "pc".into(),
+                app_ver,
+                user_id,
+                timestamp_ms: chrono::Utc::now().timestamp_millis(),
+                end_action: str_opt(query, "end").unwrap_or_else(|| "interrupt".into()),
+                bitrate: int_param(query, "bitrate", 320).clamp(1, u32::MAX as i64) as u32,
+            },
+            total as u64,
+            &str_opt(query, "level").unwrap_or_else(|| "exhigh".into()),
+            meta,
+        )?;
 
         let opts = NCM_ACTIVE_REQ_OPTS
             .try_with(|o| o.clone())
             .unwrap_or_default();
-        let cookie_header = if opts.no_cookie {
-            String::new()
-        } else {
-            self.build_effective_cookie_header(raw_cookie).await
-        };
         let ua = opts
             .user_agent
             .as_deref()
@@ -1134,10 +1178,14 @@ impl PureRustNcmGateway {
             .unwrap_or(DEFAULT_USER_AGENT);
         let plv_res = self
             .upload_ncbl_part(&plv.file_name, &plv.bytes, &cookie_header, ua)
-            .await?;
+            .await
+            .map_err(|e| PluginError::Network(format!("网易云未确认播放记录 (PLV)：{e}")))?;
         let pld_res = self
             .upload_ncbl_part(&pld.file_name, &pld.bytes, &cookie_header, ua)
-            .await?;
+            .await
+            .map_err(|e| {
+                PluginError::Network(format!("网易云已接收播放记录，但未确认时长 (PLD)：{e}"))
+            })?;
 
         Ok(NcmGatewayResponse {
             status: 200,
@@ -1182,6 +1230,8 @@ impl PureRustNcmGateway {
                 format!("multipart/form-data; boundary={boundary}"),
             ),
             ("User-Agent".into(), user_agent.to_string()),
+            ("Referer".into(), "https://music.163.com/di".into()),
+            ("Accept-Language".into(), "zh-CN,zh;q=0.8".into()),
         ];
         if !cookie_header.is_empty() {
             headers.push(("Cookie".into(), cookie_header.into()));
@@ -1190,11 +1240,24 @@ impl PureRustNcmGateway {
             .http
             .send_once(Method::POST, &url, &headers, Some(&body), None)
             .await?;
+        if !resp.status().is_success() {
+            return Err(PluginError::Network(format!(
+                "HTTP {}",
+                resp.status().as_u16()
+            )));
+        }
         let raw_bytes = read_response_bounded(resp, MAX_API_RESPONSE_BYTES).await?;
-        let parsed: Value = serde_json::from_slice(&raw_bytes).unwrap_or_else(
-            |_| serde_json::json!({ "raw": String::from_utf8_lossy(&raw_bytes).to_string() }),
-        );
-        Ok(parsed)
+        let parsed: Value = serde_json::from_slice(&raw_bytes)
+            .map_err(|_| PluginError::Network("无效的上传回执".into()))?;
+        let code = parsed["code"].as_i64().unwrap_or(-1);
+        if code != 200
+            || !parsed["data"]["successfiles"]
+                .as_array()
+                .is_some_and(|files| files.iter().any(|f| f == file_name))
+        {
+            return Err(PluginError::Network(format!("文件未获确认 (code={code})")));
+        }
+        Ok(serde_json::json!({"code": code, "data": {"successfiles": [file_name]}}))
     }
 
     /// Low-level dispatcher constructing WEAPI, EAPI, LINUXAPI, or XEAPI encrypted HTTP requests.
@@ -1485,11 +1548,6 @@ impl PureRustNcmGateway {
             }
         }
         map
-    }
-
-    async fn build_effective_cookie_header(&self, raw_cookie: &str) -> String {
-        let map = self.parse_with_anon_cookies(raw_cookie).await;
-        Self::format_cookie_header(&map)
     }
 }
 

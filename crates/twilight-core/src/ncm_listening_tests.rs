@@ -156,7 +156,11 @@ async fn matched_library_plays_reach_the_ncm_provider_once_with_consent_and_a_lo
         reports(&rt).await.is_empty(),
         "half of the 370s recording has not played yet"
     );
-    play_samples(&mut observer, &rt, &first, (186..=370).step_by(2)).await;
+    play_samples(&mut observer, &rt, &first, (186..=368).step_by(2)).await;
+    assert!(
+        reports(&rt).await.is_empty(),
+        "wait for the listening boundary"
+    );
     let mut ended = first.clone();
     ended.clock.state = PlaybackTransportState::Ended;
     ended.clock.position = 370.;
@@ -167,7 +171,8 @@ async fn matched_library_plays_reach_the_ncm_provider_once_with_consent_and_a_lo
     assert_eq!(submitted[0]["id"], 2079607271);
     assert_eq!(submitted[0]["accountId"], 8848);
     assert_eq!(submitted[0]["name"], "Tide");
-    assert_eq!(submitted[0]["time"], 186);
+    assert_eq!(submitted[0]["time"], 370);
+    assert_eq!(submitted[0]["end"], "playend");
     assert_eq!(submitted[0]["total"], 370);
     assert_eq!(
         rt.ncm_listening_sync_status()
@@ -187,15 +192,17 @@ async fn matched_library_plays_reach_the_ncm_provider_once_with_consent_and_a_lo
     )
     .unwrap();
     play_samples(&mut observer, &rt, &next, 13..=198).await;
+    let changing = queue(&rt, "newly-matched");
+    play_samples(&mut observer, &rt, &changing, [0]).await;
     let submitted = reports(&rt).await;
     assert_eq!(submitted.len(), 2);
+    assert_eq!(submitted[1]["end"], "interrupt");
     assert_eq!(submitted[1]["id"], 91);
     assert_eq!(
         submitted[1]["time"], 185,
         "unmatched listening time must not be reported"
     );
 
-    let changing = queue(&rt, "newly-matched");
     play_samples(&mut observer, &rt, &changing, (0..=60).step_by(2)).await;
     metadata_match::clear(db, "newly-matched", 2, &AtomicBool::new(false)).unwrap();
     play_samples(&mut observer, &rt, &changing, 61..=62).await;
@@ -224,10 +231,12 @@ async fn matched_library_plays_reach_the_ncm_provider_once_with_consent_and_a_lo
         "listening time cannot move to the new account"
     );
     play_samples(&mut observer, &rt, &switching, (202..=350).step_by(2)).await;
+    observer.finish(&rt).await;
+    observer.finish(&rt).await;
     let submitted = reports(&rt).await;
     assert_eq!(submitted.len(), 3);
     assert_eq!(submitted[2]["accountId"], 8849);
-    assert_eq!(submitted[2]["time"], 186);
+    assert_eq!(submitted[2]["time"], 188);
 
     rt.plugin_manager()
         .invoke_provider(
@@ -241,8 +250,50 @@ async fn matched_library_plays_reach_the_ncm_provider_once_with_consent_and_a_lo
         .unwrap();
     let replay = queue(&rt, "already-matched");
     play_samples(&mut observer, &rt, &replay, (0..=190).step_by(2)).await;
+    observer.finish(&rt).await;
     assert_eq!(reports(&rt).await.len(), 3);
     assert!(rt.ncm_listening_sync_status().last_error.is_some());
+    rt.shutdown_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn stream_pause_seek_stop_and_replay_account_for_each_play_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let rt = fixture(temp.path()).await;
+    library::upsert_tracks(
+        rt.app().db(),
+        &[TrackInput {
+            id: "ncm:42".into(),
+            source: "ncm".into(),
+            source_track_id: Some("42".into()),
+            title: "Stream".into(),
+            duration: 180.,
+            ..Default::default()
+        }],
+    )
+    .unwrap();
+    let mut state = queue(&rt, "ncm:42");
+    let mut obs = Observer::default();
+    play_samples(&mut obs, &rt, &state, [0, 2, 4, 6]).await;
+    state.clock.state = PlaybackTransportState::Paused;
+    state.clock.position = 6.;
+    obs.poll(&rt, || Some(state.clone())).await.unwrap();
+    assert!(reports(&rt).await.is_empty());
+    state.clock.epoch += 1;
+    play_samples(&mut obs, &rt, &state, [100, 102, 104, 106]).await;
+    state.clock.state = PlaybackTransportState::Idle;
+    state.clock.position = 0.;
+    obs.poll(&rt, || Some(state.clone())).await.unwrap();
+    play_samples(&mut obs, &rt, &state, [0, 2, 4, 6, 8]).await;
+    obs.finish(&rt).await;
+    play_samples(&mut obs, &rt, &state, (0..=12).step_by(2)).await;
+    obs.finish(&rt).await;
+    let result = reports(&rt).await;
+    assert_eq!(result.len(), 2);
+    for report in result {
+        assert_eq!(report["time"], 12);
+        assert_eq!(report["total"], 180);
+    }
     rt.shutdown_async().await.unwrap();
 }
 

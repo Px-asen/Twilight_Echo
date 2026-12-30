@@ -1,5 +1,23 @@
 use super::*;
 
+pub(super) struct ScrobbleWatch {
+    stop: tokio::sync::oneshot::Sender<()>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl ScrobbleWatch {
+    pub(super) async fn finish(mut self) {
+        let _ = self.stop.send(());
+        if tokio::time::timeout(std::time::Duration::from_secs(2), &mut self.task)
+            .await
+            .is_err()
+        {
+            self.task.abort();
+            let _ = self.task.await;
+        }
+    }
+}
+
 /// Live status for NetEase listening history sync (`NcmListeningSyncSetting.vue`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -42,35 +60,42 @@ impl TwilightRuntime {
             return;
         }
         let weak = self.weak.clone();
-        *slot = Some(tokio::spawn(async move {
+        let (stop, mut stopping) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
             let mut observer = ncm_listening::Observer::default();
             loop {
-                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                let closing = tokio::select! {
+                    _ = &mut stopping => true,
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(2)) => false,
+                };
                 let Some(rt) = weak.upgrade() else { break };
-                if rt.metadata_stopped.load(Ordering::Acquire) {
-                    break;
-                }
                 if let Err(error) = observer
                     .poll(&rt, || rt.app.playback().try_snapshot())
                     .await
                 {
                     rt.scrobble_status.write().last_error = Some(error.to_string());
+                } else if closing {
+                    observer.finish(&rt).await;
+                }
+                if closing {
+                    break;
                 }
             }
-        }));
+        });
+        *slot = Some(ScrobbleWatch { stop, task });
     }
 
     pub(super) async fn dispatch_scrobble_report(
         rt: &Arc<Self>,
         account_generation: u64,
-        occurrence: &str,
         track_id: u64,
         title: &str,
         artist: &str,
         played_seconds: u64,
         duration_seconds: u64,
+        ended: bool,
     ) {
-        let Ok(auth) = rt
+        let auth = match rt
             .plugin_manager
             .invoke_account_provider(
                 INTERNAL_NCM_PLUGIN_ID,
@@ -80,8 +105,12 @@ impl TwilightRuntime {
                 &[],
             )
             .await
-        else {
-            return;
+        {
+            Ok(auth) => auth,
+            Err(error) => {
+                rt.scrobble_status.write().last_error = Some(error.to_string());
+                return;
+            }
         };
         if auth["loggedIn"] != true {
             rt.scrobble_status.write().last_error = Some(
@@ -99,13 +128,14 @@ impl TwilightRuntime {
             return;
         }
         let input = NcmListeningReportInput {
-            session_key: format!("{account_id}:{occurrence}:{track_id}"),
+            // A single queue entry can play more than once, including repeat-one.
+            session_key: format!("{account_id}:{}:{track_id}", uuid::Uuid::new_v4()),
             track_id: track_id.to_string(),
             source_id: "0".into(),
             source_type: "song".into(),
             played_seconds,
             duration_seconds,
-            end_action: None,
+            end_action: Some(if ended { "playend" } else { "interrupt" }.into()),
             bitrate: None,
         };
         match rt
@@ -172,6 +202,9 @@ impl TwilightRuntime {
                 });
                 if let Some(br) = rep.bitrate {
                     payload["bitrate"] = json!(br);
+                }
+                if let Some(end) = rep.end_action {
+                    payload["end"] = json!(end);
                 }
                 if let Some(lv) = lvl {
                     payload["level"] = json!(lv);
