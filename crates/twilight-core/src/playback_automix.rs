@@ -273,6 +273,7 @@ impl Observer {
         cur_item: &TaeQueueItem,
         nxt_item: &TaeQueueItem,
         info: &PlaybackInfo,
+        slots: &crate::hub::provider_audio::Slots,
     ) {
         self.sync_native_info(info);
 
@@ -397,6 +398,10 @@ impl Observer {
             allow_source_uris: false,
             background_analysis: true,
         };
+        let analysis_sources = [
+            slots.analysis_source(&ctx.current.source),
+            slots.analysis_source(&ctx.next.source),
+        ];
         let overlay = Arc::clone(&self.overlay_state);
         let cancel_flag_cb = Arc::clone(&cancel_flag);
         let cb: tae::AutoMixStateCallback = Arc::new(move |phase, reason| {
@@ -413,7 +418,9 @@ impl Observer {
         let _ = thread::Builder::new()
             .name("twilight-automix-prep".into())
             .spawn(move || {
-                let _ = coord.prepare_context(&ctx, Some(cb), Some(cancel_flag));
+                let _ = coord.prepare_with_analysis_sources(
+                    &ctx, &analysis_sources, Some(cb), Some(cancel_flag),
+                );
             });
     }
 

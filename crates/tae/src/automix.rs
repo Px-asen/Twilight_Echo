@@ -1027,15 +1027,33 @@ impl TwilightAutoMixCoordinator {
         on_state: Option<AutoMixStateCallback>,
         external_cancel: Option<Arc<AtomicBool>>,
     ) -> TaeResult<AutoMixPipelineOutcome> {
-        self.prepare_for_outputs(ctx,on_state,external_cancel,&[])
+        self.prepare_for_outputs(ctx,on_state,external_cancel,&[], [&ctx.current.source, &ctx.next.source])
+    }
+
+    /// Analyze managed files while binding the plan to the original queue sources.
+    pub fn prepare_with_analysis_sources(
+        &self,
+        ctx: &AutoMixPrepareContext,
+        paths: &[String; 2],
+        on_state: Option<AutoMixStateCallback>,
+        external_cancel: Option<Arc<AtomicBool>>,
+    ) -> TaeResult<AutoMixPipelineOutcome> {
+        self.prepare_for_outputs(ctx, on_state, external_cancel, &[], [&paths[0], &paths[1]])
     }
     /// Select once on this leader; bind that exact native shared plan independently
     /// on every follower. No output submits until all current native tickets are ready.
     pub fn prepare_group(&self,ctx:&AutoMixPrepareContext,on_state:Option<AutoMixStateCallback>,external_cancel:Arc<AtomicBool>,followers:&[Engine])->TaeResult<AutoMixPipelineOutcome>{
         if followers.is_empty(){return Err(TaeError::InvalidArgument)}
-        self.prepare_for_outputs(ctx,on_state,Some(external_cancel),followers)
+        self.prepare_for_outputs(ctx,on_state,Some(external_cancel),followers, [&ctx.current.source, &ctx.next.source])
     }
-    fn prepare_for_outputs(&self,ctx:&AutoMixPrepareContext,on_state:Option<AutoMixStateCallback>,external_cancel:Option<Arc<AtomicBool>>,followers:&[Engine])->TaeResult<AutoMixPipelineOutcome>{
+    fn prepare_for_outputs(
+        &self,
+        ctx: &AutoMixPrepareContext,
+        on_state: Option<AutoMixStateCallback>,
+        external_cancel: Option<Arc<AtomicBool>>,
+        followers: &[Engine],
+        sources: [&String; 2],
+    ) -> TaeResult<AutoMixPipelineOutcome> {
         if ctx.mode == AutoMixMode::Off {
             return Err(TaeError::InvalidArgument);
         }
@@ -1071,6 +1089,7 @@ impl TwilightAutoMixCoordinator {
                 &mut diagnostics,
                 on_state.as_ref(),
                 followers,
+                sources,
             ) {
                 Ok(outcome) => break Ok(outcome),
                 Err((stage, err)) => {                    for f in followers{let _=f.cancel_native_automix();}
@@ -1197,6 +1216,7 @@ impl TwilightAutoMixCoordinator {
         diagnostics: &mut Vec<AutoMixDiagnosticEntry>,
         on_state: Option<&AutoMixStateCallback>,
         followers:&[Engine],
+        sources: [&String; 2],
     ) -> Result<AutoMixPipelineOutcome, (&'static str, TaeError)> {
         self.check_current(revision, cancel_flag, cancel_token)
             .map_err(|e| ("source", e))?;
@@ -1226,7 +1246,6 @@ impl TwilightAutoMixCoordinator {
         let src_start = Instant::now();
         let mut identities = Vec::with_capacity(2);
         let mut hashes = Vec::with_capacity(2);
-        let sources = [&ctx.current.source, &ctx.next.source];
         for src in sources {
             self.check_current(revision, cancel_flag, cancel_token)
                 .map_err(|e| ("source", e))?;
@@ -1355,8 +1374,8 @@ impl TwilightAutoMixCoordinator {
             "ruleVersion".into(),
             Value::String(TWILIGHT_AUTOMIX_RULE_VERSION.into()),
         );
-        request_map.insert("currentSource".into(), Value::String(sources[0].clone()));
-        request_map.insert("nextSource".into(), Value::String(sources[1].clone()));
+        request_map.insert("currentSource".into(), Value::String(ctx.current.source.clone()));
+        request_map.insert("nextSource".into(), Value::String(ctx.next.source.clone()));
         request_map.insert(
             "currentSourceStartSeconds".into(),
             json!(ranges[0].0),

@@ -400,7 +400,7 @@ impl PlaybackCoordinator {
         if observe_automix {
             if win.next.is_some() && cursor.items.len() >= 2 {
                 self.automix
-                    .observe(stack, &win, &cursor.items[0], &cursor.items[1], &info);
+                    .observe(stack, &win, &cursor.items[0], &cursor.items[1], &info, &self.provider_slots);
             } else {
                 self.automix
                     .invalidate_if_active(Some(stack), "new_preparation");

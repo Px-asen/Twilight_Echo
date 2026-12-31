@@ -1654,6 +1654,7 @@ test('fresh AutoMix playback resolves to the completed authorized cache with act
           preparations++
           assert.equal(id, 992)
           assert.equal(url, 'https://music.example/new.flac')
+          assert.equal(metadata.quality, 'hires')
           assert.equal(metadata.expectedBytes, 4096)
           assert.ok(metadata.expiresAt <= Date.now() + 60_000)
           return cachedPath
@@ -1674,6 +1675,34 @@ test('fresh AutoMix playback resolves to the completed authorized cache with act
     assert.deepEqual(await provider.getPlaybackUrl({ id: 'ncm:992' }, options), first)
     assert.equal(preparations, 1)
     assert.equal(regularWrites, 0)
+  } finally {
+    ncmProvider.deactivate()
+  }
+})
+
+test('disabled streaming cache skips disk reads and writes even for a primed AutoMix track', async () => {
+  const url = 'https://music.example/new.flac'
+  const calls = []
+  const cache = async (...args) => {
+    calls.push(args)
+    return '/cache/992.flac'
+  }
+  const provider = await activateProvider(
+    async () => ({ code: 200, data: [{ url, level: 'lossless' }] }),
+    undefined,
+    { ncm: { resolveCachedSong: cache, prepareAutoMixSong: cache, getCachedSong: cache, cacheSong: cache } }
+  )
+  try {
+    const track = { id: 'ncm:992', fileName: 'track.flac' }
+    const options = { quality: 'lossless' }
+    assert.equal(await provider.getPlaybackUrl(track, options), '/cache/992.flac')
+    assert.deepEqual(calls[0].slice(0, 3), [992, url, 'track.flac'])
+    assert.equal(calls[0][3].quality, 'lossless')
+    assert.equal(await provider.getPlaybackUrl(track, { ...options, _twilightNoCache: true }), url)
+    assert.equal(await provider.getPlaybackUrl(track, {
+      ...options, _twilightNoCache: true, _twilightAutoMixPrepare: true
+    }), url)
+    assert.equal(calls.length, 1)
   } finally {
     ncmProvider.deactivate()
   }

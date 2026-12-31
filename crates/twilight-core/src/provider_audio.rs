@@ -15,7 +15,7 @@ use tokio::sync::{Mutex, watch};
 use twilight_db::queue::{QueueEntryView, QueueInsertItem, QueuePlaybackWindow};
 use twilight_plugins::{
     INTERNAL_NCM_PLUGIN_ID, PluginManager,
-    mv_media::{MediaReader, RecordingSource, media_http_status},
+    mv_media::{MediaReader, RecordingCache, RecordingSource, media_http_status},
 };
 #[path="provider_audio/legacy_search.rs"] mod legacy_search;
 #[path = "provider_audio/read_recovery.rs"]
@@ -162,12 +162,13 @@ pub(crate) struct Slots {
     active_open: parking_lot::Mutex<Option<(String, Option<String>)>>,
     electron_slots:RwLock<Vec<(String,String)>>,
     rows: RwLock<Vec<(String, Record)>>,
+    analysis_files: RwLock<Vec<(String, PathBuf)>>,
     pub(crate) attached: AtomicBool,
     settings: OnceLock<Weak<crate::settings::SettingsStore>>,
 }
 impl Slots {
     pub(crate) fn new(quality:crate::settings::NcmPlaybackQuality)->Self{
-        Self{external_queues:Default::default(),rows:Default::default(),attached:Default::default(),active_open:Default::default(),electron_slots:Default::default(),legacy_quality:RwLock::new(super::ncm_quality_str(quality)),settings:OnceLock::new()}
+        Self{external_queues:Default::default(),rows:Default::default(),analysis_files:Default::default(),attached:Default::default(),active_open:Default::default(),electron_slots:Default::default(),legacy_quality:RwLock::new(super::ncm_quality_str(quality)),settings:OnceLock::new()}
     }
     pub(crate) fn attach_settings(&self, store: &Arc<crate::settings::SettingsStore>) {
         let _ = self.settings.set(Arc::downgrade(store));
@@ -225,7 +226,29 @@ impl Slots {
                 }};
             if let Some(r)=rec{rows.push((e.entry_id.clone(),r));}
         }
-        *self.electron_slots.write()=originals;*self.rows.write()=rows;
+        *self.electron_slots.write()=originals;
+        let mut bound = self.rows.write();
+        self.analysis_files.write().retain(|(id, _)| rows.iter().any(|(key, _)| key == id));
+        *bound = rows;
+    }
+    // Only files actually opened by the decoder may stand in for a queue URI in
+    // the analysis pool. Native selection still checks the URI and file stamp.
+    fn record_open(&self, source: &str, path: Option<&std::path::Path>) {
+        let Some(id) = source.strip_prefix(PREFIX) else { return };
+        let rows = self.rows.read();
+        if !rows.iter().any(|(key, _)| key == id) { return }
+        let mut files = self.analysis_files.write();
+        files.retain(|(key, _)| key != id);
+        if let Some(path) = path {
+            files.push((id.to_owned(), path.to_owned()));
+        }
+    }
+    pub(crate) fn analysis_source(&self, source: &str) -> String {
+        source.strip_prefix(PREFIX)
+            .and_then(|id| self.analysis_files.read().iter()
+                .find(|(key, _)| key == id)
+                .map(|(_, path)| path.to_string_lossy().into_owned()))
+            .unwrap_or_else(|| source.to_owned())
     }
     pub(crate) fn original_source(&self,e:&QueueEntryView)->Option<String>{
         self.electron_slots.read().iter().any(|(occ,tid)|occ==&e.entry_id && tid==&e.track_id).then(||format!("{PREFIX}{}",e.entry_id))
@@ -362,6 +385,18 @@ impl Host {
                     && p.health.as_ref().is_none_or(|h| h["available"] != false)
             })
             .ok_or_else(|| CoreError::Conflict(crate::i18n::pick(locale, "音源不可用", "Audio source is unavailable").into()))?;
+        let policy = self.settings.get().and_then(Weak::upgrade)
+            .filter(|_| registration.plugin_id == INTERNAL_NCM_PLUGIN_ID)
+            .map_or(RecordingCache::Provider, |store| {
+                let s = store.shared_snapshot();
+                if s.cache_policy.streaming_audio == crate::settings::StreamingAudioCachePolicy::Off {
+                    RecordingCache::Off
+                } else if s.auto_mix_mode != tae::types::AutoMixMode::Off {
+                    RecordingCache::PrepareAutoMix
+                } else {
+                    RecordingCache::Provider
+                }
+            });
         let mut cached_media = None;
         let mut refresh = {
             let cache = self.recent.lock().await;
@@ -369,7 +404,7 @@ impl Host {
             if let Some(p) = prepared.filter(|p| p.refresh_at > now) {
                 match &p.bytes {
                     // The managed cache can be cleared while a paused item is still primed.
-                    Bytes::File(path) if !path.is_file() => {}
+                    Bytes::File(path) if policy == RecordingCache::Off || !path.is_file() => {}
                     Bytes::Remote(remote) if remote.failed.load(Ordering::Acquire) => {}
                     Bytes::Remote(remote) if claim && !remote.claim_reader() => {
                         cached_media = Some(RecordingSource::Remote {
@@ -387,8 +422,8 @@ impl Host {
             let reopening = cached_media.is_some();
             let result = match cached_media.take() {
                 Some(media) => media,
-                None => self.pm.resolve_recording(
-                    &registration.plugin_id, &b.provider_id, &r.dto, &b.quality, refresh,
+                None => self.pm.resolve_recording_with_cache(
+                    &registration.plugin_id, &b.provider_id, &r.dto, &b.quality, refresh, policy,
                 ).await?,
             };
             match result {
@@ -522,7 +557,10 @@ impl Host {
         };
         match bytes {
             Bytes::File(p) => match LocalFileSeekableStream::open(p) {
-                Ok(stream) => Some(Box::new(stream)),
+                Ok(stream) => {
+                    self.slots.record_open(source, stream.local_path());
+                    Some(Box::new(stream))
+                }
                 Err(_) => {
                     self.open_failed(source, Some(provider), "cache", crate::i18n::pick(
                         locale, "无法读取缓存的音频文件，请检查缓存目录后重试", "Cannot read the cached song. Check the cache directory and retry.",
@@ -530,12 +568,15 @@ impl Host {
                     None
                 }
             },
-            Bytes::Remote(reader) => Some(Box::new(Stream {
-                reader,
-                host: self.clone(),
-                record,
-                stop: watch::channel(false).0,
-            })),
+            Bytes::Remote(reader) => {
+                self.slots.record_open(source, None);
+                Some(Box::new(Stream {
+                    reader,
+                    host: self.clone(),
+                    record,
+                    stop: watch::channel(false).0,
+                }))
+            }
         }
     }
     pub(super) async fn prime(&self, item: &QueueInsertItem) -> CoreResult<()> {

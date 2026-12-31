@@ -557,9 +557,11 @@ pub fn install_twilight_host_api(
             )
             .map_err(|e| PluginError::Runtime(e.to_string()))?;
 
-        let song_cache = NcmSongCache::new(deps.data_dir.join("song-cache"))
-            .with_allow_loopback_http(shared.allow_loopback_http);
         let gw_cache = deps.ncm_gateway.clone();
+        let song_cache = gw_cache.as_ref().and_then(|gw| gw.song_cache.clone()).unwrap_or_else(|| {
+            NcmSongCache::new(deps.data_dir.join("song-cache"))
+                .with_allow_loopback_http(shared.allow_loopback_http)
+        });
         let pid_cache = deps.manifest.id.clone();
         globals
             .set(
@@ -1722,6 +1724,15 @@ const JS_HOST_API_BOOTSTRAP: &str = r#"
 
     if (cfg.enableInternalNcm) {
         let sequence=0;
+        async function songCache(op, trackId, url, fileName, metadata) {
+            // Older providers passed (trackId, quality, url).
+            if (/^https?:\/\//i.test(fileName) && !/^https?:\/\//i.test(url)) {
+                [url, fileName] = [fileName, url];
+                if (op === "get") op = "resolve";
+            }
+            const quality = metadata?.quality || fileName || "standard";
+            return unwrapHost(await global.__twilight_host_ncm_cache(op, String(trackId || ""), String(quality), String(url || "")));
+        }
         twilight.internal.ncm = {
             officialLoginAvailable: Boolean(cfg.officialNcmLoginAvailable),
             async officialLogin(options = {}) {
@@ -1744,14 +1755,14 @@ const JS_HOST_API_BOOTSTRAP: &str = r#"
             async getCachedSong(trackId, quality = "standard", url = "") {
                 return unwrapHost(await global.__twilight_host_ncm_cache("get", String(trackId || ""), String(quality || "standard"), String(url || "")));
             },
-            async cacheSong(trackId, url = "", fileName = "standard") {
-                return unwrapHost(await global.__twilight_host_ncm_cache("resolve", String(trackId || ""), String(fileName || "standard"), String(url || "")));
+            async cacheSong(trackId, url = "", fileName = "standard", metadata = {}) {
+                return songCache("resolve", trackId, url, fileName, metadata);
             },
-            async resolveCachedSong(trackId, quality = "standard", url = "") {
-                return unwrapHost(await global.__twilight_host_ncm_cache("resolve", String(trackId || ""), String(quality || "standard"), String(url || "")));
+            async resolveCachedSong(trackId, url = "", fileName = "standard", metadata = {}) {
+                return songCache("get", trackId, url, fileName, metadata);
             },
-            async prepareAutoMixSong(trackId, quality = "standard", url = "") {
-                return unwrapHost(await global.__twilight_host_ncm_cache("prepareAutoMix", String(trackId || ""), String(quality || "standard"), String(url || "")));
+            async prepareAutoMixSong(trackId, url = "", fileName = "standard", metadata = {}) {
+                return songCache("prepareAutoMix", trackId, url, fileName, metadata);
             },
         };
     }

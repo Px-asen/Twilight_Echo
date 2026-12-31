@@ -41,6 +41,7 @@ fn wav() -> Vec<u8> {
 }
 #[derive(Default)]
 struct Events {
+    mix: AtomicBool,
     paths: Mutex<Vec<String>>,
     nos: Mutex<Vec<Vec<u8>>>,
     pages: AtomicUsize,
@@ -103,9 +104,33 @@ async fn endpoint() -> (String, Arc<Events>, tokio::task::JoinHandle<()>) {
                     let page = log.pages.fetch_add(1, Ordering::SeqCst);
                     let n = if page == 0 { 50 } else { 2 };
                     json!({"code":200,"count":52,"hasMore":page==0,"data":(0..n).map(|i|{let j=if page==0{i}else{50+i};json!({"songId":4000+j,"fileName":format!("Cloud {j:02}.wav"),"addTime":1718000000000i64,"fileSize":96044,"simpleSong":{"id":if j==51{101}else{100+j},"name":format!("Station {j:02}"),"dt":1000,"ar":[{"id":10,"name":"Cloud pilot"}],"al":{"id":2,"name":"Cloud disc"}}})}).collect::<Vec<_>>()})
+                } else if path.contains("/song/enhance/player/url") && log.mix.load(Ordering::Acquire) {
+                    json!({"code":200,"data":[{"code":200,"url":format!("{base}/stream.wav"),"type":"wav","size":2112044,"expi":900,"br":768000}]})
                 } else if path.contains("/song/enhance/player/url") {
                     json!({"code":200,"data":[{"code":200,"url":"http://cloud-audio.example/stream.wav","type":"wav","size":96044,"expi":900,"br":768000}]})
                 } else if path.contains("/stream.wav") {
+                    if log.mix.load(Ordering::Acquire) && !lower.contains("range: bytes=") {
+                        let mut audio = wav();
+                        audio.truncate(44);
+                        for i in 0..22 * 48000 {
+                            let t = f64::from(i) / 48000.;
+                            let beat = t % 0.5;
+                            let phase = std::f64::consts::TAU * t;
+                            let sample = if beat < 0.035 {
+                                (-120. * beat).exp() * (0.82 * (110. * phase).sin() + 0.3 * (1760. * phase).sin())
+                            } else {
+                                0.04 * (220. * phase).sin()
+                            };
+                            audio.extend(((sample * 32767.) as i16).to_le_bytes());
+                        }
+                        let len = audio.len() as u32;
+                        audio[4..8].copy_from_slice(&(len - 8).to_le_bytes());
+                        audio[40..44].copy_from_slice(&(len - 44).to_le_bytes());
+                        let hdr = format!("HTTP/1.1 200 OK\r\nContent-Length: {len}\r\nContent-Type: audio/wav\r\nConnection: close\r\n\r\n");
+                        let _ = sock.write_all(hdr.as_bytes()).await;
+                        let _ = sock.write_all(&audio).await;
+                        return;
+                    }
                     let song = wav();
                     let range = lower
                         .lines()
@@ -199,9 +224,7 @@ async fn wait_for(b: &Board, id: &str, ready: impl Fn(&Task) -> bool) -> Task {
     .await
     .expect("cloud transfer did not reach expected state")
 }
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn bundled_provider_cloud_queue_upload_download_cancel_and_account_fences() {
-    let root = tempfile::tempdir().unwrap();
+async fn fixture(root: &tempfile::TempDir, engine: Arc<Engine>) -> (Arc<TwilightRuntime>, Arc<Events>, tokio::task::JoinHandle<()>) {
     let bundled = root.path().join("bundled");
     let dest = bundled.join(PLUGIN);
     fs::create_dir_all(&dest).unwrap();
@@ -212,7 +235,7 @@ async fn bundled_provider_cloud_queue_upload_download_cancel_and_account_fences(
     let (base, events, server) = endpoint().await;
     let mut cfg = TwilightRuntimeConfig::isolated(
         root.path().join("profile"),
-        Some(Arc::new(Engine::new().unwrap())),
+        Some(engine),
     );
     cfg.bundled_plugins_dir = Some(bundled);
     cfg.allow_loopback_http = true;
@@ -241,6 +264,71 @@ async fn bundled_provider_cloud_queue_upload_download_cancel_and_account_fences(
         .await
         .unwrap();
     assert_eq!(reply["code"], 803);
+    (rt, events, server)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bundled_ncm_automix_uses_managed_files_but_retains_queue_uris() {
+    use twilight_core::tae::AutoMixMode;
+    for mode in [AutoMixMode::SmartTransition, AutoMixMode::AiDJ] {
+        check_ncm_automix(mode).await;
+    }
+}
+
+async fn check_ncm_automix(mode: twilight_core::tae::AutoMixMode) {
+    use twilight_core::{NcmPlaybackQuality, tae::OutputBackend};
+    let root = tempfile::tempdir().unwrap();
+    let engine = Arc::new(Engine::new().unwrap());
+    let (rt, events, server) = fixture(&root, engine.clone()).await;
+    events.mix.store(true, Ordering::Release);
+    let settings = rt.app().update_settings(|s| {
+        s.audio_output = OutputBackend::from_wire("bridge-pcm");
+        s.audio_device = "48000/2".into();
+        s.ncm_playback_quality = NcmPlaybackQuality::Lossless;
+        s.auto_mix_mode = mode;
+        s.auto_mix_stem_mode = "auto".into();
+    }).unwrap();
+    let coord = rt.app().playback();
+    let config = twilight_core::tae::OutputConfig {
+        output: settings.audio_output.clone(),
+        device_id: settings.audio_device.clone(),
+        ..Default::default()
+    };
+    engine.set_output_backend(&config.output).unwrap();
+    engine.set_output_device(&config.device_id).unwrap();
+    coord.apply_output_config(config).unwrap();
+    let Access::Ready(s) = Session::open(&rt).await.unwrap() else { panic!("login") };
+    let first = s.page(&rt, 0).await.unwrap();
+    s.play(&rt, &first.items[..2], 0, Arc::new(AtomicBool::new(false))).await.unwrap();
+    let start = std::time::Instant::now();
+    loop {
+        engine.pull_bridge_audio(512).unwrap();
+        coord.tick(chrono::Utc::now().timestamp_millis()).unwrap();
+        let info = engine.playback_info().unwrap();
+        let snap = coord.automix_snapshot(&settings, Some(&info));
+        if matches!(snap.phase.as_str(), "ready" | "mixing" | "completed") {
+            assert!(info.source.starts_with("twilight-provider://audio/"));
+            assert!(info.upcoming_track.unwrap().source.starts_with("twilight-provider://audio/"));
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(25), "{snap:?}, preload={}", info.preload_ready);
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let cache = rt.app().paths().cache_dir.join("ncm-cache");
+    for id in ["100", "101"] {
+        let key = twilight_core::twilight_plugins::canonicalize_cdn_asset_key(
+            id, "lossless", "https://audio.example/stream.wav",
+        );
+        assert!(cache.join(key).is_file(), "missing lossless file for {id}");
+    }
+    coord.stop().unwrap();
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bundled_provider_cloud_queue_upload_download_cancel_and_account_fences() {
+    let root = tempfile::tempdir().unwrap();
+    let (rt, events, server) = fixture(&root, Arc::new(Engine::new().unwrap())).await;
     let Access::Ready(s) = Session::open(&rt).await.unwrap() else {
         panic!("QR login did not open a session")
     };

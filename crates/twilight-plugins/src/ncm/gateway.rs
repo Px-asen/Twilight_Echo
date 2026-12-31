@@ -98,6 +98,7 @@ struct XeapiSessionState {
 #[derive(Clone)]
 pub struct PureRustNcmGateway {
     http: ProxyAwareHttpClient,
+    pub(crate) song_cache: Option<super::cache::NcmSongCache>,
     config: NcmGatewayConfig,
     anonymous_cookie: Arc<RwLock<Option<String>>>,
     device_id: Arc<RwLock<String>>,
@@ -108,11 +109,18 @@ impl PureRustNcmGateway {
     pub fn new(http: ProxyAwareHttpClient, config: NcmGatewayConfig) -> Self {
         Self {
             http,
+            song_cache: None,
             config,
             anonymous_cookie: Arc::new(RwLock::new(None)),
             device_id: Arc::new(RwLock::new(generate_device_id())),
             xeapi_state: Arc::new(RwLock::new(XeapiSessionState::default())),
         }
+    }
+
+    /// Share the host's managed cache, including pending timers, across plugin runtimes.
+    pub fn with_song_cache(mut self, cache: super::cache::NcmSongCache) -> Self {
+        self.song_cache = Some(cache);
+        self
     }
 
     pub fn config(&self) -> &NcmGatewayConfig {

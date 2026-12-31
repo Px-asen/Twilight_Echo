@@ -65,10 +65,11 @@ impl TwilightRuntime {
         if config.allow_loopback_http {
             gateway_cfg.allow_loopback_http = true;
         }
-        let ncm_gateway = PureRustNcmGateway::new(http.clone(), gateway_cfg);
         let ncm_listening_sync = CoreNcmListeningSync::new();
         let ncm_song_cache = NcmSongCache::new(config.paths.cache_dir.join("ncm-cache"))
             .with_allow_loopback_http(config.allow_loopback_http);
+        let ncm_gateway = PureRustNcmGateway::new(http.clone(), gateway_cfg)
+            .with_song_cache(ncm_song_cache.clone());
         let ncm_cloud_transfer = CoreNcmCloudTransferService::new(ncm_gateway.clone());
 
         let experience_host = Arc::new(DeclarativeExperienceHost::new());

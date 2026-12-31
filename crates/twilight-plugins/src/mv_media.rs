@@ -99,7 +99,7 @@ fn parse(value: &str) -> Option<Url> {
 /// NetEase Cloud Music returns plain-HTTP CDN links although the CDN serves the same objects over
 /// TLS. Reading them over HTTPS keeps ISP caches, captive portals and local ports that merely look
 /// like proxies from answering for the CDN; the original link stays as a fallback.
-fn secure_ncm_audio(url: &Url) -> Option<Url> {
+pub(crate) fn secure_ncm_audio(url: &Url) -> Option<Url> {
     let host = url.host_str()?.trim_end_matches('.');
     let ncm = host == "music.126.net" || host.ends_with(".music.126.net");
     if url.scheme() != "http" || url.port().is_some() || !ncm {
@@ -252,6 +252,13 @@ impl GrantedMedia {
         })
     }
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordingCache {
+    Provider,
+    Off,
+    PrepareAutoMix,
+}
+
 #[derive(Debug, Clone)]
 pub enum RecordingSource{Remote{media:GrantedMedia,expires_at:Option<i64>},ManagedCache(std::path::PathBuf)}
 #[derive(Debug, Clone)]
