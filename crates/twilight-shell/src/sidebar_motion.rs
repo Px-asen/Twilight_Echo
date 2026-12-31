@@ -5,6 +5,7 @@ use twilight_ui::CubicBezier;
 
 #[derive(Default)]
 pub(super) struct SidebarMotion {
+    pub frame_time: Rc<Cell<Option<Instant>>>,
     pub slide: Fade,
     pub labels: Fade,
     pub first: Rc<Cell<Option<ScenePaintMark>>>,
@@ -51,6 +52,14 @@ impl Fade {
 }
 
 impl SidebarMotion {
+    // A responsive page can retry layout before paint. Advancing the slide on
+    // each retry changes the measured width again and prevents convergence.
+    pub fn sample_time(&self, now: Instant) -> Instant {
+        let time = self.frame_time.get().unwrap_or(now);
+        self.frame_time.set(Some(time));
+        time
+    }
+
     pub fn mark(slot: Rc<Cell<Option<ScenePaintMark>>>) -> impl IntoElement {
         canvas(
             |_, _, _| (),
@@ -118,6 +127,17 @@ impl Element for LabelInk {
 mod tests {
     use super::{CubicBezier, Fade, Instant};
     use std::time::Duration;
+    #[test]
+    fn retries_share_the_slide_time_until_paint() {
+        let motion = super::SidebarMotion::default();
+        let start = Instant::now();
+        let later = start + Duration::from_millis(6);
+        assert_eq!(motion.sample_time(start), start);
+        assert_eq!(motion.sample_time(later), start);
+        motion.frame_time.take();
+        assert_eq!(motion.sample_time(later), later);
+    }
+
     #[test]
     fn cold_open_is_settled_and_reversal_traverses_only_the_remaining_distance() {
         let mut s = Fade::default();

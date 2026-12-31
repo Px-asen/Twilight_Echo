@@ -228,7 +228,55 @@ async fn shoot(h: H, out: &Path, name: &str, cx: &mut AsyncApp) -> anyhow::Resul
 #[path="onboarding_sky_probe.rs"] mod welcome;
 #[path="account_motion_probe.rs"] mod accounts;
 #[path="mini_equalizer_probe.rs"] mod mini_eq;
-#[derive(Clone,Copy,PartialEq)] enum Exercise {Navigation,Routes,Reorder,Workspaces,Welcome,Accounts,MiniEq}
+#[derive(Clone,Copy,PartialEq)] enum Exercise {Navigation,Library,Routes,Reorder,Workspaces,Welcome,Accounts,MiniEq}
+pub fn run_library(out: PathBuf) -> anyhow::Result<()> { run_kind(out, Exercise::Library) }
+
+async fn library_slide(h: H, out: &Path, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    for page in ["allSongs", "albums", "library"] {
+        let id = format!("nav-child-{page}");
+        if !cx.update(|cx| cx.global::<twilight_ui::audit::NativeUiAudit>().elements.contains_key(&id)) {
+            click(h, if page == "library" { "nav-group-streaming" } else { "nav-group-local-library" }, cx)?;
+            cx.background_executor().timer(Duration::from_millis(400)).await;
+        }
+        click(h, &id, cx)?;
+        cx.background_executor().timer(Duration::from_millis(700)).await;
+        let actual = h.update(cx, |v, _, cx| v.shell.read(cx).model.active_page_id.clone())?;
+        anyhow::ensure!(actual == page, "expected {page}, got {actual}");
+        for phase in ["close", "open"] {
+            click(h, "tb-menu", cx)?;
+            let start = Instant::now();
+            let mut frames = Vec::new();
+            let mut middle = None;
+            loop {
+                let (state, ms, passes) = cx.update_window(h.into(), |_, w, cx| {
+                    w.refresh();
+                    let pass = w.layout_pass();
+                    let before = Instant::now();
+                    w.draw(cx).clear(cx);
+                    let ms = before.elapsed().as_secs_f64() * 1000.;
+                    let a = cx.global::<twilight_ui::audit::NativeUiAudit>();
+                    let state: Value = serde_json::from_str(&a.values["sidebar-motion"])?;
+                    if middle.is_none() && state["position"].as_f64().is_some_and(|p| p > 0.1 && p < 0.9) {
+                        middle = Some(w.render_to_image()?);
+                    }
+                    Ok::<_, anyhow::Error>((state, ms, w.layout_pass().wrapping_sub(pass)))
+                })??;
+                let settled = state["open"] == (phase == "open") && state["sliding"] == false;
+                frames.push(json!({"sidebar":state, "drawMs":ms, "passes":passes}));
+                if settled { break; }
+                anyhow::ensure!(start.elapsed() < Duration::from_secs(2), "slide timed out");
+                cx.background_executor().timer(Duration::from_millis(4)).await;
+            }
+            let name = format!("{page}-{phase}");
+            fs::write(out.join(format!("{name}.json")), serde_json::to_vec_pretty(&frames)?)?;
+            middle.ok_or_else(|| anyhow::anyhow!("missing middle frame for {name}"))?
+                .save(out.join(format!("{name}.png")))?;
+            cx.update_window(h.into(), |_, w, _| w.render_to_image())??
+                .save(out.join(format!("{name}-end.png")))?;
+        }
+    }
+    Ok(())
+}
 pub fn run_mini_eq(out:PathBuf)->anyhow::Result<()> {run_kind(out,Exercise::MiniEq)}
 pub fn run_accounts(out:PathBuf)->anyhow::Result<()> {run_kind(out,Exercise::Accounts)}
 pub fn run_welcome(out:PathBuf)->anyhow::Result<()> {run_kind(out,Exercise::Welcome)}
@@ -298,6 +346,7 @@ fn run_kind(out: PathBuf, which:Exercise) -> anyhow::Result<()> {
                 if which==Exercise::Workspaces {return workspaces::exercise(h,&out,&rt,cx).await}
                 if which==Exercise::Reorder {return reorder::exercise(h,&out,cx).await}
                 if which==Exercise::Routes { return routed::exercise(h,&out,&rt,cx).await; }
+                if which==Exercise::Library {return library_slide(h,&out,cx).await}
                 check_disclosures(h, &out, cx).await?;
                 let initial = shoot(h, &out, "initial", cx).await?;
                 pointer(h, "nav-item-search", true, cx)?;

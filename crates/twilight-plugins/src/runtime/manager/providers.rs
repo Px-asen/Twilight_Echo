@@ -1,4 +1,5 @@
 use super::*;
+use crate::mv_media::RecordingCache;
 
 struct ActiveCall<'a>(&'a std::sync::Mutex<PluginHostIdleTracker>, &'a str);
 impl Drop for ActiveCall<'_> {
@@ -240,6 +241,18 @@ impl PluginManager {
         quality: &str,
         force: bool,
     ) -> Result<crate::mv_media::RecordingSource> {
+        self.resolve_recording_with_cache(plugin, provider, track, quality, force, RecordingCache::Provider).await
+    }
+
+    pub async fn resolve_recording_with_cache(
+        &self,
+        plugin: &str,
+        provider: &str,
+        track: &Value,
+        quality: &str,
+        force: bool,
+        cache: RecordingCache,
+    ) -> Result<crate::mv_media::RecordingSource> {
         let registration = self
             .list_providers_in_registration_order()
             .await
@@ -251,15 +264,20 @@ impl PluginManager {
                     && p.health.as_ref().is_none_or(|h| h["available"] != false)
             })
             .ok_or_else(|| PluginError::NotFound("音源未安装、未启用或不可用".into()))?;
+        let mut options = serde_json::json!({"quality":quality,"force":force,"_twilightSourceIdentity":true});
+        if plugin == crate::types::INTERNAL_NCM_PLUGIN_ID {
+            match cache {
+                RecordingCache::PrepareAutoMix => options["_twilightAutoMixPrepare"] = true.into(),
+                RecordingCache::Off => options["_twilightNoCache"] = true.into(),
+                RecordingCache::Provider => {}
+            }
+        }
         let raw = self
             .invoke_provider(
                 &registration.plugin_id,
                 &registration.id,
                 "getPlaybackUrl",
-                &[
-                    track.clone(),
-                    serde_json::json!({"quality":quality,"force":force,"_twilightSourceIdentity":true}),
-                ],
+                &[track.clone(), options],
                 None,
             )
             .await?;

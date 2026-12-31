@@ -2168,16 +2168,16 @@ function playbackIdentityResult(source, originSource, item, options, expiresAt) 
     }
   }
 }
-function rememberStreamUrl(cacheKey, url, songId, fileName, item = {}, prepare = false) {
+function rememberStreamUrl(cacheKey, url, songId, fileName, item, quality, scheduleCache) {
   const ttl =
     Number(item.expi) > 0
       ? Math.min(STREAM_URL_CACHE_TTL_MS, Number(item.expi) * 1000)
       : STREAM_URL_CACHE_TTL_MS
-  const entry = { url, expiresAt: Date.now() + ttl, item }
+  const entry = { url, expiresAt: Date.now() + ttl, item, quality }
   streamUrlCache.set(cacheKey, entry)
-  if (!prepare)
+  if (scheduleCache)
     void ncmApi
-      .cacheSong(songId, url, fileName)
+      .cacheSong(songId, url, fileName, { quality })
       .then((cachedPath) => {
         if (cachedPath && streamUrlCache.get(cacheKey) === entry) entry.cachedPath = cachedPath
       })
@@ -2186,13 +2186,14 @@ function rememberStreamUrl(cacheKey, url, songId, fileName, item = {}, prepare =
 }
 
 async function prepareStreamEntry(entry, songId, fileName, options, requestContext) {
-  if (options?._twilightAutoMixPrepare === true && ncmApi.prepareAutoMixSong) {
+  if (!options?._twilightNoCache && options?._twilightAutoMixPrepare === true && ncmApi.prepareAutoMixSong) {
     try {
       const cachedPath = await ncmApi.prepareAutoMixSong(
         songId,
         entry.url,
         fileName,
         {
+          quality: entry.quality,
           expiresAt: entry.expiresAt,
           expectedBytes: Number(entry.item?.size) > 0 ? Number(entry.item.size) : null
         },
@@ -2222,8 +2223,9 @@ async function finalizeAuthorizedStream(
   options,
   requestContext
 ) {
-  const prepare = options?._twilightAutoMixPrepare === true
-  if (!prepare && typeof ncmApi.resolveCachedSong === 'function') {
+  const quality = normalizePlaybackQuality(options?.quality)
+  const scheduleCache = !options?._twilightNoCache && options?._twilightAutoMixPrepare !== true
+  if (scheduleCache && typeof ncmApi.resolveCachedSong === 'function') {
     let verifiedCachedPath = null
     try {
       const formatHint = normalizeNcmFormat(item?.type ?? item?.encodeType ?? item?.format)
@@ -2234,6 +2236,7 @@ async function finalizeAuthorizedStream(
             ? `${songId}.${formatHint}`
             : fileName
       verifiedCachedPath = await ncmApi.resolveCachedSong(songId, url, resolvedFileName, {
+        quality,
         expectedBytes: Number(item?.size) > 0 ? Number(item.size) : null
       })
     } catch {
@@ -2241,12 +2244,12 @@ async function finalizeAuthorizedStream(
     }
     throwIfRequestAborted(requestContext)
     if (verifiedCachedPath) {
-      const entry = rememberStreamUrl(cacheKey, url, songId, fileName, item, true)
+      const entry = rememberStreamUrl(cacheKey, url, songId, fileName, item, quality, false)
       entry.cachedPath = verifiedCachedPath
       return playbackIdentityResult(verifiedCachedPath, url, item, options, entry.expiresAt)
     }
   }
-  const entry = rememberStreamUrl(cacheKey, url, songId, fileName, item, prepare)
+  const entry = rememberStreamUrl(cacheKey, url, songId, fileName, item, quality, scheduleCache)
   return prepareStreamEntry(entry, songId, fileName, options, requestContext)
 }
 
@@ -2257,15 +2260,15 @@ async function getPlaybackUrl(track, options = {}, requestContext) {
   const quality = normalizePlaybackQuality(options?.quality)
   const cacheKey = `${songId}:${quality}`
 
-  const cachedStreamEntry = force ? null : streamUrlCache.get(cacheKey)
+  const cachedStreamEntry = force || options?._twilightNoCache ? null : streamUrlCache.get(cacheKey)
   if (cachedStreamEntry) {
     if (cachedStreamEntry.expiresAt > Date.now()) {
       // Cache clearing, capacity eviction, or a cache-root change can remove a
       // downloaded file while this URL entry is still fresh. Keep the signed
       // stream URL and only reuse the exact managed file that still exists.
-      if (cachedStreamEntry.cachedPath) {
+      if (cachedStreamEntry.cachedPath && !options?._twilightNoCache) {
         try {
-          const cachedPath = await ncmApi.getCachedSong(songId)
+          const cachedPath = await ncmApi.getCachedSong(songId, quality, cachedStreamEntry.url)
           if (cachedPath === cachedStreamEntry.cachedPath)
             return playbackIdentityResult(
               cachedPath,

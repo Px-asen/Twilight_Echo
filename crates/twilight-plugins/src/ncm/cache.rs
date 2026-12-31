@@ -178,9 +178,10 @@ impl NcmSongCache {
         }
         fs::create_dir_all(&self.cache_dir)?;
         let (key, dest_path) = self.target_path_for(track_id, quality, url);
+        let secure = Url::parse(url).ok().as_ref().and_then(crate::mv_media::secure_ncm_audio);
         let resp = http
             .open_safe_stream(
-                url,
+                secure.as_ref().map_or(url, Url::as_str),
                 SafeFetchOptions {
                     allow_loopback_http: self.allow_loopback_http,
                     max_bytes: MAX_CACHED_SONG_BYTES as usize,

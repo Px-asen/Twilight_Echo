@@ -2177,9 +2177,11 @@ async fn execute_reverse_host_op(
             if state.ctx.manifest.id != INTERNAL_NCM_PLUGIN_ID {
                 return Ok(json!({ "error": "ncm song cache requires internal.ncm privilege" }));
             }
-            let cache = NcmSongCache::new(state.ctx.data_dir.join("song-cache"))
-                .with_allow_loopback_http(state.ctx.allow_loopback_http);
             let gw = &state.ctx.ncm_gateway;
+            let cache = gw.song_cache.clone().unwrap_or_else(|| {
+                NcmSongCache::new(state.ctx.data_dir.join("song-cache"))
+                    .with_allow_loopback_http(state.ctx.allow_loopback_http)
+            });
             let out = match op.as_str() {
                 "get" => {
                     let path = cache
