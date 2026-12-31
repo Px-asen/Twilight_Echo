@@ -82,13 +82,14 @@ impl TwilightRuntime {
             service.shutdown().await;
         }
         let _ = self.podcast_shutdown.send(true);
-        let tasks = [
-            self.podcast_scheduler.lock().take(),
-            self.scrobble_watch.lock().take(),
-        ];
-        for task in tasks.into_iter().flatten() {
+        let podcast = self.podcast_scheduler.lock().take();
+        if let Some(task) = podcast {
             task.abort();
             let _ = task.await;
+        }
+        let listening = self.scrobble_watch.lock().take();
+        if let Some(watch) = listening {
+            watch.finish().await;
         }
         self.downloads.shutdown().await;
         let observer = self.metadata_watch.lock().take();

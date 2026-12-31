@@ -280,13 +280,14 @@ async fn gateway_cloud_cache_and_listening_sync_end_to_end_over_loopback() {
                         ("200 OK", json!({ "code": 200 }).to_string().into_bytes())
                     } else if first_line.contains("/api/clientlog/encrypt/upload") {
                         let body_s = String::from_utf8_lossy(body_slice);
-                        if let Some(pos) = body_s.find("filename=\"") {
-                            let rest = &body_s[pos + 10..];
-                            let fname = rest.split('"').next().unwrap_or("");
-                            log_files.lock().await.push(fname.to_string());
-                        }
+                        let fname = body_s.split_once("filename=\"").unwrap().1
+                            .split('"').next().unwrap();
+                        let mut files = log_files.lock().await;
+                        files.push(fname.to_string());
                         assert!(body_slice.windows(4).any(|w| w == b"NCBL"));
-                        ("200 OK", json!({ "code": 200 }).to_string().into_bytes())
+                        let status = if files.len() == 3 { "503 Service Unavailable" } else { "200 OK" };
+                        let receipt = json!({ "code": 200, "data":{"successfiles":[fname]} });
+                        (status, receipt.to_string().into_bytes())
                     } else if first_line.contains("/cdn/slow.flac") {
                         tokio::time::sleep(Duration::from_millis(350)).await;
                         ("200 OK", b"SLOW-AUDIO-DATA".to_vec())
@@ -358,8 +359,14 @@ async fn gateway_cloud_cache_and_listening_sync_end_to_end_over_loopback() {
     assert_eq!(scrobble.body["code"], 200);
     let uploads = uploaded_log_files.lock().await.clone();
     assert_eq!(uploads.len(), 2);
-    assert!(uploads[0].ends_with("_plv.ncbl"));
-    assert!(uploads[1].ends_with("_pld.ncbl"));
+    assert!(uploads.iter().all(|name| name.starts_with("op_")));
+    assert_ne!(uploads[0], uploads[1]);
+    let unavailable = gw.invoke(
+        "/scrobble/v1",
+        &json!({"id": "12345", "time": 53, "cookie": "MUSIC_U=fixture"}),
+    ).await.unwrap_err();
+    assert!(unavailable.to_string().contains("HTTP 503"));
+    assert_eq!(uploaded_log_files.lock().await.len(), 3, "do not send PLD after a failed PLV");
 
     // Cloud Drive Upload end-to-end
     let tmp = TempDir::new().unwrap();

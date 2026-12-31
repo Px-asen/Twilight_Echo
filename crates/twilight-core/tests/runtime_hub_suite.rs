@@ -758,11 +758,9 @@ async fn runtime_ncm_provider_qr_lyrics_priority_and_listening_sync() {
                     .to_string()
                 } else if target.contains("/api/clientlog/encrypt/upload") {
                     let s = String::from_utf8_lossy(&body);
-                    if let Some(pos) = s.find("filename=\"") {
-                        let name = s[pos + 10..].split('"').next().unwrap_or("");
-                        scrobble.lock().push(name.to_string());
-                    }
-                    json!({ "code": 200 }).to_string()
+                    let name = s.split_once("filename=\"").unwrap().1.split('"').next().unwrap();
+                    scrobble.lock().push(name.to_string());
+                    json!({ "code": 200, "data": { "successfiles": [name] } }).to_string()
                 } else {
                     json!({ "code": 200 }).to_string()
                 };
@@ -909,8 +907,8 @@ async fn runtime_ncm_provider_qr_lyrics_priority_and_listening_sync() {
     assert!(ok_res.accepted);
     let uploaded = scrobble_parts.lock().clone();
     assert_eq!(uploaded.len(), 2);
-    assert!(uploaded[0].ends_with("_plv.ncbl"));
-    assert!(uploaded[1].ends_with("_pld.ncbl"));
+    assert!(uploaded.iter().all(|name| name.starts_with("op_")));
+    assert_ne!(uploaded[0], uploaded[1]);
 
     let dup_res = rt
         .report_ncm_listening(

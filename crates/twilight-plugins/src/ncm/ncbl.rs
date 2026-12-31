@@ -7,7 +7,7 @@ use chacha20::cipher::{KeyIvInit, StreamCipher, StreamCipherSeek};
 use num_bigint::BigUint;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 pub const NCBL_MAGIC: &[u8; 4] = b"NCBL";
@@ -144,7 +144,8 @@ pub fn encode_ncbl_v3(
     out.extend_from_slice(&key_b);
     out.extend_from_slice(&base_seq.to_le_bytes());
     out.extend_from_slice(&last_seq.to_le_bytes());
-    out.extend_from_slice(&(trailing.len() as u32).to_le_bytes());
+    // NCBL v3 counts the full frame stream including each six-byte frame header.
+    out.extend_from_slice(&(body_frames.len() as u32).to_le_bytes());
     debug_assert_eq!(out.len(), NCBL_HEADER_LEN);
 
     out.extend_from_slice(&meta_block);
@@ -182,10 +183,10 @@ pub fn decode_ncbl_v3_with_key_a(blob: &[u8], key_a: &[u8; 32]) -> Result<NcblDe
     let key_b: [u8; 32] = blob[26..58].try_into().unwrap();
     let base_seq = u32::from_le_bytes(blob[58..62].try_into().unwrap());
     let last_seq = u32::from_le_bytes(blob[62..66].try_into().unwrap());
-    let trailing_len = u32::from_le_bytes(blob[66..70].try_into().unwrap()) as usize;
+    let frame_bytes = u32::from_le_bytes(blob[66..70].try_into().unwrap()) as usize;
 
-    if data_offset < NCBL_HEADER_LEN || data_offset > blob.len().saturating_sub(trailing_len) {
-        return Err(PluginError::InvalidInput("invalid NCBL data_offset".into()));
+    if data_offset < NCBL_HEADER_LEN || data_offset > blob.len() || last_seq < base_seq {
+        return Err(PluginError::InvalidInput("invalid NCBL frame range".into()));
     }
     let mut nonce = [0u8; 12];
     nonce.copy_from_slice(&uuid_bytes[..12]);
@@ -221,20 +222,19 @@ pub fn decode_ncbl_v3_with_key_a(blob: &[u8], key_a: &[u8; 32]) -> Result<NcblDe
         ));
     }
 
-    let body_end = blob.len().saturating_sub(trailing_len);
     let mut pos = data_offset;
     let mut compressed = Vec::new();
-    while pos < body_end {
-        if pos + 6 > body_end {
+    for seq in base_seq..=last_seq {
+        if pos + 6 > blob.len() {
             return Err(PluginError::InvalidInput(
                 "truncated NCBL frame header".into(),
             ));
         }
         let frame_len = u16::from_le_bytes(blob[pos..pos + 2].try_into().unwrap()) as usize;
         pos += 2;
-        let _seq = u32::from_le_bytes(blob[pos..pos + 4].try_into().unwrap());
+        let actual = u32::from_le_bytes(blob[pos..pos + 4].try_into().unwrap());
         pos += 4;
-        if pos + frame_len > body_end {
+        if actual != seq || pos + frame_len > blob.len() {
             return Err(PluginError::InvalidInput(
                 "truncated NCBL frame payload".into(),
             ));
@@ -245,6 +245,12 @@ pub fn decode_ncbl_v3_with_key_a(blob: &[u8], key_a: &[u8; 32]) -> Result<NcblDe
         pos += frame_len;
     }
 
+    // Older local encoders stored the optional suffix length instead.
+    if frame_bytes != pos - data_offset && frame_bytes != blob.len() - pos {
+        return Err(PluginError::InvalidInput(
+            "invalid NCBL frame length".into(),
+        ));
+    }
     let decompressed = zstd::bulk::decompress(&compressed, 16 * 1024 * 1024)
         .map_err(|e| PluginError::InvalidInput(format!("NCBL zstd decompress failed: {e}")))?;
     let records_ndjson = String::from_utf8(decompressed)
@@ -282,60 +288,62 @@ pub struct ScrobbleNcblRequest {
 pub fn build_scrobble_ncbl_pair(
     req: &ScrobbleNcblRequest,
 ) -> Result<(NcblBuildResult, NcblBuildResult)> {
-    let meta = build_ncbl_meta_json(req);
-    let play_uuid = Uuid::new_v4().simple().to_string();
-
-    let mut plv_record = Map::new();
-    plv_record.insert("action".into(), Value::String("play".into()));
-    plv_record.insert(
-        "json".into(),
-        serde_json::json!({
-            "id": req.song_id,
-            "type": "song",
-            "source": req.source_type,
-            "sourceid": req.source_id,
-            "uuid": play_uuid,
-            "time": req.played_seconds,
-            "end": req.end_action,
-            "bitrate": req.bitrate,
-        }),
-    );
-    plv_record.insert("time".into(), Value::from(req.timestamp_ms));
-    let plv_ndjson = format!("{}\n", serde_json::to_string(&Value::Object(plv_record))?);
-
-    let mut pld_record = Map::new();
-    pld_record.insert("action".into(), Value::String("playduration".into()));
-    pld_record.insert(
-        "json".into(),
-        serde_json::json!({
-            "id": req.song_id,
-            "type": "song",
-            "duration": req.played_seconds,
-            "source": req.source_type,
-            "sourceid": req.source_id,
-            "uuid": play_uuid,
-        }),
-    );
-    pld_record.insert("time".into(), Value::from(req.timestamp_ms));
-    let pld_ndjson = format!("{}\n", serde_json::to_string(&Value::Object(pld_record))?);
-
-    let plv_name = format!("ncmlog_{}_plv.ncbl", req.timestamp_ms);
-    let pld_name = format!("ncmlog_{}_pld.ncbl", req.timestamp_ms);
-
-    let plv = encode_ncbl_v3(plv_name, &meta, &plv_ndjson, 1, &[], None)?;
-    let pld = encode_ncbl_v3(pld_name, &meta, &pld_ndjson, 1, &[], None)?;
-    Ok((plv, pld))
+    build_listening_logs(req, req.played_seconds, "exhigh", json!({}))
 }
 
-fn build_ncbl_meta_json(req: &ScrobbleNcblRequest) -> String {
-    serde_json::json!({
-        "os": req.os,
-        "appver": req.app_ver,
-        "deviceId": req.device_id,
-        "uid": req.user_id,
-        "time": req.timestamp_ms,
-    })
-    .to_string()
+/// The authenticated gateway supplies the full track duration and PC log context.
+/// Keep the standalone encoder usable for callers with only a playback sample.
+pub(super) fn build_listening_logs(
+    req: &ScrobbleNcblRequest,
+    total: u64,
+    level: &str,
+    mut meta: Value,
+) -> Result<(NcblBuildResult, NcblBuildResult)> {
+    meta["os"] = json!(req.os);
+    meta["appver"] = json!(req.app_ver);
+    meta["deviceId"] = json!(req.device_id);
+    if !req.user_id.is_empty() {
+        meta["uid"] = json!(req.user_id);
+    }
+    let mut event = json!({
+        "id": req.song_id,
+        "type": "song",
+        "source": req.source_type,
+        "sourceId": req.source_id,
+        "sourcetype": "track",
+        "resource_time": total,
+        "bitrate": req.bitrate,
+        "bitrate_level": level,
+        "channel": meta["channel"].as_str().unwrap_or("netease"),
+        "status": "front",
+        "is_listentogether": 0,
+        "is_heart": 0,
+        "app_mode": 2,
+    });
+    let meta = meta.to_string();
+    let encode = |action: &str, data: &Value| {
+        let record = format!("{}\x01{action}\x01{data}", req.timestamp_ms / 1000);
+        let name = format!(
+            "op_{}_0_{}",
+            10000 + rand::random::<u32>() % 90000,
+            rand::random::<u32>().max(1)
+        );
+        encode_ncbl_v3(
+            name,
+            &meta,
+            &record,
+            rand::random::<u16>().into(),
+            &[],
+            None,
+        )
+    };
+    let plv = encode("_plv", &event)?;
+    let played = req.played_seconds.min(total);
+    event["app_mode"] = json!(1);
+    event["time"] = json!(played);
+    event["realtime"] = json!(played);
+    event["end"] = json!(req.end_action);
+    Ok((plv, encode("_pld", &event)?))
 }
 
 /// Builds a `multipart/form-data` request body wrapping a single NCBL file upload (`field = "file"`).
@@ -343,11 +351,57 @@ pub fn build_ncbl_multipart_body(boundary: &str, file_name: &str, bytes: &[u8]) 
     let mut body = Vec::with_capacity(bytes.len() + 256);
     body.extend_from_slice(
         format!(
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{file_name}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{file_name}\"\r\nContent-Type: multipart/form-data\r\n\r\n"
         )
         .as_bytes(),
     );
     body.extend_from_slice(bytes);
     body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
     body
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn listening_log_frames_match_pc_events_and_keep_total_separate_from_elapsed() {
+        let req = ScrobbleNcblRequest {
+            song_id: "3001".into(),
+            source_id: "42".into(),
+            source_type: "list".into(),
+            played_seconds: 37,
+            device_id: "test-device".into(),
+            os: "pc".into(),
+            app_ver: "3.1.3.203419".into(),
+            user_id: "8848".into(),
+            timestamp_ms: 1_700_000_123_456,
+            end_action: "interrupt".into(),
+            bitrate: 320,
+        };
+        let (plv, pld) = build_listening_logs(&req, 180, "lossless", json!({})).unwrap();
+        for (file, action) in [(plv, "_plv"), (pld, "_pld")] {
+            let start = u16::from_le_bytes(file.bytes[8..10].try_into().unwrap()) as usize;
+            let size = u32::from_le_bytes(file.bytes[66..70].try_into().unwrap()) as usize;
+            assert_eq!(size, file.bytes.len() - start);
+            let decoded = decode_ncbl_v3_with_key_a(&file.bytes, &file.key_a).unwrap();
+            let meta: Value = serde_json::from_str(&decoded.meta_json).unwrap();
+            assert_eq!(meta["uid"], "8848");
+            let prefix = format!("1700000123\x01{action}\x01");
+            let event: Value =
+                serde_json::from_str(decoded.records_ndjson.strip_prefix(&prefix).unwrap())
+                    .unwrap();
+            assert_eq!(event["id"], "3001");
+            assert_eq!(event["resource_time"], 180);
+            assert_eq!(event["sourceId"], "42");
+            assert_eq!(event["bitrate_level"], "lossless");
+            if action == "_pld" {
+                assert_eq!(event["time"], 37);
+                assert_eq!(event["realtime"], 37);
+                assert_eq!(event["end"], "interrupt");
+            } else {
+                assert!(event.get("time").is_none());
+            }
+        }
+    }
 }

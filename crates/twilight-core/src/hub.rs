@@ -417,7 +417,7 @@ pub struct TwilightRuntime {
     podcast_scheduler: parking_lot::Mutex<Option<tokio::task::JoinHandle<()>>>,
     podcast_progress: Arc<podcast_progress::Observer>,
     podcast_shutdown: tokio::sync::watch::Sender<bool>,
-    scrobble_watch: parking_lot::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    scrobble_watch: parking_lot::Mutex<Option<listening_sync::ScrobbleWatch>>,
     scrobble_status: SyncRwLock<ListeningSyncLiveStatus>,
     metadata_provider_epochs: SyncMutex<HashMap<String, u64>>,
     config: TwilightRuntimeConfig,

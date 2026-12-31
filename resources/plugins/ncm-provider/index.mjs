@@ -3559,11 +3559,14 @@ async function reportListening(report, requestContext) {
     }
     const path = appendQueryParams('/scrobble/v1', {
       id: report.id,
+      uid: report.accountId,
       time: Math.floor(report.time),
       total: report.total,
       name: String(report.name || '').slice(0, 200),
       artist: String(report.artist || '').slice(0, 200),
       ...(report.sourceid ? { sourceid: report.sourceid } : {}),
+      ...(report.type && report.type !== 'song' ? { source: report.type } : {}),
+      ...(report.end ? { end: report.end } : {}),
       ...(report.level ? { level: report.level } : {}),
       ...(report.bitrate ? { bitrate: report.bitrate } : {}),
       // The gateway caches GET responses; every listening attempt needs its own key.
@@ -3571,7 +3574,7 @@ async function reportListening(report, requestContext) {
       reportId: requestContext?.idempotencyKey || `${Date.now()}-${Math.random()}`
     })
     const result = await request(path, cookie, requestContext)
-    // Upstream can return code 200 with PLV/PLD failure text. Require both receipts.
+    // The native gateway only returns success after both files were acknowledged.
     if (result.code !== 200 || result.data !== 'scrobble_v1 上报成功' ||
         !result.details?.plv?.fileName || !result.details?.pld?.fileName) {
       throw new Error(result.msg || '网易云未确认完整听歌记录；为避免重复，本次不自动重试')
