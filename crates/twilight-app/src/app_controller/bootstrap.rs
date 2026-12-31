@@ -211,7 +211,7 @@ impl TwilightDesktopApp {
                 .unwrap_or_default(),
             audio_presentation_suspended: false,
             spectrum_lease_active: false,
-            spectrum_presented: false,
+            spectrum_presented: None,
             observed_output_stage: None,
             last_output_stage_poll: None,
             cast_playback_info: None,

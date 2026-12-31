@@ -392,7 +392,22 @@ impl TwilightDesktopApp {
                 .last_cast_info_poll
                 .is_none_or(|last| now.duration_since(last) >= Duration::from_millis(500));
         let sampling = spectrum_mode != audio_presentation::SpectrumMode::Off;
-        if !sampling && std::mem::take(&mut self.spectrum_presented) {
+        let occurrence = sampling
+            .then(|| self.shell.read(cx).model.queue.selected_entry_id.clone())
+            .flatten();
+        let clock_epoch = playback.map(|state| state.clock.epoch).or_else(|| {
+            rt.app().playback().try_visualization_epoch(occurrence.as_deref()?)
+        });
+        let demand = audio_presentation::Demand {
+            spectrum: spectrum_mode,
+            occurrence,
+            clock_epoch,
+        };
+        if self.spectrum_presented.as_ref().is_some_and(|last| {
+            !sampling || last.occurrence != demand.occurrence
+                || (clock_epoch.is_some() && last.clock_epoch != clock_epoch)
+        }) {
+            self.spectrum_presented = None;
             self.island_spectrum_analyzer = None;
             self.last_island_spectrum_at = None;
             self.island_wave_energies = [0.; 6];
@@ -411,15 +426,6 @@ impl TwilightDesktopApp {
                 }
             });
         }
-        let demand = audio_presentation::Demand {
-            spectrum: spectrum_mode,
-            occurrence: if sampling {
-                self.shell.read(cx).model.queue.selected_entry_id.clone()
-            } else {
-                None
-            },
-            clock_epoch: playback.map(|state| state.clock.epoch),
-        };
         let sample = self
             .audio_presentation
             .as_mut()
@@ -433,12 +439,15 @@ impl TwilightDesktopApp {
             if casting && sample.polled_cast {
                 self.cast_playback_info = sample.cast_playback_info;
             }
-            if playback.is_some() && sample.demand == demand {
+            if clock_epoch.is_some() && sample.demand == demand {
                 spectrum = sample.spectrum;
+                if spectrum.is_some() {
+                    self.spectrum_presented = Some(sample.demand);
+                }
             }
         }
         if !self.audio_presentation_suspended
-            && ((sampling && playback.is_some())
+            && ((sampling && clock_epoch.is_some())
                 || (!sampling && self.spectrum_lease_active)
                 || poll_stage
                 || poll_cast)
@@ -456,7 +465,6 @@ impl TwilightDesktopApp {
             }
         }
         if let Some(vis) = spectrum {
-            self.spectrum_presented = true;
             let full_spectrum: Vec<f32> = vis.spectrum.iter().map(|&v| v as f32).collect();
             let spec: Vec<f32> = if full_spectrum.len() > 256 {
                 (0..256)

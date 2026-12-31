@@ -490,7 +490,7 @@ pub struct TwilightDesktopApp {
     audio_lane: Arc<audio_commands::AudioLane>,
     audio_presentation_suspended: bool,
     spectrum_lease_active: bool,
-    spectrum_presented: bool,
+    spectrum_presented: Option<audio_presentation::Demand>,
     observed_output_stage: Option<OutputStageStatus>,
     last_output_stage_poll: Option<Instant>,
     cast_playback_info: Option<PlaybackInfo>,

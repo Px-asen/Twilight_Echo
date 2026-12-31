@@ -377,6 +377,50 @@ fn context_queue_insert_replaces_lookahead_without_restarting_native_audio() {
 }
 
 #[test]
+fn explicit_play_after_a_queue_advance_keeps_the_clock_and_successor() {
+    let dir = tempfile::tempdir().unwrap();
+    let entries: Vec<_> = (0..3)
+        .map(|i| {
+            let source = dir.path().join(format!("track-{i}.wav"));
+            wav(&source, 3);
+            QueueInsertItem {
+                track_id: format!("track-{i}"),
+                snapshot_json: Some(serde_json::json!({"source":source,"duration":3}).to_string()),
+            }
+        })
+        .collect();
+    let engine = Arc::new(Engine::new().unwrap());
+    let core = AppCore::bootstrap(AppCorePaths::isolated(dir.path()), Some(engine.clone()), false)
+        .unwrap();
+    let playback = core.playback();
+    playback.load_tracks(&entries, 0, PlaybackOrderMode::Sequential, "test", true).unwrap();
+    let first = engine.playback_info().unwrap();
+    // Reproduce the cursor left by an EOF between loading the new queue and Play.
+    engine.select_queue_index(1).unwrap();
+    engine.play(&first.source, 0.).unwrap();
+    let start = Instant::now();
+    loop {
+        let state = playback.tick_shared(now()).unwrap();
+        let native = engine.playback_info().unwrap();
+        assert_eq!(state.clock.state, PlaybackTransportState::Playing,
+            "native {:?} at {:.3}s (index {}), clock at {:.3}s",
+            native.state, native.position, native.queue_index, state.clock.position);
+        if start.elapsed() >= Duration::from_millis(1800) {
+            assert_eq!(native.queue_index, 0);
+            assert_eq!(native.upcoming_queue_index, 1);
+            assert_eq!(state.clock.track_id, "track-0");
+            assert!(native.position > 1.5 && (state.clock.position - native.position).abs() < 0.3);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    playback.pause().unwrap();
+    assert_eq!(playback.tick_shared(now()).unwrap().clock.state, PlaybackTransportState::Paused);
+    playback.stop().unwrap();
+    core.shutdown().unwrap();
+}
+
+#[test]
 fn native_progress_and_occurrences_advance_without_restarting_the_current_stream() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("same.wav");

@@ -1,5 +1,44 @@
 use super::*;
 
+#[test]
+fn visualization_epoch_tracks_the_playing_occurrence_during_transport_poll() {
+    let dir = tempfile::tempdir().unwrap();
+    let playback = PlaybackCoordinator::new(
+        TwilightDb::open_in_memory().unwrap(),
+        None,
+        PlaybackWorkspacePersistence::new(
+            dir.path().join("session.json"),
+            dir.path().join("workspace.json"),
+        ),
+        &AppSettings::default(),
+    )
+    .unwrap();
+    let entries: Vec<_> = (0..2)
+        .map(|_| QueueInsertItem {
+            track_id: "same-track".into(),
+            snapshot_json: Some(r#"{"source":"same.wav","duration":60}"#.into()),
+        })
+        .collect();
+    let first = playback
+        .load_tracks(&entries, 0, PlaybackOrderMode::Sequential, "test", true)
+        .unwrap();
+    let id = first.window.unwrap().current.unwrap().entry_id;
+    let poll = playback.transport_serial.lock();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            assert!(playback.try_shared_snapshot().is_none());
+            assert_eq!(playback.try_visualization_epoch(&id), Some(first.clock.epoch));
+        });
+    });
+    drop(poll);
+    let second = playback.next(true).unwrap();
+    let next = second.window.unwrap().current.unwrap().entry_id;
+    assert_eq!(playback.try_visualization_epoch(&id), None);
+    assert_eq!(playback.try_visualization_epoch(&next), Some(second.clock.epoch));
+    playback.pause().unwrap();
+    assert_eq!(playback.try_visualization_epoch(&next), None);
+}
+
 impl PlaybackCoordinator {
     /// Reads current coordinator state snapshot.
     pub fn snapshot(&self) -> PlaybackCoordinatorState {
@@ -29,6 +68,22 @@ impl PlaybackCoordinator {
     pub fn try_shared_snapshot(&self) -> Option<Arc<PlaybackCoordinatorState>> {
         let _transport = self.transport_serial.try_lock()?;
         Some(self.shared_snapshot())
+    }
+
+    /// A native poll can hold the transport across IPC. The visualization tap
+    /// only needs to verify that the visible occurrence is still playing.
+    pub fn try_visualization_epoch(&self, entry_id: &str) -> Option<u64> {
+        if self.is_managed_cast() || self.opening.try_lock()?.is_some() {
+            return None;
+        }
+        let queue = self.maintainer.try_lock()?;
+        let current = queue.as_ref()?.current_window()?.current.as_ref()?;
+        let clock = self.clock.try_lock()?;
+        let sample = clock.snapshot();
+        (current.entry_id == entry_id
+            && current.track_id == sample.track_id
+            && sample.state == PlaybackTransportState::Playing)
+            .then_some(sample.epoch)
     }
 
     /// The chosen playback order. Unlike a full snapshot, this never waits for a switch.

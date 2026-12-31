@@ -585,10 +585,13 @@ std::optional<int> QueueManager::upcomingIndex() const {
   return index;
 }
 
-std::optional<QueueItem> QueueManager::findBySource(const std::string& source) const {
+std::optional<QueueItem> QueueManager::selectBySource(const std::string& source) {
   if (source.empty()) return std::nullopt;
-  for (const auto& item : items_) {
-    if (item.source == source) return item;
+  for (size_t i = 0; i < items_.size(); ++i) {
+    if (items_[i].source == source) {
+      setCurrentIndex(static_cast<int>(i));
+      return items_[i];
+    }
   }
   return std::nullopt;
 }
