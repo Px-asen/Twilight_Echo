@@ -784,10 +784,12 @@ impl Render for AppShellView {
         } else { 0. };
         let curve = vars.and_then(|v| v.get("--te-ease-soft")).filter(|s| !s.contains("var("))
             .map(|s| twilight_ui::parse_css_easing(s)).unwrap_or(twilight_ui::CubicBezier { x1:0.22,y1:1.,x2:0.36,y2:1. });
-        let sliding = self.sidebar_motion.slide.step(menu_open, now, duration_ms, curve);
+        let frame_time = self.sidebar_motion.frame_time.clone();
+        let slide_time = self.sidebar_motion.sample_time(now);
+        let sliding = self.sidebar_motion.slide.step(menu_open, slide_time, duration_ms, curve);
         let fade_labels=ordinary_navigation && self.model.preset_id==BuiltInThemePresetId::TwilightEchoDefault
             && active_theme.as_deref().is_none_or(|theme|theme.workshop_runtime.is_none());
-        let fading=self.sidebar_motion.labels.step(menu_open, now, if full && fade_labels {200.} else {0.},
+        let fading=self.sidebar_motion.labels.step(menu_open, slide_time, if full && fade_labels {200.} else {0.},
             twilight_ui::CubicBezier {x1:0.25,y1:0.1,x2:0.25,y2:1.});
         let label_alpha=self.sidebar_motion.labels.position;
         if sliding || fading { window.request_animation_frame(); }
@@ -922,6 +924,7 @@ impl Render for AppShellView {
             // The volume and HiFi panels occlude the shell, so its own `on_mouse_move` goes
             // quiet as soon as a drag is over them. Follow the pointer across the whole window.
             .child(gpui::canvas(|_, _, _| (), move |_, _, w, _| {
+                frame_time.take();
                 w.on_mouse_event(move |ev: &gpui::MouseMoveEvent, phase, w, _cx| {
                     if !phase.bubble() {
                         return;
