@@ -86,6 +86,38 @@ pub enum MaximizeBehavior {
     Fullscreen,
 }
 
+#[derive(Debug, PartialEq)]
+enum CaptionPress {
+    Move,
+    ToggleFullscreen,
+}
+
+fn macos_caption_press(click_count: usize, fullscreen: bool) -> Option<CaptionPress> {
+    match click_count {
+        1 if !fullscreen => Some(CaptionPress::Move),
+        2 => Some(CaptionPress::ToggleFullscreen),
+        _ => None,
+    }
+}
+
+/// Apply only to empty space in a main-window caption, never to its controls.
+pub fn caption_drag_area<E: InteractiveElement>(area: E) -> E {
+    // GPUI's macOS backend ignores Drag hit tests. With app_owns_titlebar_drag
+    // enabled, AppKit needs the current mouse-down event to start a native move.
+    let area = area.window_control_area(WindowControlArea::Drag);
+    if !cfg!(target_os = "macos") {
+        return area;
+    }
+    area.on_mouse_down(gpui::MouseButton::Left, |event, window, cx| {
+        match macos_caption_press(event.click_count, window.is_fullscreen()) {
+            Some(CaptionPress::Move) => window.start_window_move(),
+            Some(CaptionPress::ToggleFullscreen) => window.toggle_fullscreen(),
+            None => return,
+        }
+        cx.stop_propagation();
+    })
+}
+
 /// Semantic identity of every button/indicator laid out inside `TitleBar`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TitleBarItemKind {
@@ -1019,7 +1051,7 @@ pub fn render_title_bar_with_theme(
             .id("tb-drag-region")
             .flex_1()
             .h_full()
-            .when(!preview, |d| d.window_control_area(WindowControlArea::Drag)),
+            .when(!preview, caption_drag_area),
     );
 
     let mut controls = div()
@@ -1382,6 +1414,19 @@ pub fn render_title_bar_with_theme(
 #[cfg(test)]
 mod caption_tests {
     use super::*;
+
+    #[test]
+    fn macos_caption_double_click_toggles_once_in_either_direction() {
+        assert_eq!(macos_caption_press(1, false), Some(CaptionPress::Move));
+        assert_eq!(macos_caption_press(1, true), None);
+        for fullscreen in [false, true] {
+            assert_eq!(
+                macos_caption_press(2, fullscreen),
+                Some(CaptionPress::ToggleFullscreen)
+            );
+            assert_eq!(macos_caption_press(3, fullscreen), None);
+        }
+    }
 
     #[test]
     fn caption_inputs_track_layout_breakpoints_not_each_resize_or_sidebar_tick() {

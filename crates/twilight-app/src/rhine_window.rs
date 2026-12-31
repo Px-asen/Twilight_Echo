@@ -74,7 +74,7 @@ pub(super) fn render(tone: ArchiveTone, action: Arc<dyn Fn(Command) + Send + Syn
                 .id("rhine-host-drag")
                 .flex_1()
                 .h_full()
-                .window_control_area(WindowControlArea::Drag),
+                .map(twilight_shell::title_bar::caption_drag_area),
         );
     // macOS keeps its native traffic lights instead of custom caption controls.
     if !twilight_shell::title_bar::TITLEBAR_USES_NATIVE_WINDOW_CONTROLS {
