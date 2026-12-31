@@ -43,19 +43,21 @@ impl<'a> Line<'a> {
                 knots.push(k);
                 last = from
             }
-            let dur = (w.end_time_sec - w.time_sec) * 1000.;
+            // Untimed punctuation still occupies shaped space. Jump across it
+            // at this timestamp, or all later syllables lag by its advance.
+            let dur = (w.end_time_sec - w.time_sec).max(0.) * 1000.;
             if dur > 0. {
                 k.phase += dur / duration;
-                k.travel += w.width_px;
-                if i == 0 {
-                    k.fade += 1.5
-                }
-                if i + 1 == words.len() {
-                    k.fade += 0.5
-                }
-                knots.push(k);
-                last += dur
+                last += dur;
             }
+            k.travel += w.width_px;
+            if i == 0 {
+                k.fade += 1.5;
+            }
+            if i + 1 == words.len() {
+                k.fade += 0.5;
+            }
+            knots.push(k);
         }
         Self {
             words,
@@ -185,6 +187,63 @@ pub fn build_karaoke_line_mask_plans(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn zero_duration_punctuation_does_not_delay_the_next_syllable() {
+        let word = |time_sec, end_time_sec| Word {
+            time_sec,
+            end_time_sec,
+            width_px: 32.,
+            height_px: 40.,
+            padding_px: 8.,
+        };
+        let plain = [word(0., 1.), word(1.5, 2.5), word(2.5, 3.)];
+        let punctuated = [plain[0], word(1., 1.), word(1., 1.), plain[1], plain[2]];
+        for direction in [Dir::Ltr, Dir::Rtl] {
+            let control = build_karaoke_line_mask_plans(&plain, 0., 3., direction, 0.2);
+            let actual = build_karaoke_line_mask_plans(&punctuated, 0., 3., direction, 0.2);
+            for ms in [1500., 2000., 2450., 2750.] {
+                let expected = control[1].as_ref().unwrap().mask_offset_at_ms(ms);
+                let got = actual[3].as_ref().unwrap().mask_offset_at_ms(ms);
+                assert!(
+                    (expected - got).abs() < 1e-6,
+                    "at {ms}ms: expected {expected}, got {got}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn punctuation_jumps_at_the_shared_boundary_in_both_mask_paths() {
+        let word = |time_sec, end_time_sec, width_px| Word {
+            time_sec,
+            end_time_sec,
+            width_px,
+            height_px: 40.,
+            padding_px: 8.,
+        };
+        let words = [
+            word(10., 11., 32.),
+            word(11., 11., 12.),
+            word(11., 11., 24.),
+            word(11., 12., 32.),
+            word(12., 12., 16.),
+        ];
+        for dir in [Dir::Ltr, Dir::Rtl] {
+            let compact = build_karaoke_line_mask_plans(&words, 10., 12., dir, 0.2);
+            for i in [3, 4] {
+                let dense = build_karaoke_mask_plan(&words, i, 10., 12., dir, 0.2).unwrap();
+                for plan in [&dense, compact[i].as_ref().unwrap()] {
+                    if i == 3 {
+                        assert_eq!(plan.mask_offset_at_ms(999.).abs(), 56.);
+                        assert_eq!(plan.mask_offset_at_ms(1000.).abs(), 44.);
+                        assert_eq!(plan.mask_offset_at_ms(1500.).abs(), 28.);
+                    }
+                    assert_eq!(plan.mask_offset_at_ms(2000.), 0.);
+                }
+            }
+        }
+    }
+
     #[test]
     fn compact_masks_follow_dense_keyframes_in_both_directions() {
         for dir in [Dir::Ltr, Dir::Rtl] {
