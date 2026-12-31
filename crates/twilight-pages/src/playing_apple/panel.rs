@@ -3,7 +3,7 @@
 use super::super::stage::LyricReadState;
 use super::super::*;
 use super::icons;
-use gpui::{ClickEvent, Div, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, SharedString, Stateful, WindowControlArea};
+use gpui::{ClickEvent, Div, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, SharedString, Stateful};
 use std::time::Instant;
 use twilight_core::NowPlayingLayout;
 use twilight_gpu_fx::lyric_spring::LyricSpringParams;
@@ -230,7 +230,7 @@ pub(super) fn drag_strip(layout: &Layout) -> Div {
         .top(px(0.))
         .w(px((layout.width - 150. * layout.unit.max(0.7)).max(0.)))
         .h(px(40.))
-        .window_control_area(WindowControlArea::Drag)
+        .map(twilight_shell::title_bar::caption_drag_area)
 }
 
 fn picture(url: Option<&str>, radius: f32) -> AnyElement {

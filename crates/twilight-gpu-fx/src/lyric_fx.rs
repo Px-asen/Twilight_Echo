@@ -554,13 +554,15 @@ impl KaraokeMaskPlan {
             return 0.0;
         }
         let u = (elapsed_ms / self.duration_ms).clamp(0.0, 1.0);
-        if u <= self.keyframes[0].offset {
+        if u < self.keyframes[0].offset {
             return self.keyframes[0].mask_offset_px;
         }
+        // Repeated timestamps are instantaneous jumps across untimed glyphs.
+        // At the boundary, use the last frame at that timestamp.
         for pair in self.keyframes.windows(2) {
             let a = pair[0];
             let b = pair[1];
-            if u <= b.offset {
+            if u < b.offset {
                 let span = (b.offset - a.offset).max(1e-9);
                 let frac = (u - a.offset) / span;
                 return a.mask_offset_px + (b.mask_offset_px - a.mask_offset_px) * frac;

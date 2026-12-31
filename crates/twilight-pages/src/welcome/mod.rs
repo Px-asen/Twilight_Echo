@@ -21,7 +21,7 @@ use gpui::{
     AnyElement, App, Bounds, BoxShadow, ClickEvent, Context, ContentMask, Element, ElementId, EventEmitter,
     FocusHandle, Focusable, FontWeight, GlobalElementId, Hsla, InspectorElementId, InteractiveElement, IntoElement,
     KeyDownEvent, LayoutId, MouseButton, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Task, Window, WindowControlArea, canvas, div,
+    StatefulInteractiveElement, Styled, Task, Window, canvas, div,
     linear_color_stop, linear_gradient, point, prelude::FluentBuilder, px, rgb, svg,
 };
 use std::{
@@ -1637,7 +1637,7 @@ fn caption(w: &Window, tone: Tone, leave: f32) -> impl IntoElement {
         .id("welcome-drag")
         .flex_1()
         .h_full()
-        .window_control_area(WindowControlArea::Drag);
+        .map(twilight_shell::title_bar::caption_drag_area);
     // macOS keeps its native traffic lights; only Windows/Linux draw caption buttons here.
     #[cfg(target_os = "macos")]
     {
@@ -1646,6 +1646,7 @@ fn caption(w: &Window, tone: Tone, leave: f32) -> impl IntoElement {
     }
     #[cfg(not(target_os = "macos"))]
     {
+        use gpui::WindowControlArea;
         use twilight_shell::title_bar::TITLEBAR_CONTROL_WIDTH_PX as W;
         const MIN: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1"><path d="M2 8.5h12"/></svg>"#;
         const MAX: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1"><rect x="2.5" y="2.5" width="11" height="11"/></svg>"#;
