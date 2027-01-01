@@ -757,13 +757,14 @@ pub fn install_twilight_host_api(
         })
         .collect();
 
-    // The fixed 0.4.6 QR companion uses Node and an Electron BrowserWindow. The
-    // provider itself has a Passport flow when those methods are absent; select
-    // it before issuing any challenge, not in response to denial or an MFA result.
+    // The v6 companion and its browser assets require Node and Electron across
+    // provider versions. Omit both QR methods up front to select Passport unless
+    // the host supplies a compatible backend. Never retry a denied challenge.
     let browser_qr_companion = deps.manifest.id == QISHUI_PLUGIN_ID
-        && deps.manifest.version == "0.4.6"
-        && deps.manifest.runtime_files.as_ref().is_some_and(|files|
-            files.iter().any(|p| p == "qishui-auth-v6.cjs") && files.iter().any(|p| p == "qishui-auth-v6"));
+        && deps.manifest.runtime_files.as_ref().is_some_and(|files| {
+            files.iter().any(|p| p == "qishui-auth-v6.cjs")
+                && files.iter().any(|p| p == "qishui-auth-v6")
+        });
     let meta_json = json!({
         "apiVersion": TWILIGHT_PLUGIN_API_VERSION,
         "plugin": {
@@ -2044,8 +2045,13 @@ export default {
       name: "Qishui Test",
       capabilities: ["login"],
       async checkLogin() {
-        const qr = await ctx.twilight.qishuiAuth.getQrLogin();
-        const checked = await ctx.twilight.qishuiAuth.checkQrLogin(qr.key);
+        const auth = ctx.twilight.qishuiAuth;
+        if (auth.getQrLogin === undefined && auth.checkQrLogin === undefined) {
+          await auth.clear();
+          return { passport: true, status: await auth.getStatus() };
+        }
+        const qr = await auth.getQrLogin();
+        const checked = await auth.checkQrLogin(qr.key);
         const statusAfterQr = await ctx.twilight.qishuiAuth.getStatus();
         await ctx.twilight.qishuiAuth.clear();
         const completed = await ctx.twilight.qishuiAuth.completeCookieLogin("sessionid=manual_99", "Listener");
@@ -2060,8 +2066,6 @@ export default {
 "#,
         )
         .unwrap();
-        // Even the browser-companion release must retain the secure API when this
-        // host has explicitly installed a compatible QR backend.
         let qs_manifest: TwilightPluginManifest = serde_json::from_value(json!({
             "id": QISHUI_PLUGIN_ID,
             "name": "Qishui",
@@ -2077,15 +2081,8 @@ export default {
             "permissions": ["network"]
         }))
         .unwrap();
-        let cleared = Arc::new(AtomicUsize::new(0));
         let bridge = QishuiAuthBridge::new();
-        bridge
-            .set_qr_backend(Some(Arc::new(FakeQishuiQr {
-                cleared: Arc::clone(&cleared),
-            })))
-            .await;
-
-        let qs_inst = SandboxedPluginInstance::start_and_activate(SandboxLaunchConfig {
+        let mut qs_config = SandboxLaunchConfig {
             manifest: qs_manifest,
             plugin_root: qs_dir,
             data_dir: tmp.path().join("qs-data"),
@@ -2100,9 +2097,31 @@ export default {
             max_stack_size_bytes: 1024 * 1024,
             activation_timeout: Duration::from_secs(5),
             rpc_timeout: Duration::from_secs(5),
-        })
-        .await
-        .unwrap();
+        };
+        for version in ["0.4.6", "0.5.1"] {
+            qs_config.manifest.version = version.into();
+            let instance = SandboxedPluginInstance::start_and_activate(qs_config.clone())
+                .await
+                .unwrap();
+            let out = instance
+                .invoke_provider_method("qishui-test", "checkLogin", &[], None)
+                .await
+                .unwrap();
+            assert_eq!(out["passport"], true, "Qishui {version}");
+            assert_eq!(out["status"]["loggedIn"], false);
+            instance.shutdown().await;
+        }
+
+        // An explicitly supplied backend can handle the same browser companion.
+        let cleared = Arc::new(AtomicUsize::new(0));
+        bridge
+            .set_qr_backend(Some(Arc::new(FakeQishuiQr {
+                cleared: Arc::clone(&cleared),
+            })))
+            .await;
+        let qs_inst = SandboxedPluginInstance::start_and_activate(qs_config)
+            .await
+            .unwrap();
         let qs_out = qs_inst
             .invoke_provider_method("qishui-test", "checkLogin", &[], None)
             .await
