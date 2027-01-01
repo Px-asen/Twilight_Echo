@@ -162,11 +162,7 @@ impl AudioWorkspaceView {
                     .border_color(pal.card_border)
                     .px(px(16.))
                     .py(px(8.))
-                    .child(if self.model.eq_enabled {
-                        crate::l(locale, "已启用", "Enabled")
-                    } else {
-                        crate::l(locale, "已关闭", "Disabled")
-                    })
+                    .child(self.model.eq_status(locale))
                     .child(
                         BohrSwitch::new("rhine-graphic-eq-enabled", self.model.eq_enabled)
                             .size(BohrSwitchSize::Md)

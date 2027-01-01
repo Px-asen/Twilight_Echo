@@ -20,12 +20,7 @@ impl AudioWorkspaceView {
     ) -> gpui::Div {
         let m = &self.model;
         let active = m.active_opra_id.is_some();
-        let bypassed = !m.dsp_enabled
-            || m.direct_mode
-            || !m.eq_enabled
-            || m.nodes
-                .iter()
-                .any(|n| n.kind == DspNodeKind::Equalizer && n.bypassed);
+        let bypassed = !m.eq_live();
         let ops = &self.actions.on_eq_op;
         let action = |part: &str, label: &str, op: DspEqOp| {
             let cb = ops.clone();

@@ -1251,15 +1251,7 @@ impl AudioWorkspaceView {
             .filter(|hz| *hz > 0)
             .map(sample)
             .unwrap_or_else(|| crate::l(locale, "无输入", "No input").into());
-        let mode_text = if model.dirty {
-            crate::l(locale, "有未保存更改", "Unsaved changes")
-        } else if model.ack_revision.is_none() {
-            crate::l(locale, "等待音频引擎", "Waiting for audio engine")
-        } else if model.direct_mode || !model.dsp_enabled {
-            crate::l(locale, "Direct 直通", "Direct")
-        } else {
-            crate::l(locale, "DSP 已激活", "DSP Active")
-        };
+        let mode_text = model.dsp_status(locale);
         Facts { rate_khz, src_khz, mode_text }
     }
 
@@ -1368,7 +1360,7 @@ impl AudioWorkspaceView {
                             .child(crate::l(locale, p.zh, p.en)),
                     )
                     .when(p.tab == AudioWorkspaceTab::Equalizer, |d| {
-                        d.child(div().size(px(6.)).flex_shrink_0().rounded_full().bg(if model.eq_enabled { k.green } else { tint(k.muted, 0.4) }))
+                        d.child(div().size(px(6.)).flex_shrink_0().rounded_full().bg(if model.eq_live() { k.green } else { tint(k.muted, 0.4) }))
                     }),
             );
         }
@@ -1666,10 +1658,12 @@ impl AudioWorkspaceView {
             (k.hue, m.status_message.clone())
         } else if m.dirty {
             (k.amber, crate::l(locale, "草稿尚未应用，请在机架中保存或还原。", "Draft changes not yet applied. Save or revert in the rack.").into())
+        } else if m.ack_revision.is_none() {
+            (k.amber, m.dsp_status(locale).into())
         } else if m.direct_mode || !m.dsp_enabled {
             (k.blue, crate::l(locale, "Direct 正在旁路音效，退出直通后才能听到调整。", "Direct mode is bypassing effects; disable Direct to hear adjustments.").into())
         } else {
-            (k.green, crate::l(locale, "DSP 已启用。", "DSP enabled.").into())
+            (k.green, m.dsp_status(locale).into())
         };
         div()
             .w_full()
@@ -1754,7 +1748,7 @@ impl AudioWorkspaceView {
                     .justify_between()
                     .gap(px(12.))
                     .child(heading(k, crate::l(locale, "实时信号路径", "Live Signal Path"), None))
-                    .child(chip(k, facts.mode_text, Some(if m.dsp_enabled && !m.direct_mode { k.green } else { k.faint }))),
+                    .child(chip(k, facts.mode_text, Some(if m.dsp_live() { k.green } else { k.faint }))),
             )
             .child(flow)
     }

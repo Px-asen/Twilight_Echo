@@ -53,7 +53,7 @@ fn project(d: &Draft, m: &mut DspWorkspaceModel) {
         .nodes
         .iter()
         .find(|n| n.node_type == DspNodeType::Equalizer);
-    m.eq_enabled = eq.map_or(p.eq_enabled, |n| n.enabled);
+    m.eq_enabled = eq.is_some_and(|n| n.enabled && !n.bypassed);
     let params = eq.map(|n| &n.params);
     let mode = params
         .and_then(|v| v.get("mode"))
@@ -327,10 +327,15 @@ pub(super) fn edit(
         AppEvent::DspToggleNode(id, on) => {
             let i = locate(&id)?;
             g.nodes[i].enabled = on;
+            if g.nodes[i].node_type == DspNodeType::Equalizer {
+                p.eq_enabled = on;
+            }
         }
         AppEvent::DspRemoveNode(id) => {
             let i = locate(&id)?;
-            g.nodes.remove(i);
+            if g.nodes.remove(i).node_type == DspNodeType::Equalizer {
+                p.eq_enabled = false;
+            }
         }
         AppEvent::DspMoveNode(from, to) => {
             if from >= g.nodes.len() || to >= g.nodes.len() {
@@ -375,20 +380,17 @@ pub(super) fn edit(
                 }
             }
         }
-        AppEvent::DspToggleEq(on) => {
-            p.eq_enabled = on;
-            if on {
-                p.dsp_enabled = true;
-                p.direct_mode = false;
-                g.enabled = true;
-                g.bypass_all = false;
-            }
+        AppEvent::DspToggleEq(true) => {
+            state.enable_equalizer();
+        }
+        AppEvent::DspToggleEq(false) => {
+            p.eq_enabled = false;
             if let Some(n) = g
                 .nodes
                 .iter_mut()
                 .find(|n| n.node_type == DspNodeType::Equalizer)
             {
-                n.enabled = on;
+                n.enabled = false;
             }
         }
         AppEvent::DspSetEqMode(mode) => {
@@ -475,16 +477,7 @@ pub(super) fn edit(
                 .collect();
             p.eq_mode = if preset.mode == EqMode::Parametric { "parametric" } else { "graphic" }.into();
             p.eq_preamp = preset.preamp_db;
-            if let Some(n) = g
-                .nodes
-                .iter_mut()
-                .find(|n| n.node_type == DspNodeType::Equalizer)
-            {
-                n.params.insert("mode".into(), p.eq_mode.clone().into());
-                n.params.insert("preampDb".into(), p.eq_preamp.into());
-                n.params
-                    .insert("bands".into(), serde_json::json!(p.eq_bands));
-            }
+            state.apply_equalizer_curve(None);
         }
         _ => return Err("未知 DSP 操作".into()),
     }
@@ -852,7 +845,8 @@ impl TwilightDesktopApp {
         {
             let mut shared = self.shared.lock().unwrap_or_else(|e| e.into_inner());
             let m = &mut shared.dsp_workspace;
-            live = m.active_tab != AudioWorkspaceTab::DspRack && !d.dirty();
+            live = !d.dirty() && (m.active_tab != AudioWorkspaceTab::DspRack
+                || matches!(e, AppEvent::DspToggleEnabled(_)));
             let preset = if let AppEvent::DspApplyPreset(id) = &e {
                 Some(id.clone())
             } else {
@@ -949,6 +943,45 @@ impl TwilightDesktopApp {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn eq_from_empty_rack_uses_manual_curve_and_reuses_the_node() {
+        let mut next = RackState {
+            scene_id: None,
+            processing: Default::default(),
+            graph: Default::default(),
+        };
+        next.processing.direct_mode = true;
+        next.graph.bypass_all = true;
+        let model = DspWorkspaceModel::default();
+        edit(&mut next, &model, AppEvent::DspSetEqPreamp(-18.)).unwrap();
+        edit(&mut next, &model, AppEvent::DspToggleEq(true)).unwrap();
+        assert!(next.processing.dsp_enabled && !next.processing.direct_mode);
+        assert!(next.graph.enabled && !next.graph.bypass_all);
+        let eq = &mut next.graph.nodes[0];
+        assert_eq!(eq.params["preampDb"], -18.);
+        assert_eq!(eq.params["bands"], serde_json::json!(next.processing.eq_bands));
+        eq.bypassed = true;
+        eq.label = Some("Reference".into());
+        next.apply_equalizer_curve(Some("imported".into()));
+        assert_eq!(next.graph.nodes.len(), 1);
+        let eq = &next.graph.nodes[0];
+        assert!(eq.enabled && !eq.bypassed);
+        assert_eq!(eq.label.as_deref(), Some("Reference"));
+        assert_eq!(eq.params["correctionAssetId"], "imported");
+        let id = eq.id.clone();
+        let preset = &model.eq_presets[0];
+        edit(&mut next, &model, AppEvent::DspApplyPreset(preset.id.clone())).unwrap();
+        assert_eq!(next.graph.nodes[0].id, id);
+        assert!(!next.graph.nodes[0].params.contains_key("correctionAssetId"));
+        assert_eq!(next.graph.nodes[0].params["preampDb"], preset.preamp_db);
+        edit(&mut next, &model, AppEvent::DspToggleEq(false)).unwrap();
+        assert!(!next.graph.nodes[0].enabled && !next.processing.eq_enabled);
+        edit(&mut next, &model, AppEvent::DspToggleNode(id.clone(), true)).unwrap();
+        assert!(next.processing.eq_enabled);
+        edit(&mut next, &model, AppEvent::DspRemoveNode(id)).unwrap();
+        assert!(next.graph.nodes.is_empty() && !next.processing.eq_enabled);
+    }
+
     #[test]
     fn editing_one_band_does_not_rebuild_other_nodes_or_destroy_unexposed_band_fields() {
         let graph = serde_json::from_value(json!({"version":3,"enabled":true,"nodes":[
