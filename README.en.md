@@ -16,6 +16,7 @@
   <a href="https://github.com/Px-asen/Twilight_Echo/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/Px-asen/Twilight_Echo?display_name=tag&style=flat-square&color=e0609e&label=release" /></a>
   <img alt="Rust · GPUI · Windows x64" src="https://img.shields.io/badge/Rust%20%C2%B7%20GPUI-Windows%20x64-8b6fd6?style=flat-square&logo=rust&logoColor=white" />
   <a href="#community"><img alt="QQ group 1093775290" src="https://img.shields.io/badge/QQ%20group-1093775290-4c83d9?style=flat-square&logo=tencentqq&logoColor=white" /></a>
+  <a href="https://t.me/TwilightEcho_O"><img alt="Join the Telegram group" src="https://img.shields.io/badge/Telegram-Join%20group-26A5E4?style=flat-square&logo=telegram&logoColor=white" /></a>
   <a href="./LICENSE"><img alt="Apache 2.0 license" src="https://img.shields.io/badge/license-Apache--2.0-64748b?style=flat-square" /></a>
 </p>
 
@@ -296,6 +297,7 @@ The GPUI portable build keeps its data in its own folder and doesn't touch the E
 
 - **Report a problem**: [open a GitHub issue](https://github.com/Px-asen/Twilight_Echo/issues/new/choose). For audio problems, export a diagnostics bundle from *Settings → Maintenance → Logs & Troubleshooting* and attach it to the issue.
 - **User community (QQ group)**: `1093775290`, for listening and tuning tips, early access to new builds, and extra source and theme extensions.
+- **Telegram**: [Join the Twilight Echo group](https://t.me/TwilightEcho_O).
 - **Developer contact (QQ)**: `3248974986`, for developers interested in the desktop app, the audio engine or the plugin ecosystem who'd like to join the internal dev group.
 - **Support the project**: star the repo, share it with friends who love music, or support ongoing development on [Afdian](https://afdian.com/a/pxasen). Every supporter is listed permanently in the in-app thanks list.
 

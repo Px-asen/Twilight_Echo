@@ -16,6 +16,7 @@
   <a href="https://github.com/Px-asen/Twilight_Echo/releases/latest"><img alt="最新版本" src="https://img.shields.io/github/v/release/Px-asen/Twilight_Echo?display_name=tag&style=flat-square&color=e0609e&label=release" /></a>
   <img alt="Rust · GPUI · Windows x64" src="https://img.shields.io/badge/Rust%20%C2%B7%20GPUI-Windows%20x64-8b6fd6?style=flat-square&logo=rust&logoColor=white" />
   <a href="#community"><img alt="官方 QQ 群 1093775290" src="https://img.shields.io/badge/QQ%20%E7%BE%A4-1093775290-4c83d9?style=flat-square&logo=tencentqq&logoColor=white" /></a>
+  <a href="https://t.me/TwilightEcho_O"><img alt="加入 Telegram 交流群" src="https://img.shields.io/badge/Telegram-%E5%8A%A0%E5%85%A5%E7%BE%A4%E8%81%8A-26A5E4?style=flat-square&logo=telegram&logoColor=white" /></a>
   <a href="./LICENSE"><img alt="Apache 2.0 开源许可证" src="https://img.shields.io/badge/license-Apache--2.0-64748b?style=flat-square" /></a>
 </p>
 
@@ -296,6 +297,7 @@ GPUI 便携版使用独立的资料目录，不会自动改动旧版 Electron �
 
 - **反馈问题**：[提交 GitHub Issue](https://github.com/Px-asen/Twilight_Echo/issues/new/choose)。音频相关问题可以在「设置 → 系统与维护 → 日志与问题排查」中导出诊断包，随 Issue 一起上传。
 - **官方用户交流 QQ 群**：`1093775290`，交流听歌与调音心得、抢先体验新版本、获取更多音源与主题扩展。
+- **Telegram 交流群**：[加入 TwilightEcho 交流群](https://t.me/TwilightEcho_O)。
 - **开发者共建 QQ**：`3248974986`，欢迎对桌面端、音频引擎或插件生态感兴趣的开发者加入内部开发群。
 - **支持项目**：点亮右上角的 **Star**、分享给身边的音乐同好，或通过 [爱发电](https://afdian.com/a/pxasen) 赞助项目的持续维护。所有赞助者都会永久载入软件内的感谢名单。
 
