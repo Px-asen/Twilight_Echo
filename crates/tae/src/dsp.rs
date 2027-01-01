@@ -164,6 +164,71 @@ pub struct RackState {
     pub graph: DspGraphConfig,
 }
 
+impl DspGraphConfig {
+    /// Seed a missing EQ from the editable settings, never from the OPRA overlay.
+    pub fn ensure_equalizer(&mut self, processing: &AudioProcessingSettings) -> &mut DspNode {
+        let index = self.nodes.iter().position(|n| n.node_type == DspNodeType::Equalizer)
+            .unwrap_or_else(|| {
+                let mut serial = 1;
+                while self.nodes.iter().any(|n| n.id == format!("equalizer-{serial}")) {
+                    serial += 1;
+                }
+                // ABI v1 plugins must stay at the end of the rack.
+                let index = self.nodes.iter().position(|n| {
+                    n.node_type == DspNodeType::NativePlugin
+                        && n.extra.get("pluginAbiVersion").and_then(Value::as_u64) == Some(1)
+                }).unwrap_or(self.nodes.len());
+                self.nodes.insert(index, DspNode {
+                    id: format!("equalizer-{serial}"),
+                    node_type: DspNodeType::Equalizer,
+                    enabled: true,
+                    bypassed: false,
+                    params: Map::from_iter([
+                        ("mode".into(), processing.eq_mode.clone().into()),
+                        ("preampDb".into(), processing.eq_preamp.into()),
+                        ("bands".into(), serde_json::json!(processing.eq_bands)),
+                    ]),
+                    label: None,
+                    extra: Map::new(),
+                });
+                index
+            });
+        &mut self.nodes[index]
+    }
+}
+
+impl RackState {
+    /// Explicit EQ enable or curve application, not a passive settings restore.
+    pub fn enable_equalizer(&mut self) -> &mut DspNode {
+        self.processing.dsp_enabled = true;
+        self.processing.direct_mode = false;
+        self.processing.eq_enabled = true;
+        self.graph.enabled = true;
+        self.graph.bypass_all = false;
+        let node = self.graph.ensure_equalizer(&self.processing);
+        node.enabled = true;
+        node.bypassed = false;
+        node
+    }
+
+    /// Commit an explicitly selected preset or imported curve without replacing
+    /// the node's identity, position or unrelated parameters.
+    pub fn apply_equalizer_curve(&mut self, asset_id: Option<String>) {
+        let mode = self.processing.eq_mode.clone();
+        let preamp = self.processing.eq_preamp;
+        let bands = serde_json::json!(self.processing.eq_bands);
+        let params = &mut self.enable_equalizer().params;
+        params.insert("mode".into(), mode.into());
+        params.insert("preampDb".into(), preamp.into());
+        params.insert("bands".into(), bands);
+        if let Some(id) = asset_id {
+            params.insert("correctionAssetId".into(), id.into());
+        } else {
+            params.remove("correctionAssetId");
+        }
+    }
+}
+
 struct OrchestratorState {
     submitted_revision: u64,
     direct_restore_rate: Option<f64>,
@@ -614,6 +679,37 @@ impl DspOrchestrator {
         }
         self.engine
             .wait_dsp_revision(st.submitted_revision, st.ack_timeout)?;
+        if matches!(&correction, Some(Some(profile)) if !profile.bands.is_empty()) {
+            draft.enable_equalizer();
+        } else {
+            let previous = base.graph.nodes.iter().find(|n| n.node_type == DspNodeType::Equalizer);
+            let current = draft.graph.nodes.iter_mut().find(|n| n.node_type == DspNodeType::Equalizer);
+            let p = &mut draft.processing;
+            match current {
+                // Honor graph edits, including explicit removal. Mirror legacy-only edits
+                // field by field so an untouched band retains its extension properties.
+                Some(node) if previous == Some(&*node) => {
+                    if p.eq_enabled != base.processing.eq_enabled {
+                        node.enabled = p.eq_enabled;
+                    }
+                    if p.eq_mode != base.processing.eq_mode {
+                        node.params.insert("mode".into(), p.eq_mode.clone().into());
+                    }
+                    if p.eq_preamp != base.processing.eq_preamp {
+                        node.params.insert("preampDb".into(), p.eq_preamp.into());
+                    }
+                    if p.eq_bands != base.processing.eq_bands {
+                        node.params.insert("bands".into(), serde_json::json!(p.eq_bands));
+                    }
+                }
+                Some(node) => p.eq_enabled = node.enabled,
+                None if previous.is_some() => p.eq_enabled = false,
+                None if p.eq_enabled && draft.scene_id.is_none() => {
+                    draft.graph.ensure_equalizer(p);
+                }
+                None => {}
+            }
+        }
         let previous_correction=st.compensation.clone();
         if let Some(profile)=correction {st.compensation=profile;}
         let result = self
@@ -656,10 +752,15 @@ impl DspOrchestrator {
             .collect();
 
         // Update classic mirror nodes if present while preserving outputStage + stereoField nodes.
+        if next_processing.eq_enabled {
+            graph.ensure_equalizer(&next_processing);
+        }
         for node in &mut graph.nodes {
             match node.node_type {
                 DspNodeType::Equalizer => {
                     node.enabled = next_processing.eq_enabled;
+                    node.params.insert("mode".into(), next_processing.eq_mode.clone().into());
+                    node.params.insert("preampDb".into(), next_processing.eq_preamp.into());
                     if let Ok(bands_val) = serde_json::to_value(&next_processing.eq_bands) {
                         node.params.insert("bands".into(), bands_val);
                     }

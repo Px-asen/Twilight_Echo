@@ -479,11 +479,7 @@ impl AudioWorkspaceView {
                         div()
                             .text_size(px(11.5))
                             .text_color(if model.eq_enabled { ink } else { muted })
-                            .child(if model.eq_enabled {
-                                crate::l(locale, "已开启", "On")
-                            } else {
-                                crate::l(locale, "已关闭", "Off")
-                            }),
+                            .child(model.eq_status(locale)),
                     )
                     .child(
                         BohrSwitch::new(format!("{}-eq-en", self.id), model.eq_enabled)

@@ -528,12 +528,54 @@ pub fn word_karaoke_progress(word: &DesktopLyricsWord, position_ms: f64) -> f64 
     ((position_ms - word.start_ms as f64) / duration).clamp(0.0, 1.0)
 }
 
-/// The original desktop slot shrinks long lines down to 72%, then clips the remainder.
+/// Shrink to 72% before following the playback clock.
 pub fn desktop_lyrics_fit_scale(content_extent: f32, available_extent: f32) -> f32 {
     if !content_extent.is_finite() || content_extent <= 0.0 || available_extent <= 0.0 {
         return 1.0;
     }
     (available_extent / content_extent).clamp(0.72, 1.0)
+}
+
+fn line_scroll_progress(
+    line: &DesktopLyricsLine,
+    next_start: Option<i64>,
+    duration_ms: f64,
+    pos_ms: f64,
+) -> f32 {
+    let Some(start) = line.start_ms else { return 0. };
+    let next = next_start.filter(|&t| t > start);
+    let end = line.end_ms.filter(|&t| t > start).or(next)
+        .or_else(|| line.words.last().map(|w| w.end_ms).filter(|&t| t > start))
+        .map_or(duration_ms, |t| t as f64);
+    let end = next.map_or(end, |t| end.min(t as f64));
+    let span = end - start as f64;
+    if span <= 0. {
+        return 0.;
+    }
+    // Give the first and last characters a short, stationary reading interval.
+    let hold = (span * 0.1).min(600.);
+    ((pos_ms - start as f64 - hold) / (span - 2. * hold)).clamp(0., 1.) as f32
+}
+
+fn horizontal_scroll(width: f32, available: f32, progress: f32, highlight: Option<f32>) -> f32 {
+    let overflow = (width - available).max(0.);
+    highlight.map_or(overflow * progress, |x| (x - available * 0.5).clamp(0., overflow))
+}
+
+fn horizontal_row(row: Div, width: f32, height: f32, available: f32, scroll: f32) -> Div {
+    if width <= available + 1. {
+        return row;
+    }
+    // GPUI clips both axes. Reserve vertical ink bleed without changing row spacing.
+    let bleed = height.max(16.);
+    div()
+        .relative()
+        .flex_shrink_0()
+        .w(px(available))
+        .h(px(height + 2. * bleed))
+        .my(px(-bleed))
+        .overflow_hidden()
+        .child(row.absolute().top(px(bleed)).left(px(-scroll)).w(px(width)))
 }
 
 /// Builds a `twilight-gpu-fx` `KaraokeMaskPlan` from `DesktopLyricsLine` words for DX11 rendering.
@@ -1209,11 +1251,11 @@ impl DesktopLyricsWindow {
         &self,
         line: &DesktopLyricsLine,
         active: bool,
-        _align_right: bool,
+        next_start: Option<i64>,
         pos_ms: f64,
         eff: &DesktopLyricsSettingsV3,
         pal: &ResolvedLyricsVisualPalette,
-        window: &Window,
+        window: &mut Window,
     ) -> Div {
         let taskbar = eff.placement == DesktopLyricsPlacement::Taskbar;
         let annotation_scale = if taskbar { 0.65 } else { 0.5 };
@@ -1254,6 +1296,7 @@ impl DesktopLyricsWindow {
                     62.0
                 }
         };
+        let available = available.max(1.);
         let scale = desktop_lyrics_fit_scale(extent, available);
         let vertical_slot_width = eff.font_size * 1.08
             + [
@@ -1271,17 +1314,14 @@ impl DesktopLyricsWindow {
         palette.outline_px *= scale;
         let eff = &fitted;
         let pal = &palette;
-        // Horizontal max-width applies before the source CSS scale. Vertical max-content
-        // has no max-height: its centered overflow is clipped by the slot instead.
-        let content_extent = if vertical {
-            extent * scale
+        let progress = if active && !vertical {
+            line_scroll_progress(line, next_start, self.clock.duration_ms, pos_ms)
         } else {
-            extent.min(available).max(0.0) * scale
+            0.
         };
+        let content_extent = if vertical { extent * scale } else { available };
         let clipped = extent * scale > available + 1.0;
-        let fade = clipped.then_some(content_extent);
-        // GPUI masks both axes. Let ink extend above/below a horizontal slot; the
-        // raster fade already masks overflow along its advance.
+        let fade = (vertical && clipped).then_some(content_extent);
         let mut col = div().flex().justify_center();
         let mut content = div().flex().flex_shrink_0();
         if vertical {
@@ -1309,30 +1349,25 @@ impl DesktopLyricsWindow {
                 .flex_col()
                 .gap(px(annotation_gap * scale))
                 .w(px(content_extent));
-            col = match eff.text_align {
-                DesktopLyricsTextAlign::Left => col.items_start(),
-                DesktopLyricsTextAlign::Right => col.items_end(),
-                _ => col.items_center(),
-            };
-            content = if extent > available {
-                content.items_start()
-            } else {
-                match eff.text_align {
-                    DesktopLyricsTextAlign::Left => content.items_start(),
-                    DesktopLyricsTextAlign::Right => content.items_end(),
-                    _ => content.items_center(),
-                }
+            content = match eff.text_align {
+                DesktopLyricsTextAlign::Left => content.items_start(),
+                DesktopLyricsTextAlign::Right => content.items_end(),
+                _ => content.items_center(),
             };
         }
         let mut main_font = gpui::font(pal.font_family.clone());
         main_font.weight = FontWeight(eff.font_weight as f32);
+        let mut highlight = None;
         let main_extent = if active && !line.words.is_empty() {
-            line.words
-                .iter()
-                .map(|word| {
-                    lyric_text::extent(&word.text, &main_font, eff.font_size, vertical, window)
-                })
-                .sum()
+            let mut width = 0.;
+            let mut sung = 0.;
+            for word in &line.words {
+                let advance = lyric_text::extent(&word.text, &main_font, eff.font_size, vertical, window);
+                width += advance;
+                sung += advance * word_karaoke_progress(word, pos_ms) as f32;
+            }
+            highlight = Some(sung);
+            width
         } else {
             lyric_text::extent(&line.text, &main_font, eff.font_size, vertical, window)
         };
@@ -1355,12 +1390,16 @@ impl DesktopLyricsWindow {
             fade.map(|extent| (main_offset, extent)),
             window,
         );
+        let mut scrolling = main_extent > available + 1.;
         if vertical {
             primary = div()
                 .relative()
                 .w(px(eff.font_size * 1.08))
                 .h(px(content_extent))
                 .child(div().absolute().top(px(main_offset)).child(primary));
+        } else {
+            let scroll = horizontal_scroll(main_extent, available, progress, highlight);
+            primary = horizontal_row(primary, main_extent, eff.font_size * 1.08, available, scroll);
         }
         content = content.child(primary);
         for (shown, text) in [
@@ -1379,11 +1418,7 @@ impl DesktopLyricsWindow {
                 );
                 let annotation_available =
                     (content_extent - if vertical { 3.0 * scale } else { 0.0 }).max(0.0);
-                let offset = if vertical || extent <= available {
-                    aligned_offset(annotation_available, annotation_extent)
-                } else {
-                    0.0
-                };
+                let offset = aligned_offset(annotation_available, annotation_extent);
                 let bitmap = self.text_cache.borrow_mut().get(
                     text,
                     lyric_text::Style {
@@ -1411,9 +1446,18 @@ impl DesktopLyricsWindow {
                         .h(px(annotation_available))
                         .mt(px(3.0 * scale))
                         .child(div().absolute().top(px(offset)).child(annotation));
+                } else {
+                    scrolling |= bitmap.width > available + 1.;
+                    let scroll = horizontal_scroll(bitmap.width, available, progress, None);
+                    annotation = horizontal_row(annotation, bitmap.width, bitmap.height, available, scroll);
                 }
                 content = content.child(annotation);
             }
+        }
+        if active && !vertical && scrolling && progress < 1.
+            && self.clock.state == DesktopLyricsTransportState::Playing && window.is_visible()
+        {
+            window.request_animation_frame();
         }
         col.child(content)
     }
@@ -1986,6 +2030,7 @@ impl Render for DesktopLyricsWindow {
         let pal = self.resolved_visual_palette(&eff);
         let pos_ms = self.current_position_ms(now);
         let active_idx = find_active_lyric_index(&self.session.lines, pos_ms);
+        let next_start = self.session.lines.get((active_idx + 1) as usize).and_then(|l| l.start_ms);
         let slots = resolve_desktop_lyrics_slots(&self.session.lines, active_idx);
         let is_taskbar = eff.placement == DesktopLyricsPlacement::Taskbar;
         let is_vertical = eff.writing_mode == DesktopLyricsWritingMode::Vertical;
@@ -2055,7 +2100,7 @@ impl Render for DesktopLyricsWindow {
                 board = board.child(self.render_line(
                     line,
                     primary.active,
-                    false,
+                    next_start,
                     pos_ms,
                     &eff,
                     &pal,
@@ -2087,7 +2132,7 @@ impl Render for DesktopLyricsWindow {
                     container = container.child(self.render_line(
                         line,
                         slot.active,
-                        slot.align_right,
+                        next_start,
                         pos_ms,
                         &eff,
                         &pal,
@@ -2443,6 +2488,30 @@ mod tests {
         assert!(!view.hovering && !view.toolbar_visible);
         view.tick_timers(now + Duration::from_secs(3), None);
         assert!(view.paused_hidden);
+    }
+
+    #[test]
+    fn horizontal_overflow_follows_the_clock_and_keeps_the_sung_word_visible() {
+        let line = DesktopLyricsLine {
+            id: "1".into(),
+            start_ms: Some(1000),
+            end_ms: None,
+            text: "下一站 Next stop, the lakeside terminal".into(),
+            translation: None,
+            romanization: None,
+            words: vec![],
+        };
+        let progress = |pos| line_scroll_progress(&line, Some(9000), 30000., pos);
+        assert_eq!(progress(1400.), 0.);
+        assert_eq!(progress(8800.), 1.);
+        assert_eq!(progress(5000.), 0.5); // seeking back
+        assert_eq!(line_scroll_progress(&line, None, 9000., 5000.), 0.5);
+        assert_eq!(horizontal_scroll(1100., 500., progress(5000.), None), 300.);
+        assert_eq!(horizontal_scroll(1100., 500., 0., Some(90.)), 0.);
+        assert_eq!(horizontal_scroll(1100., 500., 0., Some(720.)), 470.);
+        assert_eq!(horizontal_scroll(1100., 500., 0., Some(1080.)), 600.);
+        let fitted = 600. * desktop_lyrics_fit_scale(600., 500.);
+        assert_eq!(horizontal_scroll(fitted, 500., 1., None), 0.);
     }
 
     #[test]

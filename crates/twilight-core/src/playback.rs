@@ -420,17 +420,22 @@ impl PlaybackCoordinator {
         stack.dsp.set_scenes(settings.dsp_scenes.clone());
         stack.dsp.pin_scene(settings.dsp_pinned_scene_id.clone());
         stack.dsp.set_active_scene_id(pinned.map(|s| s.id.clone()));
-        if let Some(graph) = pinned
-            .map(|s| &s.graph)
-            .or(settings.dsp_rack_graph.as_ref())
-        {
-            stack
-                .dsp
-                .apply_state(settings.audio_processing.clone(), settings.headphone_compensation.manual_graph_on_restore(&settings.audio_processing,graph.clone()), true)?;
-        } else if settings.audio_processing != AudioProcessingSettings::default() {
-            stack
-                .dsp
-                .apply_state(settings.audio_processing.clone(), stack.dsp.graph(), true)?;
+        let processing = &settings.audio_processing;
+        let stored = pinned.map(|s| &s.graph).or(settings.dsp_rack_graph.as_ref());
+        if stored.is_some() || *processing != AudioProcessingSettings::default() {
+            let mut graph = settings.headphone_compensation.manual_graph_on_restore(
+                processing,
+                stored.cloned().unwrap_or_else(|| stack.dsp.graph()),
+            );
+            // An EQ-free scene is intentional. Older standalone racks could save
+            // the entire editable EQ in audioProcessing without a graph node.
+            if pinned.is_none() && processing.eq_enabled {
+                graph.ensure_equalizer(processing);
+                if stored.is_none() {
+                    graph.enabled = true;
+                }
+            }
+            stack.dsp.apply_state(processing.clone(), graph, true)?;
         }
         Ok(())
     }

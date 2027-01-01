@@ -820,6 +820,49 @@ fn default_asset_filter() -> String {
     "all".into()
 }
 
+impl DspWorkspaceModel {
+    pub(crate) fn dsp_live(&self) -> bool {
+        !self.dirty && self.ack_revision.is_some() && self.dsp_enabled && !self.direct_mode
+    }
+
+    pub(crate) fn eq_live(&self) -> bool {
+        self.dsp_live() && self.eq_enabled
+            && self.nodes.iter().any(|n| n.kind == DspNodeKind::Equalizer && n.active && !n.bypassed)
+    }
+
+    pub(crate) fn dsp_status(&self, locale: crate::UiLocale) -> &'static str {
+        if self.dirty {
+            crate::l(locale, "有未保存更改", "Unsaved changes")
+        } else if self.ack_revision.is_none() {
+            crate::l(locale, "等待音频引擎", "Waiting for audio engine")
+        } else if !self.dsp_live() {
+            crate::l(locale, "Direct 直通", "Direct")
+        } else if self.nodes.iter().any(|n| n.active && !n.bypassed) {
+            crate::l(locale, "DSP 已激活", "DSP Active")
+        } else {
+            crate::l(locale, "DSP 就绪", "DSP Ready")
+        }
+    }
+
+    pub(crate) fn eq_status(&self, locale: crate::UiLocale) -> &'static str {
+        if self.dirty {
+            crate::l(locale, "待保存", "Unsaved")
+        } else if !self.eq_enabled {
+            crate::l(locale, "已关闭", "Off")
+        } else if self.ack_revision.is_none() {
+            crate::l(locale, "待确认", "Pending")
+        } else if self.eq_live() {
+            crate::l(locale, "已开启", "On")
+        } else if self.dsp_live() && self.nodes.iter().any(|n| {
+            n.kind == DspNodeKind::Equalizer && !n.bypassed && n.bypass_reason.is_empty()
+        }) {
+            crate::l(locale, "已就绪", "Ready")
+        } else {
+            crate::l(locale, "已旁路", "Bypassed")
+        }
+    }
+}
+
 impl Default for DspWorkspaceModel {
     fn default() -> Self {
         let eq_node = DspNodeView::new("node-eq", DspNodeKind::Equalizer);

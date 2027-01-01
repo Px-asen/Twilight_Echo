@@ -91,7 +91,7 @@ impl AudioWorkspaceView {
         let ov = &m.overview;
         let en = locale.is_en();
         let narrow = w.viewport_size().width.as_f32() < 1120.;
-        let live_dsp = m.dsp_enabled && !m.direct_mode;
+        let live_dsp = m.dsp_live();
         let dash = || "—".to_string();
         let op = &self.actions.on_overview_op;
 
@@ -130,13 +130,7 @@ impl AudioWorkspaceView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(state_fg)
                             .whitespace_nowrap()
-                            .child(if !live_dsp {
-                                crate::l(locale, "Direct 直通中", "Direct Bypass")
-                            } else if ov.process_ms.is_some() {
-                                crate::l(locale, "DSP 正在处理", "DSP Active")
-                            } else {
-                                crate::l(locale, "DSP 已启用", "DSP Enabled")
-                            }),
+                            .child(m.dsp_status(locale)),
                     ),
             );
         let tile = |el: Div| div().flex_1().min_w(px(150.)).px(px(20.)).py(px(16.)).rounded(crate::nova::rad(24.)).bg(k.card).shadow(lift(k.dark)).child(el);
@@ -180,7 +174,7 @@ impl AudioWorkspaceView {
         let tune_open = ov.show_quick_tuning;
         let tune_f = reveal(format!("{}-nova-tune", self.id), tune_open, f, w, cx);
         let on_preamp = self.actions.on_set_eq_preamp.clone();
-        let active_nodes = m.nodes.iter().filter(|n| n.enabled).count();
+        let active_nodes = m.nodes.iter().filter(|n| live_dsp && n.active && !n.bypassed).count();
         let tune = card(k)
             .child(fold_header(
                 k,
@@ -190,7 +184,7 @@ impl AudioWorkspaceView {
                 crate::l(locale, "声场、音量与播放衔接 · 实时调节", "Soundfield, gain & transitions · live adjustment"),
                 Some(chip(
                     k,
-                    if live_dsp { crate::l(locale, "DSP 已激活", "DSP Active") } else { crate::l(locale, "DSP 已旁路", "DSP Bypassed") },
+                    m.dsp_status(locale),
                     Some(if live_dsp { k.green } else { k.faint }),
                 )),
                 tune_open,

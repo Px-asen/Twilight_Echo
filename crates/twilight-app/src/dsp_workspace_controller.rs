@@ -1135,18 +1135,8 @@ impl TwilightDesktopApp {
                                         app.apply_rack_mutation(true, cx, move |next, _| {
                                             next.processing.eq_mode = "parametric".into();
                                             next.processing.eq_preamp = parsed.preamp_db;
-                                            next.processing.eq_bands = parsed.bands.clone();
-                                            if let Some(n) = next
-                                                .graph
-                                                .nodes
-                                                .iter_mut()
-                                                .find(|n| n.node_type == tae::types::DspNodeType::Equalizer)
-                                            {
-                                                n.params.insert("mode".into(), "parametric".into());
-                                                n.params.insert("preampDb".into(), parsed.preamp_db.into());
-                                                n.params.insert("bands".into(), serde_json::json!(parsed.bands));
-                                                n.params.insert("correctionAssetId".into(), rec.id.into());
-                                            }
+                                            next.processing.eq_bands = parsed.bands;
+                                            next.apply_equalizer_curve(Some(rec.id));
                                             Ok(None)
                                         });
                                     }
@@ -2466,18 +2456,8 @@ impl TwilightDesktopApp {
                         self.apply_rack_mutation(true, cx, move |next, _m| {
                             next.processing.eq_mode = "parametric".into();
                             next.processing.eq_preamp = parsed.preamp_db;
-                            next.processing.eq_bands = parsed.bands.clone();
-                            if let Some(n) = next
-                                .graph
-                                .nodes
-                                .iter_mut()
-                                .find(|n| n.node_type == tae::types::DspNodeType::Equalizer)
-                            {
-                                n.params.insert("mode".into(), "parametric".into());
-                                n.params.insert("preampDb".into(), parsed.preamp_db.into());
-                                n.params.insert("bands".into(), serde_json::json!(parsed.bands));
-                                n.params.insert("correctionAssetId".into(), rec.id.into());
-                            }
+                            next.processing.eq_bands = parsed.bands;
+                            next.apply_equalizer_curve(Some(rec.id));
                             Ok(None)
                         });
                     }
