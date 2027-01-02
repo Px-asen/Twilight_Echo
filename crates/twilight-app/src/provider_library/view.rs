@@ -294,7 +294,7 @@ impl Render for Library {
             .pr(px(pad + scroll_gutter))
             .text_color(p.fg)
             .when(self.main_recent && !p.is_dark,|d|d.bg(p.card_bg))
-            .when_some(echo_page, |d, page| d.bg(twilight_ui::nova::paper(page)));
+            .when_some(echo_page, |d, page| d.bg(twilight_ui::nova::page_paper(page, w, cx)));
         if echo {
             // Both the song list and the cover grid use the actual panel width.
             let host = self.echo.host_w.clone();

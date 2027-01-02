@@ -492,7 +492,7 @@ impl Library {
             .relative()
             .w_full()
             .min_h_full()
-            .when(twilight_ui::nova::sheet() >= 1., |d| d.bg(k.page))
+            .when(twilight_ui::nova::sheet() >= 1. && twilight_ui::ActiveThemeState::nova_wallpaper(w, cx).is_none(), |d| d.bg(k.page))
             .child(measure)
             .child(div().w_full().flex().justify_center().child(div().w_full().max_w(px(twilight_ui::nova::column(MAX_W))).px(px(side)).child(col)))
             .into_any_element()

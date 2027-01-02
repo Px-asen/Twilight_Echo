@@ -83,6 +83,7 @@ pub(super) struct GridState {
     pub(super) header_height: f32,
     key: String,
     grid_top: f32,
+    grid_left: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

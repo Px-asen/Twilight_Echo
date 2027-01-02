@@ -490,7 +490,7 @@ impl LocalPagesView {
                 .overflow_y_scroll()
                 .overflow_x_hidden()
                 .size_full()
-                .bg(twilight_ui::nova::paper(k.page))
+                .bg(twilight_ui::nova::page_paper(k.page, w, cx))
                 .child(column),
             "div",
             &["song-echo"],

@@ -220,7 +220,7 @@ impl LocalPagesView {
                 .overflow_y_scroll()
                 .overflow_x_hidden()
                 .scrollbar_width(px(0.))
-                .bg(twilight_ui::nova::paper(k.page))
+                .bg(twilight_ui::nova::page_paper(k.page, w, cx))
                 .font_family(twilight_ui::nova::hei())
                 .text_color(k.ink)
                 .pb(px(136.))
