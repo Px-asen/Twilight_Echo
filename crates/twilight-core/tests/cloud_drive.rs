@@ -301,18 +301,40 @@ async fn check_ncm_automix(mode: twilight_core::tae::AutoMixMode) {
     let first = s.page(&rt, 0).await.unwrap();
     s.play(&rt, &first.items[..2], 0, Arc::new(AtomicBool::new(false))).await.unwrap();
     let start = std::time::Instant::now();
-    loop {
+    let next_source = loop {
         engine.pull_bridge_audio(512).unwrap();
         coord.tick(chrono::Utc::now().timestamp_millis()).unwrap();
         let info = engine.playback_info().unwrap();
         let snap = coord.automix_snapshot(&settings, Some(&info));
         if matches!(snap.phase.as_str(), "ready" | "mixing" | "completed") {
             assert!(info.source.starts_with("twilight-provider://audio/"));
-            assert!(info.upcoming_track.unwrap().source.starts_with("twilight-provider://audio/"));
-            break;
+            let next = info.upcoming_track.unwrap().source;
+            assert!(next.starts_with("twilight-provider://audio/"));
+            assert_ne!(next, info.source);
+            break next;
         }
         assert!(start.elapsed() < Duration::from_secs(25), "{snap:?}, preload={}", info.preload_ready);
         tokio::time::sleep(Duration::from_millis(25)).await;
+    };
+    // A prepared plan can still fall back to an ordinary gapless handoff.
+    // Drive the decoder through the boundary and require actual mixed output.
+    let start = std::time::Instant::now();
+    let mut mixed_seconds = 0_f64;
+    loop {
+        engine.pull_bridge_audio(1024).unwrap();
+        coord.tick(chrono::Utc::now().timestamp_millis()).unwrap();
+        let info = engine.playback_info().unwrap();
+        if info.auto_mix_state == "mixing" {
+            mixed_seconds = mixed_seconds.max(info.auto_mix_output_seconds);
+        }
+        if info.source == next_source {
+            assert!(mixed_seconds > 0., "{mode:?} advanced without mixing");
+            eprintln!("{mode:?}: {mixed_seconds:.3}s of mixed output before handoff");
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(20),
+            "{mode:?} stalled at {}: {} ({})", info.position, info.auto_mix_state, info.auto_mix_reason);
+        tokio::time::sleep(Duration::from_millis(2)).await;
     }
     let cache = rt.app().paths().cache_dir.join("ncm-cache");
     for id in ["100", "101"] {

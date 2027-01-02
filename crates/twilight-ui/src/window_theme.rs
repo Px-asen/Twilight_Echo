@@ -41,7 +41,8 @@ struct WindowLiquidTheme {
     key: LiquidEnvironmentKey,
     generation: u64,
     resolved: Arc<ActiveThemeState>,
-    _bitmap_bytes: Option<Arc<[u8]>>,
+    bitmap: Option<twilight_gpu_fx::WallpaperImageBitmap>,
+    wallpaper: std::cell::Cell<Option<(twilight_theme::AppBackgroundEffect, gpui::Hsla)>>,
 }
 enum LiquidSource<'a> {
     Explicit(&'a ActiveThemeState),
@@ -52,6 +53,27 @@ struct WindowLiquidThemes(HashMap<WindowId, WindowLiquidTheme>);
 impl Global for WindowLiquidThemes {}
 
 impl ActiveThemeState {
+    /// The shell sets the effective crop and ground for this window, not for other previews.
+    pub fn set_nova_wallpaper(
+        window: &Window, cx: &App, wallpaper: Option<(twilight_theme::AppBackgroundEffect, gpui::Hsla)>,
+    ) {
+        if let Some(entry) = cx.try_global::<WindowLiquidThemes>()
+            .and_then(|t| t.0.get(&window.window_handle().window_id()))
+        {
+            entry.wallpaper.set(wallpaper);
+        }
+    }
+
+    pub fn nova_wallpaper<'a>(window: &Window, cx: &'a App) -> Option<crate::nova::Wallpaper<'a>> {
+        let entry = cx.try_global::<WindowLiquidThemes>()?.0.get(&window.window_handle().window_id())?;
+        let (effect, ground) = entry.wallpaper.get()?;
+        let size = window.viewport_size();
+        Some(crate::nova::Wallpaper {
+            bitmap: entry.bitmap.as_ref(), effect, ground,
+            size: [size.width.as_f32(), size.height.as_f32()],
+        })
+    }
+
     /// Changes when the window resolves a new theme, including backdrop-only changes.
     pub fn window_theme_generation(window: &Window, cx: &App) -> Option<u64> {
         cx.try_global::<WindowLiquidThemes>()?
@@ -174,7 +196,8 @@ impl ActiveThemeState {
                 key,
                 generation: NEXT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
                 resolved: resolved.clone(),
-                _bitmap_bytes: bitmap.map(|b| b.rgba_pixels.clone()),
+                bitmap: bitmap.cloned(),
+                wallpaper: std::cell::Cell::new(None),
             },
         );
         Some(resolved)

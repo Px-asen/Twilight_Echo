@@ -1,5 +1,6 @@
 //! Echo home: isolated library, seeded flat covers and a month of listening, captured top to
-//! bottom with hover states. `echo-motion` keeps real-time animation on and samples the entrance.
+//! bottom with hover states. `echo-motion` keeps real-time animation on and samples the entrance;
+//! `echo-marquee` hovers names too long for their column and follows them as they roll.
 use super::*;
 use gpui::{PlatformInput, ScrollDelta, ScrollEvent};
 use twilight_core::twilight_db::library;
@@ -203,6 +204,111 @@ async fn hover_shot(h: H, out: &Path, name: &str, at: (f32, f32), cx: &mut Async
     frame(h, cx).await
 }
 
+const LONG_TITLE: &str = "1% Battery Girl 低电量少女 (Instrumental Version)";
+const LONG_ARTIST: &str = "ChiliChill乐团;三Z-STUDIO;Northern Observatory";
+const LONG_RANK: &str = "Meridian Radio — Night Broadcast from the Eastern Waterfront, Second Movement, with the Midnight Broadcasting Orchestra and North Pier Chamber Ensemble";
+
+fn seed_long_names(rt: &TwilightRuntime) -> anyhow::Result<()> {
+    for (id, title, artist) in [("a12", LONG_TITLE, LONG_ARTIST), ("a3", LONG_RANK, "Sofia Lin")] {
+        let patch = library::TrackPatch { title: Some(title.into()), artist: Some(artist.into()), ..Default::default() };
+        library::patch_track(rt.app().db(), id, &patch)?;
+    }
+    Ok(())
+}
+
+/// What the rolling label for `text` last painted, taken so the next read is a newer frame.
+fn take_roll(text: &str, cx: &mut AsyncApp) -> Option<Value> {
+    cx.update(|cx| cx.global_mut::<twilight_ui::audit::NativeUiAudit>().values.remove(&format!("roll-{text}")))
+        .and_then(|v| serde_json::from_str(&v).ok())
+}
+
+/// Runs the window for `ms` the way the platform would: hidden windows get no frames of their
+/// own, so one is drawn only when the last one asked for it. Returns how many were drawn.
+async fn play(h: H, ms: u64, cx: &mut AsyncApp) -> anyhow::Result<usize> {
+    let start = std::time::Instant::now();
+    let mut drawn = 0;
+    while start.elapsed().as_millis() < ms as u128 {
+        drawn += cx.update_window(h.into(), |_, w, cx| {
+            hidden(w)?;
+            let asked = w.simulate_next_frame(cx) > 0;
+            if asked {
+                w.draw(cx).clear(cx);
+            }
+            Ok::<_, anyhow::Error>(usize::from(asked))
+        })??;
+        cx.background_executor().timer(std::time::Duration::from_millis(12)).await;
+    }
+    Ok(drawn)
+}
+
+/// Moves the pointer and draws the frame the hover handlers ask for.
+fn point_at(h: H, at: (f32, f32), cx: &mut AsyncApp) -> anyhow::Result<()> {
+    pointer(h, at.0, at.1, cx)?;
+    cx.update_window(h.into(), |_, w, cx| w.draw(cx).clear(cx))
+}
+
+async fn marquee(h: H, out: &Path, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    const GUTTER: (f32, f32) = (6., 360.);
+    play(h, 2600, cx).await?;
+    let mut seen = serde_json::Map::new();
+    for (section, text, neighbour) in [("echo-fresh", LONG_TITLE, true), ("echo-rank", LONG_RANK, false)] {
+        let mut found = None;
+        for _ in 0..8 {
+            let state = shoot(h, out, &format!("{section}-rest"), cx)?;
+            let index = if neighbour { 0 } else { state["rank"].as_array().and_then(|r| r.iter().position(|id| id == "a3")).unwrap_or(0) };
+            found = centre(&state, section, index).map(|at| (at, centre(&state, section, index + 1)));
+            if found.is_some() {
+                break;
+            }
+            scroll(h, -240., cx).await?;
+        }
+        let (at, next) = found.ok_or_else(|| anyhow::anyhow!("{section} never came into view"))?;
+        // Let the section finish its entrance before the pointer arrives.
+        play(h, 2500, cx).await?;
+        shoot(h, out, &format!("{section}-rest"), cx)?;
+        let idle = play(h, 500, cx).await?;
+        anyhow::ensure!(take_roll(text, cx).is_none(), "{section} rolls without a pointer");
+
+        // The label has to ask for every frame from here to the last sample.
+        point_at(h, at, cx)?;
+        let mut xs = Vec::new();
+        for _ in 0..8 {
+            play(h, 250, cx).await?;
+            let v = take_roll(text, cx).ok_or_else(|| anyhow::anyhow!("{section} stopped painting: {xs:?}"))?;
+            anyhow::ensure!(v["over"] == true, "{section} fits after all: {v}");
+            xs.push(v["x"].as_f64().unwrap_or(-1.));
+        }
+        anyhow::ensure!(xs[0] == 0. && xs[7] > 30. && xs[3..].windows(2).all(|p| p[1] > p[0]), "{section} did not roll: {xs:?}");
+        shoot(h, out, &format!("{section}-rolling"), cx)?;
+        play(h, 2500, cx).await?;
+        shoot(h, out, &format!("{section}-later"), cx)?;
+
+        // Leaving settles the label and stops its frames.
+        point_at(h, GUTTER, cx)?;
+        play(h, 700, cx).await?;
+        take_roll(text, cx);
+        shoot(h, out, &format!("{section}-left"), cx)?;
+        let after = play(h, 500, cx).await?;
+        anyhow::ensure!(after <= idle, "{section} keeps drawing after the pointer left: {after} frames, {idle} before");
+        anyhow::ensure!(take_roll(text, cx).is_none(), "{section} still rolls after the pointer left");
+
+        // A name that fits stays put.
+        if let Some(next) = next.filter(|_| neighbour) {
+            point_at(h, next, cx)?;
+            play(h, 1500, cx).await?;
+            shoot(h, out, &format!("{section}-short"), cx)?;
+            let still = cx.update(|cx| {
+                cx.global::<twilight_ui::audit::NativeUiAudit>().values.iter().filter(|(k, _)| k.starts_with("roll-")).map(|(k, v)| (k.clone(), v.clone())).collect::<Vec<_>>()
+            });
+            anyhow::ensure!(!still.is_empty() && still.iter().all(|(k, v)| k.contains(LONG_ARTIST) || v.contains("\"over\":false,\"x\":0,")), "a name that fits moved: {still:?}");
+            point_at(h, GUTTER, cx)?;
+        }
+        seen.insert(section.into(), json!({"x": xs, "idleFrames": idle, "framesAfterLeaving": after}));
+    }
+    fs::write(out.join("marquee.json"), serde_json::to_vec_pretty(&seen)?)?;
+    Ok(())
+}
+
 async fn settled(h: H, cx: &mut AsyncApp) -> anyhow::Result<()> {
     for _ in 0..60 {
         frame(h, cx).await?;
@@ -220,13 +326,14 @@ pub(super) fn run(out: PathBuf, stage: &str) -> anyhow::Result<()> {
     let dark = stage == "echo-dark";
     let motion = stage == "echo-motion";
     let sync = stage == "echo-sync";
+    let rolling = stage == "echo-marquee";
     let size = if stage == "echo-narrow" { (820., 760.) } else { (1264., 727.) };
     fs::create_dir_all(&out)?;
     let dir = tempfile::tempdir_in(&out)?;
     unsafe {
         std::env::set_var("TWILIGHT_GPUI_PROFILE", dir.path());
         std::env::set_var("TWILIGHT_GPUI_VISUAL_DATE", "2026-11-25T14:30:00+08:00");
-        if motion {
+        if motion || rolling {
             std::env::remove_var("TWILIGHT_GPUI_VISUAL_FRAME_SECONDS");
         } else {
             std::env::set_var("TWILIGHT_GPUI_VISUAL_FRAME_SECONDS", "0");
@@ -239,6 +346,9 @@ pub(super) fn run(out: PathBuf, stage: &str) -> anyhow::Result<()> {
     seed(&rt)?;
     if sync {
         seed_playback_sync(&rt, dir.path())?;
+    }
+    if rolling {
+        seed_long_names(&rt)?;
     }
     let tag = stage.trim_start_matches("echo-").to_string();
     let ret = Arc::new(Mutex::new(None));
@@ -281,6 +391,10 @@ pub(super) fn run(out: PathBuf, stage: &str) -> anyhow::Result<()> {
                     super::super::navigation_motion_probe::resize(h, size.0, size.1, cx).await?;
                 }
                 settled(h, cx).await?;
+                if rolling {
+                    pointer(h, 6., 360., cx)?;
+                    return marquee(h, &out, cx).await;
+                }
                 pointer(h, 6., 360., cx)?;
                 frame(h, cx).await?;
                 let first = shoot(h, &out, &format!("{tag}-0"), cx)?;

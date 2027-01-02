@@ -220,6 +220,17 @@ fn row(p: &Pal, title: &str, note: &str, control: impl IntoElement) -> Div {
         .child(div().flex_shrink_0().flex().items_center().justify_end().child(control))
 }
 
+fn floating_only(mut glass: LiquidGlassSettings) -> LiquidGlassSettings {
+    glass.playbar_enabled = true;
+    glass.navigation_enabled = false;
+    glass.full_navigation_enabled = false;
+    glass.titlebar_enabled = false;
+    glass.settings_navigation_enabled = false;
+    glass.home_cards.enabled = false;
+    glass.coverage = twilight_theme::LiquidGlassCoverage::Functional;
+    glass
+}
+
 fn group_label(p: &Pal, text: &str) -> Div {
     hei(12.5, FontWeight::SEMIBOLD).text_color(p.mute).mt(px(6.)).px(px(4.)).child(text.to_string())
 }
@@ -319,8 +330,34 @@ fn halftone(w: &mut Window, b: Bounds<Pixels>, pitch: f32, max_r: f32, color: Hs
 /// Requests another frame while anything in this pass is still moving.
 type Want = Rc<Cell<bool>>;
 
+#[derive(gpui::IntoElement)]
+struct StudioPage {
+    studio: Entity<NovaStudio>,
+    bar_clearance: f32,
+}
+
+impl gpui::View for StudioPage {
+    fn entity_id(&self) -> Option<gpui::EntityId> {
+        Some(self.studio.entity_id())
+    }
+
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.studio.update(cx, |studio, cx| studio.page(self.bar_clearance, window, cx).into_any_element())
+    }
+}
+
 impl Render for NovaStudio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.page(0., window, cx)
+    }
+}
+
+impl NovaStudio {
+    pub fn in_shell(studio: Entity<Self>, bar_clearance: f32) -> impl IntoElement {
+        StudioPage { studio, bar_clearance }
+    }
+
+    fn page(&mut self, bar_clearance: f32, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
         let want: Want = Rc::default();
         let compact = window.viewport_size().width.as_f32() < 1120.;
@@ -330,6 +367,16 @@ impl Render for NovaStudio {
         let actions = self.actions(&p, cx);
         let rail = self.rail(&p, compact, &want, cx);
         let content = self.content(&p, compact, &want, window, cx);
+        let wallpaper = ActiveThemeState::nova_wallpaper(window, cx).is_some();
+        let panel = |el: AnyElement, pad: f32| {
+            if !wallpaper { return el; }
+            div().w_full().p(px(pad)).rounded(nova::rad(24.))
+                .bg(p.page.opacity(if p.dark { 0.86 } else { 0.9 }))
+                .child(el).into_any_element()
+        };
+        let actions = panel(actions, 8.);
+        let rail = panel(rail, 8.);
+        let content = panel(content, 16.);
         let body = if compact {
             div().w_full().flex().flex_col().gap(px(16.)).child(rail).child(content)
         } else {
@@ -349,7 +396,7 @@ impl Render for NovaStudio {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .bg(nova::paper(p.page))
+            .bg(nova::page_paper(p.page, window, cx))
             .font_family(nova::hei())
             .text_color(p.ink)
             .child(
@@ -359,7 +406,8 @@ impl Render for NovaStudio {
                     .mx_auto()
                     .px(px(if compact { 20. } else { 30. }))
                     .pt(px(18.))
-                    .pb(px(48.))
+                    // Let the cards scroll behind the floating bar, but clear it at the end.
+                    .pb(px(48. + bar_clearance))
                     .flex()
                     .flex_col()
                     .gap(px(16.))
@@ -562,7 +610,7 @@ impl NovaStudio {
             .gap(px(14.))
             .items_center()
             .rounded(nova::rad(24.))
-            .bg(nova::paper(p.page))
+            .bg(p.page)
             .shadow(vec![BoxShadow {
                 color: hex(0x000000).opacity(0.22),
                 offset: point(px(0.), px(14.)),
@@ -2065,6 +2113,18 @@ impl NovaStudio {
         let theme = if dark { lg.dark } else { lg.light };
         let stock = if dark { LiquidGlassSettings::default().dark } else { LiquidGlassSettings::default().light };
         let bounds = twilight_theme::LIQUID_GLASS_BOUNDS;
+        let applied = self.surface_material == SurfaceMaterial::Standard && lg == floating_only(lg);
+        let floating = pill("glass-floating-only", p, !applied)
+            .role(gpui::Role::Button)
+            .aria_label("仅悬浮控件")
+            .aria_disabled(applied)
+            .child(if applied { "已应用" } else { "应用" })
+            .when(!applied, |button| button.on_click(cx.listener(|s, _: &ClickEvent, _, cx| {
+                s.edit_all(true, |snap| {
+                    snap.surface_material = SurfaceMaterial::Standard;
+                    snap.liquid_glass = floating_only(snap.liquid_glass);
+                }, cx)
+            })));
 
         let material = self.segmented(
             "glass-material",
@@ -2244,8 +2304,8 @@ impl NovaStudio {
         let switches = vec![
             row(
                 p,
-                "导航栏液态玻璃",
-                "侧边导航和胶囊使用折射玻璃。",
+                "导航选中胶囊",
+                "在当前选中项上显示玻璃折射。",
                 self.toggle(
                     "glass-navigation",
                     p,
@@ -2257,8 +2317,34 @@ impl NovaStudio {
             .into_any_element(),
             row(
                 p,
-                "播放栏液态玻璃",
-                "底部播放栏使用玻璃材质。",
+                "整块侧栏玻璃",
+                "改用整块玻璃，避免与选中胶囊叠加。",
+                self.toggle(
+                    "glass-full-navigation",
+                    p,
+                    lg.full_navigation_enabled,
+                    Rc::new(|s: &mut Snap, v| s.liquid_glass.full_navigation_enabled = v),
+                    cx,
+                ),
+            )
+            .into_any_element(),
+            row(
+                p,
+                "标题栏玻璃",
+                "为顶部窗口工具栏添加整条玻璃。",
+                self.toggle(
+                    "glass-titlebar",
+                    p,
+                    lg.titlebar_enabled,
+                    Rc::new(|s: &mut Snap, v| s.liquid_glass.titlebar_enabled = v),
+                    cx,
+                ),
+            )
+            .into_any_element(),
+            row(
+                p,
+                "播放栏与悬浮控件",
+                "标准播放栏、音量、队列和菜单。",
                 self.toggle(
                     "glass-playbar",
                     p,
@@ -2270,8 +2356,8 @@ impl NovaStudio {
             .into_any_element(),
             row(
                 p,
-                "设置页分类栏玻璃",
-                "设置页侧栏使用独立玻璃层。",
+                "设置页选中胶囊",
+                "为当前设置分类添加玻璃折射。",
                 self.toggle(
                     "glass-settings-navigation",
                     p,
@@ -2316,7 +2402,10 @@ impl NovaStudio {
             .flex_col()
             .gap(px(12.))
             .child(group_label(p, "全局材质"))
-            .child(stack(p, vec![row(p, "窗口材质", "液态玻璃关闭时，应用保持标准材质。", material).into_any_element()]))
+            .child(stack(p, vec![
+                row(p, "仅悬浮控件", "保留侧栏样式，关闭导航和标题栏玻璃。", floating).into_any_element(),
+                row(p, "窗口材质", "", material).into_any_element(),
+            ]))
             .child(group_label(p, "功能开关"))
             .child(stack(p, switches))
             .child(group_label(p, "编辑哪一组光学参数"))

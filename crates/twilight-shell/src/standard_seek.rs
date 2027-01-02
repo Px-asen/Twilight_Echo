@@ -118,6 +118,22 @@ fn centered(height: f32, container: f32) -> Div {
         .top(px((container - height) * 0.5))
         .h(px(height))
 }
+/// Magnify the two halves of the rail at their boundary. The parent already
+/// refracts the artwork; this needs no second backdrop capture during a drag.
+pub(crate) fn drag_lens(vertical: bool, fill: Hsla, track: Hsla) -> Div {
+    let (width, height) = if vertical { (18., 20.) } else { (22., 14.) };
+    div().absolute().w(px(width)).h(px(height)).rounded_full().overflow_hidden()
+        .shadow_sm().border_1().border_color(white().opacity(0.84))
+        .bg(white().opacity(0.28))
+        .child(div().absolute().rounded_full().overflow_hidden().bg(track)
+            .when(vertical, |d| d.top_0().bottom_0().left(px(3.)).right(px(3.)))
+            .when(!vertical, |d| d.left_0().right_0().top(px(2.)).bottom(px(2.)))
+            .child(div().absolute().left_0().bottom_0().bg(fill)
+                .when(vertical, |d| d.w_full().h(relative(0.5)))
+                .when(!vertical, |d| d.h_full().w(relative(0.5)))))
+        .child(div().absolute().top(px(1.)).left(px(4.)).right(px(4.)).h(px(1.)).bg(white().opacity(0.68)))
+}
+
 #[derive(IntoElement)]
 pub(super) struct StandardSeek {
     pub locale: twilight_core::AppLocale,
@@ -166,6 +182,7 @@ impl RenderOnce for StandardSeek {
             },
         );
         let theme = twilight_ui::ActiveThemeState::for_window(w, cx);
+        let glass = theme.is_some_and(twilight_ui::ActiveThemeState::floating_controls_glass);
         let accent = theme.and_then(|t| t.tokens.color_opt("--accent-color"));
         let focus_ink = accent
             .or_else(|| theme.map(|t| t.palette.primary))
@@ -409,6 +426,10 @@ impl RenderOnce for StandardSeek {
                     .bg(loop_ink)
                     .child(marker("pb-standard-loop")),
             );
+        }
+        if enabled && dragging && glass {
+            root = root.child(div().absolute().left(relative(ratio)).top(px(hit / 2.))
+                .child(drag_lens(false, self.wave_ink, self.track).left(px(-11.)).top(px(-7.))));
         }
         let bounds = self.interaction.progress_track_bounds.clone();
         if cx

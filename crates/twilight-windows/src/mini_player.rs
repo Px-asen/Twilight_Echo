@@ -2188,6 +2188,21 @@ impl Render for MiniPlayerWindow {
                 self.paint_material(d,pal.corner_radius,window,cx)
             });
         let surface_bg=surface_bg.when_some(self.wallpaper_surface.clone(),|d,wallpaper|{let surface:Arc<dyn gpui::CustomGpuSurface>=wallpaper;d.overflow_hidden().child(gpui::surface(surface).absolute().inset_0().size_full())});
+        // Capture the player's own backdrop, never the empty desktop swapchain
+        // or the foreground controls. Solid and custom profiles keep their paint.
+        let lens = !rhine && self.settings.active_style_id == DEFAULT_MINI_PLAYER_STYLE_ID
+            && (self.wallpaper_surface.is_some() ||
+                (matches!(profile.background.kind, MiniPlayerBackgroundKind::Cover | MiniPlayerBackgroundKind::Image)
+                    && self.background_ready()));
+        let surface_bg = surface_bg.when(lens, |d| {
+            let theme = twilight_ui::ActiveThemeState::for_window(window, cx);
+            let params = twilight_ui::ActiveThemeState::chrome_glass_params(
+                theme, pal.glass_tone, true, None,
+            );
+            d.child(LiquidGlassBox::floating("mini-backdrop-lens", px(pal.corner_radius))
+                .params(params).follow_pointer(false).box_shadows(Vec::new())
+                .absolute().inset_0().size_full())
+        });
         let mut shell_content = div()
             .size_full()
             .min_w_0()
@@ -2236,13 +2251,13 @@ impl Render for MiniPlayerWindow {
                 .h(px(if is_compact {22.} else {26.}))
                 .px(px(2.))
                 .rounded(px(pill_radius))
-                .child(
+                .when(!lens, |d| d.child(
                     twilight_ui::BackdropBlur::new(
                         "mp-toolbar-blur",
                         px(profile.appearance.glass_blur),
                     )
                     .rounded_filter(px(pill_radius), 1.4),
-                )
+                ))
                 .child(
                     div()
                         .absolute()
@@ -2375,19 +2390,20 @@ impl Render for MiniPlayerWindow {
                     .px(px(12.0))
                     .py(px(7.0))
                     .rounded_full()
-                    .child(
+                    .when(!lens, |d| d.child(
                         twilight_ui::BackdropBlur::new(
                             "mp-hud-blur",
                             px(profile.appearance.glass_blur),
                         )
                         .rounded_filter(px(999.), 1.4),
-                    )
+                    ))
                     .child(
                         div()
                             .absolute()
                             .inset_0()
                             .rounded_full()
-                            .bg(pal.surface_bg.opacity(0.86))
+                            // The HUD sits over the artwork, not the tinted player surface.
+                            .bg(Hsla { a: 0.92, ..pal.surface_bg })
                             .border_1()
                             .border_color(pal.hairline),
                     )
@@ -2413,7 +2429,7 @@ impl Render for MiniPlayerWindow {
                         div()
                             .text_size(px(11.0))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(pal.muted)
+                            .text_color(pal.text)
                             .min_w(px(22.))
                             .text_right()
                             .child(format!("{}", (self.state.volume * 100.0).round() as i32)),
@@ -2421,17 +2437,12 @@ impl Render for MiniPlayerWindow {
             );
         }
 
-        // Standalone transparent popup windows have no in-swapchain backdrop behind them;
-        // disabling `LiquidGlassBox`'s in-swapchain Kawase capture avoids blurring GPUI's
-        // Pass-0 opaque inner quads (such as the solid white play disc) onto themselves.
-        let glass_box = LiquidGlassBox::new()
+        let glass_box = div()
             .id("mini-player-glass")
-            .enabled(false)
-            .corner_radius(px(pal.corner_radius))
-            .border_width(px(pal.border_width))
+            .overflow_hidden()
+            .rounded(px(pal.corner_radius))
+            .border(px(pal.border_width))
             .border_color(pal.border)
-            .box_shadows(vec![])
-            .fallback_bg(Hsla::transparent_black())
             .size_full()
             .child(surface_bg.relative().child(shell_content));
 

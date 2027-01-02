@@ -937,12 +937,15 @@ impl SettingsPageView {
         max_h: f32,
         scroll: &gpui::Entity<SettingsScrollState>,
         focus: &gpui::Entity<Vec<gpui::FocusHandle>>,
+        glass: bool,
+        column: Option<crate::nova::WallpaperInk>,
         window: &mut Window,
         cx: &mut App,
     ) -> gpui::Stateful<gpui::Div> {
         let locale = ActiveLocaleState::current(cx);
         let dark = pal.is_dark;
-        let (ink, muted) = (pal.fg, pal.fg_muted);
+        let ink = pal.fg;
+        let muted = column.map_or(pal.fg_muted, |c| c.ink);
         let pitch = ROW + ROW_GAP;
         let len = ALL_SETTINGS_SECTIONS.len();
         let active_index = ALL_SETTINGS_SECTIONS.iter().position(|s| s.key == self.model.active_section).unwrap_or(0);
@@ -983,7 +986,9 @@ impl SettingsPageView {
                     .top(px(y))
                     .h(px(ROW))
                     .rounded_full()
-                    .bg(plate)
+                    .when(!glass, |d| d.bg(plate))
+                    .when(glass, |d| d.child(crate::LiquidGlassBox::floating("settings-nav-lens", px(ROW / 2.))
+                        .absolute().inset_0().size_full().box_shadows(Vec::new())))
                     .shadow(lift)
                     .child(div().absolute().right(px(16.)).top(px(ROW / 2. - 3.)).size(px(6.)).rounded_full().bg(dot)),
             );
@@ -993,11 +998,11 @@ impl SettingsPageView {
             // How much of the plate covers this row right now.
             let lit = cubic_io((1. - (at - index as f32).abs()).clamp(0., 1.));
             let (hs, hv) = hover(SharedString::from(format!("settings-echo-nav-{}", sec.id_str)), f, window, cx);
-            let tone = ink_of(key, dark);
+            let tone = ink_of(key, column.map_or(dark, |c| c.light));
             let deep = if dark { mix(hue(key), white(), 0.16) } else { hue(key) };
             let disc_bg = mix(tone.opacity(if dark { 0.15 } else { 0.1 } + 0.08 * hv), deep, lit);
             let icon = mix(tone, white(), lit);
-            let label = mix(muted, ink, hv.max(lit));
+            let label = mix(muted, ink, if column.is_some() { lit } else { hv.max(lit) });
             let audit_id = format!("settings-nav-{}", sec.id_str);
             let on_sel = self.actions.on_select_section.clone();
             let keyboard = on_sel.clone();

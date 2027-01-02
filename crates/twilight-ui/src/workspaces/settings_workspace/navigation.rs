@@ -53,21 +53,33 @@ impl SettingsPageView {
     ) -> gpui::Div {
         let locale = crate::ActiveLocaleState::current(cx);
         let dark = pal.is_dark;
+        let viewport = window.viewport_size();
+        let wallpaper_sample = crate::theme_cx::ActiveThemeState::nova_wallpaper(window, cx)
+            .and_then(|wall| wall.navigation_ink([0., 80., 320., viewport.height.as_f32() - 80.], dark));
         let ink = pal.fg;
-        let muted = crate::theme_cx::ActiveThemeState::try_global(cx)
-            .and_then(|t| t.tokens.color_opt("settings.navigation.text"))
-            .unwrap_or(pal.fg_muted);
+        let muted = wallpaper_sample.map(|sample| sample.ink).unwrap_or_else(|| {
+            crate::theme_cx::ActiveThemeState::try_global(cx)
+                .and_then(|t| t.tokens.color_opt("settings.navigation.text"))
+                .unwrap_or(pal.fg_muted)
+        });
         let on_search = self.actions.on_search_change.clone();
         let on_search_key = self.actions.on_search_key.clone();
         let on_search_enter = on_search_key.clone();
         let search_rows = search_settings_items(&self.model.search_query);
 
+        let glass = crate::ActiveThemeState::for_window(window, cx)
+            .is_some_and(|t| t.liquid_glass.settings_navigation_enabled);
+        let radius = px(if layout.compact { 20. } else { 18. });
+        let padding = layout.padding();
+        let sidebar_bg = wallpaper_sample.map_or(pal.card_bg.opacity(0.42), |sample| sample.backing);
+        let show_surface = glass || wallpaper_sample.is_some();
         let mut sidebar = div()
             .relative()
             .when(layout.compact, |e| e.w_full())
             .when(!layout.compact, |e| e.w(px(if locale.is_en() { 220. } else { 192. })))
-            .p(px(layout.padding()))
-            .when(layout.padding() > 0., |e| {
+            .p(px(padding))
+            .when(show_surface, |e| e.rounded(radius).bg(sidebar_bg))
+            .when(!show_surface && padding > 0., |e| {
                 e.rounded(px(if layout.compact { 20. } else { 16. }))
                     .bg(pal.card_bg)
             })
@@ -335,7 +347,9 @@ impl SettingsPageView {
                 .collect::<Vec<_>>()
         });
         if let Some(f) = &self.echo {
-            return sidebar.child(self.echo_strip(f, pal, layout.strip_height(), scroll, &focus, window, cx));
+            return sidebar.child(self.echo_strip(
+                f, pal, layout.strip_height(), scroll, &focus, glass, wallpaper_sample, window, cx,
+            ));
         }
         let mut categories = div()
             .id("settings-category-strip")
@@ -393,12 +407,14 @@ impl SettingsPageView {
                     .relative()
                     .px(px(if layout.wide { 16. } else { 12. }))
                     .rounded(px(14.0))
-                    .bg(if active {
+                    .when(active && glass, |d| d.child(crate::LiquidGlassBox::floating("settings-nav-lens", px(14.))
+                        .absolute().inset_0().size_full().box_shadows(Vec::new())))
+                    .bg(if active && !glass {
                         pal.card_bg
                     } else {
                         gpui::Hsla::transparent_black()
                     })
-                    .when(active, |this| this.shadow(crate::theme_cx::settings_shadow(crate::ActiveThemeState::try_global(cx), dark, false)))
+                    .when(active && !glass, |this| this.shadow(crate::theme_cx::settings_shadow(crate::ActiveThemeState::try_global(cx), dark, false)))
                     .border_1().border_color(gpui::Hsla::transparent_black())
                     .flex()
                     .flex_row()

@@ -3,7 +3,7 @@
 cbuffer KawaseParams : register(b0) {
     float2 kawase_texel_size;
     float kawase_offset;
-    float kawase_pad;
+    float kawase_center_weight;
 };
 
 cbuffer GlassUniforms : register(b0) {
@@ -13,22 +13,17 @@ cbuffer GlassUniforms : register(b0) {
     float4 geometry_params;     // corner_radius_px, blur_band_px, scale_r_px, scale_g_px
     float4 optical_params;      // scale_b_px, light_angle_rad, saturation_mul, contrast_transmit
     float4 tone_params;         // luma_mul, specular_strength, tint_opacity, blur_mix_weight
-    float4 tint_rgba;           // tint_r, tint_g, tint_b, padding
+    float4 tint_rgba;           // tint RGB, floating lens (+1 light, -1 dark, 0 regular)
+    float4 variant_params;      // body (-1 light transport, 0 default, 1 clear), high_quality_flag, dark_edge_strength, quality_scale
 };
 
 Texture2D<float4> t_backdrop_sharp : register(t0);
 Texture2D<float4> t_backdrop_blur  : register(t1);
 SamplerState s_linear              : register(s0);
 
-static const float M_PI_F = 3.1415926535f;
 static const float REL_INPUT_EXPONENT = 1.75f;
 static const float REL_INNER_EXPONENT = 1.25f;
 static const float REL_OUTER_EXPONENT = 2.0f;
-static const float SPECULAR_EDGE_BAND_PX = 1.5f;
-static const float SPECULAR_EXPONENT = 3.4f;
-static const float SPECULAR_MIN_INCIDENCE = 0.1f;
-static const float SPECULAR_PRIMARY_LOBE = 0.72f;
-static const float SPECULAR_COUNTER_LOBE = 0.30f;
 
 struct FullscreenVSOut {
     float4 position : SV_Position;
@@ -45,12 +40,12 @@ FullscreenVSOut fullscreen_quad_vs(uint vertex_id : SV_VertexID) {
 
 float4 kawase_down_ps(FullscreenVSOut input) : SV_Target {
     float2 hp = kawase_texel_size * kawase_offset;
-    float4 sum = t_backdrop_sharp.Sample(s_linear, clamp(input.uv, 0.001f, 0.999f)) * 4.0f;
+    float4 sum = t_backdrop_sharp.Sample(s_linear, clamp(input.uv, 0.001f, 0.999f)) * kawase_center_weight;
     sum += t_backdrop_sharp.Sample(s_linear, clamp(input.uv - hp, 0.001f, 0.999f));
     sum += t_backdrop_sharp.Sample(s_linear, clamp(input.uv + hp, 0.001f, 0.999f));
     sum += t_backdrop_sharp.Sample(s_linear, clamp(input.uv + float2(hp.x, -hp.y), 0.001f, 0.999f));
     sum += t_backdrop_sharp.Sample(s_linear, clamp(input.uv - float2(hp.x, -hp.y), 0.001f, 0.999f));
-    return sum * 0.125f;
+    return sum / (4.0f + kawase_center_weight);
 }
 
 float4 kawase_up_ps(FullscreenVSOut input) : SV_Target {
@@ -106,9 +101,6 @@ float bayer_8x8(int2 px) {
     int x = px.x & 7;
     int y = px.y & 7;
     int x4 = x ^ y;
-    int b0 = (y & 1) | ((x4 & 1) << 1);
-    int b1 = ((y >> 1) & 1) | (((x4 >> 1) & 1) << 1);
-    int b2 = ((y >> 2) & 1) | (((x4 >> 2) & 1) << 1);
     // Standard 6-bit interleaved Bayer lookup via XOR bit reverse
     int d = ((x4 & 4) >> 2)
           | ((y & 4) >> 1)
@@ -126,6 +118,7 @@ float4 liquid_glass_composite_ps(FullscreenVSOut input) : SV_Target {
     float blur_band = max(geometry_params.y, 1e-4f);
     float2 local_px = input.position.xy - (surface_rect_px.xy + half_size);
 
+    // The silhouette, refraction and GPUI's shadow cutout must trace the same arc.
     float d = rounded_rect_sdf(local_px, half_size, radius);
     float edge_aa = saturate(0.5f - d);
     if (edge_aa <= 0.001f) {
@@ -140,54 +133,86 @@ float4 liquid_glass_composite_ps(FullscreenVSOut input) : SV_Target {
     float rel = liquid_rel(t);
     float in_band = step(0.001f, radius) * step(depth, min(safe_r, blur_band)) * step(d, 0.0f);
     float magnitude = (refr_dist / safe_r) * (1.0f - rel) * in_band;
+    // The polished bevel folds a strip of the actual scene back on itself.
+    // Its slope must exceed one at the edge and reach zero at the flat center.
+    float floating = abs(tint_rgba.w);
+    float bevel = (1.0f - t) * (1.0f - t);
+    magnitude = lerp(magnitude * min(1.0f, blur_band / safe_r), bevel, floating);
     float2 offset_dir = -normal * magnitude;
 
     float2 base_uv = input.position.xy / vp;
     float2 elastic_uv = viewport_and_elastic.zw / vp;
     // Displacement map stores `offset * 0.5 + 0.5`, and SVG applies `scale * (ch - 0.5) = (scale * 0.5) * offset`.
     // `scale_{r,g,b}_px` equals `displacementScaleForRadius = 2 * r * strength`, so half_scale equals `r * strength`.
-    float2 uv_r = clamp(base_uv + elastic_uv + offset_dir * (geometry_params.z * 0.5f) / vp, 0.001f, 0.999f);
-    float2 uv_g = clamp(base_uv + elastic_uv + offset_dir * (geometry_params.w * 0.5f) / vp, 0.001f, 0.999f);
-    float2 uv_b = clamp(base_uv + elastic_uv + offset_dir * (optical_params.x * 0.5f) / vp, 0.001f, 0.999f);
+    bool light_player = variant_params.x < 0.0f;
+    float clear_variant = saturate(variant_params.x);
+    float high_quality = saturate(variant_params.y);
+    float quality_scale = clamp(variant_params.w, 0.55f, 1.0f);
+    float2 uv_r = clamp(base_uv + elastic_uv + offset_dir * (geometry_params.z * 0.5f * quality_scale) / vp, 0.001f, 0.999f);
+    float2 uv_g = clamp(base_uv + elastic_uv + offset_dir * (geometry_params.w * 0.5f * quality_scale) / vp, 0.001f, 0.999f);
+    float2 uv_b = clamp(base_uv + elastic_uv + offset_dir * (optical_params.x * 0.5f * quality_scale) / vp, 0.001f, 0.999f);
 
-    float blur_weight = clamp(tone_params.w, 0.0f, 1.0f);
+    float blur_weight = clamp(tone_params.w * lerp(1.0f, 0.55f, clear_variant), 0.0f, 1.0f);
     // Sample sharp along the optical lens rim and smoothly diffused across the clear center.
-    float rim_sharp_mix = saturate(magnitude * 0.65f) * (1.0f - blur_weight * 0.45f);
-
-    float3 sharp_rgb = float3(
-        t_backdrop_sharp.Sample(s_linear, uv_r).r,
-        t_backdrop_sharp.Sample(s_linear, uv_g).g,
-        t_backdrop_sharp.Sample(s_linear, uv_b).b
-    );
-    float3 blur_rgb = float3(
-        t_backdrop_blur.Sample(s_linear, uv_r).r,
-        t_backdrop_blur.Sample(s_linear, uv_g).g,
-        t_backdrop_blur.Sample(s_linear, uv_b).b
-    );
-    float3 refracted = lerp(lerp(sharp_rgb, blur_rgb, blur_weight), sharp_rgb, rim_sharp_mix);
+    float3 refracted = t_backdrop_blur.SampleLevel(s_linear, uv_g, 0).rgb;
+    // Diffuse small lettering only within the transport, reusing the shared
+    // half-resolution image. The polished edge still samples the sharp scene.
+    [branch] if (light_player && blur_weight > 0.0f) {
+        float2 reach = min(0.18f * radius, 7.0f) * blur_weight / vp;
+        float2 a = float2(reach.x, reach.y * 0.5f);
+        float2 b = float2(-reach.x * 0.5f, reach.y);
+        float3 surround = t_backdrop_blur.SampleLevel(s_linear, uv_g + a, 0).rgb
+                        + t_backdrop_blur.SampleLevel(s_linear, uv_g - a, 0).rgb
+                        + t_backdrop_blur.SampleLevel(s_linear, uv_g + b, 0).rgb
+                        + t_backdrop_blur.SampleLevel(s_linear, uv_g - b, 0).rgb;
+        refracted = (refracted + surround) * 0.2f;
+    }
+    [branch] if (magnitude > 0.001f || blur_weight < 1.0f) {
+        float3 sharp = t_backdrop_sharp.SampleLevel(s_linear, uv_g, 0).rgb;
+        [branch] if (magnitude > 0.001f) {
+            sharp.r = t_backdrop_sharp.SampleLevel(s_linear, uv_r, 0).r;
+            sharp.b = t_backdrop_sharp.SampleLevel(s_linear, uv_b, 0).b;
+            if (high_quality > 0.5f) {
+                refracted.r = t_backdrop_blur.SampleLevel(s_linear, uv_r, 0).r;
+                refracted.b = t_backdrop_blur.SampleLevel(s_linear, uv_b, 0).b;
+            }
+        }
+        float polish = lerp(magnitude * 0.32f, smoothstep(0.03f, 0.80f, bevel), floating);
+        refracted = lerp(sharp, refracted, blur_weight * (1.0f - polish));
+    }
 
     // Post-lens optical transmission: saturate * contrast * brightness
     float luma = dot(refracted, float3(0.2126f, 0.7152f, 0.0722f));
     float3 transmitted = lerp(float3(luma, luma, luma), refracted, optical_params.z);
+    // Bend the transport's midtones without lifting black a second time.
+    float curve = light_player ? 0.94f : 0.78f;
+    transmitted -= saturate(tint_rgba.w) * curve * luma * (1.0f - luma);
     transmitted = (transmitted - 0.5f) * optical_params.w + 0.5f;
     transmitted = saturate(transmitted * tone_params.x);
+    if (!light_player) {
+        transmitted += saturate(tint_rgba.w) * 0.15f * (1.0f - luma);
+    }
+    // At grazing angles the rim transmits more of the untoned image than the body.
+    transmitted = lerp(transmitted, refracted, floating * bevel * (light_player ? 0.90f : 0.68f));
 
     // Subtle body tint from active surface background color
     transmitted = lerp(transmitted, tint_rgba.rgb, clamp(tone_params.z, 0.0f, 1.0f));
+    transmitted *= lerp(1.0f, 0.91f + 0.04f * (1.0f - t), clear_variant * (1.0f - t));
 
-    // Directional rim + inward sheen highlight
+    // A narrow glint and a wider inner shadow follow the contour, not the panel width.
     float2 light_vec = float2(-sin(optical_params.y), cos(optical_params.y));
     float facing = dot(normal, light_vec);
-    float rim_band = clamp(SPECULAR_EDGE_BAND_PX - depth, 0.0f, 1.0f);
-    float rim = rim_band * max(SPECULAR_MIN_INCIDENCE, facing);
-    float body_weight = 1.0f - rel * pow(max(1.0f - rel, 0.0f), 2.0f);
-    float falloff = pow(max(1.0f - t, 0.0f), SPECULAR_EXPONENT);
-    float lobe = max(0.0f, max(facing * SPECULAR_PRIMARY_LOBE, -facing * SPECULAR_COUNTER_LOBE));
-    float sheen = body_weight * falloff * pow(lobe, SPECULAR_EXPONENT);
-    float spec_intensity = clamp(rim + sheen - rim * sheen, 0.0f, 1.0f) * step(depth, max(blur_band, SPECULAR_EDGE_BAND_PX));
-    float spec_alpha = clamp(spec_intensity * tone_params.y + bayer_8x8(int2(input.position.xy)), 0.0f, 1.0f);
-
-    float3 final_rgb = transmitted + (1.0f - transmitted) * spec_alpha;
+    float lobe = facing * facing * (facing > 0.0f ? 1.0f : 0.62f);
+    float rim = 1.0f - smoothstep(0.0f, max(1.65f, blur_band * 0.14f), depth);
+    float grazing = bevel;
+    float spec = (rim * (0.34f + lobe) + grazing * grazing * 0.26f * lobe) * tone_params.y;
+    // Light glass gathers a soft reflection just inside the bright outer contour.
+    float reflection = light_player ? (0.32f + 0.65f * lobe) * rim : 0.88f * rim + 0.25f * grazing;
+    spec += saturate(tint_rgba.w) * tone_params.y * reflection;
+    spec += floating * tone_params.y * (0.5f * lobe * rim + 0.10f * grazing);
+    float inner_shadow = grazing * (1.0f - rim) * variant_params.z * lerp(0.23f, 0.11f, floating);
+    float3 final_rgb = lerp(transmitted * (1.0f - inner_shadow), 1.0f, saturate(spec));
+    final_rgb += bayer_8x8(int2(input.position.xy));
     return float4(saturate(final_rgb), edge_aa);
 }
 

@@ -57,6 +57,10 @@ fn long_track_details_do_not_widen_the_poster_mini_player() {
         ] {
             for [x, _, width, _] in audit.elements.get(id).unwrap_or_else(|| panic!("no {id}")) {
                 assert!(*x >= 0. && x + width <= 300., "{id} spans {x}..{}", x + width);
+                if id == "mp-artwork" {
+                    let center = x + width * 0.5;
+                    assert!((center - 150.).abs() <= 1., "poster cover centered at {center}");
+                }
             }
         }
         cx.quit();

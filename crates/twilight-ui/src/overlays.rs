@@ -389,10 +389,7 @@ impl RenderOnce for ModalDialogShell {
         }
 
         let panel = if self.use_glass {
-            LiquidGlassBox::new()
-                .id(SharedString::from(format!("{modal_id}-glass")))
-                .corner_radius(radius)
-                .border_color(card_border)
+            LiquidGlassBox::floating(SharedString::from(format!("{modal_id}-glass")), radius)
                 .box_shadows(shadows)
                 .child(panel_inner)
                 .into_any_element()
@@ -504,8 +501,8 @@ impl Styled for PopoverSurface {
 }
 
 impl RenderOnce for PopoverSurface {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = ActiveThemeState::try_global(cx);
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = ActiveThemeState::for_window(window, cx);
         let bg = theme
             .map(|t| t.palette.glass_bg_strong)
             .unwrap_or_else(|| hsla_from_rgb_u8(29, 29, 32, 0.96));
@@ -533,15 +530,12 @@ impl RenderOnce for PopoverSurface {
         }
 
         let use_glass = self.use_glass.unwrap_or_else(|| {
-            theme.is_some_and(|t| t.surface_material == twilight_theme::SurfaceMaterial::LiquidGlass)
+            theme.is_some_and(ActiveThemeState::floating_controls_glass)
         });
         let card = if use_glass {
-            LiquidGlassBox::new()
-                .id(SharedString::from(format!("{pop_id}-glass")))
-                .corner_radius(self.radius)
-                .border_color(border)
+            LiquidGlassBox::reading_panel(SharedString::from(format!("{pop_id}-glass")), self.radius)
                 .box_shadows(shadows)
-                .child(content)
+                .child(content.bg(bg.opacity(0.38)))
                 .into_any_element()
         } else {
             div()
@@ -747,14 +741,17 @@ impl RenderOnce for ContextMenuOverlay {
                 }
             })
             .collect();
-        let theme = ActiveThemeState::try_global(cx);
+        let theme = ActiveThemeState::for_window(window, cx);
         let fg = theme.map(|t| t.palette.fg).unwrap_or_else(Hsla::white);
         let muted = theme
             .map(|t| t.palette.fg_muted)
             .unwrap_or_else(|| Hsla::white().opacity(0.6));
-        let danger = theme
+        let mut danger = theme
             .map(|t| t.palette.danger)
             .unwrap_or_else(|| hsla_from_rgb_u8(220, 38, 38, 1.0));
+        if theme.is_some_and(ActiveThemeState::floating_controls_glass) {
+            danger.l = if fg.l > 0.5 { danger.l.max(0.73) } else { danger.l.min(0.38) };
+        }
         let hover_bg = theme
             .map(|t| t.palette.hover_bg)
             .unwrap_or_else(|| Hsla::white().opacity(0.08));
@@ -977,7 +974,6 @@ impl RenderOnce for ContextMenuOverlay {
         let surface = PopoverSurface::new(SharedString::from(format!("{}-surface", self.id)))
             .corner_radius(px(10.))
             .padding(padding)
-            .use_glass(false)
             .min_w(self.min_width)
             .relative()
             .child(list)

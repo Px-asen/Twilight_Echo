@@ -732,6 +732,7 @@ pub fn render_title_bar(model: &ShellViewModel, actions: &ShellActions) -> AnyEl
 // would keep the entire queue, spectrum, and playback state alive for a caption.
 #[derive(PartialEq)]
 struct CaptionInputs {
+    wallpaper: Option<[bool; 2]>,
     maximized: bool,
     fullscreen: bool,
     maximize_behavior: MaximizeBehavior,
@@ -783,6 +784,7 @@ impl CaptionInputs {
             // GPUI already invalidates the cached view on a resize. Rendering
             // uncached for every pixel would discard that frame's new cache.
             maximized: m.window.maximized,
+            wallpaper: None,
             fullscreen: m.window.fullscreen,
             maximize_behavior: m.window.maximize_behavior,
             close_only: m.window.close_only,
@@ -801,6 +803,13 @@ impl CaptionInputs {
     }
 }
 
+fn caption_light_ink(wall: twilight_ui::nova::Wallpaper<'_>) -> Option<[bool; 2]> {
+    let width = wall.size[0];
+    let left = wall.ink([0., 8., 88., 24.])?;
+    let right = wall.ink([(width - 408.).max(0.), 8., width.min(408.), 24.])?;
+    Some([left.light, right.light])
+}
+
 struct Caption {
     shell: gpui::WeakEntity<crate::AppShellView>,
     inputs: Option<CaptionInputs>,
@@ -811,8 +820,9 @@ impl Render for Caption {
     fn render(&mut self, window: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
         let Some(shell) = self.shell.upgrade() else { return div().into_any_element() };
         let shell = shell.read(cx);
-        render_title_bar_with_theme(
+        render_caption(
             &shell.model, &shell.actions, twilight_ui::ActiveThemeState::for_window(window, cx),
+            self.inputs.as_ref().and_then(|v| v.wallpaper),
         )
     }
 }
@@ -824,19 +834,34 @@ pub(super) fn shell_caption(
     cx: &mut gpui::Context<crate::AppShellView>,
 ) -> AnyElement {
     let model = &shell.model;
+    let wallpaper = if model.window.immersive || model.window.close_only {
+        None
+    } else if let Some(wall) = twilight_ui::ActiveThemeState::nova_wallpaper(w, cx) {
+        caption_light_ink(wall)
+    } else if model.window.scroll_behind_caption && model.active_tool != Some(TitleBarTool::Settings) {
+        caption_light_ink(twilight_ui::nova::Wallpaper {
+            bitmap: shell.background_bitmap.as_ref(),
+            effect: twilight_theme::AppBackgroundEffect { opacity: 100., ..shell.background_effect },
+            size: [model.window.width, model.window.height],
+            ground: if model.theme_mode == ThemeMode::Dark { Hsla::black() } else { Hsla::white() },
+        })
+    } else {
+        None
+    };
     let generation = twilight_ui::ActiveThemeState::window_theme_generation(w, cx);
     let Some(generation) = generation.filter(|_| {
         shell.preview_layer.is_none() && shell.theme_override.is_none()
             && !model.titlebar_preview && !model.appearance_reference_preview
             && theme.is_some_and(|t| t.workshop_runtime.is_none())
     }) else {
-        return render_title_bar_with_theme(model, &shell.actions, theme);
+        return render_caption(model, &shell.actions, theme, wallpaper);
     };
     let owner = cx.weak_entity();
     let caption = w.use_keyed_state("shell-caption", cx, |_, _| Caption {
         shell: owner, inputs: None, actions: shell.actions.clone(),
     });
-    let inputs = CaptionInputs::new(model, generation, w.scale_factor(), w.last_input_was_keyboard());
+    let mut inputs = CaptionInputs::new(model, generation, w.scale_factor(), w.last_input_was_keyboard());
+    inputs.wallpaper = wallpaper;
     let previous = caption.read(cx);
     let same_handler = match (&previous.actions.on_action, &shell.actions.on_action) {
         (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
@@ -866,17 +891,41 @@ pub fn render_title_bar_with_theme(
     actions: &ShellActions,
     theme: Option<&twilight_ui::ActiveThemeState>,
 ) -> AnyElement {
+    render_caption(model, actions, theme, None)
+}
+
+fn render_caption(
+    model: &ShellViewModel,
+    actions: &ShellActions,
+    theme: Option<&twilight_ui::ActiveThemeState>,
+    wallpaper: Option<[bool; 2]>,
+) -> AnyElement {
     let mode = crate::presented_window_mode(theme, model.theme_mode);
     let (mut bg, mut ink, mut hover_pill, mut active_pill, mut accent, rule_color) =
         titlebar_colors(model, mode);
     let mut mat_shadow = None;
     let mut mat_skin = None;
+    let mut lens = None;
+    let mut clear = false;
     if let Some(th) = theme {
         accent = th.palette.primary;
         active_pill = th.palette.primary_soft;
         ink = th.palette.fg;
         let mat_layer = th.layer_for(twilight_theme::AppearanceLayerScope::Material);
-        if let Some(fill) = mat_layer.body_fill {
+        let inherited = th.surface_material != twilight_theme::SurfaceMaterial::Transparent
+            && th.liquid_glass.titlebar_enabled;
+        if !model.window.immersive && !model.window.close_only
+            && mat_layer.uses_liquid_glass(inherited)
+        {
+            let params = twilight_ui::ActiveThemeState::chrome_glass_params(
+                Some(th), th.material_tone(), true, Some(&mat_layer.raw.material),
+            );
+            lens = Some(twilight_ui::LiquidGlassBox::floating("title-lens", px(14.))
+                .params(params)
+                .box_shadows(Vec::new())
+                .absolute().inset_0().size_full());
+            bg = Hsla::transparent_black();
+        } else if let Some(fill) = mat_layer.body_fill {
             bg = fill;
         } else if mat_layer.material_mode == twilight_theme::ComponentMaterialMode::Solid {
             bg = th.tokens.color("surface.card");
@@ -884,10 +933,14 @@ pub fn render_title_bar_with_theme(
             mat_layer.material_mode,
             twilight_theme::ComponentMaterialMode::Frosted
                 | twilight_theme::ComponentMaterialMode::LiquidGlass
-        ) || (th.surface_material == twilight_theme::SurfaceMaterial::LiquidGlass
-            && th.liquid_glass.navigation_enabled)
-        {
+        ) {
             bg = th.palette.glass_bg;
+        } else if !mat_layer.skin_enabled && (wallpaper.is_some()
+            || th.surface_material == twilight_theme::SurfaceMaterial::LiquidGlass
+            || th.liquid_glass.navigation_enabled || th.liquid_glass.playbar_enabled)
+        {
+            clear = true;
+            bg = Hsla::transparent_black();
         }
         mat_shadow = mat_layer.effect_shadow.clone();
         if mat_layer.skin_enabled {
@@ -911,6 +964,13 @@ pub fn render_title_bar_with_theme(
     let close_only = model.window.close_only;
     let preview = model.titlebar_preview || model.appearance_reference_preview;
     let hidden_cinema = model.window.hides_chrome();
+    let tones = wallpaper.filter(|_| clear && !model.window.immersive && !close_only);
+    let color = |light| if light { Hsla::white() } else { gpui::rgb(0x151925).into() };
+    let leading_ink = tones.map_or(ink, |v| color(v[0]));
+    if let Some([_, right]) = tones {
+        ink = color(right);
+        hover_pill = ink.opacity(0.1);
+    }
 
     let mut root = div()
         .id("title-bar")
@@ -931,7 +991,10 @@ pub fn render_title_bar_with_theme(
         }, |_, _, _, _| {}).absolute().inset_0())
         .overflow_hidden();
 
-    if !close_only && !model.window.immersive {
+    let liquid = lens.is_some();
+    if let Some(lens) = lens {
+        root = root.child(lens);
+    } else if !clear && !close_only && !model.window.immersive {
         root = root.child(
             css::surface(
                 div().absolute().inset_0().size_full().bg(bg),
@@ -959,14 +1022,22 @@ pub fn render_title_bar_with_theme(
     }
 
     if !close_only {
+        let ink = leading_ink;
+        let leading_icon = move |slot| {
+            if tones.is_some() {
+                twilight_ui::ThemeIcon::new(slot).size(px(TITLEBAR_TOOL_ICON_SIZE_PX))
+                    .color(ink).into_any_element()
+            } else {
+                css::Icon(slot, TITLEBAR_TOOL_ICON_SIZE_PX).into_any_element()
+            }
+        };
         if model.can_go_back && !preview {
-            root = root.child(css::surface(
+            root = root.child(css::surface_with_ink(
                 div().h_full().flex().items_center().flex_shrink_0().child(
-                    render_slot_pill_button(
+                    render_pill_button(
                         "tb-back",
-                        ThemeIconSlot::NavigationBack,
+                        leading_icon(ThemeIconSlot::NavigationBack),
                         caption_copy(model, TitleBarItemKind::Back),
-                        TITLEBAR_TOOL_ICON_SIZE_PX,
                         false,
                         false,
                         ink,
@@ -980,15 +1051,15 @@ pub fn render_title_bar_with_theme(
                 ),
                 "div",
                 &["title-bar-back", "no-drag"],
+                tones.map(|v| v[0]),
             ));
         }
         let mut start = div().h_full().flex().flex_shrink_0();
         if model.allows_primary_navigation() {
-            start = start.child(render_slot_pill_button(
+            start = start.child(render_pill_button(
                 "tb-menu",
-                ThemeIconSlot::NavigationMenu,
+                leading_icon(ThemeIconSlot::NavigationMenu),
                 caption_copy(model, TitleBarItemKind::Menu),
-                TITLEBAR_TOOL_ICON_SIZE_PX,
                 false,
                 false,
                 ink,
@@ -1004,10 +1075,7 @@ pub fn render_title_bar_with_theme(
                 if model.menu_open { "true" } else { "false" },
             ));
         }
-        let person = move || {
-            css::Icon(ThemeIconSlot::NavigationPerson, TITLEBAR_TOOL_ICON_SIZE_PX)
-                .into_any_element()
-        };
+        let person = move || leading_icon(ThemeIconSlot::NavigationPerson);
         let icon = if let Some(src) = model
             .logged_in_avatar
             .as_deref()
@@ -1042,7 +1110,9 @@ pub fn render_title_bar_with_theme(
             ShellAction::OpenLogin,
             actions.clone(),
         ));
-        root = root.child(css::surface(start, "div", &["title-bar-start", "no-drag"]));
+        root = root.child(css::surface_with_ink(
+            start, "div", &["title-bar-start", "no-drag"], tones.map(|v| v[0]),
+        ));
     }
 
     // Center drag region expands across all remaining space.
@@ -1376,10 +1446,11 @@ pub fn render_title_bar_with_theme(
             &["title-bar-window-controls"],
         ));
     }
-    root = root.child(css::surface(
+    root = root.child(css::surface_with_ink(
         controls,
         "div",
         &["title-bar-controls", "no-drag"],
+        tones.map(|v| v[1]),
     ));
     let mut classes = vec!["title-bar", if preview { "no-drag" } else { "drag-region" }];
     if close_only {
@@ -1387,11 +1458,7 @@ pub fn render_title_bar_with_theme(
     } else if model.window.immersive {
         classes.push("title-bar-immersive");
     } else {
-        if theme.is_some_and(|t| {
-            t.surface_material != twilight_theme::SurfaceMaterial::Transparent
-                && (t.surface_material == twilight_theme::SurfaceMaterial::LiquidGlass
-                    || t.liquid_glass.navigation_enabled)
-        }) {
+        if liquid {
             classes.push("title-bar-liquid");
         }
         if model.menu_open {
@@ -1414,6 +1481,29 @@ pub fn render_title_bar_with_theme(
 #[cfg(test)]
 mod caption_tests {
     use super::*;
+
+    #[test]
+    fn wallpaper_ink_tracks_crop_opacity_and_override() {
+        let bitmap = twilight_gpu_fx::wallpaper_backdrop::WallpaperImageBitmap {
+            cache_key: "split".into(), width: 2, height: 1,
+            rgba_pixels: vec![0, 0, 0, 255, 255, 255, 255, 255].into(),
+        };
+        let mut wall = twilight_ui::nova::Wallpaper {
+            bitmap: Some(&bitmap), effect: Default::default(), size: [1000., 500.], ground: Hsla::white(),
+        };
+        assert_eq!(caption_light_ink(wall), Some([true, false]));
+        assert!(wall.ink([0., 0., 1000., 500.]).unwrap().backing.a > 0.45);
+        wall.effect.opacity = 0.;
+        assert_eq!(caption_light_ink(wall), Some([false, false]));
+        wall.ground = Hsla::black();
+        assert_eq!(caption_light_ink(wall), Some([true, true]));
+        wall.effect.opacity = 100.;
+        wall.effect.scale = 3.;
+        wall.effect.position_x = 100.;
+        assert_eq!(caption_light_ink(wall), Some([false, false]));
+        wall.effect.text_tone = twilight_theme::BackgroundTextTone::Light;
+        assert_eq!(caption_light_ink(wall), Some([true, true]));
+    }
 
     #[test]
     fn macos_caption_double_click_toggles_once_in_either_direction() {

@@ -622,6 +622,9 @@ impl PageViews {
                 open_classic,
             )
         });
+        cx.subscribe(&studio, |app, _, _: &crate::nova_studio::BackgroundChanged, cx| {
+            app.sync_studio_wallpaper(cx);
+        }).detach();
         if let Ok(mut g) = self.shared.lock() {
             g.nova_studio = Some(studio);
         }

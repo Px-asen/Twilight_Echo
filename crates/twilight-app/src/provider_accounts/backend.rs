@@ -75,6 +75,16 @@ pub(super) enum Progress {
 pub(super) fn supports(p: &Provider, method: &str) -> bool {
     p.supported_methods.iter().any(|m| m == method)
 }
+pub(super) fn ncm_qr_available(p: &Provider) -> bool {
+    p.id == "ncm"
+        && p.plugin_id == twilight_core::twilight_plugins::INTERNAL_NCM_PLUGIN_ID
+        && supports(p, "getQrLogin")
+        && supports(p, "checkQrLogin")
+}
+pub(super) fn missing_webview_interface(error: &str) -> bool {
+    // The plugin bridge carries strings. Match E_NOINTERFACE, not the localized Windows text.
+    error.ends_with("(0x80004002)")
+}
 pub(super) fn settings_only(p: &Provider) -> bool {
     p.ui.as_ref().is_some_and(|u| u.auth_type == "settings") && !supports(p, "loginWithServer")
 }

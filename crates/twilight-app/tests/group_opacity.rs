@@ -48,6 +48,7 @@ fn nested_groups_mix_composited_pixels_and_replay_without_stale_backdrops() {
         depth_stencil_view: std::ptr::null_mut(),
         backdrop_texture: background.as_raw(),
         backdrop_srv: bg_srv.as_raw(),
+        backdrop_frame_id: 0,
         viewport_width: 8,
         viewport_height: 8,
         bounds,

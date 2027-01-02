@@ -32,6 +32,7 @@ fn main() -> Result<()> {
         depth_stencil_view: std::ptr::null_mut(),
         backdrop_srv: std::ptr::null_mut(),
         backdrop_texture: std::ptr::null_mut(),
+        backdrop_frame_id: 0,
         viewport_width: w,
         viewport_height: h,
         bounds,

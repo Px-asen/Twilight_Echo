@@ -24,12 +24,16 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, OnceLock};
 #[cfg(windows)]
+use std::time::{Duration, Instant};
+#[cfg(windows)]
 use windows::Win32::Graphics::Direct3D11::{
     ID3D11Buffer, ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader, ID3D11RenderTargetView,
     ID3D11ShaderResourceView, ID3D11VertexShader,
 };
 #[cfg(windows)]
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+#[cfg(windows)]
+use windows_core::Interface;
 
 /// Surface material choice shared across chrome, playbar, and settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -48,6 +52,28 @@ pub enum LiquidGlassCoverage {
     #[default]
     Functional,
     Expanded,
+}
+
+/// Optical treatment of the backdrop, independent of the theme's control settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LiquidGlassVariant {
+    #[default]
+    Regular,
+    Clear,
+    /// Contrast-limited glass for floating chrome.
+    Floating,
+    /// A wide floating transport over scrolling artwork and text.
+    PlayerBar,
+}
+
+/// Runtime quality tier for the shared glass compositor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LiquidGlassQuality {
+    #[default]
+    Performance,
+    High,
 }
 
 /// Backwards-compatible summary shader profile preserved for UI callers.
@@ -226,7 +252,7 @@ impl LiquidGlassSettings {
     }
 }
 
-/// Optical post-lens transmission parameters matching `PlayerBar.css`.
+/// Optical post-lens transmission parameters.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LiquidGlassTransmission {
     pub transmit_contrast: f32,
@@ -249,6 +275,40 @@ impl LiquidGlassTransmission {
         brightness_luma: 0.66,
         tint_rgb: [0.05, 0.06, 0.08],
     };
+
+    // Keep black gutters distinct from bright artwork, with headroom for white controls.
+    const SMOKED: Self = Self {
+        transmit_contrast: 0.73,
+        transmit_saturation: 1.08,
+        brightness_luma: 0.58,
+        tint_rgb: [0.12, 0.12, 0.15],
+    };
+
+    // Keep a readable floor for black artwork without washing colour out of the lens.
+    const PEARL: Self = Self {
+        transmit_contrast: 0.34,
+        transmit_saturation: 1.24,
+        brightness_luma: 1.35,
+        tint_rgb: [1.0, 1.0, 1.0],
+    };
+
+    // A neutral ramp from 0.51 to 0.94 before tint. The DX11 lens shapes
+    // the middle of that ramp independently of the artwork's chroma.
+    const PLAYER_LIGHT: Self = Self {
+        transmit_contrast: 0.30,
+        transmit_saturation: 1.34,
+        brightness_luma: 1.45,
+        tint_rgb: [0.94, 0.96, 0.98],
+    };
+
+    pub(crate) fn for_surface(tone: MaterialTone, variant: LiquidGlassVariant) -> Self {
+        match (variant, tone) {
+            (LiquidGlassVariant::Floating, MaterialTone::Light) => Self::PEARL,
+            (LiquidGlassVariant::PlayerBar, MaterialTone::Light) => Self::PLAYER_LIGHT,
+            (LiquidGlassVariant::Floating | LiquidGlassVariant::PlayerBar, MaterialTone::Dark) => Self::SMOKED,
+            _ => Self::for_tone(tone),
+        }
+    }
 
     pub fn for_tone(tone: MaterialTone) -> Self {
         match tone {
@@ -345,6 +405,43 @@ pub struct GlassRaster {
     pub width: u32,
     pub height: u32,
     pub pixels: Arc<[u8]>,
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SharedBlurKey {
+    device: usize,
+    source: usize,
+    frame_id: u64,
+    viewport: (u32, u32),
+    blur_bits: u32,
+}
+
+#[cfg(windows)]
+#[derive(Clone, Debug)]
+struct SharedBlurEntry {
+    key: SharedBlurKey,
+    target: OffscreenTarget,
+}
+
+#[cfg(windows)]
+fn shared_blur_cache() -> &'static Mutex<Vec<SharedBlurEntry>> {
+    static CACHE: OnceLock<Mutex<Vec<SharedBlurEntry>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+#[cfg(windows)]
+#[derive(Debug, Default)]
+struct SharedBackdropSampleState {
+    device: usize,
+    last_submit: Option<Instant>,
+    luminance: Option<f64>,
+}
+
+#[cfg(windows)]
+fn shared_backdrop_sample_state() -> &'static Mutex<SharedBackdropSampleState> {
+    static STATE: OnceLock<Mutex<SharedBackdropSampleState>> = OnceLock::new();
+    STATE.get_or_init(|| Mutex::new(SharedBackdropSampleState::default()))
 }
 
 /// Signed distance to a rounded rectangle centered on the origin.
@@ -827,7 +924,7 @@ impl LiquidGlassPointerState {
 struct KawaseCBuffer {
     texel_size: [f32; 2],
     offset: f32,
-    pad: f32,
+    center_weight: f32,
 }
 
 #[cfg(windows)]
@@ -841,6 +938,7 @@ struct GlassCompositeCBuffer {
     optical_params: [f32; 4],
     tone_params: [f32; 4],
     tint_rgba: [f32; 4],
+    variant_params: [f32; 4],
 }
 
 /// GPU Dual-Kawase blur pyramid + Liquid Glass optical shader renderer for Direct3D 11.
@@ -976,6 +1074,19 @@ impl Dx11LiquidGlassRenderer {
         vp_h: u32,
         blur_amount_px: f32,
     ) -> Result<ID3D11ShaderResourceView> {
+        Ok(self
+            .blur_backdrop_target(context, sharp_srv, vp_w, vp_h, blur_amount_px)?
+            .srv)
+    }
+
+    fn blur_backdrop_target(
+        &mut self,
+        context: &ID3D11DeviceContext,
+        sharp_srv: &ID3D11ShaderResourceView,
+        vp_w: u32,
+        vp_h: u32,
+        blur_amount_px: f32,
+    ) -> Result<OffscreenTarget> {
         let levels = if blur_amount_px <= 4.0 {
             1
         } else if blur_amount_px <= 11.0 {
@@ -985,7 +1096,8 @@ impl Dx11LiquidGlassRenderer {
         } else {
             4
         };
-        let spread = (blur_amount_px / 5.0).clamp(0.4, 2.8);
+        // Each additional pyramid level roughly doubles the footprint of a tap.
+        let spread = (blur_amount_px / [1.25, 5.0, 11.0, 23.0][levels - 1]).clamp(0.4, 2.8);
 
         let mut prev_srv = sharp_srv.clone();
         let mut prev_w = vp_w.max(1);
@@ -1004,7 +1116,8 @@ impl Dx11LiquidGlassRenderer {
             let cb = KawaseCBuffer {
                 texel_size: [1.0 / prev_w as f32, 1.0 / prev_h as f32],
                 offset: spread * (1.0 + level as f32 * 0.25),
-                pad: 0.0,
+                // With no up-pass, balance the center against the two taps on each side.
+                center_weight: if levels == 1 { 2.0 } else { 4.0 },
             };
             update_constant_buffer(context, &self.kawase_cb, &cb)?;
             unbind_ps_srvs(context);
@@ -1029,7 +1142,11 @@ impl Dx11LiquidGlassRenderer {
         }
 
         if levels == 1 {
-            return Ok(prev_srv);
+            return self
+                .down_chain[0]
+                .as_ref()
+                .cloned()
+                .context("missing kawase down level");
         }
 
         for level in (0..levels - 1).rev() {
@@ -1048,7 +1165,7 @@ impl Dx11LiquidGlassRenderer {
             let cb = KawaseCBuffer {
                 texel_size: [1.0 / prev_w as f32, 1.0 / prev_h as f32],
                 offset: spread,
-                pad: 0.0,
+                center_weight: 0.0,
             };
             update_constant_buffer(context, &self.kawase_cb, &cb)?;
             unbind_ps_srvs(context);
@@ -1072,7 +1189,67 @@ impl Dx11LiquidGlassRenderer {
             prev_h = dst_h;
         }
 
-        Ok(prev_srv)
+        self.up_chain
+            .iter()
+            .flatten()
+            .find(|target| target.srv.as_raw() == prev_srv.as_raw())
+            .cloned()
+            .context("missing kawase up level")
+    }
+
+    fn blur_backdrop_shared(
+        &mut self,
+        context: &ID3D11DeviceContext,
+        sharp_srv: &ID3D11ShaderResourceView,
+        vp_w: u32,
+        vp_h: u32,
+        blur_amount_px: f32,
+        frame_id: u64,
+    ) -> Result<ID3D11ShaderResourceView> {
+        if blur_amount_px <= 0.05 {
+            return Ok(sharp_srv.clone());
+        }
+        if frame_id == 0 {
+            return self.blur_backdrop(context, sharp_srv, vp_w, vp_h, blur_amount_px);
+        }
+
+        let key = SharedBlurKey {
+            device: self.device.as_raw() as usize,
+            source: sharp_srv.as_raw() as usize,
+            frame_id,
+            viewport: (vp_w.max(1), vp_h.max(1)),
+            blur_bits: blur_amount_px.to_bits(),
+        };
+        let mut cache = shared_blur_cache().lock();
+        if let Some(entry) = cache.iter().find(|entry| entry.key == key) {
+            return Ok(entry.target.srv.clone());
+        }
+        // Recycle only an older snapshot of this source. Other blur amounts in
+        // the current generation may still be sampled by a later surface.
+        let reusable = cache.iter().position(|entry| {
+            entry.key.device == key.device
+                && entry.key.source == key.source
+                && entry.key.frame_id != frame_id
+        }).map(|index| cache.remove(index).target);
+        drop(cache);
+
+        // Only the last half-resolution texture escapes the pyramid.
+        let slot = |r: &mut Self, output| {
+            let dst = if blur_amount_px <= 4.0 { &mut r.down_chain[0] } else { &mut r.up_chain[0] };
+            std::mem::replace(dst, output)
+        };
+        let saved = slot(self, reusable);
+        let rendered = self.blur_backdrop_target(context, sharp_srv, vp_w, vp_h, blur_amount_px);
+        slot(self, saved);
+        let target = rendered?;
+        let result = target.srv.clone();
+        let mut cache = shared_blur_cache().lock();
+        cache.retain(|entry| entry.key != key);
+        if cache.len() >= 8 {
+            cache.remove(0);
+        }
+        cache.push(SharedBlurEntry { key, target });
+        Ok(result)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1087,17 +1264,28 @@ impl Dx11LiquidGlassRenderer {
         pointer: LiquidGlassPointerState,
         follow_pointer: bool,
         tint_override: Option<[f32; 3]>,
+        backdrop_frame_id: u64,
+        variant: LiquidGlassVariant,
+        quality: LiquidGlassQuality,
     ) -> Result<()> {
         let theme = theme.clamped();
         let vp_w = ctx.viewport_width.max(1);
         let vp_h = ctx.viewport_height.max(1);
-        let blur_srv = if theme.blur_amount > 0.05 {
-            self.blur_backdrop(context, sharp_backdrop_srv, vp_w, vp_h, theme.blur_amount)?
-        } else {
-            sharp_backdrop_srv.clone()
+        let blur_amount = match variant {
+            LiquidGlassVariant::Regular => theme.blur_amount,
+            LiquidGlassVariant::Floating | LiquidGlassVariant::PlayerBar => theme.blur_amount * 0.5,
+            LiquidGlassVariant::Clear => (theme.blur_amount * 0.28).min(8.0),
         };
+        let blur_srv = self.blur_backdrop_shared(
+            context,
+            sharp_backdrop_srv,
+            vp_w,
+            vp_h,
+            blur_amount,
+            backdrop_frame_id,
+        )?;
 
-        let transmission = LiquidGlassTransmission::for_tone(tone);
+        let transmission = LiquidGlassTransmission::for_surface(tone, variant);
         let w = ctx.bounds.size.width.0.max(1.0);
         let h = ctx.bounds.size.height.0.max(1.0);
         let max_r = (w.min(h) * 0.5).max(0.0);
@@ -1122,11 +1310,19 @@ impl Dx11LiquidGlassRenderer {
             DEFAULT_SPECULAR_ANGLE_DEG
         };
         let tint_rgb = tint_override.unwrap_or(transmission.tint_rgb);
-        let blur_mix = if theme.blur_amount > 0.05 {
-            (theme.blur_amount / 6.0).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
+        let floating = matches!(variant, LiquidGlassVariant::Floating | LiquidGlassVariant::PlayerBar);
+        let light_player = variant == LiquidGlassVariant::PlayerBar && tone == MaterialTone::Light;
+        let blur_mix = (blur_amount / if floating { 2.5 } else { 4.0 }).clamp(0.0, 1.0);
+        let variant_params = [
+            if light_player { -1.0 } else if variant == LiquidGlassVariant::Clear { 1.0 } else { 0.0 },
+            if matches!(quality, LiquidGlassQuality::High) { 1.0 } else { 0.0 },
+            match (floating, tone) {
+                (true, MaterialTone::Light) => 0.28,
+                (true, MaterialTone::Dark) => 1.0,
+                _ => 0.6,
+            },
+            if floating || quality == LiquidGlassQuality::High { 1.0 } else { 0.72 },
+        ];
 
         let cb = GlassCompositeCBuffer {
             surface_rect_px: [ctx.bounds.origin.x.0, ctx.bounds.origin.y.0, w, h],
@@ -1137,7 +1333,11 @@ impl Dx11LiquidGlassRenderer {
                 ctx.content_mask.bounds.size.height.0,
             ],
             viewport_and_elastic: [vp_w as f32, vp_h as f32, elastic[0], elastic[1]],
-            geometry_params: [corner_radius, corner_radius.max(1.0), ch.red, ch.green],
+            geometry_params: [
+                corner_radius,
+                if floating { corner_radius * 0.50 } else { (corner_radius * 0.43).clamp(1.0, 24.0) },
+                ch.red, ch.green,
+            ],
             optical_params: [
                 ch.blue,
                 angle_deg.to_radians(),
@@ -1150,7 +1350,15 @@ impl Dx11LiquidGlassRenderer {
                 (theme.tint_opacity / 100.0).clamp(0.0, 1.0),
                 blur_mix,
             ],
-            tint_rgba: [tint_rgb[0], tint_rgb[1], tint_rgb[2], 1.0],
+            tint_rgba: [
+                tint_rgb[0], tint_rgb[1], tint_rgb[2],
+                match (floating, tone) {
+                    (true, MaterialTone::Light) => 1.0,
+                    (true, MaterialTone::Dark) => -1.0,
+                    _ => 0.0,
+                },
+            ],
+            variant_params,
         };
         update_constant_buffer(context, &self.composite_cb, &cb)?;
         unbind_ps_srvs(context);
@@ -1205,6 +1413,9 @@ impl Dx11LiquidGlassRenderer {
             pointer,
             true,
             None,
+            ctx.backdrop_frame_id,
+            LiquidGlassVariant::Regular,
+            LiquidGlassQuality::Performance,
         )?;
         Ok(dst.texture)
     }
@@ -1218,6 +1429,8 @@ pub struct LiquidGlassSurfaceParams {
     pub sampled_luminance: Option<f64>,
     pub pointer: LiquidGlassPointerState,
     pub tint_override: Option<[f32; 3]>,
+    pub variant: LiquidGlassVariant,
+    pub quality: LiquidGlassQuality,
 }
 
 impl Default for LiquidGlassSurfaceParams {
@@ -1228,6 +1441,8 @@ impl Default for LiquidGlassSurfaceParams {
             sampled_luminance: None,
             pointer: LiquidGlassPointerState::default(),
             tint_override: None,
+            variant: LiquidGlassVariant::Regular,
+            quality: LiquidGlassQuality::Performance,
         }
     }
 }
@@ -1239,8 +1454,6 @@ pub struct LiquidGlassSurface {
     #[cfg(windows)]
     renderer: Mutex<Option<Dx11LiquidGlassRenderer>>,
     backdrop_luminance: Arc<Mutex<Option<f64>>>,
-    #[cfg(windows)]
-    last_backdrop_sample: Mutex<Option<std::time::Instant>>,
     #[cfg(not(windows))]
     adaptation: Arc<crate::portable::liquid_glass::GlassAdaptation>,
 }
@@ -1252,8 +1465,6 @@ impl LiquidGlassSurface {
             params: Mutex::new(params),
             #[cfg(windows)]
             renderer: Mutex::new(None),
-            #[cfg(windows)]
-            last_backdrop_sample: Mutex::new(None),
             #[cfg(not(windows))]
             adaptation: Arc::new(crate::portable::liquid_glass::GlassAdaptation::new(
                 backdrop_luminance.clone(),
@@ -1306,6 +1517,10 @@ impl CustomGpuSurface for LiquidGlassSurface {
         true
     }
 
+    fn can_share_backdrop(&self) -> bool {
+        true
+    }
+
     fn needs_follow_up_frame(&self) -> bool {
         let params = self.params.lock();
         params.sampled_luminance.is_none()
@@ -1338,29 +1553,52 @@ impl CustomGpuSurface for LiquidGlassSurface {
         if recreate {
             *renderer_guard = Some(Dx11LiquidGlassRenderer::new(&device)?);
             *self.backdrop_luminance.lock() = None;
-            *self.last_backdrop_sample.lock() = None;
         }
         let renderer = renderer_guard.as_mut().expect("renderer initialized");
 
         let effective_luminance = if let Some(explicit) = params.sampled_luminance {
             Some(explicit)
         } else if params.settings.adaptive_tone && !params.settings.over_light {
+            let mut luminance = None;
             if renderer.sample_pending {
                 if let Some(rgba) = renderer.poll_backdrop_sample(&context) {
                     let env = analyze_liquid_glass_pixels(
                         rgba.as_raw(),
                         params.app_tone == MaterialTone::Dark,
                     );
-                    *self.backdrop_luminance.lock() = Some(env.luminance);
-                }
-            } else {
-                let mut last = self.last_backdrop_sample.lock();
-                if last.is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(120)) {
-                    *last = Some(std::time::Instant::now());
-                    let _ = renderer.submit_backdrop_sample(&context, &backdrop_srv, ctx);
+                    luminance = Some(env.luminance);
+                    *self.backdrop_luminance.lock() = luminance;
+                    let mut shared = shared_backdrop_sample_state().lock();
+                    shared.device = ctx.device as usize;
+                    shared.luminance = luminance;
                 }
             }
-            *self.backdrop_luminance.lock()
+
+            let mut submit_sample = false;
+            {
+                let mut shared = shared_backdrop_sample_state().lock();
+                if shared.device != ctx.device as usize {
+                    *shared = SharedBackdropSampleState {
+                        device: ctx.device as usize,
+                        ..Default::default()
+                    };
+                }
+                if luminance.is_none() {
+                    luminance = shared.luminance;
+                }
+                if !renderer.sample_pending
+                    && shared
+                        .last_submit
+                        .is_none_or(|time| time.elapsed() >= Duration::from_millis(120))
+                {
+                    shared.last_submit = Some(Instant::now());
+                    submit_sample = true;
+                }
+            }
+            if submit_sample {
+                let _ = renderer.submit_backdrop_sample(&context, &backdrop_srv, ctx);
+            }
+            luminance
         } else {
             None
         };
@@ -1379,6 +1617,9 @@ impl CustomGpuSurface for LiquidGlassSurface {
             params.pointer,
             params.settings.follow_pointer,
             params.tint_override,
+            ctx.backdrop_frame_id,
+            params.variant,
+            params.quality,
         )
     }
 }

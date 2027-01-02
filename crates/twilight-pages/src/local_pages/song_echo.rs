@@ -483,11 +483,10 @@ impl LocalPagesView {
         let focus_controls = (self.model.curation.legacy_focus_ast.is_some() && self.model.curation.legacy_focus_editable).then(|| {
             self.render_legacy_focus_controls(k.lift.to_rgb(), k.hair.to_rgb(), k.field.to_rgb(), w, cx).into_any_element()
         });
-        let rail = if selecting {
-            self.list_selection(&k, &tn, &mo, locale, w, cx)
-        } else {
+        let selection = selecting.then(|| self.list_selection(&k, &tn, &mo, locale, w, cx));
+        let rail = (!selecting).then(|| {
             self.list_rail(&k, &tn, &mo, total, narrowed, focus_controls.is_none(), locale, w, cx)
-        };
+        });
         let heading = (total > 0).then(|| self.list_heading(&k, &tn, cols, check_k, total, locale));
 
         let body = if total == 0 {
@@ -563,12 +562,26 @@ impl LocalPagesView {
             css::PageRows::with_visible_range(total, render_rows, self.table_scroll.clone(), self.library_table_geometry.clone()).nova_rows().into_any_element()
         };
 
+        let over_art = ActiveThemeState::nova_wallpaper(w, cx).is_some();
+        // The transparent caption chooses ink from the wallpaper. Keep the
+        // scrolling paper below it, without moving the hero at scroll origin.
+        let caption = if over_art { twilight_shell::metrics::TITLEBAR_HEIGHT_PX } else { 0. };
+        let listing = div()
+            .flex()
+            .flex_col()
+            .when(!selecting || over_art, |d| d.mt(px(twilight_ui::nova::space(14.))))
+            .when(over_art, |d| d.bg(k.page.opacity(0.90)).rounded(twilight_ui::nova::rad(20.)).pb(px(8.)))
+            .when_some(rail, |d, rail| d.child(div().when(over_art, |r| r.px(px(16.)).pt(px(6.))).child(rail)))
+            .when_some(self.online_catalog.as_ref(), |d, s| d.child(div().mt(px(twilight_ui::nova::space(10.))).child(super::online_catalog::panel(s, k.dark, cx))))
+            .when_some(people, |d, p| d.child(p))
+            .when_some(heading, |d, h| d.child(div().mt(px(twilight_ui::nova::space(10.))).child(h)))
+            .child(div().mt(px(6.)).w_full().flex().flex_col().child(body));
         let column = div()
             .w_full()
             .max_w(px(twilight_ui::nova::column(1440.)))
             .mx_auto()
             .px(px(side))
-            .pt(px(twilight_ui::nova::space(76.)))
+            .pt(px((twilight_ui::nova::space(76.) - caption).max(0.)))
             .pb(px(136.))
             .flex()
             .flex_col()
@@ -577,11 +590,8 @@ impl LocalPagesView {
             .child(stage)
             .child(div().mt(px(twilight_ui::nova::space(28.))).child(toolbar))
             .when_some(focus_controls, |d, el| d.child(div().mt(px(twilight_ui::nova::space(18.))).child(el)))
-            .child(div().mt(px(twilight_ui::nova::space(14.))).child(rail))
-            .when_some(self.online_catalog.as_ref(), |d, s| d.child(div().mt(px(twilight_ui::nova::space(10.))).child(super::online_catalog::panel(s, k.dark, cx))))
-            .when_some(people, |d, p| d.child(p))
-            .when_some(heading, |d, h| d.child(div().mt(px(twilight_ui::nova::space(10.))).child(h)))
-            .child(div().mt(px(6.)).w_full().flex().flex_col().child(body));
+            .when_some(selection, |d, bar| d.child(div().mt(px(twilight_ui::nova::space(14.))).child(bar)))
+            .child(listing);
 
         let page = css::surface(
             div()
@@ -590,7 +600,7 @@ impl LocalPagesView {
                 .overflow_y_scroll()
                 .overflow_x_hidden()
                 .size_full()
-                .bg(twilight_ui::nova::paper(k.page))
+                .bg(twilight_ui::nova::page_paper(k.page, w, cx))
                 .child(column),
             "div",
             &["song-echo"],
@@ -607,10 +617,10 @@ impl LocalPagesView {
             }
         });
         let near = scroll.bounds().contains(&w.mouse_position()) && w.mouse_position().x > scroll.bounds().right() - px(18.);
-        let host = div().relative().size_full().child(page).child(
+        let host = div().relative().size_full().pt(px(caption)).child(page).child(
             div()
                 .absolute()
-                .top_0()
+                .top(px(caption))
                 .right_0()
                 .bottom_0()
                 .w(px(10.))
@@ -1620,16 +1630,16 @@ impl LocalPagesView {
         rise(div().w_full().min_h(px(44.)).flex().flex_wrap().items_center().justify_between().gap(px(10.)).child(left).child(right), b.out(0.38, 0.9), 10.)
     }
 
-    /// The selected songs' actions on a bar in the cover's colour.
+    /// Transient actions share one lens, or use the cover colour without glass.
     pub(super) fn list_selection(&self, k: &Kit, tn: &Tone, mo: &Mo, locale: UiLocale, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         use LocalPagesAction as A;
-        let _ = k;
+        let glass = ActiveThemeState::for_window(w, cx).is_some_and(ActiveThemeState::floating_controls_glass);
         let at = *w.use_keyed_state("sl-echo-bulk-at", cx, |_, _| Instant::now()).read(cx);
         let sb = mo.beat(Some(at.elapsed().as_secs_f32()));
         let bk = sb.out(0., 0.5);
         let count = self.selection.selected_count();
         let shown = glide("sl-echo-bulk-count", count as f32, 0.4, mo, w, cx);
-        let fg = tn.on_accent;
+        let fg = if glass { k.ink } else { tn.on_accent };
         let danger = hex(0xe5484d);
         let mut bar = div()
             .on_children_prepainted(|b, _, cx| twilight_ui::audit::record("sl-bulk-toolbar".into(), b, cx))
@@ -1640,7 +1650,11 @@ impl LocalPagesView {
             .pr(px(10.))
             .py(px(8.))
             .rounded(twilight_ui::nova::rad(28.))
-            .bg(tn.accent)
+            .when(!glass, |d| d.bg(tn.accent))
+            .when(glass, |d| d.relative().child(
+                twilight_ui::LiquidGlassBox::reading_panel("sl-bulk-lens", twilight_ui::nova::rad(28.))
+                    .absolute().inset_0().size_full().box_shadows(Vec::new())
+            ))
             .flex()
             .flex_wrap()
             .items_center()

@@ -216,6 +216,7 @@ mod tests {
             depth_stencil_view: std::ptr::null_mut(),
             backdrop_srv: before_srv.as_raw(),
             backdrop_texture: before.as_raw(),
+            backdrop_frame_id: 0,
             viewport_width: w,
             viewport_height: h,
             bounds,

@@ -166,6 +166,7 @@ mod tests {
         let mut ctx = Dx11SurfaceContext {
             device:gpu.device.as_raw(),device_context:gpu.context.as_raw(),render_target_view:output.rtv.as_raw(),
             depth_stencil_view:std::ptr::null_mut(),backdrop_srv:before_srv.as_raw(),backdrop_texture:before.as_raw(),
+            backdrop_frame_id:0,
             viewport_width:32,viewport_height:100,bounds,content_mask:ContentMask{bounds},corner_radii:Corners::default(),depth:0.,
         };
         let cache = LyricViewportMaskCache::default();

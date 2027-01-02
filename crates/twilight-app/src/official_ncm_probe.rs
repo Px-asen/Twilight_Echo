@@ -12,6 +12,7 @@ use std::{
     path::Path,
 };
 const PLUGIN: &str = "com.twilightecho.provider.ncm";
+static WEB_ATTEMPTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 type H = WindowHandle<TwilightDesktopApp>;
 fn fixture(addr: SocketAddr, path: &str) -> anyhow::Result<Value> {
     let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(3))?;
@@ -174,12 +175,31 @@ async fn exercise(
     shot(h, out, "01-account", cx)?;
     if auth["account"]["page"] == "notice" {
         click(h, "accounts-notice-accept", cx)?;
-        auth = wait(h, cx, |s| s["account"]["page"] == "ready").await?;
+        auth = wait(h, cx, |s| {
+            matches!(s["account"]["page"].as_str(), Some("ready" | "error"))
+        }).await?;
     }
+    anyhow::ensure!(WEB_ATTEMPTS.load(std::sync::atomic::Ordering::Relaxed) == 1);
+    anyhow::ensure!(auth["account"]["page"] == "ready", "WebView2 failure blocked QR: {auth}");
     anyhow::ensure!(auth["account"]["connected"] != true);
     shot(h, out, "02-pending-qr", cx)?;
+    fixture(addr, "/qa/expire")?;
+    let tick = |cx: &mut AsyncApp| {
+        h.update(cx, |v, _, cx| {
+            v.provider_accounts.update(cx, |a, cx| a.fixture_tick(cx))
+        })
+    };
+    tick(cx)?;
+    wait(h, cx, |s| s["account"]["page"] == "expired").await?;
+    click(h, "accounts-qr-refresh", cx)?;
+    wait(h, cx, |s| s["account"]["page"] == "ready").await?;
+    anyhow::ensure!(WEB_ATTEMPTS.load(std::sync::atomic::Ordering::Relaxed) == 1);
+    anyhow::ensure!(fixture(addr, "/qa/trace")?.as_array()
+        .is_some_and(|events| events.iter().any(|e| e["qrIssued"] == 2)));
+    shot(h, out, "02b-refreshed-qr", cx)?;
     fixture(addr, "/qa/approve")?;
-    let result = invoke(&rt, "checkQrLogin", vec![json!("ncm-offline-qr")], cx).await?;
+    tick(cx)?;
+    wait(h, cx, |s| s["account"]["page"] == "success").await?;
     let logged = invoke(&rt, "checkLogin", vec![], cx).await?;
     anyhow::ensure!(
         rt.plugin_manager()
@@ -190,15 +210,15 @@ async fn exercise(
     );
     anyhow::ensure!(
         logged["loggedIn"] == true && logged["profile"]["userId"] == 41021,
-        "QA login did not take effect ({:?}, {:?})",
-        result["code"],
+        "QA login did not take effect ({:?})",
         logged["loggedIn"]
     );
     h.update(cx, |v, _, cx| {
         v.close_accounts(cx);
         v.show_accounts(Some("ncm".into()), true, cx)
     })?;
-    wait(h, cx, |v| v["account"]["connected"] == true).await?;
+    wait(h, cx, |v| v["account"]["page"] == "profile" && v["account"]["connected"] == true).await?;
+    cx.update(|cx| cx.set_global(crate::provider_accounts::CaptureTime(1000.)));
     shot(h, out, "03-signed-in", cx)?;
     h.update(cx, |v, _, cx| {
         v.close_accounts(cx);
@@ -352,6 +372,16 @@ pub fn run(out: PathBuf, base: String) -> anyhow::Result<()> {
         config.offline_ncm_media = Some(profile.clone());
         config.native_engine = Some(Arc::new(twilight_core::tae::Engine::new()?));
         config.bundled_plugins_dir = Some(bundled);
+        // A detected WebView2 runtime can still reject a required COM interface.
+        config.official_ncm_login_available = true;
+        config.official_sign_in = Some(|_| {
+            Box::pin(async {
+                WEB_ATTEMPTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Err(windows::core::Error::from_hresult(
+                    windows::Win32::Foundation::E_NOINTERFACE,
+                ).to_string())
+            })
+        });
         config.auto_activate_bundled_providers = false;
         config.ncm_gateway_config =
             twilight_core::twilight_plugins::ncm::gateway::NcmGatewayConfig {

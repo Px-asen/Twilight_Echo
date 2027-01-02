@@ -226,7 +226,7 @@ pub(super) fn page(
     div()
         .relative()
         .size_full()
-        .bg(twilight_ui::nova::paper(k.page))
+        .bg(twilight_ui::nova::page_paper(k.page, w, cx))
         .child(
             div()
                 .id("collection-page-scroll")

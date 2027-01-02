@@ -8,14 +8,16 @@ use std::{
     time::{Duration, Instant},
 };
 use twilight_model::MotionPreference;
-use twilight_ui::tracked_glyphs::tracked_layout;
+use twilight_ui::{
+    marquee::{FADE_LEFT, GAP, Strip},
+    tracked_glyphs::tracked_layout,
+};
 
 #[cfg(feature = "visual-tests")]
 pub struct MarqueeCaptureTime(pub f32);
 #[cfg(feature = "visual-tests")]
 impl Global for MarqueeCaptureTime {}
 
-const GAP: f32 = 48.;
 fn period(width: f32, reduced: bool) -> f32 {
     let travel = ((width.round() + GAP) / 32.).clamp(6., 24.);
     (travel / 0.6 * 10.).round() / 10. * if reduced { 2. } else { 1. }
@@ -25,7 +27,7 @@ fn pose(phase: f32, width: f32) -> (f32, f32) {
     let left = ((phase - 0.4) / 0.04)
         .clamp(0., 1.)
         .min(((1. - phase) / 0.05).clamp(0., 1.))
-        * 16.;
+        * FADE_LEFT;
     (-(width + GAP) * ((phase - 0.4) / 0.6).clamp(0., 1.), left)
 }
 #[derive(Default)]
@@ -104,37 +106,8 @@ pub(super) fn label(
                 let a=cx.global_mut::<twilight_ui::audit::NativeUiAudit>();
                 a.values.insert(id.into(),serde_json::json!({"text":text.as_ref(),"width":width,"rect":[bounds.left().as_f32(),bounds.top().as_f32(),bounds.size.width.as_f32(),bounds.size.height.as_f32()],"overflow":over,"duration":duration,"x":x,"left":left,"right":if over{18}else{0}}).to_string());
             }
-            (line,x,left,over)
-        }, move|b,(line,x,left,over),w,_|{
-            if b.size.width<=px(0.) {return}
-            let width=b.size.width.as_f32();
-            let right=if over{18f32.min(width)}else{0.};let left=left.min(width-right);
-            let right_start=width-right;
-            // Clip only at the boundary between the two ramps: the middle and
-            // either edge share atlas glyphs, including color emoji.
-            for (x0,x1,ramp) in [
-                (0.,left,Some((0.,left,0.,1.))),
-                (left,right_start,None),
-                (right_start,width,Some((right_start,width,1.,0.))),
-            ] {
-                if x1<=x0 {continue}
-                let mask=Bounds::new(point(b.left()+px(x0),b.top()),size(px(x1-x0),b.size.height));
-                let fx=GlyphPaintEffect{zoom:1.,ramp:ramp.map(|(a,z,aa,zz)|GlyphOpacityRamp{start:b.left()+px(a),end:b.left()+px(z),start_alpha:aa,end_alpha:zz})};
-                let baseline=b.top()+(line_height+line.ascent-line.descent)*0.5;
-                w.with_content_mask(Some(ContentMask{bounds:mask}),|w|{
-                    for i in 0..if over {2}else{1} {
-                        let base=b.left()+px(x+(line.width.as_f32()+GAP)*i as f32);
-                        if base>=mask.right()||base+line.width<mask.left(){continue}
-                        for run in &line.runs{for glyph in &run.glyphs {
-                            let p=point(base,baseline)+glyph.position;
-                            if p.x+px(2.*em)<mask.left()||p.x-px(em)>mask.right(){continue}
-                            if glyph.is_emoji {let _=w.paint_emoji_with_effect(p,run.font_id,glyph.id,px(em),fx);}
-                            else {let _=w.paint_glyph_with_effect(p,run.font_id,glyph.id,px(em),ink,fx);}
-                        }}
-                    }
-                });
-            }
-        }).size_full()).into_any_element()
+            Strip{line,font_size:size,line_height,ink,x,left,over}
+        }, move|b,strip,w,_|strip.paint(b,w)).size_full()).into_any_element()
 }
 #[cfg(test)]
 mod tests {

@@ -4,13 +4,18 @@ const http=require('node:http'),fs=require('node:fs'),path=require('node:path'),
 const songs=[{id:501,name:'月光排练',ar:[{id:11,name:'北岸'}],al:{id:21,name:'潮汐 A'},dt:18000},{id:502,name:'月光排练',ar:[{id:12,name:'南岸'}],al:{id:22,name:'潮汐 B'},dt:18000},{id:503,name:'月光返场',ar:[{id:13,name:'西岸'}],al:{id:23,name:'潮汐 C'},dt:18000}]
 exports.create=async(source)=>{
  const {eapiReqDecrypt}=require(path.join(source,'node_modules/@neteasecloudmusicapienhanced/api/util/crypto.js'))
- const trace=[];let approved=false,logged=false,fault='none',base;
+ const trace=[];let approved=false,logged=false,fault='none',base,expired=false,issued=0;
  const server=http.createServer(async(req,res)=>{const url=new URL(req.url,base),route=url.pathname,body=[];for await(const b of req)body.push(b);
   const reply=(a,h={})=>{res.writeHead(200,{'Content-Type':'application/json',...h});res.end(JSON.stringify(a))};
   if(route==='/qa/approve'){approved=true;return reply({ok:true})}
+  if(route==='/qa/expire'){expired=true;return reply({ok:true})}
   if(route==='/qa/fault'){fault=['media','entitlement','none'].includes(url.searchParams.get('mode'))?url.searchParams.get('mode'):'none';return reply({ok:true})}
   if(route==='/qa/trace')return reply(trace);
-  if(route.endsWith('/login/qrcode/unikey'))return reply({code:200,unikey:'ncm-offline-qr'})
+  if(route.endsWith('/login/qrcode/unikey')){
+   expired=false;issued++;trace.push({qrIssued:issued})
+   return reply({code:200,unikey:issued===1?'ncm-offline-qr':'ncm-offline-qr-'+issued})
+  }
+  if(route.endsWith('/login/qrcode/client/login')&&expired)return reply({code:800,message:'已过期'})
   if(route.endsWith('/login/qrcode/client/login')){if(!approved)return reply({code:801,message:'等待授权'});logged=true;trace.push({auth:'approved'});return reply({code:803,message:'本地夹具确认'},{'Set-Cookie':'MUSIC_U=fixture-ncm-authorized; Path=/'})}
   if(route.endsWith('/nuser/account/get'))return reply(logged?{code:200,account:{id:41021},profile:{userId:41021,nickname:'南岸测试听众',avatarUrl:''}}:{code:301})
   if(route.endsWith('/logout')){logged=false;trace.push({auth:'logout'});return reply({code:200})}

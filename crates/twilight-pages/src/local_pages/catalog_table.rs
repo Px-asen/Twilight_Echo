@@ -1108,7 +1108,13 @@ pub(super) fn selection_bar(view: &super::LocalPagesView, window:&Window, cx: &A
     let album=view.model.detail_section==super::LibraryDetailSection::AlbumDetail;
     let native_blur=twilight_ui::native_style_scope::current(window,cx)
         .is_none_or(|context|context.compute(css::semantic("div",&["selection-toolbar"])).patch.backdrop_filter.is_none());
-    if album&&native_blur {
+    if native_blur && twilight_ui::ActiveThemeState::for_window(window, cx)
+        .is_some_and(twilight_ui::ActiveThemeState::floating_controls_glass) {
+        bar.background_underlay(
+            twilight_ui::LiquidGlassBox::reading_panel("library-selection-lens", px(10.))
+                .size_full().box_shadows(Vec::new()).into_any_element()
+        ).into_any_element()
+    } else if album&&native_blur {
         bar.background_underlay(div().relative().size_full().child(
             twilight_ui::BackdropBlur::new("album-selection-backdrop",px(12.)).rounded_filter(px(10.),1.4)
         ).into_any_element()).into_any_element()

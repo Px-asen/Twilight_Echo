@@ -75,6 +75,7 @@ pub(super) struct NavigationMarker {
     pub full_motion: bool,
     pub fill: Hsla,
     pub radius: f32,
+    pub glass: Option<(twilight_ui::LiquidGlassBox, Hsla)>,
 }
 impl RenderOnce for NavigationMarker {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -130,7 +131,15 @@ impl RenderOnce for NavigationMarker {
                 if let Some(parent) = parent.clone() {
                     surface = surface.document(parent);
                 }
-                let mut surface = surface.into_any_element();
+                let mut surface = if let Some((lens, tint)) = self.glass {
+                    let radius = rect.size.height * 0.5;
+                    lens.corner_radius(radius)
+                        .w(rect.size.width).h(rect.size.height)
+                        .child(div().absolute().inset_0().bg(tint).rounded(radius))
+                        .into_any_element()
+                } else {
+                    surface.into_any_element()
+                };
                 surface.prepaint_as_root(
                     rect.origin,
                     rect.size.map(AvailableSpace::Definite),

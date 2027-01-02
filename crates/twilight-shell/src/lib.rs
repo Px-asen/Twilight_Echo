@@ -57,7 +57,7 @@ use twilight_gpu_fx::wallpaper_backdrop::{
     WallpaperBackdropCache, WallpaperBackdropParams, WallpaperBackdropSurface, WallpaperImageBitmap,
 };
 use twilight_gpu_fx::{
-    LiquidGlassPointerState, LiquidGlassSettings, LiquidGlassSurface, LiquidGlassSurfaceParams,
+    LiquidGlassSettings, LiquidGlassSurface, LiquidGlassSurfaceParams,
     MaterialTone,
 };
 use twilight_theme::ThemeMode;
@@ -317,55 +317,14 @@ impl AppShellView {
 
     /// Synchronizes `LiquidGlassSurface` parameters from [`ActiveThemeState`], theme mode & immersive state.
     pub fn sync_liquid_surface_tone_with_theme(&self, theme: Option<&ActiveThemeState>) {
-        let tone = if self.model.theme_mode == ThemeMode::Dark || self.model.window.immersive {
-            MaterialTone::Dark
+        let shape = if self.model.window.immersive {
+            self.model.playing_page_mode.unwrap_or(self.model.player_bar_mode)
         } else {
-            MaterialTone::Light
+            self.model.player_bar_mode
         };
-        let mut params = if let Some(th) = theme {
-            let mut p = th.liquid_glass_surface_params(LiquidGlassPointerState::default(), None);
-            p.app_tone = tone;
-            if th.window_transparency.enabled {
-                let wt = th.window_transparency;
-                let extra_blur = wt.card_blur.max(wt.surface_blur);
-                let card_scale = (wt.card_opacity / 100.0).clamp(0.1, 1.0);
-                for t in [&mut p.settings.light, &mut p.settings.dark] {
-                    if extra_blur > 0.0 {
-                        t.blur_amount = t.blur_amount.max(extra_blur).clamp(0.0, 40.0);
-                    }
-                    t.tint_opacity = (t.tint_opacity * card_scale).clamp(0.0, 100.0);
-                }
-            }
-            p
-        } else {
-            LiquidGlassSurfaceParams {
-                settings: LiquidGlassSettings::default(),
-                app_tone: tone,
-                ..Default::default()
-            }
-        };
-        self.nav_liquid_surface.update_params(params.clone());
-        if let Some(m) = self
-            .model
-            .player_bar_materials
-            .as_ref()
-            .map(|v| &v[usize::from(tone == MaterialTone::Dark)])
-            && m.mode == twilight_theme::ComponentMaterialMode::LiquidGlass
-        {
-            for t in [&mut params.settings.light, &mut params.settings.dark] {
-                t.blur_amount = m.blur as f32;
-                t.saturation = m.saturation as f32;
-                t.tint_opacity = m.opacity as f32;
-                t.displacement_scale = (m.refraction as f32 / 8.0 * 100.0).clamp(0.0, 100.0);
-            }
-            if m.color_source == twilight_theme::ComponentMaterialColorSource::Custom
-                && let Some(c) = twilight_ui::parse_css_color(&m.color)
-            {
-                let c: gpui::Rgba = c.into();
-                params.tint_override = Some([c.r, c.g, c.b]);
-            }
-        }
-        self.liquid_surface.update_params(params);
+        self.liquid_surface.update_params(player_bar::glass_params(
+            &self.model, shape, theme.map(ActiveThemeState::playback_theme),
+        ));
     }
 
     /// Resolves pixel-accurate rects and metrics for all shell regions (`TitleBar`, `SideMenu`, `ShellGrid`, `PlayerBar`, drawers).
@@ -757,7 +716,15 @@ impl Render for AppShellView {
             .map(|c| Background::from(scale_surface(c)))
             .unwrap_or(theme_backdrop);
         let has_bg_media = self.wallpaper_video.is_some() || self.background_bitmap.is_some() || self.background_image.is_some();
-        let content_surface_bg: Background = if let Some(fill) = inner_layer.as_ref().and_then(|l| l.body_fill) {
+        let window_picture = has_bg_media && self.wallpaper_video.is_none()
+            && !self.model.window.immersive && self.preview_layer.is_none()
+            && geom.custom_grid.is_none() && echo::nova(window, cx);
+        let ground = active_theme.as_ref().map(|t| t.tokens.color("surface.app"))
+            .unwrap_or_else(|| gpui::rgb(if dark { 0x17181a } else { 0xf4f4f7 }).into());
+        ActiveThemeState::set_nova_wallpaper(window, cx, window_picture.then_some((self.background_effect, ground)));
+        let content_surface_bg: Background = if window_picture {
+            gpui::transparent_black().into()
+        } else if let Some(fill) = inner_layer.as_ref().and_then(|l| l.body_fill) {
             scale_surface(fill).into()
         } else if has_bg_media || self.model.window.immersive {
             rgba(0x00000000).into()
@@ -942,7 +909,10 @@ impl Render for AppShellView {
                     // A release outside the window may never arrive; do not keep changing the volume.
                     let volume_dragging = {
                         let mut held = vol_drag_move.lock().unwrap_or_else(|e| e.into_inner());
-                        *held &= ev.dragging();
+                        if *held && !ev.dragging() {
+                            *held = false;
+                            w.refresh();
+                        }
                         *held
                     };
                     let track = *vol_bounds_move.lock().unwrap_or_else(|e| e.into_inner());
@@ -957,13 +927,13 @@ impl Render for AppShellView {
                 if ev.button == MouseButton::Left {
                     *hifi_drag_up.lock().unwrap_or_else(|e| e.into_inner()) = None;
                     if player_bar::finish_seek_drag(&seek_up, seek_enabled, ev.position.x.as_f32(), &root_act_up) { w.refresh(); }
-                    *vol_drag_up.lock().unwrap_or_else(|e| e.into_inner()) = false;
+                    if std::mem::take(&mut *vol_drag_up.lock().unwrap_or_else(|e| e.into_inner())) { w.refresh(); }
                 }
             })
             .on_mouse_up_out(MouseButton::Left, move |ev, w, _cx| {
                 *hifi_drag_up_out.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 if player_bar::finish_seek_drag(&seek_up_out, seek_enabled, ev.position.x.as_f32(), &root_act_up_out) { w.refresh(); }
-                *vol_drag_up_out.lock().unwrap_or_else(|e| e.into_inner()) = false;
+                if std::mem::take(&mut *vol_drag_up_out.lock().unwrap_or_else(|e| e.into_inner())) { w.refresh(); }
             });
 
         // Main content area positioned by frame/grid metrics + left push clearance when >900px.
@@ -1002,7 +972,7 @@ impl Render for AppShellView {
         if let Some(movie)=&self.wallpaper_video {
             let surface:Arc<dyn gpui::CustomGpuSurface>=movie.clone();
             content_host=content_host.child(gpui::surface(surface).absolute().inset_0().size_full());
-        }else if let Some(bmp) = &self.background_bitmap {
+        } else if let Some(bmp) = &self.background_bitmap {
             let eff = self.background_effect;
             let fallback_rgba = self
                 .background_color
@@ -1017,6 +987,10 @@ impl Render for AppShellView {
                 } else {
                     [0.957, 0.957, 0.969, 1.0]
                 });
+            let fallback_rgba = if window_picture {
+                let base: gpui::Rgba = ground.into();
+                [base.r, base.g, base.b, 1.]
+            } else { fallback_rgba };
             let corner_r = active_theme
                 .as_ref()
                 .map(|t| t.appearance_layers.inner_radius as f32)
@@ -1024,21 +998,38 @@ impl Render for AppShellView {
             let wp_surface = Arc::new(WallpaperBackdropSurface::new(
                 WallpaperBackdropParams {
                     image: Some(bmp.clone()),
-                    blur_px: eff.blur as f32,
-                    brightness: (eff.brightness / 100.0) as f32,
-                    dim: (eff.dim / 100.0) as f32,
+                    blur_px: if window_picture { 0. } else { eff.blur as f32 },
+                    brightness: if window_picture { 1. } else { (eff.brightness / 100.0) as f32 },
+                    dim: if window_picture { 0. } else { (eff.dim / 100.0) as f32 },
                     scale: eff.scale as f32,
                     position_x: (eff.position_x / 100.0) as f32,
                     position_y: (eff.position_y / 100.0) as f32,
-                    corner_radius_px: corner_r,
-                    opacity: 1.0,
+                    corner_radius_px: if window_picture { 0. } else { corner_r },
+                    opacity: if window_picture { (eff.opacity / 100.) as f32 } else { 1. },
                     fallback_rgba,
                 },
                 window.scale_factor(),
                 self.wallpaper_cache.clone(),
             ));
             let dyn_wp: Arc<dyn gpui::CustomGpuSurface> = wp_surface;
-            content_host = content_host.child(gpui::surface(dyn_wp).absolute().inset_0().size_full());
+            let surface = gpui::surface(dyn_wp).absolute().inset_0().size_full();
+            if window_picture {
+                root = root.child(div().absolute().inset_0().bg(ground).child(surface));
+            } else {
+                content_host = content_host.child(surface);
+            }
+        } else if window_picture && let Some(p) = &self.background_image {
+            let fx = self.background_effect;
+            let zoom = fx.scale as f32;
+            root = root.child(div().absolute().inset_0().bg(ground).overflow_hidden().child(
+                gpui::img(twilight_ui::icons::resolve_image_source(p))
+                    .absolute()
+                    .left(px(vw * (1. - zoom) * fx.position_x as f32 / 100.))
+                    .top(px(vh * (1. - zoom) * fx.position_y as f32 / 100.))
+                    .w(px(vw * zoom)).h(px(vh * zoom))
+                    .opacity((fx.opacity / 100.) as f32)
+                    .object_fit(gpui::ObjectFit::Cover),
+            ));
         } else if let Some(p) = &self.background_image {
             content_host = content_host.child(
                 gpui::img(twilight_ui::icons::resolve_image_source(p))

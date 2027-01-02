@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::sync::Arc;
 use twilight_gpu_fx::{
-    LiquidGlassSettings, LiquidGlassSurface, LiquidGlassSurfaceParams, MaterialTone,
+    LiquidGlassSurface, LiquidGlassSurfaceParams, LiquidGlassVariant, MaterialTone,
 };
 use twilight_theme::{ThemeIconSlot, ThemeMode};
 use twilight_ui::native_style_scope::NativeStyleElement as _;
@@ -28,6 +28,7 @@ mod resume;
 mod standard;
 #[path = "standard_seek.rs"]
 mod standard_seek;
+pub(crate) use standard_seek::drag_lens;
 
 pub(crate) const SVG_CAST_BROADCAST: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="2" fill="currentColor" stroke="none"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14"/></svg>"#;
 
@@ -484,6 +485,16 @@ fn docked_inset(model: &ShellViewModel, vw: f32) -> f32 {
     if inset.is_finite() { inset.clamp(0.0, vw) } else { 0.0 }
 }
 
+pub(crate) fn uses_liquid_glass(model: &ShellViewModel, shape: PlayerBarMode) -> bool {
+    use twilight_theme::ComponentMaterialMode as Mode;
+    let dark = model.theme_mode == ThemeMode::Dark || model.window.immersive;
+    match model.player_bar_materials.as_ref().map(|m| m[usize::from(dark)].mode) {
+        None | Some(Mode::Theme) => shape == PlayerBarMode::Standard && model.liquid_glass_chrome,
+        Some(Mode::LiquidGlass) => true,
+        _ => false,
+    }
+}
+
 pub fn resolve_player_bar_geometry(model: &ShellViewModel) -> PlayerBarGeometry {
     let vw = model.window.width.max(1.0);
     let vh = model.window.height.max(1.0);
@@ -532,6 +543,7 @@ pub fn resolve_player_bar_geometry(model: &ShellViewModel) -> PlayerBarGeometry 
                 STANDARD_PLAYER_SIDE_MARGIN_PX + inset + (shell_avail - bar_width) * 0.5
             };
             let y = (vh - STANDARD_PLAYER_BOTTOM_PX - height).max(0.0);
+            let glass = uses_liquid_glass(model, presentation.mode);
             let padding_x = 10.0;
             let column_gap = if vw <= BREAKPOINT_NAVIGATION_DRAWER_PX {
                 12.0
@@ -541,12 +553,12 @@ pub fn resolve_player_bar_geometry(model: &ShellViewModel) -> PlayerBarGeometry 
             PlayerBarGeometry {
                 presentation,
                 bounds: ShellRect::new(x, y, bar_width, height),
-                corner_radii: ShellCornerRadii::all(STANDARD_PLAYER_RADIUS_PX),
+                corner_radii: ShellCornerRadii::all(if glass { height * 0.5 } else { STANDARD_PLAYER_RADIUS_PX }),
                 padding_x_px: padding_x,
                 column_gap_px: column_gap,
                 visualizer_stage_height_px: 0.0,
                 cover_size_px: (height - 20.0).max(0.0),
-                cover_radius_px: 10.0,
+                cover_radius_px: if glass { (height - 20.0) * 0.5 } else { 10.0 },
                 bottom_clearance_px: (vh - y + 8.0).ceil(),
                 hidden_translate_y_px: height + 24.0,
             }
@@ -1336,6 +1348,7 @@ fn render_play_pill(
     mode: PlayerBarMode,
     is_playing: bool,
     dark: bool,
+    floating: bool,
     custom_ink: Option<Hsla>,
     ink: Hsla,
     accent: Hsla,
@@ -1360,6 +1373,12 @@ fn render_play_pill(
                 normalized,
                 normalized.opacity(0.88),
                 rgb(0xffffff).into(),
+            ),
+            PlayerBarMode::Standard if floating && !dark => (
+                60., 32., 18., ink.opacity(0.84), ink, Hsla::white(),
+            ),
+            PlayerBarMode::Standard if floating => (
+                60., 32., 18., ink.opacity(0.17), ink.opacity(0.26), ink,
             ),
             PlayerBarMode::Standard => {
                 if let Some(text) = custom_ink {
@@ -1672,8 +1691,10 @@ fn render_player_control(
     let locale = model.locale;
     let is_en = locale == twilight_core::AppLocale::EnUs;
     let is_empty = pb.track_id.is_none();
-    let dark = model.theme_mode == ThemeMode::Dark || model.window.immersive;
     let is_standard = geometry.presentation.mode == PlayerBarMode::Standard;
+    let floating = is_standard && uses_liquid_glass(model, geometry.presentation.mode);
+    let dark = model.theme_mode == ThemeMode::Dark || model.window.immersive
+        || (floating && ink.l > 0.5);
     if is_standard && is_empty && control != PlayerBarControlId::Queue {
         return standard_idle_control(locale, control, geometry, dark, ink, muted);
     }
@@ -2033,6 +2054,7 @@ fn render_player_control(
                 geometry.presentation.mode,
                 pb.is_playing,
                 dark,
+                floating,
                 custom_ink,
                 ink,
                 accent,
@@ -2086,6 +2108,7 @@ fn render_player_control(
             PlayerBarMode::Mini,
             pb.is_playing,
             dark,
+            false,
             custom_ink,
             ink,
             accent,
@@ -2248,8 +2271,10 @@ fn render_player_control(
         PlayerBarControlId::Volume => {
             let size = if is_standard { 32. } else { btn_box };
             let selected = model.volume_drawer_open;
-            let solid_dark = dark && !model.liquid_glass_chrome && !model.window.immersive;
-            let active_color = if solid_dark {
+            let solid_dark = dark && !floating && !model.liquid_glass_chrome && !model.window.immersive;
+            let active_color = if floating && !dark {
+                Hsla::white()
+            } else if solid_dark {
                 rgba(0xf8fafcf5).into()
             } else {
                 accent
@@ -2270,6 +2295,8 @@ fn render_player_control(
             };
             let bg = if !selected {
                 rgba(0x00000000).into()
+            } else if floating && !dark {
+                ink.opacity(0.84)
             } else if solid_dark {
                 rgba(0xffffff2e).into()
             } else if is_standard && !dark {
@@ -2496,23 +2523,36 @@ fn render_player_control(
     }
 }
 
-/// Builds a GPUI canvas layer that renders `twilight_gpu_fx::LiquidGlassSurface` across the capsule bounds.
-fn render_liquid_glass_backdrop(
+pub(crate) fn glass_params(
     model: &ShellViewModel,
-    radii: ShellCornerRadii,
-    cached_surface: Option<Arc<LiquidGlassSurface>>,
-) -> AnyElement {
+    shape: PlayerBarMode,
+    theme: Option<&twilight_ui::ActiveThemeState>,
+) -> LiquidGlassSurfaceParams {
     let tone = if model.theme_mode == ThemeMode::Dark || model.window.immersive {
         MaterialTone::Dark
     } else {
         MaterialTone::Light
     };
+    let material = model.player_bar_materials.as_ref()
+        .map(|pair| &pair[usize::from(tone == MaterialTone::Dark)]);
+    let standard = shape == PlayerBarMode::Standard;
+    let mut params = twilight_ui::ActiveThemeState::chrome_glass_params(theme, tone, standard, material);
+    if standard {
+        params.variant = LiquidGlassVariant::PlayerBar;
+    }
+    params
+}
+
+/// Builds a GPUI canvas layer that renders `twilight_gpu_fx::LiquidGlassSurface` across the capsule bounds.
+fn render_liquid_glass_backdrop(
+    model: &ShellViewModel,
+    shape: PlayerBarMode,
+    radii: ShellCornerRadii,
+    cached_surface: Option<Arc<LiquidGlassSurface>>,
+    theme: Option<&twilight_ui::ActiveThemeState>,
+) -> AnyElement {
     let surface = cached_surface.unwrap_or_else(|| {
-        Arc::new(LiquidGlassSurface::new(LiquidGlassSurfaceParams {
-            settings: LiquidGlassSettings::default(),
-            app_tone: tone,
-            ..LiquidGlassSurfaceParams::default()
-        }))
+        Arc::new(LiquidGlassSurface::new(glass_params(model, shape, theme)))
     });
     let corners: Corners<gpui::Pixels> = radii.to_gpui();
 
@@ -3367,10 +3407,13 @@ pub(crate) fn render_player_bar_interactive_with_theme(
         bar_palette(model, geometry.presentation.mode);
     let dark = model.theme_mode == ThemeMode::Dark || model.window.immersive;
     let is_standard = geometry.presentation.mode == PlayerBarMode::Standard;
+    let use_gpu_glass = uses_liquid_glass(model, geometry.presentation.mode);
+    let floating = use_gpu_glass && is_standard;
+    let glass_dark = dark || theme.is_some_and(|t| t.liquid_glass.over_light);
     let custom_colors = theme
         .filter(|_| is_standard && model.window.immersive)
         .and_then(custom_player_colors);
-    let custom_ink = custom_colors.map(|(_, text, _)| text);
+    let mut custom_ink = custom_colors.map(|(_, text, _)| text);
     let mini = geometry.presentation.mode == PlayerBarMode::Mini;
     let mut mini_track = chip_bg;
     let mut mini_fill: gpui::Background = accent.into();
@@ -3392,7 +3435,12 @@ pub(crate) fn render_player_bar_interactive_with_theme(
         } else {
             rgb(0x999999).into()
         };
-        if let Some((surface, text, secondary)) = custom_colors {
+        if floating {
+            ink = rgb(if glass_dark { 0xffffff } else { 0x171719 }).into();
+            muted = ink.opacity(if glass_dark { 0.91 } else { 0.96 });
+            chip_bg = ink.opacity(if glass_dark { 0.14 } else { 0.09 });
+            custom_ink = Some(ink);
+        } else if let Some((surface, text, secondary)) = custom_colors {
             bg = surface.opacity(0.72);
             ink = text;
             muted = secondary;
@@ -3536,7 +3584,7 @@ pub(crate) fn render_player_bar_interactive_with_theme(
             track: track.clone(),
             accent,
             compact,
-            glass: model.liquid_glass_chrome && is_standard,
+            glass: floating,
             controls: center_btns.into_any_element(),
         })
     } else {
@@ -3555,7 +3603,9 @@ pub(crate) fn render_player_bar_interactive_with_theme(
         progress_ratio(model.playback.position_sec, model.playback.duration_sec)
     };
 
-    let standard_fill: gpui::Background = if model.theme_mode == ThemeMode::Dark {
+    let standard_fill: gpui::Background = if floating {
+        ink.opacity(0.88).into()
+    } else if model.theme_mode == ThemeMode::Dark {
         linear_gradient(
             90.0,
             linear_color_stop(rgba(0xffffffb8), 0.0),
@@ -3604,7 +3654,9 @@ pub(crate) fn render_player_bar_interactive_with_theme(
                     .flex_1()
                     .h(px(3.))
                     .rounded_full()
-                    .bg(if dark {
+                    .bg(if floating {
+                        ink.opacity(0.20).into()
+                    } else if dark {
                         rgba(0xffffff25)
                     } else {
                         rgba(0x2563eb26)
@@ -3620,7 +3672,9 @@ pub(crate) fn render_player_bar_interactive_with_theme(
                     22.,
                     true,
                     progress_ratio,
-                    if model.theme_mode == ThemeMode::Dark {
+                    if floating {
+                        ink.opacity(if glass_dark { 0.26 } else { 0.20 })
+                    } else if model.theme_mode == ThemeMode::Dark {
                         rgba(0xffffff24).into()
                     } else {
                         rgba(0x2563eb29).into()
@@ -3688,6 +3742,11 @@ pub(crate) fn render_player_bar_interactive_with_theme(
     if is_standard || compact {
         right_row = right_row.flex_1();
     }
+    if floating {
+        // Center the last 32px control in the rounded end (10px frame + 10px inset)
+        // without changing the flex widths or moving the transport.
+        right_row = right_row.relative().right(px(10.));
+    }
     if geometry.presentation.mode == PlayerBarMode::Compact {
         right_row = right_row.child(PlayerBarCastTrigger {
             locale: model.locale,
@@ -3732,8 +3791,6 @@ pub(crate) fn render_player_bar_interactive_with_theme(
         .and_then(|m| twilight_ui::parse_css_color(&m.color))
         // With the spectrum the bar itself is clear; as a tint that would come out pure black.
         .unwrap_or(if stage > 0. { COMPACT_DARK_SURFACE.into() } else { bg });
-    let use_gpu_glass = (mode == Mode::Theme && is_standard && model.liquid_glass_chrome)
-        || mode == Mode::LiquidGlass;
     let standard_blur = is_standard && mode == Mode::Theme && !use_gpu_glass;
     let mut bar = div()
         .id("player-bar")
@@ -3844,23 +3901,20 @@ pub(crate) fn render_player_bar_interactive_with_theme(
             )
             .child(standard::rounded_tint(bg, geometry.corner_radii));
     } else if use_gpu_glass {
-        backing = backing
-            .child(render_liquid_glass_backdrop(
-                model,
-                geometry.corner_radii,
-                liquid_surface,
-            ))
-            .when(mode == Mode::Theme, |d| {
-                d.child(standard::rounded_tint(
-                    if dark {
-                        rgba(0x14171f78)
-                    } else {
-                        rgba(0xffffff76)
-                    }
-                    .into(),
-                    geometry.corner_radii,
-                ))
-            });
+        backing = backing.child(render_liquid_glass_backdrop(
+            model,
+            geometry.presentation.mode,
+            geometry.corner_radii,
+            liquid_surface,
+            theme,
+        ));
+        if floating && mode == Mode::Theme && glass_dark {
+            let on_wallpaper = theme.is_some_and(|t| t.runtime.data_attributes
+                .get("data-te-liquid-glass-source").is_some_and(|source| source == "image"));
+            if on_wallpaper || twilight_ui::nova::sheet() < 0.95 {
+                backing = backing.child(standard::rounded_tint(rgba(0x090a0f30).into(), geometry.corner_radii));
+            }
+        }
     } else if mode == Mode::Frosted
         && let Some(m) = material
     {

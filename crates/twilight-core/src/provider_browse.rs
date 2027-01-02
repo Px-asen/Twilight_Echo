@@ -147,7 +147,27 @@ pub struct ProviderBrowse {
     owner: String,
     // Only an internally seeded, owner-private history session can lack an account.
     local_history: Option<([i64;2],Value)>,
+    playlist_id: Option<Value>,
     pub(super) station: Option<Value>,
+}
+
+fn playlist_id(source: &Value) -> Option<Value> {
+    if !matches!(source["method"].as_str(), Some("fetchPlaylistTracks" | "fetchPlaylistTracksPage")) {
+        return None;
+    }
+    let id = &source["args"][0];
+    (id.is_number() || id.as_str().is_some_and(|s| !s.trim().is_empty())).then(|| id.clone())
+}
+
+#[test]
+fn playlist_origin_preserves_provider_id_types_and_excludes_other_collections() {
+    for method in ["fetchPlaylistTracks", "fetchPlaylistTracksPage"] {
+        for id in [json!("007"), json!(7)] {
+            assert_eq!(playlist_id(&json!({"method":method,"args":[id,false]})), Some(id));
+        }
+    }
+    assert_eq!(playlist_id(&json!({"method":"fetchAlbumTracks","args":[7]})), None);
+    assert_eq!(playlist_id(&json!({"method":"fetchPlaylistTracks","args":[""]})), None);
 }
 #[derive(Debug, Clone)]
 pub struct ProviderBrowseWindow {
@@ -353,6 +373,25 @@ impl TwilightRuntime {
         guard.armed = false;
         Ok(result)
     }
+    /// Only queues created from an identified provider playlist have a return target.
+    pub fn queue_playlist_origin(&self, queue_id: &str) -> CoreResult<Option<(String, Value)>> {
+        let raw: Option<String> = self.app.db().read(|c| {
+            use rusqlite::OptionalExtension;
+            Ok(c.query_row(
+                "SELECT source_meta_json FROM queues WHERE id=?1 AND source_kind='streaming'",
+                [queue_id],
+                |r| r.get::<_, Option<String>>(0),
+            ).optional()?.flatten())
+        })?;
+        let Some(raw) = raw else { return Ok(None) };
+        let meta: Value = serde_json::from_str(&raw)?;
+        let Some(provider) = meta["providerId"].as_str().filter(|id| !id.is_empty()) else {
+            return Ok(None);
+        };
+        Ok(meta.get("playlistId").filter(|id| id.is_number() || id.is_string())
+            .map(|id| (provider.to_owned(), id.clone())))
+    }
+
     pub async fn open_provider_browse(
         &self,
         source: Value,
@@ -392,6 +431,7 @@ impl TwilightRuntime {
             context,
             owner: uuid::Uuid::new_v4().to_string(),
             local_history: None,
+            playlist_id: playlist_id(&source),
             station: None,
         };
         let session = self
@@ -742,6 +782,7 @@ impl TwilightRuntime {
         let history=scope.local_history;
         let mut meta=history.as_ref().map(|(_,q)|q.clone()).unwrap_or_else(||json!({"providerId":scope.provider}));
         if let Some(station)=scope.station {meta["personalized"]=station;}
+        else if let Some(id) = scope.playlist_id { meta["playlistId"] = id; }
         let meta=meta.to_string();
         tokio::task::spawn_blocking(move || {
             let mut rows = BufReader::new(file).lines();

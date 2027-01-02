@@ -3,9 +3,11 @@ use super::*;
 use crate::{cloud_library, discovery_pages, provider_accounts};
 
 impl TwilightDesktopApp {
-    pub(super) fn enter_provider_route(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(super) fn enter_provider_route(&mut self, id: &str, origin: Option<(String, serde_json::Value)>, cx: &mut Context<Self>) {
         self.provider_library.update(cx, |v, cx| {
-            if id == "library" {
+            if let Some((provider, playlist)) = origin {
+                v.return_to_playlist(provider, playlist, cx)
+            } else if id == "library" {
                 v.enter(cx)
             } else if id == "recent" {
                 v.enter_recent(cx)

@@ -469,6 +469,7 @@ mod tests {
             depth_stencil_view: std::ptr::null_mut(),
             backdrop_srv: std::ptr::null_mut(),
             backdrop_texture: std::ptr::null_mut(),
+            backdrop_frame_id: 0,
             viewport_width: 320,
             viewport_height: 200,
             bounds,

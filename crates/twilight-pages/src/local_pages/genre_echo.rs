@@ -426,7 +426,7 @@ impl LocalPagesView {
         div()
             .relative()
             .size_full()
-            .bg(twilight_ui::nova::paper(k.page))
+            .bg(twilight_ui::nova::page_paper(k.page, w, cx))
             .on_children_prepainted(|b, w, cx| {
                 if let Some(first) = b.first() {
                     twilight_ui::audit::record(format!("window:{:?}:genre-viewport", w.window_handle().window_id()), vec![*first], cx);

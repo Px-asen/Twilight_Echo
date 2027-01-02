@@ -435,7 +435,8 @@ impl LocalPagesView {
             });
             let active = super::super::song_list::initial_letter_bucket(name(item_at(active_index)));
             if let Some(shelf) = shelf {
-                let rail = shelf.rail(letters, active, top, stride, g.columns, offset, height, &base, w, cx);
+                let right = self.collection_grid_state.grid_left + width;
+                let rail = shelf.rail(letters, active, top, stride, g.columns, offset, height, right, &base, w, cx);
                 host = host.child(rail);
             } else {
             let page_top = css::number(&context.current_style(), "padding-top", 68., w);
@@ -501,7 +502,15 @@ impl LocalPagesView {
                 let top=bounds.origin.y.as_f32()-observed.bounds().origin.y.as_f32()-observed.offset().y.as_f32();
                 twilight_ui::audit::record("collection-grid-host".into(),vec![bounds],cx);
                 if cx.try_global::<twilight_ui::audit::NativeUiAudit>().is_some(){cx.global_mut::<twilight_ui::audit::NativeUiAudit>().values.insert("collection-css-geometry".into(),serde_json::json!({"width":width,"columns":g.columns,"cardWidth":g.width,"cardHeight":g.height,"rowStride":stride,"rowGap":g.gap_y,"columnGap":g.gap_x,"gridTop":top,"totalHeight":height,"visible":[first*g.columns,(end*g.columns).min(count)]}).to_string());}
-                let _=weak.update(cx,|v,_|{let changed=v.collection_grid_state.key!=key;if changed{observed.set_offset(point(px(0.),px(0.)))}v.collection_grid_state.key=key.clone();v.collection_grid_state.grid_top=top;if changed{w.refresh()}});
+                let _=weak.update(cx,|v,_|{
+                    let state = &mut v.collection_grid_state;
+                    let changed = state.key != key;
+                    if changed { observed.set_offset(point(px(0.), px(0.))); }
+                    state.key = key.clone();
+                    state.grid_top = top;
+                    state.grid_left = bounds.origin.x.as_f32();
+                    if changed { w.refresh() }
+                });
             }).into_any_element()
     }
 }

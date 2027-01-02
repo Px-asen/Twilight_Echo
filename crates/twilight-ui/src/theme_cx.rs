@@ -403,6 +403,11 @@ pub struct ResolvedAppearanceLayer {
 }
 
 impl ResolvedAppearanceLayer {
+    pub fn uses_liquid_glass(&self, inherited: bool) -> bool {
+        self.material_mode == ComponentMaterialMode::LiquidGlass
+            || (self.material_mode == ComponentMaterialMode::Theme && inherited)
+    }
+
     /// Converts UV frame percentage insets (`0..45%`) into concrete pixels.
     pub fn skin_frame_pixels(&self, width_px: f32, height_px: f32) -> [f32; 4] {
         let clamp_pct = |v: f64| (v as f32).clamp(0.0, 45.0) / 100.0;
@@ -1187,7 +1192,10 @@ impl ActiveThemeState {
     pub(crate) fn apply_liquid_environment(&mut self,environment:&crate::liquid_environment::Environment,source:&str) {
         let glass=self.liquid_glass;
         let material=self.surface_material;
-        let active=material!=SurfaceMaterial::Transparent && (material==SurfaceMaterial::LiquidGlass || glass.navigation_enabled || glass.playbar_enabled || glass.settings_navigation_enabled);
+        let active = material != SurfaceMaterial::Transparent
+            && (material == SurfaceMaterial::LiquidGlass || glass.navigation_enabled
+                || glass.full_navigation_enabled || glass.titlebar_enabled
+                || glass.playbar_enabled || glass.settings_navigation_enabled);
         if !active {
             self.runtime.css_variables.retain(|key,_|!key.starts_with("--te-lg-context-"));
             for key in ["data-te-liquid-glass-context","data-te-liquid-glass-source","data-te-liquid-glass-adaptive-tone","data-te-home-liquid-glass-adaptive-tone"] {self.runtime.data_attributes.shift_remove(key);}
@@ -1403,6 +1411,53 @@ impl ActiveThemeState {
         }
     }
 
+    /// Interactive surfaces share the player's optics, not the navigation overrides.
+    pub fn floating_controls_glass(&self) -> bool {
+        self.surface_material == SurfaceMaterial::LiquidGlass
+            || (self.surface_material != SurfaceMaterial::Transparent && self.liquid_glass.playbar_enabled)
+    }
+
+    /// Window chrome has a fixed foreground. Keep its lens in the same tone even
+    /// when an unrelated surface samples a darker part of the backdrop.
+    pub fn chrome_glass_params(
+        theme: Option<&Self>,
+        tone: MaterialTone,
+        floating: bool,
+        material: Option<&twilight_theme::ComponentMaterialSettings>,
+    ) -> LiquidGlassSurfaceParams {
+        let mut params = theme
+            .map(|t| t.liquid_glass_surface_params(Default::default(), None))
+            .unwrap_or_default();
+        params.app_tone = tone;
+        if floating {
+            params.variant = twilight_gpu_fx::LiquidGlassVariant::Floating;
+            params.settings.adaptive_tone = false;
+        }
+        if let Some(wt) = theme.map(|t| t.window_transparency).filter(|wt| wt.enabled) {
+            let extra_blur = wt.card_blur.max(wt.surface_blur);
+            let card_scale = (wt.card_opacity / 100.0).clamp(0.1, 1.0);
+            for t in [&mut params.settings.light, &mut params.settings.dark] {
+                t.blur_amount = t.blur_amount.max(extra_blur).clamp(0.0, 40.0);
+                t.tint_opacity = (t.tint_opacity * card_scale).clamp(0.0, 100.0);
+            }
+        }
+        if let Some(m) = material.filter(|m| m.mode == ComponentMaterialMode::LiquidGlass) {
+            let custom = m.color_source == twilight_theme::ComponentMaterialColorSource::Custom;
+            for t in [&mut params.settings.light, &mut params.settings.dark] {
+                t.blur_amount = m.blur as f32;
+                t.saturation = m.saturation as f32;
+                // The lens already limits contrast. Only explicit pigment needs full opacity.
+                t.tint_opacity = m.opacity as f32 * if floating && !custom { 0.16 } else { 1.0 };
+                t.displacement_scale = (m.refraction as f32 / 8.0 * 100.0).clamp(0.0, 100.0);
+            }
+            if custom && let Some(c) = parse_css_color(&m.color) {
+                let c: Rgba = c.into();
+                params.tint_override = Some([c.r, c.g, c.b]);
+            }
+        }
+        params
+    }
+
     /// Builds GPU shader [`LiquidGlassSurfaceParams`] from the active theme & `LiquidGlassSettings`.
     pub fn liquid_glass_surface_params(
         &self,
@@ -1441,6 +1496,12 @@ impl ActiveThemeState {
             sampled_luminance: sampled_luminance.or_else(||self.runtime.css_variables.get("--te-lg-context-luminance").and_then(|v|v.parse().ok())),
             pointer,
             tint_override: None,
+            variant: if self.liquid_glass.coverage == LiquidGlassCoverage::Expanded {
+                twilight_gpu_fx::LiquidGlassVariant::Clear
+            } else {
+                twilight_gpu_fx::LiquidGlassVariant::Regular
+            },
+            quality: twilight_gpu_fx::LiquidGlassQuality::Performance,
         }
     }
 }
@@ -2148,6 +2209,63 @@ mod theme_cx_m4_tests {
             theme_id: "custom".into(),
         }, Some(profile));
         assert!(!state.supports_nova_layout());
+    }
+
+    #[test]
+    fn liquid_glass_chrome_separates_controls_from_navigation() {
+        let mut theme = ActiveThemeState::default();
+        theme.liquid_glass.navigation_enabled = true;
+        assert!(!theme.floating_controls_glass());
+        theme.liquid_glass.playbar_enabled = true;
+        assert!(theme.floating_controls_glass());
+        theme.surface_material = SurfaceMaterial::Transparent;
+        assert!(!theme.floating_controls_glass());
+        theme.surface_material = SurfaceMaterial::LiquidGlass;
+        theme.liquid_glass.playbar_enabled = false;
+        assert!(theme.floating_controls_glass());
+    }
+
+    #[test]
+    fn liquid_glass_chrome_keeps_its_foreground_tone_and_shared_optics() {
+        let mut theme = ActiveThemeState::default();
+        theme.liquid_glass.adaptive_tone = true;
+        theme.runtime.css_variables.insert("--te-lg-context-luminance".into(), "0.02".into());
+        for tone in [MaterialTone::Light, MaterialTone::Dark] {
+            let p = ActiveThemeState::chrome_glass_params(Some(&theme), tone, true, None);
+            assert_eq!(p.variant, twilight_gpu_fx::LiquidGlassVariant::Floating);
+            assert_eq!(p.settings.effective_tone(p.app_tone, p.sampled_luminance), tone);
+            assert_eq!(p.settings.light.blur_amount, theme.liquid_glass.light.blur_amount as f32);
+        }
+        assert!(theme.liquid_glass_surface_params(Default::default(), None).settings.adaptive_tone);
+    }
+
+    #[test]
+    fn liquid_glass_chrome_respects_explicit_materials_and_pigment() {
+        use ComponentMaterialMode as Mode;
+        let theme = ActiveThemeState::default();
+        let mut nav = theme.layer_for(AppearanceLayerScope::Navigation);
+        for mode in [Mode::Theme, Mode::Solid, Mode::Frosted, Mode::LiquidGlass] {
+            nav.material_mode = mode;
+            assert_eq!(nav.uses_liquid_glass(false), mode == Mode::LiquidGlass);
+            assert_eq!(nav.uses_liquid_glass(true), matches!(mode, Mode::Theme | Mode::LiquidGlass));
+        }
+        let material = &mut nav.raw.material;
+        material.mode = Mode::LiquidGlass;
+        material.opacity = 50.;
+        material.refraction = 4.;
+        material.blur = 0.;
+        let resolve = |m: &twilight_theme::ComponentMaterialSettings| {
+            ActiveThemeState::chrome_glass_params(Some(&theme), MaterialTone::Light, true, Some(m))
+        };
+        let auto = resolve(material);
+        assert_eq!(auto.settings.light.tint_opacity, 8.);
+        assert_eq!(auto.settings.light.displacement_scale, 50.);
+        assert_eq!(auto.settings.light.blur_amount, 0.);
+        material.color_source = twilight_theme::ComponentMaterialColorSource::Custom;
+        material.color = "#00ff00".into();
+        let custom = resolve(material);
+        assert_eq!(custom.tint_override, Some([0., 1., 0.]));
+        assert_eq!(custom.settings.light.tint_opacity, 50.);
     }
 
     #[test]

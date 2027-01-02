@@ -1,5 +1,7 @@
 //! Run with `cargo run --features frame-metrics --example motion_tour -- <new-directory>`.
 //! Append `--file-covers` to use the same six PNGs via file URIs instead of embedded data.
+//! Compare `--glass` and `--plain` in two fresh directories for just the idle and scrolling
+//! home page with the standard player. Add `visual-tests` for Windows GPU timings.
 //! On Windows add `,visual-tests` to the features and append `--audio` for native bridge playback.
 //! Use `--audio-focus` instead to exercise focus and DWM cloaking during continuous playback.
 //! Use `--audio-open` for the first and repeated player transitions via the shell event queue.

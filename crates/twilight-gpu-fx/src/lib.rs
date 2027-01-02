@@ -71,7 +71,8 @@ pub use fluid_backdrop::{
 pub use liquid_glass::{
     DEFAULT_SPECULAR_ANGLE_DEG, DisplacementGeometry, GlassRaster,
     LIQUID_GLASS_SPECULAR_MAP_CEILING, LiquidGlassChannelScales, LiquidGlassCoverage,
-    LiquidGlassPointerState, LiquidGlassProfile, LiquidGlassSettings, LiquidGlassSurface,
+    LiquidGlassPointerState, LiquidGlassProfile, LiquidGlassQuality, LiquidGlassSettings,
+    LiquidGlassSurface, LiquidGlassVariant,
     LiquidGlassSurfaceParams, LiquidGlassTheme, LiquidGlassTransmission, MAX_DISPLACEMENT_MAP_AXIS,
     MAX_ELASTIC_SHIFT_PX, MAX_GLASS_RASTER_AXIS, MAX_GLASS_RASTER_PIXELS, NEUTRAL_BYTE,
     ResolvedRasterGeometry, ResolvedRasterSampling, RoundedRectShape, SurfaceMaterial,

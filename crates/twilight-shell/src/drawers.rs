@@ -359,6 +359,15 @@ pub(crate) fn render_library_queue_drawer_themed(
             t.tokens.color("color.neutral.900"),t.tokens.color("color.neutral.500"),
             t.palette.primary,t.palette.hover_bg))
         .unwrap_or_else(|| drawer_palette(model));
+    let glass = !model.window.immersive && theme.map_or(model.liquid_glass_chrome,
+        twilight_ui::ActiveThemeState::floating_controls_glass);
+    let (accent, muted) = if glass {
+        let mut accent = accent;
+        accent.l = if ink.l > 0.5 { accent.l.max(0.78) } else { accent.l.min(0.36) };
+        (accent, ink.opacity(0.78))
+    } else {
+        (accent, muted)
+    };
     let bars = PlayingBarsIndicator::new(!model.playback.is_playing)
         .motion(model.bar_motion_ms > 120, model.system_reduced_motion);
     let bars = if let Some(t) = theme {
@@ -387,6 +396,7 @@ pub(crate) fn render_library_queue_drawer_themed(
         Vec::new()
     };
     QueuePanel {
+        glass,
         queue: QueueDrawerState {
             queue_id: q.queue_id.clone(),
             revision: q.revision,
@@ -412,6 +422,7 @@ pub(crate) fn render_library_queue_drawer_themed(
 
 #[derive(IntoElement)]
 struct QueuePanel {
+    glass: bool,
     queue: QueueDrawerState,
     locale: twilight_core::AppLocale,
     bounds: ShellRect,
@@ -449,6 +460,7 @@ fn queue_panel(
     focus: gpui::FocusHandle,
 ) -> AnyElement {
     let QueuePanel {
+        glass,
         queue: mut q,
         locale,
         bounds,
@@ -502,12 +514,20 @@ fn queue_panel(
         .w(px(bounds.width))
         .max_h(px(bounds.height))
         .rounded(px(QUEUE_DRAWER_RADIUS_PX))
-        .bg(bg)
+        .when(!glass, |d| d.bg(bg))
         .border_1()
-        .border_color(border)
+        .border_color(if glass { Hsla::transparent_black() } else { border })
         .shadow_xl()
         .overflow_hidden()
-        .child(twilight_ui::BackdropBlur::new("queue-backdrop-blur",px(26.)).rounded_filter(px(QUEUE_DRAWER_RADIUS_PX),1.7));
+        .when(glass, |d| {
+            let mut tint = bg;
+            tint.a = 0.42;
+            d.child(twilight_ui::LiquidGlassBox::reading_panel("queue-lens", px(QUEUE_DRAWER_RADIUS_PX))
+                .box_shadows(Vec::new()).absolute().inset_0().size_full()
+                .child(div().absolute().inset_0().rounded(px(QUEUE_DRAWER_RADIUS_PX)).bg(tint)))
+        })
+        .when(!glass, |d| d.child(twilight_ui::BackdropBlur::new("queue-backdrop-blur", px(26.))
+            .rounded_filter(px(QUEUE_DRAWER_RADIUS_PX), 1.7)));
 
     panel = panel.child(
         div()

@@ -1657,6 +1657,9 @@ pub struct Dx11SurfaceContext {
     pub backdrop_srv: *mut c_void,
     /// Borrowed `ID3D11Texture2D*` backing `backdrop_srv` (nullable).
     pub backdrop_texture: *mut c_void,
+    /// Monotonic renderer-local generation for the current backdrop snapshot.
+    /// Consecutive shareable surfaces receive the same value.
+    pub backdrop_frame_id: u64,
     /// Render target width in physical pixels.
     pub viewport_width: u32,
     /// Render target height in physical pixels.
@@ -1680,6 +1683,13 @@ pub trait CustomGpuSurface: Send + Sync + Debug {
     /// Returns `true` when the surface reads pixels rendered beneath it (e.g.
     /// Liquid Glass refraction or backdrop blur).
     fn needs_backdrop(&self) -> bool {
+        false
+    }
+
+    /// Returns true when consecutive instances can reuse the same backdrop
+    /// snapshot for the current scene frame. Effects that mutate the scene
+    /// while painting should keep the default `false` value.
+    fn can_share_backdrop(&self) -> bool {
         false
     }
 

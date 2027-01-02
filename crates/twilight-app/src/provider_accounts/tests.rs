@@ -20,6 +20,26 @@ fn account_profile_preserves_official_id_and_avatar_aliases() {
 }
 
 #[test]
+fn webview_fallback_is_specific_to_the_bundled_qr_flow_and_hresult() {
+    assert!(missing_webview_interface("不支持此接口 (0x80004002)"));
+    assert!(missing_webview_interface("No such interface supported (0x80004002)"));
+    for error in ["登录已取消", "登录超时", "未返回有效 Cookie", "拒绝访问。 (0x80070005)"] {
+        assert!(!missing_webview_interface(error));
+    }
+    let mut provider: Provider = serde_json::from_value(json!({
+        "id":"ncm", "name":"NetEase Cloud Music",
+        "pluginId":twilight_core::twilight_plugins::INTERNAL_NCM_PLUGIN_ID,
+        "capabilities":["login"], "supportedMethods":["getQrLogin", "checkQrLogin"]
+    })).unwrap();
+    assert!(ncm_qr_available(&provider));
+    provider.supported_methods.pop();
+    assert!(!ncm_qr_available(&provider));
+    provider.supported_methods.push("checkQrLogin".into());
+    provider.plugin_id = "com.example.other".into();
+    assert!(!ncm_qr_available(&provider));
+}
+
+#[test]
 fn protocol_errors_and_browser_destinations() {
     assert_eq!(scan(&json!({"code":801}), None), Ok(Scan::Waiting));
     assert_eq!(scan(&json!({"code":802}), None), Ok(Scan::Scanned));

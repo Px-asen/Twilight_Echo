@@ -33,7 +33,7 @@ use std::f32::consts::{PI, TAU};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use twilight_core::twilight_db::collection_view::Sort;
-use twilight_theme::ThemeIconSlot;
+use twilight_theme::{BackgroundTextTone, ThemeIconSlot};
 use twilight_ui::{ActiveLocaleState, BohrInput, ThemeIcon, UiLocale, l, resolve_image_source};
 
 /// How long the featured sleeve or portrait crossfades when another item is featured.
@@ -218,12 +218,39 @@ pub(super) enum Mark {
     Import,
 }
 
+/// Cards move over the wallpaper. Neither the ink nor its backing should
+/// change as a label crosses a bright patch or re-enters the virtual grid.
+#[derive(Clone, Copy)]
+struct LabelColors {
+    ink: Hsla,
+    meta: Hsla,
+    backing: Hsla,
+}
+
+impl LabelColors {
+    fn new(tone: BackgroundTextTone, dark: bool) -> Self {
+        let light_ink = match tone {
+            BackgroundTextTone::Theme => dark,
+            BackgroundTextTone::Light => true,
+            BackgroundTextTone::Dark => false,
+        };
+        let navy = hex(0x0b101c);
+        let (ink, backing) = if light_ink {
+            (Hsla::white(), navy.opacity(0.68))
+        } else {
+            (navy, Hsla::white().opacity(0.60))
+        };
+        Self { ink, meta: ink.opacity(0.92), backing }
+    }
+}
+
 /// Everything the header and the grid share for one frame: colours, motion and the featured item.
 pub(super) struct Shelf {
     pub(super) kind: Kind,
     pub(super) motion: Mo,
     k: Kit,
     tn: Tone,
+    label: Option<LabelColors>,
     locale: UiLocale,
     /// The card last pointed at, which the stage features until the listing changes.
     preview: Entity<Option<Pick>>,
@@ -346,6 +373,8 @@ impl Shelf {
             motion,
             k,
             tn,
+            label: twilight_ui::ActiveThemeState::nova_wallpaper(w, cx)
+                .map(|wall| LabelColors::new(wall.effect.text_tone, k.dark)),
             locale,
             preview,
             featured,
@@ -1628,7 +1657,7 @@ impl Shelf {
     /// An album: its sleeve, with the record rising out of it under the pointer. The album that is
     /// playing keeps its record half out, turning.
     fn album_face(&self, p: &Pick, g: &css::Geometry, hv: f32, held: bool) -> Div {
-        let (k, tn) = (self.k, self.tn);
+        let (k, tn, ink) = (self.k, self.tn, self.label);
         let mo = &self.motion;
         let side = g.cover;
         let room = side * 0.16;
@@ -1687,7 +1716,7 @@ impl Shelf {
                     .line_height(px(21.))
                     .min_w_0()
                     .truncate()
-                    .text_color(if held { tn.accent } else { mix(k.ink, tn.accent, hv) })
+                    .text_color(ink.map_or(if held { tn.accent } else { mix(k.ink, tn.accent, hv) }, |i| i.ink))
                     .child(p.title.clone()),
             );
         div()
@@ -1698,21 +1727,24 @@ impl Shelf {
             .child(art)
             .child(
                 div()
-                    .mt(px(12.))
+                    .mt(px(if ink.is_some() { 6. } else { 12. }))
+                    .when_some(ink, label_surface)
                     .w_full()
                     .min_w_0()
                     .flex()
                     .flex_col()
                     .gap(px(2.))
                     .child(title)
-                    .child(hei(12.5, FontWeight::MEDIUM).line_height(px(18.)).truncate().text_color(k.mute).child(self.meta(p))),
+                    .child(hei(12.5, FontWeight::MEDIUM).line_height(px(18.)).truncate()
+                        .text_color(ink.map_or(k.mute, |i| i.meta))
+                        .child(self.meta(p))),
             )
     }
 
     /// An artist: a round portrait that a ring draws itself around under the pointer. The artist
     /// who is playing keeps the ring, with a bead running along it.
     fn artist_face(&self, p: &Pick, g: &css::Geometry, hv: f32, held: bool) -> Div {
-        let (k, tn) = (self.k, self.tn);
+        let (k, tn, ink) = (self.k, self.tn, self.label);
         let mo = &self.motion;
         let d = g.cover;
         let frame = d + 20.;
@@ -1768,7 +1800,7 @@ impl Shelf {
                     .line_height(px(21.))
                     .min_w_0()
                     .truncate()
-                    .text_color(if held { tn.accent } else { mix(k.ink, tn.accent, hv) })
+                    .text_color(ink.map_or(if held { tn.accent } else { mix(k.ink, tn.accent, hv) }, |i| i.ink))
                     .child(p.title.clone()),
             );
         div()
@@ -1780,7 +1812,8 @@ impl Shelf {
             .child(face)
             .child(
                 div()
-                    .mt(px(10.))
+                    .mt(px(if ink.is_some() { 4. } else { 10. }))
+                    .when_some(ink, label_surface)
                     .w_full()
                     .min_w_0()
                     .flex()
@@ -1788,13 +1821,13 @@ impl Shelf {
                     .items_center()
                     .gap(px(2.))
                     .child(name)
-                    .child(hei(12.5, FontWeight::MEDIUM).line_height(px(18.)).max_w_full().truncate().text_color(k.mute).child(self.meta(p))),
+                    .child(hei(12.5, FontWeight::MEDIUM).line_height(px(18.)).max_w_full().truncate().text_color(ink.map_or(k.mute, |i| i.meta)).child(self.meta(p))),
             )
     }
 
     /// A folder: drawn in its own stable colours, opening under the pointer.
     fn folder_face(&self, p: &Pick, g: &css::Geometry, hv: f32, w: &Window, cx: &App) -> Div {
-        let (k, tn) = (self.k, self.tn);
+        let (k, tn, ink) = (self.k, self.tn, self.label);
         let artwork = folder_echo::card_art(&p.id, &p.title, p.cover.as_deref(), g.cover, hv, w, cx);
         div()
             .w_full()
@@ -1808,7 +1841,8 @@ impl Shelf {
                 div()
                     .w_full()
                     .min_w_0()
-                    .mt(px(12.))
+                    .mt(px(if ink.is_some() { 6. } else { 12. }))
+                    .when_some(ink, label_surface)
                     .flex()
                     .flex_col()
                     .items_center()
@@ -1817,10 +1851,10 @@ impl Shelf {
                         hei(16., FontWeight::BOLD)
                             .max_w_full()
                             .truncate()
-                            .text_color(mix(k.ink, tn.accent, hv))
+                            .text_color(ink.map_or(mix(k.ink, tn.accent, hv), |i| i.ink))
                             .child(p.title.clone()),
                     )
-                    .child(hei(12.5, FontWeight::MEDIUM).max_w_full().truncate().text_color(k.mute).child(self.meta(p))),
+                    .child(hei(12.5, FontWeight::MEDIUM).max_w_full().truncate().text_color(ink.map_or(k.mute, |i| i.meta)).child(self.meta(p))),
             )
     }
 
@@ -1840,6 +1874,7 @@ impl Shelf {
         columns: usize,
         offset: f32,
         height: f32,
+        right: f32,
         base: &ScrollHandle,
         w: &mut Window,
         cx: &mut App,
@@ -1848,10 +1883,16 @@ impl Shelf {
         let mo = &self.motion;
         let b = mo.beat(Some(mo.enter));
         let vh = w.viewport_size().height.as_f32();
-        let lh = ((vh - 320.) / 26.).clamp(11., 17.);
+        let wallpaper = twilight_ui::ActiveThemeState::nova_wallpaper(w, cx).is_some();
+        let available = if wallpaper { vh - (top - offset).max(96.) - 100. } else { vh - 320. };
+        let lh = (available / 26.).clamp(11., 17.);
         let rail_h = lh * 26.;
         let sticky = ((vh - rail_h) / 2.).max(96.);
         let rail_top = (offset + sticky - top).max(0.).min((height - rail_h).max(0.));
+        let column = twilight_ui::ActiveThemeState::nova_wallpaper(w, cx).and_then(|wall| {
+            wall.navigation_ink([right - 24., top + rail_top - offset, 24., rail_h], k.dark)
+        });
+        let ink = column.map_or(k.soft, |c| c.ink);
         let at = AZ_INDEX_BUCKETS.iter().take(26).position(|&c| c == active);
         let bead_y = glide(format!("shelf-bead-{kind:?}"), at.unwrap_or(0) as f32 * lh, 0.42, mo, w, cx);
         let bead_k = glide(format!("shelf-bead-on-{kind:?}"), if at.is_some() { 1. } else { 0. }, 0.3, mo, w, cx);
@@ -1859,6 +1900,12 @@ impl Shelf {
         let bead = (lh + 5.).min(22.);
         let mut rail = div()
             .id("sl-az-rail")
+            .when(wallpaper, |d| {
+                let mut fill = column.map_or(k.page.opacity(0.86), |c| c.backing);
+                // The small index letters need a quieter background than the full-size menu.
+                fill.a = fill.a.max(0.68);
+                d.bg(fill).rounded_full()
+            })
             .absolute()
             .right_0()
             .top(px(rail_top))
@@ -1885,11 +1932,11 @@ impl Shelf {
             let (hs, lhv) = hover(format!("shelf-hv-az-{kind:?}-{letter}"), mo, w, cx);
             let current = at == Some(i);
             let color = if current {
-                mix(k.soft, tn.on_accent, bead_k)
+                mix(ink, tn.on_accent, bead_k)
             } else if index.is_none() {
                 k.mute.opacity(0.32)
             } else {
-                mix(k.soft, tn.accent, lhv)
+                mix(ink, tn.accent, lhv)
             };
             let mut e = div()
                 .id(SharedString::from(id.clone()))
@@ -2379,6 +2426,10 @@ fn time_parts(total_min: f64, shown_min: f64, en: bool) -> (String, &'static str
     }
 }
 
+fn label_surface(d: Div, ink: LabelColors) -> Div {
+    d.px(px(8.)).py(px(6.)).rounded(twilight_ui::nova::rad(8.)).bg(ink.backing)
+}
+
 /// Echo grid geometry: the folder grid's own, or sleeves and portraits sized for their reveal.
 pub(super) fn geometry(kind: Kind, width: f32) -> css::Geometry {
     if kind == Kind::Folders {
@@ -2418,7 +2469,26 @@ pub(super) fn geometry(kind: Kind, width: f32) -> css::Geometry {
 
 #[cfg(test)]
 mod tests {
-    use super::Kind;
+    use super::{BackgroundTextTone, Kind, LabelColors};
+
+    #[test]
+    fn scrolling_labels_follow_theme_or_explicit_ink_over_both_wallpaper_extremes() {
+        use BackgroundTextTone::{Dark, Light, Theme};
+        let css = |c: gpui::Hsla| format!("#{:08x}", u32::from(gpui::Rgba::from(c)));
+        for dark in [true, false] {
+            for (tone, light_ink) in [(Theme, dark), (Light, true), (Dark, false)] {
+                let colors = LabelColors::new(tone, dark);
+                assert_eq!(colors.ink.l > 0.5, light_ink);
+                assert!(colors.backing.a < 1.);
+                for canvas in ["#ffffff", "#000000"] {
+                    for fg in [colors.ink, colors.meta] {
+                        let ratio = twilight_theme::theme_contrast_ratio(&css(fg), &css(colors.backing), canvas).unwrap();
+                        assert!(ratio >= 4.5, "{tone:?} on {canvas}: {ratio}");
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn echo_rows_fill_the_space_beside_the_rail() {
