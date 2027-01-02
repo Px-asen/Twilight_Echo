@@ -24,7 +24,7 @@ fn material(params: &LiquidGlassSurfaceParams, tone: MaterialTone, corner_radius
     }
     .clamped();
     let LiquidGlassTheme { blur_amount, .. } = theme;
-    let transmission = LiquidGlassTransmission::for_tone(tone);
+    let transmission = LiquidGlassTransmission::for_surface(tone, params.variant);
     let scales = resolve_channel_scales(
         displacement_scale_for_radius(corner_radius, theme.displacement_scale / 100.),
         theme.aberration_intensity,
@@ -37,7 +37,7 @@ fn material(params: &LiquidGlassSurfaceParams, tone: MaterialTone, corner_radius
     let [r, g, b] = params.tint_override.unwrap_or(transmission.tint_rgb);
     BackdropGlass {
         blur: blur_amount,
-        blur_weight: (blur_amount / 6.).clamp(0., 1.),
+        blur_weight: (blur_amount / 4.).clamp(0., 1.),
         // A displacement map stores `offset / 2 + 0.5`, so the scale is twice the reach.
         refraction: [scales.red, scales.green, scales.blue].map(|scale| scale * 0.5),
         shift,

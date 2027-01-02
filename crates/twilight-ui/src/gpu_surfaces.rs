@@ -12,8 +12,8 @@ use gpui::Dx11SurfaceContext;
 #[cfg(windows)]
 use twilight_gpu_fx::Dx11LyricFxRenderer;
 use gpui::{
-    AnyElement, App, Bounds, BoxShadow, CustomGpuSurface, ElementId, Hsla,
-    InteractiveElement as _, IntoElement, MouseMoveEvent, ObjectFit, ParentElement, Pixels,
+    AnyElement, App, BoxShadow, CustomGpuSurface, ElementId, Hsla,
+    IntoElement, MouseMoveEvent, ObjectFit, ParentElement, Pixels,
     RenderOnce, SharedString, StyleRefinement, Styled, Window, canvas, div, px, surface,
 };
 use parking_lot::Mutex;
@@ -24,7 +24,8 @@ use twilight_gpu_fx::{
     LYRIC_BG_SCALE_SPRING, LYRIC_OPACITY_FUTURE, LYRIC_OPACITY_PAST, LYRIC_OPACITY_PRESENTED,
     LYRIC_OPACITY_SINGING, LYRIC_POS_Y_SPRING, LYRIC_SCALE_ACTIVE, LYRIC_SCALE_BACKGROUND,
     LYRIC_SCALE_INACTIVE, LYRIC_SCALE_PRESENTED, LYRIC_SCALE_SPRING, LiquidGlassPointerState,
-    LiquidGlassSurface, LiquidGlassSurfaceParams, LyricDirection, LyricSpring, LyricVoiceRole,
+    LiquidGlassQuality, LiquidGlassSurface, LiquidGlassSurfaceParams, LiquidGlassVariant,
+    LyricDirection, LyricSpring, LyricVoiceRole,
     MasteredFluidCover, MvDecodedPixels, MvDisplayMode, MvVideoSurface, blur_px_for_distance,
 };
 
@@ -98,6 +99,8 @@ pub struct LiquidGlassBox {
     pointer: Option<LiquidGlassPointerState>,
     sampled_luminance: Option<f64>,
     tint_override: Option<[f32; 3]>,
+    variant: Option<LiquidGlassVariant>,
+    quality: Option<LiquidGlassQuality>,
     follow_pointer: Option<bool>,
     enabled: Option<bool>,
     corner_radius: Pixels,
@@ -105,16 +108,26 @@ pub struct LiquidGlassBox {
     border_color: Option<Hsla>,
     shadows: Option<Vec<BoxShadow>>,
     fallback_bg: Option<Hsla>,
+    reading: bool,
     style: StyleRefinement,
     children: Vec<AnyElement>,
 }
 
-struct PersistentLiquidGlassState {
-    surface: Arc<LiquidGlassSurface>,
-    bounds: Arc<Mutex<Bounds<Pixels>>>,
-}
-
 impl LiquidGlassBox {
+    /// The shader draws the polished rim. A layout border would inset it twice.
+    pub fn floating(id: impl Into<ElementId>, radius: Pixels) -> Self {
+        Self::new()
+            .id(id)
+            .corner_radius(radius)
+            .border_width(px(0.0))
+            .variant(LiquidGlassVariant::Floating)
+    }
+
+    /// Text-heavy popovers share one quiet lens, even while the pointer crosses rows.
+    pub fn reading_panel(id: impl Into<ElementId>, radius: Pixels) -> Self {
+        Self { reading: true, ..Self::floating(id, radius).follow_pointer(false) }
+    }
+
     /// Creates an empty [`LiquidGlassBox`] sized by caller style (defaults to `16px` radius).
     pub fn new() -> Self {
         Self {
@@ -124,8 +137,11 @@ impl LiquidGlassBox {
             pointer: None,
             sampled_luminance: None,
             tint_override: None,
+            variant: None,
+            quality: None,
             follow_pointer: None,
             enabled: None,
+            reading: false,
             corner_radius: px(16.0),
             border_width: px(1.0),
             border_color: None,
@@ -169,6 +185,18 @@ impl LiquidGlassBox {
     /// Overrides glass tint RGB (`0.0..=1.0`).
     pub fn tint_override(mut self, rgb: [f32; 3]) -> Self {
         self.tint_override = Some(rgb);
+        self
+    }
+
+    /// Selects the optical variant independently of the quality tier.
+    pub fn variant(mut self, variant: LiquidGlassVariant) -> Self {
+        self.variant = Some(variant);
+        self
+    }
+
+    /// Selects the shared compositor quality tier.
+    pub fn quality(mut self, quality: LiquidGlassQuality) -> Self {
+        self.quality = Some(quality);
         self
     }
 
@@ -235,16 +263,21 @@ impl Styled for LiquidGlassBox {
 
 impl RenderOnce for LiquidGlassBox {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = ActiveThemeState::try_global(cx);
+        let theme = ActiveThemeState::for_window(window, cx);
         let pointer = self.pointer.unwrap_or_default();
 
         let sampled_luminance = self.sampled_luminance;
         let tint_override = self.tint_override;
         let follow_override = self.follow_pointer;
+        let variant_override = self.variant;
+        let quality_override = self.quality;
         let params_override = self.params_override;
 
-        let mut params = if let Some(ref p) = params_override {
-            p.clone()
+        let mut params = if let Some(p) = params_override {
+            p
+        } else if variant_override == Some(LiquidGlassVariant::Floating) {
+            let tone = theme.map_or(twilight_gpu_fx::MaterialTone::Dark, ActiveThemeState::material_tone);
+            ActiveThemeState::chrome_glass_params(theme, tone, true, None)
         } else if let Some(t) = theme {
             t.liquid_glass_surface_params(pointer, sampled_luminance)
         } else {
@@ -254,11 +287,25 @@ impl RenderOnce for LiquidGlassBox {
                 ..Default::default()
             }
         };
+        if self.pointer.is_some() {
+            params.pointer = pointer;
+        }
         if let Some(rgb) = tint_override {
             params.tint_override = Some(rgb);
         }
         if let Some(follow) = follow_override {
             params.settings.follow_pointer = follow;
+        }
+        if let Some(variant) = variant_override {
+            params.variant = variant;
+        }
+        if let Some(quality) = quality_override {
+            params.quality = quality;
+        }
+        if self.reading {
+            for t in [&mut params.settings.light, &mut params.settings.dark] {
+                t.displacement_scale *= 0.46;
+            }
         }
 
         let border_color = self
@@ -277,20 +324,6 @@ impl RenderOnce for LiquidGlassBox {
         let glass_enabled = self.enabled.unwrap_or(true);
         let follow = params.settings.follow_pointer;
 
-        let state_key = self
-            .id
-            .unwrap_or_else(|| ElementId::Name(SharedString::from("liquid-glass-box-state")));
-        let persistent_state =
-            window.use_keyed_state(state_key, cx, |_, _| PersistentLiquidGlassState {
-                surface: Arc::new(LiquidGlassSurface::new(params.clone())),
-                bounds: Arc::new(Mutex::new(Bounds::default())),
-            });
-        let (retained_surface, bounds_slot) = {
-            let s = persistent_state.read(cx);
-            (s.surface.clone(), s.bounds.clone())
-        };
-        let surface_arc = self.surface.unwrap_or(retained_surface);
-        surface_arc.update_params(params);
 
         // Backgrounds (notably the sidebar) must stay absolute, outside flex layout.
         let mut root = div();
@@ -304,63 +337,40 @@ impl RenderOnce for LiquidGlassBox {
         }
 
         if glass_enabled {
-            let dyn_surface: Arc<dyn CustomGpuSurface> = surface_arc.clone();
-            let gpu_layer = surface(dyn_surface)
+            let glass = self.surface.unwrap_or_else(|| {
+                let key = self.id.unwrap_or_else(|| ElementId::Name("liquid-glass-box-state".into()));
+                window.use_keyed_state(key, cx, |_, _| Arc::new(LiquidGlassSurface::new(params.clone())))
+                    .read(cx).clone()
+            });
+            let radius = self.corner_radius;
+            root = root.child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| {
+                        if follow {
+                            let pos = window.mouse_position();
+                            let inside = bounds.contains(&pos);
+                            if inside {
+                                params.pointer = LiquidGlassPointerState::from_pointer_in_rect(
+                                    pos.x.as_f32(), pos.y.as_f32(),
+                                    bounds.left().as_f32(), bounds.top().as_f32(),
+                                    bounds.size.width.as_f32(), bounds.size.height.as_f32(),
+                                );
+                            }
+                            window.on_mouse_event(move |ev: &MouseMoveEvent, phase, w, _| {
+                                if phase.bubble() && (inside || bounds.contains(&ev.position)) {
+                                    w.refresh();
+                                }
+                            });
+                        }
+                        glass.update_params(params);
+                        window.paint_custom_surface(bounds, gpui::Corners::all(radius), glass);
+                    },
+                )
                 .absolute()
                 .inset_0()
-                .size_full()
-                .rounded(self.corner_radius);
-            root = root.child(gpu_layer);
-
-            if follow {
-                let bounds_capture = bounds_slot.clone();
-                root = root.child(
-                    canvas(
-                        move |bounds, _, _| bounds,
-                        move |bounds, _, _, _| {
-                            *bounds_capture.lock() = bounds;
-                        },
-                    )
-                    .absolute()
-                    .inset_0()
-                    .size_full(),
-                );
-                let surf_move = surface_arc;
-                root = root.on_mouse_move(move |event: &MouseMoveEvent, window, cx| {
-                    let rect = *bounds_slot.lock();
-                    if rect.size.width > px(0.0) && rect.size.height > px(0.0) {
-                        let ptr = LiquidGlassPointerState::from_pointer_in_rect(
-                            f32::from(event.position.x),
-                            f32::from(event.position.y),
-                            f32::from(rect.origin.x),
-                            f32::from(rect.origin.y),
-                            f32::from(rect.size.width),
-                            f32::from(rect.size.height),
-                        );
-                        let mut updated = if let Some(ref base) = params_override {
-                            let mut next = base.clone();
-                            next.pointer = ptr;
-                            next
-                        } else if let Some(t) = ActiveThemeState::try_global(cx) {
-                            t.liquid_glass_surface_params(ptr, sampled_luminance)
-                        } else {
-                            LiquidGlassSurfaceParams {
-                                pointer: ptr,
-                                sampled_luminance,
-                                ..Default::default()
-                            }
-                        };
-                        if let Some(rgb) = tint_override {
-                            updated.tint_override = Some(rgb);
-                        }
-                        if let Some(follow_val) = follow_override {
-                            updated.settings.follow_pointer = follow_val;
-                        }
-                        surf_move.update_params(updated);
-                        window.refresh();
-                    }
-                });
-            }
+                .size_full(),
+            );
         } else {
             root = root.bg(fallback_bg);
         }
@@ -620,7 +630,7 @@ impl CustomGpuSurface for LyricFxLineSurface {
     }
 
     #[cfg(not(windows))]
-    fn paint_gpui(&self, w: &mut Window, bounds: Bounds<Pixels>, corners: gpui::Corners<Pixels>) {
+    fn paint_gpui(&self, w: &mut Window, bounds: gpui::Bounds<Pixels>, corners: gpui::Corners<Pixels>) {
         let state = self.state.lock().clone();
         let Some(b) = state.bitmap else { return; };
         let Some(mut image) = image::RgbaImage::from_raw(b.width, b.height, b.rgba_pixels.to_vec()) else { return; };

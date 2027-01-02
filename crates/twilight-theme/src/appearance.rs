@@ -787,6 +787,8 @@ pub struct LiquidGlassSettings {
     pub light: LiquidGlassTheme,
     pub dark: LiquidGlassTheme,
     pub navigation_enabled: bool,
+    pub full_navigation_enabled: bool,
+    pub titlebar_enabled: bool,
     pub playbar_enabled: bool,
     pub settings_navigation_enabled: bool,
     pub home_cards: LiquidGlassHomeCardsSettings,
@@ -802,6 +804,8 @@ impl Default for LiquidGlassSettings {
             light: DEFAULT_LIQUID_GLASS_LIGHT,
             dark: DEFAULT_LIQUID_GLASS_DARK,
             navigation_enabled: false,
+            full_navigation_enabled: false,
+            titlebar_enabled: false,
             playbar_enabled: false,
             settings_navigation_enabled: false,
             home_cards: LiquidGlassHomeCardsSettings::default(),
@@ -959,6 +963,8 @@ pub fn normalize_liquid_glass_json(raw: &serde_json::Value) -> LiquidGlassSettin
         light: normalize_liquid_glass_theme_json(obj.get("light"), DEFAULT_LIQUID_GLASS_LIGHT),
         dark: normalize_liquid_glass_theme_json(obj.get("dark"), DEFAULT_LIQUID_GLASS_DARK),
         navigation_enabled: obj.get("navigationEnabled").and_then(|v| v.as_bool()) == Some(true),
+        full_navigation_enabled: obj.get("fullNavigationEnabled").and_then(|v| v.as_bool()) == Some(true),
+        titlebar_enabled: obj.get("titlebarEnabled").and_then(|v| v.as_bool()) == Some(true),
         playbar_enabled: obj.get("playbarEnabled").and_then(|v| v.as_bool()) == Some(true),
         settings_navigation_enabled: obj
             .get("settingsNavigationEnabled")
@@ -1162,6 +1168,8 @@ pub enum BackgroundTextTone {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AppBackgroundEffect {
+    /// Nova wallpaper opacity, in percent. Classic themes keep their own effects.
+    pub opacity: f64,
     pub blur: f64,
     pub brightness: f64,
     pub dim: f64,
@@ -1174,6 +1182,7 @@ pub struct AppBackgroundEffect {
 impl Default for AppBackgroundEffect {
     fn default() -> Self {
         Self {
+            opacity: 92.0,
             blur: 0.0,
             brightness: 100.0,
             dim: 0.0,
@@ -1446,6 +1455,8 @@ pub fn apply_appearance_preset(
     if matches!(preset, AppearancePreset::Theme | AppearancePreset::Frosted) {
         result.card_appearance.enabled = preset == AppearancePreset::Frosted;
         result.liquid_glass.navigation_enabled = false;
+        result.liquid_glass.full_navigation_enabled = false;
+        result.liquid_glass.titlebar_enabled = false;
         result.liquid_glass.playbar_enabled = false;
         result.liquid_glass.settings_navigation_enabled = false;
         result.liquid_glass.home_cards.enabled = false;
@@ -2110,6 +2121,7 @@ pub fn clamp_liquid_glass_settings(mut settings: LiquidGlassSettings) -> LiquidG
 /// Normalizes a typed `AppBackgroundEffect` (`blur 0..=30`, `dim 0..=80`, `brightness 50..=120`, `scale 1..=3`, `position 0..=100`).
 pub fn normalize_background_effect(effect: AppBackgroundEffect) -> AppBackgroundEffect {
     AppBackgroundEffect {
+        opacity: clamp_f64(effect.opacity, 0.0, 100.0, AppBackgroundEffect::default().opacity),
         blur: clamp_f64(effect.blur, 0.0, 30.0, 0.0),
         brightness: clamp_f64(effect.brightness, 50.0, 120.0, 100.0),
         dim: clamp_f64(effect.dim, 0.0, 80.0, 0.0),

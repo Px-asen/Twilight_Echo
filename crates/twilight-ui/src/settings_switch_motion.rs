@@ -153,7 +153,16 @@ pub(crate) fn render(
     let scale = 1. + 0.05 * hover_t;
     let (w, h) = (width * scale, height * scale);
     let knob = thumb * scale * pop_scale;
-    let x = (inset + travel * thumb_t + thumb / 2.) * scale - knob / 2.;
+    let stretch = if full && !keyboard && !disabled
+        && crate::ActiveThemeState::for_window(window, cx)
+            .is_some_and(crate::ActiveThemeState::floating_controls_glass)
+    {
+        4. * thumb_t * (1. - thumb_t)
+    } else {
+        0.
+    };
+    let knob_width = knob * (1. + 0.24 * stretch);
+    let x = (inset + travel * thumb_t + thumb / 2.) * scale - knob_width / 2.;
     let y = (height * scale - knob) / 2.;
     let mut shadows = vec![];
     if halo_t > 0. {
@@ -230,9 +239,11 @@ pub(crate) fn render(
         .absolute()
         .left(px(x))
         .top(px(y))
-        .size(px(knob))
+        .w(px(knob_width))
+        .h(px(knob))
         .rounded_full()
-        .bg(paint.thumb)
+        .bg(paint.thumb.opacity(1. - 0.34 * stretch))
+        .when(stretch > 0., |d| d.border_1().border_color(gpui::white().opacity(0.75 * stretch)))
         .shadow(vec![paint.shadow])
         .child(
             canvas(

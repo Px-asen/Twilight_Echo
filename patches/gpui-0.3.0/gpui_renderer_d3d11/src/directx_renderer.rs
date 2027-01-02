@@ -109,6 +109,7 @@ struct SurfaceScratchResources {
     backdrop_texture: Option<ID3D11Texture2D>,
     backdrop_srv: Option<ID3D11ShaderResourceView>,
     backdrop_size: (u32, u32),
+    backdrop_frame_id: u64,
     upload_y: Option<ScratchTexture>,
     upload_uv: Option<ScratchTexture>,
 }
@@ -1051,6 +1052,10 @@ impl D3D11Renderer {
             .context("batch params buffer missing")?
             .clone();
 
+        // Liquid Glass surfaces are pure consumers of the scene below them.
+        // Reuse their snapshot until another custom surface mutates the target.
+        let mut shared_backdrop: Option<(*mut std::ffi::c_void, *mut std::ffi::c_void, u64)> = None;
+
         for surface in surfaces {
             match &surface.source {
                 WindowsSurfaceSource::Empty => {}
@@ -1106,6 +1111,9 @@ impl D3D11Renderer {
                         0,
                         1,
                     )?;
+                    // Video/image surfaces write new pixels into the scene, so
+                    // a later backdrop consumer must capture the updated target.
+                    shared_backdrop = None;
                 }
                 WindowsSurfaceSource::Nv12Frame(frame) => {
                     if frame.width == 0 || frame.height == 0 {
@@ -1181,19 +1189,48 @@ impl D3D11Renderer {
                         let empty: [Option<ID3D11ShaderResourceView>; 1] = [None];
                         devices.device_context.PSSetShaderResources(4, Some(&empty));
                     }
+                    // NV12 video also mutates the render target and cannot
+                    // leave a prior Liquid Glass snapshot live.
+                    shared_backdrop = None;
                 }
                 WindowsSurfaceSource::Custom(custom) => {
-                    let (backdrop_srv, backdrop_texture) = if custom.needs_backdrop() {
-                        match self.capture_backdrop_snapshot(&devices) {
-                            Ok(snapshot) => snapshot,
-                            Err(error) if custom.is_optional() => {
-                                log::debug!("Skipping optional backdrop: {error:#}");
-                                continue;
+                    let share_backdrop = custom.needs_backdrop() && custom.can_share_backdrop();
+                    let (backdrop_srv, backdrop_texture, backdrop_frame_id) = if custom
+                        .needs_backdrop()
+                    {
+                        if share_backdrop {
+                            if let Some(snapshot) = shared_backdrop {
+                                snapshot
+                            } else {
+                                let (srv, texture) = match self.capture_backdrop_snapshot(&devices) {
+                                    Ok(snapshot) => snapshot,
+                                    Err(error) if custom.is_optional() => {
+                                        log::debug!("Skipping optional backdrop: {error:#}");
+                                        continue;
+                                    }
+                                    Err(error) => return Err(error),
+                                };
+                                let snapshot = (
+                                    srv,
+                                    texture,
+                                    self.surface_scratch.backdrop_frame_id,
+                                );
+                                shared_backdrop = Some(snapshot);
+                                snapshot
                             }
-                            Err(error) => return Err(error),
+                        } else {
+                            let (srv, texture) = match self.capture_backdrop_snapshot(&devices) {
+                                Ok(snapshot) => snapshot,
+                                Err(error) if custom.is_optional() => {
+                                    log::debug!("Skipping optional backdrop: {error:#}");
+                                    continue;
+                                }
+                                Err(error) => return Err(error),
+                            };
+                            (srv, texture, self.surface_scratch.backdrop_frame_id)
                         }
                     } else {
-                        (std::ptr::null_mut(), std::ptr::null_mut())
+                        (std::ptr::null_mut(), std::ptr::null_mut(), 0)
                     };
                     let (rtv_ptr, dsv_ptr) = {
                         let resources = self.resources.as_ref().context("resources missing")?;
@@ -1215,6 +1252,7 @@ impl D3D11Renderer {
                         depth_stencil_view: dsv_ptr,
                         backdrop_srv,
                         backdrop_texture,
+                        backdrop_frame_id,
                         viewport_width: self.width,
                         viewport_height: self.height,
                         bounds: surface.bounds,
@@ -1224,6 +1262,12 @@ impl D3D11Renderer {
                     };
                     let result = custom.paint_dx11(&ctx);
                     self.restore_gpui_pipeline_state(&devices, current_depth, has_paths)?;
+                    if !share_backdrop {
+                        // A non-shareable custom surface may have changed the
+                        // render target, so a later Liquid Glass surface needs
+                        // a fresh snapshot of the new scene state.
+                        shared_backdrop = None;
+                    }
                     if custom.is_optional() {
                         if let Err(error) = result {
                             log::debug!("Skipping optional surface: {error:#}");
@@ -1297,6 +1341,8 @@ impl D3D11Renderer {
                 .device_context
                 .CopyResource(backdrop_tex, render_target);
         }
+        self.surface_scratch.backdrop_frame_id =
+            self.surface_scratch.backdrop_frame_id.wrapping_add(1).max(1);
         let srv_ptr = self
             .surface_scratch
             .backdrop_srv

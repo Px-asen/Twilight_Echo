@@ -8,7 +8,7 @@
 
 use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering::Relaxed};
 
-use gpui::{FontWeight, Hsla, Pixels, SharedString, px};
+use gpui::{FontWeight, Hsla, Pixels, Rgba, SharedString, px};
 use parking_lot::RwLock;
 use twilight_theme::{
     NOVA_FONT_HEI, NOVA_FONT_NUM, NOVA_FULL_WIDTH, NOVA_STOCK_WIDTH, NovaAccentSource, NovaLook, NovaPuckStyle,
@@ -279,6 +279,151 @@ pub fn paper(page: Hsla) -> Hsla {
     page.opacity(SHEET.get())
 }
 
+/// Page scrollports never tint the window's wallpaper. Paper samples and
+/// deliberately tinted surfaces still use the user's regular paper setting.
+pub fn page_paper(page: Hsla, w: &gpui::Window, cx: &gpui::App) -> Hsla {
+    if crate::ActiveThemeState::nova_wallpaper(w, cx).is_some() {
+        gpui::transparent_black()
+    } else {
+        paper(page)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Wallpaper<'a> {
+    pub bitmap: Option<&'a twilight_gpu_fx::WallpaperImageBitmap>,
+    pub effect: twilight_theme::AppBackgroundEffect,
+    pub ground: Hsla,
+    pub size: [f32; 2],
+}
+
+#[derive(Clone, Copy)]
+pub struct WallpaperInk {
+    pub light: bool,
+    pub ink: Hsla,
+    pub backing: Hsla,
+    /// Low-saturation average of the sampled wallpaper region.
+    pub surface: Hsla,
+}
+
+impl WallpaperInk {
+    /// Turn the sampled wallpaper into a restrained glass surface.
+    ///
+    /// The wallpaper supplies the hue and a little of the value, while the
+    /// surface itself stays close to a neutral material so bright artwork does
+    /// not turn the whole settings chrome into a saturated colour block.
+    pub fn glass_surface(self) -> Hsla {
+        let mut color = self.surface;
+        color.s = (color.s * 0.18).clamp(0.0, 0.14);
+        if self.light {
+            color.l = (color.l * 0.68).clamp(0.12, 0.34);
+            color.a = 0.46;
+        } else {
+            color.l = (color.l + (1.0 - color.l) * 0.45).clamp(0.70, 0.92);
+            color.a = 0.34;
+        }
+        color
+    }
+}
+
+impl Wallpaper<'_> {
+    /// Navigation follows the window tone unless the user chose a text color.
+    /// Use the sampled artwork for the hue and the contrast needed under the ink.
+    pub fn navigation_ink(mut self, bounds: [f32; 4], dark: bool) -> Option<WallpaperInk> {
+        use twilight_theme::BackgroundTextTone;
+        if self.effect.text_tone == BackgroundTextTone::Theme {
+            self.effect.text_tone = if dark { BackgroundTextTone::Light } else { BackgroundTextTone::Dark };
+        }
+        let mut sample = self.ink(bounds)?;
+        let mut fill = sample.surface;
+        fill.s = (fill.s * 0.35).min(0.24);
+        fill.l = if sample.light { 0.14 } else { 0.94 };
+        fill.a = if sample.light {
+            0.32 + 0.55 * sample.backing.a
+        } else {
+            0.30 + 0.46 * sample.backing.a
+        };
+        sample.backing = fill;
+        Some(sample)
+    }
+
+    /// Sample a small fixed grid at the shader's cover/zoom coordinates.
+    /// Use the tails, not just the mean: a white stroke on dark fabric can
+    /// disappear behind a caption even when its neighbourhood is dark.
+    pub fn ink(&self, [x, y, width, height]: [f32; 4]) -> Option<WallpaperInk> {
+        use twilight_theme::BackgroundTextTone;
+        let bitmap = self.bitmap?;
+        let (iw, ih) = (bitmap.width as usize, bitmap.height as usize);
+        let [vw, vh] = self.size;
+        if iw == 0 || ih == 0 || vw <= 0. || vh <= 0. {
+            return None;
+        }
+        let fx = self.effect;
+        let scale = (vw / iw as f32).max(vh / ih as f32) * (fx.scale as f32).max(1.);
+        let coord = |v: f32, size: f32, n: usize, pos: f64| {
+            ((v + (n as f32 * scale - size) * (pos / 100.) as f32) / scale)
+                .clamp(0., (n - 1) as f32) as usize
+        };
+        static LINEAR: std::sync::LazyLock<[f32; 256]> = std::sync::LazyLock::new(|| {
+            std::array::from_fn(|i| {
+                let c = i as f32 / 255.;
+                if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+            })
+        });
+        let base: gpui::Rgba = self.ground.into();
+        let mut samples = [0.; 64];
+        let mut color_sum = [0.; 3];
+        for j in 0..4 {
+            let row = coord(y + height * (j as f32 + 0.5) / 4., vh, ih, fx.position_y);
+            for i in 0..16 {
+                let col = coord(x + width * (i as f32 + 0.5) / 16., vw, iw, fx.position_x);
+                let offset = (row * iw + col) * 4;
+                let p = bitmap.rgba_pixels.get(offset..offset + 4)?;
+                let alpha = fx.opacity as f32 * 0.01 * p[3] as f32 / 255.;
+                let channel = |v: u8, bg: f32| {
+                    let c = v as f32 * alpha + bg * 255. * (1. - alpha);
+                    LINEAR[c.round().clamp(0., 255.) as usize]
+                };
+                let rgb = [
+                    channel(p[0], base.r),
+                    channel(p[1], base.g),
+                    channel(p[2], base.b),
+                ];
+                color_sum[0] += rgb[0];
+                color_sum[1] += rgb[1];
+                color_sum[2] += rgb[2];
+                samples[j * 16 + i] = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+            }
+        }
+        let (lower, median, upper) = samples.select_nth_unstable_by(31, f32::total_cmp);
+        let light = match fx.text_tone {
+            BackgroundTextTone::Light => true,
+            BackgroundTextTone::Dark => false,
+            BackgroundTextTone::Theme => *median < 0.2,
+        };
+        let dark: Hsla = gpui::rgb(0x0b101c).into();
+        let (ink, backing) = if light {
+            let peak = upper.iter().copied().fold(0.14, f32::max);
+            let alpha = (1. - (0.14 / peak).sqrt()).min(0.66);
+            (Hsla::white(), dark.opacity(alpha))
+        } else {
+            let floor = lower.iter().copied().fold(1., f32::min);
+            let alpha = ((0.52 - floor.sqrt()) * 1.25).clamp(0., 0.68);
+            (dark, Hsla::white().opacity(alpha))
+        };
+        let to_srgb = |v: f32| {
+            if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1. / 2.4) - 0.055 }
+        };
+        let surface: Hsla = Rgba {
+            r: to_srgb(color_sum[0] / 64.),
+            g: to_srgb(color_sum[1] / 64.),
+            b: to_srgb(color_sum[2] / 64.),
+            a: 1.,
+        }.into();
+        Some(WallpaperInk { light, ink, backing, surface })
+    }
+}
+
 /// The user's fixed accent for this tone, `None` when the accent follows cover art.
 pub fn fixed_accent(dark: bool) -> Option<Hsla> {
     FACES.read().as_ref().and_then(|f| f.accent).map(|pair| pair[usize::from(dark)])
@@ -303,6 +448,30 @@ pub fn puck() -> NovaPuckStyle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wallpaper_column_follows_theme_unless_ink_is_explicit() {
+        let bitmap = twilight_gpu_fx::wallpaper_backdrop::WallpaperImageBitmap {
+            cache_key: "column".into(),
+            width: 2,
+            height: 1,
+            rgba_pixels: vec![0, 0, 0, 255, 255, 255, 255, 255].into(),
+        };
+        let mut wall = Wallpaper {
+            bitmap: Some(&bitmap), effect: Default::default(), size: [400., 200.], ground: Hsla::white(),
+        };
+        wall.effect.opacity = 100.;
+        let day = wall.navigation_ink([0., 0., 400., 200.], false).unwrap();
+        let night = wall.navigation_ink([0., 0., 400., 200.], true).unwrap();
+        assert!(!day.light && night.light);
+        assert!(day.backing.l * day.backing.a > 0.5);
+        assert!(1. - (1. - night.backing.l) * night.backing.a < 0.46);
+        assert!(night.backing.a < 0.75 && day.backing.a < 0.75);
+        wall.effect.text_tone = twilight_theme::BackgroundTextTone::Light;
+        assert!(wall.navigation_ink([0., 0., 400., 200.], false).unwrap().light);
+        wall.effect.text_tone = twilight_theme::BackgroundTextTone::Dark;
+        assert!(!wall.navigation_ink([0., 0., 400., 200.], true).unwrap().light);
+    }
 
     #[test]
     fn stock_look_is_identity() {

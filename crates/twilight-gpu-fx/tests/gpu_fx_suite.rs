@@ -41,6 +41,7 @@ fn make_ctx(
         depth_stencil_view: std::ptr::null_mut(),
         backdrop_srv: backdrop_srv.map_or(std::ptr::null_mut(), |s| s.as_raw()),
         backdrop_texture: std::ptr::null_mut(),
+        backdrop_frame_id: 0,
         viewport_width: width,
         viewport_height: height,
         bounds,
@@ -770,6 +771,132 @@ fn mv_sync_and_media_foundation_init() {
 
 #[cfg(windows)]
 #[test]
+fn liquid_glass_playbar_preserves_cover_colors_and_suppresses_small_print() -> anyhow::Result<()> {
+    let dx = Dx11Context::new_headless()?;
+    let (w, h) = (1180, 72);
+    let mut storage = None;
+    let dst = OffscreenTarget::ensure(
+        &mut storage, &dx.device, w, h, DXGI_FORMAT_B8G8R8A8_UNORM,
+    )?;
+    let mut pixels = Vec::new();
+    for _ in 0..h {
+        for x in 0..w {
+            pixels.extend_from_slice(&match x {
+                0..=439 => [55, 203, 152, 255],
+                440..=499 => [0, 0, 0, 255],
+                500..=799 => [218, 94, 144, 255],
+                800..=999 if x % 6 < 2 => [15, 15, 15, 255],
+                1100..=1179 => [128, 128, 128, 255],
+                _ => [245, 245, 245, 255],
+            });
+        }
+    }
+    let (_tex, srv) = create_rgba_texture(&dx.device, w, h, &pixels)?;
+    let mut ctx = make_ctx(&dx, &dst.rtv, Some(&srv), w, h, 36.);
+    ctx.backdrop_frame_id = 1;
+    unsafe { dx.context.ClearRenderTargetView(&dst.rtv, &[0.; 4]) };
+    let mut renderer = Dx11LiquidGlassRenderer::new(&dx.device)?;
+    use LiquidGlassVariant::{Floating, PlayerBar};
+    for (variant, tone, theme, blacks, whites) in [
+        (Floating, MaterialTone::Dark, LiquidGlassTheme::DEFAULT_DARK, 20..=50, 105..=133),
+        (Floating, MaterialTone::Light, LiquidGlassTheme::DEFAULT_LIGHT, 150..=177, 220..=255),
+        (PlayerBar, MaterialTone::Dark, LiquidGlassTheme::DEFAULT_DARK, 20..=50, 105..=133),
+        (PlayerBar, MaterialTone::Light, LiquidGlassTheme::DEFAULT_LIGHT, 133..=142, 225..=245),
+    ] {
+        renderer.composite_to_rtv(
+            &dx.context, &dst.rtv, &srv, &ctx, tone, theme,
+            LiquidGlassPointerState::default(), false, None, ctx.backdrop_frame_id,
+            variant, LiquidGlassQuality::Performance,
+        )?;
+        let image = dx.readback_rgba(&dst.texture)?;
+        let green = image.get_pixel(230, 36);
+        let pink = image.get_pixel(650, 36);
+        assert!(green[1].saturating_sub(green[0]) > 50);
+        assert!(pink[0].saturating_sub(pink[1]) > 45);
+        let black = image.get_pixel(470, 36)[0];
+        let white = image.get_pixel(1080, 36)[0];
+        assert!(blacks.contains(&black), "{variant:?} {tone:?} black: {black}");
+        assert!(whites.contains(&white), "{variant:?} {tone:?} white: {white}");
+        if tone == MaterialTone::Light {
+            let gray = image.get_pixel(1130, 36)[0];
+            assert!((145..=175).contains(&gray), "mid-gray through light glass: {gray}");
+            assert!(green[1].saturating_sub(green[0]) > 85);
+            assert!(pink[0].saturating_sub(pink[1]) > 75);
+            if variant == PlayerBar {
+                // Keep the dark gaps between album covers distinct from mid-gray.
+                assert!(gray > black + 16, "gray: {gray}, black: {black}");
+                assert!(white > black + 85);
+            }
+        }
+        let strokes: Vec<_> = (850..950).map(|x| image.get_pixel(x, 36)[0]).collect();
+        let residual = strokes.iter().max().unwrap() - strokes.iter().min().unwrap();
+        assert!(residual < 9, "{variant:?} {tone:?} small print residual: {residual}");
+        // The top edge stays flat all the way to the beginning of the corner arc.
+        assert!(image.get_pixel(50, 1)[3] > 250);
+        assert!(image.get_pixel(1, 1)[3] < 5);
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn liquid_glass_bevel_folds_a_sharp_boundary_without_blur_or_highlights() -> anyhow::Result<()> {
+    let dx = Dx11Context::new_headless()?;
+    let (w, h) = (320, 72);
+    let mut storage = None;
+    let dst = OffscreenTarget::ensure(
+        &mut storage, &dx.device, w, h, DXGI_FORMAT_B8G8R8A8_UNORM,
+    )?;
+    let pixels = image::RgbaImage::from_fn(w, h, |_, y| {
+        let value = if y < 23 { 0 } else { 255 };
+        image::Rgba([value, value, value, 255])
+    });
+    let (_tex, srv) = create_rgba_texture(&dx.device, w, h, pixels.as_raw())?;
+    let ctx = make_ctx(&dx, &dst.rtv, Some(&srv), w, h, 36.);
+    let mut renderer = Dx11LiquidGlassRenderer::new(&dx.device)?;
+    let mut render = |variant, tone, displacement_scale| -> anyhow::Result<_> {
+        let base = match tone {
+            MaterialTone::Dark => LiquidGlassTheme::DEFAULT_DARK,
+            MaterialTone::Light => LiquidGlassTheme::DEFAULT_LIGHT,
+        };
+        let theme = LiquidGlassTheme {
+            blur_amount: 0.,
+            specular_opacity: 0.,
+            displacement_scale,
+            ..base
+        };
+        renderer.composite_to_rtv(
+            &dx.context, &dst.rtv, &srv, &ctx, tone, theme,
+            LiquidGlassPointerState::default(), false, None, ctx.backdrop_frame_id,
+            variant, LiquidGlassQuality::Performance,
+        )?;
+        dx.readback_rgba(&dst.texture)
+    };
+    let flat = render(LiquidGlassVariant::Floating, MaterialTone::Dark, 0.)?;
+    let lens = render(LiquidGlassVariant::Floating, MaterialTone::Dark, 100.)?;
+    let x = w / 2;
+    // White appears twice: as an inverted strip, then in its actual position.
+    assert!(flat.get_pixel(x, 2)[1] < 40);
+    let edge: Vec<_> = (0..12).map(|y| lens.get_pixel(x, y).0).collect();
+    assert!(lens.get_pixel(x, 2)[1] > 160, "{edge:?}");
+    assert!(lens.get_pixel(x, 10)[1] < 40);
+    assert_eq!(lens.get_pixel(x, 36), flat.get_pixel(x, 36));
+    assert!(lens.get_pixel(x, 36)[1] > 100);
+    assert!((2..7).any(|y| {
+        let p = lens.get_pixel(x, y);
+        p[0].abs_diff(p[2]) > 45
+    }));
+    let flat = render(LiquidGlassVariant::PlayerBar, MaterialTone::Light, 0.)?;
+    let lens = render(LiquidGlassVariant::PlayerBar, MaterialTone::Light, 100.)?;
+    assert!(lens.get_pixel(x, 2)[1] > flat.get_pixel(x, 2)[1] + 120);
+    // The reading area must preserve the one-pixel step with diffusion disabled.
+    assert!(lens.get_pixel(x, 23)[1] > lens.get_pixel(x, 22)[1] + 90);
+    assert_eq!(lens.get_pixel(x, 36), flat.get_pixel(x, 36));
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
 fn dx11_gpu_executes_liquid_glass_fluid_lyric_and_mv_shaders() {
     let dx = Dx11Context::new_headless().expect("DX11 headless hardware or WARP context");
 
@@ -798,7 +925,9 @@ fn dx11_gpu_executes_liquid_glass_fluid_lyric_and_mv_shaders() {
         OffscreenTarget::ensure(&mut dummy_rt, &dx.device, w, h, DXGI_FORMAT_B8G8R8A8_UNORM)
             .expect("dummy rtv")
             .clone();
-    let ctx = make_ctx(&dx, &dummy.rtv, Some(&bg_srv), w, h, 22.0);
+    let mut ctx = make_ctx(&dx, &dummy.rtv, Some(&bg_srv), w, h, 22.0);
+    // A non-zero generation exercises the shared blur cache used by consecutive glass surfaces.
+    ctx.backdrop_frame_id = 1;
     let ptr = LiquidGlassPointerState::default();
 
     let light_tex = glass_renderer
@@ -842,6 +971,90 @@ fn dx11_gpu_executes_liquid_glass_fluid_lyric_and_mv_shaders() {
     assert!(
         light_mean_luma > dark_mean_luma,
         "Light transmission ({light_mean_luma}) must be brighter than Dark smoked transmission ({dark_mean_luma})"
+    );
+
+    glass_renderer
+        .composite_to_rtv(
+            &dx.context,
+            &dummy.rtv,
+            &bg_srv,
+            &ctx,
+            MaterialTone::Light,
+            LiquidGlassTheme::DEFAULT_LIGHT,
+            ptr,
+            true,
+            None,
+            ctx.backdrop_frame_id,
+            LiquidGlassVariant::Clear,
+            LiquidGlassQuality::High,
+        )
+        .expect("clear/high liquid glass pass");
+    let clear_img = dx.readback_rgba(&dummy.texture).expect("readback clear glass");
+    assert_eq!(clear_img.get_pixel(w / 2, h / 2).0[3], 255);
+
+    // Different blur keys in one frame must keep independent cached textures.
+    // Re-rendering Regular after Clear should produce the same pixels as before
+    // Clear; otherwise the shared ping-pong chain has overwritten its cache.
+    let transparent = [0.0f32, 0.0, 0.0, 0.0];
+    unsafe { dx.context.ClearRenderTargetView(&dummy.rtv, &transparent) };
+    glass_renderer
+        .composite_to_rtv(
+            &dx.context,
+            &dummy.rtv,
+            &bg_srv,
+            &ctx,
+            MaterialTone::Light,
+            LiquidGlassTheme::DEFAULT_LIGHT,
+            ptr,
+            true,
+            None,
+            ctx.backdrop_frame_id,
+            LiquidGlassVariant::Regular,
+            LiquidGlassQuality::Performance,
+        )
+        .expect("regular baseline liquid glass pass");
+    let regular_before = dx.readback_rgba(&dummy.texture).expect("readback regular baseline");
+
+    unsafe { dx.context.ClearRenderTargetView(&dummy.rtv, &transparent) };
+    glass_renderer
+        .composite_to_rtv(
+            &dx.context,
+            &dummy.rtv,
+            &bg_srv,
+            &ctx,
+            MaterialTone::Light,
+            LiquidGlassTheme::DEFAULT_LIGHT,
+            ptr,
+            true,
+            None,
+            ctx.backdrop_frame_id,
+            LiquidGlassVariant::Clear,
+            LiquidGlassQuality::High,
+        )
+        .expect("clear cache-isolation liquid glass pass");
+
+    unsafe { dx.context.ClearRenderTargetView(&dummy.rtv, &transparent) };
+    glass_renderer
+        .composite_to_rtv(
+            &dx.context,
+            &dummy.rtv,
+            &bg_srv,
+            &ctx,
+            MaterialTone::Light,
+            LiquidGlassTheme::DEFAULT_LIGHT,
+            ptr,
+            true,
+            None,
+            ctx.backdrop_frame_id,
+            LiquidGlassVariant::Regular,
+            LiquidGlassQuality::Performance,
+        )
+        .expect("regular cache-isolation liquid glass pass");
+    let regular_after = dx.readback_rgba(&dummy.texture).expect("readback regular after clear");
+    assert_eq!(
+        regular_before.as_raw(),
+        regular_after.as_raw(),
+        "Clear blur must not overwrite the cached Regular blur texture"
     );
 
     // ------------------------------------------------------------------------
@@ -1027,6 +1240,7 @@ fn dx11_gpu_executes_liquid_glass_fluid_lyric_and_mv_shaders() {
 
     let custom_glass = LiquidGlassSurface::new(LiquidGlassSurfaceParams::default());
     assert!(custom_glass.needs_backdrop());
+    assert!(custom_glass.can_share_backdrop());
     custom_glass
         .paint_dx11(&ctx)
         .expect("CustomGpuSurface glass paint_dx11");

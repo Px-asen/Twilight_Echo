@@ -2240,7 +2240,9 @@ impl RenderOnce for BohrSelect {
         if self.settings_style {
             let dark = theme.is_none_or(|theme| theme.palette.is_dark);
             let surface = gpui::rgb(if dark { 0x181818 } else { 0xffffff });
-            menu_background.get_or_insert(surface.into());
+            if !theme.is_some_and(ActiveThemeState::floating_controls_glass) {
+                menu_background.get_or_insert(surface.into());
+            }
             trigger = trigger
                 .h(px(36.))
                 .rounded(px(8.))
@@ -2359,6 +2361,13 @@ impl RenderOnce for BohrSelect {
             if let Some(background) = menu_background {
                 pop = pop.use_glass(false).bg(background);
             }
+            let selected_ink = if menu_background.is_none()
+                && theme.is_some_and(ActiveThemeState::floating_controls_glass)
+            {
+                fg
+            } else {
+                primary
+            };
 
             for (idx, opt) in self.options.into_iter().enumerate() {
                 let enabled = !self.disabled_options.contains(&opt.id);
@@ -2380,7 +2389,7 @@ impl RenderOnce for BohrSelect {
                     .px(px(10.0))
                     .rounded(px(7.0))
                     .text_size(px(13.0))
-                    .text_color(if is_selected { primary } else { fg })
+                    .text_color(if is_selected { selected_ink } else { fg })
                     .bg(if is_selected {
                         primary_soft
                     } else {
@@ -2406,7 +2415,7 @@ impl RenderOnce for BohrSelect {
                     item = item.child(
                         ThemeIcon::new(ThemeIconSlot::LibrarySelected)
                             .size(px(13.0))
-                            .color(primary),
+                            .color(selected_ink),
                     );
                 }
                 pop = pop.child(item);

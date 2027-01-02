@@ -452,6 +452,7 @@ fn lyric_fx_line_physics_and_dx11_surface_rendering() {
         depth_stencil_view: std::ptr::null_mut(),
         backdrop_srv: std::ptr::null_mut(),
         backdrop_texture: std::ptr::null_mut(),
+        backdrop_frame_id: 0,
         viewport_width: 128,
         viewport_height: 32,
         bounds,
