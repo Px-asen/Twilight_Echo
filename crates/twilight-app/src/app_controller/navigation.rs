@@ -52,6 +52,16 @@ impl TwilightDesktopApp {
         load_root: bool,
         cx: &mut Context<Self>,
     ) {
+        self.navigate_with_origin(page_id, load_root, None, cx);
+    }
+
+    pub(super) fn navigate_with_origin(
+        &mut self,
+        page_id: &str,
+        load_root: bool,
+        origin: Option<(String, serde_json::Value)>,
+        cx: &mut Context<Self>,
+    ) {
         if !self.request_appearance_transition(
             appearance_controller::AppearanceContinuation::Page {
                 id: page_id.into(),
@@ -138,7 +148,7 @@ impl TwilightDesktopApp {
         if !self.is_tour_mode
             && (page_id == "recent" || crate::desktop_session::provider_registry_ready(cx))
         {
-            self.enter_provider_route(page_id, cx);
+            self.enter_provider_route(page_id, origin, cx);
         } else if !self.is_tour_mode && self.shell.read(cx).model.active_page_id == "recent" {
             self.provider_library.update(cx, |v, _| v.leave());
         }

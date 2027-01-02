@@ -464,11 +464,15 @@ pub fn run(out: PathBuf) -> anyhow::Result<()> {
     survey(out, Scenario::Routes)
 }
 
+pub fn run_playlist_origin(out: PathBuf) -> anyhow::Result<()> {
+    survey(out, Scenario::PlaylistOrigin)
+}
+
 pub fn run_progress_caps(out: PathBuf) -> anyhow::Result<()> {
     survey(out, Scenario::ProgressCaps)
 }
 
-enum Scenario { Routes, Layouts, ProgressCaps }
+enum Scenario { Routes, Layouts, PlaylistOrigin, ProgressCaps }
 
 async fn check_progress_caps(h: H, rt: &TwilightRuntime, out: &Path, cx: &mut AsyncApp) -> anyhow::Result<()> {
     super::navigation_motion_probe::resize(h, 1264., 900., cx).await?;
@@ -509,6 +513,49 @@ async fn check_progress_caps(h: H, rt: &TwilightRuntime, out: &Path, cx: &mut As
     Ok(())
 }
 
+async fn check_playlist_origin(h: H, rt: &TwilightRuntime, out: &Path, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    use db::queue::{QueueInsertItem, QueueOrder, create_library_queue};
+    use twilight_core::{NowPlayingLayout, PlaybackOrderMode};
+    let bind = |metadata: Option<&str>| {
+        let queue = create_library_queue(
+            rt.app().db(), None, &[QueueInsertItem { track_id: "catalog-local-0".into(), snapshot_json: None }],
+            QueueOrder::Original, None, Some(0), if metadata.is_some() { "streaming" } else { "library" }, metadata,
+        )?;
+        rt.app().playback().bind_queue(&queue.id, PlaybackOrderMode::Sequential, false, 0.005)?;
+        Ok::<_, anyhow::Error>(queue.id)
+    };
+    let queue = bind(Some(r#"{"providerId":"route-catalog","playlistId":"collection-2"}"#))?;
+    for (layout, button) in [(NowPlayingLayout::Classic, "pm-source-playlist"), (NowPlayingLayout::AppleMusic, "apple-source-playlist")] {
+        h.update(cx, |app, _, cx| {
+            app.navigate_to_page("albums", cx);
+            app.refresh_playback(rt, cx);
+            app.set_playing_layout(layout, cx);
+            app.set_playing_page_open(true, cx);
+        })?;
+        for _ in 0..8 { frame(h, cx).await?; }
+        snap(h, out, button, cx)?;
+        press(h, button, false, cx).await?;
+        for _ in 0..50 {
+            frame(h, cx).await?;
+            let state = observation(h, cx)?;
+            if state["domain"]["count"] == 4 && state["domain"]["busy"] == false { break; }
+        }
+        let state = observation(h, cx)?;
+        anyhow::ensure!(state["page"] == "library" && state["playingPage"] == false
+            && state["domain"]["provider"] == "route-catalog" && state["domain"]["detail"] == "collection-2"
+            && state["domain"]["count"] == 4, "{button}: {state}");
+        anyhow::ensure!(rt.app().playback().snapshot().window.unwrap().queue.id == queue);
+        snap(h, out, "origin-detail", cx)?;
+    }
+    bind(None)?;
+    h.update(cx, |app, _, cx| {
+        app.refresh_playback(rt, cx);
+        anyhow::ensure!(app.playing_music.read(cx).stage.playlist_origin.is_none());
+        Ok::<_, anyhow::Error>(())
+    })??;
+    Ok(())
+}
+
 fn survey(out: PathBuf, scenario: Scenario) -> anyhow::Result<()> {
     fs::create_dir_all(&out)?;
     let tmp = tempfile::tempdir()?;
@@ -530,6 +577,9 @@ fn survey(out: PathBuf, scenario: Scenario) -> anyhow::Result<()> {
             frame(h,cx).await?;
             if matches!(scenario, Scenario::ProgressCaps) {
                 return check_progress_caps(h, &rt, &out, cx).await;
+            }
+            if matches!(scenario, Scenario::PlaylistOrigin) {
+                return check_playlist_origin(h, &rt, &out, cx).await;
             }
             if matches!(scenario, Scenario::Layouts) {
                 return check_nova_layouts(h, &rt, &out, cx).await;

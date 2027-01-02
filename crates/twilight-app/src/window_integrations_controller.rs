@@ -800,6 +800,13 @@ impl TwilightDesktopApp {
         match action {
             PlayingMusicAction::OpenArtist(name)=>self.open_current_credit(Some(&name),cx),
             PlayingMusicAction::OpenAlbum=>self.open_current_credit(None,cx),
+            PlayingMusicAction::OpenSourcePlaylist => {
+                let Some((provider, id)) = self.playing_music.read(cx).stage.playlist_origin.clone() else {
+                    return;
+                };
+                self.set_playing_page_open(false, cx);
+                self.navigate_with_origin("library", true, Some((provider, id)), cx);
+            }
             PlayingMusicAction::Close => self.set_playing_page_open(false, cx),
             PlayingMusicAction::OpenPlayerAppearance=>self.set_active_tool(Some(TitleBarTool::Appearance),cx),
             PlayingMusicAction::TogglePlayPause => self.toggle_play_pause(cx),

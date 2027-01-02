@@ -358,6 +358,10 @@ async fn scoped_provider_list_keeps_every_occurrence_and_renews_audio_on_jump() 
     let win = playing.window.unwrap();
     let cur = win.current.unwrap();
     assert_eq!(win.queue.total, 405);
+    assert_eq!(
+        rt.queue_playlist_origin(&win.queue.id).unwrap(),
+        Some(("harbor".to_string(), json!("tides")))
+    );
     assert_eq!(cur.position, 201);
     assert_eq!(cur.track_id, "harbor:201");
     assert!(

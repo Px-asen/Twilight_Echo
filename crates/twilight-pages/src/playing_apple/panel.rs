@@ -387,6 +387,21 @@ impl PlayingMusicView {
                     .on_click(skip(true)),
             )
             .child(lyrics_tile)
+            .when(self.stage.playlist_origin.is_some(), |d| {
+                d.child(
+                    key("apple-source-playlist", l(locale, "返回来源歌单", "Go to source playlist"),
+                        layout.width - 155. * u.max(0.75), corner, (small, small),
+                        origin_icon(corner_icon, Hsla::white().opacity(0.9)))
+                        .tooltip(|_, cx| cx.new(|_| PlaylistOriginTip).into())
+                        .on_click(cx.listener(|v, _, window, cx| {
+                            if window.is_fullscreen() {
+                                window.toggle_fullscreen();
+                            }
+                            v.actions.dispatch(&PlayingMusicAction::OpenSourcePlaylist);
+                            cx.stop_propagation();
+                        })),
+                )
+            })
             .child(
                 key("apple-fullscreen", if fullscreen { l(locale, "退出全屏", "Exit full screen") } else { l(locale, "全屏", "Full screen") },
                     layout.width - 95. * u.max(0.75), corner, (small, small),

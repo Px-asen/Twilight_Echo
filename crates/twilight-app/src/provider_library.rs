@@ -480,6 +480,36 @@ impl Library {
         }).detach();
     }
     fn load(&mut self, id: Option<String>, force: bool, cx: &mut Context<Self>) {
+        self.load_library(id, force, None, cx);
+    }
+
+    pub(crate) fn return_to_playlist(&mut self, provider: String, id: Value, cx: &mut Context<Self>) {
+        if self.main_recent { self.leave(); }
+        self.active = true;
+        if self.active_provider_id().as_ref() == Some(&provider) && self.external.is_none()
+            && !self.busy && self.home.as_ref().is_some_and(|lib| lib.error.is_none())
+        {
+            if self.detail.as_ref().is_some_and(|d| d.card["id"] == id)
+                && self.sections.songs.is_none()
+            {
+                return;
+            }
+            self.open_origin_card(id, cx);
+        } else {
+            self.load_library(Some(provider), false, Some(id), cx);
+        }
+    }
+
+    fn open_origin_card(&mut self, id: Value, cx: &mut Context<Self>) {
+        let Some(lib) = self.home.as_ref() else { return };
+        let card = lib.playlists.iter().chain(&lib.liked_playlists).chain(std::iter::once(&lib.liked))
+            .find(|card| card["id"] == id).cloned()
+            .unwrap_or_else(|| json!({"id":id,"name":"来源歌单"}));
+        self.sections.reset();
+        self.open(card, cx);
+    }
+
+    fn load_library(&mut self, id: Option<String>, force: bool, origin: Option<Value>, cx: &mut Context<Self>) {
         self.shelf_dirty = false;
         self.library_scroll=gpui::ScrollHandle::new();
         let Some(rt) = self.rt.clone() else { return };
@@ -505,6 +535,7 @@ impl Library {
         self.category = Category::All;
         self.visible = 48;
         if !force { self.show_kept(&rt, id.as_deref(), cx); }
+        let target = id.clone().zip(origin);
         let f = self.nav.clone();
         let cancel = f.clone();
         let (send,recv)=tokio::sync::oneshot::channel();
@@ -524,6 +555,10 @@ impl Library {
                 s.pending_catalog=None;
                 match res {
                     // A failed refresh does not take away the library already on screen.
+                    Ok(Ok(lib)) if target.as_ref().is_some_and(|(provider, _)|
+                        lib.active.as_ref().map(|p| &p.id) != Some(provider)) => {
+                        s.error = "来源歌单的音源不可用".into();
+                    }
                     Ok(Ok(lib)) if s.home.is_some() && lib.error.is_some() => {
                         s.notice(lib.error.unwrap_or_default(), true, cx);
                     }
@@ -532,7 +567,11 @@ impl Library {
                         s.detail_cache.retain_context(lib.playlist_cache_context().as_deref());
                         s.error = lib.error.clone().unwrap_or_default();
                         s.home = Some(Arc::new(lib));
-                        s.load_saved(twilight_core::NcmShelf::Albums,cx);
+                        if let Some((_, id)) = target && s.error.is_empty() {
+                            s.open_origin_card(id, cx);
+                        } else {
+                            s.load_saved(twilight_core::NcmShelf::Albums,cx);
+                        }
                     }
                     Ok(Err(e)) => s.error = e.to_string(),
                     Err(e) => s.error = e.to_string(),

@@ -221,7 +221,7 @@ impl TwilightDesktopApp {
             AppEvent::ProviderRegistryReady => {
                 if !self.is_tour_mode {
                     let page = self.shell.read(cx).model.active_page_id.clone();
-                    self.enter_provider_route(&page, cx);
+                    self.enter_provider_route(&page, None, cx);
                     if page == "recent" {
                         self.provider_library
                             .update(cx, |v, cx| v.refresh_recent(cx));

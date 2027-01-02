@@ -95,6 +95,11 @@ impl TwilightDesktopApp {
             .detach();
         }
         let track_changed = self.shell.read(cx).model.playback.track_id != track_id;
+        let new_origin = (state.window.as_ref().map(|w| w.queue.id.as_str()).unwrap_or_default()
+            != self.shell.read(cx).model.queue.queue_id)
+            .then(|| state.window.as_ref()
+                .filter(|w| w.queue.source_kind == "streaming")
+                .and_then(|w| runtime.queue_playlist_origin(&w.queue.id).ok().flatten()));
         let occurrence_changed = track_changed
             || current.map(|e| &e.entry_id)
                 != self.shell.read(cx).model.queue.selected_entry_id.as_ref();
@@ -468,6 +473,9 @@ impl TwilightDesktopApp {
         };
         let immersive = self.shell.read(cx).model.window.immersive;
         self.playing_music.update(cx, |page, cx| {
+            if let Some(origin) = new_origin {
+                page.stage.playlist_origin = origin;
+            }
             if let Some(meta) = technical {
                 page.bind_instrument(occurrence, meta);
             }

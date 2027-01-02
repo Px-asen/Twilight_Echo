@@ -38,6 +38,7 @@ impl TwilightRuntime {
             context,
             owner: uuid::Uuid::new_v4().to_string(),
             local_history: None,
+            playlist_id: None,
             station: None,
         };
         self.seed_browse_rows(scope, tracks, cancel).await
@@ -58,6 +59,7 @@ impl TwilightRuntime {
             context: owner.clone(),
             owner,
             local_history: Some((revision, query)),
+            playlist_id: None,
             station: None,
         };
         self.seed_browse_rows(scope, tracks, cancel).await

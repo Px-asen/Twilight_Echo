@@ -1037,6 +1037,7 @@ impl Default for PlayingMusicViewModel {
 #[derive(Debug, Clone, PartialEq)]
 pub enum PlayingMusicAction {
     Close,
+    OpenSourcePlaylist,
     OpenArtist(String),
     OpenAlbum,
     OpenPlayerAppearance,
@@ -1373,6 +1374,20 @@ pub fn compute_word_karaoke_metrics(
 }
 
 /// Renders the `PlayingMusic` immersive experience view (`FluidBackdrop` + MV + AMLL + Visualizer + Customizer).
+struct PlaylistOriginTip;
+impl Render for PlaylistOriginTip {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().px_3().py_1().rounded_md().bg(rgba(0x202126f5))
+            .text_color(Hsla::white()).text_size(px(13.))
+            .child(twilight_ui::l(twilight_ui::ActiveLocaleState::current(cx), "返回来源歌单", "Go to source playlist"))
+    }
+}
+
+fn origin_icon(size: f32, color: Hsla) -> AnyElement {
+    twilight_ui::icons::ThemeIcon::new(twilight_theme::ThemeIconSlot::LibraryPlaylist)
+        .size(px(size)).color(color).into_any_element()
+}
+
 pub struct PlayingMusicView {
     pub model: PlayingMusicViewModel,
     pub actions: PlayingMusicActions,
@@ -1890,6 +1905,27 @@ impl PlayingMusicView {
             .inset_0()
             .size_full()
             .when(alpha < 1., |d| d.opacity(alpha))
+            .when(self.stage.playlist_origin.is_some() && !m.customizer_open && !m.visualizer_open, |d| {
+                let actions = self.actions.clone();
+                let locale = twilight_ui::ActiveLocaleState::current(cx);
+                d.child(css::control(div()
+                    .id("pm-source-playlist").absolute().right(px(42.)).top(px(56.))
+                    .child(instrument::marker("pm-source-playlist"))
+                    .h(px(40.)).px_3().gap_1().rounded_full()
+                    .role(gpui::Role::Button).aria_label(twilight_ui::l(locale, "返回来源歌单", "Go to source playlist"))
+                    .focusable().tab_stop(true)
+                    .tooltip(|_, cx| cx.new(|_| PlaylistOriginTip).into())
+                    .bg(surface).border_1().border_color(border)
+                    .flex().items_center().justify_center().cursor_pointer()
+                    .text_size(px(13.)).text_color(label)
+                    .child(origin_icon(18., label))
+                    .child(twilight_ui::l(locale, "来源", "Source"))
+                    .on_click(move |_, _, cx| {
+                        actions.dispatch(&PlayingMusicAction::OpenSourcePlaylist);
+                        cx.stop_propagation();
+                    }), "button", &["playlist-origin-button"],
+                    move |style| style.bg(hover).border_color(hover_border)))
+            })
             .child(
                 css::control(div()
                     .id("pm-vis-btn").absolute().left(px(42.)).top(px(56.))

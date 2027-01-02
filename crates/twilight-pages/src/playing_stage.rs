@@ -66,6 +66,7 @@ struct Key {
 pub struct PlayingStage {
     /// Which of the two playing pages is shown.
     pub layout: NowPlayingLayout,
+    pub playlist_origin: Option<(String, serde_json::Value)>,
     pub volume: f64,
     pub muted: bool,
     pub drift_loader: Option<apple::DriftLoader>,
@@ -102,6 +103,7 @@ impl Default for PlayingStage {
         let cover = Arc::new(create_fallback_fluid_cover("#1a73e8", MaterialTone::Dark));
         Self {
             layout: Default::default(),
+            playlist_origin: None,
             volume: 1.,
             muted: false,
             drift_loader: None,
