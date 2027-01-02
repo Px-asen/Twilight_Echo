@@ -384,11 +384,21 @@ enum NegotiatedFormat {
     Rgb32,
 }
 
+#[cfg(windows)]
+#[derive(Clone, Copy)]
+struct CodedFrame {
+    width: u32,
+    height: u32,
+    left: u32,
+    top: u32,
+}
+
 /// Hardware/software Media Foundation video decoder backed by `IMFSourceReader`.
 #[cfg(windows)]
 pub struct MvVideoDecoder {
     reader: IMFSourceReader,
     _dxgi_manager: Option<IMFDXGIDeviceManager>,
+    coded: CodedFrame,
     pub width: u32,
     pub height: u32,
     pub stride: u32,
@@ -487,7 +497,7 @@ impl MvVideoDecoder {
             configure_stream_subtype(&reader, MFVideoFormat_RGB32)
                 .context("negotiating NV12 or RGB32 video output from IMFSourceReader")?;
         }
-        let (width, height, stride, bottom_up, format, color_space) = video_layout(&reader)?;
+        let (coded, width, height, stride, bottom_up, format, color_space) = video_layout(&reader)?;
 
         let duration_seconds = unsafe {
             reader.GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE.0 as u32, &MF_PD_DURATION)
@@ -499,6 +509,7 @@ impl MvVideoDecoder {
         Ok(Self {
             reader,
             _dxgi_manager: dxgi_manager,
+            coded,
             width,
             height,
             stride,
@@ -540,6 +551,7 @@ impl MvVideoDecoder {
             );
             if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0 {
                 (
+                    self.coded,
                     self.width,
                     self.height,
                     self.stride,
@@ -563,22 +575,25 @@ impl MvVideoDecoder {
         let buffer = unsafe { sample.ConvertToContiguousBuffer()? };
         let w = self.width;
         let h = self.height;
+        let CodedFrame { width: cw, height: ch, left, top } = self.coded;
 
         match self.format {
             NegotiatedFormat::Nv12 => {
-                let y_len = w as usize * h as usize;
+                let uv_pitch = cw.div_ceil(2) * 2;
                 let uv_width = w.div_ceil(2) * 2;
-                let uv_len = uv_width as usize * h.div_ceil(2) as usize;
-                let total_nv12 = y_len + uv_len;
-                let contiguous = packed_frame(
+                let mut contiguous = packed_frame(
                     &buffer,
-                    &[(w, h), (uv_width, h.div_ceil(2))],
+                    &[(cw, ch), (uv_pitch, ch.div_ceil(2))],
                     self.stride,
                     false,
                 )?;
 
-                let y_plane: Arc<[u8]> = Arc::from(&contiguous[..y_len]);
-                let uv_plane: Arc<[u8]> = Arc::from(&contiguous[y_len..total_nv12]);
+                // UV starts after the entire coded luma plane, including padded rows.
+                let (y, uv) = contiguous.split_at_mut((cw * ch) as usize);
+                let y_plane = Arc::from(visible_plane(y, cw, left, top, w, h));
+                let uv_plane = Arc::from(visible_plane(
+                    uv, uv_pitch, left, top / 2, uv_width, h.div_ceil(2),
+                ));
                 Ok(Some(MvDecodedFrame {
                     pts_seconds,
                     duration_seconds,
@@ -587,7 +602,7 @@ impl MvVideoDecoder {
                             width: w,
                             height: h,
                             y_stride: w,
-                            uv_stride: w.div_ceil(2) * 2,
+                            uv_stride: uv_width,
                             y_plane,
                             uv_plane,
                             opacity: 1.0,
@@ -600,17 +615,18 @@ impl MvVideoDecoder {
                 }))
             }
             NegotiatedFormat::Rgb32 => {
-                let mut bgra = packed_frame(&buffer, &[(w * 4, h)], self.stride, self.bottom_up)?;
+                let mut bgra = packed_frame(&buffer, &[(cw * 4, ch)], self.stride, self.bottom_up)?;
                 for px in bgra.chunks_exact_mut(4) {
                     px[3] = 255;
                 }
+                let bgra = visible_plane(&mut bgra, cw * 4, left * 4, top, w * 4, h);
                 Ok(Some(MvDecodedFrame {
                     pts_seconds,
                     duration_seconds,
                     pixels: MvDecodedPixels::Rgba(SurfaceRgbaFrame {
                         width: w,
                         height: h,
-                        pixels: bgra.into(),
+                        pixels: Arc::from(bgra),
                         is_bgra: true,
                         opacity: 1.0,
                         uv_origin: [0.0, 0.0],
@@ -683,10 +699,31 @@ impl MvFrameCursor {
     }
 }
 
+/// Coordinates are in bytes horizontally and rows vertically. Bottom padding
+/// needs only a shorter slice; compact in place when the row itself is cropped.
+#[cfg(windows)]
+fn visible_plane(
+    data: &mut [u8],
+    pitch: u32,
+    left: u32,
+    top: u32,
+    width: u32,
+    height: u32,
+) -> &[u8] {
+    let rows = &mut data[(top * pitch) as usize..];
+    if width != pitch {
+        for row in 0..height {
+            let start = row * pitch + left;
+            rows.copy_within(start as usize..(start + width) as usize, (row * width) as usize);
+        }
+    }
+    &rows[..(width * height) as usize]
+}
+
 #[cfg(windows)]
 fn video_layout(
     reader: &IMFSourceReader,
-) -> Result<(u32, u32, u32, bool, NegotiatedFormat, MvColorProfile)> {
+) -> Result<(CodedFrame, u32, u32, u32, bool, NegotiatedFormat, MvColorProfile)> {
     let media =
         unsafe { reader.GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32)? };
     let packed = unsafe { media.GetUINT64(&MF_MT_FRAME_SIZE)? };
@@ -709,11 +746,39 @@ fn video_layout(
     };
     let stride = unsafe { media.GetUINT32(&MF_MT_DEFAULT_STRIDE) }.unwrap_or(packed_stride) as i32;
     use windows::Win32::Media::MediaFoundation::{
+        MF_MT_MINIMUM_DISPLAY_APERTURE, MF_MT_GEOMETRIC_APERTURE, MFVideoArea,
         MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_VIDEO_PRIMARIES, MFNominalRange_0_255,
         MFVideoPrimaries_BT470_2_SysBG, MFVideoPrimaries_SMPTE170M, MFVideoTransferMatrix_BT709,
     };
     let native =
         unsafe { reader.GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, 0) }.ok();
+    // Media Foundation can switch from the display size to a macroblock-aligned
+    // frame on the first sample. Only a valid display aperture trims that frame.
+    let mut coded = CodedFrame { width: w, height: h, left: 0, top: 0 };
+    let (mut w, mut h) = (w, h);
+    for key in [MF_MT_MINIMUM_DISPLAY_APERTURE, MF_MT_GEOMETRIC_APERTURE] {
+        let mut bytes = [0u8; std::mem::size_of::<MFVideoArea>()];
+        let mut len = 0;
+        if unsafe { media.GetBlob(&key, &mut bytes, Some(&mut len)) }.is_err()
+            || len as usize != bytes.len()
+        {
+            continue;
+        }
+        // SAFETY: MFVideoArea consists of integer fields; the exact byte count was checked.
+        let area = unsafe { bytes.as_ptr().cast::<MFVideoArea>().read_unaligned() };
+        let (x, y) = (area.OffsetX, area.OffsetY);
+        let (aw, ah) = (area.Area.cx, area.Area.cy);
+        if x.value < 0 || y.value < 0 || x.fract != 0 || y.fract != 0 || aw <= 0 || ah <= 0
+            || x.value as u32 + aw as u32 > w || y.value as u32 + ah as u32 > h
+            || (fmt == NegotiatedFormat::Nv12 && (x.value | y.value) & 1 != 0)
+        {
+            continue;
+        }
+        coded.left = x.value as u32;
+        coded.top = y.value as u32;
+        (w, h) = (aw as u32, ah as u32);
+        break;
+    }
     let attr = |k: &GUID| {
         unsafe { media.GetUINT32(k) }
             .ok()
@@ -739,6 +804,7 @@ fn video_layout(
         full_range: attr(&MF_MT_VIDEO_NOMINAL_RANGE) == Some(MFNominalRange_0_255.0 as u32),
     };
     Ok((
+        coded,
         w,
         h,
         stride.unsigned_abs().max(packed_stride),

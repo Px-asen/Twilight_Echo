@@ -199,6 +199,51 @@ fn movie_follows_clock_and_renders_the_correct_film_frame() -> anyhow::Result<()
     result
 }
 
+/// Decoded H.264 pictures carry padding rows below the film. Shown, they are a green
+/// edge that flickers with whatever the decoder left there.
+#[cfg(windows)]
+#[test]
+fn movie_padding_rows_never_reach_the_picture() -> anyhow::Result<()> {
+    struct Film(std::path::PathBuf);
+    impl Drop for Film {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let film = Film(std::env::temp_dir().join(format!("twilight-mv-padding-{}.mp4", std::process::id())));
+    let _ = std::fs::remove_file(&film.0);
+    mv_fixture::clip_sized(&film.0, 320, 180)?;
+    let mut decoder = MvVideoDecoder::open(film.0.to_str().unwrap(), None)?;
+    assert_eq!((decoder.width, decoder.height), (320, 180));
+    let dx = Dx11Context::new_headless()?;
+    let mut target = None;
+    let target = OffscreenTarget::ensure(&mut target, &dx.device, 320, 180, DXGI_FORMAT_B8G8R8A8_UNORM)?;
+    let ctx = make_ctx(&dx, &target.rtv, None, 320, 180, 0.);
+    let mut renderer = Dx11MvRenderer::new(&dx.device)?;
+    let mut count = 0;
+    while let Some(frame) = decoder.decode_next_frame()? {
+        let picture = frame.pixels.nv12().expect("NV12 picture");
+        assert_eq!((decoder.width, decoder.height), (320, 180));
+        assert_eq!((picture.width, picture.height), (320, 180));
+        assert_eq!(picture.y_plane.len(), 320 * 180);
+        assert_eq!(picture.uv_plane.len(), 320 * 90);
+        if count % 24 == 0 {
+            let image = renderer.render_to_offscreen(&dx.context, &ctx, &frame.pixels, MvDisplayMode::Cinema)?;
+            let pixels = dx.readback_rgba(&image)?;
+            for x in (0..320).step_by(16) {
+                let [edge, inside] = [179, 174].map(|y| pixels.get_pixel(x, y).0);
+                assert!(
+                    edge.iter().zip(inside).all(|(a, b)| a.abs_diff(b) < 24),
+                    "frame {count}, x {x}: bottom edge {edge:?}, picture {inside:?}"
+                );
+            }
+        }
+        count += 1;
+    }
+    assert!(count > 100);
+    Ok(())
+}
+
 #[cfg(windows)]
 #[test]
 fn stage_handoff_scales_and_fades_the_composited_image() -> anyhow::Result<()> {
