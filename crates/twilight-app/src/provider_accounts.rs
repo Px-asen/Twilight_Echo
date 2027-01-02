@@ -86,6 +86,7 @@ pub struct Accounts {
     error: String,
     confirmed: bool,
     accepted: bool,
+    ncm_web_unavailable: bool,
     qr: Option<Qr>,
     copied: bool,
     title_badge: Option<(String, Option<String>)>,
@@ -135,6 +136,7 @@ impl Accounts {
             error: String::new(),
             confirmed: false,
             accepted: false,
+            ncm_web_unavailable: false,
             qr: None,
             copied: false,
             title_badge: None,
@@ -268,7 +270,14 @@ impl Accounts {
             .find(|c| Some(&c.provider.id) == self.selected.as_ref())
     }
     fn provider(&self) -> Option<Provider> {
-        Some(self.card()?.provider.clone())
+        let mut p = self.card()?.provider.clone();
+        // Keep the registration intact. Retry, QR refresh and the view use this same projection.
+        if self.ncm_web_unavailable && backend::ncm_qr_available(&p)
+            && let Some(actions) = p.ui.as_mut().and_then(|ui| ui.login_extra_actions.as_mut())
+        {
+            actions.retain(|a| a.method != "openOfficialLogin");
+        }
+        Some(p)
     }
     fn invalidate(&mut self) {
         self.revision = self.revision.wrapping_add(1);
@@ -649,6 +658,7 @@ impl Accounts {
         {
             return;
         }
+        let can_use_qr = method == "openOfficialLogin" && backend::ncm_qr_available(&p);
         let method = method.to_owned();
         self.invalidate();
         self.error.clear();
@@ -658,8 +668,12 @@ impl Accounts {
         self.run(
             cx,
             async move { backend::official(&r, &p, &method).await },
-            |s, v, cx| match v {
+            move |s, v, cx| match v {
                 Ok(v) => s.success(v, cx),
+                Err(e) if can_use_qr && backend::missing_webview_interface(&e) => {
+                    s.ncm_web_unavailable = true;
+                    s.create_qr(cx);
+                }
                 Err(e) => s.error(e, cx),
             },
         );
