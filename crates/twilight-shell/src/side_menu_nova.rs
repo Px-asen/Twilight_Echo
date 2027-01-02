@@ -244,6 +244,7 @@ fn puck(
     fill: Hsla,
     wake: Hsla,
     edge: Hsla,
+    glass: Option<twilight_ui::LiquidGlassBox>,
     animate: bool,
 ) -> impl IntoElement {
     // The look picks the marker: printed pill with a halftone wake, plain pill, or outline.
@@ -290,19 +291,28 @@ fn puck(
             {
                 twilight_ui::audit::record("navigation-marker".into(), vec![abs(s.head), abs(s.dest)], cx);
             }
-            shape.map(|s| ((o.x.as_f32(), o.y.as_f32()), s))
-        },
-        move |_, data, w, _| {
-            let Some((o, s)) = data else { return };
+            let s = shape?;
             let [l, t, width, h] = s.head;
+            let k = 0.86 + 0.14 * s.born;
+            let (sw, sh) = (width * k, h * k);
+            let bounds = abs([l + (width - sw) / 2., t + (h - sh) / 2., sw, sh]);
+            let radius = twilight_ui::nova::radius(sw.min(sh) / 2.).min(sw.min(sh) / 2.);
+            let lens = glass.filter(|_| style != twilight_theme::NovaPuckStyle::Outline).map(|lens| {
+                let mut node = lens.corner_radius(px(radius)).w(px(sw)).h(px(sh)).into_any_element();
+                node.prepaint_as_root(bounds.origin, bounds.size.map(gpui::AvailableSpace::Definite), w, cx);
+                node
+            });
+            Some(((o.x.as_f32(), o.y.as_f32()), s, bounds, radius, lens))
+        },
+        move |_, data, w, cx| {
+            let Some((o, s, bounds, radius, lens)) = data else { return };
+            let [l, _, width, _] = s.head;
             if wake_on && let Some((from, to)) = s.tail {
                 halftone(w, o, l, l + width, from, to, wake.opacity(s.born));
             }
-            let k = 0.86 + 0.14 * s.born;
-            let (cx, cy) = (o.0 + l + width / 2., o.1 + t + h / 2.);
-            let (sw, sh) = (width * k, h * k);
-            let bounds = Bounds::new(point(px(cx - sw / 2.), px(cy - sh / 2.)), size(px(sw), px(sh)));
-            let radius = twilight_ui::nova::radius(sw.min(sh) / 2.).min(sw.min(sh) / 2.);
+            if let Some(mut lens) = lens {
+                lens.paint(w, cx);
+            }
             if style == twilight_theme::NovaPuckStyle::Outline {
                 w.paint_quad(
                     gpui::quad(
@@ -434,8 +444,10 @@ fn icon(slot: ThemeIconSlot, custom: Option<&str>, side: f32, color: Hsla) -> An
 /// The icon column: every row centres its mark here, so the group lines run straight through.
 const AXIS: f32 = 20.;
 
+#[derive(Clone)]
 struct Ctx<'a> {
     p: Pal,
+    contrast: Option<Hsla>,
     rail: bool,
     row_h: f32,
     child_h: f32,
@@ -460,6 +472,7 @@ impl Ctx<'_> {
     fn row(&self, key: &str, title: &str, action: ShellAction, h: f32, hover: &Entity<Hover>, hv: f32, c: f32) -> Stateful<Div> {
         let audit = key.to_owned();
         let accent = self.p.accent;
+        let shade = self.contrast.filter(|shade| shade.a > 0.08 && c < 1. && hv < 1.);
         let row = div()
             .on_children_prepainted(move |b, _, cx| twilight_ui::audit::record(audit.clone(), b, cx))
             .id(SharedString::from(key.to_owned()))
@@ -471,7 +484,22 @@ impl Ctx<'_> {
             .w_full()
             .h(px(h))
             .rounded_full()
-            .bg(self.p.hover_field().opacity(0.75 * hv * (1. - c)))
+            .bg(self.p.hover_field().opacity(0.8 * hv * (1. - c)))
+            .when_some(shade, |row, shade| {
+                // Feather only the icon and label. The rest of the row stays clear.
+                let width = if self.rail { 23. } else { 44. + title.chars().map(|ch| {
+                    self.text * if ch.is_ascii() { 0.56 } else { 1. }
+                }).sum::<f32>() };
+                row.child(div().absolute().left(px(if self.rail { 5. } else { 8. }))
+                    .top(px((h - 14.) * 0.5)).h(px(14.)).w(px(width)).max_w_full()
+                    .rounded_full().shadow(vec![gpui::BoxShadow {
+                        color: shade.opacity((1. - c) * (1. - hv)),
+                        offset: point(px(0.), px(0.)),
+                        blur_radius: px(12.),
+                        spread_radius: px(5.),
+                        inset: false,
+                    }]))
+            })
             .cursor_pointer();
         sidebar_focus::button(row, self.keys, key.to_owned(), title, self.actions.clone(), action)
             .on_hover(track_hover(hover))
@@ -685,7 +713,8 @@ pub(crate) fn render(
     let mut show_brand = model.show_navigation_brand;
     let mut body = 14f32;
     let mut bg: Hsla = gpui::transparent_black();
-    let mut glass_on = false;
+    let mut lens = None;
+    let mut marker = None;
     let mut shadow = None;
     let mut skin = None;
     if let Some(th) = theme {
@@ -706,8 +735,7 @@ pub(crate) fn render(
         if layer.skin_enabled {
             skin = Some(layer.clone());
         }
-        glass_on = th.liquid_glass.navigation_enabled
-            || layer.material_mode == twilight_theme::ComponentMaterialMode::LiquidGlass;
+        (lens, marker) = crate::side_menu::navigation_glass(th, &layer, nav_glass);
         if let Some(modes) = &th.runtime.modes.navigation {
             if let Some(sc) = modes.icon_scale {
                 icon_scale = match sc {
@@ -722,9 +750,13 @@ pub(crate) fn render(
         }
     }
     // Without a theme layer fill, the Nova look decides whether the menu is a sheet.
-    if bg.a < 0.01 && !glass_on {
+    let mut over_picture = false;
+    if bg.a < 0.01 && lens.is_none() {
         bg = match twilight_ui::nova::sidebar() {
-            twilight_theme::NovaSidebarFill::Clear => bg,
+            twilight_theme::NovaSidebarFill::Clear => {
+                over_picture = skin.is_none() && twilight_ui::ActiveThemeState::nova_wallpaper(w, cx).is_some();
+                bg
+            }
             twilight_theme::NovaSidebarFill::Paper => twilight_ui::nova::paper(p.lift),
             twilight_theme::NovaSidebarFill::Tint => {
                 twilight_ui::nova::paper(mix(p.page, p.accent, if p.dark { 0.16 } else { 0.11 }))
@@ -744,6 +776,7 @@ pub(crate) fn render(
     let visible: Vec<&NavigationPageEntry> = model.pages.iter().filter(|e| e.visible).collect();
     let ctx = Ctx {
         p,
+        contrast: None,
         rail,
         row_h: (geometry.row_height_px * density).max(30.),
         child_h: (geometry.child_row_height_px * density).max(28.),
@@ -755,6 +788,23 @@ pub(crate) fn render(
         actions,
         ledger: Rc::default(),
         mo: mo.clone(),
+    };
+    // Reuse the puck's measured rows: the artwork under a label can be very
+    // different from the rest of the column. Keep the puck's own foreground.
+    let row_ctx = |key: &str, w: &Window, cx: &App| {
+        let mut row = ctx.clone();
+        if over_picture && let Some(wall) = twilight_ui::ActiveThemeState::nova_wallpaper(w, cx) {
+            let rect = seen.get(key).map(|b| {
+                let ((x, y), width, height) = origin(*b);
+                [x, y + height * 0.22, width.min(128.), height * 0.56]
+            }).unwrap_or([geometry.bounds.x, geometry.bounds.y, geometry.bounds.width, geometry.bounds.height]);
+            if let Some(sample) = wall.ink(rect) {
+                row.p.soft = sample.ink;
+                row.p.mute = sample.ink.opacity(0.86);
+                row.contrast = Some(sample.backing);
+            }
+        }
+        row
     };
     let cover = |key: &str, active: bool| -> f32 {
         let flag = if active { 1. } else { 0. };
@@ -800,7 +850,7 @@ pub(crate) fn render(
             if active {
                 active_row = Some(key.clone());
             }
-            items.push(ctx.item(e, cover(&key, active), open(slot), w, cx));
+            items.push(row_ctx(&key, w, cx).item(e, cover(&key, active), open(slot), w, cx));
             slot += 1;
             continue;
         };
@@ -823,7 +873,7 @@ pub(crate) fn render(
                 let key = format!("nav-child-{}", kid.id);
                 let c = cover(&key, kid.id == model.active_page_id);
                 let lk = beat.lin(0.02 + i as f32 * 0.035, 0.46);
-                col = col.child(ctx.station(kid, i == last, c, lk, k, w, cx));
+                col = col.child(row_ctx(&key, w, cx).station(kid, i == last, c, lk, k, w, cx));
             }
             Some(col.into_any_element())
         } else {
@@ -836,7 +886,7 @@ pub(crate) fn render(
             active_group = Some((header_key.clone(), f));
         }
         let c = cover(&header_key, contains && !expanded);
-        let header = ctx.header(gid, title, expanded, f, c, k, w, cx);
+        let header = row_ctx(&header_key, w, cx).header(gid, title, expanded, f, c, k, w, cx);
         items.push(div().flex().flex_col().flex_shrink_0().child(header).children(body).into_any_element());
     }
 
@@ -873,9 +923,10 @@ pub(crate) fn render(
             model.active_page_id.clone(),
             active_row,
             active_group,
-            p.solid,
+            if marker.is_some() { p.accent.opacity(0.16) } else { p.solid },
             mix(p.solid, p.accent, 0.4),
             mix(p.ink, p.accent, 0.35).opacity(0.7),
+            marker,
             mo.on,
         ))
         .children(items);
@@ -915,11 +966,18 @@ pub(crate) fn render(
         .flex_col()
         .w(px(geometry.bounds.width))
         .h(px(geometry.bounds.height))
-        .bg(if glass_on && nav_glass.is_some() { gpui::transparent_black() } else { bg })
+        .bg(if lens.is_some() { gpui::transparent_black() } else { bg })
         .overflow_hidden();
-    container.style().corner_radii = geometry.outer_radii.to_gpui_refinement();
+    let radii = if lens.is_some() {
+        crate::metrics::ShellCornerRadii::all(crate::side_menu::GLASS_NAV_RADIUS)
+    } else {
+        geometry.outer_radii
+    };
+    container.style().corner_radii = radii.to_gpui_refinement();
     if let Some(shadow) = shadow {
         container = container.shadow(vec![shadow]);
+    } else if lens.is_some() && let Some(theme) = theme {
+        container = container.shadow(theme.palette.glass_shadow.clone());
     }
     if let Some(layer) = skin {
         container = container.child(
@@ -927,12 +985,9 @@ pub(crate) fn render(
                 .layer(layer),
         );
     }
-    if glass_on && let Some(glass) = nav_glass {
-        container = container.child(
-            twilight_ui::LiquidGlassBox::new().surface(glass.clone()).fallback_bg(bg).absolute().inset_0().size_full(),
-        );
-    }
-    if profile.navigation.right_border_px > 0. {
+    if let Some(lens) = lens {
+        container = container.child(lens);
+    } else if profile.navigation.right_border_px > 0. {
         container = container.border_r(px(profile.navigation.right_border_px)).border_color(p.hair);
     }
     if show_brand {

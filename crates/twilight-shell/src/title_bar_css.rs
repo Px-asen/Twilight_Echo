@@ -18,7 +18,18 @@ pub(super) struct Root {
 }
 impl RenderOnce for Root {
     fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
-        let root = surface(self.element, "div", &self.classes);
+        let mut root = surface(self.element, "div", &self.classes);
+        if self.classes.contains(&"title-bar-liquid") {
+            // The lens has already lifted or darkened the wallpaper. Its buttons
+            // need the foreground for that lens, not the raw wallpaper sample.
+            let dark = self.theme.as_ref().is_some_and(|t| {
+                t.tone == twilight_theme::ThemeTone::Dark || t.liquid_glass.over_light
+            });
+            root = root.prepare(move |el, node, _, _| {
+                node.inline.insert("--te-lg-context-label".into(), if dark { "#ffffff" } else { "#171719" }.into());
+                el
+            });
+        }
         if current(w, cx).is_some() {
             return root;
         }
@@ -73,8 +84,21 @@ pub(super) fn surface<E: Element + Styled>(
     tag: &str,
     classes: &[&str],
 ) -> NativeStyleScope<E> {
+    surface_with_ink(element, tag, classes, None)
+}
+pub(super) fn surface_with_ink<E: Element + Styled>(
+    element: E,
+    tag: &str,
+    classes: &[&str],
+    light: Option<bool>,
+) -> NativeStyleScope<E> {
     let name = format!("titlebar-box-{}", classes.first().copied().unwrap_or(tag));
-    scope(element, semantic(tag, classes))
+    let mut node = semantic(tag, classes);
+    if let Some(light) = light {
+        // Only inline custom properties enter the inherited var() table.
+        node = node.inline("--te-shell-control-text", if light { "#ffffff" } else { "#151925" });
+    }
+    scope(element, node)
         .resolve_style(|element, style, w, _| extra(element, style, w))
         .observe_bounds(move |bounds, w, cx| {
             twilight_ui::audit::record(

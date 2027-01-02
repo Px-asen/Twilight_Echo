@@ -1143,6 +1143,34 @@ pub fn render_side_menu_with_theme(
     render_menu_controls_with_widgets(model, geometry, actions, theme, nav_glass, None, None, None, None)
 }
 
+pub(super) const GLASS_NAV_RADIUS: f32 = 18.0;
+
+pub(super) fn navigation_glass(
+    theme: &ActiveThemeState,
+    layer: &twilight_ui::ResolvedAppearanceLayer,
+    surface: Option<&Arc<twilight_gpu_fx::LiquidGlassSurface>>,
+) -> (Option<twilight_ui::LiquidGlassBox>, Option<twilight_ui::LiquidGlassBox>) {
+    let enabled = theme.surface_material != twilight_theme::SurfaceMaterial::Transparent;
+    let panel = layer.uses_liquid_glass(enabled && theme.liquid_glass.full_navigation_enabled);
+    if !panel && !layer.uses_liquid_glass(enabled && theme.liquid_glass.navigation_enabled) {
+        return (None, None);
+    }
+    let params = ActiveThemeState::chrome_glass_params(
+        Some(theme), theme.material_tone(), true, Some(&layer.raw.material),
+    );
+    let mut lens = twilight_ui::LiquidGlassBox::floating("sidebar-lens", px(GLASS_NAV_RADIUS))
+        .params(params)
+        .box_shadows(Vec::new());
+    if let Some(surface) = surface {
+        lens = lens.surface(surface.clone());
+    }
+    if panel {
+        (Some(lens.absolute().inset_0().size_full()), None)
+    } else {
+        (None, Some(lens))
+    }
+}
+
 pub(crate) fn render_menu_controls_with_widgets(
     model: &ShellViewModel,
     geometry: &SideMenuGeometry,
@@ -1161,7 +1189,8 @@ pub(crate) fn render_menu_controls_with_widgets(
 
     let mut row_scale = 1.0f32;
     let mut icon_scale_factor = 1.0f32;
-    let mut nav_glass_enabled = false;
+    let mut lens = None;
+    let mut marker = None;
     let mut show_brand = model.show_navigation_brand;
     let mut nav_shadow = None;
     let mut nav_skin = None;
@@ -1195,8 +1224,10 @@ pub(crate) fn render_menu_controls_with_widgets(
         if nav_layer.skin_enabled {
             nav_skin = Some(nav_layer.clone());
         }
-        nav_glass_enabled = th.liquid_glass.navigation_enabled
-            || nav_layer.material_mode == twilight_theme::ComponentMaterialMode::LiquidGlass;
+        (lens, marker) = navigation_glass(th, &nav_layer, nav_glass);
+        if marker.is_some() && nav_layer.body_fill.is_none() && !nav_layer.skin_enabled {
+            bg = th.tokens.color("surface.card").opacity(0.54);
+        }
 
         if let Some(nav_modes) = &th.runtime.modes.navigation {
             if let Some(sc) = nav_modes.icon_scale {
@@ -1211,10 +1242,11 @@ pub(crate) fn render_menu_controls_with_widgets(
             }
         }
     }
+    let nav_glass_enabled = lens.is_some();
     let rack=model.preset_id==BuiltInThemePresetId::StudioSplit && !rail;
     let tile=model.preset_id==BuiltInThemePresetId::NeonGradient && !rail;
     let stock=theme.is_some_and(|t|matches!(t.selection,twilight_theme::ThemeSelection::Builtin{..}) && t.workshop_runtime.is_none());
-    if stock && !nav_glass_enabled { match model.preset_id {
+    if stock && !nav_glass_enabled && marker.is_none() { match model.preset_id {
         BuiltInThemePresetId::NeonGradient|BuiltInThemePresetId::ObsidianGlass=>bg=gpui::rgba(0).into(),
         BuiltInThemePresetId::AuroraReference if model.theme_mode==ThemeMode::Dark=>bg=gpui::rgba(0x191920f5).into(),
         BuiltInThemePresetId::PaperLight|BuiltInThemePresetId::ZenMinimal if model.theme_mode==ThemeMode::Light=>bg=gpui::rgb(0xfafbfd).into(),
@@ -1379,6 +1411,7 @@ pub(crate) fn render_menu_controls_with_widgets(
         .id("side-menu-nav").child(crate::navigation_marker::NavigationMarker {
             row: target, group: active_group, page: model.active_page_id.clone(), full_motion: model.bar_motion_ms > 120,
             fill: active_bg, radius: profile.navigation.item_radius_px,
+            glass: marker.map(|lens| (lens, accent.opacity(0.16))),
         }).children(items);
     let mut bottom_pad = 12.0f32.max(geometry.clearance.side_menu_tools_clearance);
     let mut measure = None;
@@ -1480,34 +1513,26 @@ pub(crate) fn render_menu_controls_with_widgets(
         .flex_col()
         .w(px(geometry.bounds.width))
         .h(px(geometry.bounds.height))
-        .bg(if nav_glass_enabled && nav_glass.is_some() {
+        .bg(if nav_glass_enabled {
             rgba(0x00000000).into()
         } else {
             bg
         })
         .overflow_hidden();
 
-    container.style().corner_radii = geometry.outer_radii.to_gpui_refinement();
+    let radii = if nav_glass_enabled { ShellCornerRadii::all(GLASS_NAV_RADIUS) } else { geometry.outer_radii };
+    container.style().corner_radii = radii.to_gpui_refinement();
 
     if let Some(shadow) = nav_shadow {
         container = container.shadow(vec![shadow]);
+    } else if nav_glass_enabled && let Some(theme) = theme {
+        container = container.shadow(theme.palette.glass_shadow.clone());
     }
     if let Some(layer) = nav_skin { container=container.child(twilight_ui::appearance_skin::AppearanceSkin::new(twilight_theme::AppearanceLayerScope::Navigation).layer(layer)); }
 
-    if nav_glass_enabled {
-        if let Some(glass) = nav_glass {
-            container = container.child(
-                twilight_ui::LiquidGlassBox::new()
-                    .surface(glass.clone())
-                    .fallback_bg(bg)
-                    .absolute()
-                    .inset_0()
-                    .size_full(),
-            );
-        }
-    }
-
-    if profile.navigation.right_border_px > 0.0 {
+    if let Some(lens) = lens {
+        container = container.child(lens);
+    } else if profile.navigation.right_border_px > 0.0 {
         container = container
             .border_r(px(profile.navigation.right_border_px))
             .border_color(hairline);

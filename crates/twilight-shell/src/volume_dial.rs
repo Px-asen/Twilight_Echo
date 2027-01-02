@@ -144,32 +144,34 @@ impl RenderOnce for Dial {
             actions,
             interaction,
         } = self;
-        let palette = cx
-            .try_global::<twilight_ui::ActiveThemeState>()
-            .map(|s| &s.palette);
+        let theme = twilight_ui::ActiveThemeState::for_window(window, cx);
+        let glass = theme.map_or(glass, twilight_ui::ActiveThemeState::floating_controls_glass);
+        let palette = theme.map(|s| &s.palette);
         let primary: Hsla = rgb(0x6366f1).into();
         let bg = if glass {
-            rgb(0x151a24).into()
+            Hsla::transparent_black()
         } else if dark {
             rgba(0x101010f0).into()
         } else {
             palette.map_or_else(|| rgb(0xffffff).into(), |p| p.card_bg)
         };
         let border: Hsla = if glass {
-            rgb(0x303848).into()
+            Hsla::transparent_black()
         } else if dark {
             rgba(0xffffff1a).into()
         } else {
             rgb(0xe2e8f0).into()
         };
-        let value_ink: Hsla = if dark {
+        let value_ink: Hsla = if glass {
+            if dark { Hsla::white() } else { rgb(0x171719).into() }
+        } else if dark {
             rgba(0x94a3b8c2).into()
-        } else if glass {
-            rgb(0xd8dee8).into()
         } else {
             rgb(0x888888).into()
         };
-        let soft = if dark || glass {
+        let soft = if glass {
+            value_ink.opacity(0.24)
+        } else if dark {
             rgba(0xffffff38).into()
         } else {
             accent.opacity(0.18)
@@ -178,6 +180,7 @@ impl RenderOnce for Dial {
         let track_paint = interaction.volume_track_bounds.clone();
         let track_down = track_paint.clone();
         let dragging = interaction.volume_dragging.clone();
+        let held = glass && *dragging.lock().unwrap();
         let keys = actions.clone();
         let down = actions.clone();
         let focus = window
@@ -223,6 +226,7 @@ impl RenderOnce for Dial {
                 pointer_focus.focus(window, cx);
                 if let Some(b) = *track_down.lock().unwrap() {
                     *dragging.lock().unwrap() = true;
+                    window.refresh();
                     down.dispatch(&ShellAction::SetVolume(volume_from_vertical_pointer(
                         (e.position.y - b.top()).as_f32(),
                     )));
@@ -259,7 +263,10 @@ impl RenderOnce for Dial {
                             .rounded_b(px(VOLUME_SLIDER_BAR_THICKNESS_PX / 2.))
                             .bg(accent),
                     ),
-            );
+            )
+            .when(held, |d| d.child(super::player_bar::drag_lens(true, accent, soft)
+                .left(px((VOLUME_SLIDER_TRACK_WIDTH_PX - 18.) / 2.))
+                .top(px((1. - volume) * VOLUME_SLIDER_TRACK_HEIGHT_PX - 10.))));
         let offset = if glass {
             22.
         } else if dark {
@@ -310,6 +317,12 @@ impl RenderOnce for Dial {
             .border_1()
             .border_color(border)
             .shadow(vec![shadow])
+            .when(glass, |d| d.child(
+                twilight_ui::LiquidGlassBox::floating("volume-lens", px(VOLUME_DRAWER_RADIUS_PX))
+                    .box_shadows(Vec::new()).absolute().inset_0().size_full()
+                    .child(div().absolute().inset_0().rounded(px(VOLUME_DRAWER_RADIUS_PX))
+                        .bg(if dark { rgba(0x10111640) } else { rgba(0xffffff40) }))
+            ))
             .child(audit("volume-drawer"))
             .child(track)
             .child(

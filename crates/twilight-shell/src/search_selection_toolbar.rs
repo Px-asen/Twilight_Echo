@@ -180,6 +180,13 @@ pub(super) fn render(
         w,
     );
     element
+        .when(twilight_ui::ActiveThemeState::for_window(w, cx)
+            .is_some_and(twilight_ui::ActiveThemeState::floating_controls_glass), |bar| {
+            bar.relative().bg(gpui::transparent_black()).child(
+                twilight_ui::LiquidGlassBox::reading_panel("selection-lens", px(12.))
+                    .absolute().inset_0().size_full().box_shadows(Vec::new())
+            )
+        })
         .when(
             css.properties
                 .get("border-top-width")

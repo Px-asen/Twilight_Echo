@@ -212,7 +212,7 @@ impl RenderOnce for Console {
             .flex_col()
             .w(px(width))
             .h(px(self.bounds.height))
-            .bg(twilight_ui::nova::paper(p.page))
+            .bg(twilight_ui::nova::page_paper(p.page, w, cx))
             .overflow_hidden()
             .shadow(vec![BoxShadow {
                 color: gpui::black().opacity(if p.dark { 0.42 } else { 0.09 }),
