@@ -24,6 +24,7 @@ pub mod local_record;
 pub mod locale;
 pub mod lyric_text;
 pub mod tracked_glyphs;
+pub mod marquee;
 pub mod liquid_environment;
 mod icons_prime_data;
 pub mod overlays;

@@ -8,16 +8,17 @@ use super::home_shelves_css::{Painted, Pose};
 use chrono::{Datelike, NaiveDate};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Bounds, Canvas, Div, FontFeatures, FontWeight, Hsla,
-    Pixels, Rgba, Window, canvas, div, fill, point, px, size,
+    AnyElement, App, Bounds, Canvas, Div, ElementId, Entity, FontFeatures, FontWeight, Hsla,
+    Pixels, Rgba, SharedString, Window, canvas, div, fill, point, px, size,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::f32::consts::{PI, TAU};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use twilight_gpu_fx::color::{oklab_to_gamut_srgb, srgb_to_oklab};
+use twilight_ui::marquee::{FADE_LEFT, GAP, Strip};
 use twilight_ui::resolve_image_source;
 pub use twilight_shell::echo::*;
 pub use super::folder_echo::jacket;
@@ -532,6 +533,101 @@ pub fn posed(el: impl IntoElement, scale: f32, x: f32, y: f32) -> AnyElement {
     Painted { child: el, pose: Rc::new(Cell::new(Pose { scale: scale.max(0.01), x, y })) }.into_any_element()
 }
 
+/// Reading speed of a rolling label, in pixels a second, and the rest before each lap.
+const ROLL_SPEED: f32 = 40.;
+const ROLL_REST: f32 = 0.7;
+
+/// How far a rolling label has travelled `t` seconds after the pointer arrived.
+fn roll_at(t: f32, lap: f32) -> f32 {
+    ((t.max(0.) % (ROLL_REST + lap / ROLL_SPEED)) - ROLL_REST).max(0.) * ROLL_SPEED
+}
+
+/// Where it is on the way back to rest, `k` running from 1 to 0: over the shorter way round.
+fn roll_back(from: f32, lap: f32, k: f32) -> f32 {
+    if from * 2. > lap { lap - (lap - from) * k } else { from * k }
+}
+
+#[derive(Default)]
+struct Roll {
+    text: SharedString,
+    /// The line is wider than its box, as measured last frame.
+    over: bool,
+    since: Option<Instant>,
+    /// Travel when the pointer left, and travel painted last.
+    left: f32,
+    shown: f32,
+}
+
+/// One line that ends in an ellipsis at rest and rolls through its full text while its owner is
+/// hovered. Type comes from the parent; lines that fit never move.
+pub fn roll(id: impl Into<ElementId>, text: impl Into<SharedString>, state: &Entity<Hover>, hv: f32, mo: &Mo, w: &mut Window, cx: &mut App) -> Div {
+    let text: SharedString = text.into();
+    let still = div().w_full().min_w_0().truncate().child(text.clone());
+    let line = div().relative().w_full().min_w_0();
+    let hovered = state.read(cx).to > 0.5;
+    let roll = w.use_keyed_state(id, cx, |_, _| Rc::new(RefCell::new(Roll::default()))).read(cx).clone();
+    if !mo.on || (!hovered && hv <= 0.) {
+        *roll.borrow_mut() = Roll::default();
+        return line.child(still);
+    }
+    let rolling = {
+        let mut r = roll.borrow_mut();
+        if r.text != text {
+            *r = Roll { text: text.clone(), ..Default::default() };
+        }
+        r.over
+    };
+    let strip = canvas(
+        move |b, w, cx| {
+            let style = w.text_style();
+            let font_size = style.font_size.to_pixels(w.rem_size());
+            // Shaping takes a single line, and tags do carry line breaks.
+            let shown = if text.contains(['\n', '\r']) { text.replace(['\n', '\r'], " ").into() } else { text.clone() };
+            let line = w.text_system().layout_line(shown.clone(), font_size, &[style.to_run(shown.len())], None);
+            let lap = line.width.as_f32() + GAP;
+            let mut r = roll.borrow_mut();
+            r.over = line.width > b.size.width + px(0.5);
+            if !r.over {
+                r.since = None;
+                (r.left, r.shown) = (0., 0.);
+            } else if hovered {
+                let now = Instant::now();
+                // Coming back before it has settled, it carries on from where it is.
+                let ahead = if r.shown > 0. { ROLL_REST + r.shown / ROLL_SPEED } else { 0. };
+                let since = *r.since.get_or_insert_with(|| now.checked_sub(Duration::from_secs_f32(ahead)).unwrap_or(now));
+                r.shown = roll_at((now - since).as_secs_f32(), lap);
+                r.left = r.shown;
+                w.request_animation_frame();
+            } else {
+                r.since = None;
+                r.shown = roll_back(r.left, lap, hv);
+            }
+            if cx.has_global::<twilight_ui::audit::NativeUiAudit>() {
+                let values = &mut cx.global_mut::<twilight_ui::audit::NativeUiAudit>().values;
+                values.insert(format!("roll-{shown}"), format!("{{\"over\":{},\"x\":{},\"lap\":{lap}}}", r.over, r.shown));
+            }
+            Strip {
+                line,
+                font_size,
+                line_height: style.line_height_in_pixels(w.rem_size()),
+                ink: style.color,
+                x: -r.shown,
+                left: r.shown.min(lap - r.shown).clamp(0., FADE_LEFT),
+                over: r.over,
+            }
+        },
+        move |b, strip, w, _| {
+            if rolling {
+                strip.paint(b, w);
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+    .size_full();
+    line.child(still.when(rolling, |d| d.invisible())).child(strip)
+}
+
 /// Fade and lift entrance.
 pub fn rise<E: Styled + IntoElement>(el: E, k: f32, dist: f32) -> AnyElement {
     if k >= 1. {
@@ -804,4 +900,29 @@ pub fn dots_mark(color: Hsla, side: f32) -> Canvas<()> {
     )
     .w(px(side))
     .h(px(side))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rolling_label_rests_reads_through_and_starts_over() {
+        let lap = 200.;
+        let trip = ROLL_REST + lap / ROLL_SPEED;
+        assert_eq!(roll_at(0., lap), 0.);
+        assert_eq!(roll_at(ROLL_REST, lap), 0.);
+        assert!((roll_at(ROLL_REST + 1., lap) - ROLL_SPEED).abs() < 0.01);
+        assert!((roll_at(trip - 0.01, lap) - lap).abs() < 1.);
+        assert_eq!(roll_at(trip + 0.1, lap), 0.);
+    }
+
+    #[test]
+    fn a_rolling_label_settles_the_short_way_round() {
+        assert_eq!(roll_back(60., 200., 1.), 60.);
+        assert_eq!(roll_back(60., 200., 0.), 0.);
+        assert_eq!(roll_back(150., 200., 1.), 150.);
+        // A whole lap looks the same as none.
+        assert_eq!(roll_back(150., 200., 0.), 200.);
+    }
 }

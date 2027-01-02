@@ -1366,8 +1366,8 @@ impl LocalPagesView {
                 .w(px(side))
                 .flex()
                 .flex_col()
-                .child(hei(14., FontWeight::MEDIUM).line_height(px(20.)).truncate().text_color(if is_current { tn.accent } else { k.ink }).child(t.title.clone()))
-                .child(hei(12.5, FontWeight::MEDIUM).line_height(px(18.)).truncate().text_color(k.mute).child(t.artist.clone()));
+                .child(hei(14., FontWeight::MEDIUM).line_height(px(20.)).text_color(if is_current { tn.accent } else { k.ink }).child(roll(SharedString::from(format!("echo-roll-fresh-title-{i}")), t.title.clone(), &state, hv, mo, w, cx)))
+                .child(hei(12.5, FontWeight::MEDIUM).line_height(px(18.)).text_color(k.mute).child(roll(SharedString::from(format!("echo-roll-fresh-artist-{i}")), t.artist.clone(), &state, hv, mo, w, cx)));
             let act = self.actions.clone();
             let id = t.id.clone();
             let tile = div()
@@ -1608,8 +1608,8 @@ impl LocalPagesView {
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .child(hei(14., FontWeight::MEDIUM).line_height(px(20.)).truncate().text_color(if current { tn.accent } else { k.ink }).child(r.title.clone()))
-                        .child(hei(12.5, FontWeight::MEDIUM).line_height(px(18.)).truncate().text_color(k.mute).child(r.artist.clone())),
+                        .child(hei(14., FontWeight::MEDIUM).line_height(px(20.)).text_color(if current { tn.accent } else { k.ink }).child(roll(SharedString::from(format!("echo-roll-rank-title-{i}")), r.title.clone(), &states[i], hv, mo, w, cx)))
+                        .child(hei(12.5, FontWeight::MEDIUM).line_height(px(18.)).text_color(k.mute).child(roll(SharedString::from(format!("echo-roll-rank-artist-{i}")), r.artist.clone(), &states[i], hv, mo, w, cx))),
                 )
                 .child(figure(12.5, FontWeight::MEDIUM).flex_shrink_0().text_color(mix(k.mute, k.ink, hv)).child(duration_words(r.seconds / 60., en)));
             list = list.child(rise(row, rk, 16.));
