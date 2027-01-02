@@ -551,11 +551,7 @@ fn render_routed_page_inner(
     if snap.nova_studio_shown()
         && let Some(v) = &snap.nova_studio
     {
-        return div()
-            .size_full()
-            .min_h_0()
-            .pb(px(geom.player_bar.bottom_clearance_px))
-            .child(v.clone())
+        return crate::nova_studio::NovaStudio::in_shell(v.clone(), geom.player_bar.bottom_clearance_px)
             .into_any_element();
     }
 

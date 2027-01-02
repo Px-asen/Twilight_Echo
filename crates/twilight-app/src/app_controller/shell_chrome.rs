@@ -1,6 +1,38 @@
 use super::*;
 
 impl TwilightDesktopApp {
+    // The Studio is a foreground tool. Refresh only the live wallpaper while
+    // dragging; rebuilding playback and navigation for every tick is expensive.
+    pub(super) fn sync_studio_wallpaper(&mut self, cx: &mut Context<Self>) {
+        let page = if self.shell.read(cx).model.active_page_id.starts_with("streaming")
+            || self.shell.read(cx).model.active_page_id == "login" {
+            twilight_theme::AppBackgroundPage::Streaming
+        } else {
+            twilight_theme::AppBackgroundPage::Local
+        };
+        let theme = cx.global::<ActiveThemeState>();
+        let b = theme.resolved_page_background(Some(page));
+        let picture = b.has_image.then(|| {
+            theme.native_asset_url(&b.background.image).or_else(|| {
+                background_assets::pref_path(self.runtime.as_ref()?, &b.background.image)
+                    .map(|p| p.to_string_lossy().into_owned())
+            })
+        }).flatten();
+        let color = b.color_override.then(|| if theme.tone == ThemeTone::Dark {
+            b.background.dark
+        } else {
+            b.background.light
+        });
+        let bitmap = self.decode_cached_wallpaper(picture.as_deref());
+        self.shell.update(cx, |sh, cx| {
+            sh.background_image = picture;
+            sh.background_bitmap = bitmap;
+            sh.background_color = color;
+            sh.background_effect = b.effect;
+            cx.notify();
+        });
+    }
+
     pub(crate) fn sync_shell_chrome(&mut self, cx: &mut Context<Self>) {
         let locale = self
             .runtime

@@ -1175,6 +1175,8 @@ struct Seg {
 fn segmented(k: &Kit, f: &Frame, id: String, items: Vec<Seg>, chosen: Option<usize>, w: &mut Window, cx: &mut App) -> Div {
     let n = items.len().max(1) as f32;
     let at = glide(format!("{id}-nova-seg"), chosen.unwrap_or(0) as f32, 0.42, f, w, cx);
+    let moving = f.motion && !f.soft && chosen.is_some_and(|i| (at - i as f32).abs() > 0.001)
+        && crate::ActiveThemeState::for_window(w, cx).is_some_and(crate::ActiveThemeState::floating_controls_glass);
     let shown = glide(format!("{id}-nova-seg-on"), if chosen.is_some() { 1. } else { 0. }, 0.3, f, w, cx);
     let plate = if k.dark { white().opacity(0.13) } else { white() };
     let mut row = div().relative().flex().w_full().child(
@@ -1185,7 +1187,9 @@ fn segmented(k: &Kit, f: &Frame, id: String, items: Vec<Seg>, chosen: Option<usi
             .left(gpui::relative(at / n))
             .w(gpui::relative(1. / n))
             .rounded_full()
-            .bg(plate)
+            .when(!moving, |d| d.bg(plate))
+            .when(moving, |d| d.child(crate::LiquidGlassBox::floating(format!("{id}-moving"), px(16.))
+                .follow_pointer(false).box_shadows(Vec::new()).absolute().inset_0().size_full()))
             .shadow(plate_shadow(k.dark))
             .opacity(shown),
     );
@@ -1760,7 +1764,12 @@ impl AudioWorkspaceView {
         let dark = pal.is_dark;
         let tier = crate::control_clock::policy(window, cx);
         let f = frame(&self.id, index, field(page, dark), tier, window, cx);
-        let k = kit(&pal, page);
+        let wallpaper = crate::ActiveThemeState::nova_wallpaper(window, cx).is_some();
+        let mut k = kit(&pal, page);
+        if wallpaper {
+            // The page paper is transparent here. Give readings their own contrast.
+            k.card = Hsla { a: 0.88, ..pal.card_bg };
+        }
         let compact = window.viewport_size().width.as_f32() < 1000.;
         let facts = self.nova_facts(locale);
 
@@ -1771,7 +1780,8 @@ impl AudioWorkspaceView {
         });
         let live = motif::Live::gather(model, spectrum.as_ref());
 
-        let bar = self.nova_bar(&f, &k, locale, window, cx);
+        let bar = self.nova_bar(&f, &k, locale, window, cx)
+            .when(wallpaper, |bar| bar.bg(k.card).rounded(crate::nova::rad(24.)).p(px(4.)));
         let hero = self.nova_hero(&f, page, dark, compact, locale, &facts, live, window, cx);
         let open_sig = model.open_dropdown.as_deref() == Some("signal-path");
         let sig_frame = reveal(format!("{}-nova-sig", self.id), open_sig, &f, window, cx);
@@ -1811,7 +1821,7 @@ impl AudioWorkspaceView {
 
         // The theme's app surface may already be translucent, so the look's sheet scales its own
         // alpha once rather than through `paper`, which would square it.
-        let paper = pal.bg.opacity(crate::nova::sheet());
+        let paper = crate::nova::page_paper(pal.bg, window, cx);
         let mut root = div().id(self.id.clone()).size_full().overflow_y_scroll().bg(paper).font_family(crate::nova::hei()).child(column);
         use gpui::Refineable as _;
         root.style().refine(&self.style);

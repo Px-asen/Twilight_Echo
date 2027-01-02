@@ -17,11 +17,18 @@ pub fn run_motion_tour(dir: PathBuf) -> anyhow::Result<()> {
     let mut args = std::env::args_os().skip(2);
     let mode = args.next();
     let mode = mode.as_deref().unwrap_or_default();
+    let player_glass = if mode == "--glass" {
+        Some(true)
+    } else if mode == "--plain" {
+        Some(false)
+    } else {
+        None
+    };
     anyhow::ensure!(
-        (mode.is_empty() || mode == "--audio" || mode == "--audio-focus" || mode == "--audio-open"
+        (mode.is_empty() || player_glass.is_some() || mode == "--audio" || mode == "--audio-focus" || mode == "--audio-open"
             || mode == "--audio-hint" || mode == "--file-covers" || mode == "--hidden-lyrics")
             && args.next().is_none(),
-        "expected <new-directory> [--file-covers | --audio | --audio-focus | --audio-open | --audio-hint | --hidden-lyrics]"
+        "expected <new-directory> [--glass | --plain | --file-covers | --audio | --audio-focus | --audio-open | --audio-hint | --hidden-lyrics]"
     );
     fs::create_dir(&dir)?;
     if mode == "--hidden-lyrics" {
@@ -69,7 +76,7 @@ pub fn run_motion_tour(dir: PathBuf) -> anyhow::Result<()> {
             .expect("motion tour window");
         cx.activate(true);
         cx.spawn(async move |cx| {
-            let result = measure(handle, cx, &dir).await.and_then(|mut report| {
+            let result = measure(handle, cx, &dir, player_glass).await.and_then(|mut report| {
                 report["coverSource"] = json!(if file_covers { "file" } else { "embedded" });
                 fs::write(destination, serde_json::to_vec_pretty(&report)?)?;
                 Ok(())
@@ -90,11 +97,15 @@ pub fn run_motion_tour(dir: PathBuf) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn measure(handle: MainWindow, cx: &mut AsyncApp, dir: &Path) -> anyhow::Result<Value> {
+async fn measure(handle: MainWindow, cx: &mut AsyncApp, dir: &Path, player_glass: Option<bool>) -> anyhow::Result<Value> {
     handle.update(cx, |app, win, cx| {
         app.apply_tour_scene(TourSceneId::HomeDark, win, cx);
         app.shell.update(cx, |shell, cx| {
             shell.model.playback.is_playing = false;
+            if let Some(enabled) = player_glass {
+                shell.model.player_bar_materials = None;
+                shell.model.liquid_glass_chrome = enabled;
+            }
             cx.notify();
         });
         app.sync_home_playback(cx);
@@ -130,6 +141,9 @@ async fn measure(handle: MainWindow, cx: &mut AsyncApp, dir: &Path) -> anyhow::R
         ("reopen-player", 1200),
         ("return-home", 1200),
     ] {
+        if player_glass.is_some() && !matches!(name, "home-idle" | "home-scroll") {
+            break;
+        }
         let mut journal = matches!(name, "open-player" | "reopen-player" | "close-player" | "resize" | "home-scroll" | "home-playing")
             .then(|| cx.update(|cx| cx.foreground_journal().collector()));
         let (before, initial, mut focused, initial_theme) = handle.update(cx, |app, win, cx| {
@@ -251,6 +265,16 @@ async fn measure(handle: MainWindow, cx: &mut AsyncApp, dir: &Path) -> anyhow::R
     }
     report["complete"] = json!(phases.iter().all(|p| p["complete"] == true));
     report["phases"] = Value::Array(phases);
+    if let Some(enabled) = player_glass {
+        let matched = handle.update(cx, |app, _, cx| {
+            let model = &app.shell.read(cx).model;
+            model.window.has_player_bar && model.player_bar_mode == PlayerBarMode::Standard
+                && model.player_bar_materials.is_none() && model.liquid_glass_chrome == enabled
+        })?;
+        anyhow::ensure!(matched, "standard player material changed during sampling");
+        report["playerGlass"] = json!(enabled);
+        return Ok(report);
+    }
     #[cfg(target_os = "windows")]
     {
         report["windows"] = check_windows(handle, cx, dir).await?;

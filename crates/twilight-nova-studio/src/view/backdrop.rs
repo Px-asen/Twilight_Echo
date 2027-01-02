@@ -13,20 +13,15 @@ const SCOPES: [(Option<AppBackgroundPage>, &str); 5] = [
     (Some(AppBackgroundPage::Player), "播放页"),
 ];
 
-/// A wallpaper filling its parent, panned and zoomed like the real backdrop, with the
-/// brightness and dimming laid over it.
-fn wallpaper(src: &str, fx: &AppBackgroundEffect) -> Div {
+/// Match the window's image alpha without tinting the controls above it.
+fn wallpaper(src: &str, fx: &AppBackgroundEffect, ground: Hsla) -> Div {
     let k = fx.scale.max(1.) as f32;
     let (ox, oy) = ((fx.position_x / 100.) as f32, (fx.position_y / 100.) as f32);
-    let shade = if fx.brightness < 100. {
-        hex(0x000000).opacity(((100. - fx.brightness) / 100. * 0.9) as f32)
-    } else {
-        white().opacity(((fx.brightness - 100.) / 100. * 0.7) as f32)
-    };
     div()
         .absolute()
         .inset_0()
         .overflow_hidden()
+        .bg(ground)
         .child(
             gpui::img(resolve_image_source(src))
                 .absolute()
@@ -34,10 +29,9 @@ fn wallpaper(src: &str, fx: &AppBackgroundEffect) -> Div {
                 .h(gpui::relative(k))
                 .left(gpui::relative(-(k - 1.) * ox))
                 .top(gpui::relative(-(k - 1.) * oy))
+                .opacity((fx.opacity / 100.) as f32)
                 .object_fit(gpui::ObjectFit::Cover),
         )
-        .child(div().absolute().inset_0().bg(shade))
-        .child(div().absolute().inset_0().bg(hex(0x000000).opacity((fx.dim / 100.) as f32)))
 }
 
 impl NovaStudio {
@@ -122,7 +116,7 @@ impl NovaStudio {
                 Rc::new(|s: &mut NovaStudio, v: AppBackgroundKind, cx: &mut Context<NovaStudio>| s.set_bg_kind(v, cx)),
                 cx,
             );
-            top.push(row(p, "背景", "纯色和图片都铺在纸面下面，纸面越透明透出得越多。", kind).into_any_element());
+            top.push(row(p, "背景", "图片铺满整个窗口。", kind).into_any_element());
         }
 
         let mut col = div().w_full().flex().flex_col().gap(px(12.)).child(stack(p, top));
@@ -133,28 +127,24 @@ impl NovaStudio {
                 Rc::new(move |x: &mut Snap, v: f32| NovaStudio::set_effect(x, scope, |e| f(e, v)))
             };
             let pct = |v: f32| format!("{v:.0}%");
+            use twilight_theme::BackgroundTextTone as Tone;
+            let tone = self.segmented(
+                "bg-ink", p, fx.text_tone,
+                &[(Tone::Theme, "自动"), (Tone::Light, "浅色"), (Tone::Dark, "深色")],
+                Rc::new(move |s: &mut NovaStudio, tone, cx: &mut Context<NovaStudio>| {
+                    s.edit_all(true, |x| NovaStudio::set_effect(x, scope, |e| e.text_tone = tone), cx)
+                }),
+                cx,
+            );
             let knobs = vec![
                 row(
                     p,
-                    "模糊",
-                    "把壁纸揉开，文字压在上面更好认。",
-                    self.knob("bg-blur", p, fx.blur as f32, (0., 30.), 0., 1., |v| format!("{v:.0}px"), false, set(|e, v| e.blur = v as f64), compact, window, cx),
+                    "壁纸不透明度",
+                    "0% 仅显示主题底色，100% 显示原图。",
+                    self.knob("bg-opacity", p, fx.opacity as f32, (0., 100.), AppBackgroundEffect::default().opacity as f32, 1., pct, false, set(|e, v| e.opacity = v as f64), compact, window, cx),
                 )
                 .into_any_element(),
-                row(
-                    p,
-                    "亮度",
-                    "整张壁纸调亮或调暗。",
-                    self.knob("bg-bright", p, fx.brightness as f32, (50., 120.), 100., 1., pct, false, set(|e, v| e.brightness = v as f64), compact, window, cx),
-                )
-                .into_any_element(),
-                row(
-                    p,
-                    "暗化",
-                    "在壁纸上盖一层黑，深色主题下更沉稳。",
-                    self.knob("bg-dim", p, fx.dim as f32, (0., 80.), 0., 1., pct, false, set(|e, v| e.dim = v as f64), compact, window, cx),
-                )
-                .into_any_element(),
+                row(p, "壁纸上的文字", "自动模式按文字所在区域的明暗选色。", tone).into_any_element(),
                 row(
                     p,
                     "缩放",
@@ -188,18 +178,13 @@ impl NovaStudio {
             col = col.child(group_label(p, "底色")).child(stack(p, rows));
         }
 
-        // The paper on top.
-        let d = NovaLook::default();
-        let sheet = self.slider("sheet", p, self.look.sheet, r::SHEET, d.sheet, |v| format!("{:.0}%", v * 100.), false, |l, v| l.sheet = v, compact, window, cx);
-        let shows = crate::custom_background(&self.bg);
-        let note = if shows && self.look.sheet > 0.97 {
-            "纸面现在完全不透明，背景被盖住了。往左拖一些就能透出来。"
-        } else {
-            "低于 100% 时，页面会透出下面的壁纸或底色。"
-        };
-        col = col
-            .child(group_label(p, "纸面"))
-            .child(stack(p, vec![row(p, "纸面不透明度", note, sheet).into_any_element(), self.composite(p, &pair, explicit_color, src.as_deref(), &fx).into_any_element()]));
+        if !follows && explicit_color {
+            let sheet = self.slider("sheet", p, self.look.sheet, r::SHEET, NovaLook::default().sheet, |v| format!("{:.0}%", v * 100.), false, |l, v| l.sheet = v, compact, window, cx);
+            col = col.child(stack(p, vec![
+                row(p, "纸面不透明度", "100% 时完全遮住底色。", sheet).into_any_element(),
+                self.composite(p, &pair).into_any_element(),
+            ]));
+        }
         col.into_any_element()
     }
 
@@ -220,7 +205,7 @@ impl NovaStudio {
         match src {
             Some(src) => {
                 pad = pad
-                    .child(wallpaper(src, fx))
+                    .child(wallpaper(src, fx, p.page))
                     .child(div().absolute().left(gpui::relative(rx)).top_0().bottom_0().w(px(1.)).bg(white().opacity(0.45)))
                     .child(div().absolute().top(gpui::relative(ry)).left_0().right_0().h(px(1.)).bg(white().opacity(0.45)))
                     .child(
@@ -328,8 +313,8 @@ impl NovaStudio {
     }
 
     /// A miniature window: the background, a sidebar and a page printed on the current paper.
-    fn composite(&self, p: &Pal, pair: &twilight_theme::AppBackgroundColorPair, explicit_color: bool, src: Option<&str>, fx: &AppBackgroundEffect) -> Div {
-        let ground = if explicit_color { parse(if p.dark { &pair.dark } else { &pair.light }).unwrap_or(p.page) } else { p.page };
+    fn composite(&self, p: &Pal, pair: &twilight_theme::AppBackgroundColorPair) -> Div {
+        let ground = parse(if p.dark { &pair.dark } else { &pair.light }).unwrap_or(p.page);
         let line = |w: f32, o: f32| div().h(px(7.)).w(px(w)).rounded(nova::rad(3.5)).bg(p.ink.opacity(o));
         let page = div()
             .absolute()
@@ -358,10 +343,7 @@ impl NovaStudio {
             .gap(px(8.))
             .child(puck_in(self.look.puck, self.look.radius, self.look.halftone, p.ink, p.page, p.accent, 50., 14., ""))
             .children((0..3).map(|_| div().h(px(6.)).w(px(34.)).ml(px(6.)).rounded(nova::rad(3.)).bg(p.ink.opacity(0.3))));
-        let mut el = div().relative().mx(px(16.)).mb(px(14.)).h(px(176.)).rounded(nova::rad(16.)).overflow_hidden().bg(ground).border_1().border_color(p.hair);
-        if let Some(src) = src {
-            el = el.child(wallpaper(src, fx));
-        }
+        let el = div().relative().mx(px(16.)).mb(px(14.)).h(px(176.)).rounded(nova::rad(16.)).overflow_hidden().bg(ground).border_1().border_color(p.hair);
         el.child(side).child(page)
     }
 }

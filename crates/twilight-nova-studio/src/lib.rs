@@ -93,7 +93,7 @@ impl Section {
         match self {
             Section::Looks => "从一套成品外观开始，或把调好的外观存下来随时切换。",
             Section::Colour => "纸色、墨色和强调色，以及封面颜色渗进页面的程度。",
-            Section::Backdrop => "给窗口换一张壁纸或一块底色，调模糊、亮度和取景，再决定纸面透出多少。",
+            Section::Backdrop => "窗口底色、壁纸与文字颜色",
             Section::Layout => "内容区的宽度、页边距和区块间距，列表行高、封面和侧边栏的尺寸。",
             Section::Type => "标题与正文的字体、数字与西文字体，以及字号、行距和字重。",
             Section::Print => "Nova 用半色调网点印出色块和高光，可以调大小和疏密，也可以关掉。",
@@ -306,6 +306,9 @@ pub struct NovaStudio {
     pub(crate) picker_hsl: Option<gpui::Hsla>,
 }
 
+pub struct BackgroundChanged;
+impl gpui::EventEmitter<BackgroundChanged> for NovaStudio {}
+
 impl NovaStudio {
     /// The desktop owns the bar editor and its event queue. Studio only embeds
     /// its view and starts a fresh edit when the bar section is opened.
@@ -453,13 +456,14 @@ impl NovaStudio {
 
     /// Pushes the edited state into the global theme. Colour changes recompute the tokens;
     /// every other knob only republishes what the pages read each frame.
-    fn push(&self, before: &Snap, cx: &mut App) {
+    fn push(&self, before: &Snap, cx: &mut Context<Self>) {
         let look = self.look.clone();
         let recolor = before.look.paper != look.paper
             || before.look.ink != look.ink
             || before.look.accent != look.accent
             || before.look.accent_source != look.accent_source;
-        let bg = (before.bg != self.bg).then(|| self.bg.clone());
+        let background_changed = before.bg != self.bg;
+        let bg = background_changed.then(|| self.bg.clone());
         let stage = (before.stage.backdrop != self.stage.backdrop || before.stage.fluid != self.stage.fluid).then(|| {
             let mode = match self.stage.backdrop {
                 NowPlayingBackground::Fluid => "fluid",
@@ -499,6 +503,9 @@ impl NovaStudio {
                     t.publish_nova_look();
                 }
             });
+        }
+        if background_changed {
+            cx.emit(BackgroundChanged);
         }
         cx.refresh_windows();
     }
@@ -679,12 +686,7 @@ impl NovaStudio {
         let effects = pair.effects.get_or_insert_with(twilight_theme::appearance::ToneEffectPair::default);
         for e in [&mut effects.light, &mut effects.dark] {
             f(e);
-            e.blur = e.blur.clamp(0., 30.);
-            e.brightness = e.brightness.clamp(50., 120.);
-            e.dim = e.dim.clamp(0., 80.);
-            e.scale = e.scale.clamp(1., 3.);
-            e.position_x = e.position_x.clamp(0., 100.);
-            e.position_y = e.position_y.clamp(0., 100.);
+            *e = twilight_theme::appearance::normalize_background_effect(*e);
         }
         pair.customized = Some(true);
     }
@@ -701,7 +703,7 @@ impl NovaStudio {
                 let pair = scope_pair_mut(&mut s.bg, scope);
                 pair.kind = kind;
                 pair.customized = Some(kind != AppBackgroundKind::Theme);
-                if kind != AppBackgroundKind::Theme && s.look.sheet > 0.92 {
+                if kind == AppBackgroundKind::Color && s.look.sheet > 0.92 {
                     s.look.sheet = 0.8;
                 }
             },
@@ -759,13 +761,10 @@ impl NovaStudio {
                                 pair.image = handle;
                                 pair.image_palette = palette;
                                 pair.customized = Some(true);
-                                if x.look.sheet > 0.92 {
-                                    x.look.sheet = 0.78;
-                                }
                             },
                             cx,
                         );
-                        s.say("壁纸已换上。纸面调成了半透明，可以在下面继续调整。", false);
+                        s.say("已换上新壁纸。", false);
                     }
                     Err(e) => s.say(format!("导入图片失败：{e}"), true),
                 }

@@ -264,11 +264,53 @@ impl SettingsPageView {
         let m = &self.model;
         let sec_info = m.active_section.info();
         let dark = pal.is_dark;
-        let border_c = if dark { rgba(0xffffff12) } else { rgba(0x0f172a12) };
-        let card_bg = if dark { rgba(0xffffff05) } else { rgba(0xffffffe8) };
-        let inner_bg = if dark { rgba(0xffffff04) } else { rgba(0x0f172a04) };
-        let ink = if dark { rgb(0xf8fafc) } else { rgb(0x0f172a) };
-        let muted = if dark { rgb(0x8e98ab) } else { rgb(0x64748b) };
+        let viewport = window.viewport_size();
+        let wallpaper_sample = crate::theme_cx::ActiveThemeState::nova_wallpaper(window, cx)
+            .and_then(|wall| {
+                wall.ink([
+                    360.,
+                    280.,
+                    (viewport.width.as_f32() - 360.).max(1.),
+                    (viewport.height.as_f32() - 280.).max(1.),
+                ])
+            });
+        let wallpaper = wallpaper_sample.is_some();
+        let sampled_surface = wallpaper_sample.map(crate::nova::WallpaperInk::glass_surface);
+        let border_c = if dark {
+            if wallpaper { rgba(0xffffff28) } else { rgba(0xffffff12) }
+        } else if wallpaper {
+            rgba(0x0f172a28)
+        } else {
+            rgba(0x0f172a12)
+        };
+        let card_bg = if dark {
+            if wallpaper { rgba(0x071018d8) } else { rgba(0xffffff05) }
+        } else if wallpaper {
+            sampled_surface.map(Into::into).unwrap_or_else(|| rgba(0xffffff92))
+        } else {
+            rgba(0xffffffe8)
+        };
+        let inner_bg = if dark {
+            if wallpaper { rgba(0x00000066) } else { rgba(0xffffff04) }
+        } else if wallpaper {
+            sampled_surface
+                .map(|color| color.opacity((color.a * 0.55).clamp(0.12, 0.32)).into())
+                .unwrap_or_else(|| rgba(0xffffff38))
+        } else {
+            rgba(0x0f172a04)
+        };
+        let ink = if dark || wallpaper_sample.is_some_and(|sample| sample.light) {
+            rgb(0xf8fafc)
+        } else {
+            rgb(0x10131a)
+        };
+        let muted = if dark || wallpaper_sample.is_some_and(|sample| sample.light) {
+            rgb(0xc6d0df)
+        } else if wallpaper {
+            rgb(0x475569)
+        } else {
+            rgb(0x64748b)
+        };
         let sc = SectionColors { dark, border_c, card_bg, inner_bg, ink, muted };
 
         let echo = self.echo.clone();

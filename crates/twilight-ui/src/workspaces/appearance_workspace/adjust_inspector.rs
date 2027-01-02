@@ -440,6 +440,8 @@ fn render_liquid_glass_panel(
     let theme = if is_dark { lg.dark } else { lg.light };
 
     let on_nav = actions.on_update_liquid_glass.clone();
+    let on_full_nav = actions.on_update_liquid_glass.clone();
+    let on_titlebar = actions.on_update_liquid_glass.clone();
     let on_bar = actions.on_update_liquid_glass.clone();
     let on_snav = actions.on_update_liquid_glass.clone();
     let on_adapt = actions.on_update_liquid_glass.clone();
@@ -683,11 +685,11 @@ fn render_liquid_glass_panel(
         )
         .child(labeled_switch_row(
             format!("{id}-lg-nav"),
-            l(locale, "侧边导航栏液态玻璃", "Sidebar Liquid Glass"),
+            l(locale, "导航选中胶囊", "Navigation Pill"),
             l(
                 locale,
-                "侧边导航与胶囊启用折射毛玻璃",
-                "Enable refractive frosted glass for sidebar navigation and pills",
+                "在当前选中项上显示玻璃折射",
+                "Use refractive glass for the selected item",
             ),
             lg.navigation_enabled,
             false,
@@ -701,6 +703,32 @@ fn render_liquid_glass_panel(
                         w,
                         a,
                     );
+                }
+            },
+            pal,
+        ))
+        .child(labeled_switch_row(
+            format!("{id}-lg-full-nav"),
+            l(locale, "整块侧栏玻璃", "Full Sidebar Glass"),
+            l(locale, "改用整块玻璃，避免与选中胶囊叠加", "Use one glass panel instead of a glass pill"),
+            lg.full_navigation_enabled,
+            false,
+            move |checked, w, a| {
+                if let Some(cb) = &on_full_nav {
+                    cb(LiquidGlassSettings { full_navigation_enabled: checked, ..lg }, w, a);
+                }
+            },
+            pal,
+        ))
+        .child(labeled_switch_row(
+            format!("{id}-lg-titlebar"),
+            l(locale, "标题栏玻璃", "Title Bar Glass"),
+            l(locale, "为顶部窗口工具栏添加整条玻璃", "Apply glass to the full title bar"),
+            lg.titlebar_enabled,
+            false,
+            move |checked, w, a| {
+                if let Some(cb) = &on_titlebar {
+                    cb(LiquidGlassSettings { titlebar_enabled: checked, ..lg }, w, a);
                 }
             },
             pal,
@@ -731,11 +759,11 @@ fn render_liquid_glass_panel(
         ))
         .child(labeled_switch_row(
             format!("{id}-lg-settings-nav"),
-            l(locale, "设置页分类栏玻璃", "Settings Sidebar Glass"),
+            l(locale, "设置页选中胶囊", "Settings Pill Glass"),
             l(
                 locale,
-                "设置页面侧栏启用独立玻璃层",
-                "Enable dedicated glass layer for settings category sidebar",
+                "为当前设置分类添加玻璃折射",
+                "Use glass for the selected settings category",
             ),
             lg.settings_navigation_enabled,
             false,
